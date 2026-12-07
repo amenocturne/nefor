@@ -31,24 +31,17 @@ end
 
 function M.events(rows, limit)
   local events, producer_first, producer_id = {}, 1, nil
-  local history = replay.reader()
   for i = 1, limit do
     local row = rows[i]
     if type(row) == "table" and replay.broadcast_step(row) then
       local ev = event.decode(row)
       if ev and ev.decoded.type == "event" and text(ev.decoded.from) then
         local producer = replay.original_producer(row, ev.decoded)
-        -- The cooperative projection never sends session_start. A new
-        -- producer also ends any incomplete frame left by a dead process.
         if producer and producer ~= producer_id then
           producer_id, producer_first = producer, i
-          history = replay.reader()
         end
-        -- seed_log marks the original rows, not emissions into this frame.
-        if row.historical == true or not history(row, ev.decoded) then
-          ev.producer_first = producer_first
-          events[i] = ev
-        end
+        ev.producer_first = producer_first
+        events[i] = ev
       end
     end
   end

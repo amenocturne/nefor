@@ -1,9 +1,9 @@
 -- lua/libs/sessions/init.lua — session-management actor.
 --
 -- Owns session knowledge: id, on-disk jsonl path, persistence of bus
--- traffic, and cold startup resume. Recording and history delivery are
--- separate: the writer receives raw entries; resume still feeds the
--- existing reconstruction handlers only their supported inputs.
+-- traffic, and cold startup resume. A resume reads the journal once and
+-- seeds it as the start of the log (`init_import`); actors fold those rows
+-- themselves, and nothing is sent again or written again.
 --
 -- The explicit test-only escape-hatch module (`require("sessions.test")`)
 -- lives under `tests/lua/sessions/test.lua` and is on package.path only
@@ -16,48 +16,23 @@
 --   sessions.session_start { session_id, producer_id, from_resume?, request_id?, resume_id? }
 --   sessions.session_end   { session_id }
 --   sessions.transition_failed { operation, request_id?, session_id?, message, resume_id? }
---   sessions.resume_loading { session_id, request_id?, resume_id }
---   sessions.replay.start   { session_id, request_id?, resume_id, count, source_producer_id? }
---   sessions.replay.progress { session_id, request_id?, resume_id, replayed, total }
---   sessions.replay.end     { session_id, request_id?, resume_id }
 --   sessions.resume_done    { session_id, request_id?, replayed, resume_id }
 --     ↑ emitted
 --
 --     ↓ consumes the targeted writer flush request
 --
 --
--- ## Replay window
---
--- Replay uses short `replay.start` / `replay.end` frames around each bounded
--- chunk. The broker may dispatch live traffic between chunks without marking
--- it as replay. Within a chunk, the frame and replayed entries are appended
--- synchronously and retain exact positional provenance.
---
 -- ## On-disk path
 --
 -- The composition supplies the selected root to `new` before
 -- activating the returned actor. Path: `<sessions-root>/<id>.jsonl`.
 
-local action_protocol = require("nefor.action_protocol")
-local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
-local actor_protocol = require("nefor.actor_protocol")
 local session_protocol = require("nefor.session_protocol")
 local json = nefor.json
 local event = require("core.event")
 local replay = require("libs.sessions.replay")
-local images = require("libs.conversation-manager.image-occurrences")
-
--- Lifecycle commands, failure notices and chunk framing only take effect on live delivery.
--- Completion markers can still be replayed; consumers match the opening ID.
-local live_only = {
-  [session_protocol.flush_requested.kind] = true,
-  [session_protocol.transition_failed.kind] = true,
-  [actor_protocol.shutdown.kind] = true,
-  [session_protocol.replay_start.kind] = true,
-  [session_protocol.replay_end.kind] = true,
-}
 
 do
   local addr_byte = string.byte(tostring({}):sub(-2, -2)) or 0
@@ -84,55 +59,6 @@ end
 -- Stable across opens in this Lua VM, where the action and run producers live.
 local producer_id = uuid_v4()
 
--- Temporary reconstruction projection: the old persistence selection is
--- applied only when reading. Sending every row through ordinary engine.send
--- is not a safe import: current live routing would restamp saved entries and
--- not all recipients can fold arbitrary historical rows. This never governs
--- disk membership.
-local function reconstructive_payload(saved)
-  if not saved then return false end
-  local decoded, kind = saved.decoded, saved.kind
-  if live_only[kind] then return false end
-  -- Earlier completion IDs are harmless; existing consumers correlate them.
-  if kind == session_protocol.resume_ended.kind then return true end
-  if images.is_image_append(decoded.body) or images.is_action_image(decoded.body) or images.is_action_request(decoded.body) then return true end
-  if kind == conversation_protocol.fact_rejected.kind and decoded.body.image_acceptance then return true end
-  if action_protocol.is_transport(kind) then return end
-  if kind == tool_protocol.registered.kind or (type(kind) == "string" and tool_protocol.has_addressed_kind(kind, tool_protocol.registered)) then return end
-  if type(kind) == "string" and kind:sub(1, 9) == "sessions." then return end
-  -- A fresh gate must not inherit historical authority from these rows.
-  if kind == tool_protocol.set_mode.kind or kind == tool_protocol.mode_changed.kind then return end
-  -- Rejected recorded facts can diagnose after the replay frame has closed.
-  -- Diagnostics are observable on the bus but are not conversation history.
-  if kind == conversation_protocol.diagnostic.kind then return end
-  -- Do not project detached notices into the reconstructed transcript here.
-  if kind == chat_protocol.error_appended.kind and decoded.body.non_terminal == true then return end
-  if type(kind) == "string" and kind:sub(1, 13) == "conversation." then
-    local canonical = kind == conversation_protocol.fact_recorded.kind
-      and (decoded.body.duplicate ~= true or decoded.body.image_acceptance ~= nil)
-    if not canonical then return end
-  end
-  return true
-end
-
-local function replay_step(row, session_id, json_null)
-  if type(row) ~= "table" or row.origin ~= "step" or type(row.payload) ~= "string" then return end
-  local saved = event.decode(row)
-  local target = row.target
-  if target == json_null then target = nil end
-  if saved and target == nil and not row.historical
-      and replay.event_control(saved.decoded) == session_protocol.session_start.kind
-      and saved.body.session_id == session_id then
-    return "producer", saved.body.producer_id
-  elseif reconstructive_payload(saved) then
-    if target == nil or (type(target) == "string" and not (images.is_image_append(saved.body)
-        or images.is_action_image(saved.body) or images.is_action_request(saved.body))) then
-      return "send", target
-    end
-    return "retained"
-  end
-end
-
 local function new(options, test_hooks)
   local sessions_dir = type(options) == "table" and options.root
   if type(sessions_dir) ~= "string" or sessions_dir == "" then
@@ -146,8 +72,6 @@ local function new(options, test_hooks)
   if type(observe_flushed_tool_row) ~= "function" then observe_flushed_tool_row = nil end
   local identify_opening = observe_flushed_tool_row or finalize_session
   local allow_empty_handoff = options.allow_empty_handoff == true
-  local validate_resume = options.validate_resume
-  local replay_receipts = options.replay_receipts
 
   local state = {
     ---@type string|nil
@@ -169,16 +93,6 @@ local function new(options, test_hooks)
 
     initialised = false,
     shutting_down = false,
-
-    -- Only imports of already-written rows occupy these synchronous chunks.
-
-    -- Monotonic owner token for cooperative replay continuations. Session
-    -- switches and shutdown invalidate queued work before touching files.
-    replay_generation = 0,
-    ---@type string|nil
-    replay_session_id = nil,
-    ---@type file*|nil
-    replay_file = nil,
   }
 
   local persistence_failed
@@ -296,13 +210,6 @@ local function new(options, test_hooks)
     return { type = "event", from = "sessions", ts = nefor.engine.now(), body = body }
   end
 
-  local function replay_start(session_id, request_id, resume_id, total, source_producer_id)
-    return session_protocol.replay_start {
-      session_id = session_id, request_id = request_id, resume_id = resume_id,
-      count = total, source_producer_id = source_producer_id,
-    }
-  end
-
   local function encode_control(env, writer_opening_id)
     local body = env.body
     if body.kind == session_protocol.session_start.kind and writer_opening_id then
@@ -403,13 +310,6 @@ local function new(options, test_hooks)
     observe_flushed_rows(pending, state.current_session_id, state.writer_opening_id)
   end
 
-  -- Resume is a one-pass cooperative scan. Progress is file-byte progress,
-  -- measured from the reader cursor, so no synchronous counting pre-pass is
-  -- needed and malformed/plugin-origin rows still advance the denominator.
-  local REPLAY_CHUNK_BYTES = 256 * 1024
-  local REPLAY_CHUNK_ENTRIES = 64
-  local MAX_PROGRESS_UPDATES = 100
-
   local function file_size(fh)
     local start, err = fh:seek()
     if start == nil then return nil, err end
@@ -420,169 +320,6 @@ local function new(options, test_hooks)
     reset, err = fh:seek("set", start)
     if reset == nil then return nil, err end
     return total
-  end
-
-  local function cancel_replay()
-    if state.receipt_plan then
-      replay_receipts.abort(state.receipt_plan)
-      state.receipt_plan = nil
-    end
-    if state.replay_file then
-      state.replay_file:close()
-      state.replay_file = nil
-    end
-    state.replay_session_id = nil
-    state.replay_generation = state.replay_generation + 1
-  end
-
-  local function replay_chunks(fh, total, session_id, report_progress, snapshot, fail)
-    local row_index = 0
-    local function cursor()
-      if snapshot then return snapshot.offsets[row_index] end
-      local offset, err = fh:seek()
-      if offset == nil then fail("reader seek failed: " .. tostring(err)) end
-      return offset
-    end
-
-    local progress_step = math.max(1, math.ceil(total / MAX_PROGRESS_UPDATES))
-    local next_progress = progress_step
-    local source_producer_id
-
-    return function()
-      local chunk_start = cursor()
-      if chunk_start == nil then return end
-      local replay_entries = {}
-      local chunk_producer_id = source_producer_id
-      while #replay_entries < REPLAY_CHUNK_ENTRIES do
-        local offset = cursor()
-        if offset == nil then return end
-        if offset >= total then break end
-
-        local payload, kind, value
-        if snapshot then
-          row_index = row_index + 1
-          local operation = snapshot.operations[row_index]
-          kind, value, payload = operation.kind, operation.value, operation.payload
-        else
-          local decoded
-          local line, read_error = fh:read("*l")
-          if line == nil then
-            fail(read_error and ("reader failed: " .. tostring(read_error))
-              or "unexpected EOF before sampled session size")
-            return
-          end
-          if line:sub(1, 12) ~= [[{"_session":]] then
-            local ok, row = pcall(json.decode, line)
-            if ok then decoded = row end
-          end
-          kind, value = replay_step(decoded, session_id)
-          if kind == "send" then payload = decoded.payload end
-        end
-        local after = cursor()
-        if after == nil then return end
-        if after <= offset or after > total then
-          fail("session file changed or reader made no progress")
-          return
-        end
-
-        if kind == "producer" then
-          -- The original start is evidence, not a control to republish.
-          -- If this chunk already has rows, the next chunk uses the new ID.
-          source_producer_id = value
-          if source_producer_id ~= chunk_producer_id and #replay_entries > 0 then break end
-          chunk_producer_id = source_producer_id
-        elseif kind == "send" then
-          replay_entries[#replay_entries + 1] = { payload = payload, target = value, line = snapshot and row_index + 1 }
-        end
-        if after - chunk_start >= REPLAY_CHUNK_BYTES then break end
-      end
-
-      local replayed = cursor()
-      if replayed == nil then return end
-      local complete = replayed >= total
-      local progress_due = report_progress and replayed >= next_progress and not complete
-      if progress_due then next_progress = replayed + progress_step end
-      return replay_entries, chunk_producer_id, complete, progress_due and replayed or nil, row_index
-    end
-  end
-
-  local function chunk_frames(entries, source, progress, session_id, request_id, resume_id, total, control, emit)
-    control(replay_start(session_id, request_id, resume_id, total, source))
-    for _, entry in ipairs(entries) do emit(entry.payload, entry.target, entry.line) end
-    control(session_protocol.replay_end {
-      session_id = session_id, request_id = request_id, resume_id = resume_id,
-    })
-    if progress then
-      control(session_protocol.replay_progress {
-        session_id = session_id, request_id = request_id, resume_id = resume_id,
-        replayed = progress, total = total,
-      })
-    end
-  end
-
-  -- Strict and legacy replay use the same chunk cursor. Only strict replay
-  -- materializes a finite sequence of wire strings before acquiring the writer.
-  local function publish_prepared(plan, frame)
-    if plan.receipts then
-      local ok, failure = replay_receipts.publish(plan, frame)
-      if not ok then
-        plan.fail(nefor.json.decode(frame.payload).body.kind, failure, frame.line)
-        return false
-      end
-    else
-      nefor.engine.send(frame.payload, frame.target)
-    end
-    return true
-  end
-
-  local function begin_replay(fh, total, session_id, request_id, resume_id, report_progress, generation, finish, plan)
-    state.replay_session_id = session_id
-    state.replay_file = fh
-    local function fail(message)
-      cancel_replay()
-      transition_failed("resume", request_id, session_id,
-        "Session reconstruction is incomplete: " .. tostring(message), resume_id)
-    end
-    local next_chunk
-    if not plan then
-      next_chunk = replay_chunks(fh, total, session_id, report_progress, nil, fail)
-    end
-    local index, delivered = 0, 0
-    local function step()
-      if generation ~= state.replay_generation then return end
-      local complete
-      if plan then
-        index = index + 1
-        for _, frame in ipairs(plan.chunks[index]) do
-          if not publish_prepared(plan, frame) then return end
-        end
-        complete = index == #plan.chunks
-        delivered = plan.delivered
-      else
-        local entries, source, last, progress = next_chunk()
-        if not entries then return end
-        chunk_frames(entries, source, progress, session_id, request_id, resume_id, total,
-          send_control, nefor.engine.send)
-        complete = last
-        delivered = delivered + #entries
-      end
-      if complete then
-        if fh then fh:close() end
-        state.replay_file = nil
-        if plan and plan.receipts then
-          -- The broker folds this chunk before the next continuation. Do
-          -- not announce success ahead of fallible manager projection appends.
-          nefor.engine.defer(function()
-            if generation == state.replay_generation then finish(delivered) end
-          end)
-        else
-          finish(delivered)
-        end
-        return
-      end
-      nefor.engine.defer(step)
-    end
-    nefor.engine.defer(step)
   end
 
   local function valid_session_id(id)
@@ -630,14 +367,6 @@ local function new(options, test_hooks)
     return false
   end
 
-  local function check_wire(index, description, payload, target)
-    local called, admitted, failure = pcall(nefor.engine.check_frame, payload, target)
-    if not called or not admitted then
-      local reason = called and failure.message or tostring(admitted)
-      error(("%s rejected at session line %d: %s"):format(description, index, reason), 0)
-    end
-  end
-
   local function decode_jsonl_row(line, index)
     if line:sub(-1) ~= "\n" then error("unterminated session JSONL line " .. index, 0) end
     local decoded, row = pcall(json.decode, line)
@@ -645,7 +374,7 @@ local function new(options, test_hooks)
     return row
   end
 
-  local function read_import(reader, total, target_session_id, validate_import, cooperative, verify_append)
+  local function read_import(reader, total, target_session_id, validate_import, verify_append)
     local ok, snapshot = pcall(function()
       -- The append-only writer assumes a complete, newline-terminated prefix.
       local journal = verify_append and {}
@@ -659,70 +388,20 @@ local function new(options, test_hooks)
       if type(header) ~= "table" or header._session ~= true or header.session_id ~= target_session_id then
         error("invalid session header", 0)
       end
-      local null = json.decode("null")
-      local rows, offsets = {}, { [0] = assert(reader:seek()) }
-      local operations = cooperative and {}
-      while offsets[#rows] < total do
+      local rows, offset = {}, assert(reader:seek())
+      while offset < total do
         local index = #rows + 1
         local row = read_row(index + 1)
         local valid, err = pcall(nefor.engine.check_log_entry, row)
         if not valid then error(("invalid session row at line %d: %s"):format(index + 1, err), 0) end
-        local kind, value = replay_step(row, target_session_id, null)
-        if kind then
-          check_wire(index + 1, "saved step frame", row.payload, kind == "send" and value or nil)
-        end
-        if operations then
-          operations[index] = { kind = kind, value = value, line = index + 1,
-            payload = kind == "send" and row.payload or nil }
-        end
-        rows[index], offsets[index] = row, assert(reader:seek())
+        rows[index], offset = row, assert(reader:seek())
       end
-      assert(offsets[#rows] == total, "session file changed during import")
-      validate_import(rows, null)
-      return { rows = rows, offsets = offsets, operations = operations, journal = journal }
+      assert(offset == total, "session file changed during import")
+      validate_import(rows)
+      return { rows = rows, journal = journal }
     end)
     if not ok then return nil, "Session import failed: " .. tostring(snapshot) end
     return snapshot
-  end
-
-  local function prepare_replay(snapshot, total, id, request_id, resume_id, show_loading, writer_opening_id)
-    local plan = { chunks = {}, delivered = 0 }
-    local function wire(index, body, writer_id)
-      local payload = encode_control(control_envelope(body), writer_id)
-      check_wire(index, body.kind .. " frame", payload)
-      return { payload = payload, line = index }
-    end
-    plan.start = wire(1, session_protocol.session_start {
-      session_id = id, request_id = request_id, resume_id = resume_id, from_resume = true,
-    }, writer_opening_id)
-    if show_loading then
-      plan.loading = wire(1, session_protocol.resume_loading {
-        session_id = id, request_id = request_id, resume_id = resume_id,
-      })
-    end
-    local next_chunk = replay_chunks(nil, total, id, show_loading, snapshot, function(message) error(message, 0) end)
-    local line = 1
-    repeat
-      local entries, source, complete, progress, row_index = next_chunk()
-      local chunk = {}
-      local function emit(payload, target, saved_line)
-        chunk[#chunk + 1] = { payload = payload, target = target, line = saved_line }
-      end
-      chunk_frames(entries, source, progress, id, request_id, resume_id, total,
-        function(body) chunk[#chunk + 1] = wire(line, body) end, emit)
-      plan.chunks[#plan.chunks + 1] = chunk
-      plan.delivered = plan.delivered + #entries
-      line = row_index + 1
-    until complete
-    plan.done = wire(line, session_protocol.resume_ended {
-      session_id = id, request_id = request_id, resume_id = resume_id, replayed = plan.delivered,
-    })
-    if replay_receipts then
-      plan.receipts = replay_receipts.prepare(plan, function(frame, description, payload, target)
-        check_wire(frame.line, description, payload, target)
-      end)
-    end
-    return plan
   end
 
   -- Check a selection without changing the open writer or publishing anything.
@@ -747,9 +426,6 @@ local function new(options, test_hooks)
   ---@param resume_id string|nil Opening identity supplied by the startup composition, if already allocated.
   local function open_saved(target_session_id, request_id, resume_id, validate_import, prepare_import, defer_activation)
     if not valid_opening_ids("resume", target_session_id, request_id, resume_id) then return nil end
-    -- Cooperative cold readers can now use the same progress frames. Seeded
-    -- private import returns before publishing any cooperative replay.
-    local requested_resume_id = resume_id
     local function reject(message)
       local function publish()
         transition_failed("resume", request_id, target_session_id, message, resume_id, true)
@@ -773,71 +449,48 @@ local function new(options, test_hooks)
       reject("Failed to acquire session reader: " .. tostring(read_error))
       return nil
     end
-    local snapshot, import_start, import_done, plan
     local writer_opening_id = identify_opening and uuid_v4() or nil
-    if validate_import or validate_resume then
-      local import_error
-      resume_id = resume_id or uuid_v4()
-      local validate = validate_import or validate_resume
-      if validate_import then
-        validate = function(rows, null)
-          validate_import(rows)
-          local opening = control_envelope(session_protocol.session_start {
-            session_id = target_session_id, from_resume = true, request_id = request_id, resume_id = resume_id,
-            from_import = true,
-          })
-          local done = control_envelope(session_protocol.resume_ended {
-            session_id = target_session_id, request_id = request_id, replayed = #rows, resume_id = resume_id,
-          })
-          import_start = encode_control(opening, writer_opening_id)
-          import_done = encode_control(done)
-          if prepare_import then prepare_import(rows, opening, done, null) end
-        end
-      end
-      snapshot, import_error = read_import(reader, total, target_session_id, validate, not validate_import, true)
-      if snapshot and not validate_import then
-        local ok, prepared = pcall(prepare_replay, snapshot, total, target_session_id, request_id, resume_id,
-          true, writer_opening_id)
-        if ok then plan = prepared
-        else snapshot, import_error = nil, "Session import failed: " .. tostring(prepared) end
-      end
-      reader:close()
-      reader = nil
-      if not snapshot then
-        reject(import_error)
-        return nil
-      end
+    resume_id = resume_id or uuid_v4()
+    local import_start, import_done
+    local snapshot, import_error = read_import(reader, total, target_session_id, function(rows)
+      validate_import(rows)
+      local opening = control_envelope(session_protocol.session_start {
+        session_id = target_session_id, from_resume = true, request_id = request_id, resume_id = resume_id,
+        from_import = true,
+      })
+      local done = control_envelope(session_protocol.resume_ended {
+        session_id = target_session_id, request_id = request_id, replayed = #rows, resume_id = resume_id,
+      })
+      import_start = encode_control(opening, writer_opening_id)
+      import_done = encode_control(done)
+      if prepare_import then prepare_import(rows, opening, done, json.decode("null")) end
+    end, true)
+    reader:close()
+    if not snapshot then
+      reject(import_error)
+      return nil
     end
-    local fh, err, had_content
-    if snapshot then
-      fh, err = nefor.fs.open_verified_append(acquired.path, snapshot.journal)
-      snapshot.journal = nil
-      had_content = true
-    else
-      fh, err, had_content = open_session_file(acquired.path, target_session_id)
-    end
+    local fh, err = nefor.fs.open_verified_append(acquired.path, snapshot.journal)
+    snapshot.journal = nil
     if not fh then
-      if reader then reader:close() end
       if nefor.log then nefor.log.error("sessions.resume: failed to open session file", {
         path = acquired.path, error = err,
       }) end
       reject(tostring(err))
       return nil
     end
-    if validate_import then
-      local ok, seed_error = pcall(nefor.engine.seed_log, snapshot.rows)
-      if not ok then
-        fh:close()
-        reject("Session import failed: " .. tostring(seed_error))
-        return nil
-      end
+    local ok, seed_error = pcall(nefor.engine.seed_log, snapshot.rows)
+    if not ok then
+      fh:close()
+      reject("Session import failed: " .. tostring(seed_error))
+      return nil
     end
-    local function activate_writer()
+    local function activate()
       state.current_session_id = target_session_id
       state.current_session_path = acquired.path
       state.writer_opening_id = writer_opening_id
       state.current_session_file = fh
-      state.should_prune_session = not had_content
+      state.should_prune_session = false
       -- Live rows that preceded activation belong to this opening, in log
       -- order, before its opening facts.
       local prefix = take_boot_prefix()
@@ -849,88 +502,21 @@ local function new(options, test_hooks)
           persistence_failed(write_error)
         end
       end
+      nefor.engine.send(import_start)
+      nefor.engine.send(import_done)
     end
-    if validate_import then
-      local function activate()
-        activate_writer()
-        nefor.engine.send(import_start)
-        nefor.engine.send(import_done)
-      end
-      if defer_activation then
-        -- The broker accepts seed only at boot, but the writer and opening
-        -- facts need not become live until composition prerequisites settle.
-        defer_activation(activate, function() fh:close() end)
-      else
-        activate()
-      end
-      return target_session_id
+    if defer_activation then
+      -- The broker accepts seed only at boot, but the writer and opening
+      -- facts need not become live until composition prerequisites settle.
+      defer_activation(activate, function() fh:close() end)
+    else
+      activate()
     end
-    activate_writer()
-    resume_id = resume_id or uuid_v4()
-    if plan then
-      if plan.receipts then
-        state.receipt_plan = plan
-        plan.fail = function(stage, failure, line)
-          if state.receipt_plan ~= plan then return end
-          local started = plan.opening_index ~= nil
-          cancel_replay()
-          -- Already appended occurrences are real history. Stop writing to
-          -- this journal, but keep the started identity for orderly shutdown.
-          close_session_file()
-          state.current_session_path, state.writer_opening_id = nil, nil
-          if not started then state.current_session_id = nil end
-          local message = ("Session reconstruction is incomplete: %s%s rejected%s. Restart nefor to recover.")
-            :format(stage, line and (" at session line " .. line) or "",
-              failure and (": " .. (type(failure) == "table" and (failure.code .. ": " .. failure.message)
-                or tostring(failure))) or "")
-          local body = session_protocol.transition_failed {
-            operation = "resume", request_id = request_id, session_id = target_session_id,
-            message = message, resume_id = started and resume_id or requested_resume_id,
-            before_activation = not started or nil,
-          }
-          local ok, report_failure = nefor.engine.try_send(encode_control(control_envelope(body)))
-          if not ok then
-            -- Without a failure notification peers cannot safely leave their
-            -- partial cursors. Do not keep running on an unretired opening.
-            if nefor.log then nefor.log.error(message, { report_failure = report_failure }) end
-            nefor.engine.shutdown()
-          end
-        end
-      end
-      if not publish_prepared(plan, plan.start) or (plan.loading and not publish_prepared(plan, plan.loading)) then
-        return nil
-      end
-      local generation = state.replay_generation
-      begin_replay(nil, total, target_session_id, request_id, resume_id, true, generation, function()
-        if plan.receipts and not replay_receipts.complete(plan) then
-          plan.fail("unmatched manager replay projection")
-          return
-        end
-        if not publish_prepared(plan, plan.done) then return end
-        state.replay_session_id = nil
-        state.receipt_plan = nil
-      end, plan)
-      return target_session_id
-    end
-    send_control(session_protocol.session_start {
-      session_id = target_session_id, from_resume = true, request_id = request_id, resume_id = resume_id,
-    })
-    send_control(session_protocol.resume_loading { session_id = target_session_id, request_id = request_id, resume_id = resume_id })
-    local generation = state.replay_generation
-    begin_replay(reader, total, target_session_id, request_id, resume_id, true, generation, function(replayed)
-      if generation ~= state.replay_generation then return end
-      state.replay_session_id = nil
-      send_control(session_protocol.resume_ended {
-        session_id = target_session_id, request_id = request_id,
-        replayed = replayed, resume_id = resume_id,
-      })
-    end)
     return target_session_id
   end
 
   local function do_shutdown()
     state.shutting_down = true
-    cancel_replay()
     -- Under private finalization the end row was already offered at cutoff;
     -- ingress is closed by the time this notification runs.
     if state.current_session_id and not finalize_session then
@@ -955,6 +541,8 @@ local function new(options, test_hooks)
     end
 
     local resuming = target_session_id and target_session_id ~= ""
+    assert(not resuming or type(validate_import) == "function",
+      "a resume reads the journal as an import: use init_import")
     if not resuming and not valid_opening_ids("new", nil, request_id, resume_id) then return nil end
     state.initialised = true
 
@@ -985,7 +573,6 @@ local function new(options, test_hooks)
     return id
   end
 
-  local history = replay.reader()
   local ordinary_through = 0
 
   if record_drain then
@@ -997,7 +584,7 @@ local function new(options, test_hooks)
       local session_id, opening = state.current_session_id, state.writer_opening_id
       local function same_active_writer()
         return fh ~= nil and fh == state.current_session_file and path == state.current_session_path
-          and not persistence_error and not state.replay_session_id and not state.receipt_plan
+          and not persistence_error
           and not state.shutting_down and session_id == state.current_session_id
           and opening == state.writer_opening_id
       end
@@ -1040,9 +627,6 @@ local function new(options, test_hooks)
           unconfirmed(("Sessions folded through %d, cutoff is %d"):format(ordinary_through, after))
         end
         if persistence_error then unconfirmed("persistence failed: " .. tostring(persistence_error.message)) end
-        if state.replay_session_id or state.receipt_plan then
-          unconfirmed("the session was still being resumed at cutoff")
-        end
         if state.shutting_down then unconfirmed("Sessions was already shutting down") end
         -- No journal has been committed for this opening. Do not invent an end
         -- or claim a journal sync for a session that never accepted a submit.
@@ -1082,10 +666,8 @@ local function new(options, test_hooks)
     end
     local saved = event.decode(entry)
     local kind = saved and saved.kind
-    local historical, frame = history(entry, saved and saved.decoded)
-    if not historical or frame == "start" then persist_envelope(entry, kind) end
+    persist_envelope(entry, kind)
     if index == ordinary_through + 1 then ordinary_through = index end
-    if historical then return end
     if not saved then return end
     local decoded = saved.decoded
 
@@ -1130,7 +712,7 @@ local function new(options, test_hooks)
       assert(type(validate_import) == "function", "init_import requires a session import validator")
       return do_init(id, request_id, resume_id, validate_import, prepare_import, defer_activation)
     end,
-    ready            = function() return state.initialised and state.current_session_path ~= nil and state.replay_session_id == nil end,
+    ready            = function() return state.initialised and state.current_session_path ~= nil end,
     producer_id      = function() return producer_id end,
     writer_opening     = function() return state.writer_opening_id end,
     current_id       = function() return state.current_session_id end,
@@ -1163,7 +745,6 @@ local function new(options, test_hooks)
         state.should_prune_session  = true
         state.initialised           = false
         state.shutting_down         = false
-        cancel_replay()
       end,
     }
   end

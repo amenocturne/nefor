@@ -64,9 +64,6 @@ actor.spawn { name = 'ordered-alias-driver', receive_msg = function(entry)
     if launched or not ready['alias-a'] or not ready['alias-b'] then return end
     launched = true
     control(sessions.session_start, true)
-    control(sessions.replay_start)
-    generate('saved-invocation')
-    control(sessions.replay_end)
     control(sessions.resume_ended)
     fact('created', { provenance = { provider = selected, model = model } })
     message('before', 'before first request')

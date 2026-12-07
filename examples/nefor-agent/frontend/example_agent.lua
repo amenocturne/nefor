@@ -34,7 +34,6 @@ function M.install(options)
   end
   local imported_count, deferred = 0, {}
   local prepared
-  local read_replay = replay.reader()
   local opening, active, stopped, retiring, flush, closed, send_private, terminal_failure, rejected_startup
 
   local terminal_receipt
@@ -120,7 +119,7 @@ function M.install(options)
         return
       end
       local msg = event.decode(entry)
-      if read_replay(entry, msg and msg.decoded) or not msg or msg.decoded.type ~= "event" then return end
+      if not msg or msg.decoded.type ~= "event" then return end
       if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= screen) then return end
       local body, kind, from = msg.body, msg.kind, msg.decoded.from
       local control = replay.bus_control(entry, msg.decoded)

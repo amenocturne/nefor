@@ -3,7 +3,6 @@ local emitted, delivered, providers = {}, {}, {}
 local function capture(payload) emitted[#emitted+1] = nefor.json.decode(payload) end
 local manager = require("libs.conversation-manager.runtime").build{
   service=service, emit=capture, now=function() return "test" end,
-  replay_active=function() return false end,
 }
 nefor.engine = {
   now=function() return "test" end,

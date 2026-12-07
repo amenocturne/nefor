@@ -41,10 +41,11 @@ function M.observe(reader, payload, send)
   return send(payload)
 end
 
-function M.start(reader)
+function M.start(reader, resumed_sessions, resume_id)
   local example = ROOT .. "/examples/nefor-agent"
-  local sessions = assert(require("libs.sessions").new { root = DIR .. "/sessions" })
+  local sessions = resumed_sessions or assert(require("libs.sessions").new { root = DIR .. "/sessions" })
   local loop = assert(require("libs.agentic-loop").new {
+    read_imported = resumed_sessions ~= nil, resume_id = resume_id,
     current_session_id = sessions.current_id, sessions_root = DIR .. "/sessions",
     cancel_workflow_request = function() end, tool_gate = "tool-gate",
     login_message = "Sign in to the configured provider before retrying.",
@@ -99,7 +100,6 @@ function M.start(reader)
     actor.spawn { name = "resume-driver", receive_msg = function(entry)
       local e = nefor.json.decode(entry.payload)
       local b = e.body
-      if e.replay then return end
       if b.kind == "chat.error.append" and not started then
         nefor.log.error("Resume before prompt: " .. b.title .. ": " .. b.message)
         nefor.engine.shutdown { code = 1, reason = "unexpected resume diagnostic", grace_ms = 1000 }
@@ -128,7 +128,6 @@ function M.start(reader)
         end
       end
     end }
-    sessions.init(saved.session_id)
     return
   end
 

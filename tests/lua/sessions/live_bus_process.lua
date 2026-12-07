@@ -4,19 +4,11 @@ local runtime = require("core.actor")
 local emit = require("core.envelope").emit_as
 local protocol = require("nefor.session_protocol")
 local data = nefor.fs.data_root()
-local sessions = assert(require("libs.sessions").new { root = data .. "/sessions" })
+-- Sessions authors its own end row at the shutdown cutoff, as the example config does.
+local sessions = assert(require("libs.sessions").new { root = data .. "/sessions", finalize_on_private_shutdown = true })
 local ncp = require("core.ncp")
-local cursor = 0
 local opened_id
-function dispatch(log)
-  ncp.dispatch(log)
-  local witness = assert(io.open(data .. "/bus.jsonl", "a"))
-  for i = cursor + 1, #log do
-    assert(witness:write(nefor.json.encode(log[i]) .. "\n"))
-  end
-  assert(witness:close())
-  cursor = #log
-end
+function dispatch(log) ncp.dispatch(log) end
 
 -- The peer's stdin/stdout is not itself the canonical bus. Publish just
 -- the second line, unchanged, through the same admission used by wrappers.
@@ -32,8 +24,8 @@ function invoke_from_plugin_batch(source, lines)
       assert(received == 2)
       assert(not nefor.fs.exists(sessions.current_path()), "startup traffic created a file")
       nefor.engine.send(line)
-      emit("fixture", nil, protocol.replay_start { session_id = sessions.current_id() })
-      emit("sessions", "fixture", protocol.replay_start { session_id = sessions.current_id() })
+      emit("fixture", nil, protocol.resume_ended { session_id = sessions.current_id() })
+      emit("sessions", "fixture", protocol.resume_ended { session_id = sessions.current_id() })
       emit("fixture", nil, { kind = "action.request", id = "durable-action" })
       -- Previously these public events could swap the writer even without a frontend.
       emit("fixture", nil, { kind = "sessions.new_request" })
@@ -47,6 +39,17 @@ local before_actor = [[ { "type": "event", "from": "fixture", "body": { "kind": 
 nefor.engine.send(before_actor)
 runtime.install()
 runtime.spawn(sessions)
+-- Every entry of the ordered log, read the way the session writer reads it.
+runtime.spawn {
+  name = "log-witness",
+  read_all_entries = true,
+  receive_msg = function(entry)
+    local witness = assert(io.open(data .. "/bus.jsonl", "a"))
+    assert(witness:write(nefor.json.encode { ts = entry.ts, origin = entry.origin,
+      target = entry.target, payload = entry.payload } .. "\n"))
+    assert(witness:close())
+  end,
+}
 runtime.spawn {
   name = "fixture",
   receive_msg = function(entry)
@@ -95,11 +98,11 @@ ncp.spawn {
   name = "publisher",
   command = { "/bin/sh", "-c", [=[
 printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}' \
-  '{"type":"event","from":"sessions","body":{"kind":"sessions.replay.start","session_id":"s","producer_id":"p","resume_id":"r","id":"wire-reserved"}}'
+  '{"type":"event","from":"sessions","body":{"kind":"sessions.resume_done","session_id":"s","producer_id":"p","resume_id":"r","id":"wire-reserved"}}'
 while IFS= read -r line; do
   case "$line" in
     *reserved_session_control*)
-      printf '%s\n' '{"type":"event","from":"sessions","body":{"kind":"sessions.replay.start","session_id":"s","producer_id":"p","id":"wire-nonframe"}}'
+      printf '%s\n' '{"type":"event","from":"sessions","body":{"kind":"sessions.resume_done","session_id":"s","producer_id":"p","id":"wire-nonframe"}}'
       exec /bin/cat >/dev/null ;;
   esac
 done

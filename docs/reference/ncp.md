@@ -59,7 +59,7 @@ Writer queues have no cap and never drop a line; a slow reader is reported, not 
 
 ## Replay
 
-When a plugin becomes ready, `core.ncp` offers prior published bus events to its wrapper. This is in-memory reconstruction, not durable session resume. During session replay windows, wrappers receive `env.replay = true` and should avoid repeating external side effects.
+When a plugin becomes ready, `core.ncp` offers prior published bus events to its wrapper. This is in-memory reconstruction, not durable session resume. Rows seeded from a saved session are never offered to plugins.
 
 Long-term persistence and resume are owned by Lua session actors. Direct deliveries are not bus history and are not replayed.
 

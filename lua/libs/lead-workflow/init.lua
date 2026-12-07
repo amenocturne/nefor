@@ -2292,14 +2292,12 @@ local function new(opts, test_hooks)
     end
   end
 
-  local history = replay.reader()
   local active_session
   local function receive_msg(entry, before_attachment)
     local ok, decoded = pcall(json_decode.owned, entry.payload)
     if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
-    local historical, delimiter = history(entry, decoded)
-    terminal_history.observe(entry, decoded, historical, delimiter)
-    if historical or (entry.origin == "step" and entry.target ~= nil) then return end
+    terminal_history.observe(entry, decoded)
+    if entry.historical or (entry.origin == "step" and entry.target ~= nil) then return end
     local body = decoded.body
     local kind = body.kind
     if not before_attachment and not entry.historical and entry.target == nil

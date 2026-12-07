@@ -76,7 +76,10 @@ async fn actions_follow_real_broker_replay_and_backend_lifecycle() {
             include_str!("../../tests/lua/tool/action_broker_fixture.lua"),
         )
         .unwrap();
-        let record = |payload: String| json!({"origin": "step", "payload": payload}).to_string();
+        let record = |payload: String| {
+            json!({"ts": "2026-01-01T00:00:00.000Z", "origin": "step", "payload": payload})
+                .to_string()
+        };
         let saved = [
             record(
                 json!({"type":"event", "from":"fixture", "body":{
@@ -92,9 +95,13 @@ async fn actions_follow_real_broker_replay_and_backend_lifecycle() {
                 }})
                 .to_string(),
             ),
-            record("malformed JSON from disk".into()),
         ];
-        fs::write(data.join("sessions/saved.jsonl"), saved.join("\n") + "\n").unwrap();
+        let header = json!({"_session": true, "session_id": "saved"}).to_string();
+        fs::write(
+            data.join("sessions/saved.jsonl"),
+            format!("{header}\n{}\n", saved.join("\n")),
+        )
+        .unwrap();
         let output = tokio::time::timeout(
             Duration::from_secs(8),
             tokio::process::Command::new(
@@ -192,7 +199,11 @@ async fn actions_keep_private_read_replies_out_of_real_action_log() {
     let scratch = tempfile::tempdir().unwrap();
     let data = scratch.path().join("data");
     fs::create_dir_all(data.join("sessions")).unwrap();
-    fs::write(data.join("sessions/saved.jsonl"), "").unwrap();
+    fs::write(
+        data.join("sessions/saved.jsonl"),
+        "{\"_session\":true,\"session_id\":\"saved\"}\n",
+    )
+    .unwrap();
     fs::write(
         scratch.path().join("init.lua"),
         include_str!("../../tests/lua/tool/action_private_broker_fixture.lua"),

@@ -158,7 +158,7 @@ pub fn launch_installed() -> Result<ExitCode> {
     let runtime = selected_runtime(&data, revision);
     let mut frontend = Command::new(executable(TUI)?);
     frontend
-        .args(["--private-channel", "--script"])
+        .arg("--script")
         .arg(config.join("chat/init.lua"))
         .arg("--lua-root")
         .arg(runtime.join("lua"))

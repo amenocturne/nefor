@@ -24,7 +24,7 @@ end)
 nefor.bus.on_event(protocol.projection_delta.kind, function(entry, before_attachment)
   if before_attachment or entry.historical or not path or requested then return end
   local env = json.decode(entry.payload)
-  if env.from ~= "conversation-manager" or env.body.replay then return end
+  if env.from ~= "conversation-manager" then return end
   for _, ready in ipairs(env.body.change.tool_result_ready_ids or {}) do
     if ready == call then requested = true; inspect("artifact-present"); return end
   end

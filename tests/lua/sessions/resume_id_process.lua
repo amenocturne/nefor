@@ -9,6 +9,8 @@ local factory = require("libs.sessions")
 local sessions = assert(factory.new { root = nefor.fs.data_root() .. "/sessions" })
 local boot_id = factory.new_resume_id()
 local session_id = assert(os.getenv("FIXTURE_SESSION_ID"))
+-- The saved rows start the log; nothing else may reach it first.
+assert(sessions.init_import(session_id, "boot", boot_id, function() end))
 
 function dispatch(log) ncp.dispatch(log) end
 runtime.install()
@@ -22,6 +24,7 @@ runtime.spawn(require("libs.tool-validator").build {
 })
 
 local loop = assert(require("libs.agentic-loop").new {
+  read_imported = true,
   resume_id = boot_id,
   current_session_id = sessions.current_id,
   cancel_workflow_request = function() error("unexpected workflow cancellation") end,
@@ -34,74 +37,18 @@ local loop = assert(require("libs.agentic-loop").new {
 loop.install()
 runtime.spawn(loop)
 
--- Exercise the counterexample at the current send boundary without expanding
--- reconstruction's production projection. Forward the saved end immediately
--- before the saved submit, exactly as a less selective importer would.
-local original_send = nefor.engine.send
-local injected = {}
-nefor.engine.send = function(payload, target)
-  local ev = event.decode { payload = payload }
-  if ev and ev.body.submission_id == "old-turn" then
-    local file = assert(io.open(nefor.fs.data_root() .. "/sessions/" .. sessions.current_id() .. ".jsonl", "r"))
-    for line in file:lines() do
-      local row = nefor.json.decode(line)
-      local saved = event.decode(row)
-      if saved and saved.body.fixture_stale_frame then
-        original_send(row.payload, row.target)
-      end
-    end
-    assert(file:close())
-  end
-  original_send(payload, target)
-  -- Put live traffic just after the first real chunk, before the next
-  -- continuation. Copy the full opening identity into a targeted lookalike.
-  if ev and ev.kind == protocol.replay_end.kind and not injected[ev.body.resume_id] then
-    local body = ev.body
-    injected[body.resume_id] = true
-    emit("sessions", "resume-fixture", protocol.replay_start {
-      session_id = body.session_id, producer_id = body.producer_id,
-      resume_id = body.resume_id, request_id = body.request_id, fixture_interchunk = true,
-    })
-    emit("sessions", nil, protocol.session_start {
-      session_id = body.session_id, producer_id = "different-producer", from_resume = true,
-      resume_id = "malformed-opening", request_id = false, fixture_malformed_opening = true,
-    })
-    -- Retired raw controls must be harmless even during a cold opening.
-    emit("fixture", nil, { kind = "sessions.resume_request", session_id = "inactive", request_id = "retired" })
-    emit("fixture", nil, { kind = "sessions.new_request", request_id = "retired" })
-    emit("fixture", nil, { kind = "action.request", id = "interchunk-action" })
-    emit("fixture", nil, protocol.flush_requested { request_id = "interchunk-flush" })
-  end
-end
-
-local live_reader = require("libs.sessions.replay").reader()
 local context_requests = 0
-local opening, historic, stale, completed = nil, 0, 0, 0
-local stale_frames, interchunk_flushes, retired = 0, 0, 0
+local opening, completed = nil, 0
 runtime.spawn {
   name = "resume-fixture",
   receive_msg = function(entry)
     local evt = event.decode(entry)
     if not evt then return end
     local kind, body = evt.kind, evt.body
-    local historical = live_reader(entry, evt.decoded)
-    if body.fixture_malformed_opening then
-      assert(not historical, "malformed opener was not live traffic")
-      return
-    end
-    if body.fixture_interchunk or body.id == "interchunk-action" or body.request_id == "interchunk-flush" then
-      assert(not historical, "inter-chunk traffic became historical: " .. kind)
-      if kind == protocol.flush_done.kind then
-        assert(not body.error)
-        interchunk_flushes = interchunk_flushes + 1
-      end
-    end
-    if body.fixture_stale_frame then
-      assert(historical, "saved end disturbed current replay")
-      stale_frames = stale_frames + 1
-    end
-    if body.submission_id == "old-turn" or body.id == "old-invoke" or kind == "fixture.history" then
-      assert(historical, "historic command became live")
+    -- Seeded rows never reach a plain subscriber, so nothing saved acts again.
+    if body.submission_id == "old-turn" or body.id == "old-invoke" or kind == "fixture.history"
+        or body.id == "historic" then
+      error("historic row became live: " .. kind)
     end
     assert(body.id ~= "stale-mode", "resume delivered historical mode authority")
     if kind == "conversation.context.request" then
@@ -111,22 +58,15 @@ runtime.spawn {
     elseif kind == "mag.load" or kind == "mag.build" or kind == "mag.execute" then
       error("historical input caused a graph effect: " .. kind)
     elseif kind == protocol.session_start.kind then
-      assert(body.from_resume and type(body.resume_id) == "string")
+      assert(body.from_resume and body.from_import and type(body.resume_id) == "string")
       assert(not opening and body.session_id == session_id and body.resume_id == boot_id)
       assert(body.request_id == "boot")
-      opening, historic, stale = body.resume_id, 0, 0
-    elseif kind == "chat.tool.permission_request" and body.id == "historic" then
-      historic = historic + 1
+      opening = body.resume_id
     elseif kind == protocol.resume_ended.kind then
-      if body.resume_id ~= opening then
-        stale = stale + 1
-        return
-      end
-      assert(stale == 1 and historic == 1 and body.replayed == 68)
-      assert(stale_frames == 2 * (completed + 1))
+      assert(body.resume_id == opening, "a saved marker from an earlier opening reached the bus")
+      assert(body.replayed == 70)
       completed = completed + 1
-      assert(retired == 2 and sessions.current_id() == session_id, "retired controls changed the opening")
-      assert(interchunk_flushes == completed, "lookalike hid inter-chunk flush")
+      assert(sessions.current_id() == session_id)
       local witness = assert(io.open(nefor.fs.data_root() .. "/openings", "a"))
       assert(witness:write(opening .. "\n"))
       assert(witness:close())
@@ -140,12 +80,8 @@ runtime.spawn {
       assert(witness:write("complete\n"))
       assert(witness:close())
       nefor.engine.shutdown { code = 0, reason = "resume fixture complete", grace_ms = 100 }
-    elseif body.request_id == "retired" then
-      assert(not historical and (kind == "sessions.resume_request" or kind == "sessions.new_request"))
-      retired = retired + 1
     elseif kind == "actor.handler_failed" or kind == protocol.transition_failed.kind then
       nefor.engine.shutdown { code = 1, reason = body.message, grace_ms = 100 }
     end
   end,
 }
-assert(sessions.init(session_id, "boot", boot_id))

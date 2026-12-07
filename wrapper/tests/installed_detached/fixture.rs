@@ -30,7 +30,7 @@ fn main() -> anyhow::Result<()> {
     if let Some(config) = &stock_config {
         let mut frontend = std::process::Command::new(path("FIXTURE_TUI")?);
         frontend
-            .args(["--private-channel", "--script"])
+            .arg("--script")
             .arg(config.join("chat/init.lua"))
             .arg("--lua-root")
             .arg(path("FIXTURE_RUNTIME")?.join("lua"))

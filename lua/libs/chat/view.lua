@@ -48,29 +48,9 @@ local function thinking_widget(state)
   }
 end
 
-local function format_bytes(bytes)
-  if bytes < 1024 then return string.format("%d B", bytes) end
-  if bytes < 1024 * 1024 then return string.format("%.1f KiB", bytes / 1024) end
-  if bytes < 1024 * 1024 * 1024 then return string.format("%.1f MiB", bytes / (1024 * 1024)) end
-  return string.format("%.1f GiB", bytes / (1024 * 1024 * 1024))
-end
-
 local function loading_widget(state)
-  local loading = state.resume_loading
-  if loading == nil then return nil end
-  local body
-  if loading.total == nil then
-    body = "[loading session…]"
-  else
-    local total = math.max(0, loading.total)
-    local replayed = math.min(math.max(0, loading.replayed or 0), total)
-    local percentage = total > 0 and replayed / total * 100 or 0
-    body = string.format(
-      "[loading session… bytes %s / %s · %.1f%%]",
-      format_bytes(replayed), format_bytes(total), percentage
-    )
-  end
-  return tui.text { content = body, style = STYLE.system, wrap = "none" }
+  if state.resume_loading == nil then return nil end
+  return tui.text { content = "[loading session…]", style = STYLE.system, wrap = "none" }
 end
 
 local function transcript_entries(state)
@@ -102,10 +82,9 @@ local function transcript(state, statusline)
   -- Welcome banner shows on a fresh surface only; the chat widget's
   -- `empty_view` slot accepts a fn returning the banner tree, which
   -- it stacks over an empty scrollable so scroll_position keeps
-  -- resolving. Replay-mode opt-out: between sessions.replay.start
-  -- and the first replayed conversation projection, the transcript is
-  -- briefly empty AND we're rebuilding. Painting the banner here
-  -- would flash the welcome copy in the middle of a resume.
+  -- resolving. Replay-mode opt-out: between a resume's session_start and
+  -- its resume_done the transcript is briefly empty AND we're rebuilding.
+  -- Painting the banner here would flash the welcome copy mid-resume.
   local empty_view
   if state.in_flight == nil and not state.pending and not state.replay_mode then
     empty_view = statusline.welcome_banner

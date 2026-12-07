@@ -1258,17 +1258,11 @@ fn verify_no_cold_tool_admission(
             "the trace must see the real read admission for {path}"
         );
     }
-    let mut replaying = false;
     for env in cold {
         let body = &env["body"];
         match body["kind"].as_str() {
-            Some("sessions.replay.start") if env["from"] == "sessions" => replaying = true,
-            Some("sessions.replay.end") if env["from"] == "sessions" => replaying = false,
             Some("tool-gate.tool.invoke") if target_path(body) => {
-                assert!(
-                    replaying && gates.contains(&&env),
-                    "cold gate row must be an exact original envelope inside the replay fence"
-                );
+                panic!("cold resume sent a saved gate row again: {env}");
             }
             Some("action.request") if body["operation"] == "read_file" => {
                 panic!(
@@ -2141,8 +2135,6 @@ nefor.bus.on_event("*", function(entry)
   local body = ok and type(env) == "table" and env.body
   if type(body) ~= "table" then return end
   if body.kind == "sessions.transition_failed" or body.kind == "sessions.resume_done"
-      or body.kind == "sessions.replay.start" or body.kind == "sessions.replay.progress"
-      or body.kind == "sessions.replay.end"
       or body.kind == "sessions.flush_request" or body.kind == "sessions.flush_done"
       or body.kind == "tool.result" or body.kind == "basic-tools.tool.invoke"
       or body.kind == "basic-tools.file.execute"
@@ -3012,11 +3004,9 @@ do
     if not ok or type(env) ~= "table" or type(env.body) ~= "table" then return end
     local kind = tostring(env.body.kind)
     if kind == "sessions.transition_failed" or kind == "sessions.session_start"
-        or kind == "sessions.session_end" or kind == "sessions.resume_loading"
-        or kind == "sessions.resume_done" or kind:match("^sessions%.replay%.")
+        or kind == "sessions.session_end" or kind == "sessions.resume_done"
         or kind == "sessions.flush_request" or kind == "sessions.flush_done"
-        or kind == "chat.input.submit" or kind:match("%.completion%.request$")
-        or env.replay == true then
+        or kind == "chat.input.submit" or kind:match("%.completion%.request$") then
       record(env.body)
     end
   end)
@@ -4947,12 +4937,10 @@ fn example_cold_import_supplies_context_to_first_fresh_mock_turn() {
             "sessions.session_start",
             json!({"session_id": id, "resume_id": "old", "from_resume": true}),
         ),
-        ("sessions.replay.start", json!({"resume_id": "old"})),
         (
             "sessions.resume_done",
             json!({"session_id": id, "resume_id": "old"}),
         ),
-        ("sessions.replay.end", json!({"resume_id": "old"})),
         (
             "sessions.transition_failed",
             json!({"resume_id": "older", "message": "historical failure"}),

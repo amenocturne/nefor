@@ -346,56 +346,31 @@ Structured message content remains the canonical stored value. A producer that o
 
 Dynamic provider compositions may supply `agentic_loop.configure { resolve_provider_readiness = function(provider) ... end }`. The resolver returns `{ status = "pending" }`, `{ status = "ready" }`, or `{ status = "failed", message = ... }` for the selected provider. Composition calls `agentic_loop.provider_readiness_changed(provider)` after changing that state. Accepted inputs remain queued while pending, terminal initialization failure settles them without invoking a provider, and the strict model snapshot is captured only at actual run admission. Cancellation/reset removes waiting input rather than retaining it in a readiness callback. Static compositions without a dynamic readiness resolver retain immediate snapshot admission. This barrier is distinct from process liveness below.
 
-An opening has a fresh `resume_id`. The session actor tags each cooperative
-chunk and its progress with that ID; readers follow the opening and chunk in
-their own delivery order. A saved end marker cannot close the current chunk.
-Live rows between chunks are still live, and the frontend remains in resume
-mode until the matching `sessions.resume_done`. The session writer appends
-live bus rows, not copies of reconstructed rows.
+An opening has a fresh `resume_id`. A resume reads the session file once and
+seeds its rows as the start of the log, marked `historical`: actors that fold
+history subscribe to them (`read_imported`), plugins never receive them, and
+the session writer never appends them again. The frontend remains in resume
+mode until the matching `sessions.resume_done`.
 
 For cold import, the recorder emits `session_start` with `from_import`
 only after `seed_log` succeeds. The gate uses that activation to associate
 seeded lead instruction observations with the opening. It stages those
-observations (or the observations from cooperative chunks) until the matching
+observations until the matching
 `resume_done`. A matching post-activation failure drops those marks and
 retires the gate's authority to record new lead observations for that session
 until another activation, including a retry of the same session. A session
 end discards pending marks; a failed acquisition does not retire an open
 replay. Restoring marks never rediscovers instruction files or emits notices.
 
-Cooperative `sessions.replay.start` may carry `source_producer_id` for
-image evidence. This identifies the original producer, not the live
-opening's `producer_id`. The session actor derives it from validated saved
-broadcast `session_start` events for the file's session, without replaying
-those controls. Frames do not straddle producer changes; several frames
-may name the same source. `libs.sessions.replay.reader()` returns this ID
-as its third value for broadcast step events inside a correlated frame.
-Missing or malformed source metadata leaves attribution unknown without
-changing replay classification. Only the matching replay end closes the
-frame, using the existing opening IDs. This metadata does not apply to
-live traffic or to exact originals inserted by `seed_log`.
+Conversation-manager and agentic-loop correlate image evidence per session:
+cold readers use the original saved starts to partition the seeded rows, and
+live rows use their own evidence. Across these partitions, canonical facts,
+accepted receipts, and occurrence uniqueness remain part of the same fold.
 
-Conversation-manager and agentic-loop both use that classification before
-correlating image evidence. A chunk end does not discard unfinished evidence
-from the same source; a source change or retirement of the opening does. Live
-rows between chunks use separate evidence, even when the producer IDs match.
-Cold readers use the original saved starts only to partition evidence. Across
-these partitions, canonical facts, accepted receipts, and occurrence uniqueness
-remain part of the same fold.
-
-Cooperative replay is not a full historical import. The reader projects the stored
-log for reconstruction. `engine.send` creates a new step-origin row with a new
-outer timestamp; `deliver` and `deliver_batch` go to a peer's stdin without
-appending to the canonical bus. NCP catch-up reconstructs only selected
-step-origin event routes, and native wrappers drop or translate history before
-it reaches the process. Replacing the projection needs an ordered original-row
-input for actor adapters (with opening provenance separate from row bytes),
-explicit state and effect handling by each recipient, and parity for live and
-late readers. The supervised example starts a fresh engine when switching
-sessions. Its private cold-open path can seed the validated original rows
-in the empty replacement log; it does not share the previous engine log or
-re-execute work from the saved prefix. CLI cold openings use the separate
-cooperative replay path.
+The supervised example starts a fresh engine when switching sessions. Both
+the TUI and the CLI open a saved session by seeding the validated original
+rows in the empty replacement log; they do not share the previous engine log
+or re-execute work from the saved prefix.
 
 Prompt-bearing frontends use `libs.startup-readiness` as a live-process barrier. A composition supplies `required_provider` as a function over the agentic loop's acknowledged model snapshot, so resume can change the required provider before activation completes. Only a current, non-replay `<provider>.hello` establishes provider liveness; persisted or reconstruction-authored `chat.model.set_ack` events describe selection and cannot release startup.
 

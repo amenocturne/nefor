@@ -77,7 +77,6 @@ informational; no code change is needed for that path. Paths are repo-relative.
 | `engine/tests/agentic_cli_mock_e2e.rs` | Keep and update: Use prepared Lua dependencies, current tool lists and persistent project-skill coverage. |
 | `engine/tests/compaction_process/init.lua` | Keep unchanged. |
 | `engine/tests/conversation_manager_test.rs` | Keep and update: Keep subsystem tests; delete source-text wiring checks (above). |
-| `engine/tests/cooperative_session_resume_integration.rs` | Keep unchanged. |
 | `executor/tests/instruction_files_test.rs` | Keep unchanged. |
 | `executor/tests/plugin_libs_test.rs` | Keep unchanged. |
 | `executor/tests/read_only_tools_test.rs` | Keep unchanged. |
@@ -99,7 +98,6 @@ informational; no code change is needed for that path. Paths are repo-relative.
 | `lua/core/ncp.lua` | Keep unchanged. |
 | `lua/libs/README.md` | Keep unchanged. |
 | `lua/libs/chat/at_path.lua` | Keep unchanged. |
-| `lua/libs/compositors/chat_bridge.lua` | Keep unchanged. |
 | `lua/libs/generic-provider/init.lua` | Keep unchanged. |
 | `lua/libs/generic-tool/init.lua` | Keep unchanged. |
 | `lua/libs/lead-workflow/init.lua` | Keep unchanged. |

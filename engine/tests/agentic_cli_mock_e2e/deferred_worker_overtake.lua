@@ -23,17 +23,17 @@ local function install(mag, gate)
   mag.to_plugin = function(envs)
     for _, env in ipairs(envs) do
       local b = env.body
-      if not env.replay and b.kind == "action.result" and b.id == action_id then
+      if b.kind == "action.result" and b.id == action_id then
         assert(not action_result and not released)
         action_result = env
         advance_child()
-      elseif not env.replay and env.from == gate and b.kind == "tool.result"
+      elseif env.from == gate and b.kind == "tool.result"
           and b.completion_delivery == "async" and b.id == worker_id then
         assert(not ack and not released)
         ack = env
         trace("hold", b.id)
         advance_child()
-      elseif not env.replay and b.kind == "mag.deferred_reply" and ack and b.id == ack.body.id then
+      elseif b.kind == "mag.deferred_reply" and ack and b.id == ack.body.id then
         trace("relay", b.id)
         to_mag({env, {
           type = "event", from = "overtake-fixture", ts = env.ts,

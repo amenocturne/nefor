@@ -53,7 +53,7 @@ local function request_result(ref, effects, timeout_ms)
 end
 
 local function live_change(msg, state)
-  if msg.kind ~= protocol.projection_delta.kind or msg.replay == true
+  if msg.kind ~= protocol.projection_delta.kind
       or (msg.session_id ~= nil and state.session_id ~= nil and msg.session_id ~= state.session_id)
       or type(msg.change) ~= "table" then return nil end
   local kind = msg.change.kind

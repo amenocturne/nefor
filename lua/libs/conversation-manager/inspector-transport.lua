@@ -100,7 +100,7 @@ function M.new(opts)
   end
 
   local function take_reply(env)
-    if env.from ~= "conversation-manager" or env.replay or not env.original_broadcast_step then return end
+    if env.from ~= "conversation-manager" or not env.original_broadcast_step then return end
     local slot = take("reply", env.body.token)
     return slot and slot.value
   end

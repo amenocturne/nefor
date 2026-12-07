@@ -123,9 +123,7 @@ pub fn launch_staging() -> Result<ExitCode> {
                 format!("resolving terminal frontend script {}", script.display())
             })?;
             let mut command = std::process::Command::new(root.join("bin/nefor-tui"));
-            command
-                .args(["--private-channel", "--script"])
-                .arg(resolved);
+            command.arg("--script").arg(resolved);
             Ok::<_, anyhow::Error>(command)
         })
         .transpose()?;

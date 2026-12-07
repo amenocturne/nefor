@@ -307,11 +307,6 @@ fn image_producer_cold_import_and_seeded_reconstruction() {
 }
 
 #[test]
-fn image_producer_cooperative_chunks() {
-    image_producer_scenario("cooperative");
-}
-
-#[test]
 fn image_producer_cold_fresh_append_can_reuse_pending_event_id() {
     image_producer_scenario("cold-fresh");
 }

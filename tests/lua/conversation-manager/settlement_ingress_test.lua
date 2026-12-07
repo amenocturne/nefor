@@ -101,10 +101,10 @@ start("error")()
 local err = fact("tool_error_recorded", { exchange_id = "error", allocation = "continuation",
   error_format = "prefixed", error = "bounded error payload: é" })
 prior = watermark()
-for _, which in ipairs({ "recorded", "live delta", "replay delta" }) do
+for _, which in ipairs({ "recorded", "live delta" }) do
   fail_frame = function(b)
     if which == "recorded" then return b.kind == protocol.fact_recorded.kind end
-    return b.kind == protocol.projection_delta.kind and (b.replay == true) == (which == "replay delta")
+    return b.kind == protocol.projection_delta.kind
   end
   local n = #emitted
   receive((stage(err)))

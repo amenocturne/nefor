@@ -113,19 +113,6 @@ do
 end
 
 -- ----------------------------------------------------------------
--- to_plugin: skips env.replay
--- ----------------------------------------------------------------
-do
-  _test.calls_clear()
-  local spec = actor.identity_spec("p", { "x" })
-  spec.to_plugin({
-    { type = "event", from = "other", ts = "t1", replay = true,
-      body = { kind = "anything" } },
-  })
-  assert_eq(#_test.calls(), 0, "replay envelopes are skipped")
-end
-
--- ----------------------------------------------------------------
 -- to_plugin: skips self-emissions
 -- ----------------------------------------------------------------
 do
@@ -152,7 +139,6 @@ do
   assert_eq(calls[1].target, "p", "delivered to p")
   local env = json.decode(calls[1].payload)
   assert_eq(env.from, "peer", "from preserved")
-  assert_eq(env.replay, nil, "replay field stripped (would not exist anyway)")
   assert_eq(env.body.kind, "tool.invoke", "body preserved")
 end
 
@@ -242,10 +228,7 @@ do
     } }
   end
   tui = { text = identity, column = identity }
-  require("libs.compositors.chat_bridge").spawn_spec({ "mock-tui" }).to_plugin({ report })
-  local delivery = _test.calls()[2]
-  assert_eq(delivery.target, "nefor-tui")
-  local body = json.decode(delivery.payload).body
+  local body = report.body
   local handlers = require("libs.chat.controller").default_handlers()
   local state, effects = handlers[body.kind](body, { entries = {}, pending = true, turn_started_at = 42 })
   assert_true(state.pending and state.turn_started_at == 42, "report does not settle a turn")
@@ -256,17 +239,17 @@ do
 
   reason = string.rep("x", 2047) .. "é"
   dispatch_kind("test.input")
-  local clipped = json.decode(_test.calls()[3].payload).body.message
+  local clipped = json.decode(_test.calls()[2].payload).body.message
   assert_eq(clipped, string.rep("x", 2047) .. "… (see engine log)")
   assert_eq(logs[4].error, reason, "log retains unclipped error")
 
   reason = "bad byte: " .. string.char(255)
   dispatch_kind("test.input")
-  assert_eq(json.decode(_test.calls()[4].payload).body.message, "bad byte: … (see engine log)")
+  assert_eq(json.decode(_test.calls()[3].payload).body.message, "bad byte: … (see engine log)")
   assert_eq(logs[5].error, reason)
 
   failed_delivery(2, { report_correlation, report_correlation })
-  assert_eq(#_test.calls(), 4, "a complete batch of reports is log-only")
+  assert_eq(#_test.calls(), 3, "a complete batch of reports is log-only")
   local unrelated = { kind = "tool.invoke" }
   for _, case in ipairs({
     { count = 1, correlations = { unrelated }, label = "unrelated" },

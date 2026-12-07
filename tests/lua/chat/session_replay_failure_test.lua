@@ -51,7 +51,7 @@ local ended = apply("session_end", old_end, pending)
 assert(ended.session_producer_id == nil and ended.pending_session_transition == pending.pending_session_transition)
 assert(apply("session_end", old_end, ended) == ended)
 local accepted = apply("session_start", opening, ended)
-assert(accepted.session_id == "selected" and accepted.resume_loading.replayed == 0)
+assert(accepted.session_id == "selected" and accepted.resume_loading)
 assert(accepted.pending_session_transition == nil)
 assert(apply("session_start", opening, accepted) == accepted)
 assert(apply("session_end", old_end, accepted) == accepted)
@@ -61,45 +61,29 @@ for _, mismatch in ipairs {
   { session_id = false }, { session_id = "other" }, { producer_id = false }, { producer_id = "other" },
   { request_id = false }, { request_id = "other" }, { resume_id = false }, { resume_id = "other" },
 } do
-  for _, kind in ipairs { "resume_loading", "replay.start", "replay.progress", "resume_done", "transition_failed" } do
+  for _, kind in ipairs { "resume_done", "transition_failed" } do
     local msg = with(mismatch)
     msg.replayed, msg.operation, msg.message = 99, "resume", "stale"
     assert(apply(kind, msg, accepted) == accepted, kind)
   end
 end
-local chunk = apply("replay.start", opening, accepted)
-assert(chunk.replay_chunk_active and chunk.resume_loading.total == 100)
-assert(apply("replay.start", opening, chunk) == chunk)
-assert(apply("replay.end", with { request_id = false }, chunk) == chunk)
-assert(apply("replay.end", with { producer_id = "other" }, chunk) == chunk)
-assert(apply("resume_done", opening, chunk) == chunk)
 local mode = handlers["tool-gate.mode_changed"]
-assert(mode({ mode = "auto" }, chunk) == chunk)
-local gap = apply("replay.end", opening, chunk)
-assert(gap.replay_mode and not gap.replay_chunk_active)
-assert(mode({ mode = "auto" }, gap).gate_mode == "auto", "live gate traffic between chunks still works")
-local progress = apply("replay.progress", with { replayed = 50, total = 100 }, gap)
-assert(progress.resume_loading.replayed == 50 and progress.resume_loading.total == 100)
-assert(apply("replay.progress", with { replayed = 2 }, progress).resume_loading.replayed == 50)
-assert(apply("resume_loading", opening, progress).resume_loading.replayed == 50)
-local failed = apply("transition_failed", with { operation = "resume", message = "reader failed" }, progress)
+assert(mode({ mode = "auto" }, accepted).gate_mode == "auto", "live gate traffic during an opening still works")
+local failed = apply("transition_failed", with { operation = "resume", message = "reader failed" }, accepted)
 assert(failed.session_id == "selected" and not failed.resume_loading and not failed.replay_mode and not failed.resume_opening)
 assert(#failed.entries == 1 and failed.entries[1].kind == "error")
 assert(failed.entries[1].title == "Session switch failed" and failed.entries[1].message == "reader failed")
 
-local second = apply("replay.start", opening, progress)
-assert(second.replay_chunk_active and second.resume_loading.replayed == 50)
-local done = apply("resume_done", opening, apply("replay.end", opening, second))
+local done = apply("resume_done", opening, accepted)
 assert(not done.resume_loading and not done.replay_mode and not done.resume_opening)
 assert(apply("resume_done", opening, done) == done)
-assert(apply("replay.start", opening, done) == done)
 local final = apply("session_end", opening, done)
 assert(final.session_producer_id == nil, "active end is independent of the completed opening")
 
 -- Cold startup can offer a correlated opening before the UI requested anything.
 local cold = apply("session_start", opening, initial)
 assert(cold.resume_loading and cold.replay_mode)
-assert(apply("resume_done", opening, cold).resume_loading == nil, "seeded import need not have chunks")
+assert(apply("resume_done", opening, cold).resume_loading == nil)
 local cold_failed = apply("transition_failed", with { operation = "resume", message = "reader failed" }, cold)
 assert(cold_failed.session_id == "selected" and not cold_failed.resume_loading and not cold_failed.replay_mode)
 assert(cold_failed.entries[1].message == "reader failed")

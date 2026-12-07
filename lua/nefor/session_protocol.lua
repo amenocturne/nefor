@@ -1,13 +1,10 @@
--- The existing session replay frames and final resume marker are distinct.
--- In particular, replay_end closes only a chunk of the matching opening. Only resume_ended
--- with the actor's current resume_id finishes reconstruction. session_start
--- carries that same id. Its from_import flag binds a successfully seeded
--- historical prefix to this opening, rather than to an ordinary framed resume.
+-- A resume seeds the saved rows as the start of the log; resume_ended with
+-- the actor's current resume_id marks the end of them. session_start carries
+-- that same id, and its from_import flag binds the seeded prefix to this
+-- opening.
 local message = require("nefor.message_type").new
 
 return {
-  replay_start = message("sessions.replay.start"),
-  replay_end = message("sessions.replay.end"),
   resume_ended = message("sessions.resume_done"),
   flush_requested = message("sessions.flush_request"),
   flush_done = message("sessions.flush_done"),
@@ -20,6 +17,4 @@ return {
   session_end = message("sessions.session_end"),
   transition_failed = message("sessions.transition_failed"),
   persistence_failed = message("sessions.persistence_failed"),
-  resume_loading = message("sessions.resume_loading"),
-  replay_progress = message("sessions.replay.progress"),
 }

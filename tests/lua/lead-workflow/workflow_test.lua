@@ -3027,12 +3027,6 @@ for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
     "the detached notice does not settle the active turn")
   check_queued_input()
 
-  local control = { session_id = "saved", producer_id = "sessions-producer", resume_id = "opening" }
-  local loading = chat["sessions.session_start"]({ session_id = control.session_id,
-    producer_id = control.producer_id, resume_id = control.resume_id, from_resume = true }, state)
-  local replaying = chat["sessions.replay.start"](control, loading)
-  assert_true(replaying.replay_chunk_active, "the fixture opens a real replay chunk")
-  assert_eq(chat[notice.kind](notice, replaying), replaying, "live notice is not duplicated on replay")
 
   delta { kind = "message_started", turn_id = "lead-turn",
     message = { id = "answer", turn_id = "lead-turn", role = "assistant" } }
@@ -4347,22 +4341,27 @@ do
   relay_completion = original_relay
 end
 
--- Exercise replay admission and retention independently of the live registry.
+-- Exercise import admission and retention independently of the live registry.
 do
-  local replay = require("libs.sessions.replay")
-  local history = replay.reader()
-  local fold = require("libs.lead-workflow.terminal-history").new(2,
-    function() return "result" end)
+  local new_fold = function()
+    return require("libs.lead-workflow.terminal-history").new(2, function() return "result" end)
+  end
+  local fold = new_fold()
+  local seeding = false
   local function event(from, kind, body, target, origin)
     body.kind = kind
-    local entry = { origin = origin or "step", target = target }
+    local entry = { origin = origin or "step", target = target, historical = seeding or nil }
     local env = { type = "event", from = from, body = body }
-    fold.observe(entry, env, history(entry, env))
+    fold.observe(entry, env)
   end
-  local function frame(kind, resume_id, request_id, source)
+  local function frame(kind, resume_id, request_id)
     event("sessions", kind, { session_id = "session", producer_id = "new", from_resume = true,
-      resume_id = resume_id, request_id = request_id, source_producer_id = source,
+      from_import = true, resume_id = resume_id, request_id = request_id,
       operation = "resume", message = "rejected" })
+  end
+  -- The saved start of the engine that wrote the seeded rows.
+  local function saved_start()
+    event("sessions", "sessions.session_start", { session_id = "session", producer_id = "old" })
   end
   local function issue(id, from, session_id)
     event(from or "lead-workflow", "mag.execute", { id = id, run_id = id, run_name = id,
@@ -4390,18 +4389,22 @@ do
     return fold.recent("session", live_count or 0)
   end
 
-  frame("sessions.session_start", "reject", "r")
-  frame("sessions.replay.start", "reject", "r", "old")
+  seeding = true
+  saved_start()
   dispatch("mag-run-rejected")
   terminal("mag-run-rejected", "completed")
+  seeding = false
+  frame("sessions.session_start", "reject", "r")
   frame("sessions.resume_done", "reject", "wrong-request")
   assert_eq(#recent(), 0, "an uncorrelated end cannot adopt staged metadata")
-  frame("sessions.transition_failed", "reject", "r") -- while still inside the chunk
+  frame("sessions.transition_failed", "reject", "r")
   frame("sessions.resume_done", "reject", "r")
   assert_eq(#recent(), 0, "a rejected opening cannot publish its terminal rows")
 
-  frame("sessions.session_start", "resume", "r")
-  frame("sessions.replay.start", "resume", "r", "old")
+  -- Another engine, another import.
+  fold = new_fold()
+  seeding = true
+  saved_start()
   local first, second = "mag-run-first", "mag-run-second"
   local impostor = { { path = { "not-admitted" }, members = {} } }
   issue(first)
@@ -4430,18 +4433,14 @@ do
   terminal("mag-run-first", "killed", nil, "targeted")
   terminal("mag-run-first", "killed", nil, nil, "mag")
   terminal("mag-run-first", "killed", nil, nil, nil, "mag-run-second")
-  frame("sessions.replay.end", "resume", "r")
-  frame("sessions.replay.start", "resume", "r", "wrong-producer")
-  terminal("mag-run-first", "killed")
-  frame("sessions.replay.end", "resume", "r")
-  frame("sessions.replay.start", "resume", "r", "old")
   terminal("mag-run-second", "failed")
   terminal("mag-run-first", "completed")
   dispatch("mag-run-third") -- evicted duplicates do not reacquire a slot
   terminal("mag-run-third", "completed")
   terminal("mag-run-first", "killed")
-  frame("sessions.replay.end", "resume", "r")
-  assert_eq(#recent(), 0, "a completed chunk is not an accepted opening")
+  seeding = false
+  assert_eq(#recent(), 0, "seeded rows alone are not an accepted opening")
+  frame("sessions.session_start", "resume", "r")
   frame("sessions.resume_done", "resume", "r")
   local rows = recent()
   assert_eq(#rows, 2, "bound counts distinct terminal runs only")

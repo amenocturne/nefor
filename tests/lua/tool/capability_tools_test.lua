@@ -151,21 +151,14 @@ for _, spec in ipairs({ basic, worktree }) do
   spec.from_plugin({ { body = { kind = spec.name .. ".hello" } } })
 end
 
-local function replay_control(kind, from_resume)
-  return raw("sessions", { kind = "sessions." .. kind, from_resume = from_resume,
-    session_id = "s", producer_id = "p", resume_id = "r" })
-end
-
--- Replayed hello and replayed invocations are inert.
+-- Seeded (historical) invocations and pre-attachment invocations are inert.
 local before = #sent
-basic.to_plugin({ { type = "event", from = "tool-gate", body = { kind = "tool-gate.hello" }, replay = true } })
-basic.receive_msg(replay_control("session_start", true))
-basic.receive_msg(replay_control("replay.start"))
-invoke(basic, "replayed", "read_file", { path = "x" })
-basic.receive_msg(replay_control("replay.end"))
+local seeded = raw("tool-gate", { kind = "basic-tools.tool.invoke", id = "seeded", name = "read_file", args = { path = "x" } })
+seeded.historical = true
+basic.receive_msg(seeded)
 routed(basic, { kind = "basic-tools.tool.invoke", id = "pre-attach", name = "read_file", args = { path = "x" } }, true)
-eq(#sent, before, "replayed traffic emits nothing")
-eq(#delivered, 0, "replayed traffic delivers nothing")
+eq(#sent, before, "seeded traffic emits nothing")
+eq(#delivered, 0, "seeded traffic delivers nothing")
 
 -- Invalid arguments are rejected in Lua before any capability request.
 invoke(basic, "bad-1", "read_file", { path = "x", max_bytes = 20000 })
@@ -290,10 +283,10 @@ do
   end
   local dup_before = #delivered
   local open = caller_request("first", "shared", "git_worktree_open", { repository = "/r", path = "/p", branch = "" })
-  actions.receive_msg(replay_control("session_start", true), true)
-  actions.receive_msg(replay_control("replay.start"), true)
-  actions.receive_msg(open)
-  actions.receive_msg(replay_control("replay.end"))
+  local seeded_open = raw("first", action.request { executor = actions.name, id = "shared",
+    operation = "git_worktree_open", args = { repository = "/r", path = "/p", branch = "" } })
+  seeded_open.historical = true
+  actions.receive_msg(seeded_open)
   actions.receive_msg(open, true)
   eq(#delivered, dup_before, "historical worktree requests are inert")
   actions.receive_msg(open)
@@ -883,19 +876,18 @@ do
       producer_id = "new-opening", resume_id = "r" }))
   end
   session(protocol.session_start.kind)
-  session(protocol.replay_start.kind)
   local delivery_failed = raw("engine", { kind = require("nefor.ncp_protocol").delivery_failed.kind,
     peer = "mag", error_kind = "unavailable" })
+  delivery_failed.historical = true
   source.receive_msg(delivery_failed)
-  eq(#invokes, 2, "replayed diagnostic cannot discard the current write")
+  eq(#invokes, 2, "a seeded diagnostic cannot discard the current write")
   local probe = stage.reserve("live-read-after-replay", "read_file")
-  eq(type(probe), "table", "replayed diagnostic cannot disconnect current private reads")
+  eq(type(probe), "table", "a seeded diagnostic cannot disconnect current private reads")
   stage.cancel(probe)
   stage.close_wire()
   local engine_loss = raw("engine", { kind = "engine.plugin_process_terminated", plugin = "mag" })
   engine_loss.origin = "engine"
-  source.receive_msg(engine_loss) -- current engine loss still applies inside a replay chunk
-  session(protocol.replay_end.kind)
+  source.receive_msg(engine_loss)
   source.receive_msg(engine_loss)
   source.from_plugin { { body = { kind = "capability.result", id = invokes[1].id, output = "late-result" } } }
   source.from_plugin { { body = { kind = "basic-tools.write.prepared", id = "write-assess",

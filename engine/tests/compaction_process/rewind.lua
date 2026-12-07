@@ -12,11 +12,22 @@ local writer = service:writer()
 local equal = require("libs.conversation-manager.domain").equal
 local history_path = require("nefor.history_path")
 local sessions = assert(require("libs.sessions").new { root = DIR .. "/sessions" })
-actor.spawn(require("libs.conversation-manager.runtime").build { service = service })
+local resumed = os.getenv("COMPACTION_TEST_PHASE") == "resume"
+local runtime = require("libs.conversation-manager.runtime")
+-- The resumed phase seeds the saved session before anything reaches the log
+-- and opens it once the mock is ready.
+local witness, activate_opening
+local resume_id = resumed and require("libs.sessions").new_resume_id() or nil
+if resumed then
+  local file = assert(io.open(DIR .. "/result.json", "r"))
+  witness = json.decode(file:read("*a")); file:close()
+  assert(sessions.init_import(witness.session_id, nil, resume_id, runtime.validate_import, nil,
+    function(activate) activate_opening = activate end))
+end
+actor.spawn(runtime.build { service = service, read_imported = resumed or nil, resume_id = resume_id })
 actor.spawn(sessions)
 actor.spawn(actor.identity_spec("fixture-mock", { BIN .. "/mock-plugin", "--script", DIR .. "/provider.lua", "--lua-root", ROOT .. "/lua" }))
 
-local resumed = os.getenv("COMPACTION_TEST_PHASE") == "resume"
 local function emit(body) emit_as("rewind-fixture", nil, body) end
 local function append(id, kind, fact)
   fact.event_id, fact.kind, fact.conversation_id = id, kind, "rewind"
@@ -40,21 +51,13 @@ local function assert_message(c, id, path, text)
   assert(equal(message.history_id, path) and message.status == "completed", id)
   assert(#message.chunks == 1 and message.chunks[1].data == text, id)
 end
-local witness, request
-local resume_done = false
+local request
 local publication = {}
 local max_frame_bytes = 0
 local function assert_rewound()
   local c = assert(writer:owned("rewind"))
   assert(equal(c.head, witness.retained_head) and c.last_sequence == witness.sequence)
   assert(writer:stats().event_ids == witness.event_ids)
-end
-local function edit_after_replay()
-  -- resume_done can be queued before the final regenerated delta.
-  if not resume_done or not witness.replay_delta_bytes then return end
-  assert(table.concat(publication, ",") == "fact,delta")
-  assert_rewound()
-  prompt("edited", "edited prompt")
 end
 local function observe(entry)
   max_frame_bytes = math.max(max_frame_bytes, #entry.payload + 1)
@@ -63,7 +66,7 @@ local function observe(entry)
   assert(kind ~= "ncp.delivery_failed" and kind ~= "conversation-manager.diagnostic"
     and kind ~= "conversation.fact.rejected", tostring(body.code or kind))
   if kind == "rewind-fixture.ready" then
-    assert(sessions.init(witness and witness.session_id))
+    if resumed then activate_opening() else assert(sessions.init()) end
   elseif kind == "sessions.session_start" and not resumed then
     emit { kind = "chat.input.submit", text = "open synthetic session" }
     append("open", "created", { provenance = { session = body.session_id, purpose = "lead" } })
@@ -91,11 +94,10 @@ local function observe(entry)
   elseif kind == "conversation.projection.delta" and body.change.kind == "rewind_committed" then
     local change = body.change
     assert(body.conversation_id == "rewind" and body.sequence == witness.sequence)
-    assert((body.replay == true) == resumed)
+    assert(not resumed, "a resume does not project imported facts again")
     assert(equal(change, { kind = "rewind_committed" }), "rewind delta must only mark the commit")
     publication[#publication + 1] = "delta"
-    witness[resumed and "replay_delta_bytes" or "live_delta_bytes"] = #entry.payload + 1
-    if resumed then edit_after_replay() end
+    witness.live_delta_bytes = #entry.payload + 1
   elseif kind == "conversation.rewind.committed" then
     assert(not resumed and body.request_id == "attempt" and body.conversation_id == "rewind")
     assert(body.sequence == witness.sequence)
@@ -118,16 +120,16 @@ local function observe(entry)
     finish(witness)
   elseif kind == "sessions.resume_done" then
     assert(resumed and body.session_id == witness.session_id)
-    resume_done = true
-    edit_after_replay()
-  elseif resumed and kind == "conversation.projection.delta" and not body.replay
+    assert_rewound()
+    prompt("edited", "edited prompt")
+  elseif resumed and kind == "conversation.projection.delta"
       and body.change.kind == "message_completed" then
     local change = body.change
     assert((change.completed_text_message ~= nil) ~= (change.message ~= nil), "expected one completion variant")
     local message = change.completed_text_message or change.message
     if message.id ~= "edited" then return end
     assert(body.sequence == witness.sequence + 3)
-    assert(table.concat(publication, ",") == "fact,delta")
+    assert(#publication == 0)
     local c = assert(writer:owned("rewind"))
     assert(c.last_sequence == witness.sequence + 3)
     assert(#c.messages == large_count + 3)
@@ -150,7 +152,4 @@ actor.spawn { name = "rewind-fixture", receive_msg = function(entry)
   local ok, err = pcall(observe, entry)
   if not ok then nefor.engine.shutdown { code = 1, grace_ms = 1000, reason = tostring(err) }; error(err) end
 end }
-if resumed then
-  local file = assert(io.open(DIR .. "/result.json", "r"))
-  witness = json.decode(file:read("*a")); file:close()
-end
+

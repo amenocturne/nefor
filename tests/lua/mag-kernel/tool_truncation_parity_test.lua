@@ -41,8 +41,7 @@ local function continuation_request(results, label, history, following)
     end,
   }
   local manager = runtime.build {
-    service = service, now = now, replay_active = function() return false end,
-    emit = function(payload)
+    service = service, now = now,    emit = function(payload)
       local event = json.decode(payload)
       if event.body.kind == conversation_protocol.fact_recorded.kind then
         facts[#facts + 1] = event.body.event

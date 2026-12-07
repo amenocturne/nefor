@@ -90,7 +90,7 @@ local function stable(value, seen)
     -- The separate replay frame is exercised by the session replay Lua test.
     if key ~= "version" and key ~= "v"
         and key ~= "raw_selector" and key ~= "raw_number"
-        and key ~= "replay_chunk_active" and key ~= "resume_id" then
+        and key ~= "resume_id" then
       parts[#parts + 1] = stable(key, seen) .. "=" .. stable(value[key], seen)
     end
   end

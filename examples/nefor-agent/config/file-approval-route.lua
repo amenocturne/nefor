@@ -45,20 +45,10 @@ function M.predicate(gate, source)
   end
 end
 
-function M.dispatch(route, after_dispatch, receipts)
+function M.dispatch(route, after_dispatch)
   local ncp = require("core.ncp")
-  local selected = route
-  if receipts then
-    selected = function(env, peer, origin, index)
-      local allowed, scope = route(env, peer, origin)
-      if allowed and peer == "nefor-tui" and (origin == "step" or origin == "attach") then
-        receipts.select(env, origin, index)
-      end
-      return allowed, scope
-    end
-  end
   return function(log)
-    ncp.dispatch(log, selected, receipts ~= nil)
+    ncp.dispatch(log, route)
     if after_dispatch then after_dispatch(log) end
   end
 end

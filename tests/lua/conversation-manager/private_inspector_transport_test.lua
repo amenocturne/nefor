@@ -16,7 +16,29 @@ local transport = factory.new {
   mint = function() serial = serial + 1; return "token" .. serial end,
   check_frame = function(frame) return not reject_frame or json.decode(frame).body.text == nil end,
 }
-local bridge = require("libs.compositors.chat_bridge").spawn_spec({ "unused" }, transport)
+-- The frontend's wrapper: requests go to the transport, replies come back
+-- from it, session controls tell it which opening is live.
+local bridge = {
+  from_plugin = function(envs)
+    for _, e in ipairs(envs) do
+      if type(e.body) == "table" and not transport.publish_request(e) then
+        queue(json.encode { type = "event", from = e.from or "nefor-tui", ts = "at", body = e.body })
+      end
+    end
+  end,
+  to_plugin = function(envs)
+    for _, e in ipairs(envs) do
+      local kind = type(e.body) == "table" and e.body.kind
+      if kind == protocol.inspector_reply_pending.kind then
+        local wire = transport.take_reply(e)
+        if wire then nefor.engine.deliver("nefor-tui", wire) end
+      elseif kind ~= protocol.inspector_request_pending.kind and e.from ~= "nefor-tui" then
+        if e.session_control then transport.lifecycle(e.session_control, e.body) end
+        nefor.engine.deliver("nefor-tui", json.encode { type = e.type, from = e.from, ts = e.ts, body = e.body })
+      end
+    end
+  end,
+}
 local ordinary = { session_id = "same-session", producer_id = "first-open" }
 local function control(msg, opening)
   bridge.to_plugin { { type = "event", from = "sessions", ts = "at", body = msg(opening),
@@ -56,9 +78,6 @@ local incoming, scope = request("first", ordinary)
 assert(incoming.request_id == "first" and scope)
 local pending = reply(incoming, scope, "private café tool text")
 local delta = { type = "event", from = "conversation-manager", ts = "at", body = protocol.projection_delta { sequence = 12 } }
-local replayed = require("nefor.json_copy").copy(pending)
-replayed.replay = true
-bridge.to_plugin { replayed }
 assert(#socket == 1 and transport.pending_count() == 1)
 bridge.to_plugin { delta, pending, pending }
 assert(#socket == 3 and socket[2].body.kind == protocol.projection_delta.kind

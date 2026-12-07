@@ -52,7 +52,6 @@ end
 local service = require("libs.conversation-manager.service").new()
 local manager = require("libs.conversation-manager.runtime").build({
   service=service, json=nefor.json, now=function() return "t" end,
-  replay_active=function()return false end,
   emit=function(payload)
     local body=nefor.json.decode(payload).body
     __emitted[#__emitted+1]=body

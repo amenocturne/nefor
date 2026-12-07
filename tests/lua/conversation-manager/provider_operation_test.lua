@@ -92,9 +92,8 @@ assert(sent[1].checkpoint.artifact == "opaque scalar" and sent[1].epoch_id == "e
 assert(sent[2].kind == "conversation.context.compact.cleanup_failed" and sent[2].resource_id == "temporary:r")
 spec.to_plugin({env}); assert(#delivered == 2, "settled duplicate is inert")
 cleanup_failure = false; sent, delivered = {}, {}
-env = pending("cancel"); env.replay = true
-spec.to_plugin({env}); assert(#delivered == 0)
-env.replay = nil; spec.to_plugin({env}); assert(#delivered == 2 and lowered_tail == nil)
+env = pending("cancel")
+spec.to_plugin({env}); assert(#delivered == 2 and lowered_tail == nil)
 spec.to_plugin({{from = "consumer", body = {kind = "conversation.context.compact.cancel", request_id = "cancel", conversation_id = "foreign"}}})
 assert(#sent == 0 and #delivered == 2)
 spec.to_plugin({{from = "consumer", body = {kind = "conversation.context.compact.cancel", request_id = "cancel", conversation_id = "c"}}})

@@ -71,8 +71,6 @@ pending(one)
 local detach = assert(broker.watch_feedback(owner, {one.result_event_id,one.message_event_id}, observer.observe, observer.fallback))
 assert(not broker.watch_feedback(owner, {one.result_event_id}, observer.observe, observer.fallback))
 broker.event("wrong-source", receipt(one,"result",11))
-local replay = receipt(one,"result",11); replay.replay = true
-broker.event("conversation-manager", replay)
 assert(accepts == 1 and falls == 6)
 broker.event("conversation-manager",receipt(one,"result",11))
 broker.event("conversation-manager",receipt(one,"message",12))

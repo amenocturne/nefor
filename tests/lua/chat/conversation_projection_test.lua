@@ -501,7 +501,7 @@ do
     local rewind_actions
     rewind_state, rewind_actions = projection.reduce(rewind_state, {
       kind = "conversation.projection.delta", conversation_id = "rewind", sequence = rewind_sequence,
-      replay = replay, change = { kind = "rewind_committed" },
+      change = { kind = "rewind_committed" },
     })
     eq(rewind_state.pending_edit.text, "second\nline")
     eq(#rewind_state.user_prompts, 1)
@@ -537,7 +537,7 @@ do
     if replay then
       rewind_state, rewind_actions = projection.reduce(rewind_state, {
         kind = "conversation.projection.delta", conversation_id = "rewind", sequence = sequence,
-        replay = true, change = { kind = "message_started", message = {
+        change = { kind = "message_started", message = {
           id = "u2-replacement", history_id = { 1, 1, 2 }, role = "user",
         } },
       })

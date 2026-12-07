@@ -35,7 +35,7 @@ local M = {}
 --
 -- ## to_plugin (bus → binary)
 --
---   * Skip self-emissions and envelopes flagged `env.replay`.
+--   * Skip self-emissions.
 --   * On private `<gate>.tools.advertise`: record internal tool context
 --     metadata before forwarding it to the binary.
 --   * On outbound `<gate>.tool.invoke`: derive normalized folders via
@@ -57,7 +57,6 @@ function M.gate_spec(gate_name, command, opts)
   local active_session, retired_session_id
   local seeded_memory = {}
   local pending_memory
-  local history = replay.reader()
   local git = opts.instruction_actions and require("libs.instruction-files.git-root").new {
     caller = gate_name, actions = opts.instruction_actions,
   }
@@ -85,7 +84,7 @@ function M.gate_spec(gate_name, command, opts)
     local decoded = event.decode(entry)
     if not decoded then return end
     local env, body = decoded.decoded, decoded.body
-    local historical = history(entry, env)
+    local historical = entry.historical
     local control = replay.bus_control(entry, env)
     if not historical and control == session_protocol.session_start.kind then
       active_session, retired_session_id = body, nil
@@ -109,8 +108,7 @@ function M.gate_spec(gate_name, command, opts)
       active_session, pending_memory, retired_session_id = nil, nil, body.session_id
     elseif historical and replay.broadcast_step(entry) and env.type == "event" and env.from == gate_name
         and body.kind == tool_protocol.instruction_memory_recorded.kind and type(body.session_id) == "string" then
-      local records = entry.historical and seeded_memory or (pending_memory and pending_memory.records)
-      if records then records[#records + 1] = body end
+      seeded_memory[#seeded_memory + 1] = body
     end
   end
   local translator = gate_lib.translator(gate_name)
@@ -277,7 +275,7 @@ function M.gate_spec(gate_name, command, opts)
 
   local function to_plugin(envs)
     for _, env in ipairs(envs) do
-      if not env.replay and env.from ~= gate_name
+      if env.from ~= gate_name
           and not (type(env.body) == "table" and action_protocol.is_transport(env.body.kind)) then
         if git then
           last = last + 1
@@ -341,7 +339,6 @@ function M.capability_tools_spec(opts)
   local by_action, by_call, private_calls = {}, {}, {}
   local private = opts.private_ordered_read_replies and opts.ordered_file_approval
     and actions.private_reply_binding(envelope.next_id(name .. "-private-read-source"))
-  local history = replay.reader()
   local function detach(call)
     local id = by_call[call.id]
     if not id then return end
@@ -472,11 +469,7 @@ function M.capability_tools_spec(opts)
     local ev = event.decode(entry)
     if not ev or ev.decoded.type ~= "event" then return end
     local body, from = ev.body, ev.decoded.from
-    local in_history = history(entry, ev.decoded)
-    -- Saved step diagnostics are replayed in frames, not necessarily marked
-    -- historical. Current Engine lifecycle facts still settle in bus order
-    -- even if they arrive while the session reader has a replay frame open.
-    if before_attachment or entry.historical or (entry.origin == "step" and in_history) then return end
+    if before_attachment or entry.historical then return end
     if result_transport and entry.target == nil and from == "engine" then
       if (entry.origin == "engine" and body.plugin == "mag"
           and (body.kind == engine_protocol.plugin_transport_failed.kind
@@ -586,7 +579,7 @@ function M.capability_tools_spec(opts)
   -- Only discovery belongs there; raw live commands run in bus order above.
   local function to_plugin(envs)
     for _, env in ipairs(envs) do
-      if not env.replay and env.from == gate and type(env.body) == "table"
+      if env.from == gate and type(env.body) == "table"
           and env.body.kind == gate .. ".hello" then
         source.advertise(gate)
       end

@@ -26,8 +26,7 @@ local function fixture(with_sibling)
   -- widget host are fixtures. Do not select the MAG conversation as lead chat.
   local manager = runtime.build {
     service = require("libs.conversation-manager.service").new(),
-    now = function() return "t" end, replay_active = function() return false end,
-    emit = function(payload)
+    now = function() return "t" end,    emit = function(payload)
       local body = json.decode(payload).body
       assert(body.kind ~= protocol.fact_rejected.kind, payload)
       if bus then

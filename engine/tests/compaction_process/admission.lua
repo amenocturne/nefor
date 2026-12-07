@@ -13,7 +13,6 @@ local function submit(id) emit { kind = "chat.input.submit", submission_id = id,
 local function compact() emit { kind = "chat.compaction.request", trigger = "manual" } end
 local function image_admission(reader, sessions)
   local phase = os.getenv("COMPACTION_TEST_PHASE")
-  local resuming = phase == "resume"
   local conversation_id, session_id = "image-conversation", nil
   local tool_id = "image-result"
   -- Base64 size for a 4 MiB read_image payload: even three copies exceed 16 MiB.
@@ -50,8 +49,7 @@ local function image_admission(reader, sessions)
   actor.spawn { name = "image-admission-driver", receive_msg = function(entry)
     local env = nefor.json.decode(entry.payload)
     local b = env.body
-    -- One evidence lane per process phase. In the resume phase it also folds
-    -- the replayed rows, which is enough for this driver's single image.
+    -- One evidence lane for this driver's single image.
     live_lane = live_lane or { requests = {}, routes = {}, actions = {}, pending = {} }
     local source_occurrence = occurrences:observe(live_lane, b, env.from)
     if source_occurrence and not b.fact.sequence then canonical = #entry.payload + 1 end
@@ -61,7 +59,7 @@ local function image_admission(reader, sessions)
     end
     if b.kind == "sessions.session_start" then
       session_id = b.session_id
-      if not resuming then seed() end
+      seed()
     elseif b.kind == "conversation.fact.recorded" and b.event.event_id == "media" then
       assert(b.event.result.data == nil and #entry.payload < 4096)
       assert(assert(occurrences:resolve(live_lane, b)).result.data == data)
@@ -69,24 +67,22 @@ local function image_admission(reader, sessions)
       if b.change.kind == "tool_result_recorded" then
         settlement = #entry.payload + 1
       elseif b.change.kind == "message_completed" and b.change.message.id == tool_id then
-        assert((b.replay == true) == resuming)
         completion = #entry.payload + 1
         for _, message in ipairs({ b.change.message, b.change.context_messages[1] }) do
           assert(message.content == nil and #message.structured == 0 and #message.chunks == 0)
           assert(message.tool_image_media_type == "image/png" and message.status == "completed")
         end
       end
-    elseif b.kind == "conversation.fact.recorded" and b.event.event_id == "tool-done" and not resuming then
+    elseif b.kind == "conversation.fact.recorded" and b.event.event_id == "tool-done" then
       -- Enqueue a barrier after publication, even if the completion delta was rejected.
       emit { kind = "fixture.image-ready" }
-    elseif b.kind == "fixture.image-ready" or (resuming and b.kind == "sessions.replay.end") then
+    elseif b.kind == "fixture.image-ready" then
       ready = true
-    elseif b.kind == "gpt.hello" and not env.replay then
+    elseif b.kind == "gpt.hello" then
       provider_ready = true
     elseif requested and b.kind == "conversation.provider.event.reported" and b.event == "completed"
         and b.request_id == phase then
-      local file = resuming and "result.json" or "image-seed.json"
-      local f = assert(io.open(DIR .. "/" .. file, "w"))
+      local f = assert(io.open(DIR .. "/result.json", "w"))
       f:write(nefor.json.encode { session_id = session_id, canonical = canonical, settlement = settlement,
         completion = completion or 0 }); f:close()
       nefor.engine.shutdown { code = 0, reason = "image admission fixture complete", grace_ms = 1000 }
@@ -107,13 +103,7 @@ local function image_admission(reader, sessions)
       ready = false
     end
   end }
-  if resuming then
-    local f = assert(io.open(DIR .. "/image-seed.json", "r"))
-    local saved = nefor.json.decode(f:read("*a")); f:close()
-    sessions.init(saved.session_id)
-  else
-    sessions.init()
-  end
+  sessions.init()
 end
 
 return function(service)

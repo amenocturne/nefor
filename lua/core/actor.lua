@@ -244,9 +244,8 @@ end
 --   * `from_plugin`: re-emit every envelope onto the bus via
 --     `nefor.engine.send`, defaulting `from` to `name` when missing.
 --   * `to_plugin`: deliver to the binary via `nefor.engine.deliver`,
---     skipping `env.replay` (stateful binaries must not see resume-
---     time replays) and skipping self-emissions (`env.from == name`,
---     so the binary doesn't see its own bus echoes).
+--     skipping self-emissions (`env.from == name`, so the binary
+--     doesn't see its own bus echoes).
 --   * `receive_msg`: no-op (the wrapper has no Lua-side state).
 --
 -- Plugin-specific compositors that need translation primitives or
@@ -282,7 +281,7 @@ function M.identity_spec(name, command)
 
   local function to_plugin(envs)
     for _, env in ipairs(envs) do
-      if not env.replay and env.from ~= name then
+      if env.from ~= name then
         -- Strip framework-only fields (`replay`, …) when encoding for
         -- the wire — the protocol parser rejects unknown fields.
         nefor.engine.deliver(name, json.encode({

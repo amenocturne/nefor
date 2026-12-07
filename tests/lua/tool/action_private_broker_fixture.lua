@@ -3,6 +3,12 @@ package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;"
   .. root .. "/plugins/tool-gate/lua/?.lua;" .. root .. "/plugins/tool-gate/lua/?/init.lua;" .. package.path
 local runtime = require("core.actor")
 local sessions = assert(require("libs.sessions").new { root = nefor.fs.data_root() .. "/sessions" })
+-- The saved session is seeded before anything else reaches the log; its
+-- opening becomes live once the backend is ready.
+local activate_opening
+assert(sessions.init_import("saved", "boot", nil, function() end, nil, function(activate)
+  activate_opening = activate
+end))
 local emit = require("core.envelope").emit_as
 local event = require("core.event")
 local ncp = require("core.ncp")
@@ -63,7 +69,7 @@ runtime.spawn {
     if not ev then return end
     local kind, body = ev.kind, ev.body
     if kind == "basic-tools.hello" then
-      assert(sessions.init("saved", "boot"))
+      activate_opening()
     elseif kind == "sessions.resume_done" then
       emit("fixture", nil, { kind = "action.request", executor = "actions", id = "direct", operation = "read_file",
         args = { path = "direct-input" } })

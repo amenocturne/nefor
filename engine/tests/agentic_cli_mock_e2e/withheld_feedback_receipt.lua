@@ -10,7 +10,7 @@ mag.to_plugin = function(envs)
     local b = env.body
     local e = b.event
     local omit = false
-    if not probe and not env.replay and env.from == "conversation-manager"
+    if not probe and env.from == "conversation-manager"
         and b.kind == "conversation.fact.recorded" and b.duplicate == false and type(e) == "table" then
       if e.kind == "message_started" and e.role == "tool" then
         tool_messages[e.actor_id] = e

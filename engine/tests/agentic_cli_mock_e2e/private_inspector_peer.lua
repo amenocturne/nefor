@@ -20,7 +20,7 @@ nefor.on("fixture.inspector_fence", function(body)
   record("fence", last_fence)
 end)
 nefor.on(protocol.projection_delta.kind, function(body, env)
-  if body.replay or requested or env.from ~= "conversation-manager" then return end
+  if requested or env.from ~= "conversation-manager" then return end
   for _, call in ipairs(body.change.tool_result_ready_ids or {}) do
     local index = tonumber(call:match("^fixture%-canonical%-tool([1-4])$"))
     if index and not refs[index] then

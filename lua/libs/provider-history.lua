@@ -32,7 +32,8 @@ function M.new(opts)
     local ok, env = pcall(decode, entry.payload or '')
     if not ok or type(env) ~= 'table' or type(env.body) ~= 'table' then return end
     local body = env.body
-    local historical, lane, control = classify(entry, env)
+    local historical = entry.historical
+    local lane, control = classify(entry, env)
     if entry.historical and not imported_opening then return end
     if control == sessions.session_start.kind and not historical then
       if not imported_opening or body.resume_id ~= imported_opening then reset() end

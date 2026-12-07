@@ -4,6 +4,17 @@ local ncp=require("core.ncp")
 function dispatch(log) ncp.dispatch(log) end
 function invoke_from_plugin(source,payload) ncp.invoke_from_plugin(source,payload) end
 actor.install()
+-- A resumed case seeds its saved session before anything else reaches the log.
+local resume_phase = CASE:match("^resume%-") and os.getenv("COMPACTION_TEST_PHASE") == "resume"
+local resume_id, resume_sessions
+if resume_phase then
+  local f = assert(io.open(DIR .. "/result.json", "r"))
+  local saved = nefor.json.decode(f:read("*a")); f:close()
+  resume_id = require("libs.sessions").new_resume_id()
+  resume_sessions = assert(require("libs.sessions").new { root = DIR .. "/sessions" })
+  assert(resume_sessions.init_import(saved.session_id, nil, resume_id,
+    require("libs.conversation-manager.runtime").validate_import))
+end
 require("libs.generic-provider").declare(); require("libs.generic-tool").declare()
 local compile_pressure = CASE == "compile-pressure"
 local authored_cancel = CASE == "authored-cancel"
@@ -11,7 +22,7 @@ local admission_case = CASE:match("^admission%-")
 local large_session = CASE == "large-session" and dofile(ROOT .. "/engine/tests/compaction_process/large_session.lua")
 local held_ack
 local service=require("libs.conversation-manager.service").new()
-local manager = {service=service}
+local manager = {service=service, read_imported=resume_phase or nil, resume_id=resume_id}
 if large_session then
 manager.emit = function(payload) large_session.observe(service:reader(), payload, nefor.engine.send) end
 manager.try_emit = function(payload) return large_session.observe(service:reader(), payload, nefor.engine.try_send) end
@@ -54,7 +65,7 @@ if admission_case then
 end
 if large_session then return large_session.start(service:reader()) end
 if CASE:match("^resume%-") then
-  return dofile(ROOT .. "/engine/tests/compaction_process/large_session.lua").start(service:reader())
+  return dofile(ROOT .. "/engine/tests/compaction_process/large_session.lua").start(service:reader(), resume_sessions, resume_id)
 end
 local events={}
 local kill_sent=false
@@ -83,8 +94,8 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
           kind=kind,session_id="replayed",producer_id="test-driver",resume_id="fixture-opening",from_resume=from_resume,
         }})
       end
+      -- A new opening refolds the recorded facts and reaches the same compaction state.
       session_control("sessions.session_start",true)
-      session_control("sessions.replay.start")
       local replay_facts={}
       for _,e in ipairs(events) do
         if e.body.kind=="conversation.fact.recorded" then replay_facts[#replay_facts+1]=e.body end
@@ -92,10 +103,8 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
       table.sort(replay_facts,function(left,right) return left.event.sequence<right.event.sequence end)
       for _,fact in ipairs(replay_facts) do
         replay_conversation=fact.event.conversation_id
-        nefor.engine.send(nefor.json.encode{type="event",from="conversation-manager",ts=nefor.engine.now(),replay=true,body=fact})
+        nefor.engine.send(nefor.json.encode{type="event",from="conversation-manager",ts=nefor.engine.now(),body=fact})
       end
-      emit{kind="conversation.compaction.prepare.request",request_id="replay-prepare",provider="gpt",model="gpt-test",policy={soft_percent=60,step_percent=10,hard_percent=90}}
-      session_control("sessions.replay.end")
       session_control("sessions.resume_done")
       emit{kind="test.replay.done"}
       return

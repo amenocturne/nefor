@@ -1,12 +1,9 @@
 //! nefor-tui binary entrypoint.
 //!
-//! Phase 6 wiring: NCP handshake on stdin/stdout, raw-mode + /dev/tty for
-//! terminal output, crossterm event stream into the engine. Receives
-//! `event`-shaped envelopes from peers (e.g. `chat.stream.delta` from a
-//! provider via `agentic_workflow.for_provider`'s outer adapter) and
-//! routes them into the user-authored Lua composition via
-//! `Engine::dispatch_envelope_body`. Egress (`tui.emit` / `tui.send_to`
-//! from Lua) lands on stdout as `PluginOutgoing::event(body)`.
+//! nefor-tui runs only on the `nefor` program's private channel: display
+//! events arrive on stdin from the config's frontend actor, raw-mode +
+//! /dev/tty carry terminal output, and crossterm events go into the
+//! engine. Egress (`tui.emit` / `tui.send_to` from Lua) lands on stdout.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -20,9 +17,7 @@ use nefor_protocol::{Body, Envelope, PluginOutgoing, SystemBody};
 use tokio::sync::mpsc;
 use tokio::time::interval;
 
-use nefor_plugin_sdk::{
-    await_ready_ok, checked_send, spawn_stdin_reader, spawn_stdout_writer, TransportError,
-};
+use nefor_plugin_sdk::TransportError;
 use nefor_tui::clipboard_image::{is_clipboard_image_paste_key, save_system_clipboard_image};
 use nefor_tui::engine::Engine;
 use nefor_tui::error::TuiError;
@@ -35,8 +30,6 @@ mod recovery;
 
 const CHANNEL_CAP: usize = 128;
 use nefor_tui::tty::{open_tty, RawModeGuard};
-
-const PROTOCOL_VERSION: &str = "0.1";
 
 /// Default scenario when no `--script` flag is supplied. Useful for
 /// `cargo run -p nefor-tui` smoke runs and `cargo install` users who
@@ -64,14 +57,12 @@ const PLACEHOLDER_SCENARIO: &str = r#"
 /// build times for what is structurally a two-flag CLI. Unrecognised flags
 /// abort the run with a usage hint so a typo doesn't silently load the
 /// placeholder.
-fn parse_flags() -> Result<(Option<PathBuf>, Option<PathBuf>, bool), String> {
+fn parse_flags() -> Result<(Option<PathBuf>, Option<PathBuf>), String> {
     let mut iter = std::env::args().skip(1);
     let mut script: Option<PathBuf> = None;
     let mut lua_root: Option<PathBuf> = None;
-    let mut private_channel = false;
     while let Some(arg) = iter.next() {
         match arg.as_str() {
-            "--private-channel" => private_channel = true,
             "-s" | "--script" => {
                 let path = iter
                     .next()
@@ -100,7 +91,7 @@ fn parse_flags() -> Result<(Option<PathBuf>, Option<PathBuf>, bool), String> {
             }
         }
     }
-    Ok((script, lua_root, private_channel))
+    Ok((script, lua_root))
 }
 
 /// Export `--lua-root` to the script via the env vars the composition
@@ -221,7 +212,7 @@ fn main() -> ExitCode {
     // Flag parsing and env export happen before the tokio runtime spawns
     // worker threads — `export_lua_root` mutates the process environment,
     // which is only sound while the process is single-threaded.
-    let (script, lua_root, private_channel) = match parse_flags() {
+    let (script, lua_root) = match parse_flags() {
         Ok(f) => f,
         Err(msg) => {
             eprintln!("{msg}");
@@ -234,18 +225,14 @@ fn main() -> ExitCode {
     if let Some(script) = &script {
         export_script_dir(script);
     }
-    async_main(script, private_channel)
+    async_main(script)
 }
 
 #[tokio::main]
-async fn async_main(script: Option<PathBuf>, private_channel: bool) -> ExitCode {
+async fn async_main(script: Option<PathBuf>) -> ExitCode {
     init_tracing();
 
-    let result = if private_channel {
-        private_channel::run(script.as_ref()).await
-    } else {
-        run(script.as_ref()).await
-    };
+    let result = private_channel::run(script.as_ref()).await;
 
     // `tokio::io::stdin()` parks a blocking reader thread the runtime
     // cannot cancel; letting `tokio::main` drop the runtime would hang
@@ -263,63 +250,24 @@ async fn async_main(script: Option<PathBuf>, private_channel: bool) -> ExitCode 
     }
 }
 
-async fn run(script: Option<&PathBuf>) -> Result<(), TuiError> {
-    // Stdout writer first so the handshake can land cleanly.
-    let (out_tx, _writer_handle) = spawn_stdout_writer(CHANNEL_CAP);
-    let (in_tx, mut in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(CHANNEL_CAP);
-    let _reader_handle = spawn_stdin_reader(in_tx);
-
-    checked_send(
-        &out_tx,
-        PluginOutgoing::system(SystemBody::Ready {
-            protocol_version: PROTOCOL_VERSION.into(),
-        }),
-    )
-    .await?;
-
-    let engine_version = tokio::select! {
-        result = await_ready_ok(&mut in_rx) => result?,
-        _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
-    };
-    tracing::info!(engine_version = %engine_version, "ready");
-
-    run_terminal(script, out_tx, Ingress::Ncp(in_rx)).await
-}
-
 enum Incoming {
     Display(Envelope),
     ExecutorLost(nefor_protocol::private_executor::ExecutorLoss),
 }
 
-enum Ingress {
-    Ncp(mpsc::Receiver<Result<Envelope, TransportError>>),
-    Private(
-        mpsc::Receiver<Result<Incoming, TransportError>>,
-        mpsc::Sender<recovery::Request>,
-    ),
+struct Ingress {
+    display: mpsc::Receiver<Result<Incoming, TransportError>>,
+    recovery: mpsc::Sender<recovery::Request>,
 }
 
-impl Ingress {
-    async fn recv(&mut self) -> Option<Result<Incoming, TransportError>> {
-        match self {
-            Self::Ncp(rx) => rx.recv().await.map(|frame| frame.map(Incoming::Display)),
-            Self::Private(rx, _) => rx.recv().await,
-        }
-    }
-
-    fn try_recv(&mut self) -> Result<Result<Incoming, TransportError>, mpsc::error::TryRecvError> {
-        match self {
-            Self::Ncp(rx) => rx.try_recv().map(|frame| frame.map(Incoming::Display)),
-            Self::Private(rx, _) => rx.try_recv(),
-        }
-    }
-}
-
-fn terminal_engine(script: Option<&PathBuf>, private: bool) -> Result<Engine, TuiError> {
+fn terminal_engine(script: Option<&PathBuf>) -> Result<Engine, TuiError> {
     let (cols, rows) = term_size().unwrap_or((80, 24));
     let mut engine = Engine::new(cols, rows)?;
+    // The private channel is the TUI's only transport. The example chat
+    // still reads this flag until its direct branch and the chat tests
+    // built on it are ported (see the resume-without-replay task).
     let tui: mlua::Table = engine.lua().globals().get("tui")?;
-    tui.set("_private_channel", private)?;
+    tui.set("_private_channel", true)?;
     load_script_or_placeholder(&mut engine, script)?;
     Ok(engine)
 }
@@ -330,7 +278,6 @@ fn process_incoming(
     state: &mut recovery::TerminalState,
     shutdown: &mut bool,
     tty: &mut impl std::io::Write,
-    last_render: &mut std::time::Instant,
 ) -> Result<(), TuiError> {
     match incoming {
         Incoming::ExecutorLost(loss) => {
@@ -339,9 +286,7 @@ fn process_incoming(
             *state = recovery::TerminalState::Parked(parked);
         }
         Incoming::Display(env) if !matches!(state, recovery::TerminalState::Parked(_)) => {
-            if process_envelope(engine, env, shutdown) {
-                paint(engine, tty, last_render)?;
-            }
+            process_envelope(engine, env, shutdown);
         }
         Incoming::Display(_) => {}
     }
@@ -360,7 +305,7 @@ async fn run_terminal(
     let mut tty_main = open_tty()?;
     let _guard = RawModeGuard::enter(tty_writer)?;
 
-    let mut engine = terminal_engine(script, matches!(in_rx, Ingress::Private(..)))?;
+    let mut engine = terminal_engine(script)?;
     let mut state = TerminalState::Live;
 
     // Flush any emit-queue entries the script produced at load time
@@ -393,10 +338,10 @@ async fn run_terminal(
     'terminal: loop {
         tokio::select! {
             _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
-            maybe_env = in_rx.recv() => match maybe_env {
+            maybe_env = in_rx.display.recv() => match maybe_env {
                 Some(Ok(env)) => {
                     let mut shutdown = false;
-                    process_incoming(env, &mut engine, &mut state, &mut shutdown, &mut tty_main, &mut last_render)?;
+                    process_incoming(env, &mut engine, &mut state, &mut shutdown, &mut tty_main)?;
                     if shutdown { break; }
                     // Drain any further pending envelopes in this tick
                     // before we paint. Post batch-protocol refactor the
@@ -430,9 +375,9 @@ async fn run_terminal(
                     const MAX_DRAIN_PER_TICK: usize = 32;
                     let mut drained = 0;
                     while drained < MAX_DRAIN_PER_TICK {
-                        match in_rx.try_recv() {
+                        match in_rx.display.try_recv() {
                             Ok(Ok(e)) => {
-                                process_incoming(e, &mut engine, &mut state, &mut shutdown, &mut tty_main, &mut last_render)?;
+                                process_incoming(e, &mut engine, &mut state, &mut shutdown, &mut tty_main)?;
                                 if shutdown { break; }
                                 drained += 1;
                             }
@@ -478,10 +423,9 @@ async fn run_terminal(
                             }
                         }
                         if let Some(request) = request {
-                            let Ingress::Private(_, out) = &in_rx else { unreachable!() };
-                            engine = terminal_engine(script, true)?;
+                            engine = terminal_engine(script)?;
                             request.seed(&mut engine)?;
-                            out.send(request).await.map_err(|_| TransportError::WriterClosed)?;
+                            in_rx.recovery.send(request).await.map_err(|_| TransportError::WriterClosed)?;
                             state = TerminalState::Opening;
                             crossterm::execute!(tty_main, crossterm::terminal::Clear(crossterm::terminal::ClearType::All))?;
                         } else {
@@ -633,101 +577,20 @@ fn paint(
 /// Dispatch one inbound envelope to the engine. System messages are
 /// either a shutdown signal (sets `shutdown = true`) or post-handshake
 /// noise; `Body::Event` envelopes flow into the Lua reducer via
-/// `dispatch_envelope_body`. Returns whether this envelope is a bounded
-/// resume-progress control point that should be painted during a replay
-/// drain instead of being coalesced into its terminal state.
-fn process_envelope(engine: &mut Engine, env: Envelope, shutdown: &mut bool) -> bool {
+/// `dispatch_envelope_body`.
+fn process_envelope(engine: &mut Engine, env: Envelope, shutdown: &mut bool) {
     match env.body {
-        Body::System(SystemBody::Shutdown { .. }) => {
-            *shutdown = true;
-            false
-        }
-        Body::System(_) => {
-            tracing::debug!("post-handshake system message ignored");
-            false
-        }
+        Body::System(SystemBody::Shutdown { .. }) => *shutdown = true,
+        Body::System(_) => tracing::debug!("post-handshake system message ignored"),
         Body::Event(map) => {
             let kind = map.get("kind").and_then(|v| v.as_str()).unwrap_or("?");
             tracing::debug!(kind = kind, "dispatch envelope");
             if let Err(e) = engine.dispatch_envelope_from(&map, env.from.as_str()) {
                 tracing::warn!(error = %e, kind = kind, "engine.dispatch_envelope_from");
             }
-            matches!(kind, "sessions.replay.progress" | "sessions.resume_done")
         }
     }
 }
 
 #[cfg(test)]
 mod terminal_pump_tests;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const RESUME_SCENARIO: &str = r#"
-        tui.start {
-          initial_state = { progress = nil },
-          view = function(s)
-            return tui.text { content = s.progress or "ready" }
-          end,
-          update = function(msg, s)
-            if msg.kind == "sessions.resume_loading" then
-              return { progress = "loading session" }, {}
-            elseif msg.kind == "sessions.replay.progress" then
-              local percentage = msg.total > 0 and msg.replayed / msg.total * 100 or 0
-              return { progress = string.format(
-                "loading session bytes %d / %d · %.1f%%",
-                msg.replayed, msg.total, percentage
-              ) }, {}
-            elseif msg.kind == "sessions.resume_done" then
-              return { progress = nil }, {}
-            end
-            return s, {}
-          end,
-        }
-    "#;
-
-    fn event(body: &str) -> Envelope {
-        Envelope::parse_line(&format!(
-            r#"{{"type":"event","from":"sessions","ts":"2026-01-01T00:00:00Z","body":{body}}}"#
-        ))
-        .expect("event envelope")
-    }
-
-    #[test]
-    fn replay_drain_paints_numeric_progress_before_resume_cleanup() {
-        let mut engine = Engine::new(80, 24).expect("engine");
-        engine.load_scenario(RESUME_SCENARIO).expect("scenario");
-        let _ = engine.render_if_dirty().expect("initial render");
-        let mut shutdown = false;
-        let mut frames = Vec::new();
-        let mut last_render = std::time::Instant::now();
-
-        let envelopes = [
-            event(r#"{"kind":"sessions.resume_loading","session_id":"resume-1"}"#),
-            event(r#"{"kind":"chat.message.append","text":"one"}"#),
-            event(r#"{"kind":"chat.message.append","text":"two"}"#),
-            event(
-                r#"{"kind":"sessions.replay.progress","session_id":"resume-1","replayed":64,"total":200}"#,
-            ),
-            event(r#"{"kind":"chat.message.append","text":"three"}"#),
-            event(r#"{"kind":"sessions.resume_done","session_id":"resume-1","replayed":200}"#),
-        ];
-
-        for envelope in envelopes {
-            if process_envelope(&mut engine, envelope, &mut shutdown) {
-                paint(&mut engine, &mut frames, &mut last_render).expect("intermediate paint");
-            }
-        }
-
-        let rendered = String::from_utf8(frames).expect("rendered ANSI is UTF-8");
-        assert!(
-            rendered.contains("loading session bytes 64 / 200") && rendered.contains("32.0%"),
-            "labeled byte progress must reach the terminal during one replay drain: {rendered:?}"
-        );
-        assert!(
-            !shutdown,
-            "the replay batch must not be mistaken for shutdown"
-        );
-    }
-}

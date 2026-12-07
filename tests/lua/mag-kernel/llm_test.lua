@@ -1421,7 +1421,7 @@ local function generation_selection_with_compaction(tokens)
   local service = require("libs.conversation-manager.service").new()
   local writer, reader = service:writer(), service:reader()
   local runtime = require("libs.conversation-manager.runtime").build({ service = service,
-    emit = function() end, now = function() return 0 end, replay_active = function() return false end })
+    emit = function() end, now = function() return 0 end })
   dep.emit = function(fact)
     local after, err = writer:append(fact)
     assert(after, err and err.code)

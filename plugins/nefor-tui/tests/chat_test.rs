@@ -1173,135 +1173,6 @@ fn batched_stream_deltas_render_in_a_single_pass() {
 }
 
 #[test]
-fn resume_loading_is_immediate_monotonic_and_clears_only_when_done() {
-    let mut engine = Engine::new(80, 24).expect("engine");
-    load_chat_scenario(&mut engine);
-    let _ = render_str(&mut engine);
-
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "resume-1",
-            "from_resume": true, "resume_id": "opening-1" }),
-    );
-    let initial = render_str(&mut engine);
-    assert!(
-        initial.contains("loading session"),
-        "loading state must paint immediately: {initial:?}"
-    );
-    assert!(
-        initial.contains("rebuilding session"),
-        "input must read as unavailable while rebuilding: {initial:?}"
-    );
-
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.replay.start", "producer_id": "fixture-sessions", "session_id": "resume-1", "resume_id": "opening-1", "count": 200 }),
-    );
-    fixture_message(&mut engine, "user", "concealed replay fixture");
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": "resume-1", "resume_id": "opening-1" }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.replay.progress", "producer_id": "fixture-sessions", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 64, "total": 200 }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.replay.progress", "producer_id": "fixture-sessions", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 32, "total": 200 }),
-    );
-    let progress = render_str(&mut engine);
-    assert!(
-        progress.contains("bytes 64 B / 200 B") && progress.contains("32.0"),
-        "byte progress must be labeled, human-readable, and monotonic: {progress:?}"
-    );
-    assert!(
-        !progress.contains("concealed replay fixture"),
-        "replayed history must remain concealed while progress paints: {progress:?}"
-    );
-
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.replay.progress", "producer_id": "fixture-sessions", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 96, "total": 200 }),
-    );
-    let draining = render_str(&mut engine);
-    assert!(
-        draining.contains("bytes 96 B / 200 B") && draining.contains("48.0"),
-        "loading must survive replay end while the TUI drain completes: {draining:?}"
-    );
-
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "resume-1", "resume_id": "opening-1", "replayed": 200 }),
-    );
-    let done = render_str(&mut engine);
-    assert!(
-        !done.contains("loading session"),
-        "resume_done must clear loading: {done:?}"
-    );
-    assert!(
-        !done.contains("rebuilding session"),
-        "resume_done must restore normal input: {done:?}"
-    );
-    assert!(
-        done.contains("concealed replay fixture"),
-        "resume_done must reveal the transcript reconstructed during loading: {done:?}"
-    );
-}
-
-#[test]
-fn resume_loading_formats_byte_boundaries_and_clamps_progress() {
-    let cases = [
-        (0_i64, 0_i64, "bytes 0 B / 0 B · 0.0%"),
-        (50, -10, "bytes 0 B / 0 B · 0.0%"),
-        (1023, 1023, "bytes 1023 B / 1023 B · 100.0%"),
-        (1024, 2048, "bytes 1.0 KiB / 2.0 KiB · 50.0%"),
-        (
-            1_048_575,
-            1_048_575,
-            "bytes 1024.0 KiB / 1024.0 KiB · 100.0%",
-        ),
-        (3000, 2048, "bytes 2.0 KiB / 2.0 KiB · 100.0%"),
-        (1_048_576, 2_097_152, "bytes 1.0 MiB / 2.0 MiB · 50.0%"),
-        (
-            1_073_741_823,
-            1_073_741_823,
-            "bytes 1024.0 MiB / 1024.0 MiB · 100.0%",
-        ),
-        (
-            1_073_741_824,
-            2_147_483_648,
-            "bytes 1.0 GiB / 2.0 GiB · 50.0%",
-        ),
-    ];
-
-    for (replayed, total, expected) in cases {
-        let mut engine = Engine::new(100, 24).expect("engine");
-        load_chat_scenario(&mut engine);
-        let _ = render_str(&mut engine);
-        dispatch_event(
-            &mut engine,
-            json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "resume-1", "from_resume": true, "resume_id": "opening-1" }),
-        );
-        dispatch_event(
-            &mut engine,
-            json!({
-                "kind": "sessions.replay.progress", "producer_id": "fixture-sessions",
-                "session_id": "resume-1",
-                "resume_id": "opening-1",
-                "replayed": replayed,
-                "total": total,
-            }),
-        );
-        let rendered = render_str(&mut engine);
-        assert!(
-            rendered.contains(expected.trim_end_matches('%')),
-            "expected {expected:?} for {replayed}/{total}: {rendered:?}"
-        );
-    }
-}
-
-#[test]
 fn conversation_projection_appends_to_transcript_with_terminal_metadata() {
     let mut engine = Engine::new(80, 24).expect("engine");
     load_chat_scenario(&mut engine);
@@ -1627,19 +1498,9 @@ fn begin_fixture_replay(engine: &mut Engine, session: &str) {
         json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": session,
         "from_resume": true, "resume_id": "fixture-opening" }),
     );
-    dispatch_event(
-        engine,
-        json!({ "kind": "sessions.replay.start", "producer_id": "fixture-sessions", "session_id": session,
-        "resume_id": "fixture-opening" }),
-    );
 }
 
 fn end_fixture_replay(engine: &mut Engine, session: &str) {
-    dispatch_event(
-        engine,
-        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": session,
-        "resume_id": "fixture-opening" }),
-    );
     dispatch_event(
         engine,
         json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": session,
@@ -2479,11 +2340,6 @@ fn superseded_resume_events_cannot_mutate_acknowledged_replacement() {
         json!({ "kind": "sessions.session_start", "producer_id": "fixture-sessions", "session_id": "resume-a",
             "from_resume": true, "resume_id": "fixture-opening", "request_id": resume_id }),
     );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.resume_loading", "producer_id": "fixture-sessions", "session_id": "resume-a",
-            "request_id": resume_id, "resume_id": "fixture-opening" }),
-    );
 
     inject_fresh_replacement(&mut engine, "resume-a", "session-b");
     activate_conversation(&mut engine, "conversation-b");
@@ -2504,18 +2360,12 @@ fn superseded_resume_events_cannot_mutate_acknowledged_replacement() {
     let _ = render_str(&mut engine);
 
     for body in [
-        json!({ "kind": "sessions.replay.start", "producer_id": "fixture-sessions", "session_id": "resume-a",
-            "request_id": resume_id, "resume_id": "fixture-opening", "count": 100 }),
-        json!({ "kind": "sessions.replay.progress", "producer_id": "fixture-sessions", "session_id": "resume-a",
-            "request_id": resume_id, "resume_id": "fixture-opening", "replayed": 50, "total": 100 }),
         json!({ "kind": "conversation.active.changed", "session_id": "resume-a",
-            "conversation_id": "conversation-a", "replay": true }),
+            "conversation_id": "conversation-a" }),
         json!({ "kind": "conversation.projection.delta", "session_id": "resume-a",
-            "conversation_id": "conversation-a", "replay": true,
+            "conversation_id": "conversation-a",
             "change": { "kind": "message_completed",
                 "message": { "id": "late-a", "role": "user", "text": "STALE REPLAY A" } } }),
-        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": "resume-a",
-            "request_id": resume_id, "resume_id": "fixture-opening" }),
         json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "resume-a",
             "request_id": resume_id, "resume_id": "fixture-opening", "replayed": 100 }),
         json!({ "kind": "sessions.transition_failed", "producer_id": "fixture-sessions", "operation": "resume",
@@ -2640,51 +2490,11 @@ fn resume_correlation_rejects_superseded_and_out_of_order_terminals() {
     assert_selected_session(&mut engine, "resume-a");
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.resume_loading", "producer_id": "fixture-sessions", "session_id": "resume-a", "resume_id": "opening-a",
-            "request_id": request_id }),
-    );
-
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.replay.start", "producer_id": "fixture-sessions", "session_id": "resume-a",
-            "resume_id": "opening-a", "request_id": request_id, "count": 100 }),
-    );
-    dispatch_event(
-        &mut engine,
         json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "resume-a",
         "request_id": "unrelated-request", "resume_id": "opening-a", "replayed": 1 }),
     );
     let _ = render_str(&mut engine);
     assert!(engine.snapshot().contains("loading session"));
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": "resume-a",
-        "resume_id": "previous-opening", "request_id": request_id }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "tool-gate.mode_changed", "mode": "yolo" }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "chat.tool.popup_request", "id": "saved-popup", "tool": "saved-tool" }),
-    );
-    {
-        let state = engine.state_table().expect("state");
-        assert!(state.get::<bool>("replay_chunk_active").unwrap());
-        assert_ne!(
-            state.get::<Option<String>>("gate_mode").unwrap().as_deref(),
-            Some("yolo")
-        );
-        assert!(state.get::<Option<mlua::Table>>("popup").unwrap().is_none());
-    }
-    let _ = render_str(&mut engine);
-    assert!(engine.snapshot().contains("loading session"));
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": "resume-a",
-        "resume_id": "opening-a", "request_id": request_id }),
-    );
     dispatch_event(
         &mut engine,
         json!({ "kind": "sessions.resume_done", "producer_id": "fixture-sessions", "session_id": "resume-a",
@@ -7832,6 +7642,7 @@ impl ResumeEnv {
         // don't race. set_var is safe under edition 2021.
         std::env::set_var("NEFOR_DATA_DIR", &data_home);
         std::env::set_var("NEFOR_SESSIONS_DIR", data_home.join("sessions"));
+        chat_harness::THREAD_DATA_HOME.with(|home| *home.borrow_mut() = Some(data_home.clone()));
         ResumeEnv {
             _guard: guard,
             _tempdir: tempdir,
@@ -7877,6 +7688,7 @@ impl ResumeEnv {
 
 impl Drop for ResumeEnv {
     fn drop(&mut self) {
+        chat_harness::THREAD_DATA_HOME.with(|home| *home.borrow_mut() = None);
         // Still under RESUME_ENV_LOCK.
         match self.prev_data.as_deref() {
             Some(v) => std::env::set_var("NEFOR_DATA_DIR", v),
@@ -10857,10 +10669,6 @@ fn malformed_and_replayed_instruction_notices_never_enter_main_transcript() {
     );
     dispatch_event(
         &mut engine,
-        json!({ "kind": "sessions.replay.start", "producer_id": "fixture-sessions", "session_id": "s", "resume_id": "fixture-opening" }),
-    );
-    dispatch_event(
-        &mut engine,
         json!({
             "kind": "chat.instruction.notice", "notice_id": "replayed", "path": "/historical",
             "text": "Local instruction files available for /historical",
@@ -10869,10 +10677,6 @@ fn malformed_and_replayed_instruction_notices_never_enter_main_transcript() {
                 "actor_id": "old.run-tool", "capability_id": "r9/cap-1", "principal": "subagent"
             }
         }),
-    );
-    dispatch_event(
-        &mut engine,
-        json!({ "kind": "sessions.replay.end", "producer_id": "fixture-sessions", "session_id": "s", "resume_id": "fixture-opening" }),
     );
     let state = engine.state_table().expect("state");
     let entries: mlua::Table = state.get("entries").expect("entries");

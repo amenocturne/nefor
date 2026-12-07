@@ -539,67 +539,54 @@ fn full_conversation_admission_settles_waiters() {
 }
 
 #[test]
-fn continuation_image_completion_fits_live_and_replay() {
+fn continuation_image_completion_fits_live() {
     use nefor_protocol::frame::MAX_LINE_BYTES;
 
-    let (dir, replay, native) = run_case_with_resume("admission-image", true);
-    let live: Value =
-        serde_json::from_str(&fs::read_to_string(dir.join("image-seed.json")).unwrap()).unwrap();
-    let replay_session_id = replay["session_id"].as_str().unwrap().to_owned();
+    let (dir, row, native) = run_case("admission-image");
+    let session_id = row["session_id"].as_str().unwrap().to_owned();
     let data = format!("{}A==", "a".repeat(5_592_405));
     assert!(
         3 * data.len() > MAX_LINE_BYTES,
         "three old copies alone exceeded the cap"
     );
-    for (phase, row) in [("live", live), ("replay", replay)] {
-        eprintln!("{phase}: {row}");
-        let canonical = row["canonical"].as_u64().unwrap() as usize;
-        assert!((data.len()..=MAX_LINE_BYTES).contains(&canonical));
-        let completion = row["completion"].as_u64().unwrap() as usize;
-        assert!(
-            (1..4096).contains(&completion),
-            "{phase} completion was not admitted as metadata: {row}"
-        );
-        let settlement = row["settlement"].as_u64().unwrap() as usize;
-        assert!(
-            (1..4096).contains(&settlement),
-            "{phase} settlement carried the image: {row}"
-        );
-    }
-    let persisted = fs::read_to_string(
-        dir.join("sessions")
-            .join(format!("{replay_session_id}.jsonl")),
-    )
-    .unwrap();
+    eprintln!("live: {row}");
+    let canonical = row["canonical"].as_u64().unwrap() as usize;
+    assert!((data.len()..=MAX_LINE_BYTES).contains(&canonical));
+    let completion = row["completion"].as_u64().unwrap() as usize;
+    assert!(
+        (1..4096).contains(&completion),
+        "completion was not admitted as metadata: {row}"
+    );
+    let settlement = row["settlement"].as_u64().unwrap() as usize;
+    assert!(
+        (1..4096).contains(&settlement),
+        "settlement carried the image: {row}"
+    );
+    let persisted =
+        fs::read_to_string(dir.join("sessions").join(format!("{session_id}.jsonl"))).unwrap();
     assert_eq!(
         persisted.matches(&data).count(),
         1,
         "only the canonical fact persists the image"
     );
-    assert_eq!(
-        native.len(),
-        2,
-        "one native request per phase, none during replay"
+    assert_eq!(native.len(), 1, "one native request");
+    let body = &native[0]["body"]["request"];
+    assert_eq!(body["request_id"], "seed");
+    let tool = &body["messages"][1];
+    assert_eq!(tool["role"], "tool");
+    assert_eq!(tool["tool_call_id"], "call-image");
+    assert_eq!(tool["content"]["type"], "media");
+    assert_eq!(tool["content"]["media_type"], "image/png");
+    assert_eq!(tool["content"]["filename"], "fixture.png");
+    assert!(
+        tool["content"]["data"].as_str() == Some(data.as_str()),
+        "exact image bytes"
     );
-    for (phase, request) in ["seed", "resume"].into_iter().zip(&native) {
-        let body = &request["body"]["request"];
-        assert_eq!(body["request_id"], phase);
-        let tool = &body["messages"][1];
-        assert_eq!(tool["role"], "tool");
-        assert_eq!(tool["tool_call_id"], "call-image");
-        assert_eq!(tool["content"]["type"], "media");
-        assert_eq!(tool["content"]["media_type"], "image/png");
-        assert_eq!(tool["content"]["filename"], "fixture.png");
-        assert!(
-            tool["content"]["data"].as_str() == Some(data.as_str()),
-            "{phase}: exact image bytes"
-        );
-        assert_eq!(
-            body.to_string().matches(&data).count(),
-            1,
-            "{phase}: image not duplicated"
-        );
-    }
+    assert_eq!(
+        body.to_string().matches(&data).count(),
+        1,
+        "image not duplicated"
+    );
 }
 
 #[test]
@@ -764,12 +751,9 @@ fn history_free_rewind_retains_prefix_beyond_frame_limit() {
     assert_eq!(result["edited_head"], serde_json::json!(sibling));
     let max_frame = result["max_frame_bytes"].as_u64().unwrap() as usize;
     assert!(max_frame <= MAX_LINE_BYTES);
-    for key in ["live_delta_bytes", "replay_delta_bytes"] {
-        let bytes = result[key].as_u64().unwrap();
-        assert!((1..1024).contains(&bytes), "{key}: {bytes}");
-    }
-    eprintln!("raw retained text: {retained_bytes} B; largest observed frame: {max_frame} B; rewind deltas (live/replay): {}/{} B",
-        result["live_delta_bytes"], result["replay_delta_bytes"]);
+    let bytes = result["live_delta_bytes"].as_u64().unwrap();
+    assert!((1..1024).contains(&bytes), "live_delta_bytes: {bytes}");
+    eprintln!("raw retained text: {retained_bytes} B; largest observed frame: {max_frame} B; live rewind delta: {bytes} B");
 }
 
 #[test]

@@ -13,7 +13,6 @@ end
 local actor = runtime.build({
   service = service,
   now = function() return "t" end,
-  replay_active = function() return false end,
   emit = emit,
   try_emit = function(payload)
     if reject_text_frame and json.decode(payload).body.text ~= nil then
@@ -109,7 +108,7 @@ local before = context()
 -- The same settled service remains readable, but stock manager ingress must
 -- not mint a legacy result reply into its bus before the private transport.
 local private_only = runtime.build({ service = service, now = function() return "t" end,
-  replay_active = function() return false end, private_tool_result_lookup_only = true,
+  private_tool_result_lookup_only = true,
   emit = function() error("stock manager emitted a raw lookup reply") end })
 assert(type(reader:tool_result_text("actual", "first")) == "string")
 private_only.receive_msg({ origin = "fixture", payload = json.encode({ type = "event", from = "trusted-lua",
@@ -229,8 +228,7 @@ assert(emitted[count + 1].kind == protocol.fact_recorded.kind, emitted[count + 1
 assert(emitted[count + 1].image_acceptance.source.tool_call_id == "read-first")
 assert(service:writer():owned(conversation_id).exchange_by_id["x:read-first"].result.data == "YQ==")
 image_fact("message_completed", { message_id = "first-result" })
-local late = runtime.build { emit = function() error("late catch-up must not publish") end,
-  replay_active = function() return false end }
+local late = runtime.build { emit = function() error("late catch-up must not publish") end }
 for _, row in ipairs(tape) do late.receive_msg(row, true) end
 local late_context = assert(late._internals.reader():context(conversation_id))
 assert(late_context.messages[2].content.data == "YQ==", "late catch-up lost routed image bytes")

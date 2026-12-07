@@ -35,7 +35,7 @@ function M.settle_runs_at_cutoff(spec)
     for _, env in ipairs(envs) do
       local body = env.body
       local run_id = type(body) == "table" and body.kind == graph.execute.kind and body.run_id
-      if env.replay or env.from == name or type(run_id) ~= "string" or runs[run_id] then
+      if env.from == name or type(run_id) ~= "string" or runs[run_id] then
         deliver({ env })
       else
         local scope = { owner = name, id = "mag-run:" .. run_id, drain = true,

@@ -3,6 +3,12 @@ package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;"
   .. root .. "/plugins/tool-gate/lua/?.lua;" .. root .. "/plugins/tool-gate/lua/?/init.lua;" .. package.path
 local runtime = require("core.actor")
 local sessions = assert(require("libs.sessions").new { root = nefor.fs.data_root() .. "/sessions" })
+-- The saved session is seeded before anything else reaches the log; its
+-- opening becomes live once the backend is ready.
+local activate_opening
+assert(sessions.init_import("saved", "boot", nil, function() end, nil, function(activate)
+  activate_opening = activate
+end))
 local emit = require("core.envelope").emit_as
 local event = require("core.event")
 local scenario = assert(os.getenv("FIXTURE_SCENARIO"))
@@ -68,23 +74,11 @@ runtime.spawn {
       advertised = advertised + 1
     elseif kind == "basic-tools.hello" then
       check(advertised == 1, "late backend did not catch up on gate discovery")
-      assert(sessions.init("saved", "boot"))
+      activate_opening()
     elseif kind == "sessions.resume_done" then
-      -- Two positional replay windows in the broker log, with real work
-      -- between windows (no replay flags on the raw entries).
-      local function replay_control(control, from_resume)
-        emit("sessions", nil, { kind = "sessions." .. control, from_resume = from_resume,
-          session_id = body.session_id, producer_id = body.producer_id, resume_id = "fixture-opening" })
-      end
-      replay_control("session_start", true)
-      replay_control("replay.start")
-      direct("saved-framed-1", "saved-framed-1")
-      replay_control("replay.end")
+      -- The seeded saved commands never run again; live ones do.
       direct("live-direct", "live-direct")
       routed("live-routed", "live-routed")
-      replay_control("replay.start")
-      routed("saved-framed-2", "saved-framed-2")
-      replay_control("replay.end")
       nefor.engine.send('{"type":"system","from":"fixture","body":{"kind":"action.request","executor":"actions","id":"malformed","operation":"read_file","args":{"path":"malformed"}}}')
     elseif kind == "action.result" or kind == "tool.result" then
       if kind == "action.result" and body.caller ~= "fixture" then return end

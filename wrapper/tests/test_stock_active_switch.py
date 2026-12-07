@@ -109,7 +109,7 @@ def check(launcher, root, profile):
     def observe():
         children = descendants(pid)
         (engine,) = [p for p, cmd in children.items() if 'nefor-engine' in cmd and 'run --channel' in cmd]
-        (tui,) = [p for p, cmd in children.items() if 'nefor-tui --private-channel' in cmd]
+        (tui,) = [p for p, cmd in children.items() if 'nefor-tui --script' in cmd]
         assert any('mock-plugin --script' in cmd for cmd in children.values()), children
         (channel,) = sockets.glob('nefor-*/channel')
         assert channel.is_socket(), channel

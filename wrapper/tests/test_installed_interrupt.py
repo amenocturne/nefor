@@ -94,7 +94,7 @@ def check(launcher, root, sig, sandbox):
         (root / 'children.json').write_text(json.dumps(children, indent=2))
         assert any('nefor-engine' in cmd and 'run --channel' in cmd for cmd in children.values()), children
         assert any('mock-plugin --script' in cmd for cmd in children.values()), children
-        assert any('nefor-tui --private-channel' in cmd for cmd in children.values()), children
+        assert any('nefor-tui --script' in cmd for cmd in children.values()), children
         sockets = set(tmp.glob('nefor-*/channel')) - {d / 'channel' for d in before}
         assert len(sockets) == 1, sockets
 

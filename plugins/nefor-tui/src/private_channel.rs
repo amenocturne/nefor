@@ -95,7 +95,10 @@ pub(super) async fn run(script: Option<&PathBuf>) -> Result<(), TuiError> {
         run_terminal(
             script,
             terminal_output,
-            Ingress::Private(terminal_input, recovery_out)
+            Ingress {
+                display: terminal_input,
+                recovery: recovery_out,
+            }
         ),
         write
     )?;

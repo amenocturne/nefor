@@ -25,9 +25,17 @@ pub(crate) fn default_test_data_home() -> &'static Path {
         .path()
 }
 
+thread_local! {
+    /// A data home chosen by the current test thread. Tests run in
+    /// parallel, so a process-wide environment variable set by one test
+    /// would also redirect the chats other tests load meanwhile.
+    pub(crate) static THREAD_DATA_HOME: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) fn chat_lua_source() -> String {
-    let data_home = std::env::var_os("NEFOR_DATA_DIR")
-        .map(PathBuf::from)
+    let data_home = THREAD_DATA_HOME
+        .with(|home| home.borrow().clone())
         .unwrap_or_else(|| default_test_data_home().to_path_buf());
     let root = repository_root();
     let source = std::fs::read_to_string(root.join("examples/nefor-agent/chat/init.lua"))

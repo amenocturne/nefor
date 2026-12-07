@@ -30,7 +30,6 @@ function M.start(opts)
     return nil, { code = "invalid_startup_arguments", message = "CLI requires a nonempty --prompt and --format text|json" }
   end
   local envelope = require("core.envelope")
-  local history = replay.reader()
   local request_id = "request-" .. envelope.uuid_lite()
   local phase = "starting"
   local session_id, result
@@ -130,7 +129,7 @@ function M.start(opts)
     -- A second start cannot replace either the accepted opening or its
     -- replay cursor while we're still waiting for that opening to finish.
     if opening ~= nil and kind == session_protocol.session_start.kind then return end
-    if history(entry, env) then return end
+    if entry.historical then return end
     local control = replay.bus_control(entry, env)
     if kind == actor_protocol.handler_failed.kind then
       stderr("nefor: Lua actor failed: " .. body.actor .. ": " .. body.message .. "\n")

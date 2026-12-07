@@ -101,10 +101,6 @@ event(wrong_done, 'sessions')
 event(done, 'sessions', { target = 'nefor-tui' })
 event(done, 'impostor')
 assert(#outputs == 0)
-local chunk = sessions.replay_start(expected)
-event(chunk, 'sessions')
-event(chat.error_appended { message = 'chunk history' }, 'engine')
-event(sessions.replay_end(expected), 'sessions')
 event(conversation.projection_delta { session_id = 'other-session' }, 'conversation-manager')
 event(done, 'sessions')
 assert(#outputs == 3 and outputs[1].body.kind == sessions.session_start.kind
@@ -269,20 +265,17 @@ event(sessions.transition_failed { operation = 'resume', producer_id = 'recorder
 assert(#outputs == 0 and #shutdowns == 0)
 local abort = sessions.transition_failed(expected)
 abort.operation, abort.message = 'resume', 'Session reconstruction is incomplete'
-event(sessions.replay_start(expected), 'sessions')
--- The recorder never replays transition_failed. A saved or targeted
--- lookalike is not the original broadcast abort, even with matching IDs.
+-- A saved or targeted lookalike is not the original broadcast abort, even
+-- with matching IDs.
 event(abort, 'sessions', { historical = true })
 event(abort, 'sessions', { target = 'nefor-tui' })
 assert(#outputs == 0 and #shutdowns == 0 and not on_timeout,
-  'non-original chunk content was admitted as an abort')
--- Publication can fail inside a chunk. The genuine abort retires the
--- opening without requiring a replay_end that the recorder cannot emit.
+  'non-original content was admitted as an abort')
+-- The genuine abort retires the opening.
 event(abort, 'sessions')
 assert(#outputs == 1 and outputs[1].body.kind == outcomes.replacement_failed and #shutdowns == 0)
-event(sessions.replay_end(expected), 'sessions')
 event(abort, 'sessions')
-assert(#outputs == 1 and #shutdowns == 0, 'late delimiter and duplicate abort must be inert')
+assert(#outputs == 1 and #shutdowns == 0, 'a duplicate abort must be inert')
 on_timeout()
 assert(#shutdowns == 1 and shutdowns[1].code == 1 and #stderr == 1)
 
@@ -377,10 +370,8 @@ end
 local prepare_empty = install(expected)
 resume_start()
 drops(invoke_request, 'mag', { historical = true })
-event(sessions.replay_start(expected), 'sessions')
-drops(graph.run_started { run_id = 'run', scope = 'r1', session_id = 'current', principal = 'lead' }, 'mag')
-drops(invoke_request, 'mag')
-event(sessions.replay_end(expected), 'sessions')
+drops(graph.run_started { run_id = 'run', scope = 'r1', session_id = 'current', principal = 'lead' }, 'mag',
+  { historical = true })
 drops(invoke_request, 'mag') -- live but not active; not deferred
 local opened = sessions.resume_ended(expected)
 opened.replayed = 0

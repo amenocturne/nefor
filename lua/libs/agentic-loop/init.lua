@@ -213,10 +213,9 @@ local function new(opts, test_hooks)
 
   local classify = evidence.reader()
   local media = images.new(function(id) return state.conversation:folded(id) end)
-  local historical = false
 
   local function loop_ready()
-    if historical or state.opening_failed or state.context_error ~= nil
+    if state.opening_failed or state.context_error ~= nil
         or conversation_commit_pending() then return false end
     if state.conversation_id == nil then
       return state.pending_conversation_create == nil
@@ -1391,8 +1390,6 @@ local function new(opts, test_hooks)
   }
 
   local function handle_conversation_projection_delta(body)
-    -- Replay folds recorded facts without running live delta side effects.
-    if body.replay == true or historical then return end
     local change = body.change
     if type(change) ~= "table" then return end
     if change.kind == "conversation_created" then
@@ -1928,8 +1925,7 @@ local function new(opts, test_hooks)
     local body = decoded.body
     local kind = body.kind
 
-    local is_history, lane, control = classify(entry, decoded)
-    if not entry.historical then historical = is_history end
+    local lane, control = classify(entry, decoded)
     if lane then
       media:observe(lane, body, decoded.from)
       if decoded.from == "conversation-manager" and kind == conversation_protocol.fact_rejected.kind then
@@ -1945,13 +1941,12 @@ local function new(opts, test_hooks)
       if decoded.from ~= "conversation-manager" and images.has_acceptance(body) then return end
       local event, err, commit = media:resolve(lane, body)
       if not err then
-        err = state.conversation:apply_recorded(event, state.conversation_id, entry.historical or historical)
+        err = state.conversation:apply_recorded(event, state.conversation_id, entry.historical)
         if not err and commit then commit() end
       end
       if err then nefor.log.error("agentic-loop: recorded conversation fact rejected", err) end
       return
     end
-    if historical then return end
 
     if kind == conversation_protocol.projection_delta.kind then
       handle_conversation_projection_delta(body)

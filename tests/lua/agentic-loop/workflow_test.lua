@@ -651,11 +651,7 @@ do
   assert_eq(agentic_loop.is_ready(), false)
   live("before-chunk")
   for i = 1, 2 do
-    control("sessions.replay.start", "fifo-opening", { count = 1 })
-    live("saved-" .. i)
     assert_eq(agentic_loop.submit("direct-" .. i, { submission_id = "direct-" .. i }), nil)
-    marker("fifo-opening") -- even the right id is inert inside a replay chunk
-    control("sessions.replay.end", "fifo-opening")
     marker("older-opening")
     live("after-chunk-" .. i)
     assert_eq(#decode_calls(), 0, "no context query, fact, load or work during opening")
@@ -2278,7 +2274,7 @@ do
   raw_send_to_loop("conversation-manager", marker)
   assert_eq(find_kind(decode_calls(), "agentic_loop.request_completed"), nil, "duplicates do not settle twice")
 
-  -- A fresh instance receives only the persisted facts, in multiple chunks.
+  -- A fresh instance receives only the persisted facts, as seeded history.
   fresh_loop()
   actor = new_manager()
   local function control(kind, from_resume)
@@ -2288,18 +2284,15 @@ do
     actor.receive_msg(make_entry("sessions", body))
   end
   control("sessions.session_start", true)
-  for i, body in ipairs(recorded) do
-    control("sessions.replay.start")
-    if i == 1 then
-      send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "replayed input" })
-    end
+  for _, body in ipairs(recorded) do
     send(body)
-    raw_send_to_loop("conversation-manager", body)
-    control("sessions.replay.end")
-    deliver(false) -- replay-marked deltas can arrive after the chunk closes
+    local seeded = make_entry("conversation-manager", body)
+    seeded.historical = true
+    agentic_loop.receive_msg(seeded)
+    deliver(false)
   end
-  assert_eq(find_kind(decode_calls(), "mag.load"), nil, "replayed input does not load a program")
-  assert_eq(find_kind(decode_calls(), "conversation.context.request"), nil, "chunks do not query context")
+  assert_eq(find_kind(decode_calls(), "mag.load"), nil, "seeded facts do not load a program")
+  assert_eq(find_kind(decode_calls(), "conversation.context.request"), nil, "seeded facts do not query context")
   _test.fire_bus("sessions.resume_done", { session_id = "rewind-replay", producer_id = "fixture-producer", resume_id = "rewind-opening" })
   local query = assert(find_kind(decode_calls(), "conversation.context.request"))
   assert_eq(query.body.scope, "active_lead")
@@ -2363,13 +2356,6 @@ do
     chunk = { kind = "text", data = "answer" } })
   assert_eq(reasoning, "think", "canonical reasoning chunk reaches observer")
   assert_eq(text, "answer", "canonical text chunk reaches observer")
-  raw_send_to_loop("conversation-manager", {
-    kind = "conversation.projection.delta", conversation_id = manager_conversation_id,
-    sequence = manager_sequence + 1, replay = true,
-    change = { kind = "content_chunk_appended", turn_id = exec.body.id,
-      chunk = { kind = "text", data = "old" } },
-  })
-  assert_eq(text, "answer", "replayed canonical chunks do not re-stream")
 end
 
 -- The caller-routing seam recognizes a live invocation, not the spelling of an id.

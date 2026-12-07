@@ -15,7 +15,6 @@ local compaction_sequence, accepted_id
 local actor = require('core.actor')
 local event = require('core.event')
 local frames = require('libs.sessions.replay')
-local replay = frames.reader()
 local sessions = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local conversation_protocol = require('nefor.conversation_protocol')
@@ -98,7 +97,7 @@ providers.spawn_spec = function(name, ...)
       if mode == 'live' then return end
       local saw_probe = false
       for _, env in ipairs(envs) do
-        if probe_sent and not env.replay and env.from == 'fixture'
+        if probe_sent and env.from == 'fixture'
             and type(env.body) == 'table' and env.body.kind == 'fixture.observe_provider_prefix' then
           saw_probe = true
         end
@@ -247,7 +246,7 @@ end
 
 nefor.bus.on_event('*', function(row)
   local decoded = event.decode(row)
-  if not decoded or replay(row, decoded.decoded) then return end
+  if not decoded or row.historical then return end
   local b = decoded.body
   local control = frames.bus_control(row, decoded.decoded)
   if control == sessions.session_start.kind and b.from_resume and frames.same_opening(expected_opening, b) then

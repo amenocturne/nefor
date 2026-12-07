@@ -5,7 +5,6 @@ local contracts = require("libs.actions.contracts")
 local transport = require("libs.actions.client")
 local envelope = require("core.envelope")
 local event = require("core.event")
-local replay = require("libs.sessions.replay")
 local model_context = require("libs.model-context")
 local private_replies = require("libs.actions.private-replies")
 local M = {}
@@ -13,7 +12,6 @@ local M = {}
 function M.new(opts)
   local name, on_loss = assert(opts.name), assert(opts.on_loss)
   local peers, callers, private = {}, {}, {}
-  local history = replay.reader()
   local drain_handler = opts.on_drain_terminal
   local register_terminal = nefor.engine.on_action_drain_terminal
 
@@ -122,7 +120,7 @@ function M.new(opts)
     local ev = event.decode(raw)
     if not ev or ev.decoded.type ~= "event" or (raw.target ~= nil and raw.target ~= name) then return end
     local env, body = ev.decoded, ev.body
-    if raw.origin == "step" and history(raw, env) then return end
+    if raw.origin == "step" and raw.historical then return end
     if before_attachment then return end
     if raw.origin == "engine" and env.from == "engine" then
       local disconnected = body.kind == engine.plugin_transport_failed.kind

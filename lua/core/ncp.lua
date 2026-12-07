@@ -139,12 +139,6 @@ local pending_chat_popups = {}
 -- `drain_pending_dispatch`).
 local dispatch_hwm = 0
 local dispatch_route
-local dispatch_route_with_index
-
-local function call_route(route, with_index, env, peer, origin, index)
-  if with_index == true then return route(env, peer, origin, index) end
-  return route(env, peer, origin)
-end
 
 -- ------------------------------------------------------------------
 -- helpers
@@ -229,7 +223,7 @@ local function handle_ready(origin, body, current_log)
     return
   end
 
-  ready_plugins[origin] = replay.reader()
+  ready_plugins[origin] = true
   deliver_ready_ok(origin)
   replay_prior_events(origin, current_log)
 
@@ -439,13 +433,8 @@ end
 -- to_plugin once with the whole batch.
 --
 -- Replay-on-attach replays "what's already on the bus" to one late
--- attacher. Recompute the replay cursor from the framing markers while
--- walking the prior log, mirroring `dispatch` without mutating the
--- global replay flag. A peer that readies after `sessions.replay.end`
--- must still treat recorded provider/tool commands as replay, not as
--- fresh live work.
+-- attacher. Seeded (historical) rows are never delivered to plugins.
 replay_prior_events = function(target, current_log)
-  local history = ready_plugins[target]
   local envs = {}
   local entry_targets, entry_positions = {}, {}
   for index, entry in ipairs(current_log) do
@@ -456,9 +445,8 @@ replay_prior_events = function(target, current_log)
       if entry.target == nil or entry.target == target then
         local decoded = select(1, try_decode(entry.payload))
         if M.step_event(decoded) and decoded.body.kind ~= private_tool_marker then
-          local current_replay, frame = history(entry, decoded)
           local session_control = replay.bus_control(entry, decoded)
-          if dispatch_route and not call_route(dispatch_route, dispatch_route_with_index, decoded, target, "attach", index) then goto next_entry end
+          if dispatch_route and not dispatch_route(decoded, target, "attach") then goto next_entry end
           local from = (type(decoded.from) == "string") and decoded.from or "engine"
           local transform = plugin_transforms[target]
           local pure = transform == nil or transform.to_plugin == nil
@@ -468,8 +456,6 @@ replay_prior_events = function(target, current_log)
             from   = from,
             ts     = decoded.ts,
             body   = pure and decoded.body or deep_copy(decoded.body, true),
-            replay = current_replay,
-            replay_frame = frame,
             session_control = session_control,
             original_broadcast_step = replay.original_broadcast_step(entry),
           }
@@ -719,9 +705,8 @@ end
 -- and the composition can select live engine facts for the same ordered
 -- per-peer batch. Attachment catches up only the step events selected
 -- by the same route with origin "attach" (never the live engine facts).
-function M.dispatch(current_log, route, with_index)
+function M.dispatch(current_log, route)
   dispatch_route = route
-  dispatch_route_with_index = with_index
   -- Stash the current_log ref so `invoke_from_plugin` (which the broker
   -- calls in a different code path) can use it for replay-on-attach.
   M._current_log_ref = current_log
@@ -757,10 +742,9 @@ function M.dispatch(current_log, route, with_index)
         if route and decoded.type == "event" and type(decoded.body) == "table" then
           for _, name in ipairs(plugins_snapshot) do
             local envs = per_peer_envs[name]
-            if envs and call_route(route, with_index, decoded, name, "engine", i) then
+            if envs and route(decoded, name, "engine") then
               local env = deep_copy(decoded, true)
               env.session_control = nil
-              env.replay_frame = nil
               env.original_broadcast_step = nil
               envs[#envs + 1] = env
               per_peer_targets[name][#envs], per_peer_positions[name][#envs] = name, i
@@ -774,26 +758,21 @@ function M.dispatch(current_log, route, with_index)
         local from = (type(decoded.from) == "string") and decoded.from or "engine"
         local session_control = replay.bus_control(entry, decoded)
         local original_broadcast_step = replay.original_broadcast_step(entry)
-        local shared = {}
+        local shared_env
         for _, name in ipairs(plugins_snapshot) do
-          local history = ready_plugins[name]
-          if history then
-            local current_replay, frame = history(entry, decoded)
+          if ready_plugins[name] then
             local private_tool = decoded.body.kind == private_tool_marker
-            if private_tool and (not route or name ~= "mag" or current_replay or not original_broadcast_step
+            if private_tool and (not route or name ~= "mag" or not original_broadcast_step
                 or not plugin_transforms[name] or not plugin_transforms[name].to_plugin) then goto next_peer end
             if route then
-              local allowed, route_scope = call_route(route, with_index, decoded, name, "step", i)
+              local allowed, route_scope = route(decoded, name, "step")
               if not allowed or (private_tool and route_scope ~= "private_tool_reply") then goto next_peer end
             end
-            local key = frame or current_replay
-            local shared_env = shared[key]
             if not shared_env then
               shared_env = { type = decoded.type, from = from, ts = decoded.ts,
-                body = decoded.body, replay = current_replay, replay_frame = frame,
+                body = decoded.body,
                 session_control = session_control, original_broadcast_step = original_broadcast_step,
                 private_tool_marker_payload = private_tool and entry.payload or nil }
-              shared[key] = shared_env
             end
             local transform = plugin_transforms[name]
             local pure = transform == nil or transform.to_plugin == nil
@@ -807,8 +786,6 @@ function M.dispatch(current_log, route, with_index)
                 from   = from,
                 ts     = decoded.ts,
                 body   = deep_copy(decoded.body, true),
-                replay = current_replay,
-                replay_frame = frame,
                 session_control = session_control,
                 original_broadcast_step = original_broadcast_step,
                 private_tool_marker_payload = private_tool and entry.payload or nil,
@@ -947,7 +924,7 @@ end
 -- the JSON handshake. Production code shouldn't need this.
 function M._test_set_ready(name, flag)
   if flag then
-    ready_plugins[name] = replay.reader()
+    ready_plugins[name] = true
   else
     ready_plugins[name] = nil
   end

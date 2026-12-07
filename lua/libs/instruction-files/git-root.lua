@@ -2,7 +2,6 @@
 local action = require("nefor.action_protocol")
 local envelope = require("core.envelope")
 local event = require("core.event")
-local replay = require("libs.sessions.replay")
 
 local M = {}
 
@@ -30,7 +29,6 @@ end
 function M.new(opts)
   local caller, executor = assert(opts.caller), assert(opts.actions)
   local pending = {}
-  local historical = replay.reader()
 
   local function query(directory, done)
     if type(directory) ~= "string" or directory:sub(1, 1) ~= "/" or directory:find("\0", 1, true) then
@@ -49,7 +47,7 @@ function M.new(opts)
 
   local function receive_msg(raw, before_attachment)
     local ev = event.decode(raw)
-    if not ev or historical(raw, ev.decoded) or before_attachment or raw.origin ~= "step" or raw.target ~= nil
+    if not ev or raw.historical or before_attachment or raw.origin ~= "step" or raw.target ~= nil
         or ev.decoded.type ~= "event" or ev.decoded.from ~= executor or ev.kind ~= action.result.kind
         or ev.body.caller ~= caller then return end
     local id = ev.body.id

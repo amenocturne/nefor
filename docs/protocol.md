@@ -92,32 +92,29 @@ When a plugin completes ready, core.ncp replays prior bus-log events to that plu
 
 The sessions library uses a fresh `resume_id` for each startup opening of a
 saved session. A composition can allocate it with `new_resume_id()` before
-actor initialization and pass it as the third argument to `sessions.init`.
-It travels on `sessions.session_start`. The matching `sessions.resume_done`
-follows reconstruction; a chunk boundary or an older opening’s completion
-does not end it. `sessions.transition_failed` carries the `resume_id` if
-reconstruction already started or startup preallocated the ID. Recorded
-lifecycle traffic does not open a new session during replay.
+actor initialization and pass it as the third argument to `sessions.init_import`.
+A resume reads the journal once and seeds it as the start of the log
+(`historical` rows, never delivered to plugins and never written again);
+then `sessions.session_start` (with `from_import`) and the matching
+`sessions.resume_done` follow. An older opening's completion does not end
+it. `sessions.transition_failed` carries the `resume_id` if startup
+preallocated the ID.
 
 The recorder identifies itself with an engine-lifetime `producer_id`. A
 fresh `session_start` has no `resume_id` and omits `from_resume` or sets it
 to `false`. A resumed start has `from_resume: true` and a non-empty
-`resume_id`. For startup and replay correlation, `request_id` is optional;
+`resume_id`. For startup correlation, `request_id` is optional;
 when present it must be a non-empty string.
 
 The example agent switches sessions only through its supervised frontend.
 Its private handoff retires the old engine before booting the replacement;
 there is no live session-switch request on NCP.
 
-A replay chunk is framed by broadcast `event` envelopes from the Lua
-session actor with matching session, producer, opening, and optional request
-IDs. NCP reserves the `from: "sessions"` cursor-changing control shapes at
-plugin ingress: it returns a direct `reserved_session_control` error instead
-of republishing such a line. Ordinary `from` handling is unchanged; Lua
-compositions still own what their callbacks publish. Non-frame rows already
-published outside a chunk are recorded unchanged. Cooperative replay rows
-inside a chunk are not appended again; seeded originals retain their exact
-payloads and do not enter live dispatch.
+NCP reserves the `from: "sessions"` lifecycle control shapes at plugin
+ingress: it returns a direct `reserved_session_control` error instead of
+republishing such a line. Ordinary `from` handling is unchanged; Lua
+compositions still own what their callbacks publish. Seeded originals retain
+their exact payloads and do not enter live dispatch.
 
 ## Errors and shutdown
 

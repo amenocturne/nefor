@@ -3,13 +3,11 @@ local service = require("libs.conversation-manager.service").new()
 local json = nefor.json
 
 local emitted = {}
-local replaying = false
 local actor = runtime.build({
   check_frame = function() return true end,
   json = json,
   now = function() return "2026-08-05T00:00:00Z" end,
   emit = function(payload) emitted[#emitted + 1] = payload end,
-  replay_active = function() return replaying end,
   service = service,
 })
 local reader = service:reader()
@@ -124,20 +122,12 @@ actor.receive_msg(envelope({
 eq(last_body().kind, "conversation.list")
 eq(last_body().request_id, "targeted-list")
 
--- Session transition clears the projection before incoming replay rebuilds it.
+-- Session transition clears the projection.
 receive({ kind = "sessions.session_end", session_id = "session-1", producer_id = "fixture-producer" }, "sessions")
 eq(#actor._internals.list(), 0)
 eq(reader:watermark("conversation-1"), nil, "session reset updates the existing reader")
 receive({ kind = "sessions.session_start", session_id = "session-2", producer_id = "fixture-producer" }, "sessions")
 eq(actor._internals.session_id(), "session-2")
-
-replaying = true
-local before_command = #emitted
-receive({
-  kind = "conversation.fact.append",
-  fact = { event_id = "ignored", conversation_id = "old", kind = "created" },
-})
-eq(#emitted, before_command, "replayed command is side-effect free")
 
 receive({
   kind = "conversation.fact.recorded",
@@ -146,16 +136,8 @@ receive({
     sequence = 1, provenance = { session = "session-2" },
   },
 }, "recording-fixture")
-eq(actor._internals.get("replayed").last_sequence, 1, "recorded facts rebuild during replay regardless of sender")
-eq(reader:watermark("replayed"), 1, "replay rebuilds the shared read service")
-eq(last_body().kind, "conversation.projection.delta")
-eq(last_body().replay, true)
-eq(last_body().session_id, "session-2", "replay projections carry canonical session authority")
-
-local after_replay_projection = #emitted
-receive({ kind = "conversation.get.request", request_id = "replayed-query", conversation_id = "replayed" })
-eq(#emitted, after_replay_projection, "replayed query emits no stale projection")
-replaying = false
+eq(actor._internals.get("replayed").last_sequence, 1, "recorded facts fold regardless of sender")
+eq(reader:watermark("replayed"), 1, "recorded facts update the shared read service")
 
 -- Corrupt canonical history is visible and does not partially mutate state.
 receive({
@@ -690,12 +672,11 @@ assert(#emitted > before_session_usage_reroute,
 -- Both opening paths preserve the reset but defer subscription forwarding
 -- (which triggers the provider's automatic native usage request).
 for _, cold in ipairs({ true, false }) do
-  local replay, forwarded = false, {}
+  local forwarded = {}
   local opening = "usage-opening"
   local manager = runtime.build {
     resume_id = cold and opening or nil,
     now = function() return "t" end,
-    replay_active = function() return replay end,
     emit = function(payload)
       local body = json.decode(payload).body
       if body.kind == "conversation.usage.subscribe.forwarded" then
@@ -732,12 +713,8 @@ for _, cold in ipairs({ true, false }) do
   local function marker(id)
     send({ kind = "sessions.resume_done", session_id = "resumed", producer_id = "fixture-producer", resume_id = id }, "sessions")
   end
-  replay = true
-  marker(opening)
-  replay = false
-  send({ kind = "sessions.replay.end", session_id = "resumed" }, "sessions")
   marker("previous-opening")
-  eq(#forwarded, 0, "no provider refresh on replay, chunk boundary, stale marker, or new exposure")
+  eq(#forwarded, 0, "no provider refresh on a stale marker or new exposure")
   create("current-conversation")
   send({ kind = "sessions.session_start", session_id = "malformed", producer_id = "different-producer",
     from_resume = true, resume_id = "not-this-opening", request_id = false }, "sessions")
@@ -775,7 +752,6 @@ for _, cold in ipairs({ true, false }) do
   local manager = runtime.build {
     resume_id = cold and "opening" or nil,
     now = function() return "t" end,
-    replay_active = function() return false end,
     emit = function(payload)
       local body = json.decode(payload).body
       if body.kind == "conversation.usage.subscribe.forwarded" then
@@ -846,7 +822,6 @@ do
       sent[#sent + 1] = json.decode(payload).body
       return true
     end,
-    replay_active = function() return false end,
     service = require("libs.conversation-manager.service").new(),
   })
   local function deliver(body) limited.receive_msg(envelope(body, body.kind == "sessions.session_start" and "sessions" or nil)) end
@@ -925,12 +900,10 @@ do
   receive({ kind = "sessions.session_end", session_id = "session-2", producer_id = "fixture-producer" }, "sessions")
   receive({ kind = "sessions.session_start", session_id = "compact-tests", producer_id = "fixture-producer" }, "sessions")
   emitted = {}
-  replaying = true
   local creation = { event_id = "replayed-create", conversation_id = "replayed",
     kind = "created", sequence = 1, provenance = { session = "compact-tests" } }
   receive({ kind = "conversation.fact.recorded", event = creation }, "recording-fixture")
   assert(store:apply_recorded(creation))
-  replaying = false
 
   local text = { kind = "text", data = "\"quoted\" \\ slash\r\n\t 雪 👩🏽‍💻" }
   for _, case in ipairs({
@@ -960,22 +933,19 @@ end
 
 -- A current turn's complete provider/model pair owns effort, including its
 -- absence. A legacy turn with no actionable pair cannot establish a selection.
-for _, opening in ipairs({ 'framed', 'cold' }) do
+for _, opening in ipairs({ 'cold' }) do
   for _, actionable in ipairs({ false, true }) do
-    local cold = opening == 'cold'
-    local in_replay, reply = false, nil
+    local reply
     local restored = runtime.build {
-      read_imported = cold, resume_id = opening,
+      read_imported = true, resume_id = opening,
       now = function() return "at" end, check_frame = function() return true end,
-      replay_active = function() return in_replay end,
       emit = function(payload) reply = json.decode(payload).body end,
     }
     local function activate()
       restored.receive_msg(envelope({ kind = 'sessions.session_start', session_id = 'generation',
         producer_id = 'fixture-producer', resume_id = opening, from_resume = true,
-        from_import = cold or nil }, 'sessions'))
+        from_import = true }, 'sessions'))
     end
-    if not cold then activate(); in_replay = true end
     for sequence, fact in ipairs({
       { kind = 'created', provenance = {
         surface = 'lead', provider = 'prior', model = 'prior-model', reasoning_effort = 'low',
@@ -987,11 +957,10 @@ for _, opening in ipairs({ 'framed', 'cold' }) do
       fact.sequence, fact.event_id, fact.conversation_id = sequence, 'evt-' .. sequence, 'lead'
       local row = envelope({ kind = 'conversation.fact.recorded', session_id = 'generation', event = fact },
         'conversation-manager')
-      row.origin, row.historical = 'step', cold or nil
+      row.origin, row.historical = 'step', true
       restored.receive_msg(row)
     end
-    in_replay = false
-    if cold then activate() end
+    activate()
     restored.receive_msg(envelope({ kind = 'conversation.context.request', request_id = 'generation',
       scope = 'active_lead', view = 'model', provider = 'boot', model = 'boot-model' }))
     eq(reply.kind, 'conversation.context.snapshot', opening)

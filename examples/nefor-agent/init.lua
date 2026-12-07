@@ -896,7 +896,7 @@ end
 local function patch_writer_metadata(env)
   local body = env.body
   local opening_id, evidence
-  if runtime_settings.defer_stock_tool_feedback and not env.replay then
+  if runtime_settings.defer_stock_tool_feedback then
     if env.session_control == session_protocol.session_start.kind and body.kind == session_protocol.session_start.kind then
       opening_id = body.writer_opening_id
     elseif env.original_broadcast_step and env.from == "conversation-manager"

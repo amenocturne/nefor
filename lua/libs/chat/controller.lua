@@ -541,12 +541,11 @@ local function clear_opening()
     resume_opening = NIL_SENTINEL,
     resume_loading = NIL_SENTINEL,
     replay_mode = NIL_SENTINEL,
-    replay_chunk_active = NIL_SENTINEL,
   }
 end
 
 local function handle_session_end(msg, state, account_ids)
-  if state.replay_chunk_active or not matches_active_session(msg, state) then return state, {} end
+  if not matches_active_session(msg, state) then return state, {} end
   state = shallow_merge(state, clear_opening())
   run_bindings = mag_run_bindings.new()
   state = close_and_flush_lead_unit(state)
@@ -587,7 +586,7 @@ local function handle_session_end(msg, state, account_ids)
 end
 
 local function handle_session_start(msg, state, account_ids)
-  if state.replay_chunk_active or not lifecycle_id(msg.session_id) or not lifecycle_id(msg.producer_id)
+  if not lifecycle_id(msg.session_id) or not lifecycle_id(msg.producer_id)
       or (msg.request_id ~= nil and not lifecycle_id(msg.request_id)) then return state, {} end
   local resuming = msg.from_resume == true and lifecycle_id(msg.resume_id)
   local fresh = (msg.from_resume == nil or msg.from_resume == false) and msg.resume_id == nil
@@ -625,15 +624,13 @@ local function handle_session_start(msg, state, account_ids)
   end
   return shallow_merge(state, {
     session_id = msg.session_id,
-    -- Cold-start resumes also need a correlated failure surface, even when
-    -- the requester did not ask sessions to emit progress/loading updates.
+    -- A resume shows a loading indicator until its resume_done arrives.
     resume_loading = msg.from_resume and {
-      session_id = msg.session_id, request_id = msg.request_id, replayed = 0,
+      session_id = msg.session_id, request_id = msg.request_id,
     } or NIL_SENTINEL,
     session_producer_id = msg.producer_id,
     resume_opening = resuming and { request_id = msg.request_id, resume_id = msg.resume_id } or NIL_SENTINEL,
     replay_mode = msg.from_resume and true or NIL_SENTINEL,
-    replay_chunk_active = NIL_SENTINEL,
     runs = runs,
     node_previews = {}, mag_arrivals = {}, mag_firings = {}, capability_owners = {}, scope_to_run = {},
     conversation_id = NIL_SENTINEL,
@@ -678,36 +675,6 @@ local function handle_transition_failed(msg, state)
   return transcript.push_entry(next_state, Entry.error("Session switch failed", msg.message, true)), {}
 end
 
-local function handle_resume_loading(_msg, state)
-  -- The opening already creates the loading indicator, even on cold resume.
-  -- A delayed duplicate must not reset progress or change its identity.
-  return state, {}
-end
-
-local function handle_replay_start(msg, state)
-  if state.replay_chunk_active or not matches_opening(msg, state) then return state, {} end
-  return shallow_merge(state, {
-    replay_chunk_active = true,
-    resume_loading = shallow_merge(state.resume_loading, { total = msg.count }),
-  }), {}
-end
-
-local function handle_replay_progress(msg, state)
-  if state.replay_chunk_active or not matches_opening(msg, state)
-      or type(msg.replayed) ~= "number" then return state, {} end
-  return shallow_merge(state, {
-    resume_loading = shallow_merge(state.resume_loading, {
-      replayed = math.max(state.resume_loading.replayed, msg.replayed),
-      total = msg.total,
-    }),
-  }), {}
-end
-
-local function handle_replay_end(msg, state)
-  if not state.replay_chunk_active or not matches_opening(msg, state) then return state, {} end
-  return shallow_merge(state, { replay_chunk_active = NIL_SENTINEL }), {}
-end
-
 -- A reopened session cannot finish a compaction its old engine started, so a
 -- restored pending entry without a terminal fact is shown as interrupted.
 local function interrupt_restored_compactions(state)
@@ -728,7 +695,7 @@ local function interrupt_restored_compactions(state)
 end
 
 local function handle_resume_done(msg, state)
-  if state.replay_chunk_active or not matches_opening(msg, state) then return state, {} end
+  if not matches_opening(msg, state) then return state, {} end
   -- The loop publishes restored generation after the recorder finishes replay.
   local patch = clear_opening()
   patch.completed_resume_id = msg.resume_id
@@ -817,7 +784,6 @@ local function handle_error_append(msg, state)
   local message = type(msg.message) == "string" and msg.message or "The operation failed."
   -- A live delivery error is not a terminal event for the lead's current turn.
   if msg.non_terminal == true then
-    if state.replay_chunk_active then return state, {} end
     return transcript.push_entry(state, Entry.error(title, message, msg.retryable)), {}
   end
   local next_state = shallow_merge(state, {
@@ -1233,9 +1199,6 @@ local function handle_tool_permission_closed(msg, state)
 end
 
 local function handle_gate_mode_changed(msg, state)
-  -- The gate's live mode can change between replay chunks. Ignore only
-  -- announcements inside the replay frame, not the whole loading period.
-  if state.replay_chunk_active then return state, {} end
   local mode = msg.mode
   if mode == "normal" then mode = "safe" end
   if mode ~= "safe" and mode ~= "auto" and mode ~= "yolo" then return state, {} end
@@ -1886,10 +1849,6 @@ local default_handlers = {
   ["key.escape"]                  = handle_escape,
   [chat_protocol.escape_timeout.kind] = handle_escape_timeout,
   [session_protocol.transition_failed.kind] = handle_transition_failed,
-  [session_protocol.resume_loading.kind] = handle_resume_loading,
-  [session_protocol.replay_start.kind] = handle_replay_start,
-  [session_protocol.replay_progress.kind] = handle_replay_progress,
-  [session_protocol.replay_end.kind] = handle_replay_end,
   [session_protocol.resume_ended.kind] = handle_resume_done,
   [chat_protocol.error_appended.kind] = handle_error_append,
   [agentic_loop_protocol.request_completed.kind] = handle_request_completed,

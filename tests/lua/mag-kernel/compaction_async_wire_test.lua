@@ -2,7 +2,7 @@ local runtime = require("libs.conversation-manager.runtime")
 local service = require("libs.conversation-manager.service").new()
 local emitted = {}
 local actor = runtime.build({json=nefor.json,service=service,now=function()return "t"end,
-  replay_active=function()return false end,emit=function(payload)emitted[#emitted+1]=nefor.json.decode(payload).body end})
+emit=function(payload)emitted[#emitted+1]=nefor.json.decode(payload).body end})
 local function receive(body)
   actor.receive_msg({origin="mag",payload=nefor.json.encode({type="event",from="mag",body=body})})
 end

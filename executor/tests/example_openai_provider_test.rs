@@ -631,19 +631,16 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
           usage = { extensions = { cost_a = 1, cost_b = 2, byok_b = false } } })
         assert(spec._internals.usage_value("meter/a").amount == "1")
 
-        -- Malformed durable data poisons replay and later valid records cannot heal it.
+        -- Malformed durable data poisons the ledger and later valid records cannot heal it.
         local replayed = provider.spawn_spec("meter", { "/bin/true" }, options())
         _test.sent()
-        replayed.to_plugin({{ type = "event", replay = true, original_broadcast_step = true, from = "foreign", body = {
-          kind = "meter.usage.a.recorded", usage_id = "meter/a",
-          contribution_id = "foreign", amount = "9", currency = "USD" } }})
         assert(replayed._internals.usage_value("meter/a").kind == "unknown")
-        replayed.to_plugin({{ type = "event", replay = true, original_broadcast_step = true, from = "meter", body = {
+        replayed._internals.fold_recorded_contribution({
           kind = "meter.usage.a.recorded", usage_id = "meter/a",
-          contribution_id = "bad", amount = "1e-7", currency = "USD" } }})
-        replayed.to_plugin({{ type = "event", replay = true, original_broadcast_step = true, from = "meter", body = {
+          contribution_id = "bad", amount = "1e-7", currency = "USD" })
+        replayed._internals.fold_recorded_contribution({
           kind = "meter.usage.a.recorded", usage_id = "meter/a",
-          contribution_id = "good", amount = "0.5", currency = "USD" } }})
+          contribution_id = "good", amount = "0.5", currency = "USD" })
         assert(replayed._internals.usage_value("meter/a").reason
           == "malformed_contribution_record")
         assert(#_test.sent() == 0)
@@ -1182,10 +1179,6 @@ fn compaction_cancellation_releases_only_correlated_resource_and_late_terminal_i
         selected_provider = function() return "chatgpt" end,
         translator=require("chatgpt-provider").translator,tool_gate="gate",conversations={context=function() error("no reread") end, accepted_compaction=accepted_compaction}})
       local env={type="event",from="conversation-manager",body=pending("chatgpt", "m", "cancel")}
-      env.replay=true
-      spec.to_plugin({env})
-      assert(#_test.delivered()==0)
-      env.replay=nil
       spec.to_plugin({env})
       assert(#_test.delivered()==3)
       spec.to_plugin({{type="event",from="consumer",body={kind="conversation.context.compact.cancel",

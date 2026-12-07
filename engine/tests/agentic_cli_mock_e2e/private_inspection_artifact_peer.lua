@@ -18,7 +18,7 @@ nefor.on("fixture.inspector_fence", function(body)
   receipt("native-inspector-order.txt", "fence " .. last_fence)
 end)
 nefor.on(protocol.fact_recorded.kind, function(body, env)
-  if cold or body.replay or body.duplicate or env.from ~= "conversation-manager" then return end
+  if cold or body.duplicate or env.from ~= "conversation-manager" then return end
   local event = body.event
   if event.kind == "tool_exchange_started" and event.tool_call_id == call then
     assert(not exchange)
@@ -35,7 +35,7 @@ nefor.on(protocol.fact_recorded.kind, function(body, env)
   end
 end)
 nefor.on(protocol.projection_delta.kind, function(body, env)
-  if cold or body.replay or requested or not path or env.from ~= "conversation-manager"
+  if cold or requested or not path or env.from ~= "conversation-manager"
       or body.conversation_id ~= conversation then return end
   for _, ready in ipairs(body.change.tool_result_ready_ids or {}) do
     if ready == call then requested = true; inspect("artifact-present"); return end

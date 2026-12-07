@@ -9,7 +9,6 @@ local M = {}
 
 local dispositions = { completed = "completed", failed = "failed", killed = "failed" }
 
-local function text(s) return type(s) == "string" and s ~= "" end
 
 local function unsettled(node)
   return node.status == 'pending' or node.status == 'running' or node.status == 'idle'
@@ -28,7 +27,7 @@ end
 function M.new(limit, dispatch_boundary)
   local saved, staged = nil, nil
   local opening, active, adopted, accepted
-  local saved_start, chunk_producer
+  local saved_start
   local waiting
 
   local function fold(image, session_id, producer, entry, env)
@@ -131,7 +130,7 @@ function M.new(limit, dispatch_boundary)
     listener.receive(accepted, terminal_mag.project(recent(accepted.session_id, 0)))
   end
 
-  local function observe(entry, env, historical, delimiter)
+  local function observe(entry, env)
     local b = env.body
     if entry.historical then
       if active then return end
@@ -140,17 +139,6 @@ function M.new(limit, dispatch_boundary)
         saved_start = { session_id = b.session_id, producer_id = b.producer_id }
       elseif saved_start then
         fold(saved, saved_start.session_id, saved_start.producer_id, entry, env)
-      end
-      return
-    elseif delimiter == "start" then
-      if replay.same_opening(opening, b) then chunk_producer = b.source_producer_id end
-      return
-    elseif delimiter == "end" then
-      chunk_producer = nil
-      return
-    elseif historical then
-      if staged and opening.from_import ~= true and text(chunk_producer) then
-        fold(staged, opening.session_id, chunk_producer, entry, env)
       end
       return
     end
@@ -163,16 +151,16 @@ function M.new(limit, dispatch_boundary)
       if opening and b.from_import == true and saved_start and saved_start.session_id == b.session_id then
         staged = saved
       end
-      saved, saved_start, chunk_producer = nil, nil, nil
+      saved, saved_start = nil, nil
     elseif control == session.session_end.kind and replay.same_session(active, b) then
       if waiting and replay.same_session(waiting.identity, b) then waiting = nil end
-      active, opening, staged, adopted, accepted, chunk_producer = nil, nil, nil, nil, nil, nil
+      active, opening, staged, adopted, accepted = nil, nil, nil, nil, nil
     elseif control == session.transition_failed.kind and replay.aborts_opening(opening, b) then
       if waiting and replay.same_opening(waiting.identity, b) then waiting = nil end
-      opening, staged, chunk_producer = nil, nil, nil
+      opening, staged = nil, nil
     elseif control == session.resume_ended.kind and replay.retires_opening(opening, b) then
       adopted, accepted = staged.recent, opening
-      opening, staged, chunk_producer = nil, nil, nil
+      opening, staged = nil, nil
       notify_ready()
     end
   end

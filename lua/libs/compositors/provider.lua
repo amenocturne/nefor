@@ -1074,10 +1074,9 @@ function M.spawn_spec(name, command, opts)
   end
 
   -- to_plugin (bus → binary) — per-envelope:
-  --   1. env.replay: drop; conversation-manager reconstructs durable context.
-  --   2. translator.inbound: kind rename, drop UI-shaped prompts,
+  --   1. translator.inbound: kind rename, drop UI-shaped prompts,
   --      target-filter provider-scoped envelopes.
-  --   3. translator.deliver to the peer's stdin.
+  --   2. translator.deliver to the peer's stdin.
   -- A write or flush fault on the peer's pipe is found by its writer after
   -- enqueue, so no delivery diagnostic reports it; only the Engine fact does.
   local function is_writer_failure(body)
@@ -1088,7 +1087,7 @@ function M.spawn_spec(name, command, opts)
   local function to_plugin(envs)
     for _, env in ipairs(envs) do
       -- The gate's public registry: kept for the per-policy tool descriptions.
-      if not env.replay and type(env.body) == "table" and env.body.kind == tool_protocol.registered.kind
+      if type(env.body) == "table" and env.body.kind == tool_protocol.registered.kind
           and type(env.body.tools) == "table" then
         registered_tools = {}
         for _, spec in ipairs(env.body.tools) do
@@ -1098,254 +1097,239 @@ function M.spawn_spec(name, command, opts)
         end
       end
       local kind = type(env.body) == "table" and env.body.kind or nil
-      if env.replay then
-        -- Provider calls remain inert during replay. Only this actor's durable
-        -- records may reconstruct the ledger it owns.
-        local contribution = recorded_contribution(env, env.original_broadcast_step)
-        if contribution then
-          suppress_usage_notifications = true
-          fold_recorded_contribution(contribution)
-          suppress_usage_notifications = false
+      local body = env.body
+      if kind == tool_protocol.action_scope_entered.kind and project_skills then
+        if body.invocation.provider == name then project_skills(body.invocation.conversation_id, body.root) end
+        goto continue
+      end
+      if kind == conversation_protocol.compaction_prepare_request.kind and body.provider == name then
+        local outcome = prepare_compaction(body)
+        if outcome.kind ~= "Waiting" then
+          emit_synthetic(name, conversation_protocol.compaction_prepared { provider = name,
+            request_id = body.request_id, outcome = outcome })
         end
-      elseif env.replay_frame == "end" then
-        for _, rule in ipairs((usage_config and usage_config.contributions) or {}) do
-          if contribution_totals[rule.usage_id] ~= nil then notify_usage(rule.usage_id) end
-        end
-      else
-        local body = env.body
-        if kind == tool_protocol.action_scope_entered.kind and project_skills then
-          if body.invocation.provider == name then project_skills(body.invocation.conversation_id, body.root) end
-          goto continue
-        end
-        if kind == conversation_protocol.compaction_prepare_request.kind and body.provider == name then
-          local outcome = prepare_compaction(body)
-          if outcome.kind ~= "Waiting" then
-            emit_synthetic(name, conversation_protocol.compaction_prepared { provider = name,
-              request_id = body.request_id, outcome = outcome })
-          end
-          goto continue
-        elseif type(body) == "table" and ((kind == ncp_protocol.delivery_failed.kind and body.peer == name)
-            or ((kind == engine_protocol.plugin_transport_failed.kind or kind == engine_protocol.plugin_delivery_lost.kind)
-              and body.plugin == name)) then
-          local correlation = body.positioned_callback == true and body.count == 1
-            and env.from == "engine" and (body.correlations or {})[1]
-          if correlation and correlation.kind == provider_protocol.generate.kind then
-            local id, cid = correlation.request_id, correlation.conversation_id
-            if correlation.provider == name and type(id) == "string" and type(cid) == "string" then
-              local pending = pending_requests[id]
-              if not pending or pending.conversation_id == cid then
-                pending_requests[id], cancelled_requests[id], request_usage_versions[id] = nil, nil, nil
-                report({ request_id = id, conversation_id = cid, event = "error",
-                  error = { code = "provider_delivery_failed", outcome = "unknown",
-                    message = "Provider invocation callback failed; physical delivery is unknown" } })
-              end
-            end
-            goto continue
-          end
-          local ids, compactions, model, identified, incomplete = {}, {}, false, false, false
-          if kind == ncp_protocol.delivery_failed.kind and body.extent == "none" then
-            for _, failed_correlation in ipairs(body.correlations or {}) do
-              if failed_correlation.chat_id then
-                identified = true
-                if pending_compactions[failed_correlation.chat_id] then compactions[failed_correlation.chat_id] = true end
-              end
-              if failed_correlation.kind == kinds.models_list_requested then
-                identified = true
-                fail_preparation({ code = "compaction_catalog_failed", message = "Catalog request delivery failed" })
-              end
-              if failed_correlation.kind == kinds.model_set then
-                identified = true
-                incomplete = incomplete or type(failed_correlation.model) ~= "string"
-                model = pending_model_set ~= nil and failed_correlation.model == pending_model_set.model
-              end
-              if failed_correlation.kind == kinds.completion_request and type(failed_correlation.request_id) == "string" then
-                identified = true
-                if pending_requests[failed_correlation.request_id] then ids[failed_correlation.request_id] = true end
-              end
-            end
-          end
-          for _, cleanup_correlation in ipairs(body.correlations or {}) do
-            local resource = cleanup_resources[cleanup_correlation.chat_id]
-            if resource then cleanup_failed(resource, { code = "compaction_cleanup_failed", message = "Cleanup delivery failed" }) end
-          end
-          local unknown = not identified or incomplete
-            or (type(body.count) == "number" and body.count > #(body.correlations or {}))
-          if unknown then
-            fail_preparation({ code = "compaction_catalog_failed", message = "Provider transport lost during catalog preparation" })
-            local resources = cleanup_resources
-            cleanup_resources = {}
-            for _, resource in pairs(resources) do
-              cleanup_failed(resource, { code = "compaction_cleanup_failed", message = "Provider transport lost during cleanup" })
-            end
-            for id in pairs(pending_requests) do ids[id] = true end
-            for id in pairs(pending_compactions) do compactions[id] = true end
-            model = true
-          end
-          -- Callback admission rejection leaves earlier effects unknown, but
-          -- unlike enqueue failure it does not report a lost writer.
-          local skip_native_cleanup = is_writer_failure(body) or (kind == ncp_protocol.delivery_failed.kind
-            and body.extent == "unknown" and (body.phase == "enqueue" or body.phase == "egress"))
-          for id in pairs(compactions) do
-            settle_failed(id, { code = "provider_delivery_failed", outcome = "unknown",
-              message = "Provider compaction delivery failed; prior effects are unknown" }, true, skip_native_cleanup)
-          end
-          if model and pending_model_set then
-            local pending = pending_model_set
-            pending_model_set = nil
-            emit_synthetic(name, session_protocol.model_selection_failed {
-              provider = name,
-              model = pending.model, outcome = unknown and "unknown" or "rejected",
-              error = "Provider model selection delivery failed" })
-          end
-          for id in pairs(ids) do
+        goto continue
+      elseif type(body) == "table" and ((kind == ncp_protocol.delivery_failed.kind and body.peer == name)
+          or ((kind == engine_protocol.plugin_transport_failed.kind or kind == engine_protocol.plugin_delivery_lost.kind)
+            and body.plugin == name)) then
+        local correlation = body.positioned_callback == true and body.count == 1
+          and env.from == "engine" and (body.correlations or {})[1]
+        if correlation and correlation.kind == provider_protocol.generate.kind then
+          local id, cid = correlation.request_id, correlation.conversation_id
+          if correlation.provider == name and type(id) == "string" and type(cid) == "string" then
             local pending = pending_requests[id]
-            pending_requests[id] = nil
-            cancelled_requests[id] = nil
-            request_usage_versions[id] = nil
-            report({ request_id = id, conversation_id = pending.conversation_id, event = "error",
-              error = { code = "provider_delivery_failed", outcome = unknown and "unknown" or "rejected",
-                message = "Provider delivery failed; prior effects are unknown" } })
+            if not pending or pending.conversation_id == cid then
+              pending_requests[id], cancelled_requests[id], request_usage_versions[id] = nil, nil, nil
+              report({ request_id = id, conversation_id = cid, event = "error",
+                error = { code = "provider_delivery_failed", outcome = "unknown",
+                  message = "Provider invocation callback failed; physical delivery is unknown" } })
+            end
           end
           goto continue
         end
-        if provider_tools ~= nil and type(env.body) == "table"
-            and env.body.kind == tool_gate .. ".hello" then
-          provider_tools.advertise(tool_gate)
-        end
-        if env.session_control == session_protocol.session_start.kind then
-          fail_preparation({ code = "compaction_session_changed", message = "Session changed during preparation" })
-          local chats = {}
-          for chat_id in pairs(pending_compactions) do chats[#chats + 1] = chat_id end
-          for _, chat_id in ipairs(chats) do
-            settle_failed(chat_id, { code = "compaction_session_changed", message = "Session changed during compaction" }, true)
+        local ids, compactions, model, identified, incomplete = {}, {}, false, false, false
+        if kind == ncp_protocol.delivery_failed.kind and body.extent == "none" then
+          for _, failed_correlation in ipairs(body.correlations or {}) do
+            if failed_correlation.chat_id then
+              identified = true
+              if pending_compactions[failed_correlation.chat_id] then compactions[failed_correlation.chat_id] = true end
+            end
+            if failed_correlation.kind == kinds.models_list_requested then
+              identified = true
+              fail_preparation({ code = "compaction_catalog_failed", message = "Catalog request delivery failed" })
+            end
+            if failed_correlation.kind == kinds.model_set then
+              identified = true
+              incomplete = incomplete or type(failed_correlation.model) ~= "string"
+              model = pending_model_set ~= nil and failed_correlation.model == pending_model_set.model
+            end
+            if failed_correlation.kind == kinds.completion_request and type(failed_correlation.request_id) == "string" then
+              identified = true
+              if pending_requests[failed_correlation.request_id] then ids[failed_correlation.request_id] = true end
+            end
           end
-          session_generation = session_generation + 1
-          pending_requests = {}
-          usage_contributions = {}
-          poisoned_usage = {}
-          contribution_totals = {}
-          cancelled_requests = {}
-          request_usage_versions = {}
-          usage_queries = {}
-          latest_subscription_snapshot = nil
-          local adopt_accounting = imported_accounting and body.from_resume == true
-            and body.resume_id == accounting_opening
-          -- A subscriber should not observe an empty ledger between reset and
-          -- adoption. No imported row asks the native peer to do work.
-          if adopt_accounting then suppress_usage_notifications = true end
+        end
+        for _, cleanup_correlation in ipairs(body.correlations or {}) do
+          local resource = cleanup_resources[cleanup_correlation.chat_id]
+          if resource then cleanup_failed(resource, { code = "compaction_cleanup_failed", message = "Cleanup delivery failed" }) end
+        end
+        local unknown = not identified or incomplete
+          or (type(body.count) == "number" and body.count > #(body.correlations or {}))
+        if unknown then
+          fail_preparation({ code = "compaction_catalog_failed", message = "Provider transport lost during catalog preparation" })
+          local resources = cleanup_resources
+          cleanup_resources = {}
+          for _, resource in pairs(resources) do
+            cleanup_failed(resource, { code = "compaction_cleanup_failed", message = "Provider transport lost during cleanup" })
+          end
+          for id in pairs(pending_requests) do ids[id] = true end
+          for id in pairs(pending_compactions) do compactions[id] = true end
+          model = true
+        end
+        -- Callback admission rejection leaves earlier effects unknown, but
+        -- unlike enqueue failure it does not report a lost writer.
+        local skip_native_cleanup = is_writer_failure(body) or (kind == ncp_protocol.delivery_failed.kind
+          and body.extent == "unknown" and (body.phase == "enqueue" or body.phase == "egress"))
+        for id in pairs(compactions) do
+          settle_failed(id, { code = "provider_delivery_failed", outcome = "unknown",
+            message = "Provider compaction delivery failed; prior effects are unknown" }, true, skip_native_cleanup)
+        end
+        if model and pending_model_set then
+          local pending = pending_model_set
+          pending_model_set = nil
+          emit_synthetic(name, session_protocol.model_selection_failed {
+            provider = name,
+            model = pending.model, outcome = unknown and "unknown" or "rejected",
+            error = "Provider model selection delivery failed" })
+        end
+        for id in pairs(ids) do
+          local pending = pending_requests[id]
+          pending_requests[id] = nil
+          cancelled_requests[id] = nil
+          request_usage_versions[id] = nil
+          report({ request_id = id, conversation_id = pending.conversation_id, event = "error",
+            error = { code = "provider_delivery_failed", outcome = unknown and "unknown" or "rejected",
+              message = "Provider delivery failed; prior effects are unknown" } })
+        end
+        goto continue
+      end
+      if provider_tools ~= nil and type(env.body) == "table"
+          and env.body.kind == tool_gate .. ".hello" then
+        provider_tools.advertise(tool_gate)
+      end
+      if env.session_control == session_protocol.session_start.kind then
+        fail_preparation({ code = "compaction_session_changed", message = "Session changed during preparation" })
+        local chats = {}
+        for chat_id in pairs(pending_compactions) do chats[#chats + 1] = chat_id end
+        for _, chat_id in ipairs(chats) do
+          settle_failed(chat_id, { code = "compaction_session_changed", message = "Session changed during compaction" }, true)
+        end
+        session_generation = session_generation + 1
+        pending_requests = {}
+        usage_contributions = {}
+        poisoned_usage = {}
+        contribution_totals = {}
+        cancelled_requests = {}
+        request_usage_versions = {}
+        usage_queries = {}
+        latest_subscription_snapshot = nil
+        local adopt_accounting = imported_accounting and body.from_resume == true
+          and body.resume_id == accounting_opening
+        -- A subscriber should not observe an empty ledger between reset and
+        -- adoption. No imported row asks the native peer to do work.
+        if adopt_accounting then suppress_usage_notifications = true end
+        for _, descriptor in ipairs((usage_config and usage_config.exposures) or {}) do
+          set_usage(descriptor.usage_id, descriptor.initial)
+        end
+        if adopt_accounting then
+          for _, record in ipairs(imported_accounting) do fold_recorded_contribution(record) end
+          suppress_usage_notifications = false
           for _, descriptor in ipairs((usage_config and usage_config.exposures) or {}) do
-            set_usage(descriptor.usage_id, descriptor.initial)
-          end
-          if adopt_accounting then
-            for _, record in ipairs(imported_accounting) do fold_recorded_contribution(record) end
-            suppress_usage_notifications = false
-            for _, descriptor in ipairs((usage_config and usage_config.exposures) or {}) do
-              notify_usage(descriptor.usage_id)
-            end
-          end
-          accounting_opening, imported_accounting = nil, nil
-        end
-        if hooks.intercept_to_plugin then
-          if hooks.intercept_to_plugin(env) == false then
-            goto continue
+            notify_usage(descriptor.usage_id)
           end
         end
-        if type(env.body) == "table" and env.body.kind == conversation_protocol.usage_query_forwarded.kind
-            and env.body.owner == name then
-          local values, waits_for_native = {}, {}
-          local native_id = usage_config and usage_config.subscription
-            and usage_config.subscription.usage_id
-          for _, usage_id in ipairs(env.body.usage_ids or {}) do
-            if usage_id == native_id then
-              waits_for_native[usage_id] = true
-            else
-              values[#values + 1] = { usage_id = usage_id,
-                usage = copy_usage(usage_values[usage_id]) }
-            end
-          end
-          if next(waits_for_native) then
-            if latest_subscription_snapshot then
-              values[#values + 1] = { usage_id = native_id,
-                usage = extract_subscription(usage_config.subscription,
-                  latest_subscription_snapshot) }
-              emit_synthetic(name, conversation_protocol.usage_snapshot_reported {
-                request_id = env.body.request_id, values = values })
-            else
-              waits_for_native.values = values
-              usage_queries[env.body.request_id] = waits_for_native
-              request_native_usage()
-            end
-          elseif #values > 0 then
-            emit_synthetic(name, conversation_protocol.usage_snapshot_reported {
-              request_id = env.body.request_id, values = values })
-          end
+        accounting_opening, imported_accounting = nil, nil
+      end
+      if hooks.intercept_to_plugin then
+        if hooks.intercept_to_plugin(env) == false then
           goto continue
         end
-        if type(env.body) == "table" and env.body.kind == conversation_protocol.usage_subscribe_forwarded.kind
-            and env.body.owner == name then
-          local wanted = usage_subscriptions[env.body.subscription_id] or {}
-          usage_subscriptions[env.body.subscription_id] = wanted
-          local values = {}
-          for _, usage_id in ipairs(env.body.usage_ids or {}) do
-            wanted[usage_id] = true
+      end
+      if type(env.body) == "table" and env.body.kind == conversation_protocol.usage_query_forwarded.kind
+          and env.body.owner == name then
+        local values, waits_for_native = {}, {}
+        local native_id = usage_config and usage_config.subscription
+          and usage_config.subscription.usage_id
+        for _, usage_id in ipairs(env.body.usage_ids or {}) do
+          if usage_id == native_id then
+            waits_for_native[usage_id] = true
+          else
             values[#values + 1] = { usage_id = usage_id,
               usage = copy_usage(usage_values[usage_id]) }
           end
-          publish_usage_values(env.body.subscription_id, values)
-          request_native_usage()
-          goto continue
         end
-        if type(body) == "table" and (body.kind == conversation_protocol.context_compact_cancelled.kind
-            or (body.kind == conversation_protocol.projection_delta.kind and type(body.change) == "table"
-              and body.change.kind == "context_compaction_failed")) then
-          local request_id = body.request_id or body.change.request_id
-          for chat_id, pending in pairs(pending_compactions) do
-            if pending.request.request_id == request_id and pending.request.conversation_id == body.conversation_id then
-              pending_compactions[chat_id] = nil
-              settled_compactions[request_id] = true
-              release_compaction(pending, true)
-              break
-            end
+        if next(waits_for_native) then
+          if latest_subscription_snapshot then
+            values[#values + 1] = { usage_id = native_id,
+              usage = extract_subscription(usage_config.subscription,
+                latest_subscription_snapshot) }
+            emit_synthetic(name, conversation_protocol.usage_snapshot_reported {
+              request_id = env.body.request_id, values = values })
+          else
+            waits_for_native.values = values
+            usage_queries[env.body.request_id] = waits_for_native
+            request_native_usage()
           end
-          goto continue
+        elseif #values > 0 then
+          emit_synthetic(name, conversation_protocol.usage_snapshot_reported {
+            request_id = env.body.request_id, values = values })
         end
-        if type(body) == "table" and body.kind == conversation_protocol.context_compact_cancel.kind then
-          for chat_id, pending in pairs(pending_compactions) do
-            if pending.request.request_id == body.request_id
-                and pending.request.conversation_id == body.conversation_id then
-              settle_failed(chat_id, { code = "compaction_interrupted", message = body.reason or "Compaction interrupted" }, true)
-              break
-            end
+        goto continue
+      end
+      if type(env.body) == "table" and env.body.kind == conversation_protocol.usage_subscribe_forwarded.kind
+          and env.body.owner == name then
+        local wanted = usage_subscriptions[env.body.subscription_id] or {}
+        usage_subscriptions[env.body.subscription_id] = wanted
+        local values = {}
+        for _, usage_id in ipairs(env.body.usage_ids or {}) do
+          wanted[usage_id] = true
+          values[#values + 1] = { usage_id = usage_id,
+            usage = copy_usage(usage_values[usage_id]) }
+        end
+        publish_usage_values(env.body.subscription_id, values)
+        request_native_usage()
+        goto continue
+      end
+      if type(body) == "table" and (body.kind == conversation_protocol.context_compact_cancelled.kind
+          or (body.kind == conversation_protocol.projection_delta.kind and type(body.change) == "table"
+            and body.change.kind == "context_compaction_failed")) then
+        local request_id = body.request_id or body.change.request_id
+        for chat_id, pending in pairs(pending_compactions) do
+          if pending.request.request_id == request_id and pending.request.conversation_id == body.conversation_id then
+            pending_compactions[chat_id] = nil
+            settled_compactions[request_id] = true
+            release_compaction(pending, true)
+            break
           end
-          goto continue
         end
-        local handle_provider = type(env.body) == "table" and provider_handler(env.body.kind)
-        if handle_provider then
-          handle_provider(env.body)
-          goto continue
+        goto continue
+      end
+      if type(body) == "table" and body.kind == conversation_protocol.context_compact_cancel.kind then
+        for chat_id, pending in pairs(pending_compactions) do
+          if pending.request.request_id == body.request_id
+              and pending.request.conversation_id == body.conversation_id then
+            settle_failed(chat_id, { code = "compaction_interrupted", message = body.reason or "Compaction interrupted" }, true)
+            break
+          end
         end
-        if kind == session_protocol.reasoning_selected.kind and body.provider == nil
-            and selected_provider() == name then
-          env = clone_table(env)
-          env.body = clone_table(body)
-          env.body.provider = name
-        end
+        goto continue
+      end
+      local handle_provider = type(env.body) == "table" and provider_handler(env.body.kind)
+      if handle_provider then
+        handle_provider(env.body)
+        goto continue
+      end
+      if kind == session_protocol.reasoning_selected.kind and body.provider == nil
+          and selected_provider() == name then
+        env = clone_table(env)
+        env.body = clone_table(body)
+        env.body.provider = name
+      end
 
-        if type(env.body) == "table"
-            and env.body.kind == conversation_protocol.projection_delta.kind
-            and type(env.body.change) == "table"
-            and env.body.change.kind == "context_compaction_pending" then
-          begin_compaction(env.body)
-          goto continue
-        end
+      if type(env.body) == "table"
+          and env.body.kind == conversation_protocol.projection_delta.kind
+          and type(env.body.change) == "table"
+          and env.body.change.kind == "context_compaction_pending" then
+        begin_compaction(env.body)
+        goto continue
+      end
 
-        local inbound_body = translator.inbound(env)
-        if inbound_body ~= nil then
-          if inbound_body.kind == kinds.model_set then
-            pending_model_set = { model = inbound_body.model }
-          end
-          translator.deliver(inbound_body)
+      local inbound_body = translator.inbound(env)
+      if inbound_body ~= nil then
+        if inbound_body.kind == kinds.model_set then
+          pending_model_set = { model = inbound_body.model }
         end
+        translator.deliver(inbound_body)
       end
       ::continue::
     end
@@ -1404,7 +1388,6 @@ function M.spawn_spec(name, command, opts)
     if contribution then imported_accounting[#imported_accounting + 1] = contribution end
   end
 
-  local history = replay.reader()
   return {
     name        = name,
     command     = command,
@@ -1420,7 +1403,7 @@ function M.spawn_spec(name, command, opts)
       if not ok or type(env) ~= "table" or type(env.body) ~= "table" then return end
       local body = env.body
       if (not before_attachment and entry.origin == "engine" and body.plugin == name and is_writer_failure(body))
-          or (not history(entry, env) and body.kind == ncp_protocol.delivery_failed.kind and body.peer == name) then
+          or (not entry.historical and body.kind == ncp_protocol.delivery_failed.kind and body.peer == name) then
         to_plugin({ env })
       end
     end,

@@ -33,11 +33,6 @@ request("known",{kind="Thresholds"});assert(published[#published].outcome.kind==
 spec.from_plugin({{from="p",body={kind="p.models.listed",models={"m"},context_windows={}}}})
 request("missing",{kind="Thresholds"});assert(published[#published].outcome.error.code=="compaction_capacity_missing")
 request("disabled-still",{kind="Disabled"});assert(published[#published].outcome.kind=="Ready")
--- Replay cannot trigger preparation or native execution.
-local count=#published
-spec.to_plugin({{replay=true,from="mag",body={kind="conversation.compaction.prepare.request",request_id="replay",provider="p",model="m"}}})
-assert(#published==count and #native==1)
-
 -- Inclusion is attested from submitted messages, not from the caller's arbitrary notice ID.
 local strip=false
 translator.complete=function(native_request,view)

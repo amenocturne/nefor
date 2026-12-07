@@ -29,12 +29,10 @@ local function nonempty(value)
   return type(value) == "string" and value ~= ""
 end
 
-local function projection_delta(event, change, is_replay, session_id)
+local function projection_delta(event, change)
   return conversation_protocol.projection_delta {
-    session_id = is_replay and session_id or nil,
     conversation_id = event.conversation_id,
     sequence = event.sequence,
-    replay = is_replay,
     change = change,
   }
 end
@@ -52,16 +50,12 @@ local function recorded_authority(body, from)
   return from == "conversation-manager" or not images.has_acceptance(body)
 end
 
-local function project_recorded(event, conversation, is_replay, session_id, send)
-  if is_replay and event.kind ~= "context_compaction_requested" then
-    send(projection_delta(event, projection.wire_change(conversation, event), true, session_id))
-  end
+local function project_recorded(event, session_id, send)
   if event.kind == "active_selected" then
     send(conversation_protocol.active_changed {
       session_id = session_id,
       conversation_id = event.conversation_id,
       sequence = event.sequence,
-      replay = is_replay or nil,
     })
   end
 end
@@ -74,45 +68,6 @@ local function decode_event(entry)
   if type(entry.payload) ~= "string" or entry.payload == "" then return end
   local ok, decoded = pcall(json_decode.owned, entry.payload)
   if ok and type(decoded) == "table" and type(decoded.body) == "table" then return decoded end
-end
-
--- A disposable fold of a fresh cooperative opening, not an actor. The caller
--- supplies exact recorder Steps, an emission timestamp source and a pure
--- admission sink. The sink sees the input occurrence that caused each output.
-function M.prepare_cooperative_step(store, now, admit)
-  local classify = evidence.reader()
-  local media = images.new(function(id) return store:owned(id) end)
-  local opening
-  return function(entry)
-    local decoded = decode_event(entry)
-    if not decoded or entry.historical then return end
-    local body = decoded.body
-    local historical, lane, control = classify(entry, decoded)
-    media:observe(lane, body, decoded.from)
-    if not historical then
-      if control == session_protocol.session_start.kind then
-        store:reset()
-        media:reset()
-        opening = body.from_resume and body or nil
-      elseif control == session_protocol.session_end.kind and replay.same_session(opening, body)
-          or (control == session_protocol.transition_failed.kind or control == session_protocol.resume_ended.kind)
-            and replay.retires_opening(opening, body) then
-        opening = nil
-      end
-      return
-    end
-    if not opening then return end
-    if body.kind == conversation_protocol.fact_recorded.kind and recorded_authority(body, decoded.from) then
-      local event, conversation = fold_recorded(store, media, body, lane)
-      if event then
-        project_recorded(event, conversation, true, opening.session_id, function(projected)
-          admit(entry, encode_event(nefor.json, now(), projected))
-        end)
-      end
-    elseif body.kind == conversation_protocol.fact_rejected.kind and decoded.from == "conversation-manager" then
-      media:reject(lane, body)
-    end
-  end
 end
 
 local function imported_fact(entry, body, json_null)
@@ -169,8 +124,6 @@ function M.build(options)
   local check_frame = options.check_frame
     or function(payload) return nefor.engine.check_frame(payload) end
   local classify = evidence.reader()
-  local historical = false
-  local replay_active = options.replay_active or function() return historical end
 
   local service = options.service or service_lib.new()
   local store = service:writer()
@@ -178,11 +131,8 @@ function M.build(options)
   local reader = service:reader()
   local session_id = nil
   local active_session
-  local receipts = options.replay_receipts
-  local receipt_opening
   local usage_resume = options.resume_id and { kind = "pending" }
-  -- A seeded cold opening may adopt the already-folded prefix. A
-  -- cooperative cold opening instead folds its framed replay.
+  -- A seeded cold opening adopts the already-folded prefix.
   local import_opening = options.read_imported and options.resume_id
   local active_conversation_id = nil
   local active_invocations = {}
@@ -291,11 +241,8 @@ function M.build(options)
     local frames
     local function prepare(candidate, event, duplicate)
       frames = { encode(recorded_fact(event, duplicate)) }
-      local replay_frame
       if not duplicate then
-        local change = projection.wire_change(candidate, event)
-        frames[2] = encode(projection_delta(event, change))
-        replay_frame = encode(projection_delta(event, change, true, session_id))
+        frames[2] = encode(projection_delta(event, projection.wire_change(candidate, event)))
       end
       local function admit(frame)
         local ok, err = check_frame(frame)
@@ -307,7 +254,6 @@ function M.build(options)
         local ok, err = admit(frame)
         if not ok then return nil, err end
       end
-      if replay_frame then return admit(replay_frame) end
       return true
     end
     local conversation, e = store:append_tool_settlement(fact, function(...)
@@ -325,7 +271,6 @@ function M.build(options)
   end
 
   local function handle_append(body, attempt, observation_error)
-    if replay_active() then return end
     if observation_error then reject(body.fact, observation_error); return end
     if not attempt then
       if images.is_image_append(body) then reject(body.fact, { code = "invalid_image_occurrence" }); return end
@@ -337,23 +282,15 @@ function M.build(options)
     append_fact(fact, attempt)
   end
 
-  local function handle_recorded(body, lane, imported, occurrence)
-    local function apply(publish)
-      local event, conversation, err = fold_recorded(store, media, body, lane)
-      if err and not imported then diagnose(body.event, err) end
-      if not event then return end
-      if event.kind == "active_selected" then active_conversation_id = event.conversation_id end
-      if not imported then project_recorded(event, conversation, replay_active(), session_id, publish) end
-    end
-    if receipt_opening and replay_active() and not imported then
-      receipts.project(receipt_opening, occurrence, apply, function(ts, receipt_body) return encode_event(json, ts, receipt_body) end)
-    else
-      apply(send)
-    end
+  local function handle_recorded(body, lane, imported)
+    local event, _, err = fold_recorded(store, media, body, lane)
+    if err and not imported then diagnose(body.event, err) end
+    if not event then return end
+    if event.kind == "active_selected" then active_conversation_id = event.conversation_id end
+    if not imported then project_recorded(event, session_id, send) end
   end
 
   local function handle_get(body)
-    if replay_active() then return end
     local valid = nonempty(body.request_id) and nonempty(body.conversation_id)
     if not valid then
       send(conversation_protocol.query_rejected {
@@ -372,7 +309,6 @@ function M.build(options)
   end
 
   local function handle_list(body)
-    if replay_active() then return end
     if not nonempty(body.request_id) then
       send(conversation_protocol.query_rejected {
         request_id = body.request_id,
@@ -391,7 +327,6 @@ function M.build(options)
   end
 
   local function handle_tool_result(body, private_opening)
-    if replay_active() then return end
     local reply = conversation_protocol.tool_result_reply {
       request_id = body.request_id,
       conversation_id = body.conversation_id,
@@ -421,7 +356,6 @@ function M.build(options)
   end
 
   local function handle_context(body)
-    if replay_active() then return end
     local active_lead = body.scope == "active_lead"
     if not nonempty(body.request_id) or (not active_lead and not nonempty(body.conversation_id)) then
       send(conversation_protocol.query_rejected { request_id = body.request_id, code = "invalid_context_request" })
@@ -467,7 +401,6 @@ function M.build(options)
   end
 
   local function handle_rewind_request(body)
-    if replay_active() then return end
     if not nonempty(body.request_id) or not nonempty(body.conversation_id)
         or not nonempty(body.message_id) or type(body.expected_head) ~= "table" then
       send(conversation_protocol.rewind_rejected { request_id = body.request_id,
@@ -526,7 +459,6 @@ function M.build(options)
   end
 
   local function handle_compaction_request(body)
-    if replay_active() then return nil, { code = "replay_active" } end
     if not nonempty(body.request_id) or not nonempty(body.conversation_id) or not nonempty(body.provider) then
       send(conversation_protocol.query_rejected { request_id = body.request_id, code = "invalid_compaction_request" })
       return nil, { code = "invalid_compaction_request" }
@@ -564,7 +496,6 @@ function M.build(options)
   end
 
   local function handle_compaction_terminal(body, kind)
-    if replay_active() then return end
     if not nonempty(body.request_id) or not nonempty(body.conversation_id) then
       send(conversation_protocol.query_rejected { request_id = body.request_id, code = "invalid_compaction_terminal" })
       return
@@ -601,7 +532,6 @@ function M.build(options)
   end
 
   local function handle_notice(body, kind)
-    if replay_active() then return nil, { code = "replay_active" } end
     local conversation_id = body.conversation_id
     if not conversation_id and body.notice_id then
       for _, candidate in ipairs(store:list_owned()) do
@@ -649,7 +579,6 @@ function M.build(options)
   end
 
   local function handle_compaction_cancel(body)
-    if replay_active() then return nil, { code = "replay_active" } end
     local c = store:owned(body.conversation_id)
     local op = c and c.compaction_by_id[body.request_id]
     if not op or op.status ~= "pending" then
@@ -674,7 +603,6 @@ function M.build(options)
   end
 
   local function handle_active_set(body)
-    if replay_active() then return end
     if not nonempty(body.request_id) or not nonempty(body.conversation_id) then
       send(conversation_protocol.query_rejected { request_id = body.request_id, code = "invalid_active_request" })
       return
@@ -726,7 +654,6 @@ function M.build(options)
   }
 
   local function handle_provider_invoke(body)
-    if replay_active() then return end
     if not valid_provider_address(body) then
       provider_rejection("invoke", body, "invalid_provider_invoke_request")
       return
@@ -794,7 +721,6 @@ function M.build(options)
   end
 
   local function handle_provider_cancel(body)
-    if replay_active() then return end
     local active = matching_invocation("cancel", body)
     if not active then return end
     active_invocations[body.request_id] = nil
@@ -814,7 +740,6 @@ function M.build(options)
   }
 
   local function handle_provider_event(body)
-    if replay_active() then return end
     local active = matching_invocation("event", body)
     if not active then return end
     if not nonempty(body.event) then
@@ -897,7 +822,7 @@ function M.build(options)
   end
 
   local function handle_usage_expose(body, owner)
-    if replay_active() or owner == "conversation-manager" then return end
+    if owner == "conversation-manager" then return end
     local ids = usage_ids(body.usage_ids)
     if not nonempty(owner) or not ids or #ids == 0 then
       send(conversation_protocol.usage_exposure_rejected { owner = owner,
@@ -957,7 +882,7 @@ function M.build(options)
   end
 
   local function handle_usage_query(body, requester)
-    if replay_active() or requester == "conversation-manager"
+    if requester == "conversation-manager"
         or body.kind ~= conversation_protocol.usage_query.kind then return end
     if nonempty(body.request_id) and usage_queries[body.request_id] then
       send(conversation_protocol.usage_query_rejected { request_id = body.request_id,
@@ -988,7 +913,7 @@ function M.build(options)
   end
 
   local function handle_usage_subscribe(body, requester)
-    if replay_active() or requester == "conversation-manager"
+    if requester == "conversation-manager"
         or body.kind ~= conversation_protocol.usage_subscribe.kind then return end
     local existing = nonempty(body.subscription_id)
       and usage_subscriptions[body.subscription_id] or nil
@@ -1036,7 +961,7 @@ function M.build(options)
   end
 
   local function handle_usage_snapshot(body, owner)
-    if replay_active() or owner == "conversation-manager" then return end
+    if owner == "conversation-manager" then return end
     local query = nonempty(body.request_id) and usage_queries[body.request_id] or nil
     local requested = query and query.requested[owner] or nil
     local values = requested and published_values(body, owner) or nil
@@ -1068,7 +993,7 @@ function M.build(options)
   end
 
   local function handle_usage_update(body, owner)
-    if replay_active() or owner == "conversation-manager" then return end
+    if owner == "conversation-manager" then return end
     local subscription = nonempty(body.subscription_id)
       and usage_subscriptions[body.subscription_id] or nil
     local values = subscription and published_values(body, owner) or nil
@@ -1103,8 +1028,8 @@ function M.build(options)
   }
 
   local catch_up_handler = require("nefor.message_type").receiver {
-    [conversation_protocol.fact_recorded] = function(body, from, lane, occurrence)
-      if recorded_authority(body, from) then handle_recorded(body, lane, nil, occurrence) end
+    [conversation_protocol.fact_recorded] = function(body, from, lane)
+      if recorded_authority(body, from) then handle_recorded(body, lane) end
     end,
     [conversation_protocol.fact_rejected] = function(body, from, lane)
       if from ~= "conversation-manager" then return end
@@ -1153,19 +1078,19 @@ function M.build(options)
     end
   end
 
-  local function receive_msg(entry, before_attachment, occurrence)
+  local function receive_msg(entry, before_attachment)
     local decoded = decode_event(entry)
     if not decoded then return end
     local body = decoded.body
 
-    local is_history, lane, control = classify(entry, decoded)
+    local lane, control = classify(entry, decoded)
     local attempt, observation_error
     if not entry.historical or import_opening then
       attempt, observation_error = media:observe(lane, body, decoded.from)
     end
     if entry.historical then
-      -- Imported controls and requests never enter the legacy chunk reader
-      -- or any live handler. The original bus already contains the facts.
+      -- Imported controls and requests never enter any live handler. The
+      -- original bus already contains the facts.
       if import_opening and entry.target == nil
           and (decoded.from == "conversation-manager" or not images.has_acceptance(body)) then
         if imported_fact(entry, body) then handle_recorded(body, lane, true) end
@@ -1173,11 +1098,9 @@ function M.build(options)
       end
       return
     end
-    historical = is_history
     if control == session_protocol.session_end.kind then
-      if not replay_active() and replay.same_session(active_session, body) then
+      if replay.same_session(active_session, body) then
         active_session = nil
-        receipt_opening = nil
         if usage_resume then usage_resume = { kind = "blocked" } end
         import_opening = nil
         reset(nil)
@@ -1185,7 +1108,6 @@ function M.build(options)
       return
     end
     if control == session_protocol.session_start.kind then
-      if historical or replay_active() then return end
       if import_opening and body.resume_id == import_opening then
         session_id = body.session_id
       else
@@ -1193,18 +1115,14 @@ function M.build(options)
       end
       import_opening = nil
       active_session = body
-      receipt_opening = receipts and receipts.opening(occurrence)
       usage_resume = body.resume_id and { kind = "pending", opening = body }
       if not usage_resume then refresh_usage_subscriptions() end
       return
     end
     if control == session_protocol.transition_failed.kind or control == session_protocol.resume_ended.kind then
-      if replay_active() or not usage_resume or usage_resume.kind ~= "pending" or not replay.retires_opening(usage_resume.opening, body) then
+      if not usage_resume or usage_resume.kind ~= "pending" or not replay.retires_opening(usage_resume.opening, body) then
         return
       end
-      local completed = receipt_opening
-      receipt_opening = nil
-      if completed then receipts.finish(completed) end
       if control == session_protocol.transition_failed.kind then
         -- Retire the failed opening ID without allowing automatic requests again.
         usage_resume = { kind = "blocked" }
@@ -1215,12 +1133,12 @@ function M.build(options)
       return
     end
     local fold = catch_up_handler(body.kind)
-    if fold then fold(body, decoded.from, lane, occurrence); return end
+    if fold then fold(body, decoded.from, lane); return end
     if body.kind == conversation_protocol.tool_settlement_pending.kind then
       if options.settlement_ingress then
         local fact = options.settlement_ingress.take(entry, decoded.from, body)
         if fact then
-          if before_attachment or historical or replay_active() then
+          if before_attachment then
             -- This can only acknowledge an exactly matching original live
             -- ingress slot; an imported or copied row cannot own it.
             reject(fact, { code = "tool_settlement_opening_unavailable" })
@@ -1232,7 +1150,7 @@ function M.build(options)
       return
     end
     if body.kind == conversation_protocol.inspector_request_pending.kind then
-      if options.inspector_transport and not before_attachment and not historical and not replay_active() then
+      if options.inspector_transport and not before_attachment then
         local request, opening = options.inspector_transport.take_request(entry, decoded, active_session)
         if request then handle_tool_result(request, opening) end
       end
@@ -1260,7 +1178,6 @@ function M.build(options)
     },
     name = "conversation-manager",
     read_imported = options.read_imported == true,
-    read_fold_index = receipts ~= nil,
     receive_msg = receive_msg,
     send_msg = function(_) end,
     _internals = {

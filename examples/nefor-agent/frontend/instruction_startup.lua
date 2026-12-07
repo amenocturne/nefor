@@ -33,11 +33,10 @@ function M.install(opts)
   if opts.timeout_ms then
     cancel = nefor.process.after(math.max(1, math.floor(opts.timeout_ms)), timeout)
   end
-  local historical = replay.reader()
   nefor.bus.on_event("*", function(entry, before_attachment)
     if not state or before_attachment then return end
     local msg = event.decode(entry)
-    if not msg or historical(entry, msg.decoded) then return end
+    if not msg or entry.historical then return end
     if msg.kind == hello and state ~= reply and msg.decoded.from == opts.peer
         and msg.decoded.type == "event" and replay.original_broadcast_step(entry) then
       state = reply

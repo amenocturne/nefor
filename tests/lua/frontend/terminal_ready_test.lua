@@ -46,10 +46,8 @@ end
 local function setup(empty)
   outputs, shutdowns, reject_write = {}, 0, nil
   local owner = history.new(64, function() return {} end)
-  local read = replay.reader()
   local function adopt(entry)
-    local env = decode(entry.payload)
-    owner.observe(entry, env, read(entry, env))
+    owner.observe(entry, decode(entry.payload))
   end
   local requests, notices, cancels = 0, 0, 0
   local prepare = frontend.install {

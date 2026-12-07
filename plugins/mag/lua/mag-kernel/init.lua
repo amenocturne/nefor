@@ -1385,7 +1385,7 @@ return {
 
   canonical_event = function(from, body)
     if body.kind == "sessions.session_start" or body.kind == "sessions.session_end" then
-      if not defer_stock_feedback or from ~= "sessions" or body.replay == true then return {} end
+      if not defer_stock_feedback or from ~= "sessions" then return {} end
       local prior = current_writer_opening
       if body.kind == "sessions.session_end" and (not prior or prior.session_id ~= body.session_id) then return {} end
       local opening_id = body.kind == "sessions.session_start" and body.writer_opening_id

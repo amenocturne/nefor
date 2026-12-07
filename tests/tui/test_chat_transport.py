@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CHAT = ROOT / "examples/nefor-agent/chat/init.lua"
 
 
-def run(binary, chat, data, private, inherited):
+def run(binary, chat, data):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
 
@@ -27,12 +27,8 @@ def run(binary, chat, data, private, inherited):
         fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
 
     command = [binary, "--script", str(chat), "--lua-root", str(ROOT / "lua")]
-    if private:
-        command.append("--private-channel")
     env = {"TERM": "xterm-256color", "NEFOR_DEV_DIR": str(ROOT),
            "NEFOR_EXAMPLE_CHAT_DIR": str(CHAT.parent), "NEFOR_DATA_DIR": str(data), "HOME": str(data)}
-    if inherited:
-        env["NEFOR_PRIVATE_TUI"] = "1"
     with subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           pass_fds=(slave,), preexec_fn=attach_tty) as proc:
@@ -70,32 +66,17 @@ def run(binary, chat, data, private, inherited):
                 proc.stdin.write(json.dumps(frame).encode() + b"\n")
                 proc.stdin.flush()
 
-            if not private:
-                ready = receive()
-                assert ready["type"] == "system" and ready["body"]["kind"] == "ready", ready
-                send({"kind": "ready_ok", "engine_version": "test"}, "system", "engine")
             surface = receive()
-            assert surface["input" if private else "body"]["kind"] == "chat.surface.ready", surface
+            assert surface["input"]["kind"] == "chat.surface.ready", surface
             send({"kind": "sessions.session_start", "session_id": "active", "producer_id": "recorder"})
             # Wait for the preceding inbound frame to be reduced before typing.
             send({"kind": "chat.error.append", "message": "transport-fixture-ready"}, source="engine")
             wait_for_rendered(b"transport-fixture-ready")
             os.write(master, b"/new\r")
-            if private:
-                effect = receive()
-                assert set(effect) == {"next_session"} and effect["next_session"]["request_id"], effect
-                assert effect["next_session"].get("resume") is None, effect
-            else:
-                wait_for_rendered(b"Session switching unavailable")
-                # Dismiss the local warning, then inspect the very next wire frame.
-                # This also fails if the refused command emitted anything first.
-                os.write(master, b"\r")
-                os.write(master, b"still active\r")
-                effect = receive()
-                assert effect["type"] == "event" and "next_session" not in effect, effect
-                assert effect["body"]["kind"] == "chat.input.submit", effect
-                assert effect["body"]["text"] == "still active", effect
-            print(f"{'private' if private else 'NCP'} inherited={inherited}: {effect}")
+            effect = receive()
+            assert set(effect) == {"next_session"} and effect["next_session"]["request_id"], effect
+            assert effect["next_session"].get("resume") is None, effect
+            print(f"private channel: {effect}")
         finally:
             if proc.poll() is None:
                 try:
@@ -122,5 +103,4 @@ if __name__ == "__main__":
     parser.add_argument("--chat", type=Path, default=CHAT)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT / "tmp", prefix="chat-transport-") as data:
-        for private, inherited in [(True, True), (False, True), (True, False), (False, False)]:
-            run(args.binary, args.chat.resolve(), Path(data), private, inherited)
+        run(args.binary, args.chat.resolve(), Path(data))

@@ -222,7 +222,6 @@ function M.new(opts)
     end
   end
   function broker.event(source, body)
-    if body.replay then return false end
     local kind = body.kind
     if source ~= "conversation-manager" and kind ~= conversation_protocol.compaction_prepared.kind then return false end
     local event = body.event

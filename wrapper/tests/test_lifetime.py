@@ -184,8 +184,8 @@ def engine(case, argv):
 def terminal(case, argv):
     boot("terminal")
     assert REQUEST_ENV not in os.environ, os.environ.get(REQUEST_ENV)
-    assert argv[:2] == ["--private-channel", "--script"] and len(argv) == 3, argv
-    assert Path(argv[2]) == Path("config/ui.lua").resolve(), argv
+    assert argv[:1] == ["--script"] and len(argv) == 2, argv
+    assert Path(argv[1]) == Path("config/ui.lua").resolve(), argv
     fd = sys.stderr.fileno()
     original = termios.tcgetattr(fd)
     try:

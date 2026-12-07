@@ -250,99 +250,6 @@ local function test_late_attacher_receives_prior_events_in_order()
   assert_eq(replayed[3], "e3", "third is e3")
 end
 
-local function test_late_attacher_preserves_replay_flags_from_prior_log()
-  reset()
-  local function send_step(from, body, target, envelope_type)
-    nefor.engine.send(json.encode({ type = envelope_type or "event", from = from, body = body }), target)
-  end
-  local function control(kind, fields, from, target, envelope_type)
-    local body = { kind = "sessions." .. kind, session_id = "s", producer_id = "p", resume_id = "r" }
-    for key, value in pairs(fields or {}) do body[key] = value end
-    send_step(from or "sessions", body, target, envelope_type)
-  end
-  local function call(id)
-    send_step("ollama", { kind = "ollama.chat.complete", chat_id = id })
-  end
-  local function observe(name)
-    local seen, frames = {}, {}
-    ncp._test_set_transforms(name, { to_plugin = function(envs)
-      for _, env in ipairs(envs) do
-        if env.replay_frame then frames[#frames + 1] = env.replay_frame end
-        if env.body.chat_id then seen[env.body.chat_id] = env.replay end
-      end
-    end })
-    return seen, frames
-  end
-  local live, live_frames = observe("attached")
-  _test.set_plugins({ "attached" })
-  ncp._test_set_ready("attached", true)
-  control("replay.start", { resume_id = "" })
-  call("before")
-  control("session_start", { from_resume = true })
-  control("replay.start", nil, "sessions", "late")
-  control("replay.start", nil, "foreign")
-  control("replay.start", { producer_id = "old" })
-  control("replay.start", { resume_id = "old" })
-  control("replay.start", { session_id = "old" })
-  control("replay.start", nil, "sessions", nil, "not-event")
-  call("unframed")
-  control("replay.start")
-  control("replay.end", nil, "foreign")
-  control("replay.end", { producer_id = "old" })
-  call("saved")
-  control("replay.end")
-  control("replay.start", nil, "sessions", "late")
-  -- Malformed starts in the gap must not evict the current opening.
-  for index, fields in ipairs({
-    { from_resume = true },
-    { from_resume = true, resume_id = "" },
-    { from_resume = true, resume_id = false },
-    { from_resume = true, resume_id = {}, request_id = "r" },
-    { from_resume = true, resume_id = "wrong", request_id = 42 },
-    { from_resume = false, resume_id = "r" },
-    { request_id = "" },
-  }) do
-    fields.kind, fields.session_id, fields.producer_id = "sessions.session_start", "s", "p"
-    send_step("sessions", fields)
-    control("replay.start")
-    call("saved-after-malformed-" .. index)
-    control("replay.end")
-  end
-
-  ready("publisher")
-  local function inbound(body)
-    ncp.invoke_from_plugin("publisher", json.encode({ type = "event", from = "sessions", body = body }))
-  end
-  inbound { kind = "sessions.replay.start", session_id = "s", producer_id = "p", resume_id = "r" }
-  inbound { kind = "sessions.replay.start", session_id = "s", producer_id = "p", chat_id = "inbound-nonframe" }
-  call("between")
-  control("replay.start")
-  call("second-saved")
-  control("replay.end")
-  control("resume_done")
-  control("replay.start")
-  call("after")
-  ncp.dispatch(_test.bus_log())
-
-  local late, late_frames = observe("late")
-  _test.set_plugins({ "attached", "late" })
-  ready("late")
-  for _, seen in ipairs({ live, late }) do
-    for _, id in ipairs({ "before", "unframed", "between", "after", "inbound-nonframe" }) do
-      assert_eq(seen[id], false, id .. " is live")
-    end
-    for _, id in ipairs({ "saved", "second-saved" }) do
-      assert_eq(seen[id], true, id .. " must not produce effects")
-    end
-    for index = 1, 7 do
-      assert_eq(seen["saved-after-malformed-" .. index], true, "malformed start invalidated current replay")
-    end
-  end
-  for _, frames in ipairs({ live_frames, late_frames }) do
-    assert_eq(table.concat(frames, ","), string.rep("start,end,", 8) .. "start,end", "only real chunks delimit replay")
-  end
-end
-
 -- ------------------------------------------------------------------
 -- transforms: from_plugin callback decides what to publish
 -- ------------------------------------------------------------------
@@ -712,9 +619,9 @@ local function test_providerless_effort_follows_current_provider_without_mutatin
   reset_loop()
   local ollama = build_provider_chain("ollama")
   local alternate = build_provider_chain("alternate")
-  local function expect_route(body, target, replay)
+  local function expect_route(body, target)
     _test.calls_clear()
-    local env = { type = "event", from = "nefor-tui", body = body, replay = replay }
+    local env = { type = "event", from = "nefor-tui", body = body }
     local original_provider = body.provider
     ollama.to_plugin({ env })
     alternate.to_plugin({ env })
@@ -733,7 +640,6 @@ local function test_providerless_effort_follows_current_provider_without_mutatin
   agentic_loop_mod.set_model("alternate", "new-model")
   expect_route(implicit, "alternate")
   expect_route({ kind = "chat.reasoning.set", effort = "low", provider = "ollama" }, "ollama")
-  expect_route(implicit, nil, true)
 end
 
 local function test_openai_followup_history_json_encodes_canonical_tool_arguments()
@@ -965,107 +871,6 @@ local function test_tool_permission_response_deny_round_trips_to_gate()
     "deny must round-trip as `deny`, not silently flipped to approve")
 end
 
--- Pin that the wrapper's replay-window guard suppresses delivery while
--- a session is replaying — a stale approve from the recorded log must
--- not double-fire the Rust gate's awaiting_approval lookup. Captures
--- the per-wrapper replay-skip contract introduced by the Phase-4.5
--- callback refactor.
-local function test_tool_permission_response_dropped_during_replay()
-  reset()
-  _test.set_plugins({ "tool-gate", "nefor-tui" })
-  ready_each({ "tool-gate", "nefor-tui" })
-  spawn_tool_gate_wrapper()
-
-  -- Open the replay window on the bus the way sessions does.
-  local function open(kind, from_resume)
-    nefor.engine.send(json.encode({ type = "event", from = "sessions", body = {
-      kind = kind, session_id = "s", producer_id = "p", resume_id = "r", from_resume = from_resume,
-    } }))
-  end
-  open("sessions.session_start", true)
-  open("sessions.replay.start")
-  _test.calls_clear()
-
-  drive_inbound("nefor-tui", make_event({
-    kind     = "tool.permission_response",
-    id       = "outer-id-replay",
-    decision = "approve",
-  }))
-
-  local delivered = find_deliver_to("tool-gate", "tool.permission_response")
-  assert_true(delivered == nil,
-    "replay window must suppress permission_response delivery to the gate")
-end
-
--- The historical invoke and its delimiters may be in the same dispatch batch.
-local function test_replay_frame_suppresses_replayed_tool_invoke_in_same_batch()
-  reset()
-  _test.set_plugins({ "tool-gate", "nefor-tui", "ollama" })
-  ready_each({ "tool-gate", "nefor-tui", "ollama" })
-  spawn_tool_gate_wrapper()
-  -- Bypass invoke_from_plugin's "must be a ready peer" check by
-  -- pushing the entries directly onto the test bus log via
-  -- `nefor.engine.send`. Each entry rides as a step-origin emission
-  -- the way sessions sends original envelopes during replay.
-  local function send_step(from, body)
-    nefor.engine.send(json.encode({
-      type = "event",
-      from = from,
-      ts   = "2026-05-04T00:00:00.000Z",
-      body = body,
-    }))
-  end
-  send_step("sessions", { kind = "sessions.session_start", session_id = "s", from_resume = true,
-    producer_id = "p", resume_id = "r" })
-  send_step("sessions", { kind = "sessions.replay.start", session_id = "s", producer_id = "p", resume_id = "r" })
-  send_step("ollama",   { kind = "tool-gate.tool.invoke",
-                          id   = "outer-replay",
-                          name = "read_file",
-                          args = { path = "README.md" } })
-  send_step("sessions", { kind = "sessions.replay.end", session_id = "s", producer_id = "p", resume_id = "r" })
-  _test.calls_clear()
-
-  ncp.dispatch(_test.bus_log())
-
-  local delivered = find_deliver_to("tool-gate", "tool-gate.tool.invoke")
-  assert_true(delivered == nil,
-    "replayed tool-gate.tool.invoke must NOT reach tool-gate's stdin during the replay window — Bug 5 regression")
-end
-
--- Pin the symmetric guarantee: nefor-tui DOES still receive replayed
--- envelopes during the window, because the TUI surface needs them to
--- repaint the transcript on resume. The chat.lua reducer gates side
--- effects (popup, run-panel observation) with its own state.replay_mode
--- flag — that's the level where "replay vs live" rendering policy
--- lives, not the wrapper.
-local function test_replay_frame_does_not_starve_nefor_tui()
-  reset()
-  _test.set_plugins({ "tool-gate", "nefor-tui", "ollama" })
-  ready_each({ "tool-gate", "nefor-tui", "ollama" })
-  spawn_tool_gate_wrapper()
-
-  local function send_step(from, body)
-    nefor.engine.send(json.encode({
-      type = "event",
-      from = from,
-      ts   = "2026-05-04T00:00:00.000Z",
-      body = body,
-    }))
-  end
-  send_step("sessions", { kind = "sessions.session_start", session_id = "s", from_resume = true,
-    producer_id = "p", resume_id = "r" })
-  send_step("sessions", { kind = "sessions.replay.start", session_id = "s", producer_id = "p", resume_id = "r" })
-  send_step("ollama",   { kind = "chat.message.append", role = "user", text = "hi" })
-  send_step("sessions", { kind = "sessions.replay.end", session_id = "s", producer_id = "p", resume_id = "r" })
-  _test.calls_clear()
-
-  ncp.dispatch(_test.bus_log())
-
-  local delivered = find_deliver_to("nefor-tui", "chat.message.append")
-  assert_true(delivered ~= nil,
-    "replayed chat.message.append MUST reach nefor-tui's stdin so chat.lua repaints the transcript on resume")
-end
-
 -- Batch-dispatch contract — `to_plugin(envs)` fires ONCE per dispatch
 -- tick with all envelopes destined for the peer in the new tail. The
 -- batch protocol refactor's headline guarantee: N envelopes pumped
@@ -1273,104 +1078,6 @@ local function test_typed_admission_failures_are_not_enqueue_failures()
   end
 end
 
-local function test_chat_bridge_lifecycle_provenance()
-  for _, attaching in ipairs({ false, true }) do
-    reset()
-    local peer = "nefor-tui"
-    local bridge = require("libs.compositors.chat_bridge").spawn_spec({ "mock-tui" })
-    ncp._test_set_transforms(peer, bridge)
-    _test.set_plugins({ peer, "native" })
-    ready("native")
-    if not attaching then ready(peer) end
-    _test.calls_clear()
-    local log = _test.bus_log()
-    local function row(kind, label, opts)
-      opts = opts or {}
-      local body = { kind = kind, label = label }
-      if not opts.plain then
-        body.session_id, body.producer_id, body.request_id, body.resume_id = "s", "p", "q", "r"
-      end
-      if opts.fields then opts.fields(body) end
-      local payload = json.encode { type = "event", from = opts.from or "sessions", body = body,
-        replay_frame = "end", session_control = kind, original_broadcast_step = true }
-      if opts.native then
-        ncp.invoke_from_plugin("native", payload)
-      else
-        log[#log + 1] = { origin = opts.origin or "step", target = opts.target,
-          historical = opts.historical, payload = payload }
-      end
-    end
-    local function progress(body) body.replayed, body.total = 3, 10 end
-    local function acquisition(body)
-      body.operation, body.message, body.before_activation, body.resume_id = "resume", "unavailable", true, nil
-    end
-    row("sessions.session_start", "opening", { fields = function(b) b.from_resume = true end })
-    row("sessions.resume_loading", "loading")
-    row("sessions.replay.end", "unordered-end")
-    row("sessions.replay.start", "targeted-start", { target = peer })
-    row("sessions.replay.start", "foreign-start", { from = "foreign" })
-    row("sessions.replay.start", "wrong-request-start", { fields = function(b) b.request_id = "other" end })
-    row("sessions.replay.progress", "targeted-progress", { target = peer, fields = progress })
-    row("sessions.replay.progress", "engine-progress", { origin = "engine", fields = progress })
-    row("sessions.replay.progress", "imported-progress", { historical = true, fields = progress })
-    row("sessions.resume_done", "targeted-done", { target = peer })
-    row("sessions.replay.start", "chunk-start")
-    row("sessions.replay.start", "nested-lookalike")
-    row("sessions.replay.end", "wrong-producer-end", { fields = function(b) b.producer_id = "old" end })
-    row("sessions.replay.progress", "stored-progress", { fields = progress })
-    row("sessions.transition_failed", "stored-failure", { fields = acquisition })
-    row("sessions.resume_done", "stored-done")
-    row("conversation.fact.recorded", "history", { plain = true, from = "conversation-manager" })
-    row("sessions.replay.end", "chunk-end")
-    row("sessions.replay.progress", "progress", { fields = progress })
-    row("sessions.transition_failed", "failure", { fields = acquisition })
-    row("sessions.transition_failed", "wrong-authority-failure", { from = "foreign", fields = acquisition })
-    row("sessions.transition_failed", "targeted-failure", { target = peer, fields = acquisition })
-    row("sessions.resume_done", "done")
-    row("agentic_loop.ready", "ready", { plain = true, from = "agentic_loop", target = peer })
-    row("chat.popup", "popup", { plain = true, from = "startup", target = peer })
-
-    local wire = {}
-    nefor.engine.deliver_batch = function(name, payloads)
-      assert_eq(name, peer)
-      wire[#wire + 1] = payloads
-    end
-    ncp.dispatch(log, function() return true end)
-    if attaching then ncp.invoke_from_plugin(peer, make_ready("0.1")) end
-    assert_eq(#wire, 1, "one protected batch")
-    local labels = {}
-    for i, payload in ipairs(wire[1]) do
-      local env = json.decode(payload)
-      assert_eq(env.replay_frame, nil)
-      assert_eq(env.session_control, nil)
-      assert_eq(env.original_broadcast_step, nil)
-      assert_eq(env.replay, nil)
-      labels[i] = env.body.label
-    end
-    assert_eq(table.concat(labels, ","), "opening,loading,chunk-start,history,chunk-end,progress,failure,done,ready,popup",
-      attaching and "attachment order/admission" or "live order/admission")
-    local normal = 0
-    for _, call in ipairs(_test.calls()) do
-      if call.target == peer then normal = normal + 1 end
-    end
-    assert_eq(normal, attaching and 1 or 0, "nothing leaks through normal delivery")
-
-    _test.calls_clear()
-    for _, kind in ipairs({ "sessions.resume_loading", "sessions.replay.progress", "sessions.transition_failed" }) do
-      row(kind, "native-republish", { native = true,
-        fields = kind == "sessions.transition_failed" and acquisition or progress })
-    end
-    local calls = _test.calls()
-    assert_eq(#calls, 3, "native lookalikes rejected before republish")
-    for _, call in ipairs(calls) do
-      local err = json.decode(call.payload)
-      assert_eq(err.type, "system")
-      assert_eq(err.body.code, "reserved_session_control")
-    end
-    nefor.engine.deliver_batch = nil
-  end
-end
-
 local function test_transport_sender_cannot_be_impersonated()
   reset()
   _test.set_plugins({ "mag", "tool-gate", "other" })
@@ -1429,11 +1136,8 @@ end
 
 local function test_reserves_flush_completion_before_plugin_republish()
   local protocol = require("nefor.session_protocol")
-  for _, peer in ipairs({ "native", "nefor-tui" }) do
+  for _, peer in ipairs({ "native" }) do
     reset()
-    if peer == "nefor-tui" then
-      ncp._test_set_transforms(peer, require("libs.compositors.chat_bridge").spawn_spec({ "mock-tui" }))
-    end
     _test.set_plugins({ peer })
     ready(peer)
     _test.calls_clear()
@@ -1470,7 +1174,7 @@ local function test_reserves_flush_completion_before_plugin_republish()
   end
 end
 
-local function test_route_can_observe_original_log_positions()
+local function test_route_sees_original_rows_but_not_seeded_ones()
   local peer = "nefor-tui"
   local payload = make_event({ kind = "test.same" })
   local log = {
@@ -1481,44 +1185,30 @@ local function test_route_can_observe_original_log_positions()
     { origin = "step", payload = payload, target = peer },
   }
   for _, attaching in ipairs({ false, true }) do
-    local legacy_wire
-    for _, indexed in ipairs({ false, true }) do
-      reset()
-      _test.set_plugins({ peer })
-      if not attaching then ready(peer) end
-      _test.calls_clear()
-      local positions, offered = {}, 0
-      ncp.dispatch(log, function(...)
-        local env, target, origin, index = ...
-        assert_eq(select("#", ...), indexed and 4 or 3)
-        assert_eq(target, peer)
-        assert_eq(origin, attaching and "attach" or "step")
-        assert_eq(env.body.kind, "test.same")
-        assert_eq(env.index, nil)
-        offered = offered + 1
-        if indexed then positions[#positions + 1] = index end
-        return true
-      end, indexed)
-      if attaching then ncp.invoke_from_plugin(peer, make_ready("0.1")) end
-      -- Live routing sees the foreign target before default delivery filters
-      -- it; late attachment filters it before consulting the route.
-      assert_eq(offered, attaching and 2 or 3)
-      if indexed then assert_eq(table.concat(positions, ","), attaching and "2,5" or "2,4,5") end
-      local wire = {}
-      for _, call in ipairs(_test.calls()) do
-        local env = json.decode(call.payload)
-        if call.target == peer and env.type == "event" then
-          assert_eq(env.index, nil)
-          wire[#wire + 1] = call.payload
-        end
-      end
-      assert_eq(#wire, 2)
-      if indexed then
-        for i, line in ipairs(wire) do assert_eq(line, legacy_wire[i]) end
-      else
-        legacy_wire = wire
-      end
+    reset()
+    _test.set_plugins({ peer })
+    if not attaching then ready(peer) end
+    _test.calls_clear()
+    local offered = 0
+    ncp.dispatch(log, function(...)
+      local env, target, origin = ...
+      assert_eq(select("#", ...), 3)
+      assert_eq(target, peer)
+      assert_eq(origin, attaching and "attach" or "step")
+      assert_eq(env.body.kind, "test.same")
+      offered = offered + 1
+      return true
+    end)
+    if attaching then ncp.invoke_from_plugin(peer, make_ready("0.1")) end
+    -- Live routing sees the foreign target before default delivery filters
+    -- it; late attachment filters it before consulting the route. The
+    -- seeded (historical) row is never offered.
+    assert_eq(offered, attaching and 2 or 3)
+    local wire = 0
+    for _, call in ipairs(_test.calls()) do
+      if call.target == peer and json.decode(call.payload).type == "event" then wire = wire + 1 end
     end
+    assert_eq(wire, 2)
   end
 end
 
@@ -1669,12 +1359,11 @@ local tests = {
   { name = "positioned_middle_callback_failure_is_scoped", fn = test_positioned_middle_callback_failure_is_scoped },
   { name = "rejected_spawn_leaves_original_peer_and_cursor", fn = test_rejected_spawn_leaves_original_peer_and_cursor },
   { name = "fold_at_each_original_egress_position", fn = test_fold_at_each_original_egress_position },
-  { name = "route_can_observe_original_log_positions", fn = test_route_can_observe_original_log_positions },
+  { name = "route_sees_original_rows_but_not_seeded_ones", fn = test_route_sees_original_rows_but_not_seeded_ones },
   { name = "workflow_control_is_local_to_composition", fn = test_workflow_control_is_local_to_composition },
   { name = "gate_invocation_is_bound_to_call_and_session", fn = test_gate_invocation_is_bound_to_call_and_session },
   { name = "transport_sender_cannot_be_impersonated", fn = test_transport_sender_cannot_be_impersonated },
   { name = "reserves_flush_completion_before_plugin_republish", fn = test_reserves_flush_completion_before_plugin_republish },
-  { name = "chat_bridge_lifecycle_provenance", fn = test_chat_bridge_lifecycle_provenance },
   { name = "providerless_effort_follows_current_provider_without_mutating_broadcast", fn = test_providerless_effort_follows_current_provider_without_mutating_broadcast },
   { name = "typed_admission_failures_are_not_enqueue_failures", fn = test_typed_admission_failures_are_not_enqueue_failures },
   { name = "delivery_failures_are_bounded_local_and_not_replayed", fn = test_delivery_failures_are_bounded_local_and_not_replayed },
@@ -1687,7 +1376,6 @@ local tests = {
   { name = "malformed_json_triggers_error", fn = test_malformed_json_triggers_error },
   { name = "second_ready_from_same_plugin_errors", fn = test_second_ready_from_same_plugin_errors },
   { name = "late_attacher_receives_prior_events_in_order", fn = test_late_attacher_receives_prior_events_in_order },
-  { name = "late_attacher_preserves_replay_flags_from_prior_log", fn = test_late_attacher_preserves_replay_flags_from_prior_log },
   { name = "from_plugin_callback_can_transform_kind", fn = test_from_plugin_callback_can_transform_kind },
   { name = "from_plugin_callback_can_drop", fn = test_from_plugin_callback_can_drop },
   { name = "to_plugin_callback_per_target_only", fn = test_to_plugin_callback_per_target_only },
@@ -1708,9 +1396,6 @@ local tests = {
   { name = "spawn_accepts_the_four_valid_fields_without_error", fn = test_spawn_accepts_the_four_valid_fields_without_error },
   { name = "tool_permission_response_approve_round_trips_to_gate", fn = test_tool_permission_response_approve_round_trips_to_gate },
   { name = "tool_permission_response_deny_round_trips_to_gate", fn = test_tool_permission_response_deny_round_trips_to_gate },
-  { name = "tool_permission_response_dropped_during_replay", fn = test_tool_permission_response_dropped_during_replay },
-  { name = "replay_frame_suppresses_replayed_tool_invoke_in_same_batch", fn = test_replay_frame_suppresses_replayed_tool_invoke_in_same_batch },
-  { name = "replay_frame_does_not_starve_nefor_tui", fn = test_replay_frame_does_not_starve_nefor_tui },
   { name = "to_plugin_receives_full_batch_in_one_call", fn = test_to_plugin_receives_full_batch_in_one_call },
   { name = "dispatch_copy_preserves_empty_json_array_identity", fn = test_dispatch_copy_preserves_empty_json_array_identity },
   { name = "pure_wrappers_share_and_cache_while_mutating_wrapper_isolated", fn = test_pure_wrappers_share_and_cache_while_mutating_wrapper_isolated },

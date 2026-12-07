@@ -149,10 +149,9 @@ eq(context().policy_state.outstanding_notice.notice_id,"replacement")
 -- The live consumer facet acknowledges each accepted command. Resume never restarts pending work.
 local runtime = require("libs.conversation-manager.runtime")
 local live_service = require("libs.conversation-manager.service").new()
-local emitted, replaying = {}, false
+local emitted = {}
 local actor = runtime.build({service=live_service,json=nefor.json,now=function() return "t" end,
-  emit=function(payload) emitted[#emitted+1]=nefor.json.decode(payload).body end,
-  replay_active=function() return replaying end})
+  emit=function(payload) emitted[#emitted+1]=nefor.json.decode(payload).body end})
 local function receive(body)
   actor.receive_msg({payload=nefor.json.encode({from="conversation-manager",body=body})})
 end
@@ -181,13 +180,12 @@ receive({kind="conversation.provider.invoke.request",conversation_id="live",requ
 eq(emitted[#emitted].code,"compaction_pending")
 local all={}
 for _, body in ipairs(emitted) do if body.kind=="conversation.fact.recorded" then all[#all+1]=body.event end end
-live_service:writer():reset(); replaying=true; emitted={}
+live_service:writer():reset(); emitted={}
 for _, event in ipairs(all) do receive({kind="conversation.fact.recorded",event=event}) end
 for _, body in ipairs(emitted) do
   assert(body.kind~="conversation.provider.invoke")
-  assert(not (body.change and body.change.kind=="context_compaction_pending"),"replay must not schedule a pending operation")
+  assert(not (body.change and body.change.kind=="context_compaction_pending"),"refolding facts must not schedule a pending operation")
 end
-replaying=false
 local recovered=assert(facet.read({conversation_id="live",provider="p",model="m"}))
 eq(recovered.pending_compaction.request_id,"pending")
 assert(facet.cancel_compaction({conversation_id="live",request_id="pending",reason="explicit resume recovery"}))

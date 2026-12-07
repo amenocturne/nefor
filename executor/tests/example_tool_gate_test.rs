@@ -833,8 +833,8 @@ fn gate_wrappers_isolate_instruction_context_and_history_in_one_vm() {
           return spec
         end
         local a, b = gate("gate-a"), gate("gate-b")
-        local function advertise(spec, arg, replay)
-          spec.to_plugin({{ type = "event", from = "basic-tools", replay = replay, body = {
+        local function advertise(spec, arg)
+          spec.to_plugin({{ type = "event", from = "basic-tools", body = {
             kind = spec.name .. ".tools.advertise", source = "basic-tools",
             tools = {{ name = "read_file", context = { folders = {{ from = "file_path", arg = arg }} } }},
           } }})
@@ -853,18 +853,14 @@ fn gate_wrappers_isolate_instruction_context_and_history_in_one_vm() {
           end
           assert(trace[#trace].kind == "basic-tools.tool.invoke", "forward the source dispatch last")
         end
-        local function invoke(spec, id, args, expected_status, replay)
+        local function invoke(spec, id, args, expected_status)
           trace = {}
-          spec.to_plugin({{ type = "event", from = "mag", replay = replay, body = {
+          spec.to_plugin({{ type = "event", from = "mag", body = {
             kind = spec.name .. ".tool.invoke", name = "read_file", args = args,
             id = id, from = "lead.run-tool",
             invocation = { session_id = "session-1", run_id = "lead-run", run_scope = "r1",
               actor_id = "lead.run-tool", capability_id = id, principal = "lead" },
           } }})
-          if replay then
-            assert(#trace == 0, "replayed invoke must not emit or deliver")
-            return
-          end
           if expected_status then
             assert(#trace == 2 and trace[1].kind == "chat.instruction.notice",
               spec.name .. " must emit its own first notice before native delivery")
@@ -882,9 +878,6 @@ fn gate_wrappers_isolate_instruction_context_and_history_in_one_vm() {
         local ordinary = { other_path = project .. "/file.txt" }
         advertise(a, "path")
         source_dispatch(b, instructions)
-        trace = {}
-        advertise(b, "other_path", true)
-        assert(#trace == 0, "replayed advertisement must not be delivered")
         source_dispatch(b, ordinary)
         advertise(b, "other_path")
         source_dispatch(a, instructions, project)
@@ -892,7 +885,6 @@ fn gate_wrappers_isolate_instruction_context_and_history_in_one_vm() {
         source_dispatch(b, ordinary, project)
 
         -- No source dispatch or gate approval is needed for these notices.
-        invoke(a, "r1/cap-replay", instructions, nil, true)
         invoke(a, "r1/cap-a1", instructions, "read")
         invoke(b, "r1/cap-b1", ordinary, "unread")
         invoke(a, "r1/cap-a2", instructions)

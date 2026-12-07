@@ -15,7 +15,6 @@ local provider_protocol = require('nefor.provider_protocol')
 local sessions_protocol = require('nefor.session_protocol')
 local session_module = require('libs.sessions')
 local replay = require('libs.sessions.replay')
-local history = replay.reader()
 local data = nefor.fs.data_root()
 local sessions = assert(session_module.new { root = data .. '/sessions' })
 local producer_id = sessions.producer_id()
@@ -86,7 +85,7 @@ actor.spawn(manager.build { read_imported = phase == 'cold', resume_id = opening
 actor.spawn(provider)
 actor.spawn { name = source, receive_msg = function(entry)
   local decoded = event.decode(entry)
-  if not decoded or history(entry, decoded.decoded) or not replay.original_broadcast_step(entry) then return end
+  if not decoded or entry.historical or not replay.original_broadcast_step(entry) then return end
   local body, from = decoded.body, decoded.decoded.from
   local control = replay.bus_control(entry, decoded.decoded)
   if from == 'conversation-manager' and body.kind == protocol.usage_exposed.kind and body.owner == p.name then
