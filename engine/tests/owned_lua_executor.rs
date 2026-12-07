@@ -183,6 +183,25 @@ Some("owned-child-deadline") => {
                     assert_eq!(line.trim_end(), "done");
                     std::process::exit(19);
                 }
+                Some("owned-flood-peer") => {
+                    let lines: u32 = std::env::args().nth(2).unwrap().parse().unwrap();
+                    println!(r#"{{"type":"system","body":{{"kind":"ready","protocol_version":"0.1"}}}}"#);
+                    io::stdout().flush().unwrap();
+                    let mut line = String::new();
+                    let stdin = io::stdin();
+                    stdin.read_line(&mut line).unwrap();
+                    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["body"]["kind"], "ready_ok");
+                    // One flushed line at a time, so the broker sees many batches.
+                    for seq in 1..=lines {
+                        println!("{}", json!({"type":"event", "body":{"kind":"fixture.input", "seq":seq}}));
+                        io::stdout().flush().unwrap();
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    line.clear();
+                    stdin.read_line(&mut line).unwrap();
+                    assert_eq!(line.trim_end(), "done");
+                    std::process::exit(19);
+                }
                 Some("owned-mag-exit-peer") => {
                     println!(r#"{{"type":"system","body":{{"kind":"ready","protocol_version":"0.1"}}}}"#);
                     io::stdout().flush().unwrap();
@@ -245,6 +264,8 @@ Some("owned-child-deadline") => {
                     println!("ok: a handler cascade, including a late subscriber, runs to the end without more peer traffic");
                     timeout(TEST_LIMIT, timer_during_flood()).await.expect("timer flood did not settle");
                     println!("ok: a pending timer fires during a flood of the composition's own appends");
+                    timeout(TEST_LIMIT, peer_flood_while_lua_is_slow()).await.expect("peer flood did not settle");
+                    println!("ok: a peer that outruns a slow composition loses no line and no session");
                     timeout(TEST_LIMIT, real_mag_exit()).await.expect("MAG exit fold did not settle");
                     println!("ok: lead-workflow folds a MAG terminal before that peer's clean exit and loses authority once");
                     println!("ok: live attachment catches up identical occurrences at their canonical cutoffs");
@@ -416,6 +437,8 @@ Some("owned-child-deadline") => {
                 "cascade.lua"
             } else if mode == "timer-flood" {
                 "timer_flood.lua"
+            } else if mode == "peer-flood" {
+                "peer_flood.lua"
             } else if mode == "mag-exit" {
                 "mag_exit.lua"
             } else {
@@ -491,7 +514,11 @@ Some("owned-child-deadline") => {
                 eprintln!("{error}");
                 std::process::exit(25);
             }
-            other => panic!("unexpected config executor end: {other:?}"),
+            other => {
+                // The parent cannot see this process's stderr; leave the end for it.
+                std::fs::write(dir.join("executor-end"), format!("{other:?}")).unwrap();
+                panic!("unexpected config executor end: {other:?}")
+            }
         }
         if matches!(mode.as_str(), "shutdown-real" | "shutdown-native-eof") {
             assert!(dir.join("native-received-term").exists());
@@ -672,6 +699,41 @@ Some("owned-child-deadline") => {
         );
         let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
         end.unwrap();
+    }
+
+    async fn peer_flood_while_lua_is_slow() {
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let broker = Broker::new_detached(Arc::clone(&shared));
+        let shutdown = broker.shutdown_handle();
+        let dir = tempfile::tempdir().unwrap();
+        let run = broker.run_with_config_boot(
+            name("config-lua"),
+            delivery_config(dir.path(), "peer-flood"),
+            vec![],
+            Duration::from_secs(2),
+        );
+        tokio::pin!(run);
+        let complete = dir.path().join("flood-complete");
+        tokio::select! {
+            end = &mut run => panic!(
+                "broker stopped during the peer flood: {end:?}; executor end: {:?}",
+                std::fs::read_to_string(dir.path().join("executor-end"))
+            ),
+            () = async {
+                while !complete.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+        assert_eq!(std::fs::read_to_string(&complete).unwrap(), "400");
+        let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
+        assert!(
+            matches!(
+                end.unwrap(),
+                BrokerStopReason::ExecutorEnded(ExecutorRunOutcome { forced: false, .. })
+            ),
+            "the executor did not end cleanly after the flood"
+        );
     }
 
     async fn unconfirmed_live_subscription(mode: &str) {
