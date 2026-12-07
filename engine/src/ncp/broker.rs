@@ -2825,9 +2825,10 @@ impl Broker {
         // reopen it, even if the row reached the in-memory log or the disk.
         *actions = ActionDrain::FinalizeUnconfirmed;
         executor.last_append_id = Some(request_id);
-        // Only engine process facts may follow the offered prefix. The row is
-        // Sessions' own, stored unchanged; the engine does not read it.
-        if through < after
+        // The offered prefix covers the shutdown prefix and any settlements
+        // recorded during the drain; only engine process facts may follow it.
+        // The row is Sessions' own, stored unchanged; the engine does not read it.
+        if after < through
             || !lock_shared(&self.shared)
                 .event_log
                 .get(after..)
