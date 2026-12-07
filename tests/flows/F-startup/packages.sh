@@ -27,12 +27,18 @@ NEFOR_DEV_DIR="$fixture/other" flow_assert F-startup-05 reject
 flow_assert F-startup-05 grep -Fq "nefor package commit $other. Rebuild the engine from $fixture/other" "$fixture/stderr"
 flow_assert F-startup-05 grep -Fq "$pin" "$fixture/stderr"
 
-# Missing and abbreviated stamps must give rebuild guidance even when the dev
-# path cannot be queried. Override only the version binding in a disposable copy.
+# A named checkout is used as it is: one that is not a Git checkout stops
+# startup before anything else, and says how to fix it.
+export NEFOR_DATA_DIR="$fixture/missing-checkout"
+NEFOR_DEV_DIR="$fixture/missing" flow_assert F-startup-05 reject
+flow_assert F-startup-05 grep -Fxq "nefor: package_checkout: $fixture/missing is not a Git checkout of nefor ($fixture/missing/.git: not a Git directory or link). Point NEFOR_DEV_DIR at a nefor checkout, or unset it to use the pinned package." "$fixture/stderr"
+
+# Missing and abbreviated stamps must give rebuild guidance. Override only the
+# engine's version binding.
 export NEFOR_DATA_DIR="$fixture/unstamped-data"
 for version in 0.0.0 0.0.0-1-gabcdef; do
-  NEFOR_FLOW_ENGINE_VERSION="$version" NEFOR_DEV_DIR="$fixture/missing" flow_assert F-startup-05 reject
-  flow_assert F-startup-05 grep -Fxq "nefor: engine_commit_missing: Engine $version has no exact build commit. Rebuild the engine from the Git checkout at $fixture/missing to stamp its commit." "$fixture/stderr"
+  NEFOR_FLOW_ENGINE_VERSION="$version" NEFOR_DEV_DIR="$fixture/other" flow_assert F-startup-05 reject
+  flow_assert F-startup-05 grep -Fxq "nefor: engine_commit_missing: Engine $version has no exact build commit. Rebuild the engine from the Git checkout at $fixture/other to stamp its commit." "$fixture/stderr"
 done
 
 cp -R "$NEFOR_CONFIG_DIR" "$fixture/installed"

@@ -2,8 +2,9 @@
 set -euo pipefail
 source "$NEFOR_FLOW_ASSERTIONS"
 
-# The flow runner stages da separately. Do not redirect Nefor's URL, and
-# allow read-only Git queries during startup, but record any other attempt.
+# The flow runner stages da separately. Do not redirect Nefor's URL. The config
+# reads the checkout's HEAD from Git's files, so only the read-only Git-root
+# query may run during startup; record any other attempt.
 unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
 export GIT_ALLOW_PROTOCOL=
 real_git=$(command -v git)
@@ -25,9 +26,6 @@ export REAL_GIT="$real_git" GIT_CALLS="$PWD/git.calls" UNEXPECTED_GIT="$PWD/git.
 cat > bin/git <<'GIT'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$GIT_CALLS"
-if [[ $# -eq 3 && $1 == rev-parse && $2 == --verify && $3 == HEAD ]]; then
-  exec "$REAL_GIT" "$@"
-fi
 if [[ $# -eq 4 && $1 == -C && $3 == rev-parse && $4 == --show-toplevel ]]; then
   exec "$REAL_GIT" "$@"
 fi
@@ -42,9 +40,17 @@ start() {
 }
 flow_assert F-startup-05 start > answer.json 2> startup.err
 flow_assert F-startup-05 jq -e '.answer == "Startup turn answered."' answer.json
-flow_assert F-startup-05 grep -Fxq 'rev-parse --verify HEAD' "$GIT_CALLS"
 flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/package-loader"
 flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/packages/nefor"
+# The commit the config compares is the checkout's own HEAD: an engine built
+# at another commit is told the checkout's commit, read without running git.
+wrong="${pin%?}0"
+if [[ $wrong == "$pin" ]]; then wrong="${pin%?}1"; fi
+status=0
+NEFOR_FLOW_ENGINE_VERSION="$wrong" start > mismatch.json 2> mismatch.err || status=$?
+flow_assert F-startup-05 test "$status" -ne 0
+flow_assert F-startup-05 grep -Fxq "nefor: engine_and_package_differ: Engine $wrong; nefor package commit $pin. Rebuild the engine from $checkout." mismatch.err
+flow_assert F-startup-05 test ! -e "$UNEXPECTED_GIT"
 
 reject() {
   local status=0

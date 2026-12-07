@@ -215,7 +215,8 @@ local nefor_checkout = specs.nefor.path
 if nefor_checkout then
   local head, head_err = host.head(nefor_checkout)
   if not head then
-    return stop_startup { code = "dev_checkout", message = nefor_checkout .. ": " .. head_err }
+    return stop_startup { code = "package_checkout", message = ("%s is not a Git checkout of nefor (%s). "
+      .. "Point NEFOR_DEV_DIR at a nefor checkout, or unset it to use the pinned package."):format(nefor_checkout, head_err) }
   end
   commit, advice = head, "Rebuild the engine from " .. nefor_checkout .. "."
 else
