@@ -139,7 +139,7 @@ Callbacks receive batches and perform side effects explicitly; their return valu
 
 Mutating custom callbacks receive isolated decoded values. `to_plugin_readonly = true` promises no mutation and permits shared values. During session replay, wrappers can inspect `env.replay` and suppress external side effects.
 
-`nefor.engine.send` publishes bus history. `deliver` writes directly without publishing. `deliver_batch` is the lossless, ordered path for a finite materialized replay/restoration batch, not an unbounded stream.
+`nefor.engine.send` publishes bus history. `deliver` writes directly without publishing. `deliver_batch` writes an ordered batch whole. No delivery path drops lines: writer queues have no cap.
 
 Default routing skips self, honors an explicit `send` target, applies the legacy ready-peer kind-prefix rule, then broadcasts. Wrappers can transform or drop what they are offered.
 

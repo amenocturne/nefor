@@ -223,7 +223,6 @@ mod io {
 
     #[derive(Debug, Clone, Copy)]
     pub enum WriterEnd {
-        QueueOverflow,
         WriteIo,
         FlushIo,
     }
@@ -231,13 +230,12 @@ mod io {
     impl WriterEnd {
         pub fn phase(self) -> &'static str {
             match self {
-                Self::QueueOverflow | Self::WriteIo => "write",
+                Self::WriteIo => "write",
                 Self::FlushIo => "flush",
             }
         }
         pub fn kind(self) -> &'static str {
             match self {
-                Self::QueueOverflow => "queue_overflow",
                 Self::WriteIo => "write_io",
                 Self::FlushIo => "flush_io",
             }

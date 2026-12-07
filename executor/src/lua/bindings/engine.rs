@@ -15,10 +15,10 @@
 //!   to the named peer's stdin without appending a new log entry.
 //!   Targeted only — broadcast belongs to `send`. Lua exposes this as
 //!   `nefor.engine.deliver(peer, payload)`.
-//! * [`deliver_batch`](EngineOps::deliver_batch) — **lossless delivery**.
-//!   Writes an ordered batch to one peer without subjecting its lines to
-//!   the bounded live-traffic overflow policy. Lua exposes this as
-//!   `nefor.engine.deliver_batch(peer, payloads)` for finite replay bursts.
+//! * [`deliver_batch`](EngineOps::deliver_batch) — **batch delivery**.
+//!   Writes an ordered batch to one peer, whole, with no other delivery
+//!   interleaved. Lua exposes this as
+//!   `nefor.engine.deliver_batch(peer, payloads)`.
 //!
 //! This split keeps the bus log canonical: a "1 emission → 1 entry"
 //! invariant. Without it the dispatch hook's per-peer fan-out for a
@@ -96,8 +96,7 @@ pub trait EngineOps: Send + Sync {
         Ok(())
     }
 
-    /// Forward a finite ordered batch to one peer without logging it and
-    /// without applying the ordinary live-delivery overflow policy.
+    /// Forward an ordered batch to one peer without logging it.
     ///
     /// The default preserves compatibility for recording implementations;
     /// production overrides this to enqueue the batch atomically so later
@@ -306,10 +305,8 @@ pub(crate) fn install_delivery(
     })?;
     engine.set("deliver", deliver_fn)?;
 
-    // nefor.engine.deliver_batch(peer, payloads) — ordered, lossless
-    // delivery for finite replay bursts. This is deliberately separate
-    // from `deliver`: ordinary live traffic retains its bounded
-    // drop-oldest queue semantics.
+    // nefor.engine.deliver_batch(peer, payloads) — ordered delivery of a
+    // whole batch, with no other delivery interleaved.
     let deliver_batch_fn = lua.create_function(move |lua, args: mlua::Variadic<Value>| {
         let peer = match args.first() {
             Some(Value::String(s)) => {

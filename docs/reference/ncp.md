@@ -55,7 +55,7 @@ Default routing considers ready wrappers and then:
 
 A wrapper can still transform, drop, or replace a delivery. Publication therefore does not imply every plugin receives the entry.
 
-The ordinary live writer queue is bounded and drops the oldest queued live line on overflow. `deliver_batch` preserves a finite materialized batch's ordering relative to earlier/later writes and close, but is not for open-ended streams.
+Writer queues have no cap and never drop a line; a slow reader is reported, not cut off. `deliver_batch` preserves a batch's ordering relative to earlier/later writes and close.
 
 ## Replay
 

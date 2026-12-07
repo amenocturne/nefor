@@ -21,7 +21,6 @@ use super::classifier;
 use super::connection::run_framed_reader;
 use crate::ncp::connection::{
     run_exit_watcher, run_reader, run_stderr_pump, run_writer_observed, ConnectionOutbound,
-    DEFAULT_QUEUE_CAPACITY,
 };
 
 use crate::ncp::runner::{self, ExecutorIo};
@@ -335,10 +334,14 @@ impl BrokerOps {
             .conns
             .get(&target)
             .ok_or_else(|| AdmissionError::Unavailable(target.to_string()))?;
-        let lines = payloads.into_iter().map(with_trailing_newline).collect();
-        conn.sender
-            .send(ConnectionOutbound::SendLosslessBatch(lines))
-            .map_err(|_| AdmissionError::WriterClosed(target.to_string()))
+        // Held under the shared lock, so the batch reaches the writer whole
+        // and in order; the writer queue has no cap.
+        for line in payloads.into_iter().map(with_trailing_newline) {
+            conn.sender
+                .send(ConnectionOutbound::Send(line))
+                .map_err(|_| AdmissionError::WriterClosed(target.to_string()))?;
+        }
+        Ok(())
     }
 }
 
@@ -676,10 +679,7 @@ impl ActionRegistrations {
         if !scope.valid() || (payload.is_none() && !scope.drain) {
             return DeliveryAdmission::InvalidRequest;
         }
-        if self.cut_off
-            || self.pending.len() >= DEFAULT_QUEUE_CAPACITY
-            || self.pending.iter().any(|entry| entry.scope.id == scope.id)
-        {
+        if self.cut_off || self.pending.iter().any(|entry| entry.scope.id == scope.id) {
             return DeliveryAdmission::NotAdmitted {
                 error: AdmissionError::ActionRegistrationRefused,
             };
@@ -1132,9 +1132,9 @@ impl Broker {
         let (failure_tx, writer_failure) = oneshot::channel();
         let writer = tokio::spawn(run_writer_observed(
             id,
+            log_label.clone(),
             transport.writer,
             send_rx,
-            DEFAULT_QUEUE_CAPACITY,
             failure_tx,
             self.writer_tx.clone(),
         ));
@@ -2475,9 +2475,7 @@ impl Broker {
             .to_line();
             let _ = executor
                 .writer
-                .send(ConnectionOutbound::SendLosslessBatch(vec![format!(
-                    "{line}\n"
-                )]));
+                .send(ConnectionOutbound::Send(format!("{line}\n")));
         }
     }
 
@@ -2513,12 +2511,10 @@ impl Broker {
         if kind == executor_boot::LOCAL_SPAWN {
             if live && executor_boot::decode_local_spawn(line) == Some(request_id) {
                 executor.local_spawn_unproven = true;
-                let _ = executor
-                    .writer
-                    .send(ConnectionOutbound::SendLosslessBatch(vec![format!(
-                        "{}\n",
-                        executor_boot::local_spawn_ack(request_id)
-                    )]));
+                let _ = executor.writer.send(ConnectionOutbound::Send(format!(
+                    "{}\n",
+                    executor_boot::local_spawn_ack(request_id)
+                )));
             }
             return;
         }
@@ -2572,9 +2568,7 @@ impl Broker {
             })
             .encode()
             {
-                let _ = executor
-                    .writer
-                    .send(ConnectionOutbound::SendLosslessBatch(vec![line]));
+                let _ = executor.writer.send(ConnectionOutbound::Send(line));
             }
             return;
         }
@@ -2582,9 +2576,7 @@ impl Broker {
             if live && PluginsRequest::decode(line).is_some() {
                 let names = BrokerOps::new(Arc::clone(&self.shared)).plugins();
                 if let Ok(line) = (PluginsResponse { request_id, names }).encode() {
-                    let _ = executor
-                        .writer
-                        .send(ConnectionOutbound::SendLosslessBatch(vec![line]));
+                    let _ = executor.writer.send(ConnectionOutbound::Send(line));
                 }
             }
             return;
@@ -2642,9 +2634,7 @@ impl Broker {
         {
             // This response reports local admission only. A lost response
             // never retracts the enqueue or causes another delivery.
-            let _ = executor
-                .writer
-                .send(ConnectionOutbound::SendLosslessBatch(vec![line]));
+            let _ = executor.writer.send(ConnectionOutbound::Send(line));
         }
     }
 
@@ -2741,7 +2731,7 @@ impl Broker {
             .is_some_and(|receipt| {
                 executor
                     .writer
-                    .send(ConnectionOutbound::SendLosslessBatch(vec![receipt]))
+                    .send(ConnectionOutbound::Send(receipt))
                     .is_ok()
             }) {
                 state.settlement_incomplete = true;
@@ -2812,7 +2802,7 @@ impl Broker {
             .is_some_and(|receipt| {
                 executor
                     .writer
-                    .send(ConnectionOutbound::SendLosslessBatch(vec![receipt]))
+                    .send(ConnectionOutbound::Send(receipt))
                     .is_ok()
             })
         {
@@ -2863,7 +2853,7 @@ impl Broker {
         executor.last_append_id = Some(request_id);
         if executor
             .writer
-            .send(ConnectionOutbound::SendLosslessBatch(vec![receipt]))
+            .send(ConnectionOutbound::Send(receipt))
             .is_ok()
         {
             *actions = ActionDrain::Waiting { receipt_through };
@@ -2947,7 +2937,7 @@ impl Broker {
         });
         if executor
             .writer
-            .send(ConnectionOutbound::SendLosslessBatch(vec![receipt]))
+            .send(ConnectionOutbound::Send(receipt))
             .is_err()
         {
             tracing::warn!("session end receipt not delivered to the executor");
@@ -3252,9 +3242,7 @@ impl Broker {
             {
                 // The response is private, not a journal row, and is queued ahead
                 // of Close. Losing it never replays or rolls back the request.
-                let _ = executor
-                    .writer
-                    .send(ConnectionOutbound::SendLosslessBatch(vec![line]));
+                let _ = executor.writer.send(ConnectionOutbound::Send(line));
             }
         }
     }
@@ -4603,43 +4591,34 @@ mod tests {
         ));
     }
 
+    /// A peer that reads slowly gets every line in order and stays
+    /// connected: the writer queue has no cap (principle 52).
     #[tokio::test]
-    async fn overflow_reports_a_transport_failure_to_composition() {
+    async fn a_slow_peer_loses_no_line_and_stays_connected() {
+        const LINES: usize = 3000;
         let shared = shared_state();
         let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (slow, transport) = make_transport_buf(1);
+        let (mut slow, transport) = make_transport_buf(1);
         broker.attach_transport(transport, pn("slow"));
-        let (mut observer, transport) = make_transport();
-        broker.attach_transport(transport, pn("observer"));
         let ops = BrokerOps::new(Arc::clone(&shared));
         // Preload before the current-thread runtime can poll the writer.
-        for _ in 0..=DEFAULT_QUEUE_CAPACITY {
-            ops.deliver(pn("slow"), "payload".into()).unwrap();
+        for index in 0..LINES {
+            ops.deliver(pn("slow"), format!("payload {index}")).unwrap();
         }
         let shutdown = broker.shutdown_handle();
         let run = tokio::spawn(broker.run());
-        let report = tokio::time::timeout(Duration::from_secs(3), async {
-            loop {
-                if let Some(fact) = engine_facts(&shared).into_iter().next() {
-                    return fact;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the broker did not log the overflow");
-        assert_eq!(report["kind"], "engine.plugin_transport_failed");
-        assert_eq!(report["plugin"], "slow");
-        assert_eq!(report["phase"], "write");
-        assert_eq!(report["reason"]["kind"], "queue_overflow");
-        assert!(matches!(
-            ops.deliver(pn("slow"), "after failure".into()),
-            Err(AdmissionError::Unavailable(_))
-        ));
-        ops.deliver(pn("observer"), "still connected".into())
-            .unwrap();
+        for index in 0..LINES {
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(3), recv_line(&mut slow))
+                    .await
+                    .unwrap(),
+                Some(format!("payload {index}"))
+            );
+        }
+        assert_eq!(engine_facts(&shared), Vec::<serde_json::Value>::new());
+        ops.deliver(pn("slow"), "still connected".into()).unwrap();
         assert_eq!(
-            tokio::time::timeout(Duration::from_secs(3), recv_line(&mut observer))
+            tokio::time::timeout(Duration::from_secs(3), recv_line(&mut slow))
                 .await
                 .unwrap()
                 .as_deref(),
@@ -4650,6 +4629,24 @@ mod tests {
         run.await.unwrap();
     }
 
+    /// A writer whose every write fails, to drive a transport failure.
+    struct FailingWriter;
+    impl tokio::io::AsyncWrite for FailingWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Err(std::io::Error::other("write failed")))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
     /// Lines a reader accepted before its peer's writer failed reach the
     /// executor at a log position before the failure fact. The executor
     /// folds each `PeerInput` at its `through` position, so composition
@@ -4658,7 +4655,8 @@ mod tests {
     async fn accepted_lines_reach_the_executor_before_the_writer_failure_fact() {
         let shared = shared_state();
         let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (mut mag, transport) = make_transport();
+        let (mut mag, mut transport) = make_transport();
+        transport.writer = Box::pin(FailingWriter);
         let id = broker.attach_transport(transport, pn("mag"));
         let (mut peer, transport) = make_transport();
         broker.attach_transport(transport, pn("peer"));
@@ -4669,9 +4667,7 @@ mod tests {
         send_line(&mut mag, terminal).await;
         send_line(&mut peer, normal).await;
         let ops = BrokerOps::new(Arc::clone(&shared));
-        for _ in 0..=DEFAULT_QUEUE_CAPACITY {
-            ops.deliver(pn("mag"), "payload".into()).unwrap();
-        }
+        ops.deliver(pn("mag"), "payload".into()).unwrap();
         tokio::time::timeout(Duration::from_secs(3), async {
             while broker.inbound_rx.len() < 2 || broker.writer_rx.is_empty() {
                 tokio::task::yield_now().await;
@@ -4688,7 +4684,7 @@ mod tests {
         assert_eq!(facts.len(), 1, "{facts:?}");
         assert_eq!(facts[0]["kind"], "engine.plugin_transport_failed");
         assert_eq!(facts[0]["plugin"], "mag");
-        assert_eq!(facts[0]["reason"]["kind"], "queue_overflow");
+        assert_eq!(facts[0]["reason"]["kind"], "write_io");
         let fact_position = lock_shared(&shared)
             .event_log
             .iter()
@@ -4714,7 +4710,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn eof_waits_for_an_overflow_detected_before_publication() {
+    async fn eof_waits_for_a_write_failure_detected_before_publication() {
         use std::io;
         use std::sync::mpsc::{channel, Receiver, Sender};
         use tokio::io::AsyncWrite;
@@ -4735,7 +4731,8 @@ mod tests {
                 self.resume_write
                     .recv_timeout(Duration::from_secs(3))
                     .unwrap();
-                Poll::Ready(Ok(buf.len()))
+                let _ = buf;
+                Poll::Ready(Err(io::Error::other("write failed")))
             }
             fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
                 Poll::Ready(Ok(()))
@@ -4768,12 +4765,9 @@ mod tests {
         let ops = BrokerOps::new(Arc::clone(&shared));
         ops.deliver(pn("slow"), "first".into()).unwrap();
         started.recv_timeout(Duration::from_secs(3)).unwrap();
-        for _ in 0..=DEFAULT_QUEUE_CAPACITY {
-            ops.deliver(pn("slow"), "payload".into()).unwrap();
-        }
         finish_write.send(()).unwrap();
-        // No IO fault or Close: the sink drops while run_writer returns overflow,
-        // before its caller can send the reason on the one-shot.
+        // The sink drops while run_writer returns the write fault, before
+        // its caller can send the reason on the one-shot.
         detected.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(matches!(
             broker
@@ -4794,21 +4788,20 @@ mod tests {
             engine_facts(&shared),
             vec![serde_json::json!({
                 "kind": "engine.plugin_transport_failed", "plugin": "slow",
-                "phase": "write", "reason": {"kind": "queue_overflow"}
+                "phase": "write", "reason": {"kind": "write_io"}
             })]
         );
     }
 
     #[tokio::test]
-    async fn overflow_survives_eof_from_the_last_transport_without_a_watcher() {
+    async fn write_failure_survives_eof_from_the_last_transport_without_a_watcher() {
         let shared = shared_state();
         let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (mut peer, transport) = make_transport_buf(1);
+        let (mut peer, mut transport) = make_transport_buf(1);
+        transport.writer = Box::pin(FailingWriter);
         let id = broker.attach_transport(transport, pn("slow"));
         let ops = BrokerOps::new(Arc::clone(&shared));
-        for _ in 0..=DEFAULT_QUEUE_CAPACITY {
-            ops.deliver(pn("slow"), "payload".into()).unwrap();
-        }
+        ops.deliver(pn("slow"), "payload".into()).unwrap();
         peer.writer.shutdown().await.unwrap();
         tokio::time::timeout(Duration::from_secs(3), async {
             while broker.writer_rx.is_empty() || broker.inbound_rx.is_empty() {
@@ -4834,24 +4827,23 @@ mod tests {
             facts,
             vec![serde_json::json!({
                 "kind": "engine.plugin_transport_failed",
-                "plugin": "slow", "phase": "write", "reason": {"kind": "queue_overflow"}
+                "plugin": "slow", "phase": "write", "reason": {"kind": "write_io"}
             })]
         );
     }
 
     #[tokio::test]
-    async fn overflow_is_reported_before_forced_termination() {
+    async fn write_failure_is_reported_before_forced_termination() {
         for global_shutdown in [false, true] {
             let shared = shared_state();
             let mut broker = Broker::new_detached(Arc::clone(&shared));
             let (_peer, mut transport, exit) = make_transport_with_exit();
             let (terminate, mut termination) = oneshot::channel();
             transport.terminate = Some(terminate);
+            transport.writer = Box::pin(FailingWriter);
             let id = broker.attach_transport(transport, pn("slow"));
             let ops = BrokerOps::new(Arc::clone(&shared));
-            for _ in 0..=DEFAULT_QUEUE_CAPACITY {
-                ops.deliver(pn("slow"), "payload".into()).unwrap();
-            }
+            ops.deliver(pn("slow"), "payload".into()).unwrap();
             tokio::time::timeout(Duration::from_secs(3), async {
                 while broker.writer_rx.is_empty() {
                     tokio::task::yield_now().await;
@@ -4873,7 +4865,7 @@ mod tests {
             let facts = engine_facts(&shared);
             assert_eq!(facts.len(), 1);
             assert_eq!(facts[0]["kind"], "engine.plugin_transport_failed");
-            assert_eq!(facts[0]["reason"]["kind"], "queue_overflow");
+            assert_eq!(facts[0]["reason"]["kind"], "write_io");
 
             exit.send(ExitOutcome::CleanExit).unwrap();
             assert_eq!(
@@ -4890,15 +4882,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn overflow_is_reported_before_an_already_pending_process_exit() {
+    async fn write_failure_is_reported_before_an_already_pending_process_exit() {
         let shared = shared_state();
         let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (_peer, transport, _watcher) = make_transport_with_exit();
+        let (_peer, mut transport, _watcher) = make_transport_with_exit();
+        transport.writer = Box::pin(FailingWriter);
         let id = broker.attach_transport(transport, pn("slow"));
         let ops = BrokerOps::new(Arc::clone(&shared));
-        for _ in 0..=DEFAULT_QUEUE_CAPACITY {
-            ops.deliver(pn("slow"), "payload".into()).unwrap();
-        }
+        ops.deliver(pn("slow"), "payload".into()).unwrap();
         // Receive the watcher notification before the writer can be polled.
         broker.handle_exit(id, ExitOutcome::CleanExit).await;
         let stop = tokio::time::timeout(Duration::from_secs(3), broker.run())
@@ -4909,7 +4900,7 @@ mod tests {
         let facts = engine_facts(&shared);
         assert_eq!(facts.len(), 2);
         assert_eq!(facts[0]["kind"], "engine.plugin_transport_failed");
-        assert_eq!(facts[0]["reason"]["kind"], "queue_overflow");
+        assert_eq!(facts[0]["reason"]["kind"], "write_io");
         assert_eq!(facts[1]["kind"], "engine.plugin_process_terminated");
         assert_eq!(facts[1]["outcome"]["kind"], "clean_exit");
     }
