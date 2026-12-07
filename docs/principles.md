@@ -17,6 +17,18 @@ Four sections:
 
 ## Architecture principles
 
+### Solve the problems of this world, not of others
+
+This is the first principle; the others apply it.
+
+Nefor's world is small and honest. One person runs it on their own machine. They own the configuration and trust what they've installed, and the data moves at a human pace: messages, tool calls, and outputs, not market feeds.
+
+Design for that world and nothing bigger. Don't build mechanisms for problems it doesn't have: lock files that second-guess the configuration, fingerprints that check the installation hasn't changed, queues that drop messages to survive floods, deadlines that punish a slow component, or modes that a few lines of configuration could express. Each one looks responsible on its own. Together they spread one concern across the whole codebase and make the system harder to read, change, and replace.
+
+When something could go wrong in theory, ask whether it goes wrong in this world. If not, the honest answer is a loud failure, not machinery: an assert that says "buy more RAM" beats a clever recovery path nobody needs. If the configuration asks for something unreasonable, that's the configuration's business; nefor's job is to do what it was told, visibly.
+
+Neovim is the reference point. It doesn't verify that your config matches what it loaded, and it doesn't stop a plugin from printing too much. Nefor shouldn't either.
+
 ### Current layer model
 
 nefor has four practical layers:
