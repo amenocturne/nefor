@@ -1,18 +1,19 @@
-//! Private, one-shot classification. The request never describes a process to run.
+//! Private, one-shot classification: run the classifier command the config
+//! names, feed it the command text on stdin, and report its verdict.
 //!
-//! The live executor supplies its next runtime request ID, a policy preset and
-//! exact stdin (a JSON array of octets). A cancel uses a fresh runtime request
+//! The live executor supplies its next runtime request ID, the classifier's
+//! argv (program and flags, chosen by the config) and exact stdin (a JSON
+//! array of octets). The verdict is the classifier contract the config's
+//! tool-validator documents: exit 0 approves, 1 defers, 2 denies. A cancel uses a fresh runtime request
 //! ID and names the outstanding classification ID; only the classification
 //! receives an outcome. These frames are neither journaled nor replayed. On
 //! generation cutoff the broker stops replying and still accounts for its child.
 
 use std::{
-    fs::{self, File, Metadata},
     future::{pending, Future},
-    io::{self, Read},
+    io,
     num::NonZeroU64,
-    os::unix::{fs::MetadataExt, process::ExitStatusExt},
-    path::{Path, PathBuf},
+    os::unix::process::ExitStatusExt,
     pin::Pin,
     process::{ExitStatus, Stdio},
     time::Duration,
@@ -21,9 +22,8 @@ use std::{
 use serde::Deserialize;
 
 pub(super) use nefor_protocol::executor_classifier::Outcome;
-use nefor_protocol::executor_classifier::{Policy, MAX_INPUT};
+use nefor_protocol::executor_classifier::MAX_INPUT;
 pub(super) use nefor_protocol::executor_classifier::{CANCEL, CLASSIFY, OUTCOME};
-use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::{Child, ChildStderr, Command},
@@ -34,104 +34,9 @@ use tokio::{
 const MAX_DIAGNOSTIC: usize = 4096;
 const REAP_BUDGET: Duration = Duration::from_secs(2);
 
-/// The `bin/da` member of the SHA-256-pinned v0.3.0 Apple Silicon release archive.
-/// No override digest or alternative executable is accepted by the private broker.
-const DA_030_DARWIN_ARM64: &str =
-    "f0777c2f59180dc2bfad1c3c7a70dd1b21c7b4ec8870067437349903e092d6f3";
-
-/// Proof for an explicitly selected package artifact. Composition must keep the
-/// canonical package path immutable for this generation; it is not a PATH lookup.
-#[derive(Debug)]
-pub struct VerifiedDa {
-    path: PathBuf,
-    identity: Identity,
-}
-
-impl VerifiedDa {
-    pub fn from_package(path: &Path) -> io::Result<Self> {
-        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            return Err(io::Error::other("no attested da release for this platform"));
-        }
-        if !path.is_absolute() || path != path.canonicalize()? {
-            return Err(io::Error::other(
-                "da requires a canonical absolute package path",
-            ));
-        }
-        let mut file = File::open(path)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.mode() & 0o111 == 0 || metadata.len() != 87_679_872 {
-            return Err(io::Error::other("not the attested da executable"));
-        }
-        let identity = Identity::of(&metadata);
-        let mut digest = Sha256::new();
-        io::copy(&mut (&mut file).take(metadata.len() + 1), &mut digest)?;
-        if format!("{:x}", digest.finalize()) != DA_030_DARWIN_ARM64 {
-            return Err(io::Error::other(
-                "da executable digest does not match the approved release",
-            ));
-        }
-        let da = Self {
-            path: path.into(),
-            identity,
-        };
-        da.check_identity()?;
-        Ok(da)
-    }
-
-    fn check_identity(&self) -> io::Result<()> {
-        if self.path != self.path.canonicalize()?
-            || self.identity != Identity::of(&fs::symlink_metadata(&self.path)?)
-        {
-            return Err(io::Error::other("verified da package changed"));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Identity {
-    device: u64,
-    inode: u64,
-    size: u64,
-    changed: (i64, i64),
-}
-
-impl Identity {
-    fn of(meta: &Metadata) -> Self {
-        Self {
-            device: meta.dev(),
-            inode: meta.ino(),
-            size: meta.len(),
-            changed: (meta.ctime(), meta.ctime_nsec()),
-        }
-    }
-}
-
-fn policy_args(policy: Policy) -> &'static [&'static str] {
-    match policy {
-        Policy::ReadOnly => &[
-            "--read-only",
-            "--macos-only",
-            "--help-bypass",
-            "--git",
-            "read",
-        ],
-        Policy::Default => &[
-            "--read-only",
-            "--macos-only",
-            "--help-bypass",
-            "--git",
-            "read,add,commit,restore-staged,tag,fetch,pull,push",
-            "--cargo",
-            "local",
-            "--ml",
-        ],
-    }
-}
-
 pub(super) struct Request {
     pub request_id: NonZeroU64,
-    pub policy: Policy,
+    pub argv: Vec<String>,
     pub stdin: Vec<u8>,
 }
 
@@ -141,8 +46,11 @@ impl Request {
         if body.as_object().is_none_or(|body| body.len() != 4) {
             return Err(invalid());
         }
-        let policy =
-            Policy::deserialize(body.get("policy").ok_or_else(invalid)?).map_err(|_| invalid())?;
+        let argv = Vec::<String>::deserialize(body.get("argv").ok_or_else(invalid)?)
+            .map_err(|_| invalid())?;
+        if argv.first().is_none_or(String::is_empty) {
+            return Err(invalid());
+        }
         let stdin = body.get("stdin").ok_or_else(invalid)?;
         if stdin
             .as_array()
@@ -153,7 +61,7 @@ impl Request {
         let stdin = Vec::<u8>::deserialize(stdin).map_err(|_| invalid())?;
         Ok(Self {
             request_id: id,
-            policy,
+            argv,
             stdin,
         })
     }
@@ -191,7 +99,6 @@ fn observe(status: ExitStatus, stderr: Vec<u8>) -> Outcome {
 }
 
 pub(super) struct Service {
-    artifact: VerifiedDa,
     budget: Duration,
     flight: Option<Flight>,
     unconfirmed: Option<Child>,
@@ -209,9 +116,8 @@ struct Flight {
 }
 
 impl Service {
-    pub(super) fn new(artifact: VerifiedDa, budget: Duration) -> Self {
+    pub(super) fn new(budget: Duration) -> Self {
         Self {
-            artifact,
             budget,
             flight: None,
             unconfirmed: None,
@@ -232,16 +138,14 @@ impl Service {
             return Err(Outcome::unavailable("invalid classifier stdin length"));
         }
         let deadline = Instant::now() + self.budget;
-        self.artifact
-            .check_identity()
-            .map_err(|e| Outcome::unavailable(e.to_string()))?;
-        if Instant::now() >= deadline {
-            return Err(Outcome::unavailable("classifier deadline expired"));
-        }
         // Both children inherit the broker's launch cwd and environment. In
         // particular the action's cwd is not part of this private exchange.
-        let child = Command::new(&self.artifact.path)
-            .args(policy_args(request.policy))
+        let (program, args) = request
+            .argv
+            .split_first()
+            .ok_or_else(|| Outcome::unavailable("invalid classifier request"))?;
+        let child = Command::new(program)
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

@@ -53,6 +53,10 @@
 --     model flag is simply listed for the policies that should use it.
 --   * Optional `classifier_check(path)` replaces the generic usability probe;
 --     it must raise if the composition's executable contract is not met.
+--   * Optional `submit(argv, stdin) -> outcome, detail` runs the classifier
+--     command some other way than a synchronous subprocess (the standalone
+--     executor asks the engine to run it). `outcome` is `safe`, `unsure`,
+--     `denied` or `unavailable` with a `detail`.
 --   * `command_fastpaths` — list of `function(command, policy) -> bool`. If
 --     any returns true the command is safe before the classifier is asked.
 --     A downstream config passes its narrow approvals here instead of forking
@@ -117,21 +121,23 @@ local function build(opts)
     error("tool-validator: `command_fastpaths` is not defined; pass a list of predicates, or {} for none", 0)
   end
 
-  local backend = opts.backend
-  if backend then
-    assert(opts.classifier == nil and opts.classifier_check == nil and type(backend.classify) == "function",
-      "tool-validator: select exactly one classifier backend")
-  else
-    if type(opts.classifier) ~= "string" or opts.classifier == "" then
-      error("tool-validator: build requires a non-empty `classifier` executable path", 0)
+  if type(opts.classifier) ~= "string" or opts.classifier == "" then
+    error("tool-validator: build requires a non-empty `classifier` executable path", 0)
+  end
+  local args_by_policy = classifier_args(opts)
+  local backend
+  if opts.submit ~= nil then
+    if type(opts.submit) ~= "function" or opts.classifier_check ~= nil then
+      error("tool-validator: `submit` must be a function and replaces `classifier_check`", 0)
     end
-
+    backend = { classify = function(input)
+      return opts.submit({ opts.classifier, table.unpack(args_by_policy[input.policy]) }, input.command)
+    end }
+  else
     if opts.classifier_check ~= nil and type(opts.classifier_check) ~= "function" then
       error("tool-validator: `classifier_check` must be a function", 0)
     end
-
-    backend = cli.new(opts.classifier, opts.classifier_check, classifier_args(opts))
-
+    backend = cli.new(opts.classifier, opts.classifier_check, args_by_policy)
   end
 
   local function unavailable(detail)

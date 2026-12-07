@@ -10,12 +10,6 @@ pub const CLASSIFY: &str = "engine.executor.classify";
 pub const CANCEL: &str = "engine.executor.classify_cancel";
 pub const OUTCOME: &str = "engine.executor.classify_outcome";
 pub const MAX_INPUT: usize = 1024 * 1024;
-#[derive(Deserialize, Serialize)]
-pub enum Policy {
-    ReadOnly,
-    Default,
-}
-
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Outcome {
@@ -33,8 +27,12 @@ impl Outcome {
     }
 }
 
-pub fn classify(id: NonZeroU64, policy: Policy, stdin: Vec<u8>) -> Result<String, AdmissionError> {
-    encode(json!({"kind": CLASSIFY, "request_id": id, "policy": policy, "stdin": stdin}))
+pub fn classify(
+    id: NonZeroU64,
+    argv: Vec<String>,
+    stdin: Vec<u8>,
+) -> Result<String, AdmissionError> {
+    encode(json!({"kind": CLASSIFY, "request_id": id, "argv": argv, "stdin": stdin}))
 }
 
 pub fn cancel(id: NonZeroU64, target: NonZeroU64) -> Result<String, AdmissionError> {

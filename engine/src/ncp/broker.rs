@@ -1192,8 +1192,9 @@ impl Broker {
     }
 
     #[cfg(all(unix, feature = "private-broker"))]
-    pub(super) fn select_classifier(&mut self, artifact: classifier::VerifiedDa) {
-        self.classifier = Some(classifier::Service::new(artifact, Duration::from_secs(5)));
+    pub(super) fn with_classifier(mut self) -> Self {
+        self.classifier = Some(classifier::Service::new(Duration::from_secs(5)));
+        self
     }
 
     /// Drive the broker until either all connections have left or a

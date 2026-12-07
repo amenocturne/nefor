@@ -48,7 +48,7 @@ use nefor_protocol::{
         LogTailAdmission, LogTailRequest, RegisterOutcome, RegisterRequest, SeedOutcome,
         SeedRequest, SEED_UNAVAILABLE,
     },
-    executor_classifier::{Outcome as ClassifierOutcome, Policy as ClassifierPolicy, MAX_INPUT},
+    executor_classifier::{Outcome as ClassifierOutcome, MAX_INPUT},
     executor_delivery::{
         ActionDrainFrame, ActionSettlement, DeliveryAdmission, DeliveryOutcome, DirectedDelivery,
         DrainSubject, Forward,
@@ -1339,17 +1339,15 @@ fn install_classifier(
     engine.set(
         "classify_private_command",
         lua.create_function(
-            move |lua, (policy, input, callback): (String, mlua::String, Function)| {
+            move |lua, (argv, input, callback): (Vec<String>, mlua::String, Function)| {
                 if !log_is_live(lua)
                     || !matches!(VoluntaryShutdown::current(lua), VoluntaryShutdown::Idle)
                 {
                     return Err(mlua::Error::runtime("classifier is not available"));
                 }
-                let policy = match policy.as_str() {
-                    "ReadOnly" => ClassifierPolicy::ReadOnly,
-                    "Default" => ClassifierPolicy::Default,
-                    _ => return Err(mlua::Error::runtime("invalid classifier policy")),
-                };
+                if argv.first().is_none_or(String::is_empty) {
+                    return Err(mlua::Error::runtime("invalid classifier command"));
+                }
                 let bytes = input.as_bytes();
                 if bytes.is_empty() || bytes.len() > MAX_INPUT {
                     return Err(mlua::Error::runtime("invalid classifier stdin length"));
@@ -1370,7 +1368,7 @@ fn install_classifier(
                 let cancel = cancel?;
                 let (signal, reply) = client
                     .classify(
-                        policy,
+                        argv,
                         bytes.to_vec(),
                         Instant::now() + Duration::from_secs(5),
                     )

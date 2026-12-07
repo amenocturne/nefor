@@ -20,9 +20,7 @@ use nefor_protocol::executor_boot::{
     LogTailAdmission, LogTailOutcome, LogTailReceipt, LogTailRequest, RegisterOutcome,
     RegisterReceipt, SeedOutcome, SeedReceipt, LOG_TAIL, LOG_TAIL_OUTCOME,
 };
-use nefor_protocol::executor_classifier::{
-    self as classify, Outcome as ClassificationOutcome, Policy,
-};
+use nefor_protocol::executor_classifier::{self as classify, Outcome as ClassificationOutcome};
 use nefor_protocol::executor_delivery::{
     DeliveryOutcome, DeliveryRequest, DeliveryResponse, DirectedDelivery, DELIVER, DELIVERY_OUTCOME,
 };
@@ -65,7 +63,7 @@ type ShutdownReply = Result<Result<(NonZeroU64, ShutdownAdmission), UnknownReaso
 type ClassifyReply = oneshot::Sender<ClassificationOutcome>;
 
 enum Operation {
-    Classify(Policy, Vec<u8>, ClassifyReply, oneshot::Receiver<()>),
+    Classify(Vec<String>, Vec<u8>, ClassifyReply, oneshot::Receiver<()>),
     LocalSpawn(oneshot::Sender<bool>),
     LogTail(oneshot::Sender<LogTailReply>),
     Shutdown(i32, String, u64, bool, oneshot::Sender<ShutdownReply>),
@@ -194,7 +192,7 @@ impl AppendClient {
 
     pub(crate) fn classify(
         &self,
-        policy: Policy,
+        argv: Vec<String>,
         input: Vec<u8>,
         deadline: Instant,
     ) -> Result<
@@ -210,7 +208,7 @@ impl AppendClient {
         let (reply, result) = oneshot::channel();
         let (cancel, canceled) = oneshot::channel();
         self.send_request(
-            Operation::Classify(policy, input, reply, canceled),
+            Operation::Classify(argv, input, reply, canceled),
             deadline,
             slot,
         )?;
@@ -907,12 +905,12 @@ async fn drive(
                     continue;
                 }
                 let (line, reply) = match operation {
-                    Operation::Classify(policy, input, reply, canceled) => {
+                    Operation::Classify(argv, input, reply, canceled) => {
                         if !config || classification.is_some() {
                             let _ = reply.send(ClassificationOutcome::Unavailable { detail: "classifier is busy or unavailable".into() });
                             continue;
                         }
-                        match begin_runtime_request(&mut last_runtime_id, deadline, |id| classify::classify(id, policy, input)) {
+                        match begin_runtime_request(&mut last_runtime_id, deadline, |id| classify::classify(id, argv, input)) {
                             Ok((id, line)) => {
                                 classification = Some(Classification { id, deadline, reply, canceled: Some(canceled), _slot: slot });
                                 pending = Some(Pending { reply: PendingReply::ClassifierWrite, slot: None, deadline, write: Some(WriteFrame { line, offset: 0 }) });

@@ -25,12 +25,11 @@ serde_json = { workspace = true }
 tempfile = "3"
 libc = "0.2"
 tiny_http = "0.12"
-sha2 = { version = "0.10", optional = true }
 
 [features]
 default = ["embedded-lua", "private-broker"]
 embedded-lua = ["dep:mlua", "dep:nefor-lua-executor"]
-private-broker = ["dep:sha2"]
+private-broker = []
 # Also run the tests that launch the separately built `nefor-lua-executor`
 # (build it first with `cargo build -p nefor-lua-executor`).
 private-executor = ["embedded-lua"]

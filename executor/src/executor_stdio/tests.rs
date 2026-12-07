@@ -342,14 +342,18 @@ async fn classification_does_not_occupy_the_ordinary_writer_and_cancel_is_correl
         let mut lines = BufReader::new(peer).lines();
         let expires = Instant::now() + Duration::from_secs(5);
         let (cancel, mut reply) = client
-            .classify(Policy::ReadOnly, vec![b'x', 0xff], expires)
+            .classify(
+                vec!["da".into(), "--read-only".into()],
+                vec![b'x', 0xff],
+                expires,
+            )
             .unwrap();
         let classify: Value =
             serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(
             classify["body"],
             json!({"kind": classify::CLASSIFY,
-            "request_id": 1, "policy": "ReadOnly", "stdin": [120,255]})
+            "request_id": 1, "argv": ["da", "--read-only"], "stdin": [120,255]})
         );
 
         let wrong = json!({"type":"event", "from":"engine", "body": {
