@@ -916,7 +916,9 @@ local function new(options, test_hooks)
   local function do_shutdown()
     state.shutting_down = true
     cancel_replay()
-    if state.current_session_id then
+    -- Under private finalization the end row was already offered at cutoff;
+    -- ingress is closed by the time this notification runs.
+    if state.current_session_id and not finalize_session then
       send_control(session_protocol.session_end { session_id = state.current_session_id })
     end
     -- The broker still drains the canonical tail, including session_end,

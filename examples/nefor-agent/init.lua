@@ -301,9 +301,9 @@ end
 local options, parse_err = startup_args.parse(argv)
 if parse_err then return stop_startup(parse_err) end
 startup = options
--- The channel selects the frontend, not authority to commit after cutoff.
--- The standalone role can also be started by a trusted staging caller.
-local scoped_shutdown = private_channel ~= nil and private_executor
+-- The executor role, not the frontend channel, is the authority to commit
+-- after cutoff: the CLI and the wrapper's TUI both end through it.
+local scoped_shutdown = private_executor
 local replacement_request_id
 if private_channel then
   if startup.frontend ~= "tui" then
@@ -885,6 +885,7 @@ local mag = actor.identity_spec("mag", {
   "--data-root=" .. nefor.fs.data_root(),
   "--sessions-root", sessions_root,
 })
+if scoped_shutdown then mag = require("libs.compositors.mag").settle_runs_at_cutoff(mag) end
 
 local capture_writer_context_read
 local publish_from_mag = mag.from_plugin
