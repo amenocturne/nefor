@@ -1120,7 +1120,11 @@ if startup.frontend == "cli" then
     before_timeout = git_startup and git_startup.timeout,
   }
   local cli_err
-  startup_request_id, cli_err, cli_startup_failure = require("libs.cli").start {
+  local frontend_ok, start_cli = pcall(require("config.fixture").run, "cli-frontend", require("libs.cli").start)
+  if not frontend_ok then
+    return stop_startup { code = "example_fixture_failed", message = tostring(start_cli) }
+  end
+  startup_request_id, cli_err, cli_startup_failure = start_cli {
     resume_id = resume_id, initial_session_id = startup.session_id, producer_id = sessions.producer_id(),
     is_ready = agentic_loop.is_ready,
     fail_request = agentic_loop.fail_request,
@@ -1201,6 +1205,18 @@ local function activate_startup(active_session)
       text = boot_prompt,
       submission_id = "request-" .. envelope.uuid_lite(),
     })
+  end
+  if active_session ~= nil then
+    -- Under the executor the session opens after boot, so this is where a
+    -- repository fixture can start driving it.
+    local opened_ok, opened_err = pcall(require("config.fixture").run, "session-open", {
+      session_id = active_session, module_roots = MAG_MODULE_ROOTS, gate = tool_settings.gate,
+      basic_tools = basic_tools.name, agentic_loop = agentic_loop,
+    })
+    if not opened_ok then
+      io.stderr:write("nefor: example fixture failed: " .. tostring(opened_err):gsub("%c", " ") .. "\n")
+      nefor.engine.shutdown { code = 1, reason = "example fixture failed", grace_ms = runtime_settings.shutdown_grace_ms }
+    end
   end
 end
 

@@ -3522,6 +3522,40 @@ fn stage_native_write_trace(dir: &Path) {
     .unwrap();
 }
 
+// Drive the example from the session it actually opens, replacing only the
+// noninteractive frontend (its auto-deny would end the request first).
+fn stage_containment_driver(dir: &Path, policy: Option<&str>) {
+    let config = dir.join("fixture-config");
+    let policy = match policy {
+        Some(policy) => format!(
+            "assert(loadfile({:?}))()({policy:?})",
+            root().join("engine/tests/file_approval_order/write_policy_fixture.lua"),
+        ),
+        None => "function(_, value) return value end".to_owned(),
+    };
+    std::fs::write(
+        config.join("test-fixture.lua"),
+        format!(
+            r#"
+local policy = {policy}
+local driver = assert(loadfile({driver:?}))()
+local trace = assert(loadfile({trace:?}))()
+return function(phase, value)
+  value = policy(phase, value)
+  if phase == "cli-frontend" then return function() return 'fixture-frontend' end end
+  if phase == "session-open" then
+    driver(value.session_id, value.module_roots, value.gate, value.basic_tools, trace)
+  end
+  return value
+end
+"#,
+            driver = config.join("containment-driver.lua"),
+            trace = config.join("trace-native-writes.lua"),
+        ),
+    )
+    .unwrap();
+}
+
 fn stage_write_policy_fixture(dir: &Path, policy: &str) {
     assert!(matches!(
         policy,
@@ -4709,20 +4743,21 @@ fn example_dispatch_preserves_file_order_across_authentic_process_exit() {
             include_str!("file_approval_order/example_provider.lua"),
         )
         .unwrap();
-        let init = config.join("init.lua");
-        let original = std::fs::read_to_string(&init).unwrap();
-        // Drive the real example agent without the noninteractive frontend's auto-deny.
-        let interface = "require(\"libs.cli\").start {";
-        assert_eq!(original.matches(interface).count(), 1);
-        let source = original.replace(interface, "(function() return 'fixture-frontend' end) {");
-        // Trace native ingress through the example's opt-in fixture hook, not a source patch.
+        // Drive the real example agent without the noninteractive frontend's
+        // auto-deny, and trace native ingress, through the example's opt-in
+        // fixture hook, not a source patch.
         std::fs::write(
             config.join("test-fixture.lua"),
             format!(
                 r#"
 local policy = assert(loadfile({policy:?}))()("review")
+local driver = assert(loadfile({driver:?}))()
 return function(phase, value)
   value = policy(phase, value)
+  if phase == "cli-frontend" then return function() return 'fixture-frontend' end end
+  if phase == "session-open" then
+    driver({case:?}, value.session_id, value.module_roots, value.gate, value.basic_tools, value.agentic_loop)
+  end
   if phase ~= "actor-start" then return value end
   for _, step in ipairs(value) do
     for _, spec in ipairs(step.actors or {{}}) do
@@ -4753,10 +4788,10 @@ return function(phase, value)
 end
 "#,
                 policy = root().join("engine/tests/file_approval_order/write_policy_fixture.lua"),
+                driver = config.join("file-loss-driver.lua"),
             ),
         )
         .unwrap();
-        std::fs::write(&init, format!("{source}\nassert(loadfile(EXAMPLE_ROOT .. '/file-loss-driver.lua'))()({case:?}, assert(sessions.current_id()), MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, agentic_loop)\n")).unwrap();
         let output = run(
             &dir,
             &[
@@ -6958,15 +6993,7 @@ fn example_containment_uses_actual_cwd_and_never_replays_native_writes() {
             include_str!("file_approval_order/containment_provider.lua"),
         )
         .unwrap();
-        let init = config.join("init.lua");
-        let original = fs::read_to_string(&init).unwrap();
-        let interface = "require(\"libs.cli\").start {";
-        assert_eq!(original.matches(interface).count(), 1);
-        let custom = original.replace(interface, "(function() return 'fixture-frontend' end) {");
-        if alias {
-            stage_write_policy_fixture(&dir, "alias");
-        }
-        fs::write(&init, format!("{custom}\nassert(loadfile(EXAMPLE_ROOT .. '/containment-driver.lua'))()(assert(sessions.current_id()), MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, assert(loadfile(EXAMPLE_ROOT .. '/trace-native-writes.lua'))())\n")).unwrap();
+        stage_containment_driver(&dir, alias.then_some("alias"));
         let output = run_with_env(
             &dir,
             &[
@@ -7069,7 +7096,12 @@ fn example_containment_uses_actual_cwd_and_never_replays_native_writes() {
         }
         fs::write(dir.join("inside.txt"), b"after live run").unwrap();
         fs::write(&outside_file, b"after live run").unwrap();
-        fs::write(init, original).unwrap();
+        // Resume with the stock frontend and no driver; keep the alias policy.
+        if alias {
+            stage_write_policy_fixture(&dir, "alias");
+        } else {
+            fs::remove_file(config.join("test-fixture.lua")).unwrap();
+        }
         let id = path.file_stem().unwrap();
         let output = run_with_env(
             &dir,
@@ -7151,12 +7183,7 @@ fn example_explicit_caller_roots_select_writes_without_expanding_containment() {
         include_str!("file_approval_order/caller_root_provider.lua"),
     )
     .unwrap();
-    let init = config.join("init.lua");
-    let original = std::fs::read_to_string(&init).unwrap();
-    let interface = "require(\"libs.cli\").start {";
-    assert_eq!(original.matches(interface).count(), 1);
-    let custom = original.replace(interface, "(function() return 'fixture-frontend' end) {");
-    std::fs::write(&init, format!("{custom}\nassert(loadfile(EXAMPLE_ROOT .. '/containment-driver.lua'))()(assert(sessions.current_id()), MAG_MODULE_ROOTS, tool_settings.gate, basic_tools.name, assert(loadfile(EXAMPLE_ROOT .. '/trace-native-writes.lua'))())\n")).unwrap();
+    stage_containment_driver(&dir, None);
     let output = run_with_env(
         &dir,
         &[
