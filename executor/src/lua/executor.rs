@@ -587,8 +587,6 @@ fn run_owner(
             })?,
         )?;
         if private_sessions_role {
-            // Identifies the standalone host, not how its caller selected it.
-            engine.set("standalone_session_finalization", true)?;
             install_sync_process_refusal(&lua, &engine)?;
             install_classifier(&lua, &engine, Arc::clone(&append), classification_tx)?;
             let recorder = action_recorder.clone();

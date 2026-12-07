@@ -1,5 +1,4 @@
 local mode, dir, lua, fixture = table.unpack(nefor.runtime.argv)
-assert(nefor.engine.standalone_session_finalization == true)
 package.path = lua .. '/?.lua;' .. lua .. '/?/init.lua;' .. package.path
 local ncp, actor, envelope = require('core.ncp'), require('core.actor'), require('core.envelope')
 local function mark(name)

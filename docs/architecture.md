@@ -656,11 +656,7 @@ loaded by the child resolve Lua symbols from the child executable itself.
 The private programs use the existing detached child transport, broker loop,
 canonical log, and generation status report. Direct CLI and embedded generation roles on `nefor` remain available. The fresh
 source-install opt-in lets the public launcher select the standalone pair for
-supervised execution only after checking the matching installation and configuration. Rust
-exposes `nefor.engine.standalone_session_finalization` only in the standalone
-composition child. That marker identifies the trusted host role (including a
-trusted staging caller), not which launcher invoked it. A channel argument or
-an environment variable alone cannot enable the stock recording policy.
+supervised execution only after checking the matching installation and configuration.
 
 A composition can additionally select `libs.sessions.new { ..., finalize_on_private_shutdown = true }`
 in the standalone private executor role. At voluntary shutdown, the broker
