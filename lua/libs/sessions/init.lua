@@ -133,8 +133,6 @@ local function replay_step(row, session_id, json_null)
   end
 end
 
-local BOOT_PREFIX_LIMIT = 4096
-
 local function new(options, test_hooks)
   local sessions_dir = type(options) == "table" and options.root
   if type(sessions_dir) ~= "string" or sessions_dir == "" then
@@ -242,16 +240,10 @@ local function new(options, test_hooks)
     end
   end
 
-  -- The live prefix for the generation's first opening, once. An opening
-  -- after an overflowed prefix reports persistence failure and writes nothing.
+  -- The live prefix for the generation's first opening, once.
   local function take_boot_prefix()
     local prefix = state.boot_pending or {}
     state.boot_pending = nil
-    if state.boot_overflowed then
-      state.boot_overflowed = nil
-      persistence_failed(("More than %d bus rows arrived before the session opened; "
-        .. "the session file would not hold the whole log"):format(BOOT_PREFIX_LIMIT))
-    end
     return prefix
   end
 
@@ -390,13 +382,7 @@ local function new(options, test_hooks)
       return
     end
     if not state.current_session_path and state.boot_pending then
-      if #state.boot_pending >= BOOT_PREFIX_LIMIT then
-        -- The journal must be the log. The first opening fails loudly instead
-        -- of starting mid-stream (see take_boot_prefix).
-        state.boot_pending, state.boot_overflowed = nil, true
-      else
-        state.boot_pending[#state.boot_pending + 1] = entry
-      end
+      state.boot_pending[#state.boot_pending + 1] = entry
       return
     end
     if not state.current_session_path or persistence_error then return end
