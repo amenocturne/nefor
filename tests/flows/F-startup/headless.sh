@@ -61,15 +61,7 @@ flow_assert F-startup-06 grep -Fxq 'nefor: invalid_local_config: extra_providers
 # The normal runs above use the real example agent's wiring. Remove just the
 # mock provider's selection callback from the disposable copy and boot again.
 printf 'return {}\n' > "$NEFOR_CONFIG_DIR/config/local.lua"
-awk '
-  /if p.kind == "mock" then/ { mock = 1 }
-  /elseif p.kind ==/ { mock = 0 }
-  mock && /^[[:space:]]*selected_provider = selected_provider,$/ { next }
-  { print }
-' \
-  "$NEFOR_CONFIG_DIR/init.lua" > missing-selection.lua
-mv missing-selection.lua "$NEFOR_CONFIG_DIR/init.lua"
 status=0
-"$NEFOR_FLOW_BIN" run --frontend cli --prompt 'Start the example' > missing-selection.out 2> missing-selection.err || status=$?
+NEFOR_FLOW_DROP_PROVIDER_SELECTION=1 "$NEFOR_FLOW_BIN" run --frontend cli --prompt 'Start the example' > missing-selection.out 2> missing-selection.err || status=$?
 flow_assert F-startup-06 test "$status" -eq 2
 flow_assert F-startup-06 grep -Fxq 'nefor: invalid_setting: provider.spawn_spec: opts.selected_provider must be a function' missing-selection.err

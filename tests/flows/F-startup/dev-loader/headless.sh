@@ -18,11 +18,7 @@ pin=$(git -C "$checkout" rev-parse HEAD)
 
 # The disposable commit was never sent anywhere. Match the already built
 # engine to it at the version binding, leaving the real HEAD check intact.
-{
-  printf 'nefor.engine.version = function() return "%s" end\n' "$pin"
-  cat "$NEFOR_CONFIG_DIR/init.lua"
-} > init.lua
-mv init.lua "$NEFOR_CONFIG_DIR/init.lua"
+export NEFOR_FLOW_ENGINE_VERSION="$pin"
 export NEFOR_DEV_DIR="$checkout"
 export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_DIR/../provider.lua"
 export REAL_GIT="$real_git" GIT_CALLS="$PWD/git.calls" UNEXPECTED_GIT="$PWD/git.unexpected" PATH="$PWD/bin:$PATH"

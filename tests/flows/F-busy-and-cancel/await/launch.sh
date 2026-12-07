@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_DIR/provider.lua"
-cat "$NEFOR_FLOW_DIR/cancel-hook.lua" >> "$NEFOR_CONFIG_DIR/init.lua"
 manifest="$NEFOR_CONFIG_DIR/mag/lib/nefor/toolsets.json"
 jq '.lead.tools += ["mag-await"]' "$manifest" > "$manifest.fixture"
 mv "$manifest.fixture" "$manifest"

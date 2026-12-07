@@ -35,12 +35,48 @@ local function gate_first(steps)
   table.insert(steps, gate_index + 3, worktrees)
 end
 
+-- The mock provider lowers requests with the ChatGPT translator, which
+-- supports compaction.
+local function compaction_translator()
+  local provider = require("libs.compositors.provider")
+  local spawn_spec = provider.spawn_spec
+  provider.spawn_spec = function(name, command, options)
+    if name == "mock-plugin" then
+      options.translator = require("chatgpt-provider").translator
+      options.tool_gate = "tool-gate"
+    end
+    return spawn_spec(name, command, options)
+  end
+end
+
+-- Leave out the mock provider's selection callback.
+local function drop_provider_selection()
+  local provider = require("libs.compositors.provider")
+  local spawn_spec = provider.spawn_spec
+  provider.spawn_spec = function(name, command, options)
+    if name == "mock-plugin" then options.selected_provider = nil end
+    return spawn_spec(name, command, options)
+  end
+end
+
+local cancel_hooks = {
+  ["F-busy-and-cancel/await"] = true,
+  ["F-busy-and-cancel/approval"] = true,
+}
+
 return function(phase, value)
   local id = os.getenv("NEFOR_FLOW_ID")
   local dir = assert(os.getenv("NEFOR_FLOW_DIR"))
   if phase == "package-checkouts" then
     -- Install da from the flow's local directory, not its pinned release.
     value.da = assert(os.getenv("NEFOR_FLOW_LOCAL_DA"))
+    -- A disposable checkout or a missing stamp: report this engine version.
+    local version = os.getenv("NEFOR_FLOW_ENGINE_VERSION")
+    if version then nefor.engine.version = function() return version end end
+  elseif phase == "composition-start" then
+    if id == "F-busy-and-cancel/automatic-compaction" then compaction_translator() end
+    if os.getenv("NEFOR_FLOW_DROP_PROVIDER_SELECTION") == "1" then drop_provider_selection() end
+    if cancel_hooks[id] then dofile(dir .. "/cancel-hook.lua") end
   elseif phase == "actor-start" then
     if id == "F-busy-and-cancel/in-flight-tool" then
       local _, basic = actor_step(value, "basic-tools")

@@ -29,14 +29,9 @@ flow_assert F-startup-05 grep -Fq "$pin" "$fixture/stderr"
 
 # Missing and abbreviated stamps must give rebuild guidance even when the dev
 # path cannot be queried. Override only the version binding in a disposable copy.
-cp -R "$NEFOR_CONFIG_DIR" "$fixture/unstamped"
 export NEFOR_DATA_DIR="$fixture/unstamped-data"
 for version in 0.0.0 0.0.0-1-gabcdef; do
-  {
-    printf 'nefor.engine.version = function() return "%s" end\n' "$version"
-    cat "$NEFOR_CONFIG_DIR/init.lua"
-  } > "$fixture/unstamped/init.lua"
-  NEFOR_DEV_DIR="$fixture/missing" NEFOR_CONFIG_DIR="$fixture/unstamped" flow_assert F-startup-05 reject
+  NEFOR_FLOW_ENGINE_VERSION="$version" NEFOR_DEV_DIR="$fixture/missing" flow_assert F-startup-05 reject
   flow_assert F-startup-05 grep -Fxq "nefor: engine_commit_missing: Engine $version has no exact build commit. Rebuild the engine from the Git checkout at $fixture/missing to stamp its commit." "$fixture/stderr"
 done
 

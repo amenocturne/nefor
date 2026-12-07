@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_DIR/provider.lua"
-cat "$NEFOR_FLOW_DIR/cancel-hook.lua" >> "$NEFOR_CONFIG_DIR/init.lua"
 "$NEFOR_FLOW_BIN" run --mode safe
 [[ ! -e approval-cancel-must-stay-absent ]]
 [[ $(cat approval-provider-calls.txt) == $'user:Stop pending approval\nuser:Fresh input after approval cancellation' ]]
