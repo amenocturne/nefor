@@ -1,7 +1,7 @@
 {
   "name": "example-startup-resume-failure",
   "command": {
-    "argv": ["bash", "tests/tui/run-nefor-under-test.sh", "run", "--resume", "startup-missing-fixture"],
+    "argv": ["bash", "tests/tui/run-nefor-under-test.sh", "run", "--resume", "startup-missing-fixture", "--prompt", "Held startup prompt"],
     "cwd": ".",
     "cols": 150,
     "rows": 36
@@ -10,6 +10,7 @@
     {"kind": "wait_text", "text": "Startup resume failed", "timeout_ms": 10000},
     {"kind": "wait_text", "text": "startup-missing-fixture", "timeout_ms": 10000},
     {"kind": "wait_text", "text": "does not exist", "timeout_ms": 10000},
+    {"kind": "wait_not_text", "text": "Held startup prompt", "timeout_ms": 1000},
     {"kind": "key", "key": "Escape"},
     {"kind": "wait_not_text", "text": "Startup resume failed", "timeout_ms": 10000},
     {"kind": "type", "text": "/quit"},

@@ -34,16 +34,21 @@ local function capability_loss(session_id, loop)
   local specs = FIXTURE_SPECS
   local ids = { ["request-git-worktree"] = true, ["request-lead-workflow"] = true }
   local completions, rejected = observe_sends(ids)
+  -- Keep the worktree open away from the real process; the fixture answers it.
   local delivery
-  local deliver = nefor.engine.deliver
-  nefor.engine.deliver = function(peer, payload, ...)
+  local deliver_action, retire_action = nefor.engine.deliver_action, nefor.engine.retire_action
+  nefor.engine.deliver_action = function(peer, scope, payload)
     local body = json.decode(payload).body
     if peer == "git-worktree" and body.capability == "git_worktree_open" then
       assert(delivery == nil, "unexpected second worktree invocation")
       delivery = { peer = peer, body = body }
       return true
     end
-    return deliver(peer, payload, ...)
+    return deliver_action(peer, scope, payload)
+  end
+  nefor.engine.retire_action = function(peer, id)
+    if delivery and id == delivery.body.id then return true end
+    return retire_action(peer, id)
   end
 
   local function check_loss(peer, trigger)
@@ -101,45 +106,7 @@ end
 
 local drivers = { ["capability-loss"] = capability_loss, ["mag-clean-exit"] = mag_clean_exit }
 
--- A TUI resume that fails before activation never submits the prompt the
--- person gave at startup.
-local function watch_rejected_resume()
-  local failed = false
-  nefor.bus.on_event("chat.input.submit", function()
-    io.stderr:write("fixture: unexpected startup submission\n")
-  end)
-  nefor.bus.on_event("sessions.transition_failed", function(entry)
-    local body = json.decode(entry.payload).body
-    if failed or body.session_id ~= "saved" or not body.resume_id then return end
-    failed = true
-    -- Activation follows the failure in the same turn; check after it.
-    nefor.process.after(200, function()
-      assert(FIXTURE_SUBMITS == 0, "startup prompt must wait for successful reconstruction")
-      finish("fixture: rejected startup prompt remained unsubmitted")
-    end)
-  end)
-end
-
 return function(phase, value)
-  if fixture == "resume-prompt" then
-    if phase == "actor-start" then
-      FIXTURE_SUBMITS = 0
-      local loop
-      for _, step in ipairs(value) do
-        for _, spec in ipairs(step.actors or {}) do
-          if spec.name == "agentic-loop" then loop = spec end
-        end
-      end
-      local submit = loop.submit
-      loop.submit = function(...)
-        FIXTURE_SUBMITS = FIXTURE_SUBMITS + 1
-        return submit(...)
-      end
-    elseif phase == "session-opening" then
-      watch_rejected_resume()
-    end
-    return value
-  end
   local driver = drivers[fixture]
   if not driver then return value end
   if phase == "actor-start" then

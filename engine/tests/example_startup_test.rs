@@ -139,24 +139,6 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
 }
 
 #[tokio::test]
-async fn tui_rejected_cold_resume_never_submits_the_held_prompt() {
-    let output = run_example(
-        "resume-prompt",
-        &["--resume", "saved", "--prompt", "boot input"],
-    )
-    .await;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        output.stdout,
-        b"fixture: rejected startup prompt remained unsubmitted\n"
-    );
-}
-
-#[tokio::test]
 async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
     for (args, message) in [
         (["--mode"], "--mode requires one of: safe, auto, yolo\n"),
