@@ -1124,6 +1124,12 @@ local function new(options, test_hooks)
         if not record_actions then
           return true -- No Actions persistence was selected by composition.
         end
+        -- An opening that never committed a journal has no file to extend;
+        -- finalization then confirms the explicit no-journal outcome.
+        if fh == nil and state.current_session_file == nil and state.should_prune_session
+            and not persistence_error and not state.shutting_down and session_id == state.current_session_id then
+          return true
+        end
         if not bound or not same_active_writer() then return false end
         local ok, err = fh:check_path(path)
         if not ok then
