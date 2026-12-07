@@ -170,22 +170,39 @@ function M.new(opts)
       -- Lua has no detached drain and keeps the ordinary directed path.
       -- The engine binds the reply to this connection and matches only these
       -- exact fields; it interprets nothing else.
-      local scope
-      if not entry.private and nefor.engine.deliver_action then
-        scope = { owner = name, id = entry.native_id,
-          matches = { { pointer = "/kind", value = native.capability_result.kind },
-                      { pointer = "/id", value = entry.native_id } },
-          drain = drain_handler ~= nil and register_terminal ~= nil
-            and (not opts.drain_peer or opts.drain_peer(spec.peer) == true) }
+      local function invoke()
+        -- A held request can be cancelled or lose its backend while it waits.
+        local waiting = callers[caller]
+        if not waiting or waiting[id] ~= entry or backend.state ~= "live" then return end
+        local scope
+        if not entry.private and nefor.engine.deliver_action then
+          scope = { owner = name, id = entry.native_id,
+            matches = { { pointer = "/kind", value = native.capability_result.kind },
+                        { pointer = "/id", value = entry.native_id } },
+            drain = drain_handler ~= nil and register_terminal ~= nil
+              and (not opts.drain_peer or opts.drain_peer(spec.peer) == true) }
+        end
+        local ok, fault, delivered = backend.client.invoke(entry.native_id, body.operation, body.args, scope)
+        if ok then
+          entry.registration = scope
+          if opts.on_dispatch then opts.on_dispatch(env) end
+        else
+          local message = "Capability invocation publication failed; prior effects are unknown"
+          if delivered and unavailable(fault) then lose(spec.peer, backend, message)
+          else settle(entry, { error = message }) end
+        end
       end
-      local ok, fault, delivered = backend.client.invoke(entry.native_id, body.operation, body.args, scope)
-      if ok then
-        entry.registration = scope
-        if opts.on_dispatch then opts.on_dispatch(env) end
+      -- Composition may finish work that must precede the effect (instruction
+      -- scope) before the native call. Root queries serve that work and never wait.
+      if opts.before_dispatch and not entry.root_query then
+        local proceeded = false
+        opts.before_dispatch(env, function()
+          if proceeded then return end
+          proceeded = true
+          invoke()
+        end)
       else
-        local message = "Capability invocation publication failed; prior effects are unknown"
-        if delivered and unavailable(fault) then lose(spec.peer, backend, message)
-        else settle(entry, { error = message }) end
+        invoke()
       end
     elseif body.kind == action.cancel.kind and existing and not existing.private then
       -- Dropping the waiter neither rolls back file/Git effects nor confirms

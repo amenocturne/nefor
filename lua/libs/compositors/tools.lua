@@ -122,10 +122,14 @@ function M.gate_spec(gate_name, command, opts)
     if err then nefor.log.warn("Instruction scope query failed", { kind = err.kind, error = err.message }) end
   end
 
-  local function publish_scope(body, operation, live)
+  local function publish_scope(body, operation, live, done)
+    done = done or function() end
     local invocation = body.invocation
-    if opts.publish_action_scope and type(body.kind) == "string"
-        and invocation and invocation.conversation_id then
+    if not (opts.publish_action_scope and type(body.kind) == "string"
+        and invocation and invocation.conversation_id) then
+      return done()
+    end
+    do
       local seen = {}
       local folders = instructions.folders_for_tool_call(operation, body.args, nefor.engine.cwd())
       local function publish(root)
@@ -135,13 +139,13 @@ function M.gate_spec(gate_name, command, opts)
       end
       if not git then
         for _, folder in ipairs(folders) do publish(instruction_files.resolve_scope(folder, nil, instruction_cwd)) end
-        return
+        return done()
       end
       local function step(i)
-        if not folders[i] or not live() then return end
+        if not folders[i] or not live() then return done() end
         instructions.resolve_scope_deferred(folders[i], nil, instruction_cwd, function(scope, err)
-          if err then return report_scope_error(err) end
-          if not live() then return end
+          if err then report_scope_error(err); return done() end
+          if not live() then return done() end
           publish(scope.root)
           return step(i + 1)
         end)
@@ -163,23 +167,27 @@ function M.gate_spec(gate_name, command, opts)
     end
   end
 
-  local function observe_action_scope(env)
+  -- `done`, when given, runs once the reminders and scope facts are published
+  -- (or given up), so the caller can hold the effect until then.
+  local function observe_action_scope(env, done)
+    done = done or function() end
     local body = env.body
     local invocation = body.invocation
     if type(invocation) ~= "table" or invocation.actor_id ~= body.from
-        or invocation.capability_id ~= body.id or not run_bindings.validate(invocation) then return end
+        or invocation.capability_id ~= body.id or not run_bindings.validate(invocation) then return done() end
     local emitter = chat_emitter.instruction(invocation, function(event_body) envelope.emit(nil, event_body) end)
     if git then
       local live = still_live(invocation)
       return instructions.emit_reminders_deferred(body.operation, body.args, emitter, instruction_cwd, live,
         function(_, err)
           report_scope_error(err)
-          if not err and live() then publish_scope(body, body.operation, live) end
+          if not err and live() then return publish_scope(body, body.operation, live, done) end
+          return done()
         end)
     end
     local ok, err = pcall(instructions.emit_reminders_for_tool_call, body.operation, body.args, emitter, instruction_cwd)
     if not ok then nefor.log.warn("Action instruction reminder failed", { error = tostring(err) }) end
-    publish_scope(body, body.operation)
+    publish_scope(body, body.operation, nil, done)
   end
 
   -- Per-envelope inbound logic. Pulled into a local so the batched
@@ -348,6 +356,23 @@ function M.capability_tools_spec(opts)
   local writes = opts.prepared_writes and require('libs.basic-tools.write-continuation').new(name,
     opts.prepared_writes, on_capability_lost, opts.drain_prepared_writes)
   local source
+  -- MAG file dispatches waiting for their instruction scope, in sequence order.
+  local file_dispatches = {}
+  local function run_file_dispatch(body)
+    -- A dispatch detached while it waited has no subscriber left to serve.
+    if file_subscribers[body.id] == nil then return end
+    source.invoke(body) -- Reuse the same schema check for edited args.
+    if writes and body.name == 'write_file' then writes.abandon(body.id) end
+    if not body.subscribed and file_subscribers[body.id] ~= nil then
+      source.cancel(body)
+      file_subscribers[body.id] = nil
+    end
+  end
+  local function run_file_dispatches()
+    while file_dispatches[1] and file_dispatches[1].ready do
+      run_file_dispatch(table.remove(file_dispatches, 1).body)
+    end
+  end
   local capability = {}
   if writes then
     capability.assess_write = function(args, call)
@@ -505,17 +530,22 @@ function M.capability_tools_spec(opts)
           end
         end
         file_subscribers[body.id] = body.subscribed == true and body.name or false
+        local item = { body = body }
+        file_dispatches[#file_dispatches + 1] = item
         if opts.observe_file_dispatch then
+          -- Instruction scope facts precede the file effect, as they did when
+          -- scope resolution was synchronous. Dispatches stay in MAG's order.
           local ok, err = pcall(opts.observe_file_dispatch, { body = { kind = body.kind, id = body.id,
-            from = body.from, invocation = body.invocation, operation = body.name, args = body.args } })
-          if not ok then nefor.log.warn("File instruction scope observation failed", { error = tostring(err) }) end
+            from = body.from, invocation = body.invocation, operation = body.name, args = body.args } },
+            function() item.ready = true; run_file_dispatches() end)
+          if not ok then
+            nefor.log.warn("File instruction scope observation failed", { error = tostring(err) })
+            item.ready = true
+          end
+        else
+          item.ready = true
         end
-        source.invoke(body) -- Reuse the same schema check for edited args.
-        if writes and body.name == 'write_file' then writes.abandon(body.id) end
-        if not body.subscribed and file_subscribers[body.id] ~= nil then
-          source.cancel(body)
-          file_subscribers[body.id] = nil
-        end
+        run_file_dispatches()
         return
       end
     end

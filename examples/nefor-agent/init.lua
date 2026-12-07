@@ -690,7 +690,7 @@ local actions = require("libs.actions.actor").new {
   on_drain_terminal = scoped_shutdown and function() return true end or nil,
   drain_peer = scoped_shutdown and function(peer) return peer == file_backend or peer == "git-worktree" end or nil,
   settle_loss = function(peer) return peer == file_backend end,
-  on_dispatch = function(env) observe_action_scope(env) end,
+  before_dispatch = function(env, proceed) observe_action_scope(env, proceed) end,
   on_loss = function(peer, message)
     agentic_loop.capability_lost(peer, message)
     lead_workflow.interrupt_active_runs()
@@ -723,7 +723,7 @@ local basic_tools, basic_tools_err = tools.basic_actor_spec {
   actions = actions,
   gate = tool_settings.gate,
   on_capability_lost = agentic_loop.capability_lost,
-  observe_file_dispatch = function(env) observe_action_scope(env) end,
+  observe_file_dispatch = function(env, done) observe_action_scope(env, done) end,
   max_read_bytes = model_context_policy.item_limit,
   prepared_writes = write_policy.prepared_writes,
   drain_prepared_writes = scoped_shutdown,
