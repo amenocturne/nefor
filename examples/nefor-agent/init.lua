@@ -517,7 +517,6 @@ local function mag_transport_lost(body)
   return body.plugin == "mag" and (body.kind == engine_protocol.plugin_transport_failed.kind
     or body.kind == engine_protocol.plugin_delivery_lost.kind or body.kind == engine_protocol.plugin_process_terminated.kind)
 end
-local overflowed = {}
 
 local function dispatch_lifecycle(current_log)
   local tail = #current_log
@@ -537,21 +536,7 @@ local function dispatch_lifecycle(current_log)
           -- The disconnected peer is no longer enumerated for egress.
           inspector_transport.disconnect()
         end
-        if body.kind == engine_protocol.plugin_transport_failed.kind and body.phase == "write"
-            and type(body.reason) == "table" and body.reason.kind == "queue_overflow"
-            and (body.plugin == "mag" or provider_peers[body.plugin]) then
-          overflowed[body.plugin] = true
-          if startup.frontend == "tui" and body.plugin == "mag" then
-            -- Lead-workflow settles requests from the same Engine fact via
-            -- its bus subscription. This is presentation, not a run terminal.
-            nefor.engine.send(nefor.json.encode({ type = "event", from = "example-agent",
-              ts = nefor.engine.now(), body = chat_protocol.error_appended {
-                code = "mag_queue_overflow",
-                title = "MAG delivery queue overflowed",
-                message = "MAG stopped before accepted work settled. Its outcome is unknown.",
-              } }), "nefor-tui")
-          end
-        elseif body.kind == engine_protocol.plugin_process_terminated.kind then
+        if body.kind == engine_protocol.plugin_process_terminated.kind then
           plugin_process_terminated(body)
         elseif body.kind == engine_protocol.interrupt_requested.kind then
           interrupt_requested(body)
@@ -567,13 +552,8 @@ function invoke_from_plugin(source, payload)
 end
 
 -- Ordinary interactive exits tear down immediately; the CLI settles first.
--- After a handled overflow, keep the TUI up to show the settled error.
 function plugin_process_terminated(fact)
   if fact.plugin == file_backend or fact.plugin == file_gate then return end
-  if overflowed[fact.plugin] then
-    overflowed[fact.plugin] = nil
-    return
-  end
   if startup and startup.frontend == "cli" then return end
   nefor.engine.shutdown {
     code = fact.outcome and fact.outcome.kind == "clean_exit" and 0 or 1,

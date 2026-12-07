@@ -231,7 +231,7 @@ for _, case in ipairs({
   end
   local function fact()
     queue("engine", "engine", { kind = "engine.plugin_transport_failed", plugin = "p", phase = "write",
-      reason = { kind = "queue_overflow" } })
+      reason = { kind = "write_io" } })
     return log[#log]
   end
   queue("step", "consumer", { kind = "test.operation" })

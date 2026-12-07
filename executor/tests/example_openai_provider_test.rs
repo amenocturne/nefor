@@ -1000,14 +1000,14 @@ fn provider_output_errors_and_capability_loss_release_exact_requests_once() {
       assert(#_test.sent() == 0 and spec._internals.pending_requests().unknown ~= nil,
         "stale rejection must not fail an unrelated request")
       _test.delivered()
-      local overflow = {type="event", from="engine", body={
-        kind="engine.plugin_transport_failed", plugin="owner", phase="write", reason={kind="queue_overflow"},
+      local fault = {type="event", from="engine", body={
+        kind="engine.plugin_transport_failed", plugin="owner", phase="write", reason={kind="write_io"},
       }}
-      spec.receive_msg({origin="step", payload=nefor.json.encode(overflow)})
-      assert(#_test.sent() == 0, "bus lookalike is not an engine overflow")
-      spec.receive_msg({origin="engine", payload=nefor.json.encode(overflow)}, true)
-      assert(#_test.sent() == 0, "historical overflow does not settle new work")
-      spec.receive_msg({origin="engine", payload=nefor.json.encode(overflow)})
+      spec.receive_msg({origin="step", payload=nefor.json.encode(fault)})
+      assert(#_test.sent() == 0, "bus lookalike is not an engine writer fault")
+      spec.receive_msg({origin="engine", payload=nefor.json.encode(fault)}, true)
+      assert(#_test.sent() == 0, "historical writer fault does not settle new work")
+      spec.receive_msg({origin="engine", payload=nefor.json.encode(fault)})
       assert(#_test.delivered() == 0, "transport fact must not use failed peer's pipe")
       sent = _test.sent()
       assert(#sent == 1 and sent[1].body.request_id == "unknown")

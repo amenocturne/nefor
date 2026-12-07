@@ -1078,9 +1078,11 @@ function M.spawn_spec(name, command, opts)
   --   2. translator.inbound: kind rename, drop UI-shaped prompts,
   --      target-filter provider-scoped envelopes.
   --   3. translator.deliver to the peer's stdin.
-  local function is_overflow(body)
-    return body.kind == engine_protocol.plugin_transport_failed.kind and body.phase == "write"
-      and type(body.reason) == "table" and body.reason.kind == "queue_overflow"
+  -- A write or flush fault on the peer's pipe is found by its writer after
+  -- enqueue, so no delivery diagnostic reports it; only the Engine fact does.
+  local function is_writer_failure(body)
+    return body.kind == engine_protocol.plugin_transport_failed.kind
+      and (body.phase == "write" or body.phase == "flush")
   end
 
   local function to_plugin(envs)
@@ -1181,7 +1183,7 @@ function M.spawn_spec(name, command, opts)
           end
           -- Callback admission rejection leaves earlier effects unknown, but
           -- unlike enqueue failure it does not report a lost writer.
-          local skip_native_cleanup = is_overflow(body) or (kind == ncp_protocol.delivery_failed.kind
+          local skip_native_cleanup = is_writer_failure(body) or (kind == ncp_protocol.delivery_failed.kind
             and body.extent == "unknown" and (body.phase == "enqueue" or body.phase == "egress"))
           for id in pairs(compactions) do
             settle_failed(id, { code = "provider_delivery_failed", outcome = "unknown",
@@ -1417,7 +1419,7 @@ function M.spawn_spec(name, command, opts)
       local ok, env = pcall(json_decode.owned, entry.payload or "")
       if not ok or type(env) ~= "table" or type(env.body) ~= "table" then return end
       local body = env.body
-      if (not before_attachment and entry.origin == "engine" and body.plugin == name and is_overflow(body))
+      if (not before_attachment and entry.origin == "engine" and body.plugin == name and is_writer_failure(body))
           or (not history(entry, env) and body.kind == ncp_protocol.delivery_failed.kind and body.peer == name) then
         to_plugin({ env })
       end

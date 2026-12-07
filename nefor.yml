@@ -36,9 +36,6 @@ globals:
   # Called from Rust (plugins/mag/tests/support/canonical_conversation.rs).
   canonical_test_handle:
     property: full-write
-  # Called by tests/flows/F-plain-turn/mag-overflow/launch-tui.sh.
-  observe_dispatch:
-    property: full-write
   # Set by the Rust prelude in engine/tests/cooperative_session_resume_integration.rs,
   # cleared by engine/tests/cooperative_session_resume/receipt_actors.lua.
   reject_kind:

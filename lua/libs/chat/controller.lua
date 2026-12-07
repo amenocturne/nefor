@@ -824,23 +824,6 @@ local function handle_error_append(msg, state)
     pending = false,
     turn_started_at = NIL_SENTINEL,
   })
-  if msg.code == "mag_queue_overflow" then
-    -- Keep completed history. An active workflow cannot produce any more
-    -- observations, and must not keep showing as busy or as a known failure.
-    local runs = {}
-    for id, run in pairs(next_state.runs or {}) do
-      if run.completed_at_ms then runs[id] = run end
-    end
-    next_state = shallow_merge(next_state, {
-      runs = runs,
-      in_flight = NIL_SENTINEL,
-      active_turn_id = NIL_SENTINEL,
-      active_turn_entry_start = NIL_SENTINEL,
-      turn_discarded_assistant = NIL_SENTINEL,
-    })
-    next_state = queued_input.discard(next_state)
-    next_state = preview_state.prune(next_state, runs)
-  end
   next_state = transcript.push_entry(next_state,
     Entry.error(title, message, msg.retryable))
   return transcript.flush_graph_results(next_state), {}

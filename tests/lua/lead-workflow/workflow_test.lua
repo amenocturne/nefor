@@ -3171,7 +3171,7 @@ for _, wrapped in ipairs({ true, false }) do
   assert_eq(registry:get(missing).status, "running")
 
   local fault = { kind = "engine.plugin_transport_failed", plugin = "mag", phase = "write",
-    reason = { kind = "queue_overflow" } }
+    reason = { kind = "write_io" } }
   feed("engine", fault)
   feed("engine", fault)
   assert_eq(registry:get(completed).status, "completed")
