@@ -2,6 +2,19 @@
 local M = {}
 local MODES = { safe = true, auto = true, yolo = true }
 
+-- Static help: printed without opening a session or starting actors.
+M.usage = [[
+Usage: nefor run [OPTIONS]
+
+  --frontend tui|cli    the terminal UI (default) or one headless turn
+  --prompt TEXT         the first prompt (required by the CLI)
+  --format text|json    the CLI's output format
+  --resume ID           continue a saved session (also --session ID)
+  --mode safe|auto|yolo the permission mode (--yolo is short for yolo)
+  --prepare-packages    install the configured packages and exit
+  --help                print this help
+]]
+
 local function invalid(message)
   -- Preserve Lua's CLI source prefix without throwing or requiring debug in other hosts.
   local location = debug and debug.getinfo(2, "Sl")
@@ -22,6 +35,7 @@ function M.parse(argv)
   end
   while i <= #argv do
     local arg = argv[i]
+    if arg == "--help" then return { help = true } end
     if arg == "--session" or arg == "--resume" then
       local v, err = value(arg, "a session id")
       if err then return nil, err end

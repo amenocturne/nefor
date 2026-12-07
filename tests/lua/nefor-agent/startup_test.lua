@@ -23,6 +23,13 @@ do
 end
 
 do
+  local opts, err = startup.parse({ "--frontend", "cli", "--help" })
+  assert_eq(err, nil, "help is not an error")
+  assert_eq(opts.help, true, "help selects static help")
+  assert_eq(startup.usage:match("^Usage: nefor run") ~= nil, true, "usage names the run command")
+end
+
+do
   local opts = startup.parse({ "--mode", "safe", "--yolo", "--mode", "auto" })
   assert_eq(opts.mode, "auto", "last mode control wins")
   opts = startup.parse({ "--mode", "auto", "--yolo" })

@@ -170,9 +170,9 @@ pub fn launch_installed() -> Result<ExitCode> {
 }
 
 // The terminal frontend is the wrapper's; the config parses and validates the
-// same argv. Package preparation and the CLI frontend never take the terminal.
+// same argv. Package preparation, help and the CLI frontend never take the terminal.
 fn wants_terminal(argv: &[String]) -> bool {
-    if argv == ["--prepare-packages"] {
+    if argv == ["--prepare-packages"] || argv.iter().any(|arg| arg == "--help") {
         return false;
     }
     argv.windows(2)
@@ -252,5 +252,6 @@ mod tests {
             "x"
         ])));
         assert!(!wants_terminal(&argv(&["--prepare-packages"])));
+        assert!(!wants_terminal(&argv(&["--help"])));
     }
 }

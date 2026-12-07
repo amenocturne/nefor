@@ -278,6 +278,11 @@ if argv[1] == "--channel" then
 end
 local options, parse_err = startup_args.parse(argv)
 if parse_err then return stop_startup(parse_err) end
+if options.help then
+  io.stdout:write(startup_args.usage)
+  io.stdout:flush()
+  os.exit(0)
+end
 startup = options
 local replacement_request_id
 if startup.frontend == "tui" then
