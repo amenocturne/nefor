@@ -291,7 +291,9 @@ nefor.bus.on_event('*', function(row)
       and b.principal == 'lead' and type(b.host_binding) == 'string' and not b.parent_run_id then
     lead_hosts[b.run_id] = true -- The newly started idle lead, not replayed work.
   elseif b.kind == provider_protocol.generate.kind or b.kind == 'mag.execute' or b.kind == 'mag.apply'
-      or b.kind == 'mag.host.input' or b.kind == 'action.request' or b.kind == 'chat.tool.permission_request'
+      or b.kind == 'mag.host.input' or b.kind == 'chat.tool.permission_request'
+      -- Instruction discovery's Git root lookups go through Actions under the executor.
+      or (b.kind == 'action.request' and b.operation ~= 'git_worktree_root')
       or b.kind == tool_protocol.invoke.kind or b.kind == tool_protocol.capability_invoke.kind
       or tool_protocol.has_addressed_kind(b.kind, tool_protocol.prepare)
       or tool_protocol.has_addressed_kind(b.kind, tool_protocol.invoke) then
