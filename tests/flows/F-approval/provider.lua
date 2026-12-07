@@ -2,10 +2,22 @@ local mock = require('libs.mock-provider')
 local program = [=[
 import nefor.{ShellScriptParams, Timeout, compile_graph, script}
 compile_graph(script("write-approval-probe", ShellScriptParams {
-  script: "printf '%%s\\n' amber > %s; cat %s",
+  script: "%s",
   cwd: ".", timeout: Timeout.Seconds(5),
 }))
 ]=]
+-- The attested classifier decides from the command itself (Q12a), so each
+-- assessment uses a harmless command real da gives that verdict: plain output
+-- is allowed, a file write is uncertain, a recursive delete of a missing
+-- directory is denied.
+local function command(variant, assessment)
+  local marker = 'approval-' .. variant .. '.txt'
+  if assessment == 'allowed' then return "printf '%s\\\\n' amber" end
+  if assessment == 'denied' then
+    return "rm -rf approval-" .. variant .. "-absent; printf '%s\\\\n' amber"
+  end
+  return "printf '%s\\\\n' amber > " .. marker .. "; cat " .. marker
+end
 mock.serve {pace_ms = 0, respond = function(request)
   local last = request.messages[#request.messages]
   if last.role == 'user' and type(last.content) == 'string' then
@@ -16,8 +28,7 @@ mock.serve {pace_ms = 0, respond = function(request)
     local assessment = variant and variant:match('^%a+%-(%a+)$')
     if variant == 'deny' or variant == 'allow' or variant == 'failure'
         or assessment == 'allowed' or assessment == 'uncertain' or assessment == 'denied' then
-      local marker = 'approval-' .. variant .. '.txt'
-      return mock.tool_call('mag-apply', {file = variant .. '.mag', content = program:format(marker, marker)})
+      return mock.tool_call('mag-apply', {file = variant .. '.mag', content = program:format(command(variant, assessment))})
     end
   end
   if last.role == 'tool' and last.name == 'read_file' then
