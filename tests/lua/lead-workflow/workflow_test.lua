@@ -4042,6 +4042,18 @@ do
       .. "- node `build` (shell script) `make all`: not shown to be safe", "the reason the user is shown")
     assert_true(unsure.execute ~= nil, "when the gate lets it run (asked and approved, or yolo) it runs")
     configured()
+    -- Place a two-, three- or four-byte character across the 200-byte detail limit.
+    for _, character in ipairs({ "я", "界", "🙂" }) do
+      local prefix = "make " .. string.rep("a", 194)
+      local command = prefix .. character .. " end"
+      local outcome = apply(program({ script("build", command) }), "Default")
+      assert_eq(outcome.prepared.decision, "unsure", "Unicode detail reaches the gate")
+      assert_true(utf8.len(outcome.prepared.reason) ~= nil, "the reason the user is shown is UTF-8")
+      assert_true(outcome.prepared.reason:find("`" .. prefix .. "…`", 1, true) ~= nil,
+        "the detail is clipped at the character boundary")
+      assert_true(outcome.execute ~= nil, "approval still submits the unmodified artifact")
+      configured()
+    end
     local denied = apply(program({ script("build", "make all"), script("wipe", "rm -rf /") }), "Default",
       { verdict = function() return false end })
     assert_eq(denied.prepared.decision, "denied", "denied dominates unsure")

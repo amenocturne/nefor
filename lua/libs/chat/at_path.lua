@@ -16,6 +16,7 @@
 --     wrapper. Code-fence language is inferred from extension; unknown
 --     extensions render with a plain ``` fence.
 
+local utf8_prefix = require("nefor.utf8_prefix")
 local M = {}
 
 local INLINE_BUDGET = 16 * 1024
@@ -54,10 +55,12 @@ local function read_file(path)
   local data = f:read(INLINE_BUDGET + 1)
   f:close()
   if data == nil then return "" end
-  if #data > INLINE_BUDGET then
-    return data:sub(1, INLINE_BUDGET) .. TRUNCATION_MARKER
-  end
-  return data
+  -- The lookahead byte can begin a character the budget cuts in half.
+  -- Validate only what would be inlined: a file that is not UTF-8 text cannot
+  -- go on the wire, so its reference stays unexpanded like a missing file.
+  local text, clipped = utf8_prefix.take(data, INLINE_BUDGET)
+  if not utf8.len(text) then return nil end
+  return clipped and (text .. TRUNCATION_MARKER) or text
 end
 
 -- Resolve `@token` against the current cwd via `io.open`. Returns

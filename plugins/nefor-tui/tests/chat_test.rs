@@ -9401,6 +9401,56 @@ fn at_path_truncates_files_over_inline_budget() {
 }
 
 #[test]
+fn at_path_truncation_does_not_split_a_character_at_the_budget() {
+    // The four-byte character starts at the last byte of the 16 KiB budget.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("big.txt");
+    let prefix = "x".repeat(16 * 1024 - 1);
+    std::fs::write(&path, format!("{prefix}🙂trailing text")).expect("write fixture");
+
+    let mut engine = Engine::new(80, 24).expect("engine");
+    load_chat_scenario(&mut engine);
+    let _ = render_str(&mut engine);
+    submit_text(&mut engine, &format!("summarize @{}", path.display()));
+
+    let emits = engine.take_emit_queue();
+    assert_eq!(emits.len(), 1, "submit should produce exactly one emit");
+    let wire = emits[0]
+        .1
+        .get("text")
+        .and_then(|v| v.as_str())
+        .expect("text on the envelope");
+    assert!(
+        wire.contains(&format!("{prefix}\n... [truncated;")),
+        "the inlined prefix ends before the character the budget cuts"
+    );
+    assert!(!wire.contains("🙂") && !wire.contains('\u{FFFD}'));
+}
+
+#[test]
+fn at_path_leaves_a_non_utf8_file_unexpanded() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("blob.bin");
+    std::fs::write(&path, b"head\xff\xfetail").expect("write fixture");
+
+    let mut engine = Engine::new(80, 24).expect("engine");
+    load_chat_scenario(&mut engine);
+    let _ = render_str(&mut engine);
+    let token = format!("@{}", path.display());
+    submit_text(&mut engine, &format!("look at {token}"));
+
+    let emits = engine.take_emit_queue();
+    assert_eq!(emits.len(), 1, "submit should produce exactly one emit");
+    let wire = emits[0]
+        .1
+        .get("text")
+        .and_then(|v| v.as_str())
+        .expect("text on the envelope");
+    assert!(wire.contains(&token), "token passes through: {wire:?}");
+    assert!(!wire.contains("<file path"), "no <file> wrapper: {wire:?}");
+}
+
+#[test]
 fn at_path_expands_multiple_references_in_one_message() {
     let dir = tempfile::tempdir().expect("tempdir");
     let a = dir.path().join("alpha.lua");

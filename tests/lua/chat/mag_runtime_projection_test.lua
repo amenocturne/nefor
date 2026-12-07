@@ -611,3 +611,17 @@ do
   display.project, tui = original_project, original_tui
   eq(widget.content, "▸ Sample display · sample text", "preview renders the display projection")
 end
+
+do
+  -- A failed tool's concise error is clipped to 160 bytes; a two-byte
+  -- character straddling that budget is dropped whole.
+  local preview_view = require("libs.chat.preview_view")
+  local original_tui = tui
+  tui = { text = function(spec) return spec end }
+  local before = string.rep("e", 159)
+  local widget = preview_view.activity({ item = { value = {
+    kind = "error", value = { name = "run_tool", error = before .. "é tail" },
+  } } }, {})
+  tui = original_tui
+  eq(widget.content, "✗ run_tool · failed · " .. before .. "…", "concise error clips at a character boundary")
+end

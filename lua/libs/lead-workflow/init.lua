@@ -27,6 +27,7 @@ local session_protocol = require("nefor.session_protocol")
 local engine_protocol = require("nefor.engine_protocol")
 local ncp_protocol = require("nefor.ncp_protocol")
 local chat_protocol = require("nefor.chat_protocol")
+local utf8_prefix = require("nefor.utf8_prefix")
 local json_decode = require("core.json_decode")
 local json = nefor.json
 
@@ -471,9 +472,8 @@ local function new(opts, test_hooks)
   local MAX_DETAIL = 200
 
   local function clip(text)
-    text = tostring(text)
-    if #text > MAX_DETAIL then return text:sub(1, MAX_DETAIL) .. "…" end
-    return text
+    local prefix, clipped = utf8_prefix.take(tostring(text), MAX_DETAIL)
+    return clipped and (prefix .. "…") or prefix
   end
 
   local function node_name(node)
@@ -1706,7 +1706,7 @@ local function new(opts, test_hooks)
   -- Both tools send mag.load. Preview returns the node tree; mag-apply
   -- assesses the compiled artifact before executing it as a fresh run.
   local function begin_mag_load(firing_id, action, args, ws, provenance)
-    local graph_name = args.file:gsub("%.mag$", ""):gsub("/", "-"):sub(1, 20)
+    local graph_name = utf8_prefix.take(args.file:gsub("%.mag$", ""):gsub("/", "-"), 20)
     local run_id = action == "assess" and run_registry:mint_run_id()
       or "mag-load-" .. envelope.uuid_lite()
     local load_id = "mag-load-" .. envelope.uuid_lite()

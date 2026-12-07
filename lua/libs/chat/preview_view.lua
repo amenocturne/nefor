@@ -1,5 +1,6 @@
 -- TUI-owned rendering of the TUI's local projection of generic MAG facts.
 -- No factory or producer supplies presentation instructions.
+local utf8_prefix = require("nefor.utf8_prefix")
 local common = require("libs.chat.common")
 local preview_state = require("libs.chat.preview_state")
 local STYLE = common.STYLE
@@ -52,9 +53,8 @@ end
 
 local function concise_error(value)
   local text = encode(value):gsub("%s+", " ")
-  local limit = 160
-  if #text <= limit then return text end
-  return text:sub(1, limit) .. "…"
+  local prefix, clipped = utf8_prefix.take(text, 160)
+  return clipped and (prefix .. "…") or prefix
 end
 
 local function tool_value(value, result, ctx)
