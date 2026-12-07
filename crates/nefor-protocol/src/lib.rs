@@ -53,6 +53,8 @@ pub mod executor_classifier;
 #[doc(hidden)]
 pub mod executor_delivery;
 #[doc(hidden)]
+pub mod executor_lag;
+#[doc(hidden)]
 pub mod executor_membership;
 #[doc(hidden)]
 pub mod executor_replay;

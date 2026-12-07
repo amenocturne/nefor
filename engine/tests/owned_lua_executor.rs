@@ -12,7 +12,6 @@ fn main() {
 mod unix {
     use std::{
         io::{self, Write},
-        num::NonZeroUsize,
         os::fd::AsFd,
         sync::{Arc, Mutex},
         time::Duration,
@@ -68,9 +67,6 @@ mod unix {
                     std::process::exit(23);
                 }
 Some("owned-child-stalled") => std::future::pending::<()>().await,
-Some("owned-child-overflow") => {
-    assert!(matches!(child(include_str!("owned_lua_executor/unconfirmed.lua"), Duration::from_secs(4)).await, LuaExecutorEnd::Transport(StdioEnd::DeliveryOverflow)));
-}
 Some("owned-child-deadline") => {
                     assert!(matches!(child(include_str!("owned_lua_executor/unconfirmed.lua"), Duration::from_millis(500)).await, LuaExecutorEnd::CallbackStopped));
                 }
@@ -308,7 +304,7 @@ Some("owned-child-deadline") => {
                     println!("ok: owned Lua child, authoritative row, ordered history/live, OS status and drain");
                     timeout(TEST_LIMIT, stalled_pipe()).await.expect("stalled child was not reaped");
                     println!("ok: blocked replay pipe fails closed and actual wait reports signal");
-                    for (mode, reason) in [("owned-child-deadline", "deadline"), ("owned-child-eof", "disconnected"), ("owned-child-overflow", "overflow")] {
+                    for (mode, reason) in [("owned-child-deadline", "deadline"), ("owned-child-eof", "disconnected")] {
                         timeout(TEST_LIMIT, controlled_endpoint(mode, reason)).await.expect("endpoint and Lua child did not finish");
                         println!("ok: {reason} is unknown with one submission");
                     }
@@ -479,7 +475,6 @@ Some("owned-child-deadline") => {
                     } else {
                         Duration::from_secs(2)
                     },
-                    delivery_capacity: NonZeroUsize::new(8).unwrap(),
                     shutdown_grace: Duration::from_millis(250),
                 },
             )
@@ -2293,7 +2288,6 @@ Some("owned-child-deadline") => {
                 // A fixture identity deliberately distinct from the Lua child's executable.
                 engine_executable: "/bin/sh".into(),
                 append_budget: budget,
-                delivery_capacity: NonZeroUsize::new(8).unwrap(),
                 shutdown_grace: Duration::from_secs(1),
             },
         )
@@ -2766,13 +2760,10 @@ Some("owned-child-deadline") => {
             log_delivery(json!({"phase": "live", "position": position,
     "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": reason}}))
         };
-        let rows = if reason == "overflow" { 10 } else { 1 };
-        for position in (through + 1)..=(through + rows) {
-            writes
-                .write_all(format!("{}\n", delivery(position)).as_bytes())
-                .await
-                .unwrap();
-        }
+        writes
+            .write_all(format!("{}\n", delivery(through + 1)).as_bytes())
+            .await
+            .unwrap();
         if reason == "disconnected" {
             let receipt = |from, request_id| {
                 envelope(

@@ -1,7 +1,6 @@
 //! Select the Lua entry point and configuration for the re-executed child.
 
 use std::{
-    num::NonZeroUsize,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -10,7 +9,7 @@ use crate::{
     lua::executor::{ExecutorConfig, LuaExecutorEnd},
     paths::DataDir,
 };
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 
 pub fn run<F>(
     start: impl FnOnce(PathBuf, Vec<String>, ExecutorConfig) -> F,
@@ -30,7 +29,6 @@ where
             data_dir,
             engine_executable,
             append_budget: Duration::from_secs(2),
-            delivery_capacity: NonZeroUsize::new(1024).context("delivery capacity")?,
             shutdown_grace: Duration::from_secs(1),
         },
     ))?;

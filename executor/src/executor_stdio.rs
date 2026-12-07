@@ -1,8 +1,9 @@
 //! Executor side of one owned NCP stdio connection. This drives only the
 //! pipes: the caller owns process invocation, Lua dispatch, and OS wait.
 
-use std::num::{NonZeroU64, NonZeroUsize};
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::num::NonZeroU64;
+use std::sync::{Arc, Mutex};
 
 use nefor_protocol::PluginName;
 use serde_json::{Map, Value};
@@ -256,7 +257,6 @@ pub enum StdioEnd {
     Write(WriterEnd),
     WriteDeadline,
     DeliveryClosed,
-    DeliveryOverflow,
     BootProtocol,
     BootRequestDeadline,
 }
@@ -265,21 +265,141 @@ pub struct ExecutorStdio {
     reader: BoxedReader,
     writer: BoxedWriter,
     requests: mpsc::Receiver<Request>,
-    deliveries: mpsc::Sender<String>,
+    deliveries: DeliverySender,
+}
+
+/// Frames the reader has queued for the Lua owner and not yet handed over.
+#[derive(Default)]
+struct Backlog {
+    /// When each waiting frame was queued, and its size, oldest first.
+    waiting: VecDeque<(std::time::Instant, usize)>,
+    bytes: usize,
+    taken: u64,
+    last_taken: Option<std::time::Instant>,
+}
+
+fn lock(backlog: &Mutex<Backlog>) -> std::sync::MutexGuard<'_, Backlog> {
+    backlog
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The ordered frames from the broker to the Lua owner. The queue has no
+/// cap, so the reader never waits for Lua; how far behind Lua is gets
+/// reported by the driver instead.
+pub struct Deliveries {
+    rx: mpsc::UnboundedReceiver<String>,
+    backlog: Arc<Mutex<Backlog>>,
+}
+
+impl Deliveries {
+    pub async fn recv(&mut self) -> Option<String> {
+        let line = self.rx.recv().await?;
+        let mut backlog = lock(&self.backlog);
+        if let Some((_, bytes)) = backlog.waiting.pop_front() {
+            backlog.bytes -= bytes;
+        }
+        backlog.taken += 1;
+        backlog.last_taken = Some(std::time::Instant::now());
+        Some(line)
+    }
+
+    /// True once the transport ended. Frames still queued then are not a
+    /// usable continuation and are not handed to Lua.
+    pub fn is_closed(&self) -> bool {
+        self.rx.is_closed()
+    }
+}
+
+struct DeliverySender {
+    tx: mpsc::UnboundedSender<String>,
+    backlog: Arc<Mutex<Backlog>>,
+    watch: nefor_protocol::executor_lag::LagWatch,
+    taken_at_report: u64,
+}
+
+impl DeliverySender {
+    fn send(&self, line: String) -> Result<(), ()> {
+        // Count the frame before the owner can take it.
+        let mut backlog = lock(&self.backlog);
+        backlog
+            .waiting
+            .push_back((std::time::Instant::now(), line.len()));
+        backlog.bytes += line.len();
+        drop(backlog);
+        self.tx.send(line).map_err(|_| ())
+    }
+
+    /// Report a Lua owner that has fallen behind: how many frames and bytes
+    /// wait, how old the oldest is, and whether Lua is still taking frames
+    /// (busy) or has taken none for a while (stuck in one callback).
+    fn report_lag(&mut self) {
+        use nefor_protocol::executor_lag::{LagStep, REPORT_AFTER};
+        let now = std::time::Instant::now();
+        let backlog = lock(&self.backlog);
+        let oldest = backlog
+            .waiting
+            .front()
+            .map(|(queued, _)| now.saturating_duration_since(*queued));
+        let (frames, bytes, taken) = (backlog.waiting.len(), backlog.bytes, backlog.taken);
+        let idle = backlog
+            .last_taken
+            .map(|at| now.saturating_duration_since(at));
+        drop(backlog);
+        match self.watch.observe(now, oldest) {
+            LagStep::Quiet => {}
+            LagStep::Behind { oldest } => {
+                let taken_since_report = taken - self.taken_at_report;
+                self.taken_at_report = taken;
+                let behind_ms = oldest.as_millis() as u64;
+                let idle_ms = idle.map(|idle| idle.as_millis() as u64);
+                if idle.is_none_or(|idle| idle >= REPORT_AFTER) {
+                    tracing::error!(
+                        frames, bytes, behind_ms, ?idle_ms, taken_since_report,
+                        "the Lua executor is behind and is taking no frames: Lua may be stuck in one callback"
+                    );
+                } else {
+                    tracing::warn!(
+                        frames,
+                        bytes,
+                        behind_ms,
+                        ?idle_ms,
+                        taken_since_report,
+                        "the Lua executor is behind but still taking frames: Lua is busy"
+                    );
+                }
+            }
+            LagStep::CaughtUp { after } => {
+                self.taken_at_report = taken;
+                tracing::warn!(
+                    after_ms = after.as_millis() as u64,
+                    "the Lua executor caught up"
+                );
+            }
+        }
+    }
+}
+
+fn delivery_queue() -> (DeliverySender, Deliveries) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let backlog = Arc::new(Mutex::new(Backlog::default()));
+    let sender = DeliverySender {
+        tx,
+        backlog: Arc::clone(&backlog),
+        watch: Default::default(),
+        taken_at_report: 0,
+    };
+    (sender, Deliveries { rx, backlog })
 }
 
 impl ExecutorStdio {
     /// Pass the exclusively owned, asynchronously pollable stdio halves for
-    /// the broker connection. The delivery consumer must drain the bounded
-    /// FIFO independently of append settlement. Overflow ends the connection
-    /// explicitly, rather than silently dropping a row or stalling the timer.
-    pub fn new(
-        reader: BoxedReader,
-        writer: BoxedWriter,
-        delivery_capacity: NonZeroUsize,
-    ) -> (Self, AppendClient, mpsc::Receiver<String>) {
+    /// the broker connection. The delivery consumer drains the FIFO
+    /// independently of append settlement. The FIFO has no cap: a slow
+    /// consumer is reported, never dropped or ended.
+    pub fn new(reader: BoxedReader, writer: BoxedWriter) -> (Self, AppendClient, Deliveries) {
         let (tx, requests) = mpsc::channel(2);
-        let (deliveries, rx) = mpsc::channel(delivery_capacity.get());
+        let (deliveries, rx) = delivery_queue();
         let client = AppendClient {
             requests: tx,
             slot: Arc::new(Semaphore::new(1)),
@@ -605,7 +725,7 @@ async fn drive(
     connection: ConnectionId,
     writer: BoxedWriter,
     mut requests: mpsc::Receiver<Request>,
-    deliveries: mpsc::Sender<String>,
+    mut deliveries: DeliverySender,
     mut frames: mpsc::Receiver<(ConnectionId, ConnectionInbound)>,
     config: bool,
     mut finished: Option<oneshot::Receiver<ShutdownFinished>>,
@@ -617,6 +737,8 @@ async fn drive(
     let mut pending: Option<Pending> = None;
     let mut last_runtime_id = 0;
     let mut classification: Option<Classification> = None;
+    let mut lag_check = tokio::time::interval(std::time::Duration::from_millis(500));
+    lag_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let end = loop {
         if pending.as_ref().is_some_and(Pending::settled) {
             if let Some(active) = pending.take() {
@@ -631,6 +753,8 @@ async fn drive(
         let writing = write.is_some();
         tokio::select! {
             biased;
+            // Ahead of the reader, so a flood cannot hide its own backlog.
+            _ = lag_check.tick() => deliveries.report_lag(),
             () = async { if let Some(at) = deadline { sleep_until(at).await; } }, if deadline.is_some() => {
                 if let Some(active) = pending.as_mut() {
                     if active.write.is_some() { break StdioEnd::WriteDeadline; }
@@ -680,7 +804,7 @@ async fn drive(
                 if let Err(reason) = result { break StdioEnd::Write(reason); }
                 if let Some(active) = &mut pending { active.write = None; }
             }
-            () = deliveries.closed() => break StdioEnd::DeliveryClosed,
+            () = deliveries.tx.closed() => break StdioEnd::DeliveryClosed,
             frame = frames.recv() => match frame {
                 Some((id, ConnectionInbound::Line(line))) => {
                     if config && is_runtime_control(&line) {
@@ -733,12 +857,8 @@ async fn drive(
                     if let Some(outcome) = observed.settlement {
                         if let Some(Pending { reply: PendingReply::Append(_, result), .. }) = &mut pending { *result = Some(outcome); }
                     }
-                    if observed.delivery.is_some() {
-                        match deliveries.try_send(line) {
-                            Ok(()) => {},
-                            Err(mpsc::error::TrySendError::Full(_)) => break StdioEnd::DeliveryOverflow,
-                            Err(mpsc::error::TrySendError::Closed(_)) => break StdioEnd::DeliveryClosed,
-                        }
+                    if observed.delivery.is_some() && deliveries.send(line).is_err() {
+                        break StdioEnd::DeliveryClosed;
                     }
                 }
                 Some((_, ConnectionInbound::Closed { reason })) => break StdioEnd::Read(reason),

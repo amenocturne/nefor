@@ -61,7 +61,6 @@ async fn paired(
     let (driver, client, mut deliveries) = ExecutorStdio::new(
         Box::pin(child.stdout.take().unwrap()),
         Box::pin(child.stdin.take().unwrap()),
-        NonZeroUsize::new(8).unwrap(),
     );
     let run_client = async move {
         let mut lines = Vec::new();
@@ -173,8 +172,7 @@ async fn owned_stdio_eof_does_not_confirm_unterminated_receipt() {
 async fn deadline_during_partial_write_retires_both_halves() {
     let (reader, _keep_open) = tokio::io::duplex(16);
     let (writer, mut peer) = tokio::io::duplex(16);
-    let (driver, client, _deliveries) =
-        ExecutorStdio::new(Box::pin(reader), Box::pin(writer), NonZeroUsize::MIN);
+    let (driver, client, _deliveries) = ExecutorStdio::new(Box::pin(reader), Box::pin(writer));
     let run_client = async {
         let outcome = client
             .append(effect(), Instant::now() + Duration::from_millis(100))
@@ -337,7 +335,7 @@ async fn classification_does_not_occupy_the_ordinary_writer_and_cancel_is_correl
         slot: Arc::new(Semaphore::new(1)),
         classify_slot: Arc::new(Semaphore::new(1)),
     };
-    let (deliveries, mut delivered) = mpsc::channel(8);
+    let (deliveries, mut delivered) = delivery_queue();
     let (send_frames, frames) = mpsc::channel(8);
     let connection = ConnectionId::next();
     let fixture = async move {
@@ -412,6 +410,77 @@ async fn classification_does_not_occupy_the_ordinary_writer_and_cancel_is_correl
             end,
             StdioEnd::Read(ReaderEnd::Eof) | StdioEnd::DeliveryClosed
         ));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_stalled_consumer_loses_no_frame_and_replies_still_settle() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    const FRAMES: usize = 5000;
+    let (writer, peer) = tokio::io::duplex(8192);
+    let (requests_tx, requests) = mpsc::channel(2);
+    let client = AppendClient {
+        requests: requests_tx,
+        slot: Arc::new(Semaphore::new(1)),
+        classify_slot: Arc::new(Semaphore::new(1)),
+    };
+    let (deliveries, mut delivered) = delivery_queue();
+    // The reader hands over one frame at a time, so every send below waits
+    // until the driver has taken the previous frame off the pipe.
+    let (send_frames, frames) = mpsc::channel(1);
+    let connection = ConnectionId::next();
+    let fixture = async move {
+        let mut lines = BufReader::new(peer).lines();
+        for _ in 0..FRAMES {
+            send_frames
+                .send((connection, ConnectionInbound::Line(FIRST.into())))
+                .await
+                .unwrap();
+        }
+        // Nothing has taken a frame yet. The reply to a request still
+        // settles: receipts are matched by the driver, not queued behind
+        // the frames waiting for the owner.
+        let append = client
+            .submit(
+                AppendOperation::Event(effect()),
+                Instant::now() + Duration::from_secs(5),
+            )
+            .unwrap();
+        let line = lines.next_line().await.unwrap().unwrap();
+        assert!(line.contains("engine.executor.append"));
+        send_frames
+            .send((connection, ConnectionInbound::Line(receipt("engine", 1))))
+            .await
+            .unwrap();
+        assert!(matches!(
+            append.await.unwrap(),
+            Ok(AppendOutcome::Appended { .. })
+        ));
+        for _ in 0..FRAMES {
+            assert_eq!(delivered.recv().await.as_deref(), Some(FIRST));
+        }
+        assert!(!delivered.is_closed(), "the backlog ended the connection");
+        drop(send_frames);
+        // Keep the consumer until the driver has seen EOF.
+        delivered
+    };
+    timeout(Duration::from_secs(10), async {
+        let (end, _delivered) = tokio::join!(
+            drive(
+                connection,
+                Box::pin(writer),
+                requests,
+                deliveries,
+                frames,
+                true,
+                None
+            ),
+            fixture
+        );
+        assert!(matches!(end, StdioEnd::Read(ReaderEnd::Eof)), "{end:?}");
     })
     .await
     .unwrap();

@@ -18,7 +18,6 @@ pub(super) async fn example_agent_child() {
             data_dir,
             engine_executable,
             append_budget: Duration::from_secs(2),
-            delivery_capacity: NonZeroUsize::new(1024).unwrap(),
             shutdown_grace: Duration::from_secs(1),
         },
     )

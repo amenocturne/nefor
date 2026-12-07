@@ -3,7 +3,7 @@
 
 use std::{
     collections::VecDeque,
-    num::{NonZeroU64, NonZeroUsize},
+    num::NonZeroU64,
     path::PathBuf,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     sync::{Arc, Mutex},
@@ -58,7 +58,9 @@ use nefor_protocol::{
     frame::admit_frame,
 };
 
-use crate::executor_stdio::{AppendClient, BootReply, BootRequest, ExecutorStdio, StdioEnd};
+use crate::executor_stdio::{
+    AppendClient, BootReply, BootRequest, Deliveries, ExecutorStdio, StdioEnd,
+};
 use nefor_protocol::frame::{BoxedReader, BoxedWriter};
 
 #[derive(Debug)]
@@ -87,7 +89,6 @@ pub struct ExecutorConfig {
     pub data_dir: DataDir,
     pub engine_executable: PathBuf,
     pub append_budget: Duration,
-    pub delivery_capacity: NonZeroUsize,
     pub shutdown_grace: Duration,
 }
 
@@ -177,8 +178,7 @@ async fn run_source(
     source: Source,
     config: ExecutorConfig,
 ) -> mlua::Result<LuaExecutorEnd> {
-    let (driver, append, mut deliveries) =
-        ExecutorStdio::new(reader, writer, config.delivery_capacity);
+    let (driver, append, mut deliveries) = ExecutorStdio::new(reader, writer);
     let (done_tx, mut done_rx) = oneshot::channel();
     let (boot_owner, boot_driver) = if matches!(source, Source::Config { .. }) {
         let (ready, ready_rx) = oneshot::channel();
@@ -313,7 +313,7 @@ fn run_owner(
     source: Source,
     config: ExecutorConfig,
     append: AppendClient,
-    deliveries: &mut mpsc::Receiver<String>,
+    deliveries: &mut Deliveries,
     boot: Option<(oneshot::Sender<()>, mpsc::Sender<BootRequest>)>,
     processes: &RuntimeProcessRegistry,
 ) -> mlua::Result<Option<ShutdownFinished>> {
