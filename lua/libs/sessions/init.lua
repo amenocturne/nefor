@@ -242,6 +242,19 @@ local function new(options, test_hooks)
     end
   end
 
+  -- The live prefix for the generation's first opening, once. An opening
+  -- after an overflowed prefix reports persistence failure and writes nothing.
+  local function take_boot_prefix()
+    local prefix = state.boot_pending or {}
+    state.boot_pending = nil
+    if state.boot_overflowed then
+      state.boot_overflowed = nil
+      persistence_failed(("More than %d bus rows arrived before the session opened; "
+        .. "the session file would not hold the whole log"):format(BOOT_PREFIX_LIMIT))
+    end
+    return prefix
+  end
+
   local function close_and_prune_if_empty()
     close_session_file()
     if state.should_prune_session and state.current_session_path then
@@ -378,9 +391,9 @@ local function new(options, test_hooks)
     end
     if not state.current_session_path and state.boot_pending then
       if #state.boot_pending >= BOOT_PREFIX_LIMIT then
-        -- Keep no partial prefix: a journal must not start mid-stream.
-        if nefor.log then nefor.log.warn("sessions: boot prefix exceeded its limit; not journaled", {}) end
-        state.boot_pending = nil
+        -- The journal must be the log. The first opening fails loudly instead
+        -- of starting mid-stream (see take_boot_prefix).
+        state.boot_pending, state.boot_overflowed = nil, true
       else
         state.boot_pending[#state.boot_pending + 1] = entry
       end
@@ -852,7 +865,7 @@ local function new(options, test_hooks)
       state.current_session_file = fh
       state.should_prune_session = not had_content
       -- An imported opening is seeded at boot; it keeps no live boot prefix.
-      state.boot_pending = nil
+      state.boot_pending, state.boot_overflowed = nil, nil
     end
     if validate_import then
       local function activate()
@@ -974,8 +987,7 @@ local function new(options, test_hooks)
     -- Boot traffic that arrives during the scan belongs to this opening, as
     -- it would with an unchecked writer opened at boot. A rejected scan
     -- discards it with the opening.
-    state.checked_pending = state.boot_pending or {}
-    state.boot_pending = nil
+    state.checked_pending = take_boot_prefix()
     local generation = state.replay_generation
     local offset, line_number = 0, 0
     local function read_row()
@@ -1085,7 +1097,7 @@ local function new(options, test_hooks)
     state.current_session_file = nil
     state.should_prune_session = true
     -- Written with the first submit, like every row before it.
-    state.pending, state.boot_pending = state.boot_pending or {}, nil
+    state.pending = take_boot_prefix()
     send_control(session_protocol.session_start { session_id = id, request_id = request_id })
     if nefor.log then nefor.log.info("sessions.init: session opened", { session_id = id, path = acquired.path }) end
     return id
