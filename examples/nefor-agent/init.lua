@@ -447,10 +447,11 @@ fixture("composition-start")
 local sessions_factory = require("libs.sessions")
 local conversation_manager = require("libs.conversation-manager.runtime")
 local provider_peers = {}
--- A TUI launch opens its session by importing the saved journal into the log
--- before any peer starts; the CLI opens it live. A repository fixture can
--- choose the import opening for a headless launch.
-local import_opening = fixture("import-opening", private_channel ~= nil)
+-- Every opening of the wrapper's TUI and every CLI resume reads the saved
+-- rows as a seeded import: they start the log before any peer starts, and
+-- actors fold them. A new CLI session opens live.
+local import_opening = fixture("import-opening",
+  private_channel ~= nil or (startup.frontend == "cli" and startup.session_id ~= nil))
 local observe_mag_writer_row
 local sessions, sessions_err = sessions_factory.new {
   root = sessions_root,
@@ -1114,14 +1115,8 @@ local function open_session()
   return sessions.init(startup.session_id, startup_request_id, resume_id)
 end
 
--- An import opening validates the whole journal before activation itself;
--- only a plain cold CLI resume needs the checked open.
 local function open_and_activate()
-  if startup.frontend == "cli" and startup.session_id and not import_before_declarations then
-    sessions.init_checked(startup.session_id, startup_request_id, resume_id, activate_startup)
-  else
-    activate_startup(open_session())
-  end
+  activate_startup(open_session())
 end
 
 -- A repository fixture can observe the opening from its first row.
@@ -1134,7 +1129,7 @@ fixture("session-opening", {
 if not git_startup then
   open_and_activate()
 elseif import_before_declarations then
-  -- A private replay must seed before the broker starts peers. Publish the
+  -- An import must seed before the broker starts peers. Publish the
   -- opening only after the live Git query, not as part of the boot handshake.
   local release, discard
   local id = sessions.init_import(startup.session_id, startup_request_id, resume_id,

@@ -3022,26 +3022,13 @@ do
   end)
 
   -- A writer can be opened before it is announced on the bus. Observe the
-  -- writer paths independently; opening the read-only scan is expected.
+  -- writer paths independently; reading the journal is expected.
   for _, name in ipairs({"open_append", "open_verified_append"}) do
     local append = nefor.fs[name]
     nefor.fs[name] = function(path, ...)
       record({kind = name, path = path})
       return append(path, ...)
     end
-  end
-  local open_scan = nefor.fs.open_append_scan
-  nefor.fs.open_append_scan = function(path)
-    local scan, total, err = open_scan(path)
-    if not scan then return scan, total, err end
-    return {
-      read_line = function() return scan:read_line() end,
-      close = function() return scan:close() end,
-      verify_append = function()
-        record({kind = "verify_append", path = path})
-        return scan:verify_append()
-      end,
-    }, total
   end
   io.open = function(path, mode)
     if (mode == "a" or mode == "w" or mode == "a+" or mode == "w+" or mode == "r+")
@@ -3131,8 +3118,8 @@ end
 }
 
 #[test]
-fn routed_replay_reader_fault_closes_cli_and_reader_without_submission() {
-    let dir = isolated_example("routed-replay-fault-");
+fn resume_reader_fault_closes_cli_and_reader_without_submission() {
+    let dir = isolated_example("resume-reader-fault-");
     let first = run(
         &dir,
         &["--frontend", "cli", "--format", "json", "--prompt", "hello"],
@@ -3143,17 +3130,21 @@ fn routed_replay_reader_fault_closes_cli_and_reader_without_submission() {
     // The real sessions handler and NCP/CLI routing remain untouched.
     let shim = r#"
 if os.getenv("REPLAY_READER_FAULT") == "1" then
-  local open = nefor.fs.open_append_scan
-  nefor.fs.open_append_scan = function(path)
-    local scan, total, err = open(path)
-    if not scan then return scan, total, err end
+  local open = io.open
+  io.open = function(path, mode)
+    local fh, err = open(path, mode)
+    if not fh or mode ~= "r" or not tostring(path):match("/sessions/[^/]+%.jsonl$") then return fh, err end
+    local faulted = false
     return {
-      read_line = function() return nil, "deterministic replay EIO" end,
+      seek = function(_, ...) return fh:seek(...) end,
+      read = function() faulted = true; error("deterministic replay EIO", 0) end,
       close = function()
-        scan:close()
-        local proof = assert(io.open("reader-closed", "a")); proof:write("closed\n"); proof:close()
+        fh:close()
+        if faulted then
+          local proof = assert(open("reader-closed", "a")); proof:write("closed\n"); proof:close()
+        end
       end,
-    }, total
+    }
   end
 end
 "#;
