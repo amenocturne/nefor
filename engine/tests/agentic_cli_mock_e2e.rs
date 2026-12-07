@@ -7389,7 +7389,7 @@ end }
 local passive = {{ live = false, continue = false, ['compact-live'] = false,
   ['compact-continue'] = false, ['edited-continue'] = false }}
 return function(phase, value)
-  if phase == "actor-start" then ACTOR_PROBE_EXPECT = dofile({probe:?}) end
+  if phase == "composition-start" then ACTOR_PROBE_EXPECT = dofile({probe:?}) end
   if phase == "cli-frontend" and passive[os.getenv("NEFOR_TEST_FILE_ONLY_PHASE")] ~= false then
     return function() return 'passive-file-only-observation' end
   end

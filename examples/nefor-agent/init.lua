@@ -463,6 +463,11 @@ local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
 local ncp            = require("core.ncp")
 local actor          = require("core.actor")
+-- A repository fixture can observe how the composition builds its actors.
+local composition_ok, composition_err = pcall(require("config.fixture").run, "composition-start")
+if not composition_ok then
+  return stop_startup { code = "example_fixture_failed", message = tostring(composition_err) }
+end
 local sessions_factory = require("libs.sessions")
 local conversation_manager = require("libs.conversation-manager.runtime")
 local direct_tui = startup.frontend == "tui" and not private_channel
