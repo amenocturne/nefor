@@ -444,9 +444,19 @@ async fn run_dispatch_loop(
     for run_id in host.run_ids()? {
         host.end_run(&run_id, TeardownReason::Killed)?;
     }
-    active.clear();
+    // Every accepted execute still gets its terminal reply, as on kill_run:
+    // the host may still record replies that arrive after its own cutoff.
+    let mut ended: Vec<_> = active.drain().collect();
+    ended.sort_by(|a, b| a.0.cmp(&b.0));
     if !out_tx.is_closed() {
         flush_emits(out_tx, host, &mut bridge).await?;
+        for (run_id, a) in ended {
+            send_event(
+                out_tx,
+                run_result_killed(a.in_reply_to.as_deref(), &run_id, elapsed_ms(a.started_at)),
+            )
+            .await?;
+        }
     }
     bridge.clear();
     result
