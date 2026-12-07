@@ -40,9 +40,14 @@ end
 function dispatch(log)
     local tail = log[#log]
     if tail.historical then
-        -- Snapshot delivery is not a new attachment turn.
-        fails(nefor.bus.on_entry, 'snapshot delivery incomplete')
-        mark('snapshot-observed')
+        -- Registering while the snapshot is delivered attaches at its end and
+        -- catches up like any late subscriber (principle 21).
+        assert(select('#', nefor.bus.on_fold(function(row, before)
+            if row.historical then
+                assert(before == true and row.payload == repeated)
+                mark('snapshot-observed')
+            end
+        end)) == 0)
     elseif tail.payload == 'fence' then
         in_lua = true
         -- The mutable Lua mirror is not the subscription source.

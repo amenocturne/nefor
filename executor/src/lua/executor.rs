@@ -398,6 +398,9 @@ fn run_owner(
                     };
                     return Err(mlua::Error::runtime(message));
                 }
+                // Registered while the boot snapshot is delivered: every row
+                // of the snapshot precedes it, and it catches up like above.
+                Some(SubscriptionPhase::SnapshotEnd(through)) => return Ok(*through),
                 Some(SubscriptionPhase::Snapshot) => {
                     return Err(mlua::Error::runtime(
                         "log-tail attachment not submitted: snapshot delivery incomplete",
@@ -1176,6 +1179,7 @@ fn run_owner(
                                 "ordered snapshot ends before attachment",
                             ));
                         }
+                        lua.set_app_data(SubscriptionPhase::SnapshotEnd(through));
                         true
                     }
                     LogFrame::Live { position, row } => {
@@ -1425,6 +1429,8 @@ impl PluginHooks {
 
 enum SubscriptionPhase {
     Snapshot,
+    /// The snapshot through this position is being delivered.
+    SnapshotEnd(usize),
     Live,
 }
 
