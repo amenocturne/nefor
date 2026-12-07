@@ -2399,7 +2399,10 @@ end }
         .filter_map(|line| {
             let row: serde_json::Value = serde_json::from_str(line).unwrap();
             let env: serde_json::Value = serde_json::from_str(row["payload"].as_str()?).ok()?;
-            (env["body"]["kind"] == "action.request").then(|| env["body"]["operation"].clone())
+            // Executor instruction discovery asks Actions for git_worktree_root.
+            (env["body"]["kind"] == "action.request"
+                && env["body"]["operation"] != "git_worktree_root")
+                .then(|| env["body"]["operation"].clone())
         })
         .collect();
     assert_eq!(
@@ -2422,7 +2425,10 @@ end }
         .unwrap();
     let requests: Vec<_> = trace
         .iter()
-        .filter(|row| row["body"]["kind"] == "action.request")
+        .filter(|row| {
+            row["body"]["kind"] == "action.request"
+                && row["body"]["operation"] != "git_worktree_root"
+        })
         .collect();
     assert_eq!(
         requests.len(),
@@ -2590,7 +2596,10 @@ end }
     let operations: Vec<_> = after_resume
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .filter(|row| row["body"]["kind"] == "action.request")
+        .filter(|row| {
+            row["body"]["kind"] == "action.request"
+                && row["body"]["operation"] != "git_worktree_root"
+        })
         .map(|row| row["body"]["operation"].clone())
         .collect();
     assert_eq!(operations, ["read_file"], "resume only runs the new read");
