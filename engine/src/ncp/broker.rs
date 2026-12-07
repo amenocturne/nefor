@@ -1576,6 +1576,7 @@ impl Broker {
     }
 
     fn stop_replay(&mut self, kind: &str) {
+        tracing::error!(reason = kind, "stopping the Lua executor's log stream");
         if let Some(executor) = &mut self.executor {
             if let Some(replay) = &mut executor.replay {
                 replay.in_flight = None;
