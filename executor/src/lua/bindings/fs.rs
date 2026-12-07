@@ -14,12 +14,6 @@
 //! sequence through the same file descriptor, without creating or changing it.
 //! It does not lock the file against external edits.
 //!
-//! `open_append_scan(path)` returns a read-only scan and sampled length.
-//! `scan:read_line()` yields exact bytes (including a delimiter if present).
-//! After reading the prefix, `scan:verify_append()` returns false while
-//! checking, true and a writer on success, or nil, nil, error. `scan:close()`
-//! releases both descriptors, except a writer already returned to the caller.
-//!
 //! `nefor.fs.list_dir(path) -> { { name=string, is_dir=bool }, ... } | nil, err`
 //! enumerates a directory non-recursively, skipping `.` / `..`. `is_dir`
 //! follows symlinks (matches the convention `nefor.fs.is_dir` already
@@ -41,9 +35,9 @@
 
 use std::ffi::{CString, OsStr};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{self as unix_fs, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{self as unix_fs, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use mlua::{Lua, Table, UserData, UserDataMethods};
@@ -160,137 +154,6 @@ fn open_verified_append(
         Ok(0) => Ok((Some(AppendFile(Some(file))), None)),
         Ok(_) => Ok(changed()),
         Err(err) => Ok((None, Some(err.to_string()))),
-    }
-}
-
-// A read-only scan produces evidence over the exact bytes returned to Lua.
-// Verify those bytes through the eventual append descriptor in bounded steps.
-// Like open_verified_append, this observes consistency, not a writer lock.
-struct AppendScan {
-    reader: BufReader<fs::File>,
-    path: String,
-    initial: fs::Metadata,
-    total: u64,
-    remaining: u64,
-    digest: Sha256,
-    verification: Option<(fs::File, Sha256, u64)>,
-}
-
-fn open_regular(path: &Path, append: bool) -> io::Result<fs::File> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .append(append)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("not a regular file"));
-    }
-    Ok(file)
-}
-
-fn same_version(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    same_file(a, b)
-        && a.len() == b.len()
-        && (a.mtime(), a.mtime_nsec(), a.ctime(), a.ctime_nsec())
-            == (b.mtime(), b.mtime_nsec(), b.ctime(), b.ctime_nsec())
-}
-
-impl AppendScan {
-    fn open(path: String) -> io::Result<Self> {
-        let file = open_regular(Path::new(&path), false)?;
-        let initial = file.metadata()?;
-        let total = initial.len();
-        Ok(Self {
-            reader: BufReader::with_capacity(64 * 1024, file),
-            path,
-            initial,
-            total,
-            remaining: total,
-            digest: Sha256::new(),
-            verification: None,
-        })
-    }
-
-    fn read_line(&mut self, line: &mut Vec<u8>) -> io::Result<()> {
-        // Bound the read by the sampled end even if another process grows it.
-        (&mut self.reader)
-            .take(self.remaining)
-            .read_until(b'\n', line)?;
-        if line.is_empty() && self.remaining != 0 {
-            return Err(io::Error::other("unexpected EOF before sampled file size"));
-        }
-        self.remaining -= line.len() as u64;
-        self.digest.update(line);
-        Ok(())
-    }
-
-    fn verify(&mut self) -> io::Result<(bool, Option<AppendFile>)> {
-        let changed = || io::Error::other("file changed before append acquisition");
-        if self.remaining != 0 {
-            return Err(io::Error::other("file scan is incomplete"));
-        }
-        let path = Path::new(&self.path);
-        if self.verification.is_none() {
-            let file = open_regular(path, true)?;
-            let metadata = file.metadata()?;
-            if !same_version(&self.initial, &metadata) {
-                return Err(changed());
-            }
-            self.verification = Some((file, Sha256::new(), self.total));
-        }
-        let (file, digest, remaining) = self.verification.as_mut().ok_or_else(changed)?;
-        let mut bytes = [0; 64 * 1024];
-        for _ in 0..4 {
-            if *remaining == 0 {
-                if file.read(&mut bytes[..1])? != 0 {
-                    return Err(changed());
-                }
-                let metadata = file.metadata()?;
-                // The path must still resolve to this file; a symlink to the
-                // same inode is allowed. This check is not a lock.
-                if !same_version(&self.initial, &metadata)
-                    || !same_version(&metadata, &fs::metadata(path)?)
-                    || digest.finalize_reset() != self.digest.clone().finalize()
-                {
-                    return Err(changed());
-                }
-                return Ok((
-                    true,
-                    self.verification
-                        .take()
-                        .map(|(file, _, _)| AppendFile(Some(file))),
-                ));
-            }
-            let limit = (*remaining).min(bytes.len() as u64) as usize;
-            let n = file.read(&mut bytes[..limit])?;
-            if n == 0 {
-                return Err(changed());
-            }
-            *remaining -= n as u64;
-            digest.update(&bytes[..n]);
-        }
-        Ok((false, None))
-    }
-}
-
-impl UserData for AppendScan {
-    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_function("close", |_, scan: mlua::AnyUserData| {
-            scan.take::<Self>()?;
-            Ok(())
-        });
-        methods.add_method_mut("read_line", |lua, this, ()| {
-            let mut line = Vec::new();
-            match this.read_line(&mut line) {
-                Ok(()) if line.is_empty() => Ok((None, None)),
-                Ok(()) => Ok((Some(lua.create_string(line)?), None)),
-                Err(err) => Ok((None, Some(err.to_string()))),
-            }
-        });
-        methods.add_method_mut("verify_append", |_, this, ()| match this.verify() {
-            Ok((done, writer)) => Ok((Some(done), writer, None)),
-            Err(err) => Ok((None, None, Some(err.to_string()))),
-        });
     }
 }
 
@@ -470,17 +333,6 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
                 Ok(content) => Ok((Some(lua.create_string(content)?), None)),
                 Err(error) => Ok((None, Some(error.to_string()))),
             }
-        })?,
-    )?;
-
-    fs_tbl.set(
-        "open_append_scan",
-        lua.create_function(|_, path: String| match AppendScan::open(path) {
-            Ok(scan) => {
-                let total = scan.total;
-                Ok((Some(scan), Some(total), None))
-            }
-            Err(err) => Ok((None, None, Some(err.to_string()))),
         })?,
     )?;
 
@@ -668,91 +520,6 @@ mod tests {
         let lua = setup_with_data_dir(PathBuf::from("/some/explicit/data"));
         let got: String = lua.load("return nefor.fs.data_root()").eval().unwrap();
         assert_eq!(got, "/some/explicit/data");
-    }
-
-    #[test]
-    fn append_scan_verifies_across_steps_and_rejects_replaced_or_changed_files() {
-        let tmp = tempfile::tempdir().unwrap();
-        let active = tmp.path().join("active");
-        fs::create_dir(&active).unwrap();
-        let path = active.join("file");
-        let bytes = b"alpha\n".repeat(60_000);
-        let scan_file = || {
-            let mut scan = AppendScan::open(path.to_str().unwrap().to_owned()).unwrap();
-            let mut line = Vec::new();
-            while scan.remaining != 0 {
-                line.clear();
-                scan.read_line(&mut line).unwrap();
-                assert_eq!(line, b"alpha\n");
-            }
-            scan
-        };
-        fs::write(&path, &bytes).unwrap();
-        let mut scan = scan_file();
-        assert!(!scan.verify().unwrap().0);
-        let (done, writer) = scan.verify().unwrap();
-        assert!(done);
-        writer
-            .unwrap()
-            .file()
-            .unwrap()
-            .write_all(b"beta\n")
-            .unwrap();
-        assert_eq!(fs::read(&path).unwrap(), [&bytes[..], b"beta\n"].concat());
-
-        fs::write(&path, &bytes).unwrap();
-        let mut scan = scan_file();
-        assert!(!scan.verify().unwrap().0);
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .write_all(b"omega\n")
-            .unwrap();
-        assert!(scan.verify().is_err());
-        assert_eq!(&fs::read(&path).unwrap()[..6], b"omega\n");
-
-        fs::write(&path, &bytes).unwrap();
-        let mut scan = scan_file();
-        fs::rename(&path, tmp.path().join("original")).unwrap();
-        fs::write(&path, &bytes).unwrap();
-        assert!(scan.verify().is_err());
-        assert_eq!(fs::read(&path).unwrap(), bytes);
-
-        let mut scan = AppendScan::open(path.to_str().unwrap().to_owned()).unwrap();
-        // Truncate before the reader buffers any of the sampled bytes.
-        fs::write(&path, b"alpha\n").unwrap();
-        let mut line = Vec::new();
-        scan.read_line(&mut line).unwrap();
-        assert_eq!(line, b"alpha\n");
-        line.clear();
-        let error = scan.read_line(&mut line).unwrap_err();
-        assert_eq!(error.to_string(), "unexpected EOF before sampled file size");
-        assert!(scan.verify().is_err());
-
-        fs::write(&path, &bytes).unwrap();
-        let mut scan = scan_file();
-        assert!(!scan.verify().unwrap().0);
-        fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap()
-            .write_all(b"beta\n")
-            .unwrap();
-        assert!(scan.verify().is_err());
-        assert_eq!(fs::read(&path).unwrap(), [&bytes[..], b"beta\n"].concat());
-
-        fs::write(&path, &bytes).unwrap();
-        let mut scan = scan_file();
-        assert!(!scan.verify().unwrap().0);
-        // Replace the named path without renaming the verifier's file itself.
-        let retired = tmp.path().join("retired");
-        fs::rename(&active, &retired).unwrap();
-        fs::create_dir(&active).unwrap();
-        fs::write(&path, &bytes).unwrap();
-        assert!(scan.verify().is_err());
-        assert_eq!(fs::read(&path).unwrap(), bytes);
-        assert_eq!(fs::read(retired.join("file")).unwrap(), bytes);
     }
 
     #[test]
