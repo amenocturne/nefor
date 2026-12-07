@@ -19,12 +19,15 @@ local query_id = 'meter-probe/' .. sessions.producer_id()
 local query_seen = false
 local meter, usage_id, recorded = 'meter', 'meter/session-total', 'meter.usage.cost_contribution.recorded'
 local manager = require('libs.conversation-manager.runtime')
+-- The fake peer keeps its stdout open (fd 3): the broker closes a peer whose
+-- stdout ends, and with an out-of-process executor that close lands before
+-- the fixture's offers are routed.
 local provider = assert(require('libs.compositors.provider').spawn_spec(meter, {
   '/bin/sh', '-c', [=[
     printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}'
     IFS= read -r line || exit 1
     printf '%s\n' '{"type":"event","body":{"kind":"fixture.meter_ready"}}'
-    exec /bin/cat >/dev/null
+    exec /bin/cat 3>&1 >/dev/null
   ]=],
 }, {
   own_history = true, import_opening = phase == 'cold' and opening.resume_id or nil,

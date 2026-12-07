@@ -7,7 +7,10 @@ local provider = require("libs.compositors.provider")
 local attaching = os.getenv("FIXTURE_ATTACH") == "1"
 local name = "fixture-provider"
 local catalogs, lookalikes, settlements = 0, 0, 0
-local native_ready = [[printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}'; exec /bin/cat >/dev/null]]
+-- The fake peer keeps its stdout open (fd 3): the broker closes a peer whose
+-- stdout ends, and with an out-of-process executor that close lands before
+-- the fixture's offers are routed.
+local native_ready = [[printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}'; exec /bin/cat 3>&1 >/dev/null]]
 local function start(target, witness)
   emit("sessions", target, { kind = "sessions.session_start", session_id = "s", producer_id = "p",
     fixture_lookalike = witness })
