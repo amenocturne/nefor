@@ -1075,6 +1075,11 @@ local function new(options, test_hooks)
   -- receive_msg — runtime-driven inbound handler.
   ---@param entry { ts: string?, origin: string?, target: string?, payload: string }
   local function receive_msg(entry, before_attachment, index)
+    -- Seeded rows are already in the journal; there is nothing to decode.
+    if entry.historical then
+      if index == ordinary_through + 1 then ordinary_through = index end
+      return
+    end
     local saved = event.decode(entry)
     local kind = saved and saved.kind
     local historical, frame = history(entry, saved and saved.decoded)
