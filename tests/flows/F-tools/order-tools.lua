@@ -10,16 +10,21 @@ local function settle(color, call)
   assert(call.settled(), 'fixture tool did not settle: ' .. color)
   -- Write the receipt after submitting the result, not before it. This file
   -- records source settlement independently of the provider's next request.
-  assert(os.execute(([=[printf '%%s\n' '%s' >> "$NEFOR_FLOW_WORKSPACE/order-settled.txt"]=]):format(color)))
+  -- The executor refuses subprocesses from Lua; append with io instead.
+  local receipts = assert(io.open(assert(os.getenv('NEFOR_FLOW_WORKSPACE')) .. '/order-settled.txt', 'a'))
+  assert(receipts:write(color, '\n'))
+  assert(receipts:close())
 end
 
 return {
   context = function() return '' end,
   project_notice = function() return function() end end,
-  build = function(_, gate, instruction_cwd)
+  deferred_project_notice = function() return nil end,
+  build = function(_, gate, instruction_cwd, actions)
     return source.build {
       gate = gate,
       instruction_cwd = instruction_cwd,
+      instruction_actions = actions or 'actions',
       skills_dir = instruction_cwd .. '/skills',
       include = {'discover_instruction_files', 'skill'},
       extra_tools = {tool.define {
