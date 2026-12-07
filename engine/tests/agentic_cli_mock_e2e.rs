@@ -5386,7 +5386,7 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
         );
     };
     assert_resume("legacy chunk replay", &before);
-    assert_shadow(3, "framed");
+    assert_shadow(3, "cold");
     fs::write(&path, &before).unwrap();
     if !(shadow || owned) {
         stage_example_cold_import(&dir);
