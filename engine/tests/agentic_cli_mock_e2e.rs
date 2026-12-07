@@ -4848,8 +4848,20 @@ end
                 .as_str()
                 .unwrap()
                 .contains("edited.txt"));
+            // Executor instruction discovery asks Actions for git_worktree_root;
+            // the write itself must not go through Actions.
+            let lookups: Vec<_> = rows
+                .iter()
+                .filter(|row| {
+                    row["kind"] == "action.request" && row["operation"] == "git_worktree_root"
+                })
+                .map(|row| row["id"].clone())
+                .collect();
             assert!(
-                positions("action.request").is_empty() && positions("action.result").is_empty(),
+                rows.iter().all(|row| {
+                    !(row["kind"] == "action.request" || row["kind"] == "action.result")
+                        || lookups.contains(&row["id"])
+                }),
                 "{trace}"
             );
         }
