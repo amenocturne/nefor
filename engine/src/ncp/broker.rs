@@ -303,7 +303,6 @@ impl BrokerOps {
     }
 }
 
-// The in-process send and owned executor append have the same commit point.
 fn append_step(
     shared: &Mutex<BrokerShared>,
     target: Option<PluginName>,

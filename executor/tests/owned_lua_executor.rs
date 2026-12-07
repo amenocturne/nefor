@@ -278,7 +278,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                         println!("ok: {mode} correlates only actual outcomes, without retry or callback reentry");
                     }
                     timeout(TEST_LIMIT, raw_send_contract()).await.expect("raw send contract did not finish");
-                    println!("ok: executor Lua send contract, ordered rows and exact targeted bytes");
+                    println!("ok: executor Lua send contract, ordered rows and no implicit delivery");
                     timeout(TEST_LIMIT, raw_unknown()).await.expect("unconfirmed raw send did not finish");
                     println!("ok: missing raw receipt raises unknown after one submission");
                     timeout(TEST_LIMIT, blocked_callback(false)).await.expect("blocked Lua prevented pipe progress");
@@ -2302,13 +2302,9 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         let witness = async {
             let mut reader = BufReader::new(reader).lines();
             assert_eq!(
-                reader.next_line().await.unwrap().as_deref(),
-                Some("  {\"raw\": \"ø\"}  \0tail")
-            );
-            assert_eq!(
                 reader.next_line().await.unwrap(),
                 None,
-                "no second delivery"
+                "a targeted append does not implicitly deliver to the peer"
             );
             writer.shutdown().await.unwrap();
         };
