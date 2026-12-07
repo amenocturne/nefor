@@ -114,7 +114,7 @@ test-fast:
     {{test_guard}} cargo test -p nefor-lua-executor --test tool_constructor_test
     {{test_guard}} cargo test -p nefor-lua-executor --test frontend_lua_test
     # The file-approval fixture launches these sibling binaries beside nefor.
-    {{test_guard}} cargo build --bins -p nefor -p nefor-wrapper -p nefor-lua-executor -p mag-plugin -p mock-plugin -p basic-tools-plugin -p tool-gate-plugin
+    {{test_guard}} cargo build --bins -p nefor -p nefor-wrapper -p nefor-lua-executor -p nefor-tui -p mag-plugin -p mock-plugin -p basic-tools-plugin -p tool-gate-plugin
     {{test_guard}} cargo test -p nefor-lua-executor --test capability_tools_lua_test
     {{test_guard}} cargo test -p nefor --test capability_tools_test
     {{test_guard}} cargo test -p tool-gate-plugin
@@ -146,7 +146,7 @@ test-example:
 
 # Build only the deterministic headless example agent's runtime processes.
 build-headless:
-    cargo build -p nefor -p nefor-wrapper -p nefor-lua-executor -p mag-plugin -p mock-plugin -p tool-gate-plugin -p basic-tools-plugin -p git-worktree-plugin -p chatgpt-provider
+    cargo build -p nefor -p nefor-wrapper -p nefor-lua-executor -p nefor-tui -p mag-plugin -p mock-plugin -p tool-gate-plugin -p basic-tools-plugin -p git-worktree-plugin -p chatgpt-provider
 
 # Physical no-IP mock startup and live Git Actions check (Apple Silicon only).
 test-stock-instruction-git binaries classifier lua_deps:

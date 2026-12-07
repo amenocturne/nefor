@@ -233,7 +233,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                     println!("ok: protocol-shaped Lua stdout and raw native output stayed byte-exact and outside NCP");
                     example_agent::private_status_cases().await;
                     for mode in ["fresh", "seeded", "attachment", "seed-error", "register-refused", "error", "missing", "stall", "wrong-phase"] {
-                        timeout(TEST_LIMIT, config_boot(mode)).await.expect("config boot did not settle");
+                        timeout(TEST_LIMIT, config_boot(mode)).await.unwrap_or_else(|_| panic!("config boot ({mode}) did not settle"));
                         println!("ok: owned config boot ({mode})");
                     }
                     timeout(TEST_LIMIT, seed_frames()).await.expect("framed seed did not settle");

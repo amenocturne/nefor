@@ -46,3 +46,9 @@ function dispatch(log)
     end
     cursor = #log
 end
+
+function invoke_from_plugin(source, line)
+    assert(source == 'delivery-peer')
+    assert(line == 'route')
+    nefor.engine.send(line)
+end
