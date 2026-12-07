@@ -2857,9 +2857,13 @@ end }
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
+    // Executor instruction discovery asks Actions for git_worktree_root.
     let requests: Vec<_> = events
         .iter()
-        .filter(|row| row["body"]["kind"] == "action.request")
+        .filter(|row| {
+            row["body"]["kind"] == "action.request"
+                && row["body"]["operation"] != "git_worktree_root"
+        })
         .collect();
     assert_eq!(requests.len(), 1);
     let id = &requests[0]["body"]["id"];
