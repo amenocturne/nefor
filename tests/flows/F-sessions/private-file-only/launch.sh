@@ -2,7 +2,8 @@
 set -euo pipefail
 
 # Use the real native supervisor, connector and TUI. A disposable config
-# instruments the real frontend and redelivers the engine’s own restore event.
+# instruments the real frontend; example-fixture.lua redelivers the engine’s own
+# restore event on reopen.
 fixture=$NEFOR_CONFIG_DIR
 workspace=$NEFOR_FLOW_WORKSPACE
 tty_path=$(tty)
@@ -10,7 +11,7 @@ local_tmp=$(mktemp -d /tmp/nefor-file.XXXXXX)
 trap 'rm -rf "$local_tmp"' EXIT
 export TMPDIR=$local_tmp NEFOR_RUNTIME_ROOT=$NEFOR_DEV_DIR
 export NEFOR_MOCK_PROVIDER_SCRIPT=$NEFOR_FLOW_DIR/provider.lua
-python3 - "$fixture/chat/init.lua" "$fixture/init.lua" <<'PY'
+python3 - "$fixture/chat/init.lua" <<'PY'
 from pathlib import Path
 import sys
 p=Path(sys.argv[1]);s=p.read_text();q='tui.start {\n';assert s.count(q)==1
@@ -24,14 +25,6 @@ view = function(state, ...)
   return render(state, ...)
 end
 ''' + q);p.write_text(s)
-p=Path(sys.argv[2]);s=p.read_text()
-q='dispatch = file_route.dispatch(route, dispatch_lifecycle, receipts)'
-assert s.count(q)==1
-s=s.replace(q,q+'''
-if os.getenv("NEFOR_FLOW_REOPEN") == "1" then
-  dispatch = dofile(os.getenv("NEFOR_FLOW_DIR") .. "/selection-engine.lua")(dispatch)
-end
-''');p.write_text(s)
 PY
 
 launch() {

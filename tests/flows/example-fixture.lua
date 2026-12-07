@@ -82,6 +82,9 @@ return function(phase, value)
       local _, basic = actor_step(value, "basic-tools")
       dofile(dir .. "/cancel-hook.lua")(basic.actors[1])
     end
+    if id == "F-sessions/private-file-only" and os.getenv("NEFOR_FLOW_REOPEN") == "1" then
+      dispatch = dofile(dir .. "/selection-engine.lua")(dispatch)
+    end
     if os.getenv("NEFOR_FLOW_GATE_FIRST") == "1" then gate_first(value) end
   elseif phase == "chat-update" and id == "F-sessions/absent-effort" then
     return dofile(dir .. "/observe.lua")(value)
