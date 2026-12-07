@@ -1160,9 +1160,17 @@ local function new(options, test_hooks)
       end
       if not finalize_session then return record end
       local function finalize()
-        assert(after == ordinary_through and not persistence_error and not state.replay_session_id
-          and not state.receipt_plan and not state.shutting_down,
-          "Sessions finalization incomplete: cutoff writer state is unconfirmed")
+        local function unconfirmed(why)
+          error("Sessions finalization incomplete: " .. why, 0)
+        end
+        if after ~= ordinary_through then
+          unconfirmed(("Sessions folded through %d, cutoff is %d"):format(ordinary_through, after))
+        end
+        if persistence_error then unconfirmed("persistence failed: " .. tostring(persistence_error.message)) end
+        if state.replay_session_id or state.receipt_plan then
+          unconfirmed("the session was still being resumed at cutoff")
+        end
+        if state.shutting_down then unconfirmed("Sessions was already shutting down") end
         -- No journal has been committed for this opening. Do not invent an end
         -- or claim a journal sync for a session that never accepted a submit.
         if not fh and state.should_prune_session then
