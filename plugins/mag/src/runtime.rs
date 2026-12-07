@@ -205,12 +205,11 @@ async fn run() -> Result<(), MagError> {
     // `mag.hello` truthfully reports the loaded kernel. `host` is held for
     // the whole session — the VM is the kernel's entire world.
     let lua_root = arg_value("--lua-root").map(PathBuf::from);
-    let dev_root = std::env::var_os("NEFOR_DEV_DIR").map(PathBuf::from);
-    let kernel_path = resolve_kernel_path(lua_root.as_deref(), dev_root.as_deref())?;
+    let kernel_path = resolve_kernel_path(lua_root.as_deref())?;
     tracing::info!(path = %kernel_path.display(), "loading mag kernel");
     let sessions_root =
         arg_value("--sessions-root").unwrap_or_else(|| standalone_sessions_root(&data_root));
-    let lua_trees = shared_lua_trees(&kernel_path, lua_root, dev_root, &data_root);
+    let lua_trees = shared_lua_trees(&kernel_path, lua_root, &data_root);
     let host = LuaHost::load_kernel(&kernel_path, &lua_trees, data_root, Some(sessions_root))?;
 
     // Advertise the registry's factory names on hello so the control plane has
@@ -303,12 +302,7 @@ fn standalone_sessions_root(data_root: &str) -> String {
 ///    carries the whole `plugins/` tree in every install mode — dev checkout,
 ///    `NEFOR_LOCAL_DIR` override, or the pm sparse-clone (its cone includes
 ///    `plugins`). So configs no longer copy the kernel; the plugin owns it.
-/// 3. `NEFOR_DEV_DIR/plugins/mag/lua/mag-kernel/init.lua` — in-checkout dev
-///    fallback when the `--lua-root` candidate is absent or does not exist.
-fn resolve_kernel_path(
-    lua_root: Option<&Path>,
-    dev_root: Option<&Path>,
-) -> Result<PathBuf, MagError> {
+fn resolve_kernel_path(lua_root: Option<&Path>) -> Result<PathBuf, MagError> {
     if let Some(path) = arg_value("--kernel").or_else(|| arg_value("-k")) {
         return Ok(PathBuf::from(path));
     }
@@ -320,34 +314,15 @@ fn resolve_kernel_path(
         }
     }
 
-    if let Some(dev) = dev_root {
-        let candidate = dev.join("plugins/mag/lua/mag-kernel/init.lua");
-        if candidate.exists() {
-            return Ok(candidate);
-        }
-    }
-
     Err(MagError::NoKernelPath)
 }
 
 /// Preserve the launcher lookup order for shared modules independently of
-/// which file supplied the kernel: explicit Lua tree, dev checkout, kernel's
-/// checkout, then the package-manager tree under the selected data root.
-fn shared_lua_trees(
-    kernel_path: &Path,
-    lua_root: Option<PathBuf>,
-    dev_root: Option<PathBuf>,
-    data_root: &str,
-) -> Vec<PathBuf> {
+/// which file supplied the kernel: explicit Lua tree, kernel's checkout,
+/// then the package-manager tree under the selected data root.
+fn shared_lua_trees(kernel_path: &Path, lua_root: Option<PathBuf>, data_root: &str) -> Vec<PathBuf> {
     lua_root
         .into_iter()
-        // An empty NEFOR_DEV_DIR was a relative path in kernel lookup, but
-        // never contributed a shared Lua tree.
-        .chain(
-            dev_root
-                .filter(|root| !root.as_os_str().is_empty())
-                .map(|root| root.join("lua")),
-        )
         // Entry layout: <root>/plugins/mag/lua/mag-kernel/init.lua.
         .chain(kernel_path.ancestors().nth(5).map(|root| root.join("lua")))
         .chain(std::iter::once(Path::new(data_root).join("nefor/lua")))

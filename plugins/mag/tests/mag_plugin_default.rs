@@ -2124,10 +2124,6 @@ async fn mag_data_root_precedence() {
     let inherited = temp.path().join("inherited");
     let xdg = temp.path().join("xdg");
     let home = temp.path().join("home");
-    let dev = temp.path().join("dev checkout");
-    let fallback_kernel = dev.join("plugins/mag/lua/mag-kernel/init.lua");
-    fs::create_dir_all(fallback_kernel.parent().unwrap()).unwrap();
-    fs::copy(&kernel, &fallback_kernel).unwrap();
     let lua = temp.path().join("shared lua");
     let sessions = temp.path().join("separate sessions");
     let inherited_sessions = temp.path().join("inherited sessions");
@@ -2137,7 +2133,6 @@ async fn mag_data_root_precedence() {
         (xdg.join("nefor/nefor/lua"), "xdg"),
         (home.join(".local/share/nefor/nefor/lua"), "home"),
         (lua.clone(), "shared"),
-        (dev.join("lua/libs"), "dev"),
     ] {
         fs::create_dir_all(&tree).unwrap();
         fs::write(
@@ -2147,20 +2142,8 @@ async fn mag_data_root_precedence() {
         .unwrap();
     }
 
-    let observe = |args: &[&Path],
-                   data_env: &Path,
-                   xdg_env: &Path,
-                   session_env: &Path,
-                   dev_env: Option<&Path>| {
+    let observe = |args: &[&Path], data_env: &Path, xdg_env: &Path, session_env: &Path| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mag-plugin"));
-        match dev_env {
-            Some(root) => {
-                command.env("NEFOR_DEV_DIR", root);
-            }
-            None => {
-                command.env_remove("NEFOR_DEV_DIR");
-            }
-        }
         let mut child = command
             .current_dir(temp.path())
             .args(args)
@@ -2210,7 +2193,7 @@ async fn mag_data_root_precedence() {
     };
     let empty = Path::new("");
     let explicit_arg = format!("--data-root={}", explicit.display());
-    for (args, data_env, xdg_env, session_env, dev_env, data, session, marker) in [
+    for (args, data_env, xdg_env, session_env, data, session, marker) in [
         (
             vec![
                 Path::new("--kernel"),
@@ -2220,7 +2203,6 @@ async fn mag_data_root_precedence() {
             inherited.as_path(),
             xdg.as_path(),
             empty,
-            None,
             relative.to_owned(),
             relative.join("sessions"),
             "relative",
@@ -2238,7 +2220,6 @@ async fn mag_data_root_precedence() {
             inherited.as_path(),
             xdg.as_path(),
             inherited_sessions.as_path(),
-            Some(dev.as_path()),
             explicit.clone(),
             sessions.clone(),
             "shared",
@@ -2248,7 +2229,6 @@ async fn mag_data_root_precedence() {
             inherited.as_path(),
             xdg.as_path(),
             inherited_sessions.as_path(),
-            None,
             inherited.clone(),
             inherited_sessions.clone(),
             "inherited",
@@ -2263,7 +2243,6 @@ async fn mag_data_root_precedence() {
             inherited.as_path(),
             xdg.as_path(),
             inherited_sessions.as_path(),
-            None,
             inherited.clone(),
             Path::new("--data-root=other").to_owned(),
             "inherited",
@@ -2273,7 +2252,6 @@ async fn mag_data_root_precedence() {
             empty,
             xdg.as_path(),
             empty,
-            None,
             xdg.join("nefor"),
             xdg.join("nefor/sessions"),
             "xdg",
@@ -2283,23 +2261,12 @@ async fn mag_data_root_precedence() {
             empty,
             empty,
             empty,
-            None,
             home.join(".local/share/nefor"),
             home.join(".local/share/nefor/sessions"),
             "home",
         ),
-        (
-            vec![Path::new("--lua-root"), &temp.path().join("missing/lua")],
-            inherited.as_path(),
-            xdg.as_path(),
-            empty,
-            Some(dev.as_path()),
-            inherited.clone(),
-            inherited.join("sessions"),
-            "dev",
-        ),
     ] {
-        let observed = observe(&args, data_env, xdg_env, session_env, dev_env).await;
+        let observed = observe(&args, data_env, xdg_env, session_env).await;
         assert_eq!(
             observed,
             serde_json::json!({"data": data, "sessions": session, "module": marker})

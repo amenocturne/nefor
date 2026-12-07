@@ -46,9 +46,8 @@ pub(crate) enum MagError {
 
     /// No kernel path could be resolved from argv or the environment.
     #[error(
-        "no kernel path: pass --kernel <path>, thread --lua-root so \
-         <lua-root>/../plugins/mag/lua/mag-kernel/init.lua resolves, or set \
-         NEFOR_DEV_DIR to an in-checkout dev tree"
+        "no kernel path: pass --kernel <path>, or thread --lua-root so \
+         <lua-root>/../plugins/mag/lua/mag-kernel/init.lua resolves"
     )]
     NoKernelPath,
 }
