@@ -2260,6 +2260,25 @@ do
     "late file responses register no active run")
 end
 
+-- A pending load's fallback run name is the file path with "/" as "-", cut to
+-- 20 bytes without splitting a character.
+do
+  for i, case in ipairs({
+    { "a/b/c.mag", "a-b-c" },
+    { "nested/deep/graph-name.mag", "nested-deep-graph-na" },
+    { "плагины/граф.mag", "плагины-гр" },
+  }) do
+    fresh()
+    write_mag_file("name-write-" .. i, case[1], READ_ONLY_MAG)
+    _test.calls_clear()
+    execute_mag("name-execute-" .. i, case[1])
+    local load = latest_mag_load()
+    local pending = load and lw._internals.state.pending_mag_load[load.body.id]
+    assert_true(pending ~= nil, "the load for " .. case[1] .. " is pending")
+    assert_eq(pending.run_name, case[2], "fallback run name for " .. case[1])
+  end
+end
+
 -- Session teardown clears every pending file load. Compiler responses arriving
 -- after the boundary cannot launch work into the ended or following session.
 do

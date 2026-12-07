@@ -11,14 +11,15 @@ function M.take(text, max_bytes)
   if #text <= max_bytes then return text, false end
   -- Walked by hand instead of utf8.offset(text, 0, i): Lua 5.5's utf8.offset
   -- raises when only continuation bytes precede i, and diagnostics passed
-  -- here can hold any bytes.
-  local finish = max_bytes
-  while finish > 0 do
+  -- here can hold any bytes. Only a lead byte at most three bytes back starts
+  -- a character the budget cuts; continuation bytes after ASCII or in a
+  -- longer run are not one character and are cut at the budget.
+  for finish = max_bytes, math.max(0, max_bytes - 3), -1 do
     local next_byte = text:byte(finish + 1)
-    if next_byte < 0x80 or next_byte > 0xBF then break end
-    finish = finish - 1
+    if next_byte < 0x80 then break end
+    if next_byte >= 0xC0 then return text:sub(1, finish), true end
   end
-  return text:sub(1, finish), true
+  return text:sub(1, max_bytes), true
 end
 
 return M

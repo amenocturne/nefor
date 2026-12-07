@@ -22,7 +22,12 @@ for _, character in ipairs({ "я", "界", "🙂" }) do
 end
 
 -- Invalid input is not repaired, and never raises.
-check("\x80\x80\x80\x80", 2, "", true, "only continuation bytes")
+check("\x80\x80\x80\x80", 2, "\x80\x80", true, "only continuation bytes")
+check(string.rep("\x80", 100), 50, string.rep("\x80", 50), true,
+  "a run of continuation bytes longer than a character is cut at the budget")
+check("ab" .. string.rep("\x80", 10), 6, "ab\x80\x80\x80\x80", true,
+  "stray continuation bytes after text are kept up to the budget")
+check("ab\x80\x80\x80", 4, "ab\x80\x80", true, "continuation bytes after ASCII are not a character")
 check("a\xff\xfeb", 2, "a\xff", true, "invalid lead bytes are kept as bytes")
 
 assert(not pcall(utf8_prefix.take, "abc", -1), "a negative budget is an error")
