@@ -3649,7 +3649,11 @@ fn check_uncertain_call(probe: &str, prepare_kind: &str, tool: &str, reason: &st
             if probe == "file" { dispatches } else { 0 },
             "{probe}/{mode}: ordered file dispatches"
         );
-        let actions = rows("action.request");
+        // The executor composition resolves instruction scope through Actions.
+        let actions = rows("action.request")
+            .into_iter()
+            .filter(|action| action["operation"] != "git_worktree_root")
+            .collect::<Vec<_>>();
         assert_eq!(
             actions.len(),
             if probe == "workflow" { dispatches } else { 0 },
@@ -3858,7 +3862,10 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
         let commands = trace
             .iter()
             .map(|row| &row["body"])
-            .filter(|body| body["kind"] == "action.request")
+            // The executor composition resolves instruction scope through Actions.
+            .filter(|body| {
+                body["kind"] == "action.request" && body["operation"] != "git_worktree_root"
+            })
             .collect::<Vec<_>>();
         assert_eq!(
             commands.len(),
