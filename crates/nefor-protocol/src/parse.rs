@@ -461,7 +461,6 @@ fn parse_error_body(mut obj: Map<String, Value>) -> Result<SystemBody, InvalidBo
         "unknown_kind" => ErrorCode::UnknownKind,
         "queue_overflow" => ErrorCode::QueueOverflow,
         "rate_limited" => ErrorCode::RateLimited,
-        "host_error" => ErrorCode::HostError,
         _ => {
             return Err(InvalidBodyReason::InvalidEnumValue {
                 field: "code",
@@ -628,18 +627,6 @@ mod tests {
             message: "slow down".into(),
             offending: None,
         });
-    }
-
-    #[test]
-    fn host_error_from_a_raising_ingress_callback_parses() {
-        // The exact line the Lua NCP layer sends when a from_plugin callback raises.
-        let line = r#"{"type":"system","from":"engine","ts":"2026-04-23T00:00:00.000Z","body":{"kind":"error","code":"host_error","message":"transform_error: from_plugin callback raised: boom"}}"#;
-        let parsed = Envelope::parse_line(line).expect("receiver parses host_error");
-        let Body::System(SystemBody::Error { code, message, .. }) = parsed.body else {
-            panic!("expected a system error");
-        };
-        assert_eq!(code, ErrorCode::HostError);
-        assert!(message.contains("transform_error") && message.contains("boom"));
     }
 
     #[test]

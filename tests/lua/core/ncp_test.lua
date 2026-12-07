@@ -481,7 +481,7 @@ local function test_to_plugin_callback_can_drop()
   assert_eq(targets.b or 0, 1, "'b' still received the event")
 end
 
-local function test_from_plugin_callback_error_emits_transform_error()
+local function test_from_plugin_callback_error_is_logged_not_sent()
   reset()
   _test.set_plugins({ "src", "dst" })
 
@@ -492,22 +492,21 @@ local function test_from_plugin_callback_error_emits_transform_error()
   ready_each({ "src", "dst" })
   _test.calls_clear()
 
+  local logged = {}
+  local log = nefor.log
+  nefor.log = { error = function(message, fields) logged[#logged + 1] = { message = message, fields = fields } end }
   drive_inbound("src", make_event({ kind = "x" }))
+  nefor.log = log
 
-  -- The framework reports a transform_error back to the source via
-  -- deliver. (Same shape as before; only the trigger differs.)
-  local found
+  -- A raising config hook is reported locally, loudly; the plugin is sent
+  -- nothing and nothing is published.
   for _, c in ipairs(_test.calls()) do
-    if c.target == "src" then
-      local d = json.decode(c.payload)
-      if d and d.body and d.body.kind == "error" then found = d end
-    end
+    assert_true(c.target ~= "src", "nothing is sent to the plugin")
   end
-  assert_true(found ~= nil, "transform_error reply to source")
-  -- A §8 code the plugin parses; the cause stays in the message.
-  assert_eq(found.body.code, "host_error", "host_error code")
-  assert_true(found.body.message:find("transform_error", 1, true) ~= nil, "names transform_error")
-  assert_true(found.body.message:find("boom", 1, true) ~= nil, "carries the Lua error")
+  assert_eq(#logged, 1, "one error-level report")
+  assert_eq(logged[1].message, "ncp: plugin output dropped", "report message")
+  assert_eq(logged[1].fields.plugin, "src", "names the plugin")
+  assert_true(logged[1].fields.error:find("boom", 1, true) ~= nil, "carries the Lua error")
 end
 
 local function test_replayed_events_pass_through_from_plugin_callback()
@@ -1693,7 +1692,7 @@ local tests = {
   { name = "from_plugin_callback_can_drop", fn = test_from_plugin_callback_can_drop },
   { name = "to_plugin_callback_per_target_only", fn = test_to_plugin_callback_per_target_only },
   { name = "to_plugin_callback_can_drop", fn = test_to_plugin_callback_can_drop },
-  { name = "from_plugin_callback_error_emits_transform_error", fn = test_from_plugin_callback_error_emits_transform_error },
+  { name = "from_plugin_callback_error_is_logged_not_sent", fn = test_from_plugin_callback_error_is_logged_not_sent },
   { name = "replayed_events_pass_through_from_plugin_callback", fn = test_replayed_events_pass_through_from_plugin_callback },
   { name = "kind_prefix_targets_named_peer_only", fn = test_kind_prefix_targets_named_peer_only },
   { name = "kind_prefix_self_announces_to_all_peers", fn = test_kind_prefix_self_announces_to_all_peers },
