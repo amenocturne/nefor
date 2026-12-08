@@ -748,12 +748,64 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
         .get("message")
         .and_then(Value::as_str)
         .is_some_and(|message| {
-            message.contains("identity conflict")
-                && message.contains(r#"\"entity\":\"logical node\""#)
-                && message.contains(r#"\"field\":\"members\""#)
-                && message.contains("first")
-                && message.contains("second")
+            message.contains(r#"identity conflict: logical node \"pair/duplicate\""#)
+                && message.contains(": members.")
+                && message.contains(r#"node \"first\""#)
+                && message.contains(r#"node \"second\""#)
         }));
+
+    let private_payload = "private-payload-marker".repeat(4096);
+    let source = format!(
+        r#"import nefor.{{compile_graph, source, fanout}}
+let first = source("restoration", "{private_payload}")
+let second = source("restoration", "different value")
+compile_graph(fanout("pair", first, second))"#
+    );
+    for (name, code, expected_kind) in [
+        ("duplicate-large-payload", source.clone(), "mag.error"),
+        (
+            "distinct-large-payload",
+            source.replace(
+                r#"source("restoration", "different"#,
+                r#"source("restoration-assignment", "different"#,
+            ),
+            "mag.loaded",
+        ),
+    ] {
+        let file = format!("{name}.mag");
+        fs::write(temp_root.join(&file), code).unwrap();
+        let response = load(
+            &mut reader,
+            &mut stdin,
+            name,
+            &temp_root,
+            Path::new(&file),
+            &module_roots,
+        )
+        .await;
+        assert_eq!(
+            response.get("kind").and_then(Value::as_str),
+            Some(expected_kind),
+            "{name}"
+        );
+        if expected_kind == "mag.error" {
+            let message = response["message"].as_str().expect("compile error text");
+            assert!(
+                message.len() < 768,
+                "compile error was {} bytes",
+                message.len()
+            );
+            assert_eq!(message.lines().count(), 1, "{message}");
+            assert!(!message.contains("private-payload-marker"), "{message}");
+            assert!(
+                message.contains(r#"identity conflict: actor \"restoration\""#),
+                "{message}"
+            );
+            assert!(message.contains(r#"\"pair/restoration\""#), "{message}");
+            assert!(message.contains(": params."), "{message}");
+            assert!(message.contains("Use distinct IDs"), "{message}");
+        }
+    }
 
     fs::write(
         temp_root.join("node-choice.mag"),

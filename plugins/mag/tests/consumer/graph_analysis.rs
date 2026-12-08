@@ -172,9 +172,12 @@ artifact {
         json!(["start-1", "middle-1", "middle-2"])
     );
     let conflict = artifact["changed_definition"].as_str().unwrap();
-    assert!(conflict.contains(r#""entity":"stored node""#), "{conflict}");
-    assert!(conflict.contains(r#""field":"operations""#), "{conflict}");
-    assert!(conflict.contains("changed"), "{conflict}");
+    assert!(
+        conflict.starts_with(r#"identity conflict: stored node "m-middle" "#),
+        "{conflict}"
+    );
+    assert!(conflict.contains(": operations."), "{conflict}");
+    assert!(!conflict.contains("changed"), "{conflict}");
 }
 
 #[test]
@@ -239,38 +242,11 @@ artifact(nefor.graph.node_identity_conflicts(conflicting))
     let actor_error = errors
         .iter()
         .filter_map(Value::as_str)
-        .find(|error| error.contains(r#""entity":"actor""#))
+        .find(|error| error.starts_with("identity conflict: actor "))
         .expect("actor conflict");
-    let description: Value = serde_json::from_str(
-        actor_error
-            .strip_prefix("identity conflict: ")
-            .expect("conflict prefix"),
-    )
-    .unwrap();
-    assert_eq!(description["identity"], "operation");
     assert_eq!(
-        description["first_provenance"]["containing_node"],
-        "left-child"
-    );
-    assert_eq!(
-        description["conflicting_provenance"]["containing_node"],
-        "right-child"
-    );
-    assert_eq!(
-        description["first_provenance"]["logical_paths"],
-        json!([["outer", "left-wrapper", "left-child"]])
-    );
-    assert_eq!(
-        description["conflicting_provenance"]["logical_paths"],
-        json!([["outer", "right-wrapper", "right-child"]])
-    );
-    assert_eq!(
-        description["first_provenance"]["composition_path"],
-        json!([])
-    );
-    assert_eq!(
-        description["conflicting_provenance"]["composition_path"],
-        json!([])
+        actor_error,
+        r#"identity conflict: actor "operation" has different definitions at "outer/left-wrapper/left-child" and "outer/right-wrapper/right-child": params. Use distinct IDs for different definitions."#
     );
 }
 
@@ -292,6 +268,9 @@ let route_second = nefor.graph.StoredRoute {id: "same-route", from: nefor.graph.
 let operation_first = nefor.graph.instantiate_delta_template("same-operation", a, (core.map.empty<String, nefor.mag.TypedCapture>(): Map<String, nefor.mag.TypedCapture>), [], empty_template)
 let operation_second = nefor.graph.instantiate_delta_template("same-operation", b, (core.map.empty<String, nefor.mag.TypedCapture>(): Map<String, nefor.mag.TypedCapture>), [], empty_template)
 let route_node = nefor.graph.node_with_operations_and_nodes("route-node", "ordinary", [], [route_first, route_second], [], [], [], a, b)
+let generated = nefor.graph.stored_route(nefor.graph.port("a", type_tag<Int>(), "private-route-wire"), b)
+let generated_conflict = (assoc(generated, "to", nefor.graph.store_port(c)): nefor.graph.StoredRoute)
+let generated_route_node = nefor.graph.node_with_operations_and_nodes("generated-route-node", "ordinary", [], [generated, generated_conflict], [], [], [], a, b)
 let operation_node = nefor.graph.node_with_operations_and_nodes("operation-node", "ordinary", [], [], [], [operation_first, operation_second], [], a, b)
 let logical_node = nefor.graph.node_with_operations_and_nodes("logical-node", "ordinary", [], [], [], [], [nefor.graph.logical_node(["same-path"], ["a"]), nefor.graph.logical_node(["same-path"], ["b"])], a, b)
 let message = nefor.graph.typed_message(a, 1)
@@ -304,6 +283,7 @@ let result = nefor.graph.output<Int>("result")
 let topology = nefor.graph.graph([nefor.graph.edge(start, boundary), nefor.graph.edge(start, changed_boundary), nefor.graph.edge(boundary, result)])
 artifact {
   route: nefor.graph.node_identity_conflicts(route_node),
+  generated_route: nefor.graph.node_identity_conflicts(generated_route_node),
   operation: nefor.graph.node_identity_conflicts(operation_node),
   logical: nefor.graph.node_identity_conflicts(logical_node),
   node: get(nefor.graph.analyze_graph(topology), "identity_conflicts"),
@@ -313,22 +293,25 @@ artifact {
         json!({}),
     );
 
-    for (field, entity, differing_field) in [
-        ("route", "route", "to"),
-        ("operation", "operation", "on"),
-        ("logical", "logical node", "members"),
+    for (field, label, differing_field) in [
+        ("route", r#"route "same-route""#, "to"),
+        ("generated_route", "generated route", "to"),
+        ("operation", r#"operation "same-operation""#, "on"),
+        ("logical", r#"logical node "same-path""#, "members"),
     ] {
         let errors = artifact[field].as_array().unwrap();
         assert_eq!(errors.len(), 1, "{field}: {errors:?}");
         let error = errors[0].as_str().unwrap();
         assert!(
-            error.contains(&format!(r#""entity":"{entity}""#)),
+            error.starts_with(&format!("identity conflict: {label} ")),
             "{field}: {error}"
         );
         assert!(
-            error.contains(&format!(r#""field":"{differing_field}""#)),
+            error.contains(&format!(": {differing_field}.")),
             "{field}: {error}"
         );
+        assert!(!error.contains("private-route-wire"), "{error}");
+        assert!(!error.contains('{'), "{error}");
     }
     assert_eq!(artifact["message_count"], 2);
 }
@@ -396,21 +379,9 @@ artifact(map(errors, variants))
     ]) {
         let errors = errors.as_array().unwrap();
         assert_eq!(errors.len(), 1, "{field}: {errors:?}");
-        let diagnostic: Value = serde_json::from_str(
-            errors[0]
-                .as_str()
-                .unwrap()
-                .strip_prefix("identity conflict: ")
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(diagnostic["entity"], "actor");
-        assert_eq!(diagnostic["identity"], "actor");
-        assert_eq!(diagnostic["differences"][0]["field"], field);
-        assert_ne!(
-            diagnostic["differences"][0]["first_value"],
-            diagnostic["differences"][0]["conflicting_value"]
-        );
+        let diagnostic = errors[0].as_str().unwrap();
+        assert!(diagnostic.starts_with(r#"identity conflict: actor "actor" "#));
+        assert!(diagnostic.contains(&format!(": {field}.")), "{diagnostic}");
     }
 }
 
@@ -1524,7 +1495,7 @@ let second = nefor.shell.script("duplicate", nefor.shell.ShellScriptParams {scri
 let worker = nefor.node.fanout("worker", first, second)
 artifact(nefor.dynamic.traverse("bad", worker))
 "#,
-            "identity conflict",
+            "identity conflict: stored node",
         ),
         (
             "malformed-relocations",
