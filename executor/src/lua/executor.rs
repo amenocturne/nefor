@@ -236,7 +236,7 @@ async fn run_source(
         .join()
         .map_err(|_| mlua::Error::runtime("Lua executor owner panicked"))?;
     let (result, _deliveries, processes) = done.map_err(mlua::Error::external)?;
-    let cleanup = timeout_at(deadline, process::shutdown_runtime_processes(&processes));
+    let cleanup = process::shutdown_runtime_processes(&processes, deadline);
     tokio::pin!(cleanup);
     let (cleanup, end) = if end.is_some() || !matches!(result, Ok(Some(_))) {
         (cleanup.await, end)
@@ -247,12 +247,7 @@ async fn run_source(
             cleanup = &mut cleanup => (cleanup, None),
         }
     };
-    let failure = match cleanup {
-        Ok(true) => None,
-        Ok(false) => Some(ProcessCleanupFailure::WaitUnconfirmed),
-        Err(_) => Some(ProcessCleanupFailure::Deadline),
-    };
-    if let Some(reason) = failure {
+    if let Err(reason) = cleanup {
         tracing::warn!(?reason, transport = ?end, "Lua executor native child cleanup incomplete");
         result?;
         return Ok(LuaExecutorEnd::ProcessCleanupIncomplete {

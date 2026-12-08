@@ -28,6 +28,7 @@
 //! that don't read stdin silently open it otherwise and print a spurious
 //! "no stdin data received" warning after a few seconds.
 
+use std::future::{poll_fn, Future};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex};
@@ -37,6 +38,9 @@ use mlua::{Function, Lua, RegistryKey, Table, UserData, UserDataMethods};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::{timeout_at, Instant};
+
+use super::super::executor::ProcessCleanupFailure;
 
 /// Lua work produced by an asynchronous runtime source. The broker is the
 /// only consumer and therefore the only task which invokes these handlers.
@@ -62,33 +66,48 @@ pub type RuntimeProcessRegistry = Arc<SyncMutex<Vec<RuntimeProcessControl>>>;
 
 pub struct RuntimeProcessControl {
     stop: watch::Sender<Option<ProcessStop>>,
+    group: Arc<SyncMutex<Option<u32>>>,
     reaped: oneshot::Receiver<()>,
 }
 
 #[derive(Clone, Copy)]
 enum ProcessStop {
     Kill,
-    Shutdown,
 }
 
 /// Called after the detached owner stops, so no more registrations can race
 /// this snapshot. Signal every child before waiting for any of them.
-pub(crate) async fn shutdown_runtime_processes(registry: &RuntimeProcessRegistry) -> bool {
+pub(crate) async fn shutdown_runtime_processes(
+    registry: &RuntimeProcessRegistry,
+    deadline: Instant,
+) -> Result<(), ProcessCleanupFailure> {
     let mut controls = std::mem::take(&mut *lock_runtime_processes(registry));
     for control in &controls {
-        control.stop.send_if_modified(|stop| {
-            if stop.is_some() {
-                return false; // Preserve an already-requested Lua kill.
+        if control.stop.borrow().is_none() {
+            signal_group(*lock(&control.group), libc::SIGTERM);
+        }
+    }
+    let wait = async {
+        let mut all_reaped = true;
+        for control in &mut controls {
+            all_reaped &= (&mut control.reaped).await.is_ok();
+        }
+        all_reaped
+    };
+    match timeout_at(deadline, wait).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ProcessCleanupFailure::WaitUnconfirmed),
+        Err(_) => {
+            for control in &controls {
+                // Sending a watch update would not guarantee the child task
+                // runs again before the executor returns and drops Tokio.
+                if !signal_group(*lock(&control.group), libc::SIGKILL) {
+                    let _ = control.stop.send(Some(ProcessStop::Kill));
+                }
             }
-            *stop = Some(ProcessStop::Shutdown);
-            true
-        });
+            Err(ProcessCleanupFailure::Deadline)
+        }
     }
-    let mut all_reaped = true;
-    for control in &mut controls {
-        all_reaped &= (&mut control.reaped).await.is_ok();
-    }
-    all_reaped
 }
 
 pub fn terminate_runtime_processes(registry: &RuntimeProcessRegistry) {
@@ -105,10 +124,13 @@ pub fn active_runtime_processes(registry: &RuntimeProcessRegistry) -> usize {
 fn lock_runtime_processes(
     registry: &RuntimeProcessRegistry,
 ) -> std::sync::MutexGuard<'_, Vec<RuntimeProcessControl>> {
-    match registry.lock() {
-        Ok(controls) => controls,
-        Err(poisoned) => poisoned.into_inner(),
-    }
+    lock(registry)
+}
+
+fn lock<T>(mutex: &SyncMutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Install `nefor.process.spawn` onto `nefor_tbl`.
@@ -309,13 +331,16 @@ pub(crate) fn install_process_with_admission(
 
         let (terminate_tx, mut terminate_rx) = watch::channel(None);
         let (reap_tx, reaped) = oneshot::channel();
+        let group = Arc::new(SyncMutex::new(child.id()));
         lock_runtime_processes(&runtime_processes).push(RuntimeProcessControl {
             stop: terminate_tx.clone(),
+            group: Arc::clone(&group),
             reaped,
         });
-        let process_group = child.id();
         let tx_exit = tx.clone();
         tokio::spawn(async move {
+            let mut child = child;
+            let group = OwnedGroup(group);
             // Keep the leader unreaped while descendants can still hold the
             // output pipes. This keeps its group ID reserved and lets kill or
             // shutdown stop the group even after the leader itself exits.
@@ -334,12 +359,11 @@ pub(crate) fn install_process_with_admission(
                     if changed.is_ok() {
                         match *terminate_rx.borrow_and_update() {
                             Some(ProcessStop::Kill) => {
-                                terminate_process_tree(&mut child, process_group);
+                                terminate_process_tree(&mut child, *lock(&group.0));
                                 if let Some(writer) = &stdin_writer {
                                     writer.abort();
                                 }
                             }
-                            Some(ProcessStop::Shutdown) => request_child_shutdown(&child),
                             None => {}
                         }
                     } else if let Some(writer) = &stdin_writer {
@@ -350,20 +374,17 @@ pub(crate) fn install_process_with_admission(
                 () = &mut drain => {}
             }
 
-            // EOF can also arrive before the process exits.
+            // A wait can reap the leader in the same poll that reports exit.
+            // Serialize it with group signals so a recycled PGID is never used.
             let status = tokio::select! {
                 biased;
                 changed = terminate_rx.changed() => {
-                    if changed.is_ok() {
-                        match *terminate_rx.borrow_and_update() {
-                            Some(ProcessStop::Kill) => terminate_process_tree(&mut child, process_group),
-                            Some(ProcessStop::Shutdown) => request_child_shutdown(&child),
-                            None => {}
-                        }
+                    if changed.is_ok() && matches!(*terminate_rx.borrow_and_update(), Some(ProcessStop::Kill)) {
+                        terminate_process_tree(&mut child, *lock(&group.0));
                     }
-                    child.wait().await
+                    wait_owned_child(&mut child, &group.0).await
                 }
-                status = child.wait() => status,
+                status = wait_owned_child(&mut child, &group.0) => status,
             };
             if let Some(writer) = stdin_writer {
                 writer.abort();
@@ -433,40 +454,50 @@ pub(crate) fn install_process_with_admission(
     Ok(())
 }
 
-fn request_child_shutdown(child: &tokio::process::Child) {
+struct OwnedGroup(Arc<SyncMutex<Option<u32>>>);
+
+impl Drop for OwnedGroup {
+    fn drop(&mut self) {
+        *lock(&self.0) = None;
+    }
+}
+
+async fn wait_owned_child(
+    child: &mut tokio::process::Child,
+    group: &SyncMutex<Option<u32>>,
+) -> std::io::Result<std::process::ExitStatus> {
+    let mut wait = std::pin::pin!(child.wait());
+    poll_fn(|cx| {
+        let mut group = lock(group);
+        let result = wait.as_mut().poll(cx);
+        if result.is_ready() {
+            *group = None;
+        }
+        result
+    })
+    .await
+}
+
+fn terminate_process_tree(child: &mut tokio::process::Child, group: Option<u32>) {
+    if !signal_group(group, libc::SIGKILL) {
+        let _ = child.start_kill();
+    }
+}
+
+fn signal_group(group: Option<u32>, signal: libc::c_int) -> bool {
     #[cfg(unix)]
-    if let Some(pid) = child.id() {
-        // This task alone owns and waits on the child. Its PID cannot be
-        // recycled before that wait, including if it has already exited.
-        let result = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
-        if result != 0 {
+    if let Some(group) = group {
+        if unsafe { libc::killpg(group as libc::pid_t, signal) } != 0 {
             let error = std::io::Error::last_os_error();
             if error.raw_os_error() != Some(libc::ESRCH) {
-                tracing::warn!(%error, "could not signal owned Lua child");
+                tracing::warn!(%error, group, signal, "could not signal owned Lua process group");
+                return false;
             }
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = child;
-}
-
-fn terminate_process_tree(child: &mut tokio::process::Child, process_group: Option<u32>) {
-    if terminate_descendants(process_group) {
-        return;
-    }
-    let _ = child.start_kill();
-}
-
-fn terminate_descendants(process_group: Option<u32>) -> bool {
-    #[cfg(unix)]
-    if let Some(process_group) = process_group {
-        unsafe {
-            libc::killpg(process_group as libc::pid_t, libc::SIGKILL);
         }
         return true;
     }
     #[cfg(not(unix))]
-    let _ = process_group;
+    let _ = (group, signal);
     false
 }
 
@@ -593,6 +624,101 @@ mod tests {
         .unwrap();
         lua.globals().set("nefor", nefor).unwrap();
         (lua, callback_rx)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runtime_shutdown_stops_descendants_even_after_leader_exits() {
+        for (command, escalates) in [
+            ("sleep 100 & echo $!; wait", false),
+            (
+                "(trap '' TERM; echo ready; exec sleep 100) & echo $!; exit",
+                true,
+            ),
+        ] {
+            let lua = Lua::new();
+            let nefor = lua.create_table().unwrap();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let processes = RuntimeProcessRegistry::default();
+            install_process(&lua, &nefor, tx, Arc::clone(&processes)).unwrap();
+            lua.globals().set("nefor", nefor).unwrap();
+            lua.globals().set("command", command).unwrap();
+            lua.load(
+                r#"
+                nefor.process.spawn({ cmd = "sh", args = { "-c", command },
+                    on_stdout = function(line) end })
+            "#,
+            )
+            .exec()
+            .unwrap();
+            let group = lock(&lock_runtime_processes(&processes)[0].group).unwrap();
+            struct KillFixture(u32);
+            impl Drop for KillFixture {
+                fn drop(&mut self) {
+                    signal_group(Some(self.0), libc::SIGKILL);
+                }
+            }
+            let _fixture = KillFixture(group);
+            let pid = tokio::time::timeout(Duration::from_secs(2), async {
+                let mut pid = None;
+                let mut ready = !escalates;
+                loop {
+                    let Some(RuntimeCallback::ProcessLine { line, .. }) = rx.recv().await else {
+                        panic!("expected fixture stdout");
+                    };
+                    if line == "ready" {
+                        ready = true;
+                    } else {
+                        pid = Some(line.parse::<u32>().unwrap());
+                    }
+                    if let Some(pid) = pid.filter(|_| ready) {
+                        break pid;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            let state = |pid: u32| {
+                let out = std::process::Command::new("ps")
+                    .args(["-o", "stat=", "-p", &pid.to_string()])
+                    .output()
+                    .unwrap();
+                String::from_utf8(out.stdout).unwrap().trim().to_owned()
+            };
+            if escalates {
+                // Confirm the leader is gone before asking the executor to
+                // stop the still-running, TERM-resistant descendant.
+                tokio::time::timeout(Duration::from_secs(2), async {
+                    while !state(group).starts_with('Z') {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .unwrap();
+            }
+            let result =
+                shutdown_runtime_processes(&processes, Instant::now() + Duration::from_millis(250))
+                    .await;
+            if escalates {
+                assert!(
+                    matches!(result, Err(ProcessCleanupFailure::Deadline)),
+                    "{result:?}"
+                );
+            } else {
+                assert!(result.is_ok(), "{result:?}");
+            }
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let stat = state(pid);
+                    if stat.is_empty() || stat.starts_with('Z') {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("executor left a running descendant");
+        }
     }
 
     #[tokio::test]
