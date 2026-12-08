@@ -842,14 +842,24 @@ mod tests {
         .exec()
         .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while !pid_file.exists() && std::time::Instant::now() < deadline {
+        let pid: i32 = loop {
+            match std::fs::read_to_string(&pid_file) {
+                Ok(contents) if !contents.trim().is_empty() => {
+                    break contents
+                        .trim()
+                        .parse()
+                        .expect("descendant PID is not an integer");
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("reading descendant PID: {error}"),
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "descendant did not write its PID"
+            );
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        let pid: i32 = std::fs::read_to_string(pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        };
         assert_eq!(active_runtime_processes(&registry), 1);
         terminate_runtime_processes(&registry);
         while active_runtime_processes(&registry) != 0 && std::time::Instant::now() < deadline {
