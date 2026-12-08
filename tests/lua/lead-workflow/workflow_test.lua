@@ -4377,6 +4377,38 @@ do
   relay_completion = original_relay
 end
 
+-- A crash leaves a dispatched run with no terminal result in the journal.
+-- Resuming imports it as history only: the fresh MAG kernel never ran it and
+-- the live registry never holds it, so mag-await answers at once instead of
+-- waiting for a terminal that cannot come.
+do
+  fresh()
+  local session_id, run_id = sessions.current_id(), "mag-run-crashed"
+  local function seeded(from, body, target)
+    lw.receive_msg({ origin = "step", target = target, historical = true,
+      payload = json.encode({ type = "event", from = from, body = body }) })
+  end
+  seeded("sessions", { kind = "sessions.session_start", session_id = session_id, producer_id = "crashed" })
+  seeded("lead-workflow", { kind = "mag.execute", id = run_id, run_id = run_id, run_name = "crashed",
+    principal = "subagent", session_id = session_id }, "mag")
+  seeded("mag", { kind = "mag.run_started", run_id = run_id, run_name = "crashed", principal = "subagent",
+    session_id = session_id, scope = "scope-crashed", observation_seq = 1 })
+  seeded("mag", { kind = "mag.actor_busy", run_id = run_id, observation_seq = 2, id = "hold" })
+  for _, kind in ipairs({ "session_start", "resume_done" }) do
+    lw.receive_msg(make_entry("sessions", { kind = "sessions." .. kind, session_id = session_id,
+      producer_id = "resumed", from_resume = true, from_import = true, resume_id = "resume-crashed" }))
+  end
+  _test.calls_clear()
+
+  invoke_tool("await-crashed", "mag-await", { run_id = run_id })
+  local result = assert(tool_result("await-crashed"), "mag-await answers without a terminal result")
+  assert_eq(result.body.error_code, "await_run_unknown")
+  assert_eq(lw._internals.run_registry:get(run_id), nil, "history does not enter the live registry")
+  assert_eq(next(lw._internals.run_registry.waiter_runs), nil, "nothing is left waiting")
+  assert_eq(find_call(decode_calls(), function(c) return c.target == "mag" end), nil,
+    "the old run is not sent to the fresh kernel")
+end
+
 -- Exercise import admission and retention independently of the live registry.
 do
   local new_fold = function()
