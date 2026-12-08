@@ -220,6 +220,10 @@ local function new(opts, test_hooks)
     -- into state.active_runs by it — overlapping runs track independently,
     -- no "the in-flight run" singleton.
     mag_authority_lost = false,
+
+    -- Gate-held assessments outlive pending compile entries, so each one
+    -- carries the generation it was prepared under; every loss bumps it.
+    mag_authority_generation = 0,
   }
 
   local SOURCE_NAME = "lead-workflow"
@@ -1434,6 +1438,7 @@ local function new(opts, test_hooks)
   end
 
   local function reconcile_mag_authority_loss(reason)
+    state.mag_authority_generation = state.mag_authority_generation + 1
     if state.mag_authority_lost then return 0 end
     state.mag_authority_lost = true
     state.deferred_receipts = {}
@@ -1726,6 +1731,7 @@ local function new(opts, test_hooks)
       deferred_call_id = provenance.owner_run_id and provenance.deferred_reply
         and provenance.invocation.capability_id or nil,
       request_ids = provenance.request_ids,
+      mag_authority_generation = provenance.mag_authority_generation,
     }
 
     local admitted = envelope.checked_emit_as(SOURCE_NAME, "mag", mag.compile_request(load_id, ws, args.file,
@@ -2084,6 +2090,7 @@ local function new(opts, test_hooks)
     local ws, provenance = mag_workspace(firing_id, args, metadata, "mag-apply", direct_principal)
     if not ws then return end
     provenance.creator_policy = creator_policy
+    provenance.mag_authority_generation = state.mag_authority_generation
     local _, source_error
     if args.content ~= nil then
       _, source_error = workspace_store.write_file(ws, args.file, args.content)
@@ -2119,6 +2126,11 @@ local function new(opts, test_hooks)
     call.assessed = nil
     if current_session_id() ~= assessed.pending.session_id then
       emit_tool_result_err(firing_id, "mag-apply: the session that approved this workflow has ended")
+      return
+    end
+    if assessed.pending.mag_authority_generation ~= state.mag_authority_generation then
+      emit_tool_result_err(firing_id,
+        "mag-apply: MAG execution authority was lost after this call was prepared; the workflow was not started")
       return
     end
     local request, pending = call.request, assessed.pending

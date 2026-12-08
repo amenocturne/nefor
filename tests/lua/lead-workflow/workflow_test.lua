@@ -3217,6 +3217,42 @@ do
   assert_eq(lw._internals.run_registry:get(run_id).canonical_body, nil)
 end
 
+-- The gate can hold a safe assessment across MAG delivery loss, even when
+-- the session does not change. That approval must not launch work afterward.
+do
+  fresh()
+  local creator = invocation(sessions.current_id(), "lead")
+  local request = { kind = "lead-workflow.tool.prepare", id = "stale-apply", name = "mag-apply",
+    args = { file = "stale.mag", content = READ_ONLY_MAG }, approval_policy = "Default",
+    caller_id = creator.capability_id, from = creator.actor_id, invocation = creator }
+  lw.receive_msg(make_entry("tool-gate", request))
+  feed_loaded(read_only_modification())
+  local prepared = assert(find_call(decode_calls(), function(c)
+    return c.body.kind == "tool.prepared" and c.body.id == request.id
+  end))
+  assert_eq(prepared.body.decision, "safe")
+  _test.calls_clear()
+
+  feed("engine", { kind = "engine.plugin_delivery_lost", peer = "mag", plugin = "mag", extent = "unknown" })
+  local session_id = sessions.current_id()
+  assert_eq(sessions.current_id(), session_id, "loss does not end the session")
+  _test.calls_clear()
+
+  request.kind = "lead-workflow.tool.invoke"
+  lw.receive_msg(make_entry("tool-gate", request))
+  assert_eq(find_call(decode_calls(), function(c) return c.body.kind == "mag.execute" end), nil,
+    "stale assessed mag-apply must not send mag.execute")
+  assert_eq(assert(tool_result(request.id)).body.error,
+    "mag-apply: MAG execution authority was lost after this call was prepared; the workflow was not started")
+  _test.calls_clear()
+
+  invoke_tool("fresh-apply-after-loss", "mag-apply", { file = "fresh.mag", content = READ_ONLY_MAG })
+  feed_loaded(read_only_modification())
+  assert_eq(gate.answers["fresh-apply-after-loss"].decision, "safe")
+  assert_true(find_call(decode_calls(), function(c) return c.body.kind == "mag.execute" end) ~= nil,
+    "a fresh safe assessment can launch work after loss")
+end
+
 -- MAG authority loss finalizes registry handles and whole requests without
 -- inventing a kernel terminal.
 do
