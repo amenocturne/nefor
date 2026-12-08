@@ -13,7 +13,13 @@ return function(frame)
         end
     else
         -- EOF prevents another append, not delivery of an already buffered row.
-        assert(frame.phase == "live" and frame.position == 2 and frame.row.payload == "disconnected")
+        assert(frame.phase == "live")
+        if frame.position == 2 then
+            assert(frame.row.payload == "disconnected")
+        else
+            assert(frame.position == 3 and frame.row.origin == "controlled-lua")
+            assert(nefor.json.decode(frame.row.payload).body.kind == "fixture.unconfirmed")
+        end
     end
     return false
 end

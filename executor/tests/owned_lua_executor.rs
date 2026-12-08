@@ -2661,7 +2661,11 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             };
             let wrong_id = receipt(PluginName::engine(), 2);
             let wrong_origin = receipt(name("other"), 1);
-            let same_body = envelope(name("controlled-lua"), request["body"]["event"].clone());
+            let same_body = log_delivery(json!({
+                "phase": "live", "position": through + 2,
+                "row": {"ts": Timestamp::now().to_iso8601(), "origin": "controlled-lua",
+                    "payload": envelope(name("controlled-lua"), request["body"]["event"].clone())},
+            }));
             writes
                 .write_all(format!("{wrong_id}\n{wrong_origin}\n{same_body}\n").as_bytes())
                 .await
