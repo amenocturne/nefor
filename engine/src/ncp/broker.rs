@@ -792,6 +792,22 @@ impl ExecutorReplay {
             lag: Default::default(),
         }
     }
+
+    fn report_abandoned_peer_input(&self, reason: &str) {
+        if !self.input.is_empty() {
+            tracing::warn!(
+                reason,
+                peer_batches = self.input.len(),
+                peer_lines = self
+                    .input
+                    .iter()
+                    .map(|(_, _, input)| input.lines.len())
+                    .sum::<usize>(),
+                peer_bytes = self.input_bytes,
+                "broker will not send queued peer input to the Lua executor"
+            );
+        }
+    }
 }
 
 struct ReplayWrite {
@@ -1709,8 +1725,12 @@ impl Broker {
         if let Some(service) = &mut self.classifier {
             service.close();
         }
-        self.accepted_ingress_remaining
-            .get_or_insert_with(|| self.inbound_rx.len());
+        self.accepted_ingress_remaining.get_or_insert_with(|| {
+            if let Some(replay) = &executor.replay {
+                replay.report_abandoned_peer_input("executor_loss");
+            }
+            self.inbound_rx.len()
+        });
         Some(executor)
     }
 
@@ -2156,6 +2176,11 @@ impl Broker {
 
     fn queue_executor_input(&mut self, source: PluginName, lines: Vec<String>) {
         if self.accepted_ingress_remaining.is_some() {
+            tracing::warn!(
+                %source,
+                peer_lines = lines.len(),
+                "broker skipped peer input from the accepted ingress prefix at cutoff"
+            );
             return;
         }
         let Some(replay) = self
@@ -3039,6 +3064,9 @@ impl Broker {
                         ActionDrain::None
                     },
                 };
+                if let Some(replay) = &executor.replay {
+                    replay.report_abandoned_peer_input("shutdown_cutoff");
+                }
                 self.accepted_ingress_remaining = Some(0);
                 use std::sync::atomic::Ordering;
                 self.exit_code_slot.store(request.code, Ordering::SeqCst);

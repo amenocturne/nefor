@@ -1112,6 +1112,13 @@ fn run_owner(
             }
             if matches!(shutdown, VoluntaryShutdown::Idle) {
                 hooks.invoke(&lua, input)?;
+            } else {
+                tracing::warn!(
+                    source = %input.source,
+                    through = input.through,
+                    peer_lines = input.lines.len(),
+                    "Lua executor skipped received peer input at shutdown cutoff"
+                );
             }
             continue;
         }
