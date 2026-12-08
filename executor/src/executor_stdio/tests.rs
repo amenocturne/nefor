@@ -3,7 +3,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::json;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt};
 use tokio::process::Command;
 use tokio::time::timeout;
 
@@ -328,10 +328,11 @@ async fn classification_does_not_occupy_the_ordinary_writer_and_cancel_is_correl
 
     let (writer, peer) = tokio::io::duplex(8192);
     let (requests_tx, requests) = mpsc::channel(2);
+    let (classifications, classify_requests) = mpsc::unbounded_channel();
     let client = AppendClient {
         requests: requests_tx,
         slot: Arc::new(Semaphore::new(1)),
-        classify_slot: Arc::new(Semaphore::new(1)),
+        classifications,
     };
     let (deliveries, mut delivered) = delivery_queue();
     let (send_frames, frames) = mpsc::channel(8);
@@ -400,7 +401,7 @@ async fn classification_does_not_occupy_the_ordinary_writer_and_cancel_is_correl
             drive(
                 connection,
                 Box::pin(writer),
-                requests,
+                (requests, classify_requests),
                 deliveries,
                 frames,
                 true,
@@ -424,10 +425,11 @@ async fn a_stalled_consumer_loses_no_frame_and_replies_still_settle() {
     const FRAMES: usize = 5000;
     let (writer, peer) = tokio::io::duplex(8192);
     let (requests_tx, requests) = mpsc::channel(2);
+    let (classifications, classify_requests) = mpsc::unbounded_channel();
     let client = AppendClient {
         requests: requests_tx,
         slot: Arc::new(Semaphore::new(1)),
-        classify_slot: Arc::new(Semaphore::new(1)),
+        classifications,
     };
     let (deliveries, mut delivered) = delivery_queue();
     // The reader hands over one frame at a time, so every send below waits
@@ -474,7 +476,7 @@ async fn a_stalled_consumer_loses_no_frame_and_replies_still_settle() {
             drive(
                 connection,
                 Box::pin(writer),
-                requests,
+                (requests, classify_requests),
                 deliveries,
                 frames,
                 true,
@@ -483,6 +485,70 @@ async fn a_stalled_consumer_loses_no_frame_and_replies_still_settle() {
             fixture
         );
         assert!(matches!(end, StdioEnd::Read(ReaderEnd::Eof)), "{end:?}");
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_classifications_queue_until_broker_releases_the_slot() {
+    let (to_peer, from_driver) = tokio::io::duplex(4096);
+    let (to_driver, from_peer) = tokio::io::duplex(4096);
+    let (driver, client, _deliveries) = ExecutorStdio::new(Box::pin(from_peer), Box::pin(to_peer));
+    let (ready, ready_rx) = oneshot::channel();
+    let (_boot, boot_rx) = mpsc::channel(1);
+    let (_finished, finished_rx) = oneshot::channel();
+    ready.send(()).unwrap();
+    let mock = async move {
+        let mut lines = tokio::io::BufReader::new(from_driver).lines();
+        let mut to_driver = to_driver;
+        assert_eq!(
+            lines.next_line().await.unwrap().unwrap(),
+            nefor_protocol::executor_boot::ready_line()
+        );
+        let accepted = json!({"type":"event", "from":"engine", "ts":"2026-12-02T00:00:00Z",
+            "body":{"kind":"engine.executor.boot_accepted"}});
+        to_driver
+            .write_all(format!("{accepted}\n").as_bytes())
+            .await
+            .unwrap();
+        let submit = |name: &str| {
+            client
+                .classify(vec![name.into()], Duration::from_secs(5), vec![1])
+                .unwrap()
+        };
+        let (_cancel_first, first) = submit("first");
+        let read = |line: String| serde_json::from_str::<Value>(&line).unwrap();
+        let first_wire = read(lines.next_line().await.unwrap().unwrap());
+        assert_eq!(first_wire["body"]["argv"], json!(["first"]));
+        let (_cancel_second, second) = submit("second");
+        assert!(
+            timeout(Duration::from_millis(50), lines.next_line())
+                .await
+                .is_err(),
+            "second classification was sent while the first was still in flight"
+        );
+        let outcome = |request: Value, status: &str| {
+            let answer = json!({"type":"event", "from":"engine", "ts":"2026-12-02T00:00:00Z",
+                "body":{"kind":classify::OUTCOME, "request_id":request["body"]["request_id"],
+                        "outcome":{"status":status}}});
+            format!("{answer}\n")
+        };
+        to_driver
+            .write_all(outcome(first_wire, "safe").as_bytes())
+            .await
+            .unwrap();
+        let second_wire = read(lines.next_line().await.unwrap().unwrap());
+        assert_eq!(second_wire["body"]["argv"], json!(["second"]));
+        to_driver
+            .write_all(outcome(second_wire, "denied").as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(first.await.unwrap(), ClassificationOutcome::Safe);
+        assert_eq!(second.await.unwrap(), ClassificationOutcome::Denied);
+    };
+    timeout(Duration::from_secs(8), async {
+        tokio::join!(driver.run_config(ready_rx, boot_rx, finished_rx), mock);
     })
     .await
     .unwrap();
