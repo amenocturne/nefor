@@ -282,8 +282,7 @@ function M.identity_spec(name, command)
   local function to_plugin(envs)
     for _, env in ipairs(envs) do
       if env.from ~= name then
-        -- Strip framework-only fields (`replay`, …) when encoding for
-        -- the wire — the protocol parser rejects unknown fields.
+        -- The peer wire accepts only the envelope fields, not wrapper metadata.
         nefor.engine.deliver(name, json.encode({
           type = env.type,
           from = env.from,

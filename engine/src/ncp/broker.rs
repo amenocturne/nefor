@@ -53,7 +53,7 @@ use nefor_protocol::frame::{ConnectionId, ConnectionInbound, ReaderEnd, WriterEn
 pub struct BrokerShared {
     /// In-memory log of every message the engine has seen this run, inbound
     /// (`Origin::Plugin`) and outbound (`Origin::Step`), in routing order.
-    /// Passed to the Lua dispatch hook as `current_log`.
+    /// The detached executor reads ordered ranges to drive Lua dispatch.
     pub event_log: Vec<LogEntry>,
     replay_declared: bool,
     /// Unbounded sender onto each connected plugin's writer queue, keyed by
@@ -969,10 +969,7 @@ impl Broker {
         self.pending_engine_envelopes.push(entry);
     }
 
-    /// Drain `pending_engine_envelopes` into the shared event log, then
-    /// invoke dispatch on the appended tail. No-op when the queue is
-    /// empty. Called both from the main loop tick and synchronously from
-    /// `handle_exit` so the process fact reaches Lua before any shutdown it requests.
+    /// Append queued engine facts to the shared log for the executor to read.
     fn drain_engine_envelopes(&mut self) {
         if self.pending_engine_envelopes.is_empty() {
             return;
@@ -985,10 +982,6 @@ impl Broker {
                 guard.event_log.push(entry.clone());
             }
         }
-
-        // Use the shared drain so wrapper `to_plugin` callbacks fire on the
-        // synthetic engine envelope (and any envelopes they publish in
-        // turn).
     }
 
     /// Clone a handle the caller can hold to request shutdown from outside

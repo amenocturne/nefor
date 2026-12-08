@@ -73,10 +73,6 @@
 -- speak the canonical bus shape can omit it entirely and let the default
 -- pass through.
 --
--- ## Replay window
---
--- Wrapper envelopes carry positional session history for that delivery.
---
 -- ## Why `from_plugin` is not a transform
 --
 -- The wrapper owns *publishing* (call send or don't); the framework
@@ -339,8 +335,7 @@ local function default_deliver_for(target, env, entry_target, encoded_cache)
     end
   end
 
-  -- Strip framework-only fields (`replay`, …) when encoding for the
-  -- wire; the protocol parser rejects unknown envelope fields.
+  -- The peer wire accepts only the envelope fields, not wrapper metadata.
   local payload = encoded_cache and encoded_cache[env]
   if payload then
     work_stats.encode_cache_hits = work_stats.encode_cache_hits + 1

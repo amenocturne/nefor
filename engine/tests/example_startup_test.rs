@@ -161,7 +161,7 @@ async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
 }
 
 #[tokio::test]
-async fn example_reports_lead_workflow_capability_loss() {
+async fn example_reports_mag_and_git_worktree_capability_losses() {
     let output = run_example(
         "capability-loss",
         &["--frontend", "cli", "--prompt", "fixture prompt"],

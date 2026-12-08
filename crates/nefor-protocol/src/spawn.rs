@@ -1,10 +1,8 @@
 //! Plugin spawn configuration and registry.
 //!
-//! [`PluginSpec`] captures what `nefor.plugins.spawn { ... }` in `init.lua`
-//! declares: a plugin name and the subprocess command that runs it.
-//!
-//! The engine collects these specs during `init.lua` load and hands them
-//! to the broker when it enters the run phase.
+//! [`PluginSpec`] names a plugin and describes how to start its subprocess.
+//! The Lua executor collects boot registrations and sends them to the broker
+//! before the broker starts the registered peers.
 //!
 //! The runner spawns subprocesses with direct `Command::new(binary)` —
 //! no shell, no env map, no cwd override, and no installation-layout
@@ -71,9 +69,7 @@ pub struct PluginRegistry {
     foreground_owner: Option<PluginName>,
 }
 
-/// Shared handle on the registry. `init.lua` writes to this through the
-/// `nefor.plugins.spawn` binding; the engine drains it after `load_init`
-/// returns.
+/// Shared handle used by plugin registration before handing specs to the runner.
 pub type SharedPluginRegistry = Arc<Mutex<PluginRegistry>>;
 
 impl PluginRegistry {

@@ -14,17 +14,13 @@ autotests = false
 nefor-protocol = { path = "../crates/nefor-protocol", features = ["io"] }
 nefor-launch = { path = "../crates/nefor-launch" }
 tokio = { workspace = true }
-clap = { workspace = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tempfile = "3"
 libc = "0.2"
-tiny_http = "0.12"
 
 [features]
 default = ["private-broker"]
@@ -55,6 +51,7 @@ required-features = ["full-tests"]
 
 [dev-dependencies]
 tempfile = "3"
+tiny_http = "0.12"
 
 [[test]]
 name = "compaction_process"
