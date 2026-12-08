@@ -311,8 +311,7 @@ impl Deliveries {
         Some(line)
     }
 
-    /// True once the transport ended. Frames still queued then are not a
-    /// usable continuation and are not handed to Lua.
+    /// No more frames can arrive. `recv` still yields frames already queued.
     pub fn is_closed(&self) -> bool {
         self.rx.is_closed()
     }
@@ -995,7 +994,6 @@ async fn drive(
     };
     requests.close();
     // Publish closure to the ordered consumer before waking an RPC waiter.
-    // A buffered prefix is not a usable continuation after transport loss.
     drop(deliveries);
     if let Some(mut active) = pending {
         if let PendingReply::Append(_, outcome @ None) = &mut active.reply {

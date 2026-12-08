@@ -805,9 +805,6 @@ fn run_owner(
     let mut drain_prefix: Option<DrainPrefix> = None;
     let mut waiting: Option<(OwnerInput, usize)> = None;
     loop {
-        if deliveries.is_closed() {
-            break;
-        }
         let catch_up = log_is_live(&lua)
             && subscriptions
                 .lock()
@@ -832,10 +829,7 @@ fn run_owner(
             (shutdown, false)
         };
         if let VoluntaryShutdown::Finish(request_id) = shutdown {
-            if !fold_pending(&lua, &callback, rows.len()) {
-                if deliveries.is_closed() {
-                    break;
-                }
+            if !fold_pending(&lua, &callback, rows.len()) && !deliveries.is_closed() {
                 events.emit(&EventName::from(SHUTDOWN), EventPayload::None);
                 return Ok(Some(ShutdownFinished {
                     request_id,
@@ -886,9 +880,6 @@ fn run_owner(
                 () = std::future::ready(()), if callbacks_ready && (ran_task || catch_up) => Some(OwnerInput::Continue),
             }
         });
-        if deliveries.is_closed() {
-            break;
-        }
         let wire = match input {
             Some(OwnerInput::Wire(wire)) => wire,
             Some(OwnerInput::Native(first)) => {
@@ -1495,6 +1486,70 @@ fn log_is_live(lua: &Lua) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn owner_folds_buffered_frames_after_transport_eof() {
+        let scratch = tempfile::tempdir().unwrap();
+        let observed = scratch.path().join("observed");
+        let mut frames = LogFrame::SnapshotEnd { through: 0 }.encode().unwrap() + "\n";
+        for (position, payload) in [(1, "first"), (2, "second")] {
+            let row = serde_json::from_value(serde_json::json!({
+                "ts": "2026-12-02T00:00:00Z", "origin": "fixture", "payload": payload,
+            }))
+            .unwrap();
+            frames.push_str(
+                &LogFrame::Live {
+                    position: std::num::NonZeroUsize::new(position).unwrap(),
+                    row,
+                }
+                .encode()
+                .unwrap(),
+            );
+            frames.push('\n');
+        }
+        let (driver, client, mut deliveries) = ExecutorStdio::new(
+            Box::pin(std::io::Cursor::new(frames.into_bytes())),
+            Box::pin(tokio::io::sink()),
+        );
+        // Force EOF before the Lua owner can take even the first frame.
+        driver.run().await;
+        assert!(deliveries.is_closed());
+        let source = Source::Callback {
+            name: "buffered-eof".into(),
+            source: format!(
+                r#"return function(frame)
+                if frame.phase == "live" then
+                    local out = assert(io.open({:?}, "a"))
+                    out:write(frame.row.payload, "\n")
+                    out:close()
+                end
+                return false
+            end"#,
+                observed.to_str().unwrap()
+            ),
+        };
+        let config = ExecutorConfig {
+            data_dir: DataDir::new(scratch.path().into()),
+            engine_executable: std::env::current_exe().unwrap(),
+            shutdown_grace: Duration::from_secs(1),
+        };
+        assert!(tokio::task::spawn_blocking(move || run_owner(
+            source,
+            config,
+            client,
+            &mut deliveries,
+            None,
+            &RuntimeProcessRegistry::default(),
+        )
+        .map(|result| result.is_none()))
+        .await
+        .unwrap()
+        .unwrap());
+        assert_eq!(
+            std::fs::read_to_string(observed).unwrap(),
+            "first\nsecond\n"
+        );
+    }
 
     #[test]
     fn deferred_turn_observes_shutdown_before_polling_input() -> mlua::Result<()> {
