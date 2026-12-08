@@ -31,11 +31,21 @@ fn run() -> anyhow::Result<i32> {
     let report = broker::take_report_file()?;
     // SAFETY: no runtime or threads have been started.
     unsafe { launch::export_paths(inputs.config, inputs.data) };
-    log::init(&log::resolve(None, inputs.data, |key| env::var(key).ok()))?;
+    let exit_report = env::var_os(nefor_protocol::private_executor::PLUGIN_EXIT_REPORT_ENV);
+    // SAFETY: still single-threaded; this private path is not a child input.
+    unsafe { env::remove_var(nefor_protocol::private_executor::PLUGIN_EXIT_REPORT_ENV) };
+    let log_destination = log::resolve(None, inputs.data, |key| env::var(key).ok());
+    log::init(&log_destination)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    broker::run_command(&runtime, command, report)
+    broker::run_command(
+        &runtime,
+        command,
+        report,
+        &log_destination,
+        exit_report.as_deref().map(Path::new),
+    )
 }
 
 #[cfg(unix)]

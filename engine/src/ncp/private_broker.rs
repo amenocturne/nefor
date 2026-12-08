@@ -87,12 +87,21 @@ pub async fn run(
     name: PluginName,
     command: Vec<String>,
 ) -> RunReport {
+    run_with_diagnostics(shared, name, command).await.0
+}
+
+pub async fn run_with_diagnostics(
+    shared: Arc<Mutex<BrokerShared>>,
+    name: PluginName,
+    command: Vec<String>,
+) -> (RunReport, Vec<(String, &'static str)>) {
     let broker = Broker::new_detached(shared);
     // The config names the classifier command in each request.
     #[cfg(feature = "private-broker")]
     let broker = broker.with_classifier();
     let (code, selected) = broker.requested_exit_code_handle();
     let interrupt = broker.interrupt_handle();
+    let abnormal_exits = broker.abnormal_exits_handle();
     let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
     let running = broker.run_with_config_boot_inheriting_output(name, command, vec![]);
     tokio::pin!(running);
@@ -107,10 +116,14 @@ pub async fn run(
     } else {
         running.await
     };
-    RunReport {
-        requested_status: selected
-            .load(Ordering::SeqCst)
-            .then(|| code.load(Ordering::SeqCst)),
-        stop,
-    }
+    let exits = std::mem::take(&mut *abnormal_exits.lock().unwrap_or_else(|p| p.into_inner()));
+    (
+        RunReport {
+            requested_status: selected
+                .load(Ordering::SeqCst)
+                .then(|| code.load(Ordering::SeqCst)),
+            stop,
+        },
+        exits,
+    )
 }

@@ -2,6 +2,9 @@
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+/// Private path selected by the wrapper for deferred terminal diagnostics.
+pub const PLUGIN_EXIT_REPORT_ENV: &str = "NEFOR_PRIVATE_PLUGIN_EXIT_REPORT";
+
 /// After executor loss the broker gives peers this long to stop on their own.
 const LOSS_TEARDOWN_GRACE_MS: u64 = 2000;
 /// After any cooperative window the broker forces termination and waits at most this long.

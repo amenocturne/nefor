@@ -2,6 +2,7 @@
 use crate::{channel, recovery, Handoff, Session};
 use anyhow::{ensure, Context, Result};
 use nefor_plugin_sdk::MAX_FRAME_BYTES;
+use nefor_protocol::private_executor::PLUGIN_EXIT_REPORT_ENV;
 use std::{
     cell::Cell,
     env,
@@ -9,6 +10,7 @@ use std::{
     fmt,
     fs::OpenOptions,
     future::{ready, Future},
+    io::Write,
     os::unix::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
@@ -195,6 +197,7 @@ fn broker_command(artifacts: &MatchedArtifacts<'_>) -> Command {
         .arg(artifacts.data)
         .arg("--")
         .env_remove(recovery::REPORT_ENV)
+        .env_remove(PLUGIN_EXIT_REPORT_ENV)
         .env_remove(SESSION_REQUEST_ENV)
         .kill_on_drop(true);
     command
@@ -367,7 +370,23 @@ async fn run(frontend: Option<std::process::Command>, plan: &Plan<'_>) -> Result
         Frontend::Headless
     };
 
-    let result = run_engines(&socket_root, plan, &mut frontend, &mut signals).await;
+    let mut plugin_exit_reports = Vec::new();
+    let result = run_engines(
+        &socket_root,
+        plan,
+        &mut frontend,
+        &mut signals,
+        &mut plugin_exit_reports,
+    )
+    .await;
+    let result = close_frontend(frontend, result).await;
+    // The TUI survives generation replacement. Emitting here, rather than
+    // after each broker wait, keeps stderr out of its alternate screen.
+    let _ = std::io::stderr().lock().write_all(&plugin_exit_reports);
+    result
+}
+
+async fn close_frontend(frontend: Frontend, result: Result<()>) -> Result<()> {
     if let Frontend::Running(mut tui, mut input, output, _) = frontend {
         // EOF lets the TUI unwind its terminal guard. Drain stdout while it
         // exits so a full pipe cannot prevent it from reaching that guard.
@@ -424,6 +443,7 @@ async fn run_engines(
     plan: &Plan<'_>,
     frontend: &mut Frontend,
     signals: &mut ShutdownSignals,
+    plugin_exit_reports: &mut Vec<u8>,
 ) -> Result<()> {
     let mut next: Option<Replacement> = None;
     let detached = matches!(
@@ -434,10 +454,13 @@ async fn run_engines(
         let (directory, path) = socket_directory(socket_root, Path::new("/tmp"))?;
         let listener = UnixListener::bind(&path)?;
         let report_path = directory.path().join("executor-status");
+        let plugin_exit_path = directory.path().join("plugin-exits");
         let (mut command, initial_args) = match plan {
             Plan::Matched(artifacts, initial_args) => {
                 let mut command = broker_command(artifacts);
-                command.stdin(matched_report(&report_path)?);
+                command
+                    .stdin(matched_report(&report_path)?)
+                    .env(PLUGIN_EXIT_REPORT_ENV, &plugin_exit_path);
                 (command, initial_args)
             }
             Plan::Existing(engine, channel) => {
@@ -496,6 +519,15 @@ async fn run_engines(
         if result.is_err() {
             if let Err(error) = kill_and_reap(&mut child).await {
                 eprintln!("private engine cleanup: {error:#}");
+            }
+        }
+        if matches!(plan, Plan::Matched(..)) {
+            match std::fs::read(&plugin_exit_path) {
+                Ok(messages) => plugin_exit_reports.extend(messages),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => plugin_exit_reports.extend(
+                    format!("nefor: could not read plugin exit diagnostics: {error}\n").bytes(),
+                ),
             }
         }
         let status = if detached {

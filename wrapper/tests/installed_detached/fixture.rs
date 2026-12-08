@@ -54,6 +54,17 @@ fn main() -> anyhow::Result<()> {
         supervise_matched(artifacts, frontend, &args)?,
         ExitCode::SUCCESS
     );
+    if case == "plugin-exit" {
+        let input = fs::read_to_string(data.join("frontend-input"))?;
+        let frames: Vec<serde_json::Value> = input
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["boot"], "initial");
+        assert!(frames[1]["executor_lost"].is_object());
+        return Ok(());
+    }
     let boots = fs::read_to_string(data.join("boots"))?;
     let [first, second]: [&str; 2] = boots
         .lines()

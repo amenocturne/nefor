@@ -4,6 +4,7 @@ use std::{
     fs::File,
     io::{self, Write},
     os::fd::{AsFd, AsRawFd},
+    path::Path,
     sync::{Arc, Mutex},
 };
 
@@ -14,21 +15,47 @@ use nefor::ncp::{
     transport::ExitOutcome,
     BrokerShared,
 };
+use nefor_launch::log::LogDestination;
 use nefor_protocol::PluginName;
 
 pub(super) fn run_command(
     runtime: &tokio::runtime::Runtime,
     command: Vec<String>,
     output: File,
+    log_destination: &LogDestination,
+    exit_report: Option<&Path>,
 ) -> Result<i32> {
-    shared_report(
-        runtime.block_on(private_broker::run(
-            Arc::new(Mutex::new(BrokerShared::new())),
-            PluginName::new("config-lua")?,
-            command,
-        )),
-        output,
-    )
+    let (report, abnormal_exits) = runtime.block_on(private_broker::run_with_diagnostics(
+        Arc::new(Mutex::new(BrokerShared::new())),
+        PluginName::new("config-lua")?,
+        command,
+    ));
+    if let Err(error) = publish_abnormal_exits(&abnormal_exits, log_destination, exit_report) {
+        tracing::error!(%error, "could not publish plugin exit diagnostics");
+    }
+    shared_report(report, output)
+}
+
+fn publish_abnormal_exits(
+    exits: &[(String, &'static str)],
+    log_destination: &LogDestination,
+    report: Option<&Path>,
+) -> io::Result<()> {
+    if exits.is_empty() {
+        return Ok(());
+    }
+    let mut messages = Vec::new();
+    for (name, code) in exits {
+        writeln!(
+            messages,
+            "nefor: plugin '{name}' exited abnormally ({code}); see {log_destination} for details"
+        )?;
+    }
+    match report {
+        Some(path) => std::fs::write(path, messages),
+        // No separately owned frontend in a headless launch.
+        None => io::stderr().lock().write_all(&messages),
+    }
 }
 
 pub(super) fn shared_report(report: private_broker::RunReport, mut output: File) -> Result<i32> {

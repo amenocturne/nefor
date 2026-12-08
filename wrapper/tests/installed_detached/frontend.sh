@@ -6,6 +6,9 @@ while IFS= read -r line; do
     printf '%s\n' "$line" >> "$1/frontend-input"
     case "$line" in
         *'"executor_lost"'*)
+            # The Lua-local connector makes the drain unproven in this case.
+            # Close the frontend rather than request unsupported recovery.
+            if [ "$FIXTURE_CASE" = plugin-exit ]; then break; fi
             printf '%s\n' "$line" | "$2" -ce '
                 .executor_lost as $lost
                 | select($lost.can_recover and $lost.status == {
@@ -18,3 +21,4 @@ while IFS= read -r line; do
         *) printf '%s\n' '{"fixture_received":true}' ;;
     esac
 done
+printf 'fixture terminal exited its display loop\n' >&2
