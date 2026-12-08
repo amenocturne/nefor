@@ -23,12 +23,24 @@
 -- launch waits for the live Git instruction scope before activating the
 -- session or admitting a prompt.
 
+local EXAMPLE_ROOT = NEFOR_CONFIG_DIR or "."
+local argv = nefor.runtime.argv
+
+-- The wrapper reserves bare --help on the run argv from terminal startup.
+-- This is config help, independent of the wrapper's own `nefor --help`.
+for _, arg in ipairs(argv) do
+  if arg == "--help" then
+    io.stdout:write(dofile(EXAMPLE_ROOT .. "/config/usage.lua"))
+    io.stdout:flush()
+    os.exit(0)
+  end
+end
+
 -- Package preparation is a one-shot launch that installs packages and exits.
-local prepare_packages = #nefor.runtime.argv == 1 and nefor.runtime.argv[1] == "--prepare-packages"
+local prepare_packages = #argv == 1 and argv[1] == "--prepare-packages"
 
 local startup
 local lead_workflow
-local EXAMPLE_ROOT = NEFOR_CONFIG_DIR or "."
 
 -- Where packages come from (config/packages.lua). A package listed here is
 -- installed from that local directory, as it is, instead of its pinned
@@ -202,7 +214,6 @@ end
 -- Resolve the Nefor runtime and command classifier (config/packages.lua).
 local host = dofile(EXAMPLE_ROOT .. "/config/package_host.lua")
 local specs = dofile(EXAMPLE_ROOT .. "/config/packages.lua")(PACKAGE_CHECKOUTS)
-local argv = nefor.runtime.argv
 
 -- The engine and the nefor package run at the same commit: the pinned one,
 -- or a local checkout's own.
@@ -278,11 +289,6 @@ if argv[1] == "--channel" then
 end
 local options, parse_err = startup_args.parse(argv)
 if parse_err then return stop_startup(parse_err) end
-if options.help then
-  io.stdout:write(startup_args.usage)
-  io.stdout:flush()
-  os.exit(0)
-end
 startup = options
 local replacement_request_id
 if startup.frontend == "tui" then

@@ -26,7 +26,6 @@ do
   local opts, err = startup.parse({ "--frontend", "cli", "--help" })
   assert_eq(err, nil, "help is not an error")
   assert_eq(opts.help, true, "help selects static help")
-  assert_eq(startup.usage:match("^Usage: nefor run") ~= nil, true, "usage names the run command")
 end
 
 do
@@ -78,4 +77,5 @@ assert_error({ "--frontend", "other" }, "invalid frontend: other")
 assert_error({ "--resume", "a", "--session", "b" }, "contradictory session selectors")
 assert_error({ "--resume", "../a" }, "invalid session id")
 assert_error({ "--format", "stream-json" }, "invalid format: stream-json")
+dofile("../tests/lua/nefor-agent/startup_help_test.lua")
 print("example_startup_test: all assertions passed")
