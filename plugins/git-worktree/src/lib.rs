@@ -60,9 +60,15 @@ impl WorktreeError {
 pub fn root(spec: &RootSpec) -> Result<String, WorktreeError> {
     const OP: &str = "root";
     validate_absolute(OP, "directory", &spec.directory)?;
-    // Leave linked-worktree resolution and trust checks to Git, with the
-    // inherited environment and without canonicalizing the input to -C.
-    let output = git_output(OP, &spec.directory, ["rev-parse", "--show-toplevel"])?;
+    // Leave linked-worktree resolution and trust checks to Git, using the
+    // input as supplied. Discovery has no dedicated exit code, so pin the
+    // locale of the diagnostic we match rather than the user's whole Git session.
+    let output = run_git(
+        OP,
+        git_command(&spec.directory, ["rev-parse", "--show-toplevel"])
+            .env("LC_ALL", "C")
+            .env_remove("LANGUAGE"),
+    )?;
     if !output.status.success() {
         if completed_without_repository(&output) {
             return Err(WorktreeError::new(
@@ -89,7 +95,7 @@ pub fn root(spec: &RootSpec) -> Result<String, WorktreeError> {
 
 // Git does not give discovery failure its own exit code. Recognize only its
 // complete, known no-repository diagnostics, not other status-128 failures
-// (unsafe ownership, denied access, corrupt metadata, or translated output).
+// (unsafe ownership, denied access, or corrupt metadata).
 fn completed_without_repository(output: &Output) -> bool {
     if output.status.code() != Some(128) || !output.stdout.is_empty() {
         return false;
@@ -376,18 +382,23 @@ fn git_output<const N: usize>(
     repository: &Path,
     args: [&str; N],
 ) -> Result<Output, WorktreeError> {
-    Command::new("git")
-        .arg("-C")
-        .arg(repository)
-        .args(args)
-        .output()
-        .map_err(|error| {
-            WorktreeError::new(
-                operation,
-                "git-failed",
-                format!("failed to execute git: {error}"),
-            )
-        })
+    run_git(operation, &mut git_command(repository, args))
+}
+
+fn git_command<const N: usize>(repository: &Path, args: [&str; N]) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(repository).args(args);
+    command
+}
+
+fn run_git(operation: &'static str, command: &mut Command) -> Result<Output, WorktreeError> {
+    command.output().map_err(|error| {
+        WorktreeError::new(
+            operation,
+            "git-failed",
+            format!("failed to execute git: {error}"),
+        )
+    })
 }
 
 fn require_success(operation: &'static str, output: Output) -> Result<(), WorktreeError> {
