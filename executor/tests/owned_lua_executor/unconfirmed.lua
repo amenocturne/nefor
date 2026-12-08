@@ -12,10 +12,8 @@ return function(frame)
             assert(reason == "deadline", reason)
         end
     else
-        -- Only the quiet deadline leaves the stream open. After EOF this
-        -- callback must not receive the buffered live row.
-        assert(frame.phase == "live" and frame.position == 1 and frame.row.payload == "deadline")
-        return true
+        -- EOF prevents another append, not delivery of an already buffered row.
+        assert(frame.phase == "live" and frame.position == 2 and frame.row.payload == "disconnected")
     end
     return false
 end

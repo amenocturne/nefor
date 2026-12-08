@@ -1486,7 +1486,7 @@ mod tests {
     async fn owner_folds_buffered_frames_after_transport_eof() {
         let scratch = tempfile::tempdir().unwrap();
         let observed = scratch.path().join("observed");
-        let mut frames = LogFrame::SnapshotEnd { through: 0 }.encode().unwrap() + "\n";
+        let mut frames = LogFrame::SnapshotEnd { through: 0 }.encode();
         for (position, payload) in [(1, "first"), (2, "second")] {
             let row = serde_json::from_value(serde_json::json!({
                 "ts": "2026-12-02T00:00:00Z", "origin": "fixture", "payload": payload,
@@ -1497,10 +1497,8 @@ mod tests {
                     position: std::num::NonZeroUsize::new(position).unwrap(),
                     row,
                 }
-                .encode()
-                .unwrap(),
+                .encode(),
             );
-            frames.push('\n');
         }
         let (driver, client, mut deliveries) = ExecutorStdio::new(
             Box::pin(std::io::Cursor::new(frames.into_bytes())),
