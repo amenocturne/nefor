@@ -14,7 +14,6 @@ use tokio::time::{sleep_until, Instant};
 pub mod matcher;
 
 use matcher::{AppendMatcher, BeginError};
-use nefor_protocol::executor_append::MAX_EXECUTOR_LINE_BYTES;
 use nefor_protocol::executor_append::{AppendOperation, AppendOutcome, RawAppend, UnknownReason};
 use nefor_protocol::executor_boot::{
     LogTailAdmission, LogTailOutcome, LogTailReceipt, LogTailRequest, RegisterOutcome,
@@ -454,7 +453,7 @@ impl ExecutorStdio {
         let config = boot.is_some();
         let connection = ConnectionId::next();
         let (tx, rx) = mpsc::channel(1);
-        let read = read_frames(connection, reader, tx, true, MAX_EXECUTOR_LINE_BYTES);
+        let read = read_frames(connection, reader, tx, true, None);
         let drive = async {
             let mut rx = rx;
             if let Some((mut ready, mut boot_requests)) = boot {
@@ -548,7 +547,7 @@ async fn drive_boot_request(
                 .filter(|receipt| receipt.request_id == id)
                 .ok_or(StdioEnd::BootProtocol)?;
             if matches!(receipt.outcome,
-                SeedOutcome::Seeded { through: actual } | SeedOutcome::Continued { received: actual }
+                SeedOutcome::Seeded { through: actual }
                     if actual != through)
             {
                 return Err(StdioEnd::BootProtocol);
@@ -915,10 +914,7 @@ async fn drive(
                     continue;
                 };
                 let Some(writer) = writer.as_mut() else { break StdioEnd::DeliveryClosed; };
-                let Ok(line) = completion.encode() else {
-                    break StdioEnd::DeliveryClosed;
-                };
-                let mut frame = WriteFrame { line: line + "\n", offset: 0 };
+                let mut frame = WriteFrame { line: completion.encode(), offset: 0 };
                 break match frame.send(writer).await {
                     Ok(()) => StdioEnd::ShutdownFinished,
                     Err(error) => StdioEnd::Write(error),
@@ -965,7 +961,7 @@ async fn drive(
                             }
                         }
                     }
-                    Operation::LocalSpawn(reply) => match begin_runtime_request(&mut last_runtime_id, deadline, nefor_protocol::executor_boot::encode_local_spawn) {
+                    Operation::LocalSpawn(reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |id| Ok(nefor_protocol::executor_boot::encode_local_spawn(id))) {
                         Ok((id, line)) => (line, PendingReply::LocalSpawn(id, reply, None)),
                         Err(_) => { drop(slot); let _ = reply.send(false); continue; }
                     },
@@ -973,19 +969,19 @@ async fn drive(
                         Ok(line) => (line, PendingReply::Append(reply, None)),
                         Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
                     },
-                    Operation::Shutdown(code, reason, grace_ms, finalize_session, reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| ShutdownRequest { request_id, code, reason, grace_ms, finalize_session }.encode()) {
+                    Operation::Shutdown(code, reason, grace_ms, finalize_session, reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| Ok(ShutdownRequest { request_id, code, reason, grace_ms, finalize_session }.encode())) {
                         Ok((id, line)) => (line, PendingReply::Shutdown(id, reply, None)),
                         Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
                     },
-                    Operation::Plugins(reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| PluginsRequest { request_id }.encode()) {
+                    Operation::Plugins(reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| Ok(PluginsRequest { request_id }.encode())) {
                         Ok((id, line)) => (line, PendingReply::Plugins(id, reply, None)),
                         Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
                     },
-                    Operation::LogTail(reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| LogTailRequest { request_id }.encode()) {
+                    Operation::LogTail(reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| Ok(LogTailRequest { request_id }.encode())) {
                         Ok((id, line)) => (line, PendingReply::LogTail(id, reply, None)),
                         Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
                     },
-                    Operation::Deliver(target, delivery, reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| DeliveryRequest { request_id, target, delivery }.encode()) {
+                    Operation::Deliver(target, delivery, reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| Ok(DeliveryRequest { request_id, target, delivery }.encode())) {
                         Ok((id, line)) => (line, PendingReply::Deliver(id, reply, None)),
                         Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
                     },

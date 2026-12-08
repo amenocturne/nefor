@@ -339,54 +339,22 @@ fn run_owner(
         let seed_next = Arc::clone(&next);
         let seed = boot_requests.clone();
         install_seed(&lua, &engine, move |rows| {
-            // A seed larger than one line goes as several frames; the broker
-            // installs it whole when the last one arrives.
-            let frames = SeedRequest::frames(
-                rows,
-                nefor_protocol::executor_append::MAX_EXECUTOR_LINE_BYTES,
-            );
-            let count = frames.len();
-            let mut sent = 0;
-            for (index, rows) in frames.into_iter().enumerate() {
-                sent += rows.len();
-                let more = index + 1 < count;
-                let (reply, result) = oneshot::channel();
-                submit_boot(
-                    &seed,
-                    &seed_next,
-                    "seed",
-                    BootReply::Seed {
-                        through: sent,
-                        reply,
-                    },
-                    |id| {
-                        SeedRequest {
-                            request_id: id,
-                            rows,
-                            more,
-                        }
-                        .encode()
-                    },
-                )?;
-                match result.blocking_recv() {
-                    Ok(SeedOutcome::Continued { .. }) if more => {}
-                    Ok(SeedOutcome::Seeded { .. }) if !more => {}
-                    Ok(SeedOutcome::Unavailable) => {
-                        return Err(mlua::Error::runtime(SEED_UNAVAILABLE))
-                    }
-                    Ok(_) => {
-                        return Err(mlua::Error::runtime(
-                            "seed outcome does not match its frame",
-                        ))
-                    }
-                    Err(_) => {
-                        return Err(mlua::Error::runtime(
-                            "seed outcome unknown: no matching boot receipt",
-                        ))
-                    }
-                }
+            let through = rows.len();
+            let (reply, result) = oneshot::channel();
+            submit_boot(
+                &seed,
+                &seed_next,
+                "seed",
+                BootReply::Seed { through, reply },
+                |request_id| Ok(SeedRequest { request_id, rows }.encode()),
+            )?;
+            match result.blocking_recv() {
+                Ok(SeedOutcome::Seeded { .. }) => Ok(()),
+                Ok(SeedOutcome::Unavailable) => Err(mlua::Error::runtime(SEED_UNAVAILABLE)),
+                Err(_) => Err(mlua::Error::runtime(
+                    "seed outcome unknown: no matching boot receipt",
+                )),
             }
-            Ok(())
         })?;
         let tail = boot_requests.clone();
         let tail_next = Arc::clone(&next);
@@ -428,7 +396,7 @@ fn run_owner(
                 &tail_next,
                 "log-tail attachment",
                 BootReply::LogTail(reply),
-                |id| LogTailRequest { request_id: id }.encode(),
+                |id| Ok(LogTailRequest { request_id: id }.encode()),
             )?;
             result.blocking_recv().map_err(|_| {
                 mlua::Error::runtime(
@@ -444,13 +412,13 @@ fn run_owner(
                 "registration",
                 BootReply::Register(reply),
                 |id| {
-                    RegisterRequest {
+                    Ok(RegisterRequest {
                         request_id: id,
                         name: name.as_str().into(),
                         command,
                         foreground: terminal == nefor_protocol::spawn::TerminalMode::Foreground,
                     }
-                    .encode()
+                    .encode())
                 },
             )?;
             match result.blocking_recv() {
@@ -486,7 +454,7 @@ fn run_owner(
                         next,
                         "local spawn",
                         BootReply::LocalSpawn(reply),
-                        nefor_protocol::executor_boot::encode_local_spawn,
+                        |id| Ok(nefor_protocol::executor_boot::encode_local_spawn(id)),
                     )?;
                     result.blocking_recv().is_ok()
                 } else {

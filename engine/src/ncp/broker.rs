@@ -698,21 +698,14 @@ impl ActionRegistrations {
             line: line.to_owned(),
         };
         let id = entry.scope.id.clone();
-        let frame = match frame.encode() {
-            Ok(frame)
-                if self.ready_bytes.saturating_add(frame.len())
-                    <= nefor_protocol::frame::MAX_LINE_BYTES =>
-            {
-                frame
-            }
-            _ => {
-                // The first matching reply exhausted our bounded buffer. It
-                // stays unknown; a smaller later duplicate cannot replace it.
-                self.incomplete = true;
-                self.pending.retain(|entry| entry.scope.id != id);
-                return;
-            }
-        };
+        let frame = frame.encode();
+        if self.ready_bytes.saturating_add(frame.len()) > nefor_protocol::frame::MAX_LINE_BYTES {
+            // The first matching reply exhausted our bounded buffer. It
+            // stays unknown; a smaller later duplicate cannot replace it.
+            self.incomplete = true;
+            self.pending.retain(|entry| entry.scope.id != id);
+            return;
+        }
         entry.captured = true;
         let peer = entry.name.clone();
         self.ready_bytes += frame.len();
@@ -1256,8 +1249,6 @@ impl Broker {
         let mut lag = LagWatch::default();
         let mut ticks = tokio::time::interval(Duration::from_secs(1));
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // Rows of a seed that spans frames, held until its last frame.
-        let mut seeding: Option<Vec<LogEntry>> = None;
         loop {
             let line = tokio::select! {
                 biased;
@@ -1280,9 +1271,6 @@ impl Broker {
                 },
             };
             if executor_boot::is_ready(&line) {
-                if seeding.is_some() {
-                    return Err(ConfigBootFailure::WrongFrame);
-                }
                 break;
             }
             let local_spawn = executor_boot::decode_local_spawn(&line);
@@ -1317,10 +1305,6 @@ impl Broker {
                 return Err(ConfigBootFailure::WrongFrame);
             }
             last_request = Some(id);
-            // A seed's frames come back to back; nothing else interleaves.
-            if seeding.is_some() && seed.is_none() {
-                return Err(ConfigBootFailure::WrongFrame);
-            }
             let receipt = if local_spawn.is_some() {
                 let executor = self
                     .executor
@@ -1336,21 +1320,13 @@ impl Broker {
                 for row in &mut request.rows {
                     row.historical = true;
                 }
-                let mut rows = seeding.take().unwrap_or_default();
-                rows.append(&mut request.rows);
-                let outcome = if request.more {
-                    let received = rows.len();
-                    seeding = Some(rows);
-                    SeedOutcome::Continued { received }
-                } else {
-                    let mut guard = lock_shared(&self.shared);
-                    if seed_empty_log(&mut guard.event_log, rows) {
-                        SeedOutcome::Seeded {
-                            through: guard.event_log.len(),
-                        }
-                    } else {
-                        SeedOutcome::Unavailable
+                let mut guard = lock_shared(&self.shared);
+                let outcome = if seed_empty_log(&mut guard.event_log, request.rows) {
+                    SeedOutcome::Seeded {
+                        through: guard.event_log.len(),
                     }
+                } else {
+                    SeedOutcome::Unavailable
                 };
                 SeedReceipt {
                     request_id: id,
@@ -1589,7 +1565,7 @@ impl Broker {
                 return;
             }
             let line = match state.actions.take_terminal() {
-                Some(line) => Ok(line),
+                Some(line) => line,
                 None if !state.drain_incomplete() && state.actions.pending.is_empty() => {
                     if finalize_session {
                         *actions = ActionDrain::FinalizeOffered {
@@ -1640,13 +1616,6 @@ impl Broker {
                 }
             };
             (frame.encode(), Some(frame))
-        };
-        let line = match line {
-            Ok(line) => line,
-            Err(error) => {
-                self.stop_replay(error.kind());
-                return;
-            }
         };
         let (credit, flushed) = oneshot::channel();
         if executor
@@ -2379,22 +2348,19 @@ impl Broker {
             } else {
                 LogTailAdmission::InvalidRequest
             };
-            if let Ok(line) = (LogTailOutcome {
+            let line = LogTailOutcome {
                 request_id,
                 admission,
-            })
-            .encode()
-            {
-                let _ = executor.writer.send(ConnectionOutbound::Send(line));
             }
+            .encode();
+            let _ = executor.writer.send(ConnectionOutbound::Send(line));
             return;
         }
         if kind == PLUGINS {
             if live && PluginsRequest::decode(line).is_some() {
                 let names = BrokerOps::new(Arc::clone(&self.shared)).plugins();
-                if let Ok(line) = (PluginsResponse { request_id, names }).encode() {
-                    let _ = executor.writer.send(ConnectionOutbound::Send(line));
-                }
+                let line = PluginsResponse { request_id, names }.encode();
+                let _ = executor.writer.send(ConnectionOutbound::Send(line));
             }
             return;
         }
@@ -2443,16 +2409,14 @@ impl Broker {
         request_id: NonZeroU64,
         admission: DeliveryAdmission,
     ) {
-        if let Ok(line) = (DeliveryResponse {
+        let line = DeliveryResponse {
             request_id,
             admission,
-        })
-        .encode()
-        {
-            // This response reports local admission only. A lost response
-            // never retracts the enqueue or causes another delivery.
-            let _ = executor.writer.send(ConnectionOutbound::Send(line));
         }
+        .encode();
+        // This response reports local admission only. A lost response
+        // never retracts the enqueue or causes another delivery.
+        let _ = executor.writer.send(ConnectionOutbound::Send(line));
     }
 
     fn handle_action_settlement(
@@ -2541,16 +2505,13 @@ impl Broker {
                     json!({"kind": "rejected", "reason": "forward_refused"})
                 }
             };
-            if !nefor_protocol::executor_append::executor_line(append_receipt(
-                request_id, ts, outcome,
-            ))
-            .ok()
-            .is_some_and(|receipt| {
-                executor
-                    .writer
-                    .send(ConnectionOutbound::Send(receipt))
-                    .is_ok()
-            }) {
+            if executor
+                .writer
+                .send(ConnectionOutbound::Send(
+                    append_receipt(request_id, ts, outcome) + "\n",
+                ))
+                .is_err()
+            {
                 state.settlement_incomplete = true;
             }
             return;
@@ -2614,14 +2575,12 @@ impl Broker {
         } else {
             json!({"kind": "rejected", "reason": "declined"})
         };
-        if !nefor_protocol::executor_append::executor_line(append_receipt(request_id, ts, outcome))
-            .ok()
-            .is_some_and(|receipt| {
-                executor
-                    .writer
-                    .send(ConnectionOutbound::Send(receipt))
-                    .is_ok()
-            })
+        if executor
+            .writer
+            .send(ConnectionOutbound::Send(
+                append_receipt(request_id, ts, outcome) + "\n",
+            ))
+            .is_err()
         {
             state.settlement_incomplete = true;
         }
@@ -2660,13 +2619,11 @@ impl Broker {
         let Ok(receipt_through) = usize::try_from(position.get()) else {
             return;
         };
-        let Ok(receipt) = nefor_protocol::executor_append::executor_line(append_receipt(
+        let receipt = append_receipt(
             request_id,
             Timestamp::now(),
             json!({"kind": "drain_receipt_consumed"}),
-        )) else {
-            return;
-        };
+        ) + "\n";
         executor.last_append_id = Some(request_id);
         if executor
             .writer
@@ -2739,13 +2696,11 @@ impl Broker {
         ) else {
             return;
         };
-        let Ok(receipt) = nefor_protocol::executor_append::executor_line(append_receipt(
+        let receipt = append_receipt(
             request_id,
             ts,
             json!({"kind": "action_recorded", "range": range}),
-        )) else {
-            return;
-        };
+        ) + "\n";
         if Instant::now() >= deadline {
             return;
         }
@@ -3028,16 +2983,14 @@ impl Broker {
         admission: ShutdownAdmission,
     ) {
         if let Some(executor) = self.executor.as_ref().filter(|exec| exec.connection == id) {
-            if let Ok(line) = (ShutdownResponse {
+            let line = ShutdownResponse {
                 request_id,
                 admission,
-            })
-            .encode()
-            {
-                // The response is private, not a journal row, and is queued ahead
-                // of Close. Losing it never replays or rolls back the request.
-                let _ = executor.writer.send(ConnectionOutbound::Send(line));
             }
+            .encode();
+            // The response is private, not a journal row, and is queued ahead
+            // of Close. Losing it never replays or rolls back the request.
+            let _ = executor.writer.send(ConnectionOutbound::Send(line));
         }
     }
 
@@ -3917,7 +3870,7 @@ mod tests {
             broker.handle_executor_runtime(
                 connection,
                 request.request_id,
-                &request.encode().unwrap(),
+                &request.encode(),
                 DELIVER,
             );
         };

@@ -203,6 +203,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                 Some("example-agent") => example_agent(false).await,
                 Some("example-agent-tui") => example_agent(true).await,
                 Some("wrapper-status-fixture") => example_agent::wrapper_status_fixture().await,
+                Some("large-seed") => large_seed_witness().await,
                 Some("owned-config-child") => config_child().await,
                 Some("owned-config-peer") => {
                     let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
@@ -236,8 +237,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                         timeout(TEST_LIMIT, config_boot(mode)).await.unwrap_or_else(|_| panic!("config boot ({mode}) did not settle"));
                         println!("ok: owned config boot ({mode})");
                     }
-                    timeout(TEST_LIMIT, seed_frames()).await.expect("framed seed did not settle");
-                    println!("ok: a seed larger than one executor line spans frames and lands whole");
+                    large_seed_witness().await;
                     for mode in ["tail-eof"] {
                         timeout(TEST_LIMIT, missing_tail_receipt(mode)).await.expect("attachment did not settle");
                         println!("ok: {mode} leaves attachment unknown, with no retry or readiness");
@@ -1998,14 +1998,21 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
     const BEFORE: &str = r#"{"body":{"kind":"fixture.before"}}"#;
     const AFTER: &str = r#"{"body":{"kind":"fixture.after"}}"#;
 
-    async fn seed_frames() {
+    async fn large_seed_witness() {
+        timeout(TEST_LIMIT, large_seed())
+            .await
+            .expect("large seed did not settle");
+        println!("ok: a large seed lands whole");
+    }
+
+    async fn large_seed() {
         let shared = Arc::new(Mutex::new(BrokerShared::new()));
         let broker = Broker::new_detached(Arc::clone(&shared));
         let dir = tempfile::tempdir().unwrap();
         let mut executor = argv("owned-config-child");
         executor.extend([
             dir.path().display().to_string(),
-            "seed-frames".into(),
+            "large-seed".into(),
             std::env::current_dir()
                 .unwrap()
                 .canonicalize()
@@ -2016,7 +2023,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         let shutdown = broker.shutdown_handle();
         let run = broker.run_with_config_boot(name("config-lua"), executor, vec![]);
         let witness = async {
-            while !dir.path().join("seed-frames").exists() {
+            while !dir.path().join("large-seed").exists() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
             shutdown.shutdown(1000).await;
@@ -2046,8 +2053,9 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                 .collect::<Vec<_>>(),
             b"1234567"
         );
-        let bytes: usize = seeded.iter().map(|row| row.payload.len()).sum();
-        assert!(bytes > nefor_protocol::executor_append::MAX_EXECUTOR_LINE_BYTES);
+        for row in seeded {
+            assert_eq!(row.payload.len(), 15 * 1024 * 1024 + 1);
+        }
     }
 
     async fn config_boot(mode: &str) {

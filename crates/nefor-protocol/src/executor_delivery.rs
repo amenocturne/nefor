@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
-    executor_append::{executor_line, UnknownReason},
+    executor_append::UnknownReason,
     frame::{admit_frame, AdmissionError},
 };
 
@@ -109,14 +109,14 @@ pub struct DeliveryRequest {
 }
 
 impl DeliveryRequest {
-    pub fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> String {
         let body = Map::from_iter([
             ("kind".into(), DELIVER.into()),
             ("request_id".into(), self.request_id.get().into()),
             ("target".into(), self.target.as_str().into()),
             ("delivery".into(), serde_json::json!(&self.delivery)),
         ]);
-        executor_line(PluginOutgoing::event(body).to_line())
+        PluginOutgoing::event(body).to_line() + "\n"
     }
 
     pub fn decode(line: &str) -> Option<Self> {
@@ -153,13 +153,13 @@ pub struct DeliveryResponse {
 }
 
 impl DeliveryResponse {
-    pub fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> String {
         let body = Map::from_iter([
             ("kind".into(), DELIVERY_OUTCOME.into()),
             ("request_id".into(), self.request_id.get().into()),
             ("admission".into(), serde_json::json!(&self.admission)),
         ]);
-        executor_line(Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line())
+        Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line() + "\n"
     }
 
     pub fn decode(line: &str) -> Option<Self> {
@@ -244,12 +244,12 @@ pub enum ActionDrainFrame {
 }
 
 impl ActionDrainFrame {
-    pub fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> String {
         let body = Map::from_iter([
             ("kind".into(), ACTION_DRAIN.into()),
             ("drain".into(), serde_json::json!(self)),
         ]);
-        executor_line(Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line())
+        Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line() + "\n"
     }
 
     pub fn decode(line: &str) -> Option<Self> {

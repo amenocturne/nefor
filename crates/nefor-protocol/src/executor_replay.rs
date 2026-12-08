@@ -9,8 +9,6 @@ use serde_json::Map;
 
 use crate::event_log::LogEntry;
 
-use crate::{executor_append::executor_line, frame::AdmissionError};
-
 pub const EXECUTOR_LOG: &str = "engine.executor.log";
 pub const PEER_INPUT: &str = "engine.executor.peer_input";
 
@@ -24,18 +22,17 @@ pub struct PeerInput {
 }
 
 impl PeerInput {
-    pub fn encode(&self) -> Result<String, AdmissionError> {
-        executor_line(
-            Envelope::event(
-                PluginName::engine(),
-                Timestamp::now(),
-                Map::from_iter([
-                    ("kind".into(), PEER_INPUT.into()),
-                    ("input".into(), serde_json::json!(self)),
-                ]),
-            )
-            .to_line(),
+    pub fn encode(&self) -> String {
+        Envelope::event(
+            PluginName::engine(),
+            Timestamp::now(),
+            Map::from_iter([
+                ("kind".into(), PEER_INPUT.into()),
+                ("input".into(), serde_json::json!(self)),
+            ]),
         )
+        .to_line()
+            + "\n"
     }
 
     pub fn decode(line: &str) -> Option<Self> {
@@ -109,7 +106,7 @@ struct LogBodyIn {
 }
 
 impl LogFrame {
-    pub fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> String {
         let line = LogLine {
             message: "event",
             from: "engine",
@@ -120,7 +117,7 @@ impl LogFrame {
             },
         };
         // LogFrame only contains JSON primitives, structs and strings.
-        executor_line(serde_json::to_string(&line).unwrap_or_else(|_| String::from("{}")))
+        serde_json::to_string(&line).unwrap_or_else(|_| String::from("{}")) + "\n"
     }
 
     pub fn decode(line: &str) -> Option<Self> {

@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use nefor_protocol::executor_append::MAX_EXECUTOR_LINE_BYTES;
 use nefor_protocol::executor_lag::{LagStep, LagWatch, REPORT_AFTER};
 use nefor_protocol::frame::{
     read_frames, BoxedReader, ConnectionId, ConnectionInbound, WriterEnd, MAX_LINE_BYTES,
@@ -53,7 +52,7 @@ pub async fn run_reader(
     reader: Pin<Box<dyn AsyncRead + Send + Unpin>>,
     tx: mpsc::Sender<(ConnectionId, ConnectionInbound)>,
 ) {
-    read_frames(id, reader, tx, false, MAX_LINE_BYTES).await;
+    read_frames(id, reader, tx, false, Some(MAX_LINE_BYTES)).await;
 }
 
 pub(super) async fn run_framed_reader(
@@ -61,7 +60,7 @@ pub(super) async fn run_framed_reader(
     reader: BoxedReader,
     tx: mpsc::Sender<(ConnectionId, ConnectionInbound)>,
 ) {
-    read_frames(id, reader, tx, true, MAX_EXECUTOR_LINE_BYTES).await;
+    read_frames(id, reader, tx, true, None).await;
 }
 
 /// Write queued lines in FIFO order, then close after a `Close` or when the

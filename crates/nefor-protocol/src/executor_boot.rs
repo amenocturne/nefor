@@ -7,60 +7,21 @@ use serde_json::{Map, Value};
 
 use crate::event_log::LogEntry;
 
-use crate::{executor_append::executor_line, frame::AdmissionError};
-
 pub const SEED_LOG: &str = "engine.executor.seed_log";
 pub const SEED_OUTCOME: &str = "engine.executor.seed_outcome";
 
-/// One frame of a seed. A seed larger than one line spans several frames,
-/// each its own request; `more` says another frame follows. The broker
-/// installs the rows only when the last frame arrives, so the seed is still
-/// one opening of an empty log.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeedRequest {
     pub request_id: NonZeroU64,
     pub rows: Vec<LogEntry>,
-    pub more: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SeedOutcome {
-    /// A frame with `more` was taken; `received` rows are held so far.
-    Continued {
-        received: usize,
-    },
-    Seeded {
-        through: usize,
-    },
+    Seeded { through: usize },
     Unavailable,
-}
-
-/// Bytes a seed frame adds around its rows, with room for the request id.
-pub const SEED_FRAME_OVERHEAD: usize = 256;
-
-impl SeedRequest {
-    /// Split rows into seed frames, each within `limit` bytes once encoded.
-    /// A single row that alone exceeds the limit still gets a frame, which
-    /// the line limit then refuses with its own error.
-    pub fn frames(rows: Vec<LogEntry>, limit: usize) -> Vec<Vec<LogEntry>> {
-        let budget = limit.saturating_sub(SEED_FRAME_OVERHEAD);
-        let mut frames = vec![Vec::new()];
-        let mut bytes = 0;
-        for row in rows {
-            // The comma between rows is counted with each row.
-            let size = serde_json::to_string(&row).map_or(0, |encoded| encoded.len()) + 1;
-            let current = frames.last_mut().expect("frames is never empty");
-            if !current.is_empty() && bytes + size > budget {
-                frames.push(Vec::new());
-                bytes = 0;
-            }
-            frames.last_mut().expect("frames is never empty").push(row);
-            bytes += size;
-        }
-        frames
-    }
 }
 
 pub const SEED_UNAVAILABLE: &str = "cannot seed a nonempty log";
@@ -79,7 +40,6 @@ struct SeedBody<'a> {
     kind: &'static str,
     request_id: NonZeroU64,
     rows: &'a [LogEntry],
-    more: bool,
 }
 
 #[derive(Deserialize)]
@@ -96,21 +56,19 @@ struct SeedBodyIn {
     kind: String,
     request_id: NonZeroU64,
     rows: Vec<LogEntry>,
-    more: bool,
 }
 
 impl SeedRequest {
-    pub fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> String {
         let line = SeedLine {
             message: "event",
             body: SeedBody {
                 kind: SEED_LOG,
                 request_id: self.request_id,
                 rows: &self.rows,
-                more: self.more,
             },
         };
-        executor_line(serde_json::to_string(&line).unwrap_or_else(|_| String::from("{}")))
+        serde_json::to_string(&line).unwrap_or_else(|_| String::from("{}")) + "\n"
     }
 
     pub fn decode(line: &str) -> Option<Self> {
@@ -118,7 +76,6 @@ impl SeedRequest {
         (parsed.message == "event" && parsed.body.kind == SEED_LOG).then_some(Self {
             request_id: parsed.body.request_id,
             rows: parsed.body.rows,
-            more: parsed.body.more,
         })
     }
 }
@@ -174,7 +131,7 @@ pub enum RegisterOutcome {
 }
 
 impl RegisterRequest {
-    pub fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> String {
         let mut frame = body(REGISTER_PEER);
         frame.insert("request_id".into(), self.request_id.get().into());
         frame.insert("name".into(), self.name.as_str().into());
@@ -182,7 +139,7 @@ impl RegisterRequest {
         if self.foreground {
             frame.insert("foreground".into(), true.into());
         }
-        executor_line(PluginOutgoing::event(frame).to_line())
+        PluginOutgoing::event(frame).to_line() + "\n"
     }
 
     pub fn decode(line: &str) -> Option<Self> {
@@ -231,10 +188,10 @@ pub const LOCAL_SPAWN_ACK: &str = "engine.executor.local_spawn_ack";
 
 // The request carries no command or child identity. The broker only latches
 // uncertainty before the executor is allowed to create a local process.
-pub fn encode_local_spawn(id: NonZeroU64) -> Result<String, AdmissionError> {
+pub fn encode_local_spawn(id: NonZeroU64) -> String {
     let mut frame = body(LOCAL_SPAWN);
     frame.insert("request_id".into(), id.get().into());
-    executor_line(PluginOutgoing::event(frame).to_line())
+    PluginOutgoing::event(frame).to_line() + "\n"
 }
 
 pub fn decode_local_spawn(line: &str) -> Option<NonZeroU64> {
@@ -278,10 +235,10 @@ pub struct LogTailRequest {
 }
 
 impl LogTailRequest {
-    pub fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> String {
         let mut frame = body(LOG_TAIL);
         frame.insert("request_id".into(), self.request_id.get().into());
-        executor_line(PluginOutgoing::event(frame).to_line())
+        PluginOutgoing::event(frame).to_line() + "\n"
     }
 
     pub fn decode(line: &str) -> Option<Self> {
@@ -343,11 +300,11 @@ pub struct LogTailOutcome {
 }
 
 impl LogTailOutcome {
-    pub fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> String {
         let mut frame = body(LOG_TAIL_OUTCOME);
         frame.insert("request_id".into(), self.request_id.get().into());
         frame.insert("admission".into(), serde_json::json!(&self.admission));
-        executor_line(Envelope::event(PluginName::engine(), Timestamp::now(), frame).to_line())
+        Envelope::event(PluginName::engine(), Timestamp::now(), frame).to_line() + "\n"
     }
 
     pub fn decode(line: &str) -> Option<Self> {
@@ -391,46 +348,4 @@ pub fn accepted_line() -> String {
 pub fn is_accepted(line: &str) -> bool {
     Envelope::parse_line(line)
         .is_ok_and(|msg| msg.from == PluginName::engine() && matches(msg.body, BOOT_ACCEPTED))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::event_log::Origin;
-
-    fn row(payload: &str) -> LogEntry {
-        LogEntry {
-            ts: Timestamp::now().to_iso8601(),
-            origin: Origin::Step,
-            historical: false,
-            target: None,
-            payload: payload.into(),
-        }
-    }
-
-    #[test]
-    fn seed_frames_stay_within_the_limit_and_keep_row_order() {
-        let rows: Vec<_> = (0..10)
-            .map(|i| row(&format!("{i}{}", "x".repeat(900))))
-            .collect();
-        let limit = 3000;
-        let frames = SeedRequest::frames(rows, limit);
-        assert!(frames.len() > 1);
-        let mut order = Vec::new();
-        for (index, rows) in frames.into_iter().enumerate() {
-            order.extend(rows.iter().map(|row| row.payload.as_bytes()[0]));
-            let line = SeedRequest {
-                request_id: NonZeroU64::MIN,
-                rows,
-                more: true,
-            }
-            .encode()
-            .unwrap();
-            assert!(line.len() <= limit, "frame {index} is {} bytes", line.len());
-            let decoded = SeedRequest::decode(&line).unwrap();
-            assert!(decoded.more);
-        }
-        assert_eq!(order, b"0123456789");
-        assert_eq!(SeedRequest::frames(Vec::new(), limit).len(), 1);
-    }
 }

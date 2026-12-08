@@ -60,7 +60,7 @@ mod io {
     use std::pin::Pin;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use tokio::io::{AsyncRead, AsyncWrite, BufReader};
+    use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, BufReader};
     use tokio::sync::mpsc;
 
     /// A boxed `AsyncRead + Send + Unpin` read half of a connection.
@@ -117,22 +117,24 @@ mod io {
         LineTooLong,
     }
 
-    /// Read LF-delimited UTF-8 frames of at most `limit` bytes, forwarding each
+    /// Read LF-delimited UTF-8 frames with an optional byte limit, forwarding each
     /// non-empty line and finally the reason the reader stopped.
     pub async fn read_frames<I: Copy>(
         id: I,
         reader: BoxedReader,
         tx: mpsc::Sender<(I, ConnectionInbound)>,
         require_lf: bool,
-        limit: usize,
+        limit: Option<usize>,
     ) {
         let mut buf = BufReader::with_capacity(64 * 1024, reader);
         let mut line = String::new();
         loop {
             line.clear();
-            // Use a manual read-line with a byte cap so a pathological giant
-            // line doesn't balloon memory. read_line() has no built-in cap.
-            let end = match read_line_capped(&mut buf, &mut line, limit).await {
+            let read = match limit {
+                Some(limit) => read_line_capped(&mut buf, &mut line, limit).await,
+                None => buf.read_line(&mut line).await.map(ReadLine::Ok),
+            };
+            let end = match read {
                 Ok(ReadLine::Ok(n)) => {
                     if n == 0 || (require_lf && !line.ends_with('\n')) {
                         ReaderEnd::Eof
@@ -179,8 +181,6 @@ mod io {
         out: &mut String,
         max: usize,
     ) -> std::io::Result<ReadLine> {
-        use tokio::io::AsyncBufReadExt;
-
         // Inspect the BufReader's bounded chunks before copying them. `read_until`
         // only checks the cap after it has allocated the complete line, which lets
         // an unterminated peer-controlled frame grow without bound.

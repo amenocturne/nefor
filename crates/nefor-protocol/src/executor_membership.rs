@@ -5,8 +5,6 @@ use crate::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::{executor_append::executor_line, frame::AdmissionError};
-
 pub const PLUGINS: &str = "engine.executor.plugins";
 pub const PLUGINS_OUTCOME: &str = "engine.executor.plugins_outcome";
 
@@ -17,12 +15,12 @@ pub struct PluginsRequest {
 }
 
 impl PluginsRequest {
-    pub fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> String {
         let body = Map::from_iter([
             ("kind".into(), PLUGINS.into()),
             ("request_id".into(), self.request_id.get().into()),
         ]);
-        executor_line(PluginOutgoing::event(body).to_line())
+        PluginOutgoing::event(body).to_line() + "\n"
     }
 
     pub fn decode(line: &str) -> Option<Self> {
@@ -44,13 +42,13 @@ pub struct PluginsResponse {
 }
 
 impl PluginsResponse {
-    pub fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> String {
         let body = Map::from_iter([
             ("kind".into(), PLUGINS_OUTCOME.into()),
             ("request_id".into(), self.request_id.get().into()),
             ("names".into(), serde_json::json!(&self.names)),
         ]);
-        executor_line(Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line())
+        Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line() + "\n"
     }
 
     pub fn decode(line: &str) -> Option<Self> {

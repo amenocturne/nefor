@@ -5,8 +5,6 @@ use crate::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::{executor_append::executor_line, frame::AdmissionError};
-
 pub const SHUTDOWN: &str = "engine.executor.shutdown";
 pub const SHUTDOWN_OUTCOME: &str = "engine.executor.shutdown_outcome";
 
@@ -22,7 +20,7 @@ pub struct ShutdownRequest {
 }
 
 impl ShutdownRequest {
-    pub fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> String {
         let mut body = Map::from_iter([
             ("kind".into(), SHUTDOWN.into()),
             ("request_id".into(), self.request_id.get().into()),
@@ -33,7 +31,7 @@ impl ShutdownRequest {
         if self.finalize_session {
             body.insert("finalize_session".into(), true.into());
         }
-        executor_line(PluginOutgoing::event(body).to_line())
+        PluginOutgoing::event(body).to_line() + "\n"
     }
 
     pub fn decode(line: &str) -> Option<Self> {
@@ -65,13 +63,13 @@ pub struct ShutdownResponse {
 }
 
 impl ShutdownResponse {
-    pub fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> String {
         let body = Map::from_iter([
             ("kind".into(), SHUTDOWN_OUTCOME.into()),
             ("request_id".into(), self.request_id.get().into()),
             ("admission".into(), json!(self.admission)),
         ]);
-        executor_line(Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line())
+        Envelope::event(PluginName::engine(), Timestamp::now(), body).to_line() + "\n"
     }
 
     pub fn decode(line: &str) -> Option<Self> {
@@ -106,7 +104,7 @@ pub struct ShutdownFinished {
 }
 
 impl ShutdownFinished {
-    pub fn encode(&self) -> Result<String, AdmissionError> {
+    pub fn encode(&self) -> String {
         let mut body = Map::from_iter([
             ("kind".into(), SHUTDOWN_FINISHED.into()),
             ("request_id".into(), self.request_id.get().into()),
@@ -117,7 +115,7 @@ impl ShutdownFinished {
         if let Some(after) = self.no_session_journal_after {
             body.insert("no_session_journal_after".into(), json!(after));
         }
-        executor_line(PluginOutgoing::event(body).to_line())
+        PluginOutgoing::event(body).to_line() + "\n"
     }
 
     pub fn decode(line: &str) -> Option<Self> {

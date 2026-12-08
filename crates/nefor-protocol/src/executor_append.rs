@@ -8,25 +8,10 @@ use serde_json::{Map, Value};
 
 use crate::event_log::{LogEntry, Origin};
 use crate::executor_delivery::{ActionSettlement, ACTION_SETTLE};
-use crate::frame::{admit_frame, AdmissionError, MAX_LINE_BYTES};
+use crate::frame::{admit_frame, AdmissionError};
 
 pub const EXECUTOR_APPEND: &str = "engine.executor.append";
 pub const EXECUTOR_APPEND_OUTCOME: &str = "engine.executor.append_outcome";
-
-// A native frame may expand to six JSON bytes per payload byte. Keep the
-// wrapper budget private to typed executor stdio, not ordinary peer frames.
-pub const MAX_EXECUTOR_LINE_BYTES: usize = 6 * MAX_LINE_BYTES + 4096;
-
-pub fn executor_line(mut line: String) -> Result<String, AdmissionError> {
-    line.push('\n');
-    if line.len() > MAX_EXECUTOR_LINE_BYTES {
-        return Err(AdmissionError::FrameTooLarge {
-            bytes: line.len(),
-            limit_bytes: MAX_EXECUTOR_LINE_BYTES,
-        });
-    }
-    Ok(line)
-}
 
 pub enum AppendOperation {
     Event(Map<String, Value>),
@@ -79,11 +64,9 @@ impl DrainRange {
         if !intervening.iter().all(is_process_fact) {
             return None;
         }
-        let mut budget = MAX_EXECUTOR_LINE_BYTES;
         let rows = (after..through)
             .zip(slice)
             .map(|(offset, entry)| {
-                budget = budget.checked_sub(entry.payload.len().checked_add(128)?)?;
                 Some(DrainRow {
                     position: NonZeroU64::new(u64::try_from(offset + 1).ok()?)?,
                     entry: entry.clone(),
@@ -157,7 +140,7 @@ pub fn encode_request(id: u64, operation: AppendOperation) -> Result<String, Adm
     };
     let encoded = PluginOutgoing::event(body).to_line();
     if raw {
-        executor_line(encoded)
+        Ok(encoded + "\n")
     } else {
         let mut line = admit_frame(encoded)?;
         line.push('\n');
