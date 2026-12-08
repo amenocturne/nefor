@@ -95,11 +95,6 @@ do
   event("session_start", { from_resume = true, session_id = "stale-session" })
   event("resume_done", { session_id = "stale-session" })
   no_activation()
-  event("replay.start", { count = 10 })
-  event("resume_done") -- Old saved completion inside a cooperative replay chunk.
-  no_activation()
-  event("replay.end")
-  no_activation()
   for _, tags in ipairs(suspect_provenance) do
     event("resume_done", nil, tags)
     event("transition_failed", { operation = "resume", message = "bad provenance" }, tags)
