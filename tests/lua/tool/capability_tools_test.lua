@@ -899,4 +899,64 @@ do
   eq(loss_count, 0, "already known MAG loss does not manufacture another loss")
   nefor.engine.send, nefor.engine.deliver = saved_send, saved_deliver
 end
+
+-- A failed pre-forward observation must not wedge the gate's deferred queue.
+do
+  local gate_lib = require("tool-gate")
+  local record, warn = gate_lib.record_tool_contexts_from_advertise, nefor.log.warn
+  local warned = 0
+  gate_lib.record_tool_contexts_from_advertise = function() error("fixture: gate hook raised") end
+  nefor.log.warn = function(message, fields)
+    eq(message, "tool-gate: before_forward failed")
+    assert(fields.error:find("fixture: gate hook raised", 1, true))
+    warned = warned + 1
+  end
+  local gate = assert(tools.gate_spec("tool-gate", {}, { instruction_cwd = "/repo", instruction_actions = "actions" }))
+  local function event(kind, id)
+    return { type = "event", from = "basic-tools", body = { kind = kind, id = id } }
+  end
+  local start = #delivered
+  gate.to_plugin({ event("tool-gate.tools.advertise", "raised"), event("fixture.event", "queued") })
+  gate.to_plugin({ event("fixture.event", "later") })
+  eq(warned, 1, "failed pre-forward observation is logged")
+  eq(#delivered, start + 3, "failed, queued and later envelopes all forward once")
+  for i, id in ipairs({ "raised", "queued", "later" }) do
+    eq(delivered[start + i].target, "tool-gate")
+    eq(delivered[start + i].envelope.body.id, id, "queue order is preserved")
+  end
+  gate_lib.record_tool_contexts_from_advertise, nefor.log.warn = record, warn
+end
+
+-- A failed pre-dispatch observation still invokes and settles the action once.
+do
+  local warn, warned = nefor.log.warn, 0
+  local deferred
+  nefor.log.warn = function(message, fields)
+    eq(message, "Actions: before_dispatch failed")
+    assert(fields.error:find("fixture: action hook raised", 1, true))
+    warned = warned + 1
+  end
+  local hook_actor = require("libs.actions.actor").new {
+    name = "actions", on_loss = error,
+    before_dispatch = function(env, proceed)
+      if env.body.id == "called-before-raise" then proceed() end
+      deferred = proceed
+      error("fixture: action hook raised")
+    end,
+  }
+  local receive = hook_actor.bind_peer("basic-tools")
+  receive({ { body = { kind = "basic-tools.hello" } } })
+  for _, id in ipairs({ "raised", "called-before-raise" }) do
+    local start = #delivered
+    hook_actor.receive_msg(raw("mag", action.request { id = id, executor = "actions",
+      operation = "read_file", args = { path = "scratch.txt" } }))
+    deferred()
+    eq(#delivered, start + 1, "action invokes exactly once even if the hook retained proceed")
+    eq(delivered[#delivered].target, "basic-tools")
+    receive({ { body = { kind = "capability.result", id = native_id(), output = "fixture content" } } })
+    eq(assert(last_sent("action.result", id)).output, "fixture content", "action still settles")
+  end
+  eq(warned, 2, "both hook failures are logged")
+  nefor.log.warn = warn
+end
 return true

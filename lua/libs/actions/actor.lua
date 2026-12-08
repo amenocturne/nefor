@@ -193,12 +193,18 @@ function M.new(opts)
       -- Composition may finish work that must precede the effect (instruction
       -- scope) before the native call. Root queries serve that work and never wait.
       if opts.before_dispatch and not entry.root_query then
-        local proceeded = false
-        opts.before_dispatch(env, function()
+        local in_hook, proceeded = true, false
+        local function proceed()
           if proceeded then return end
           proceeded = true
-          invoke()
-        end)
+          if not in_hook then invoke() end
+        end
+        local ok, hook_err = pcall(opts.before_dispatch, env, proceed)
+        in_hook = false
+        if not ok then nefor.log.warn("Actions: before_dispatch failed", { error = tostring(hook_err) }) end
+        -- Keep a synchronous invocation outside the hook's error handler.
+        if proceeded then invoke()
+        elseif not ok then proceed() end
       else
         invoke()
       end

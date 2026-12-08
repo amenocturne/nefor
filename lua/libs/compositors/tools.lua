@@ -262,12 +262,19 @@ function M.gate_spec(gate_name, command, opts)
       local env = queue[first]
       queue[first], first = nil, first + 1
       waiting = true
-      before_forward(env, function()
-        waiting = false
+      local finished = false
+      local function finish()
+        if finished then return end
+        finished, waiting = true, false
         local ok, err = pcall(forward, env)
         if not ok then nefor.log.warn("tool-gate: delivery failed", { error = tostring(err) }) end
         flush()
-      end)
+      end
+      local ok, err = pcall(before_forward, env, finish)
+      if not ok then
+        nefor.log.warn("tool-gate: before_forward failed", { error = tostring(err) })
+        finish()
+      end
     end
     if first > last then first, last = 1, 0 end
     flushing = false
