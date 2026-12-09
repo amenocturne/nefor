@@ -136,7 +136,7 @@ local FACTORY_APPROVALS = {}
 do
   local process = require("factories.process")
   local declarations = { process.script.declaration, process.exec.declaration }
-  for _, name in ipairs({ "adapter", "llm", "structured-output", "run-tool", "sink", "source", "stub",
+  for _, name in ipairs({ "adapter", "llm", "structured-output", "run-tool", "source", "stub",
       "tool-result", "worktree-create", "worktree-open", "retry-gate",
       "dynamic-each", "dynamic-index", "dynamic-output", "dynamic-all" }) do
     declarations[#declarations + 1] = require("factories." .. name).declaration
@@ -3850,7 +3850,7 @@ do
       template = { actors = template_actors, routes = {}, messages = {} } }
   end
 
-  local APPROVAL_FACTORIES = { "adapter", "llm", "run-tool", "sink", "stub", "tool-result",
+  local APPROVAL_FACTORIES = { "adapter", "llm", "run-tool", "stub", "tool-result",
     "shell-script", "process-exec", "worktree-create", "worktree-open" }
   local sequence = 0
   -- Apply `artifact` as a caller with `policy`; returns the gate's view.
