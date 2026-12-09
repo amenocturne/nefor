@@ -5,4 +5,7 @@
 // Not wired into the host yet; removed when the runtime drives graphs.
 #![allow(dead_code)]
 
+pub(crate) mod plain;
+pub(crate) mod registry;
 pub(crate) mod semantic;
+pub(crate) mod type_node;

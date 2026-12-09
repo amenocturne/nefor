@@ -1,0 +1,3079 @@
+[
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "stub",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "forward": "stub.Out",
+      "input": "stub.In"
+    },
+    "name": "stub",
+    "outputs": [
+      "stub.Out"
+    ],
+    "params": {
+      "canonical_from_message": "bool?",
+      "greeting": "string?",
+      "value": "data?"
+    },
+    "signals": [
+      "drain"
+    ],
+    "template": {
+      "relocations": {}
+    }
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "source",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "start": "mag.Unit"
+    },
+    "name": "source",
+    "outputs": [
+      "nefor.graph.Value"
+    ],
+    "params": {
+      "value": "data",
+      "value_type": "semantic-type-id"
+    },
+    "semantic": {
+      "input": {
+        "kind": "primitive",
+        "name": "Unit"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "primitive",
+            "name": "Unit"
+          },
+          "wire": "mag.Unit"
+        }
+      ],
+      "output": {
+        "kind": "variable",
+        "name": "T"
+      },
+      "outputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "T"
+          },
+          "wire": "nefor.graph.Value"
+        }
+      ]
+    },
+    "signals": {},
+    "template": {
+      "relocations": {}
+    },
+    "type_variables": [
+      "T"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "host-port",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "packet": "nefor.graph.Value"
+    },
+    "name": "host-port",
+    "outputs": [
+      "nefor.graph.Value"
+    ],
+    "params": {
+      "direction": "string",
+      "name": "string"
+    },
+    "semantic": {
+      "input": {
+        "kind": "variable",
+        "name": "Packet"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "Packet"
+          },
+          "wire": "nefor.graph.Value"
+        }
+      ],
+      "output": {
+        "kind": "variable",
+        "name": "Packet"
+      },
+      "outputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "Packet"
+          },
+          "wire": "nefor.graph.Value"
+        }
+      ]
+    },
+    "signals": {},
+    "type_variables": [
+      "Packet"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "model",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "provider_input": "generic-provider.ProviderOut"
+    },
+    "name": "llm",
+    "outputs": [
+      "generic-tool.ToolCalls",
+      "nefor.agent.Result"
+    ],
+    "params": {
+      "authored_prompt": "string?",
+      "compaction_policy": "table",
+      "conversation_id": "string?",
+      "delivery_id": "string?",
+      "error_type": "string",
+      "history": "table?",
+      "initial_messages": "table?",
+      "input_cause": "string?",
+      "model": "string",
+      "output_type": "string",
+      "provider": "string",
+      "provider_error_type": "string",
+      "provider_options": "table?",
+      "reasoning_effort": "string?",
+      "root_conversation": "boolean?",
+      "submission_ids": "table?",
+      "system": "string?",
+      "tool_approval_policy": "table",
+      "tools": "table?",
+      "turn_id": "string?"
+    },
+    "semantic": {
+      "input": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.contracts.ProviderInput"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.contracts.ProviderInput"
+          },
+          "wire": "generic-provider.ProviderOut"
+        }
+      ],
+      "output": {
+        "kind": "variable",
+        "name": "R"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.wire.ToolCalls"
+          },
+          "wire": "generic-tool.ToolCalls"
+        },
+        {
+          "required": false,
+          "type": {
+            "kind": "variable",
+            "name": "R"
+          },
+          "wire": "nefor.agent.Result"
+        }
+      ]
+    },
+    "signals": [
+      "kill",
+      "drain",
+      "steer"
+    ],
+    "template": {
+      "relocations": {}
+    },
+    "type_variables": [
+      "R"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "model",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "turn_input": "nefor.model.Input"
+    },
+    "name": "model-turn",
+    "outputs": [
+      "nefor.tools.ToolCalls",
+      "nefor.agent.Result",
+      "nefor.options.Applied",
+      "nefor.turn.Completed",
+      "nefor.turn.Cancelled",
+      "nefor.graph.Value"
+    ],
+    "params": {
+      "authored_prompt": "string?",
+      "compaction_policy": "table",
+      "conversation_id": "string?",
+      "delivery_id": "string?",
+      "error_type": "string",
+      "history": "table?",
+      "initial_messages": "table?",
+      "input_cause": "string?",
+      "model": "string",
+      "output_type": "string",
+      "provider": "string",
+      "provider_error_type": "string",
+      "provider_options": "table?",
+      "reasoning_effort": "string?",
+      "root_conversation": "boolean?",
+      "submission_ids": "table?",
+      "system": "string?",
+      "tool_approval_policy": "table",
+      "tools": "table?",
+      "turn_id": "string?"
+    },
+    "semantic": {
+      "input": {
+        "arguments": {},
+        "constructors": [
+          {
+            "name": "Begin",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.TurnStart"
+            }
+          },
+          {
+            "name": "Cancel",
+            "payload": {
+              "kind": "primitive",
+              "name": "String"
+            }
+          },
+          {
+            "name": "Followup",
+            "payload": {
+              "item": {
+                "arguments": {},
+                "kind": "named",
+                "name": "nefor.turn.TurnNudge"
+              },
+              "kind": "list"
+            }
+          },
+          {
+            "name": "Left",
+            "payload": {
+              "kind": "primitive",
+              "name": "String"
+            }
+          },
+          {
+            "name": "Options",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.GenerationSelection"
+            }
+          },
+          {
+            "name": "Projected",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.contracts.ProviderInput"
+            }
+          },
+          {
+            "name": "Right",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.Round"
+            }
+          },
+          {
+            "name": "Steer",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.TurnSteer"
+            }
+          },
+          {
+            "name": "StopTurn",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.TurnCancel"
+            }
+          }
+        ],
+        "kind": "adt",
+        "name": "nefor.turn.ModelInput"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": {},
+            "constructors": [
+              {
+                "name": "Begin",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.TurnStart"
+                }
+              },
+              {
+                "name": "Cancel",
+                "payload": {
+                  "kind": "primitive",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "Followup",
+                "payload": {
+                  "item": {
+                    "arguments": {},
+                    "kind": "named",
+                    "name": "nefor.turn.TurnNudge"
+                  },
+                  "kind": "list"
+                }
+              },
+              {
+                "name": "Left",
+                "payload": {
+                  "kind": "primitive",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "Options",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.GenerationSelection"
+                }
+              },
+              {
+                "name": "Projected",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.contracts.ProviderInput"
+                }
+              },
+              {
+                "name": "Right",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.Round"
+                }
+              },
+              {
+                "name": "Steer",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.TurnSteer"
+                }
+              },
+              {
+                "name": "StopTurn",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.TurnCancel"
+                }
+              }
+            ],
+            "kind": "adt",
+            "name": "nefor.turn.ModelInput"
+          },
+          "wire": "nefor.model.Input"
+        }
+      ],
+      "output": {
+        "kind": "variable",
+        "name": "R"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.tools.ToolCalls"
+          },
+          "wire": "nefor.tools.ToolCalls"
+        },
+        {
+          "required": false,
+          "type": {
+            "kind": "variable",
+            "name": "R"
+          },
+          "wire": "nefor.agent.Result"
+        },
+        {
+          "required": false,
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.GenerationSelection"
+          },
+          "wire": "nefor.options.Applied"
+        },
+        {
+          "required": false,
+          "type": {
+            "kind": "primitive",
+            "name": "Unit"
+          },
+          "wire": "nefor.turn.Completed"
+        },
+        {
+          "required": false,
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.Cancelled"
+          },
+          "wire": "nefor.turn.Cancelled"
+        },
+        {
+          "required": false,
+          "type": {
+            "items": [
+              {
+                "kind": "primitive",
+                "name": "Int"
+              },
+              {
+                "arguments": [
+                  {
+                    "kind": "variable",
+                    "name": "R"
+                  }
+                ],
+                "constructors": [
+                  {
+                    "name": "Cancelled",
+                    "payload": {
+                      "arguments": {},
+                      "kind": "named",
+                      "name": "nefor.turn.Cancelled"
+                    }
+                  },
+                  {
+                    "name": "Settled",
+                    "payload": {
+                      "kind": "variable",
+                      "name": "R"
+                    }
+                  },
+                  {
+                    "name": "Stop",
+                    "payload": {
+                      "kind": "primitive",
+                      "name": "Unit"
+                    }
+                  }
+                ],
+                "kind": "adt",
+                "name": "nefor.turn.TurnReport"
+              }
+            ],
+            "kind": "product"
+          },
+          "wire": "nefor.graph.Value"
+        }
+      ]
+    },
+    "signals": [
+      "kill",
+      "drain",
+      "steer"
+    ],
+    "template": {
+      "relocations": {}
+    },
+    "type_variables": [
+      "R"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "model",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "prompt": "nefor.model.Prompt"
+    },
+    "name": "model-prompt",
+    "outputs": [
+      "nefor.agent.Result",
+      "nefor.options.Applied",
+      "nefor.turn.Completed",
+      "nefor.turn.Cancelled"
+    ],
+    "params": {
+      "authored_prompt": "string?",
+      "compaction_policy": "table",
+      "conversation_id": "string?",
+      "delivery_id": "string?",
+      "error_type": "string",
+      "history": "table?",
+      "initial_messages": "table?",
+      "input_cause": "string?",
+      "model": "string",
+      "output_type": "string",
+      "provider": "string",
+      "provider_error_type": "string",
+      "provider_options": "table?",
+      "reasoning_effort": "string?",
+      "root_conversation": "boolean?",
+      "submission_ids": "table?",
+      "system": "string?",
+      "tool_approval_policy": "table",
+      "tools": "table?",
+      "turn_id": "string?"
+    },
+    "semantic": {
+      "input": {
+        "arguments": {},
+        "constructors": [
+          {
+            "name": "Begin",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.TurnStart"
+            }
+          },
+          {
+            "name": "Cancel",
+            "payload": {
+              "kind": "primitive",
+              "name": "String"
+            }
+          },
+          {
+            "name": "Followup",
+            "payload": {
+              "item": {
+                "arguments": {},
+                "kind": "named",
+                "name": "nefor.turn.TurnNudge"
+              },
+              "kind": "list"
+            }
+          },
+          {
+            "name": "Left",
+            "payload": {
+              "kind": "primitive",
+              "name": "String"
+            }
+          },
+          {
+            "name": "Options",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.GenerationSelection"
+            }
+          },
+          {
+            "name": "Projected",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.contracts.ProviderInput"
+            }
+          },
+          {
+            "name": "Right",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.Round"
+            }
+          },
+          {
+            "name": "Steer",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.TurnSteer"
+            }
+          },
+          {
+            "name": "StopTurn",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.TurnCancel"
+            }
+          }
+        ],
+        "kind": "adt",
+        "name": "nefor.turn.ModelInput"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": {},
+            "constructors": [
+              {
+                "name": "Begin",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.TurnStart"
+                }
+              },
+              {
+                "name": "Cancel",
+                "payload": {
+                  "kind": "primitive",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "Followup",
+                "payload": {
+                  "item": {
+                    "arguments": {},
+                    "kind": "named",
+                    "name": "nefor.turn.TurnNudge"
+                  },
+                  "kind": "list"
+                }
+              },
+              {
+                "name": "Left",
+                "payload": {
+                  "kind": "primitive",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "Options",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.GenerationSelection"
+                }
+              },
+              {
+                "name": "Projected",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.contracts.ProviderInput"
+                }
+              },
+              {
+                "name": "Right",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.Round"
+                }
+              },
+              {
+                "name": "Steer",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.TurnSteer"
+                }
+              },
+              {
+                "name": "StopTurn",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.TurnCancel"
+                }
+              }
+            ],
+            "kind": "adt",
+            "name": "nefor.turn.ModelInput"
+          },
+          "wire": "nefor.model.Prompt"
+        }
+      ],
+      "output": {
+        "kind": "variable",
+        "name": "R"
+      },
+      "outputs": [
+        {
+          "required": false,
+          "type": {
+            "kind": "variable",
+            "name": "R"
+          },
+          "wire": "nefor.agent.Result"
+        },
+        {
+          "required": false,
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.GenerationSelection"
+          },
+          "wire": "nefor.options.Applied"
+        },
+        {
+          "required": false,
+          "type": {
+            "kind": "primitive",
+            "name": "Unit"
+          },
+          "wire": "nefor.turn.Completed"
+        },
+        {
+          "required": false,
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.Cancelled"
+          },
+          "wire": "nefor.turn.Cancelled"
+        }
+      ]
+    },
+    "signals": [
+      "kill",
+      "drain",
+      "steer"
+    ],
+    "template": {
+      "relocations": {}
+    },
+    "type_variables": [
+      "R"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "model",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "provider_input": "generic-provider.ProviderOut"
+    },
+    "name": "structured-output",
+    "outputs": [
+      "generic-tool.ToolCalls",
+      "nefor.agent.Result"
+    ],
+    "params": {
+      "authored_prompt": "string?",
+      "compaction_policy": "table",
+      "conversation_id": "string?",
+      "delivery_id": "string?",
+      "dynamic": "bool?",
+      "dynamic_item_descriptor": "table?",
+      "dynamic_item_type": "string?",
+      "error_type": "string",
+      "history": "table?",
+      "initial_messages": "table?",
+      "input_cause": "string?",
+      "model": "string",
+      "output_type": "string",
+      "provider": "string",
+      "provider_error_type": "string",
+      "provider_options": "table?",
+      "reasoning_effort": "string?",
+      "schema": "table",
+      "submission_ids": "table?",
+      "system": "string?",
+      "tool_approval_policy": "table",
+      "tools": "table?",
+      "turn_id": "string?"
+    },
+    "semantic": {
+      "input": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.contracts.ProviderInput"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.contracts.ProviderInput"
+          },
+          "wire": "generic-provider.ProviderOut"
+        }
+      ],
+      "output": {
+        "kind": "variable",
+        "name": "R"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.wire.ToolCalls"
+          },
+          "wire": "generic-tool.ToolCalls"
+        },
+        {
+          "type": {
+            "kind": "variable",
+            "name": "R"
+          },
+          "wire": "nefor.agent.Result"
+        }
+      ]
+    },
+    "signals": [
+      "kill",
+      "drain"
+    ],
+    "template": {
+      "parameter_equals": {
+        "dynamic": false
+      },
+      "relocations": {}
+    },
+    "type_variables": [
+      "T",
+      "R"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "model",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "turn_input": "nefor.model.Input"
+    },
+    "name": "structured-turn",
+    "outputs": [
+      "nefor.tools.ToolCalls",
+      "nefor.agent.Result",
+      "nefor.options.Applied",
+      "nefor.turn.Completed",
+      "nefor.turn.Cancelled",
+      "nefor.graph.Value"
+    ],
+    "params": {
+      "authored_prompt": "string?",
+      "compaction_policy": "table",
+      "conversation_id": "string?",
+      "delivery_id": "string?",
+      "dynamic": "bool?",
+      "dynamic_item_descriptor": "table?",
+      "dynamic_item_type": "string?",
+      "error_type": "string",
+      "history": "table?",
+      "initial_messages": "table?",
+      "input_cause": "string?",
+      "model": "string",
+      "output_type": "string",
+      "provider": "string",
+      "provider_error_type": "string",
+      "provider_options": "table?",
+      "reasoning_effort": "string?",
+      "schema": "table",
+      "submission_ids": "table?",
+      "system": "string?",
+      "tool_approval_policy": "table",
+      "tools": "table?",
+      "turn_id": "string?"
+    },
+    "semantic": {
+      "input": {
+        "arguments": {},
+        "constructors": [
+          {
+            "name": "Begin",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.TurnStart"
+            }
+          },
+          {
+            "name": "Cancel",
+            "payload": {
+              "kind": "primitive",
+              "name": "String"
+            }
+          },
+          {
+            "name": "Followup",
+            "payload": {
+              "item": {
+                "arguments": {},
+                "kind": "named",
+                "name": "nefor.turn.TurnNudge"
+              },
+              "kind": "list"
+            }
+          },
+          {
+            "name": "Left",
+            "payload": {
+              "kind": "primitive",
+              "name": "String"
+            }
+          },
+          {
+            "name": "Options",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.GenerationSelection"
+            }
+          },
+          {
+            "name": "Projected",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.contracts.ProviderInput"
+            }
+          },
+          {
+            "name": "Right",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.Round"
+            }
+          },
+          {
+            "name": "Steer",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.TurnSteer"
+            }
+          },
+          {
+            "name": "StopTurn",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.TurnCancel"
+            }
+          }
+        ],
+        "kind": "adt",
+        "name": "nefor.turn.ModelInput"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": {},
+            "constructors": [
+              {
+                "name": "Begin",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.TurnStart"
+                }
+              },
+              {
+                "name": "Cancel",
+                "payload": {
+                  "kind": "primitive",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "Followup",
+                "payload": {
+                  "item": {
+                    "arguments": {},
+                    "kind": "named",
+                    "name": "nefor.turn.TurnNudge"
+                  },
+                  "kind": "list"
+                }
+              },
+              {
+                "name": "Left",
+                "payload": {
+                  "kind": "primitive",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "Options",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.GenerationSelection"
+                }
+              },
+              {
+                "name": "Projected",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.contracts.ProviderInput"
+                }
+              },
+              {
+                "name": "Right",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.Round"
+                }
+              },
+              {
+                "name": "Steer",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.TurnSteer"
+                }
+              },
+              {
+                "name": "StopTurn",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.TurnCancel"
+                }
+              }
+            ],
+            "kind": "adt",
+            "name": "nefor.turn.ModelInput"
+          },
+          "wire": "nefor.model.Input"
+        }
+      ],
+      "output": {
+        "kind": "variable",
+        "name": "R"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.tools.ToolCalls"
+          },
+          "wire": "nefor.tools.ToolCalls"
+        },
+        {
+          "type": {
+            "kind": "variable",
+            "name": "R"
+          },
+          "wire": "nefor.agent.Result"
+        },
+        {
+          "required": false,
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.GenerationSelection"
+          },
+          "wire": "nefor.options.Applied"
+        },
+        {
+          "required": false,
+          "type": {
+            "kind": "primitive",
+            "name": "Unit"
+          },
+          "wire": "nefor.turn.Completed"
+        },
+        {
+          "required": false,
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.Cancelled"
+          },
+          "wire": "nefor.turn.Cancelled"
+        },
+        {
+          "required": false,
+          "type": {
+            "items": [
+              {
+                "kind": "primitive",
+                "name": "Int"
+              },
+              {
+                "arguments": [
+                  {
+                    "kind": "variable",
+                    "name": "R"
+                  }
+                ],
+                "constructors": [
+                  {
+                    "name": "Cancelled",
+                    "payload": {
+                      "arguments": {},
+                      "kind": "named",
+                      "name": "nefor.turn.Cancelled"
+                    }
+                  },
+                  {
+                    "name": "Settled",
+                    "payload": {
+                      "kind": "variable",
+                      "name": "R"
+                    }
+                  },
+                  {
+                    "name": "Stop",
+                    "payload": {
+                      "kind": "primitive",
+                      "name": "Unit"
+                    }
+                  }
+                ],
+                "kind": "adt",
+                "name": "nefor.turn.TurnReport"
+              }
+            ],
+            "kind": "product"
+          },
+          "wire": "nefor.graph.Value"
+        }
+      ]
+    },
+    "signals": [
+      "kill",
+      "drain"
+    ],
+    "template": {
+      "parameter_equals": {
+        "dynamic": false
+      },
+      "relocations": {}
+    },
+    "type_variables": [
+      "T",
+      "R"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "model",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "prompt": "nefor.model.Prompt"
+    },
+    "name": "structured-prompt",
+    "outputs": [
+      "nefor.agent.Result",
+      "nefor.options.Applied",
+      "nefor.turn.Completed",
+      "nefor.turn.Cancelled"
+    ],
+    "params": {
+      "authored_prompt": "string?",
+      "compaction_policy": "table",
+      "conversation_id": "string?",
+      "delivery_id": "string?",
+      "dynamic": "bool?",
+      "dynamic_item_descriptor": "table?",
+      "dynamic_item_type": "string?",
+      "error_type": "string",
+      "history": "table?",
+      "initial_messages": "table?",
+      "input_cause": "string?",
+      "model": "string",
+      "output_type": "string",
+      "provider": "string",
+      "provider_error_type": "string",
+      "provider_options": "table?",
+      "reasoning_effort": "string?",
+      "schema": "table",
+      "submission_ids": "table?",
+      "system": "string?",
+      "tool_approval_policy": "table",
+      "tools": "table?",
+      "turn_id": "string?"
+    },
+    "semantic": {
+      "input": {
+        "arguments": {},
+        "constructors": [
+          {
+            "name": "Begin",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.TurnStart"
+            }
+          },
+          {
+            "name": "Cancel",
+            "payload": {
+              "kind": "primitive",
+              "name": "String"
+            }
+          },
+          {
+            "name": "Followup",
+            "payload": {
+              "item": {
+                "arguments": {},
+                "kind": "named",
+                "name": "nefor.turn.TurnNudge"
+              },
+              "kind": "list"
+            }
+          },
+          {
+            "name": "Left",
+            "payload": {
+              "kind": "primitive",
+              "name": "String"
+            }
+          },
+          {
+            "name": "Options",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.GenerationSelection"
+            }
+          },
+          {
+            "name": "Projected",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.contracts.ProviderInput"
+            }
+          },
+          {
+            "name": "Right",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.Round"
+            }
+          },
+          {
+            "name": "Steer",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.TurnSteer"
+            }
+          },
+          {
+            "name": "StopTurn",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.TurnCancel"
+            }
+          }
+        ],
+        "kind": "adt",
+        "name": "nefor.turn.ModelInput"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": {},
+            "constructors": [
+              {
+                "name": "Begin",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.TurnStart"
+                }
+              },
+              {
+                "name": "Cancel",
+                "payload": {
+                  "kind": "primitive",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "Followup",
+                "payload": {
+                  "item": {
+                    "arguments": {},
+                    "kind": "named",
+                    "name": "nefor.turn.TurnNudge"
+                  },
+                  "kind": "list"
+                }
+              },
+              {
+                "name": "Left",
+                "payload": {
+                  "kind": "primitive",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "Options",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.GenerationSelection"
+                }
+              },
+              {
+                "name": "Projected",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.contracts.ProviderInput"
+                }
+              },
+              {
+                "name": "Right",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.Round"
+                }
+              },
+              {
+                "name": "Steer",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.TurnSteer"
+                }
+              },
+              {
+                "name": "StopTurn",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.TurnCancel"
+                }
+              }
+            ],
+            "kind": "adt",
+            "name": "nefor.turn.ModelInput"
+          },
+          "wire": "nefor.model.Prompt"
+        }
+      ],
+      "output": {
+        "kind": "variable",
+        "name": "R"
+      },
+      "outputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "R"
+          },
+          "wire": "nefor.agent.Result"
+        },
+        {
+          "required": false,
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.GenerationSelection"
+          },
+          "wire": "nefor.options.Applied"
+        },
+        {
+          "required": false,
+          "type": {
+            "kind": "primitive",
+            "name": "Unit"
+          },
+          "wire": "nefor.turn.Completed"
+        },
+        {
+          "required": false,
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.Cancelled"
+          },
+          "wire": "nefor.turn.Cancelled"
+        }
+      ]
+    },
+    "signals": [
+      "kill",
+      "drain"
+    ],
+    "template": {
+      "parameter_equals": {
+        "dynamic": false
+      },
+      "relocations": {}
+    },
+    "type_variables": [
+      "T",
+      "R"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "dynamic fan-out",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "effect": "nefor.dynamic.Input"
+    },
+    "name": "dynamic-each",
+    "outputs": [
+      "nefor.dynamic.Indexed",
+      "nefor.dynamic.Complete"
+    ],
+    "params": {},
+    "semantic": {
+      "input": {
+        "arguments": [
+          {
+            "kind": "variable",
+            "name": "T"
+          }
+        ],
+        "kind": "named",
+        "name": "nefor.dynamic.DynamicList"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": [
+              {
+                "kind": "variable",
+                "name": "T"
+              }
+            ],
+            "kind": "named",
+            "name": "nefor.dynamic.DynamicList"
+          },
+          "wire": "nefor.dynamic.Input"
+        }
+      ],
+      "output": {
+        "kind": "primitive",
+        "name": "JsonValue"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": [
+              {
+                "kind": "variable",
+                "name": "T"
+              }
+            ],
+            "kind": "named",
+            "name": "nefor.dynamic.Indexed"
+          },
+          "wire": "nefor.dynamic.Indexed"
+        },
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.dynamic.DynamicCount"
+          },
+          "wire": "nefor.dynamic.Complete"
+        }
+      ]
+    },
+    "signals": [
+      "kill",
+      "drain"
+    ],
+    "type_variables": [
+      "T"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "dynamic index",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "value": "nefor.dynamic.IndexInput"
+    },
+    "name": "dynamic-index",
+    "outputs": [
+      "nefor.dynamic.Event"
+    ],
+    "params": {
+      "collection": "string",
+      "index": "number"
+    },
+    "semantic": {
+      "input": {
+        "kind": "variable",
+        "name": "T"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "T"
+          },
+          "wire": "nefor.dynamic.IndexInput"
+        }
+      ],
+      "output": {
+        "kind": "variable",
+        "name": "R"
+      },
+      "outputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "R"
+          },
+          "wire": "nefor.dynamic.Event"
+        }
+      ]
+    },
+    "signals": {},
+    "template": {
+      "relocations": {}
+    },
+    "type_variables": [
+      "T",
+      "R"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "dynamic output",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "value": "nefor.dynamic.Collect"
+    },
+    "name": "dynamic-output",
+    "outputs": [
+      "nefor.dynamic.Output"
+    ],
+    "params": {},
+    "semantic": {
+      "input": {
+        "kind": "variable",
+        "name": "R"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "R"
+          },
+          "wire": "nefor.dynamic.Collect"
+        }
+      ],
+      "output": {
+        "arguments": [
+          {
+            "kind": "variable",
+            "name": "T"
+          }
+        ],
+        "kind": "named",
+        "name": "nefor.dynamic.DynamicList"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": [
+              {
+                "kind": "variable",
+                "name": "T"
+              }
+            ],
+            "kind": "named",
+            "name": "nefor.dynamic.DynamicList"
+          },
+          "wire": "nefor.dynamic.Output"
+        }
+      ]
+    },
+    "signals": [
+      "kill",
+      "drain"
+    ],
+    "type_variables": [
+      "T",
+      "R"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "dynamic collector",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "effect": "nefor.dynamic.Input"
+    },
+    "name": "dynamic-all",
+    "outputs": [
+      "generic-provider.ProviderOut"
+    ],
+    "params": {
+      "item_schema": "table"
+    },
+    "semantic": {
+      "input": {
+        "arguments": [
+          {
+            "kind": "variable",
+            "name": "T"
+          }
+        ],
+        "kind": "named",
+        "name": "nefor.dynamic.DynamicList"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": [
+              {
+                "kind": "variable",
+                "name": "T"
+              }
+            ],
+            "kind": "named",
+            "name": "nefor.dynamic.DynamicList"
+          },
+          "wire": "nefor.dynamic.Input"
+        }
+      ],
+      "output": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.contracts.ProviderInput"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.contracts.ProviderInput"
+          },
+          "wire": "generic-provider.ProviderOut"
+        }
+      ]
+    },
+    "signals": [
+      "kill",
+      "drain"
+    ],
+    "type_variables": [
+      "T"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "retry gate",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "value": "nefor.retry.Input"
+    },
+    "name": "retry-gate",
+    "outputs": [
+      "nefor.retry.Result"
+    ],
+    "params": {
+      "max_retries": "int"
+    },
+    "semantic": {
+      "input": {
+        "kind": "variable",
+        "name": "T"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "T"
+          },
+          "wire": "nefor.retry.Input"
+        }
+      ],
+      "output": {
+        "kind": "variable",
+        "name": "R"
+      },
+      "outputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "R"
+          },
+          "wire": "nefor.retry.Result"
+        }
+      ]
+    },
+    "signals": {},
+    "type_variables": [
+      "T",
+      "R"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "turn inbox",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "event": "nefor.nudges.Input"
+    },
+    "name": "nudges",
+    "outputs": [
+      "nefor.nudges.Release",
+      "nefor.agent.Result",
+      "nefor.turn.Cancelled"
+    ],
+    "params": {
+      "one_shot": "boolean",
+      "publish_cancelled": "bool?"
+    },
+    "semantic": {
+      "input": {
+        "arguments": [
+          {
+            "kind": "variable",
+            "name": "A"
+          }
+        ],
+        "constructors": [
+          {
+            "name": "Answer",
+            "payload": {
+              "kind": "variable",
+              "name": "A"
+            }
+          },
+          {
+            "name": "Cancelled",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.Cancelled"
+            }
+          },
+          {
+            "name": "Nudge",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.PersonNudge"
+            }
+          },
+          {
+            "name": "Projected",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.contracts.ProviderInput"
+            }
+          },
+          {
+            "name": "Prompt",
+            "payload": {
+              "kind": "primitive",
+              "name": "String"
+            }
+          },
+          {
+            "name": "Results",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.wire.ToolHandle"
+            }
+          },
+          {
+            "name": "WorkflowResult",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.WorkflowResult"
+            }
+          }
+        ],
+        "kind": "adt",
+        "name": "nefor.nudges.Input"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": [
+              {
+                "kind": "variable",
+                "name": "A"
+              }
+            ],
+            "constructors": [
+              {
+                "name": "Answer",
+                "payload": {
+                  "kind": "variable",
+                  "name": "A"
+                }
+              },
+              {
+                "name": "Cancelled",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.Cancelled"
+                }
+              },
+              {
+                "name": "Nudge",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.PersonNudge"
+                }
+              },
+              {
+                "name": "Projected",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.contracts.ProviderInput"
+                }
+              },
+              {
+                "name": "Prompt",
+                "payload": {
+                  "kind": "primitive",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "Results",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.wire.ToolHandle"
+                }
+              },
+              {
+                "name": "WorkflowResult",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.WorkflowResult"
+                }
+              }
+            ],
+            "kind": "adt",
+            "name": "nefor.nudges.Input"
+          },
+          "wire": "nefor.nudges.Input"
+        }
+      ],
+      "output": {
+        "arguments": {},
+        "constructors": [
+          {
+            "name": "Followup",
+            "payload": {
+              "item": {
+                "arguments": {},
+                "kind": "named",
+                "name": "nefor.turn.TurnNudge"
+              },
+              "kind": "list"
+            }
+          },
+          {
+            "name": "Projected",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.contracts.ProviderInput"
+            }
+          },
+          {
+            "name": "Resume",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.Round"
+            }
+          },
+          {
+            "name": "Start",
+            "payload": {
+              "kind": "primitive",
+              "name": "String"
+            }
+          }
+        ],
+        "kind": "adt",
+        "name": "nefor.nudges.Release"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "constructors": [
+              {
+                "name": "Followup",
+                "payload": {
+                  "item": {
+                    "arguments": {},
+                    "kind": "named",
+                    "name": "nefor.turn.TurnNudge"
+                  },
+                  "kind": "list"
+                }
+              },
+              {
+                "name": "Projected",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.contracts.ProviderInput"
+                }
+              },
+              {
+                "name": "Resume",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.Round"
+                }
+              },
+              {
+                "name": "Start",
+                "payload": {
+                  "kind": "primitive",
+                  "name": "String"
+                }
+              }
+            ],
+            "kind": "adt",
+            "name": "nefor.nudges.Release"
+          },
+          "wire": "nefor.nudges.Release"
+        },
+        {
+          "type": {
+            "kind": "variable",
+            "name": "A"
+          },
+          "wire": "nefor.agent.Result"
+        },
+        {
+          "required": false,
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.Cancelled"
+          },
+          "wire": "nefor.turn.Cancelled"
+        }
+      ]
+    },
+    "signals": {},
+    "template": {
+      "parameter_equals": {
+        "one_shot": true
+      },
+      "relocations": {}
+    },
+    "type_variables": [
+      "A"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "turn inbox",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "event": "nefor.nudges.CompletionInput"
+    },
+    "name": "completion-nudges",
+    "outputs": [
+      "nefor.nudges.Release"
+    ],
+    "params": {
+      "hold_until_completion": "bool"
+    },
+    "semantic": {
+      "input": {
+        "arguments": {},
+        "constructors": [
+          {
+            "name": "Cancelled",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.Cancelled"
+            }
+          },
+          {
+            "name": "Completed",
+            "payload": {
+              "kind": "primitive",
+              "name": "Unit"
+            }
+          },
+          {
+            "name": "Nudge",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.PersonNudge"
+            }
+          },
+          {
+            "name": "Projected",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.contracts.ProviderInput"
+            }
+          },
+          {
+            "name": "Prompt",
+            "payload": {
+              "kind": "primitive",
+              "name": "String"
+            }
+          },
+          {
+            "name": "Results",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.wire.ToolHandle"
+            }
+          },
+          {
+            "name": "WorkflowResult",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.WorkflowResult"
+            }
+          }
+        ],
+        "kind": "adt",
+        "name": "nefor.nudges.CompletionInput"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": {},
+            "constructors": [
+              {
+                "name": "Cancelled",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.Cancelled"
+                }
+              },
+              {
+                "name": "Completed",
+                "payload": {
+                  "kind": "primitive",
+                  "name": "Unit"
+                }
+              },
+              {
+                "name": "Nudge",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.PersonNudge"
+                }
+              },
+              {
+                "name": "Projected",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.contracts.ProviderInput"
+                }
+              },
+              {
+                "name": "Prompt",
+                "payload": {
+                  "kind": "primitive",
+                  "name": "String"
+                }
+              },
+              {
+                "name": "Results",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.wire.ToolHandle"
+                }
+              },
+              {
+                "name": "WorkflowResult",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.WorkflowResult"
+                }
+              }
+            ],
+            "kind": "adt",
+            "name": "nefor.nudges.CompletionInput"
+          },
+          "wire": "nefor.nudges.CompletionInput"
+        }
+      ],
+      "output": {
+        "arguments": {},
+        "constructors": [
+          {
+            "name": "Followup",
+            "payload": {
+              "item": {
+                "arguments": {},
+                "kind": "named",
+                "name": "nefor.turn.TurnNudge"
+              },
+              "kind": "list"
+            }
+          },
+          {
+            "name": "Projected",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.contracts.ProviderInput"
+            }
+          },
+          {
+            "name": "Resume",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.Round"
+            }
+          },
+          {
+            "name": "Start",
+            "payload": {
+              "kind": "primitive",
+              "name": "String"
+            }
+          }
+        ],
+        "kind": "adt",
+        "name": "nefor.nudges.Release"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "constructors": [
+              {
+                "name": "Followup",
+                "payload": {
+                  "item": {
+                    "arguments": {},
+                    "kind": "named",
+                    "name": "nefor.turn.TurnNudge"
+                  },
+                  "kind": "list"
+                }
+              },
+              {
+                "name": "Projected",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.contracts.ProviderInput"
+                }
+              },
+              {
+                "name": "Resume",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.Round"
+                }
+              },
+              {
+                "name": "Start",
+                "payload": {
+                  "kind": "primitive",
+                  "name": "String"
+                }
+              }
+            ],
+            "kind": "adt",
+            "name": "nefor.nudges.Release"
+          },
+          "wire": "nefor.nudges.Release"
+        }
+      ]
+    },
+    "signals": {}
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "generation selection",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "event": "nefor.options.Input"
+    },
+    "name": "options",
+    "outputs": [
+      "nefor.options.Changed"
+    ],
+    "params": {},
+    "semantic": {
+      "input": {
+        "arguments": {},
+        "constructors": [
+          {
+            "name": "Applied",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.GenerationSelection"
+            }
+          },
+          {
+            "name": "Selection",
+            "payload": {
+              "arguments": {},
+              "kind": "named",
+              "name": "nefor.turn.GenerationSelection"
+            }
+          }
+        ],
+        "kind": "adt",
+        "name": "nefor.options.Input"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": {},
+            "constructors": [
+              {
+                "name": "Applied",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.GenerationSelection"
+                }
+              },
+              {
+                "name": "Selection",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.GenerationSelection"
+                }
+              }
+            ],
+            "kind": "adt",
+            "name": "nefor.options.Input"
+          },
+          "wire": "nefor.options.Input"
+        }
+      ],
+      "output": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.turn.GenerationSelection"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.GenerationSelection"
+          },
+          "wire": "nefor.options.Changed"
+        }
+      ]
+    },
+    "signals": {},
+    "template": {
+      "relocations": {}
+    }
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "agent",
+      "permission": {
+        "kind": "agent",
+        "parameter": "tool_approval_policy"
+      }
+    },
+    "inputs": {
+      "calls": "generic-tool.ToolCalls",
+      "pending_calls": "nefor.tools.ToolCalls"
+    },
+    "name": "run-tool",
+    "outputs": [
+      "generic-tool.ToolHandle",
+      "nefor.turn.WorkflowResult"
+    ],
+    "params": {
+      "conversation_peer": "string?",
+      "model": "string?",
+      "provider": "string?",
+      "tool_approval_policy": "table",
+      "tools": "table",
+      "workflow_start_tool": "string?"
+    },
+    "semantic": {
+      "input": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.wire.ToolCalls"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.wire.ToolCalls"
+          },
+          "wire": "generic-tool.ToolCalls"
+        },
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.tools.ToolCalls"
+          },
+          "wire": "nefor.tools.ToolCalls"
+        }
+      ],
+      "output": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.wire.ToolHandle"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.wire.ToolHandle"
+          },
+          "wire": "generic-tool.ToolHandle"
+        },
+        {
+          "required": false,
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.WorkflowResult"
+          },
+          "wire": "nefor.turn.WorkflowResult"
+        }
+      ]
+    },
+    "signals": [
+      "kill"
+    ],
+    "template": {
+      "relocations": [
+        {
+          "optional": true,
+          "path": [
+            "conversation_peer"
+          ],
+          "shape": "actor_id"
+        }
+      ]
+    }
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "tool result",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "handle": "generic-tool.ToolHandle"
+    },
+    "name": "tool-result",
+    "outputs": [
+      "generic-provider.ProviderOut"
+    ],
+    "params": {},
+    "semantic": {
+      "input": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.wire.ToolHandle"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.wire.ToolHandle"
+          },
+          "wire": "generic-tool.ToolHandle"
+        }
+      ],
+      "output": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.contracts.ProviderInput"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.contracts.ProviderInput"
+          },
+          "wire": "generic-provider.ProviderOut"
+        }
+      ]
+    },
+    "signals": {},
+    "template": {
+      "relocations": {}
+    }
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "adapter",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "boundary": [
+        "nefor.agent.Input",
+        "generic-provider.ProviderOut"
+      ]
+    },
+    "name": "adapter",
+    "outputs": [
+      "generic-provider.ProviderOut"
+    ],
+    "params": {
+      "schema": "table",
+      "seed": "string?"
+    },
+    "semantic": {
+      "input": {
+        "kind": "variable",
+        "name": "T"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "T"
+          },
+          "wire": "nefor.agent.Input"
+        },
+        {
+          "type": {
+            "kind": "variable",
+            "name": "T"
+          },
+          "wire": "generic-provider.ProviderOut"
+        }
+      ],
+      "output": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.contracts.ProviderInput"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.contracts.ProviderInput"
+          },
+          "wire": "generic-provider.ProviderOut"
+        }
+      ]
+    },
+    "signals": {},
+    "template": {
+      "relocations": {}
+    },
+    "type_variables": [
+      "T"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "arguments": [
+          "argv"
+        ],
+        "kind": "capability",
+        "runtime_bound": {
+          "argv": [
+            "unsure",
+            "its command is bound to a value known only at run time"
+          ],
+          "cwd": "ignored",
+          "timeout": "ignored"
+        },
+        "shown": "argv",
+        "tool": "process.exec"
+      },
+      "noun": "process",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "identity": "nefor.factory.process-exec",
+    "inputs": {
+      "input": [
+        "nefor.process.Input"
+      ]
+    },
+    "name": "process-exec",
+    "outputs": [
+      "nefor.process.Result",
+      "nefor.process.CapabilityFailed"
+    ],
+    "params": {
+      "argv": "string[]",
+      "cwd": "string",
+      "timeout": "record"
+    },
+    "semantic": {
+      "input": {
+        "kind": "primitive",
+        "name": "Unit"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "primitive",
+            "name": "Unit"
+          },
+          "wire": "nefor.process.Input"
+        }
+      ],
+      "output": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.contracts.ProcessResult"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.contracts.ProcessResult"
+          },
+          "wire": "nefor.process.Result"
+        },
+        {
+          "required": false,
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.wire.ProcessFailure"
+          },
+          "wire": "nefor.process.CapabilityFailed"
+        }
+      ]
+    },
+    "signals": [
+      "kill"
+    ],
+    "template": {
+      "relocations": {}
+    }
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "arguments": [
+          "script"
+        ],
+        "kind": "capability",
+        "runtime_bound": {
+          "cwd": "ignored",
+          "script": [
+            "unsure",
+            "its command is bound to a value known only at run time"
+          ],
+          "timeout": "ignored"
+        },
+        "shown": "script",
+        "tool": "shell.script"
+      },
+      "noun": "shell script",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "identity": "nefor.factory.shell-script",
+    "inputs": {
+      "input": [
+        "nefor.process.Input"
+      ]
+    },
+    "name": "shell-script",
+    "outputs": [
+      "nefor.process.Result",
+      "nefor.process.CapabilityFailed"
+    ],
+    "params": {
+      "cwd": "string",
+      "script": "string",
+      "timeout": "record"
+    },
+    "semantic": {
+      "input": {
+        "kind": "primitive",
+        "name": "Unit"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "primitive",
+            "name": "Unit"
+          },
+          "wire": "nefor.process.Input"
+        }
+      ],
+      "output": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.contracts.ProcessResult"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.contracts.ProcessResult"
+          },
+          "wire": "nefor.process.Result"
+        },
+        {
+          "required": false,
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.wire.ProcessFailure"
+          },
+          "wire": "nefor.process.CapabilityFailed"
+        }
+      ]
+    },
+    "signals": [
+      "kill"
+    ],
+    "template": {
+      "relocations": {}
+    }
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "arguments": [
+          "repository",
+          "path",
+          "branch",
+          "base"
+        ],
+        "kind": "capability",
+        "runtime_bound": {
+          "base": [
+            "unsure",
+            "its base is bound to a value known only at run time"
+          ],
+          "branch": [
+            "unsure",
+            "its branch is bound to a value known only at run time"
+          ],
+          "path": [
+            "unsure",
+            "its path is bound to a value known only at run time"
+          ],
+          "repository": [
+            "unsure",
+            "its repository is bound to a value known only at run time"
+          ]
+        },
+        "shown": "path",
+        "tool": "git_worktree_create"
+      },
+      "noun": "worktree creation",
+      "permission": {
+        "kind": "minimum",
+        "policy": "Default",
+        "reason": "it creates a Git worktree and a branch"
+      }
+    },
+    "inputs": {
+      "input": "mag.Unit"
+    },
+    "name": "worktree-create",
+    "outputs": [
+      "nefor.worktree.Ready",
+      "nefor.worktree.Failed"
+    ],
+    "params": {
+      "base": "string",
+      "branch": "string",
+      "path": "string",
+      "repository": "string"
+    },
+    "semantic": {
+      "input": {
+        "kind": "primitive",
+        "name": "Unit"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "primitive",
+            "name": "Unit"
+          },
+          "wire": "mag.Unit"
+        }
+      ],
+      "output": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.worktree.Worktree"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.worktree.Worktree"
+          },
+          "wire": "nefor.worktree.Ready"
+        },
+        {
+          "required": false,
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.worktree.WorktreeError"
+          },
+          "wire": "nefor.worktree.Failed"
+        }
+      ]
+    },
+    "signals": [
+      "kill"
+    ],
+    "template": {
+      "relocations": {}
+    }
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "arguments": [
+          "repository",
+          "path",
+          "branch"
+        ],
+        "kind": "capability",
+        "runtime_bound": {
+          "branch": [
+            "unsure",
+            "its branch is bound to a value known only at run time"
+          ],
+          "path": [
+            "unsure",
+            "its path is bound to a value known only at run time"
+          ],
+          "repository": [
+            "unsure",
+            "its repository is bound to a value known only at run time"
+          ]
+        },
+        "shown": "path",
+        "tool": "git_worktree_open"
+      },
+      "noun": "worktree",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "input": "mag.Unit"
+    },
+    "name": "worktree-open",
+    "outputs": [
+      "nefor.worktree.Ready",
+      "nefor.worktree.Failed"
+    ],
+    "params": {
+      "branch": "string",
+      "path": "string",
+      "repository": "string"
+    },
+    "semantic": {
+      "input": {
+        "kind": "primitive",
+        "name": "Unit"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "primitive",
+            "name": "Unit"
+          },
+          "wire": "mag.Unit"
+        }
+      ],
+      "output": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.worktree.Worktree"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.worktree.Worktree"
+          },
+          "wire": "nefor.worktree.Ready"
+        },
+        {
+          "required": false,
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.worktree.WorktreeError"
+          },
+          "wire": "nefor.worktree.Failed"
+        }
+      ]
+    },
+    "signals": [
+      "kill"
+    ],
+    "template": {
+      "relocations": {}
+    }
+  }
+]
