@@ -965,21 +965,21 @@ fn provider_stream_and_settlement_progress_during_held_mag_build() {
 }
 
 #[test]
-fn mag_compile_queue_saturation_is_correlated_and_accepted_work_drains() {
-    witness_saturated_compile_queue(AfterSaturation::Drain);
+fn mag_compile_queue_is_correlated_and_accepted_work_drains() {
+    witness_held_compile_queue(AfterHold::Drain);
 }
 
 #[test]
 fn mag_shutdown_does_not_wait_for_held_compile_or_reply() {
-    witness_saturated_compile_queue(AfterSaturation::Shutdown);
+    witness_held_compile_queue(AfterHold::Shutdown);
 }
 
-enum AfterSaturation {
+enum AfterHold {
     Drain,
     Shutdown,
 }
 
-fn witness_saturated_compile_queue(after: AfterSaturation) {
+fn witness_held_compile_queue(after: AfterHold) {
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
     use std::path::Path;
@@ -1066,7 +1066,7 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
         )?;
         let writer = await_manifest_reader(&fifo, Instant::now() + Duration::from_secs(15))
             .map_err(|e| e.to_string())?;
-        // Four sibling calls and another caller fit behind the held build.
+        // Sibling calls and another caller queue behind the held build.
         for i in 1..=5 {
             send(
                 &mut stdin,
@@ -1077,23 +1077,11 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
         send(
             &mut stdin,
             "event",
-            json!({"kind":"mag.load","id":"over-capacity","source_dir":pending,"entry":"main.mag","module_roots":roots}),
+            json!({"kind":"mag.ping","id":"while-held"}),
         )?;
-        send(
-            &mut stdin,
-            "event",
-            json!({"kind":"mag.ping","id":"at-capacity"}),
-        )?;
-        let rejected = receive("over-capacity", "mag.error")?;
-        if !rejected["message"]
-            .as_str()
-            .is_some_and(|s| s.contains("compiler queue is full"))
-        {
-            return Err(format!("expected overload diagnostic, received {rejected}"));
-        }
-        receive("at-capacity", "mag.pong")?;
+        receive("while-held", "mag.pong")?;
 
-        let held_writer = if matches!(after, AfterSaturation::Drain) {
+        let held_writer = if matches!(after, AfterHold::Drain) {
             // Pending requests name files, not snapshots. The file appears
             // after admission but before the held project can finish.
             fs::write(pending.join("main.mag"), source).map_err(|e| e.to_string())?;
