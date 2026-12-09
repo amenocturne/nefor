@@ -29,7 +29,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
-use event::publish;
+use event::{publish, EventSink, PersistOutput};
 pub(crate) use event::{
     Done, Dropped, Fire, FiringArrival, Observed, Occurrence, Output, RunEvent, RunHooks, Status,
     WorkHost,
@@ -273,7 +273,7 @@ impl<'r, H: WorkHost> Run<'r, H> {
     /// node first when this is its first activation.
     pub(crate) fn activate(&mut self, id: &str, fire: Fire) -> Result<bool, RunError> {
         self.routing
-            .deliver_activation(&mut self.topology, id, fire)
+            .activate(&mut self.topology, id, Activate::Fire(fire))
     }
 
     /// Emits the runtime status type for a completion.
@@ -297,32 +297,22 @@ impl<'r, H: WorkHost> Run<'r, H> {
 
     /// Persists and publishes the result node's output, which has only the
     /// terminal consumer. Returns the artifact and the arrival id.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn synthesize_result(
-        &mut self,
-        id: &str,
-        wire: &str,
-        descriptor: Value,
-        type_id: String,
-        constructor_id: Option<String>,
-        payload: Value,
-        observation: Option<Observation>,
-    ) -> (Option<Value>, String) {
+    pub(crate) fn synthesize_result(&mut self, result: ResultArrival) -> (Option<Value>, String) {
         let routing = &mut self.routing;
-        let (arrival, observed, ordinal) = routing.output_arrival(ArrivalFields {
-            from: Some(id.to_owned()),
-            edge_id: Some(format!("kernel:{id}:{wire}")),
-            protocol_wire: wire.to_owned(),
-            r#type: descriptor,
-            type_id,
-            constructor_id,
-            payload,
-            observation,
-            ..ArrivalFields::default()
-        });
-        let artifact = (routing.hooks.persist_output)(id, &observed, ordinal);
-        publish(&mut routing.published, &mut routing.hooks.events, &arrival);
-        (artifact, arrival.arrival_id)
+        synthesize(
+            &mut routing.arrival_seq,
+            &mut routing.hooks.persist_output,
+            &mut routing.published,
+            &mut routing.hooks.events,
+            result,
+        )
+    }
+
+    /// Hands an actor its owner's result as a firing with no arrival,
+    /// opening the actor first when it has not opened.
+    pub(crate) fn resume(&mut self, id: &str, message: &Value) -> Result<bool, RunError> {
+        self.routing
+            .activate(&mut self.topology, id, Activate::Resume(message))
     }
 
     /// Whether this id opened: true only for actors that began work.
@@ -339,6 +329,87 @@ impl<'r, H: WorkHost> Run<'r, H> {
     pub(crate) fn forget(&mut self, id: &str) {
         self.routing.nodes.forget(id);
     }
+}
+
+/// A value the result boundary's steps reshaped, published as the output of
+/// a synthetic node (`mag.result`) whose only consumer is the boundary.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ResultArrival {
+    pub(crate) id: String,
+    pub(crate) wire: String,
+    pub(crate) descriptor: Value,
+    pub(crate) type_id: String,
+    pub(crate) constructor_id: Option<String>,
+    pub(crate) payload: Value,
+    pub(crate) observation: Option<Observation>,
+}
+
+/// The next `arrival:<n>` id and its ordinal.
+fn next_arrival_id(arrival_seq: &mut u64) -> (String, u64) {
+    *arrival_seq += 1;
+    (format!("arrival:{arrival_seq}"), *arrival_seq)
+}
+
+/// A fresh arrival from `fields`, its observed output and its ordinal.
+fn output_arrival(
+    arrival_seq: &mut u64,
+    mut fields: ArrivalFields,
+) -> (TypedArrival, Map<String, Value>, u64) {
+    let (arrival_id, ordinal) = next_arrival_id(arrival_seq);
+    fields.arrival_id = arrival_id;
+    let source = TypedArrival::factory(fields);
+    let mut observed = source.payload.as_object().cloned().unwrap_or_default();
+    observed.insert("semantic_type".into(), source.r#type.clone());
+    observed.insert("semantic_type_id".into(), json!(source.type_id));
+    match &source.constructor_id {
+        Some(constructor_id) => observed.insert("constructor_id".into(), json!(constructor_id)),
+        None => observed.remove("constructor_id"),
+    };
+    observed.insert("arrival_id".into(), json!(source.arrival_id));
+    (source, observed, ordinal)
+}
+
+/// Persists and publishes a synthetic result arrival.
+fn synthesize(
+    arrival_seq: &mut u64,
+    persist_output: &mut PersistOutput,
+    published: &mut HashSet<String>,
+    events: &mut EventSink,
+    result: ResultArrival,
+) -> (Option<Value>, String) {
+    let ResultArrival {
+        id,
+        wire,
+        descriptor,
+        type_id,
+        constructor_id,
+        payload,
+        observation,
+    } = result;
+    let (arrival, observed, ordinal) = output_arrival(
+        arrival_seq,
+        ArrivalFields {
+            from: Some(id.clone()),
+            edge_id: Some(format!("kernel:{id}:{wire}")),
+            protocol_wire: wire,
+            r#type: descriptor,
+            type_id,
+            constructor_id,
+            payload,
+            observation,
+            ..ArrivalFields::default()
+        },
+    );
+    let artifact = persist_output(&id, &observed, ordinal);
+    publish(published, events, &arrival);
+    (artifact, arrival.arrival_id)
+}
+
+/// What an activation hands the node: an assembled firing, or its owner's
+/// result with no arrival behind it.
+enum Activate<'a> {
+    Fire(Fire),
+    Resume(&'a Value),
 }
 
 impl<H: WorkHost> RouteHost for Routing<'_, H> {
@@ -380,8 +451,7 @@ impl<H: WorkHost> Routing<'_, H> {
     }
 
     fn next_arrival_id(&mut self) -> (String, u64) {
-        self.arrival_seq += 1;
-        (format!("arrival:{}", self.arrival_seq), self.arrival_seq)
+        next_arrival_id(&mut self.arrival_seq)
     }
 
     fn on_done(&mut self, topology: &mut Topology, id: &str, done: Done) -> Result<(), RunError> {
@@ -444,25 +514,6 @@ impl<H: WorkHost> Routing<'_, H> {
         Ok(())
     }
 
-    /// A fresh arrival from `fields`, its observed output and its ordinal.
-    fn output_arrival(
-        &mut self,
-        mut fields: ArrivalFields,
-    ) -> (TypedArrival, Map<String, Value>, u64) {
-        let (arrival_id, ordinal) = self.next_arrival_id();
-        fields.arrival_id = arrival_id;
-        let source = TypedArrival::factory(fields);
-        let mut observed = source.payload.as_object().cloned().unwrap_or_default();
-        observed.insert("semantic_type".into(), source.r#type.clone());
-        observed.insert("semantic_type_id".into(), json!(source.type_id));
-        match &source.constructor_id {
-            Some(constructor_id) => observed.insert("constructor_id".into(), json!(constructor_id)),
-            None => observed.remove("constructor_id"),
-        };
-        observed.insert("arrival_id".into(), json!(source.arrival_id));
-        (source, observed, ordinal)
-    }
-
     fn route_output(
         &mut self,
         topology: &mut Topology,
@@ -493,7 +544,7 @@ impl<H: WorkHost> Routing<'_, H> {
                 }
             }
         };
-        let (mut source, observed, ordinal) = self.output_arrival(fields);
+        let (mut source, observed, ordinal) = output_arrival(&mut self.arrival_seq, fields);
         let mut persisted: Option<Option<Value>> = None;
         let observed_outcome = {
             let RunHooks {
@@ -512,6 +563,7 @@ impl<H: WorkHost> Routing<'_, H> {
                 persisted: &mut persisted,
                 published: &mut self.published,
                 events,
+                arrival_seq: &mut self.arrival_seq,
             };
             observe_output(topology, &mut occurrence)
         };
@@ -522,7 +574,15 @@ impl<H: WorkHost> Routing<'_, H> {
         let mut feedback = None;
         if !terminal && persisted.is_none() {
             if let Some(defer) = self.hooks.defer_feedback.as_mut() {
-                feedback = defer(sender_id, tag, &observed, &source, ordinal);
+                feedback = defer(
+                    topology,
+                    &self.inventory,
+                    sender_id,
+                    tag,
+                    &observed,
+                    &source,
+                    ordinal,
+                );
             }
         }
         if feedback.is_none() && persisted.is_none() {
@@ -613,13 +673,13 @@ impl<H: WorkHost> Routing<'_, H> {
             return Ok(());
         };
         for activation in activations {
-            self.deliver_activation(
+            self.activate(
                 topology,
                 dest_id,
-                Fire {
+                Activate::Fire(Fire {
                     port: port.clone(),
                     activation,
-                },
+                }),
             )?;
         }
         Ok(())
@@ -671,11 +731,11 @@ impl<H: WorkHost> Routing<'_, H> {
         self.nodes.machines.insert(id.to_owned(), ports);
     }
 
-    fn deliver_activation(
+    fn activate(
         &mut self,
         topology: &mut Topology,
         id: &str,
-        fire: Fire,
+        activation: Activate<'_>,
     ) -> Result<bool, RunError> {
         let Some(record) = self
             .inventory
@@ -705,34 +765,43 @@ impl<H: WorkHost> Routing<'_, H> {
             self.nodes.ready.insert(id.to_owned());
             self.emit(RunEvent::ActorReady { id: id.to_owned() });
         }
-        let firing_id = self.publish_firing(id, &fire);
+        let firing_id = self.publish_firing(id, &activation);
         self.open_firing(id, &firing_id);
         let mut answers = Vec::new();
-        self.host.fire(id, &firing_id, &fire, &mut answers);
+        match &activation {
+            Activate::Fire(fire) => self.host.fire(id, &firing_id, fire, &mut answers),
+            Activate::Resume(message) => self.host.resume(id, &firing_id, message, &mut answers),
+        }
         for done in answers {
             self.on_done(topology, id, done)?;
         }
         Ok(true)
     }
 
-    fn publish_firing(&mut self, id: &str, fire: &Fire) -> String {
+    fn publish_firing(&mut self, id: &str, activation: &Activate<'_>) -> String {
         self.firing_seq += 1;
         let firing_id = format!("firing:{}", self.firing_seq);
-        let arrivals = fire
-            .activation
-            .messages
-            .iter()
-            .map(|message| FiringArrival {
-                arrival_id: message.arrival.arrival_id.clone(),
-                edge_id: message.arrival.edge_id.clone(),
-                wire: message.arrival.protocol_wire.clone(),
-            })
-            .collect();
+        let (port, shape, arrivals) = match activation {
+            Activate::Fire(fire) => (
+                Some(fire.port.clone()),
+                Some(fire.activation.shape.as_str()),
+                fire.activation
+                    .messages
+                    .iter()
+                    .map(|message| FiringArrival {
+                        arrival_id: message.arrival.arrival_id.clone(),
+                        edge_id: message.arrival.edge_id.clone(),
+                        wire: message.arrival.protocol_wire.clone(),
+                    })
+                    .collect(),
+            ),
+            Activate::Resume(_) => (None, None, Vec::new()),
+        };
         self.emit(RunEvent::Firing {
             id: id.to_owned(),
             firing_id: firing_id.clone(),
-            port: fire.port.clone(),
-            shape: fire.activation.shape.as_str(),
+            port,
+            shape,
             arrivals,
         });
         firing_id

@@ -53,6 +53,10 @@ impl WorkHost for FakeHost {
         }
     }
 
+    fn resume(&mut self, id: &str, _firing_id: &str, _message: &Value, _answers: &mut Vec<Done>) {
+        self.state.borrow_mut().calls.push(format!("resume:{id}"));
+    }
+
     fn kill(&mut self, id: &str) {
         self.state.borrow_mut().calls.push(format!("kill:{id}"));
     }

@@ -6,11 +6,12 @@ use std::collections::HashSet;
 use serde_json::{json, Map, Value};
 
 use super::super::firing::Activation;
-use super::super::inventory::{ActorRecord, LogLevel};
+use super::super::inventory::{ActorRecord, Inventory, LogLevel};
 use super::super::topology::Topology;
 use super::super::value::{
     DiscardToken, FeedbackToken, Observation, PrivateFeedback, TypedArrival,
 };
+use super::ResultArrival;
 
 /// One assembled activation on its way to a node: the input port that
 /// assembled it and the values it carries.
@@ -42,6 +43,9 @@ pub(crate) trait WorkHost {
 
     /// Hands one assembled activation to the node.
     fn fire(&mut self, id: &str, firing_id: &str, fire: &Fire, answers: &mut Vec<Done>);
+
+    /// Hands the node its owner's result: a firing with no arrival.
+    fn resume(&mut self, id: &str, firing_id: &str, message: &Value, answers: &mut Vec<Done>);
 
     /// The node left the graph: settle and forget it. Called only for nodes
     /// that opened.
@@ -114,11 +118,12 @@ pub(crate) struct ArrivalFact {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RunEvent {
     Arrival(Box<ArrivalFact>),
+    /// A resume has no port, shape or arrivals.
     Firing {
         id: String,
         firing_id: String,
-        port: String,
-        shape: &'static str,
+        port: Option<String>,
+        shape: Option<&'static str>,
         arrivals: Vec<FiringArrival>,
     },
     ActorReady {
@@ -216,9 +221,9 @@ impl RunEvent {
             } => {
                 put("id", Some(json!(id)));
                 put("firing_id", Some(json!(firing_id)));
-                put("port", Some(json!(port)));
-                put("shape", Some(json!(shape)));
-                let arrivals = arrivals
+                put("port", port.as_ref().map(|port| json!(port)));
+                put("shape", shape.map(|shape| json!(shape)));
+                let arrivals: Vec<Value> = arrivals
                     .iter()
                     .map(|arrival| {
                         let mut entry = Map::new();
@@ -230,7 +235,13 @@ impl RunEvent {
                         Value::Object(entry)
                     })
                     .collect();
-                put("arrivals", Some(Value::Array(arrivals)));
+                // Lua's empty table decodes as an empty object.
+                let arrivals = if arrivals.is_empty() {
+                    Value::Object(Map::new())
+                } else {
+                    Value::Array(arrivals)
+                };
+                put("arrivals", Some(arrivals));
             }
             RunEvent::ActorReady { id } | RunEvent::ActorBusy { id } => {
                 put("id", Some(json!(id)));
@@ -285,9 +296,19 @@ pub(crate) type LogSink = Box<dyn FnMut(LogLevel, &str)>;
 /// `(node, observed output, arrival ordinal) -> persisted artifact`.
 pub(crate) type PersistOutput = Box<dyn FnMut(&str, &Map<String, Value>, u64) -> Option<Value>>;
 pub(crate) type ObserveOutput = Box<dyn FnMut(&mut Topology, &mut Occurrence<'_>) -> Observed>;
-/// `(node, wire, observed output, arrival, ordinal) -> feedback hand-off`.
-pub(crate) type DeferFeedback =
-    Box<dyn FnMut(&str, &str, &Map<String, Value>, &TypedArrival, u64) -> Option<PrivateFeedback>>;
+/// `(topology, inventory, node, wire, observed output, arrival, ordinal) ->
+/// feedback hand-off`.
+pub(crate) type DeferFeedback = Box<
+    dyn FnMut(
+        &Topology,
+        &Inventory<'_>,
+        &str,
+        &str,
+        &Map<String, Value>,
+        &TypedArrival,
+        u64,
+    ) -> Option<PrivateFeedback>,
+>;
 pub(crate) type DroppedSink = Box<dyn FnMut(Dropped)>;
 pub(crate) type RoutedSink = Box<dyn FnMut(FeedbackToken)>;
 pub(crate) type Clock = Box<dyn FnMut() -> i64>;
@@ -345,6 +366,7 @@ pub(crate) struct Occurrence<'a> {
     pub(super) persisted: &'a mut Option<Option<Value>>,
     pub(super) published: &'a mut HashSet<String>,
     pub(super) events: &'a mut EventSink,
+    pub(super) arrival_seq: &'a mut u64,
 }
 
 impl Occurrence<'_> {
@@ -389,5 +411,17 @@ impl Occurrence<'_> {
 
     pub(crate) fn publish_arrival(&mut self) {
         publish(self.published, self.events, self.arrival);
+    }
+
+    /// Publishes a reshaped result as the boundary's own arrival, before
+    /// routing resumes.
+    pub(crate) fn synthesize_result(&mut self, result: ResultArrival) -> (Option<Value>, String) {
+        super::synthesize(
+            self.arrival_seq,
+            self.persist_output,
+            self.published,
+            self.events,
+            result,
+        )
     }
 }

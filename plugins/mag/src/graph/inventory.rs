@@ -84,6 +84,28 @@ impl ActorRecord {
     pub(crate) fn state(&self) -> Lifecycle {
         self.state
     }
+
+    /// The comparable spec, as `mag.actor_spawned` publishes it: factory,
+    /// type arguments, ports when declared, and params.
+    pub(crate) fn spec(&self) -> Value {
+        let mut spec = serde_json::Map::new();
+        spec.insert("factory".into(), Value::String(self.spec.factory.clone()));
+        spec.insert("type_arguments".into(), self.spec.type_arguments.clone());
+        if let Some(input) = &self.spec.input {
+            spec.insert("input".into(), input.clone());
+        }
+        if let Some(outputs) = &self.spec.outputs {
+            spec.insert("outputs".into(), outputs.clone());
+        }
+        spec.insert("params".into(), self.spec.params.clone());
+        Value::Object(spec)
+    }
+
+    /// The private operation collection sequence a builtin node is opened
+    /// with.
+    pub(crate) fn operation_collection_seq(&self) -> Option<u64> {
+        self.operation_collection_seq
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

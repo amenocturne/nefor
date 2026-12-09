@@ -8,6 +8,7 @@
 pub(crate) mod firing;
 pub(crate) mod host_ports;
 pub(crate) mod inventory;
+pub(crate) mod kernel;
 pub(crate) mod operations;
 pub(crate) mod plain;
 pub(crate) mod registry;
