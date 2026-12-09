@@ -114,7 +114,7 @@ let assemble_worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, WorkerConfig<M>
   let actors = flat_map(((|member| => get(member, "actors")): fn(g.StoredNode) -> List<g.Actor>), members)
   let nodes = [g.logical_node([id], []), g.logical_node([id, "entry"], [str(id, ".entry")]), g.logical_node([id, "llm"], [str(id, ".llm")]), g.logical_node([id, "inbox"], [str(id, ".inbox")])]
   let answer = g.Port<core.types.Result<nefor.contracts.AgentError, O>> {`type`: type_tag<core.types.Result<nefor.contracts.AgentError, O>>(), boundary: get(named.lookup_output(inbox, "answer"), "boundary")}
-  let assembled = g.node_with_operations_and_nodes(id, "ordinary", actors, flat_map(named.routes, edges), [], [], concat(nodes, if has_executor then [g.logical_node([id, "tools"], [str(id, ".tools")])] else ([]: List<g.LogicalNode>)), get(task, "input"), answer)
+  let assembled = g.node_with_operations_and_nodes(id, "ordinary", actors, flat_map(named.routes, edges), [], [], concat(nodes, if has_executor then [g.logical_node([id, "tools"], g.actor_ids(get(get(executor, "backing"), "actors")))] else ([]: List<g.LogicalNode>)), get(task, "input"), answer)
   Worker<I, O> {node: assembled, inbox: inbox, model: model}
 }
 

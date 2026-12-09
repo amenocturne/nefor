@@ -1716,7 +1716,7 @@ artifact {enabled: enabled, disabled: disabled}
         for route in feedback {
             assert_eq!(
                 route["from"]["endpoint"]["value"]["id"],
-                format!("{name}.tools")
+                format!("{name}.tools.workflow_results")
             );
             assert_eq!(
                 route["to"]["endpoint"]["value"]["id"],

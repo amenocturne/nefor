@@ -20,7 +20,7 @@
 -- the node's outputs, in order, and the status it reported (`on_done`).
 --
 -- Values may carry opaque tokens from the work host (a discardable tool batch,
--- a rejectable deferred reply, a feedback hand-off). Routing never interprets
+-- a feedback hand-off). Routing never interprets
 -- them; it reports a dropped value through `dropped(token, reason)` and a
 -- routed feedback hand-off through `arrival_routed(token)`.
 
@@ -171,7 +171,7 @@ function M:on_done(id, done)
     end
     fields.observation = output.observation
     fields.discard_tool_batch = output.discard_tool_batch
-    self:route_output(id, kind, message, fields, output.reject_deferred)
+    self:route_output(id, kind, message, fields)
   end
   if done.firing_id ~= nil and done.status ~= nil then self:close_firing(id, done.firing_id) end
   if done.status ~= nil then
@@ -180,7 +180,6 @@ function M:on_done(id, done)
 end
 
 function M:drop_tokens(arrival, reason)
-  if arrival.reject_deferred then self.dropped(arrival.reject_deferred) end
   if arrival.discard_tool_batch then self.dropped(arrival.discard_tool_batch, reason) end
 end
 
@@ -395,7 +394,7 @@ function M:synthesize_result(id, wire, descriptor, type_id, constructor_id, payl
 end
 
 -- Declared and kernel-synthesized outputs share observation and topology routing.
-function M:route_output(sender_id, tag, message, fields, reject_deferred)
+function M:route_output(sender_id, tag, message, fields)
   local sender = self.inventory.get(sender_id)
   if not sender then return end
   if not fields then
@@ -437,7 +436,6 @@ function M:route_output(sender_id, tag, message, fields, reject_deferred)
     if source.observation then source.observation.output_path = persisted.output_path end
   end
   self:publish_arrival(source)
-  source.reject_deferred = reject_deferred
   source.private_feedback = feedback
   if self.transform_route then self.transform_route(sender_id, tag, source) end
   if feedback then self.arrival_routed(feedback) end

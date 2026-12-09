@@ -17,8 +17,8 @@
 -- the node returns.
 
 -- Values that travel through the graph sometimes carry a way back to the node
--- that produced them (a tool batch that is discarded, a deferred reply that is
--- rejected, feedback someone claims). The runtime carries those as opaque
+-- that produced them (a tool batch that is discarded, feedback someone
+-- claims). The runtime carries those as opaque
 -- tokens; the host turns them back into callbacks when it hands an input to a
 -- node, and runs them when the runtime reports the value was dropped.
 --
@@ -51,7 +51,7 @@ local function shallow_copy(value)
   return copy
 end
 
-local TOKEN_FIELDS = { "discard_tool_batch", "reject_deferred", "private_feedback" }
+local TOKEN_FIELDS = { "discard_tool_batch", "private_feedback" }
 
 -- opts:
 --   construct(record, emit) -> instance | nil, err
@@ -70,6 +70,8 @@ function M.new(opts)
     bus_emit = opts.bus or noop,
     observe = opts.observe or noop,
     live = opts.live or function() return true end,
+    -- admit(actor_id, value) -> bool: feeds an outside-fed input node.
+    admit = opts.admit or function() return false end,
     invocation_provenance = opts.invocation_provenance,
     log = { info = log.info or noop, warn = log.warn or noop, error = log.error or noop },
     correlation = correlation.new(opts.gen_id),
@@ -207,12 +209,11 @@ function M:status(id, status, failure, value)
   end
 end
 
-function M:output(id, message, observation, discard_tool_batch, reject_deferred)
+function M:output(id, message, observation, discard_tool_batch)
   local output = {
     message = message,
     observation = observation,
     discard_tool_batch = self:token(discard_tool_batch),
-    reject_deferred = self:token(reject_deferred),
   }
   local frame = top_frame(self, id)
   if frame then
@@ -232,7 +233,7 @@ function M:emitter(id)
   end
 end
 
-function M:on_emit(id, message, generation, observation, discard_tool_batch, reject_deferred)
+function M:on_emit(id, message, generation, observation, discard_tool_batch)
   message = message or {}
   local kind = message.kind
   local current_generation = self.generations[id]
@@ -267,7 +268,7 @@ function M:on_emit(id, message, generation, observation, discard_tool_batch, rej
     -- graph outputs: the runtime no longer routes from a dying node.
     self.bus_emit(message)
   else
-    self:output(id, message, observation, discard_tool_batch, reject_deferred)
+    self:output(id, message, observation, discard_tool_batch)
   end
 end
 
@@ -380,16 +381,9 @@ function M:on_capability_invoke(id, message)
     invocation.tool_call_id = tracked.ref.call_id
     tracked.image_binding = { capability_id = request_id, tool_call_id = tracked.ref.call_id }
   end
-  if invocation and message.deferred_output then
-    for _, endpoint in ipairs(record.outputs or {}) do
-      if endpoint.wire == message.deferred_output then
-        tracked.deferred_output = endpoint
-        tracked.deferred_metadata = plain_data.copy(message.control_metadata)
-        invocation.deferred_reply = true
-        break
-      end
-    end
-    assert(invocation.deferred_reply, "deferred reply requires a declared output")
+  if invocation and type(message.deferred_input) == "string" then
+    tracked.deferred_input = message.deferred_input
+    invocation.deferred_reply = true
   end
   if invocation and message.tool_slot then
     invocation.tool_slot = plain_data.copy(message.tool_slot)
@@ -421,7 +415,7 @@ end
 -- returned event is the ordinary MAG diagnostic, not yet run-stamped.
 function M:record_prepared_write(id, output)
   local entry = self.correlation:peek(id)
-  if not entry or not entry.prepared_write_slot or entry.deferred_output then return nil end
+  if not entry or not entry.prepared_write_slot or entry.deferred_input then return nil end
   local instance = self.instances[entry.requester]
   if not self.live(entry.requester) or not instance or not instance.record_prepared_write then return nil end
   self.correlation:close(id)
@@ -462,7 +456,7 @@ function M:bus_response(response)
       synthetic_interrupt = response.synthetic_interrupt,
     })
   end)
-  if entry.deferred_output and response.completion_delivery == "async" and not response.error then
+  if entry.deferred_input and response.completion_delivery == "async" and not response.error then
     self.deferred_replies[response.id] = entry
     if entry.early_reply then self:bus_deferred_reply(entry.early_reply) end
   elseif entry.early_reply then
@@ -485,20 +479,15 @@ function M:bus_deferred_reply(reply)
     -- The normal reply travels through the gate, so the terminal notice can
     -- overtake it. Nothing is released until the gate returns an async ack.
     local pending = self.correlation:peek(reply.id)
-    if not pending or not pending.deferred_output then return false end
+    if not pending or not pending.deferred_input then return false end
     if not pending.early_reply then pending.early_reply = reply end
     return true
   end
   self.deferred_replies[reply.id] = nil
   if reply.disposition == "discard" then return true end
-  local endpoint = entry.deferred_output
+  -- The reply enters the graph through the input node the requester named.
   local accepted = self.live(entry.requester) and reply.disposition == "deliver"
-    and nefor.semantic_type.validate_value(endpoint.type, reply.value).ok == true
-  if accepted then
-    -- The routed inbox can reject an occurrence even while its node is alive.
-    self:on_emit(entry.requester, {kind=endpoint.wire, from=entry.requester, value=reply.value,
-      control_metadata=entry.deferred_metadata}, nil, nil, nil, function() accepted = false end)
-  end
+    and self.admit(entry.deferred_input, reply.value) == true
   self:deferred_receipt(reply, accepted)
   return true
 end

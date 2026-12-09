@@ -97,6 +97,7 @@ local function build_registry()
   seed(dynamic_output)
   seed(dynamic_all)
   seed(retry_gate)
+  seed(require("factories.workflow-results"))
   seed(nudges)
   seed(nudges.until_completion)
   seed(require("factories.options"))
@@ -115,7 +116,7 @@ nefor.log("mag-kernel loading")
 local registry = build_registry()
 
 local builtin_factories = {}
-for _, name in ipairs({ "source", "host-port", "dynamic-each", "dynamic-index", "dynamic-output" }) do
+for _, name in ipairs({ "source", "host-port", "workflow-results", "dynamic-each", "dynamic-index", "dynamic-output" }) do
   builtin_factories[name] = true
   builtin_factories["nefor.factory." .. name] = true
 end
@@ -457,6 +458,18 @@ local function new_run_context(meta)
     capture = capture_output,
     persist_captured = persist_captured_output,
     next_collection_seq = next_collection_seq,
+    -- A value from outside the graph enters through an input node that the
+    -- graph never feeds (a deferred workflow reply, say).
+    admit = function(id, value)
+      local record = inv.get(id)
+      if not record or record.state == "dead" or type(record.input) ~= "table" then return false end
+      local input = record.input
+      local checked, validation = pcall(nefor.semantic_type.validate_value, input.type, value)
+      if not checked or not validation.ok then return false end
+      topo:initial({ to = input, semantic_type = input.type, semantic_type_id = input.type_id,
+        content = { kind = input.wire, value = value } })
+      return true
+    end,
   })
   ctx.work = ctx.work_run.host
 

@@ -463,7 +463,6 @@ function M:route(sender_id, wire, arrival)
       if feedback and #routes == 1 and destination_id == feedback.destination then
         transformed.private_feedback = feedback
       end
-      transformed.reject_deferred = arrival.reject_deferred
       transformed.edge_id = route.id
       transformed.protocol_wire = route.to.wire
       transformed.declared_type, transformed.declared_type_id = route.to.type, route.to.type_id

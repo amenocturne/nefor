@@ -425,6 +425,7 @@ function M.new(meta, view)
       return record ~= nil and record.state == "alive"
     end,
     invocation_provenance = invocation_provenance,
+    admit = view.admit,
     gen_id = function()
       cap_seq = cap_seq + 1
       return run.scope .. "/cap-" .. tostring(cap_seq)

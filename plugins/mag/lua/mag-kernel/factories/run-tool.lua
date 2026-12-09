@@ -13,7 +13,6 @@ local tool_protocol = require("nefor.tool_protocol")
 local M = {}
 local PROVIDER_CALLS = "generic-tool.ToolCalls"
 local PENDING_CALLS = "nefor.tools.ToolCalls"
-local WORKFLOW_RESULT = "nefor.turn.WorkflowResult"
 
 M.declaration = {
   name = "run-tool",
@@ -35,19 +34,20 @@ M.declaration = {
     },
     outputs={
       {wire="generic-tool.ToolHandle",type={kind="named",name="nefor.wire.ToolHandle",arguments={}}},
-      -- Only tools_with_workflow_results declares this port on its actor.
-      {wire=WORKFLOW_RESULT,type={kind="named",name=WORKFLOW_RESULT,arguments={}},required=false},
     },
   },
 
   params = {
     workflow_start_tool = "string?",
+    -- The input node a deferred reply to workflow_start_tool enters through.
+    workflow_results = "string?",
     model = "string?", provider = "string?", conversation_peer = "string?",
     tools = "table", -- required tool scope; an empty list allows no configured tools
     tool_approval_policy = "table", -- the agent's ToolApprovalPolicy; its name travels as `approval_policy`
   },
   template = { relocations = {
     { path = { "conversation_peer" }, shape = "actor_id", optional = true },
+    { path = { "workflow_results" }, shape = "actor_id", optional = true },
   } },
 
   inputs = {
@@ -57,7 +57,6 @@ M.declaration = {
 
   outputs = {
     "generic-tool.ToolHandle",
-    WORKFLOW_RESULT,
   },
 
   signals = {
@@ -259,12 +258,13 @@ function M.construct(id, params, emit, deps)
           error = "Tool arguments must be a JSON object; pass {} for a tool with no arguments." }
         batches[bid].received = batches[bid].received + 1
       else
-        local deferred_output = params.workflow_start_tool and call_name == params.workflow_start_tool and WORKFLOW_RESULT or nil
+        local deferred_input = params.workflow_start_tool and call_name == params.workflow_start_tool
+          and params.workflow_results or nil
         emit(sign({
           kind = "capability.invoke",
           cancel_group = metadata and metadata.cancel_group,
           capability = call_name,
-          deferred_output = deferred_output,
+          deferred_input = deferred_input,
           conversation_id = conversation_id,
           turn_id = context and context.turn_id,
           provider = batch_provider,

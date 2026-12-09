@@ -1764,6 +1764,7 @@
         "provider": "string?",
         "tool_approval_policy": "table",
         "tools": "table",
+        "workflow_results": "string?",
         "workflow_start_tool": "string?"
       },
       "signals": [
@@ -1775,6 +1776,13 @@
             "optional": true,
             "path": [
               "conversation_peer"
+            ],
+            "shape": "actor_id"
+          },
+          {
+            "optional": true,
+            "path": [
+              "workflow_results"
             ],
             "shape": "actor_id"
           }
@@ -1790,8 +1798,7 @@
           "pending_calls": "nefor.tools.ToolCalls"
         },
         "outputs": [
-          "generic-tool.ToolHandle",
-          "nefor.turn.WorkflowResult"
+          "generic-tool.ToolHandle"
         ],
         "semantic": {
           "input": {
@@ -1830,15 +1837,6 @@
                 "name": "nefor.wire.ToolHandle"
               },
               "wire": "generic-tool.ToolHandle"
-            },
-            {
-              "required": false,
-              "type": {
-                "arguments": {},
-                "kind": "named",
-                "name": "nefor.turn.WorkflowResult"
-              },
-              "wire": "nefor.turn.WorkflowResult"
             }
           ]
         },
@@ -2722,6 +2720,59 @@
       }
     },
     {
+      "identity": "nefor.factory.workflow-results",
+      "implementation": "workflow-results",
+      "params": {},
+      "signals": [],
+      "template": {
+        "relocations": {}
+      },
+      "type_scheme": {
+        "input_tags": [
+          "nefor.turn.WorkflowResult"
+        ],
+        "inputs": {
+          "result": "nefor.turn.WorkflowResult"
+        },
+        "outputs": [
+          "nefor.turn.WorkflowResult"
+        ],
+        "semantic": {
+          "input": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.WorkflowResult"
+          },
+          "inputs": [
+            {
+              "type": {
+                "arguments": {},
+                "kind": "named",
+                "name": "nefor.turn.WorkflowResult"
+              },
+              "wire": "nefor.turn.WorkflowResult"
+            }
+          ],
+          "output": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.WorkflowResult"
+          },
+          "outputs": [
+            {
+              "type": {
+                "arguments": {},
+                "kind": "named",
+                "name": "nefor.turn.WorkflowResult"
+              },
+              "wire": "nefor.turn.WorkflowResult"
+            }
+          ]
+        },
+        "variables": []
+      }
+    },
+    {
       "identity": "nefor.factory.worktree-create",
       "implementation": "worktree-create",
       "params": {
@@ -3145,6 +3196,18 @@
         "kind": "noop"
       },
       "noun": "tool result",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "nefor.factory.workflow-results": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "workflow results",
       "permission": {
         "kind": "noop"
       }

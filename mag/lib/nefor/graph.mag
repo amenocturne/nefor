@@ -32,7 +32,10 @@ type Templateability = Unsupported(String) | Closed(List<Relocation>)
 // Compile-time scope evidence for the public stock constructors. The runtime
 // receives the existing factory parameters, not another copy of this evidence.
 type StockToolset = Unspecified | Configured(nefor.contracts.Toolset)
-type Actor {stock_toolset: StockToolset, templateability: Templateability, id: String, factory: String, type_arguments: List<TypeDescriptor>, params: PackedValue, input: StoredPort, outputs: List<StoredPort>}
+// Where an actor's input comes from. An Outside input is fed by the host from
+// outside the graph (a deferred reply, say): no route or message reaches it.
+type InputSource = Graph | Outside
+type Actor {stock_toolset: StockToolset, templateability: Templateability, input_source: InputSource, id: String, factory: String, type_arguments: List<TypeDescriptor>, params: PackedValue, input: StoredPort, outputs: List<StoredPort>}
 type StoredRoute {id: String, from: StoredPort, to: StoredPort, transforms: List<Transform>}
 type Message {to: StoredPort, transforms: List<Transform>, semantic_type: TypeDescriptor, semantic_type_id: SemanticTypeId, content: PackedValue}
 type LogicalNode {path: List<String>, members: List<String>}
@@ -102,10 +105,10 @@ let store_port<T>: fn(Port<T>) -> StoredPort = |value| => {
 let transparent_port<T>: fn() -> Port<T> = | | => boundary(type_tag<T>(), [], [Flow {steps: []}])
 let pass_node<T>: fn(String, String) -> Node<T, T> = |id, role| => node_with_operations_and_nodes(id, role, [], [], [], [], [], transparent_port<T>(), transparent_port<T>())
 
-let actor<P>: fn(String, String, List<TypeDescriptor>, P, StoredPort, List<StoredPort>) -> Actor = |id, factory, type_arguments, params, input, outputs| => Actor {stock_toolset: StockToolset.Unspecified, templateability: Templateability.Unsupported("arbitrary actor constructor has no closed single-result contract"), id: id, factory: factory, type_arguments: type_arguments, params: pack(params), input: input, outputs: outputs}
+let actor<P>: fn(String, String, List<TypeDescriptor>, P, StoredPort, List<StoredPort>) -> Actor = |id, factory, type_arguments, params, input, outputs| => Actor {stock_toolset: StockToolset.Unspecified, templateability: Templateability.Unsupported("arbitrary actor constructor has no closed single-result contract"), input_source: InputSource.Graph, id: id, factory: factory, type_arguments: type_arguments, params: pack(params), input: input, outputs: outputs}
 
 // Only audited constructors may assert a closed per-occurrence contract.
-let closed_actor<P>: fn(String, String, List<TypeDescriptor>, P, StoredPort, List<StoredPort>, List<Relocation>) -> Actor = |id, factory, type_arguments, params, input, outputs, relocations| => Actor {stock_toolset: StockToolset.Unspecified, templateability: Templateability.Closed(relocations), id: id, factory: factory, type_arguments: type_arguments, params: pack(params), input: input, outputs: outputs}
+let closed_actor<P>: fn(String, String, List<TypeDescriptor>, P, StoredPort, List<StoredPort>, List<Relocation>) -> Actor = |id, factory, type_arguments, params, input, outputs, relocations| => Actor {stock_toolset: StockToolset.Unspecified, templateability: Templateability.Closed(relocations), input_source: InputSource.Graph, id: id, factory: factory, type_arguments: type_arguments, params: pack(params), input: input, outputs: outputs}
 
 let actor_ids: fn(List<Actor>) -> List<String> = |actors| => map(((|candidate| => get(candidate, "id")) : fn(Actor) -> String), actors)
 
@@ -138,6 +141,10 @@ let logical_path_index: fn(List<LogicalNode>) -> Map<String, List<ActorLogicalPa
 
 let occurrence_paths_for_actor: fn(List<LogicalNode>, String) -> List<List<String>> = |nodes, id| => map(((|entry| => get(entry, "path")) : fn(ActorLogicalPath) -> List<String>), __map_get_or(logical_path_index(nodes), id, ([]: List<ActorLogicalPath>)))
 
+let fed_from_outside: fn(Actor) -> Actor = |actor| => assoc(actor, "input_source", InputSource.Outside)
+let outside_fed: fn(Actor) -> Bool = |actor| => match get(actor, "input_source") {case Graph => false, case Outside => true}
+// An outside-fed input is covered by the host, so nothing in the graph may feed it.
+let input_coverage_valid: fn(Actor, List<TypeDescriptor>) -> Bool = |actor, sources| => if outside_fed(actor) then (=)(count(sources), 0) else descriptor_input_covered_by(get(get(actor, "input"), "type"), sources)
 let with_stock_toolset: fn(Actor, nefor.contracts.Toolset) -> Actor = |actor, scope| => assoc(actor, "stock_toolset", StockToolset.Configured(scope))
 
 let actor_definition_fields: fn(Actor) -> List<DefinitionField> = |value| => [definition_field("stock_toolset", canonical(get(value, "stock_toolset"))), definition_field("templateability", canonical(get(value, "templateability"))), definition_field("factory", canonical(get(value, "factory"))), definition_field("type_arguments", canonical(get(value, "type_arguments"))), definition_field("params", canonical(get(value, "params"))), definition_field("input", canonical(get(value, "input"))), definition_field("outputs", canonical(get(value, "outputs")))]
@@ -945,7 +952,7 @@ let actor_input_source_types: fn(GraphAnalysis, Actor) -> List<TypeDescriptor> =
   let messages = __map_get_or(get(analysis, "messages_by_input"), key, ([]: List<Message>))
   unique_definitions(concat(map(((|route| => transformed_type(get(get(route, "from"), "type"), get(route, "transforms"))) : fn(StoredRoute) -> TypeDescriptor), incoming), map(((|message| => transformed_type(get(message, "semantic_type"), get(message, "transforms"))) : fn(Message) -> TypeDescriptor), messages)))
 }
-let actor_input_coverage_valid: fn(GraphAnalysis, Actor) -> Bool = |analysis, candidate| => descriptor_input_covered_by(get(get(candidate, "input"), "type"), actor_input_source_types(analysis, candidate))
+let actor_input_coverage_valid: fn(GraphAnalysis, Actor) -> Bool = |analysis, candidate| => input_coverage_valid(candidate, actor_input_source_types(analysis, candidate))
 let route_handler_types: fn(GraphAnalysis, StoredPort) -> List<TypeDescriptor> = |analysis, output| => map(((|route| => get(get(route, "from"), "type")) : fn(StoredRoute) -> TypeDescriptor), __map_get_or(get(analysis, "routes_by_output"), port_address_key(output), ([]: List<StoredRoute>)))
 
 type IndexedItem<T> {index: Int, value: T}

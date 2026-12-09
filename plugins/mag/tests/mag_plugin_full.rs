@@ -678,7 +678,9 @@ pub mod kernel {
                 let delivered: Vec<_> = emits
                     .iter()
                     .filter(|e| {
-                        e["kind"] == "mag.arrival" && e["wire"] == "nefor.turn.WorkflowResult"
+                        e["kind"] == "mag.arrival"
+                            && e["wire"] == "nefor.turn.WorkflowResult"
+                            && e["from"] == "tools.workflow_results"
                     })
                     .map(|arrival| {
                         let run = arrival["run_id"].as_str().unwrap();
