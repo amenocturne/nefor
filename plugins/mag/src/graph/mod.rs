@@ -17,3 +17,4 @@ pub(crate) mod shape;
 pub(crate) mod topology;
 pub(crate) mod type_node;
 pub(crate) mod value;
+pub(crate) mod work;
