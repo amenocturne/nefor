@@ -338,14 +338,16 @@ mod tests {
 
         if case != "spawn-failure" {
             let deadline = Instant::now() + Duration::from_secs(5);
-            while !pid_path.exists() && Instant::now() < deadline {
+            // The helper creates the marker before writing the pid into it.
+            let read_pid = || {
+                std::fs::read_to_string(&pid_path)
+                    .ok()
+                    .and_then(|pid| pid.trim().parse::<libc::pid_t>().ok())
+            };
+            while read_pid().is_none() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            let plugin_group: libc::pid_t = std::fs::read_to_string(&pid_path)
-                .expect("plugin pid marker")
-                .trim()
-                .parse()
-                .expect("plugin pid");
+            let plugin_group = read_pid().expect("plugin pid marker");
             while unsafe { libc::tcgetpgrp(master.as_raw_fd()) } != plugin_group
                 && Instant::now() < deadline
             {

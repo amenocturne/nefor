@@ -9,7 +9,10 @@ local function check(argv)
   end
   local env = setmetatable({
     NEFOR_CONFIG_DIR = config,
-    nefor = setmetatable({ runtime = { argv = argv } }, { __index = function(_, k) unexpected(k) end }),
+    nefor = setmetatable({ runtime = { argv = argv },
+      engine = setmetatable({ exit = function(code) status = code; error(exited) end },
+        { __index = function(_, k) unexpected("engine." .. k) end }),
+    }, { __index = function(_, k) unexpected(k) end }),
     ipairs = ipairs,
     dofile = function(path)
       if path ~= config .. "/config/usage.lua" then unexpected(path) end
@@ -19,7 +22,6 @@ local function check(argv)
       write = function(_, text) stdout = stdout .. text end,
       flush = function() flushed = true end,
     } },
-    os = { exit = function(code) status = code; error(exited) end },
   }, { __index = function(_, k) unexpected(k) end })
   local ok, err = pcall(assert(loadfile(config .. "/init.lua", "t", env)))
   assert(not ok and err == exited, err)

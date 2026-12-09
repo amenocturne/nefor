@@ -36,19 +36,15 @@ local function capability_loss(session_id, loop)
   local completions, rejected = observe_sends(ids)
   -- Keep the worktree open away from the real process; the fixture answers it.
   local delivery
-  local deliver_action, retire_action = nefor.engine.deliver_action, nefor.engine.retire_action
-  nefor.engine.deliver_action = function(peer, scope, payload)
+  local deliver = nefor.engine.deliver
+  nefor.engine.deliver = function(peer, payload)
     local body = json.decode(payload).body
     if peer == "git-worktree" and body.capability == "git_worktree_open" then
       assert(delivery == nil, "unexpected second worktree invocation")
       delivery = { peer = peer, body = body }
       return true
     end
-    return deliver_action(peer, scope, payload)
-  end
-  nefor.engine.retire_action = function(peer, id)
-    if delivery and id == delivery.body.id then return true end
-    return retire_action(peer, id)
+    return deliver(peer, payload)
   end
 
   local function check_loss(peer, trigger)
