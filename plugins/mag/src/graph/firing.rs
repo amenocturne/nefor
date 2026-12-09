@@ -1,43 +1,55 @@
-//! The input-contract firing machine: one pure state machine per declared
-//! input port.
+//! The input-contract firing machine: one pure state machine per typed input
+//! port.
 //!
 //! Firing is a type fact, symmetric to routing: output types decide where
 //! values go, input types decide when an actor runs. A single input fires per
-//! value, a union on any variant, and a product once every slot holds a
-//! value. The machine knows nothing of the inventory or routing; it is fed
+//! value, and a product once every slot holds a value or a whole product
+//! arrives. The machine knows nothing of the inventory or routing; it is fed
 //! typed arrivals and yields activations.
 //!
-//! **A product slot is an incoming edge, not a bare type.** `(Unit + Unit)`
-//! fed by two distinct upstreams fills two slots, while two values from the
-//! same upstream queue in one slot (per-slot FIFO) instead of passing for a
-//! complete set.
+//! **A product slot is an incoming edge, not a bare type.** A slot is a
+//! compiled edge and the product position it fills, so two values on one edge
+//! queue in one slot (per-slot FIFO) instead of passing for a complete set.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use serde_json::Value;
 
-use super::shape::{Shape, ShapeKind};
+use super::shape::Shape;
 use super::value::TypedArrival;
 
-/// One incoming edge that owns a product slot.
+/// One incoming edge that owns a product slot: the compiled edge and the
+/// product position it fills.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SlotEdge {
-    /// An untyped port's slot, keyed by sender and tag.
-    Sender { sender: Option<String>, tag: String },
-    /// A typed port's slot: the compiled edge and the product position it fills.
-    Position {
-        edge_id: String,
-        product_position: i64,
-    },
+pub(crate) struct SlotEdge {
+    pub(crate) edge_id: String,
+    pub(crate) product_position: i64,
 }
 
-/// The compiled input type of a typed port.
+/// How a typed input fires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InputKind {
+    /// Per value.
+    Single,
+    /// Per complete set of slots, or per whole product.
+    Product,
+}
+
+impl InputKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            InputKind::Single => "single",
+            InputKind::Product => "product",
+        }
+    }
+}
+
+/// The compiled input type of a port.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SemanticInput {
     /// The identity a whole-product arrival must carry to fire at once.
     pub(crate) input_type_id: String,
-    /// Overrides the kind read from the declared shape.
-    pub(crate) kind: Option<ShapeKind>,
+    pub(crate) kind: InputKind,
 }
 
 /// One value inside an activation.
@@ -62,7 +74,7 @@ impl ActivationMessage {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Activation {
-    pub(crate) shape: ShapeKind,
+    pub(crate) shape: InputKind,
     /// A product that arrived whole rather than assembled from slots; its one
     /// message carries the whole value.
     pub(crate) whole: bool,
@@ -70,85 +82,39 @@ pub(crate) struct Activation {
 }
 
 #[derive(Debug, Clone)]
-enum Slots {
-    BySender {
-        order: Vec<String>,
-        queues: HashMap<String, VecDeque<ActivationMessage>>,
-    },
-    ByPosition {
-        input_type_id: String,
-        queues: BTreeMap<i64, VecDeque<ActivationMessage>>,
-        edge_positions: HashMap<String, i64>,
-    },
-}
-
-#[derive(Debug, Clone)]
 pub(crate) struct FiringMachine {
-    kind: ShapeKind,
+    kind: InputKind,
     tags: HashSet<String>,
-    slots: Slots,
+    input_type_id: String,
+    queues: BTreeMap<i64, VecDeque<ActivationMessage>>,
+    edge_positions: HashMap<String, i64>,
 }
 
 impl FiringMachine {
-    /// Builds the machine of one input port. `slot_edges` matter only for a
-    /// product; a typed port takes `Position` edges, an untyped one `Sender`
-    /// edges, and the other variant is ignored.
+    /// Builds the machine of one input port. The declared shape gives the
+    /// tags the port accepts; `slot_edges` matter only for a product.
     pub(crate) fn build(
         input_shape: &Shape,
         slot_edges: &[SlotEdge],
-        semantic: Option<SemanticInput>,
+        semantic: SemanticInput,
     ) -> Self {
-        let kind = semantic
-            .as_ref()
-            .and_then(|semantic| semantic.kind)
-            .unwrap_or_else(|| input_shape.kind());
-        let tags = input_shape.tags().iter().cloned().collect();
-        let slots = match semantic {
-            Some(semantic) => {
-                let mut queues = BTreeMap::new();
-                let mut edge_positions = HashMap::new();
-                if kind == ShapeKind::Product {
-                    for edge in slot_edges {
-                        if let SlotEdge::Position {
-                            edge_id,
-                            product_position,
-                        } = edge
-                        {
-                            if *product_position >= 0 {
-                                queues
-                                    .entry(*product_position)
-                                    .or_insert_with(VecDeque::new);
-                                edge_positions.insert(edge_id.clone(), *product_position);
-                            }
-                        }
-                    }
-                }
-                Slots::ByPosition {
-                    input_type_id: semantic.input_type_id,
-                    queues,
-                    edge_positions,
-                }
+        let mut queues = BTreeMap::new();
+        let mut edge_positions = HashMap::new();
+        if semantic.kind == InputKind::Product {
+            for edge in slot_edges.iter().filter(|edge| edge.product_position >= 0) {
+                queues
+                    .entry(edge.product_position)
+                    .or_insert_with(VecDeque::new);
+                edge_positions.insert(edge.edge_id.clone(), edge.product_position);
             }
-            None => {
-                let mut order = Vec::new();
-                let mut queues = HashMap::new();
-                if kind == ShapeKind::Product {
-                    for edge in slot_edges {
-                        if let SlotEdge::Sender { sender, tag } = edge {
-                            let key = sender_key(sender.as_deref(), tag);
-                            if let std::collections::hash_map::Entry::Vacant(slot) =
-                                queues.entry(key.clone())
-                            {
-                                slot.insert(VecDeque::new());
-                                order.push(key);
-                            }
-                        }
-                    }
-                }
-                Slots::BySender { order, queues }
-            }
-        };
-        Self { kind, tags, slots }
+        }
+        Self {
+            kind: semantic.kind,
+            tags: input_shape.tags().iter().cloned().collect(),
+            input_type_id: semantic.input_type_id,
+            queues,
+            edge_positions,
+        }
     }
 
     /// Whether an arriving `tag` belongs to this port at all, independent of
@@ -158,69 +124,36 @@ impl FiringMachine {
     }
 
     /// Offers one arrival and returns the activations it releases: exactly
-    /// one for a single or union value, and for a product one per complete
-    /// set now available (a backlog can release several).
+    /// one for a single value or a whole product, and for product slots one
+    /// per complete set now available (a backlog can release several).
     pub(crate) fn offer(&mut self, arrival: &TypedArrival) -> Vec<Activation> {
-        let kind = self.kind;
-        match &mut self.slots {
-            Slots::ByPosition {
-                input_type_id,
-                queues,
-                edge_positions,
-            } => {
-                if kind != ShapeKind::Product {
-                    return vec![single(kind, arrival)];
-                }
-                if arrival.product_position == -1 && arrival.type_id == *input_type_id {
-                    return vec![Activation {
-                        shape: ShapeKind::Product,
-                        whole: true,
-                        messages: vec![ActivationMessage::of(arrival)],
-                    }];
-                }
-                let position = arrival
-                    .edge_id
-                    .as_ref()
-                    .and_then(|edge_id| edge_positions.get(edge_id));
-                if position != Some(&arrival.product_position) {
-                    return Vec::new();
-                }
-                let Some(queue) = queues.get_mut(&arrival.product_position) else {
-                    return Vec::new();
-                };
-                queue.push_back(ActivationMessage::of(arrival));
-                drain(queues.values_mut().collect())
-            }
-            Slots::BySender { order, queues } => {
-                if !self.tags.contains(&arrival.protocol_wire) {
-                    return Vec::new();
-                }
-                if kind != ShapeKind::Product {
-                    return vec![single(kind, arrival)];
-                }
-                let key = sender_key(arrival.from.as_deref(), &arrival.protocol_wire);
-                let Some(queue) = queues.get_mut(&key) else {
-                    return Vec::new();
-                };
-                queue.push_back(ActivationMessage::of(arrival));
-                let mut ordered: HashMap<&String, &mut VecDeque<ActivationMessage>> =
-                    queues.iter_mut().collect();
-                drain(order.iter().filter_map(|key| ordered.remove(key)).collect())
-            }
+        if self.kind == InputKind::Single {
+            return vec![Activation {
+                shape: InputKind::Single,
+                whole: false,
+                messages: vec![ActivationMessage::of(arrival)],
+            }];
         }
+        if arrival.product_position == -1 && arrival.type_id == self.input_type_id {
+            return vec![Activation {
+                shape: InputKind::Product,
+                whole: true,
+                messages: vec![ActivationMessage::of(arrival)],
+            }];
+        }
+        let position = arrival
+            .edge_id
+            .as_ref()
+            .and_then(|edge_id| self.edge_positions.get(edge_id));
+        if position != Some(&arrival.product_position) {
+            return Vec::new();
+        }
+        let Some(queue) = self.queues.get_mut(&arrival.product_position) else {
+            return Vec::new();
+        };
+        queue.push_back(ActivationMessage::of(arrival));
+        drain(self.queues.values_mut().collect())
     }
-}
-
-fn single(kind: ShapeKind, arrival: &TypedArrival) -> Activation {
-    Activation {
-        shape: kind,
-        whole: false,
-        messages: vec![ActivationMessage::of(arrival)],
-    }
-}
-
-fn sender_key(sender: Option<&str>, tag: &str) -> String {
-    format!("{}\0{tag}", sender.unwrap_or(""))
 }
 
 /// Pops one message from every slot, in slot order, while every slot holds one.
@@ -232,7 +165,7 @@ fn drain(mut slots: Vec<&mut VecDeque<ActivationMessage>>) -> Vec<Activation> {
             .filter_map(|queue| queue.pop_front())
             .collect();
         activations.push(Activation {
-            shape: ShapeKind::Product,
+            shape: InputKind::Product,
             whole: false,
             messages,
         });
@@ -259,70 +192,6 @@ mod tests {
     }
 
     #[test]
-    fn single_and_union_fire_per_matching_message() {
-        let mut single = FiringMachine::build(&Shape::single("A.T"), &[], None);
-        assert_eq!(single.offer(&offered("s", "A.T")).len(), 1);
-        assert_eq!(single.offer(&offered("s", "A.T")).len(), 1);
-        assert_eq!(single.offer(&offered("s", "Other")).len(), 0);
-
-        let mut union = FiringMachine::build(
-            &Shape::union(vec!["A.T".into(), "B.T".into()]).unwrap(),
-            &[],
-            None,
-        );
-        assert_eq!(union.offer(&offered("s", "A.T")).len(), 1);
-        let fired = union.offer(&offered("s", "B.T"));
-        assert_eq!(fired.len(), 1);
-        assert_eq!(fired[0].shape, ShapeKind::Union);
-        assert!(union.accepts("B.T"));
-        assert!(!union.accepts("C.T"));
-    }
-
-    #[test]
-    fn equal_typed_product_slots_are_bound_to_their_sender() {
-        let unit = "mag.Unit".to_owned();
-        let mut product = FiringMachine::build(
-            &Shape::product(vec![unit.clone(), unit.clone()]).unwrap(),
-            &[
-                SlotEdge::Sender {
-                    sender: Some("u1".into()),
-                    tag: unit.clone(),
-                },
-                SlotEdge::Sender {
-                    sender: Some("u2".into()),
-                    tag: unit.clone(),
-                },
-            ],
-            None,
-        );
-        assert_eq!(
-            product.offer(&offered("u1", &unit)).len(),
-            0,
-            "one slot filled"
-        );
-        assert_eq!(
-            product.offer(&offered("u1", &unit)).len(),
-            0,
-            "a second value from the same sender queues in its slot"
-        );
-        let fired = product.offer(&offered("u2", &unit));
-        assert_eq!(fired.len(), 1, "one from each sender completes a set");
-        assert_eq!(fired[0].shape, ShapeKind::Product);
-        assert_eq!(fired[0].messages[0].from.as_deref(), Some("u1"));
-        assert_eq!(fired[0].messages[1].from.as_deref(), Some("u2"));
-        assert_eq!(
-            product.offer(&offered("u2", &unit)).len(),
-            1,
-            "the leftover u1 value and a second u2 value complete another set"
-        );
-        assert_eq!(
-            product.offer(&offered("u3", &unit)).len(),
-            0,
-            "a sender without a slot is not an input of this port"
-        );
-    }
-
-    #[test]
     fn typed_products_fill_compiled_positions_and_fire_whole_values_alone() {
         let pair = json!({"kind":"product","items":[
             {"kind":"named","name":"test.A","arguments":[]},
@@ -330,19 +199,19 @@ mod tests {
         let mut machine = FiringMachine::build(
             &Shape::product(vec!["in.Pair".into(), "in.Pair".into()]).unwrap(),
             &[
-                SlotEdge::Position {
+                SlotEdge {
                     edge_id: "edge-a".into(),
                     product_position: 0,
                 },
-                SlotEdge::Position {
+                SlotEdge {
                     edge_id: "edge-b".into(),
                     product_position: 1,
                 },
             ],
-            Some(SemanticInput {
+            SemanticInput {
                 input_type_id: "pair-id".into(),
-                kind: None,
-            }),
+                kind: InputKind::Product,
+            },
         );
         let arrival = |id: &str, edge: &str, type_id: &str, position: i64, value: &str| {
             TypedArrival::factory(ArrivalFields {
@@ -419,13 +288,13 @@ mod tests {
         let mut machine = FiringMachine::build(
             &Shape::union(vec!["A.T".into(), "B.T".into()]).unwrap(),
             &[],
-            Some(SemanticInput {
+            SemanticInput {
                 input_type_id: "x".into(),
-                kind: Some(ShapeKind::Single),
-            }),
+                kind: InputKind::Single,
+            },
         );
         let fired = machine.offer(&offered("s", "Other"));
         assert_eq!(fired.len(), 1);
-        assert_eq!(fired[0].shape, ShapeKind::Single);
+        assert_eq!(fired[0].shape, InputKind::Single);
     }
 }
