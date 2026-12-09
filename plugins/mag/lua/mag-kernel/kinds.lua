@@ -9,11 +9,8 @@ local M = {
   -- Reserved emit acks an actor sends through its emitter (routing intercepts).
   ready = "mag.ready", -- readiness confirm (emitted in construct, at first activation)
   busy = "mag.busy", -- start an activity window without another graph firing
-  complete = "mag.complete", -- deferred-activation success (async completion / drain flush)
+  complete = "mag.complete", -- deferred-activation success (async completion)
   failed = "mag.failed", -- deferred-activation failure (async completion)
-
-  -- The sink's terminal signal is distinct from the run_complete bus event.
-  RunComplete = "mag.RunComplete",
 }
 
 return M

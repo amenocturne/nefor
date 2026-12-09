@@ -823,7 +823,7 @@ mod tests {
         let contracts = serde_json::json!([{"identity": "nefor.factory.llm"}]);
         let b = hello_body(
             Some("mag-kernel"),
-            &["sink".to_owned(), "llm".to_owned()],
+            &["stub".to_owned(), "llm".to_owned()],
             contracts,
             serde_json::json!({"nefor.factory.llm": {"kind": "fixed", "noun": "model"}}),
         );
@@ -841,7 +841,7 @@ mod tests {
             .get("factories")
             .and_then(Value::as_array)
             .expect("hello advertises factories");
-        assert!(factories.iter().any(|f| f.as_str() == Some("sink")));
+        assert!(factories.iter().any(|f| f.as_str() == Some("stub")));
         assert_eq!(b["factory_contracts"][0]["identity"], "nefor.factory.llm");
     }
 
@@ -876,7 +876,7 @@ mod tests {
             Some("load-1"),
             "sha256:abc",
             serde_json::json!({"actors": []}),
-            &["stub".to_owned(), "sink".to_owned()],
+            &["stub".to_owned(), "llm".to_owned()],
             serde_json::json!([{"identity": "nefor.factory.stub"}]),
         );
         assert_eq!(b.get("kind").and_then(Value::as_str), Some("mag.loaded"));
@@ -887,7 +887,7 @@ mod tests {
             .get("factories")
             .and_then(Value::as_array)
             .expect("factories");
-        assert!(factories.iter().any(|f| f.as_str() == Some("sink")));
+        assert!(factories.iter().any(|f| f.as_str() == Some("llm")));
         assert_eq!(b["factory_contracts"][0]["identity"], "nefor.factory.stub");
     }
 
@@ -1323,70 +1323,6 @@ mod project_build_tests {
             panic!("body")
         };
         body
-    }
-
-    #[tokio::test]
-    async fn project_build_queue_reclaims_ready_completion_before_rejecting() {
-        let host = host();
-        let (tx, mut rx) = mpsc::channel(4);
-        let (_in_tx, in_rx) = mpsc::channel(1);
-        let dir = tempfile::tempdir().unwrap();
-        let mut compiler = CompilerQueue::default();
-        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
-        let running = compiler.running.spawn(async move {
-            ready_tx.send(()).unwrap();
-            (
-                Some("already-done".into()),
-                Err(CompileFailure::Message("test outcome".into())),
-            )
-        });
-        ready_rx.await.unwrap();
-        // On this current-thread runtime, the spawned task returns in the
-        // same poll that sends ready, and dispatch has not joined it yet.
-        assert!(running.is_finished());
-        let body = |id: &str| json!({"id": id, "source_dir": dir.path(), "entry": "missing.mag"});
-        for i in 0..PENDING_COMPILE_CAP {
-            compiler
-                .admit(
-                    &tx,
-                    &in_rx,
-                    &host,
-                    LOAD_KIND,
-                    body(&i.to_string()).as_object().unwrap(),
-                )
-                .await
-                .unwrap();
-        }
-        compiler
-            .admit(
-                &tx,
-                &in_rx,
-                &host,
-                LOAD_KIND,
-                body("new").as_object().unwrap(),
-            )
-            .await
-            .unwrap();
-        let Body::Event(reply) = rx.try_recv().unwrap().body else {
-            panic!("expected completion")
-        };
-        assert_eq!(reply["in_reply_to"], "already-done");
-        assert!(rx.try_recv().is_err(), "new admission must not reject");
-        assert_eq!(compiler.running.len(), 1);
-        assert_eq!(
-            compiler
-                .running
-                .join_next()
-                .await
-                .unwrap()
-                .unwrap()
-                .0
-                .as_deref(),
-            Some("0")
-        );
-        assert_eq!(compiler.pending.len(), PENDING_COMPILE_CAP);
-        assert_eq!(compiler.pending.front().unwrap().id.as_deref(), Some("1"));
-        assert_eq!(compiler.pending.back().unwrap().id.as_deref(), Some("new"));
     }
 
     #[test]

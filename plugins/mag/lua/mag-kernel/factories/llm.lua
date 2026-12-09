@@ -35,7 +35,7 @@ M.declaration = {
   template = { relocations = {} },
   inputs = { provider_input = "generic-provider.ProviderOut" },
   outputs = { "generic-tool.ToolCalls", RESULT },
-  signals = { "kill", "drain", "steer" },
+  signals = { "kill", "steer" },
 }
 
 local function option(value)

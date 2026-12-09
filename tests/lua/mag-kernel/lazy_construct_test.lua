@@ -279,9 +279,7 @@ do
         emit({kind="hop.Ping",from=id,value="done",semantic_value="done"}); return "ok"
       end} end},
     terminal={declaration={ approval = require("node-approval").inert("test node"), name="terminal",params={},inputs={final="hop.Ping"},outputs={}},
-      make=function(id,emit) return {deliver=function()
-        emit({kind="mag.RunComplete",from=id,result={text="done"},persisted=false}); return "ok"
-      end} end},
+      make=function() return {deliver=function() return "ok" end} end},
     summarizer={declaration={ approval = require("node-approval").inert("test node"), name="summarizer",params={},inputs={input="alt.Out"},outputs={}},
       make=function() return {deliver=function() return "ok" end} end},
   })
@@ -294,9 +292,6 @@ do
     messages={initial(entry_in,string_type,"go")},
   })
   assert_true(res.ok,"apply: " .. tostring(res.error))
-  local completed = false
-  for _, e in ipairs(h.events) do if e.kind == "mag.run_complete" then completed = true end end
-  assert_true(completed,"the run completed")
   assert_true(has_constructed(h,"entry"),"entry constructed")
   assert_true(has_constructed(h,"sink"),"sink constructed")
   assert_true(not has_constructed(h,"exhaust"),"the never-activated actor never constructs")

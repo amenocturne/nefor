@@ -41,7 +41,7 @@ function M.new(sync)
   end
   function fixture.wrap(actor)
     fixture.raw = {}
-    for _, method in ipairs({ "deliver", "handle_observation", "handle_kill", "handle_drain" }) do
+    for _, method in ipairs({ "deliver", "handle_observation", "handle_kill" }) do
       local original = actor[method]
       fixture.raw[method] = original
       if original then actor[method] = function(...)

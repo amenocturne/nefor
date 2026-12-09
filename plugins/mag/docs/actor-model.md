@@ -42,7 +42,7 @@ ir.md.
 The kernel holds one actor inventory **per run**: a single map from actor id
 to registered spec and lazy instance, shared across all factories. Spawn and kill
 change actor lifecycle; a separate run-owned topology indexes all routes. Runs are concurrent — each `mag.execute` gets its own
-run context (inventory, routing/firing state, correlations, modification log),
+run context (inventory, routing/firing state, correlations),
 created at run start and dropped at run end — so actor ids, routes, and sends
 resolve within one run only, and two runs of the same program coexist without
 touching each other (see Run contexts in ir.md).
@@ -118,21 +118,15 @@ The instance exposes `deliver(activation) -> completion`.
     (`mag.run_result status:"failed"`).
   - `nil` / `{ status = "pending" }` — deferred (async); completion arrives later
     as a reserved emit.
-The Lua factory declaration can opt in with `queue_while_busy = true`. The
-router then holds complete graph activations in a per-actor FIFO until the
-current activation settles, and delivers the next after routing its status.
-Partial input still assembles as usual; capability replies and control signals
-are not queued. An unrouted failure stops delivery, and killing the actor
-clears its queue. Without the opt-in, overlapping graph activations are still
-delivered directly.
+Overlapping graph activations are delivered directly; a factory that needs
+one input at a time queues it itself.
 
 Declared outputs flow through `emit` (routed by tag); the return value is only
 the completion status. Reserved emit kinds the kernel intercepts: `mag.ready`
 (the readiness confirm — emitted inside `construct`, which lazy construction
 places at the first activation, so it coincides with beginning work),
-`capability.invoke` (a correlated request), `mag.complete` / `mag.failed`
-(the async completion of a deferred activation), and `mag.RunComplete` (the
-terminal result). Kernel-synthesized status
+`capability.invoke` (a correlated request), and `mag.complete` / `mag.failed`
+(the async completion of a deferred activation). Kernel-synthesized status
 tags (`mag.Unit` on success, the failure tag) are emitted by the kernel, never
 returned by a factory and never declared as outputs — a factory does not know
 a dependency edge exists.
@@ -270,7 +264,6 @@ the graceful path, not the system its correctness.
 | Signal | Analog  | Semantics                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------ | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | kill   | SIGKILL | The kernel unilaterally deletes the id from the inventory and drops its buffered slot inputs — no further messages route to it, nothing waits for it, no handler can veto or delay the removal. A dying instance is then handed one final kill message: handling is optional, but an actor holding live external work (an open provider request) implements the handler to abort it. A kill before construction just drops the spec — no instance exists, so there is no courtesy delivery; `mag.actor_killed` still fires for observability |
-| drain  | SIGTERM | Finish or abort current work, flush outputs, then die. The handleable convention actors are expected to implement                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 The universal set stays aggressively small: each entry taxes every actor
 forever. The bar is "the system cannot work without it", not "handy".
@@ -487,7 +480,7 @@ empty collections.
 Model final prose remains recorded and receives one diagnostic system reminder
 for that stop to finish the existing draft and submit. Invalid draft contents,
 malformed tool arguments and missing submission have unlimited correction
-rounds in the same activation. Cancellation and drain remain terminal lifecycle
+rounds in the same activation. Cancellation and kill remain terminal lifecycle
 controls. Genuine provider failures retain `AgentError` with `ProviderError`
 and the last provider output; correction exhaustion is no longer a result.
 

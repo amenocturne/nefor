@@ -40,11 +40,6 @@ fn example_mag_kernel_interrupt() {
 }
 
 #[test]
-fn example_mag_kernel_flow_primitives() {
-    run_lua_test("tests/lua/mag-kernel/flow_test.lua");
-}
-
-#[test]
 fn example_mag_kernel_lazy_construction() {
     run_lua_test("tests/lua/mag-kernel/lazy_construct_test.lua");
 }

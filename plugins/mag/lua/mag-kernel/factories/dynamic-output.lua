@@ -21,7 +21,7 @@ M.declaration = {
   params = {},
   inputs = { value = INPUT },
   outputs = { OUTPUT },
-  signals = { "kill", "drain" },
+  signals = { "kill" },
 }
 
 function M.construct(id, _, emit, deps)
@@ -104,13 +104,6 @@ function M.construct(id, _, emit, deps)
   function instance.handle_kill()
     stopped = true
     pending = {}
-  end
-  function instance.handle_drain()
-    if next(pending) ~= nil then
-      emit({ kind = kinds.failed, from = id, failure = kinds.Failed,
-        value = { kind = "dynamic_output_drained_incomplete", actor = id } })
-    end
-    instance.handle_kill()
   end
 
   emit({ kind = kinds.ready, from = id })

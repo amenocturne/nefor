@@ -38,7 +38,7 @@ M.declaration = {
   template = { relocations = {}, parameter_equals = { dynamic = false } },
   inputs = { provider_input = "generic-provider.ProviderOut" },
   outputs = { "generic-tool.ToolCalls", RESULT },
-  signals = { "kill", "drain" },
+  signals = { "kill" },
 }
 
 local function json_encode(value)

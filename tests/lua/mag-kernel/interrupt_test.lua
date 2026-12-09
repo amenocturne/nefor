@@ -159,10 +159,13 @@ do
 
   -- Fire a ToolCalls into run-tool: it constructs, emits one capability.invoke
   -- (correlation opened, minted id on the bus), and defers.
-  h.router:fire("rt", "llm", "generic-tool.ToolCalls", {
+  local rt_input = h.inv.get("rt").input
+  h.router:fire("rt", require("typed-value").initial({ arrival_id = "arrival:test", from = "llm",
+    type_id = rt_input.type_id, type = rt_input.type, constructor_id = rt_input.type_id,
+    protocol_wire = rt_input.wire, payload = {
     value = { request_local_tools = {}, calls = { { id = "call-1", name = "shell.script",
       args = { script = "sleep 10", cwd = ".", timeout = { present = false, milliseconds = 0 } } } } },
-  })
+  } }))
   local invoke = find_kind(h.bus, "tool.invoke")
   assert_true(invoke ~= nil, "run-tool put a tool.invoke on the bus")
   local req_id = invoke.id

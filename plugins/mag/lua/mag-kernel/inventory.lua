@@ -4,21 +4,19 @@
 -- record, shared across all factories (actor-model.md). This module owns
 -- the fold over graph modifications (docs/ir.md, "The fold" and
 -- "Application semantics"): each modification is validated, then applied
--- atomically — spawns, sends, kills — with monotone per-id lifecycles.
+-- atomically — spawns, then kills — with monotone per-id lifecycles. Values
+-- never pass through the fold: topology delivers them.
 --
 -- It is deliberately free of host/bus knowledge. All side effects it needs
 -- are injected: a `log` sink (info/warn/error), an `on_spawn` hook fired at
--- registration (the observer emits `mag.actor_spawned` through it), and a
--- `deliver` hook that hands live-target sends to the routing layer. That
--- keeps the fold unit-testable in a bare Lua VM (hooks absent → records stand
--- in as placeholders, sends queue directly) and keeps this file mergeable
--- alongside the sibling routing/registry modules.
+-- registration (the observer emits `mag.actor_spawned` through it), and an
+-- `on_kill` hook. That keeps the fold unit-testable in a bare Lua VM.
 --
 -- Construction is NOT the fold's concern: a spawn only registers the spec
 -- (id, factory, params, typed ports). The routing layer constructs the instance
 -- lazily, at the actor's first satisfied input contract (actor-model.md,
 -- Lifecycle). Declarative operation registration belongs to the run composition in
--- init.lua; the fold accepts only actor/message/kill deltas.
+-- init.lua; the fold accepts only actor/kill deltas.
 
 local M = {}
 
@@ -120,26 +118,23 @@ local function validate_actor_contracts(self, mod)
 end
 
 -- Validate the whole modification against `self` (live inventory). On the
--- first problem returns nil + an error string; otherwise returns the set of
--- ids spawned by this modification (so message-target checks can treat
--- created-in-this-modification ids as valid).
+-- first problem returns nil + an error string.
 local function validate(self, mod)
   if type(mod) ~= "table" then
     return nil, "modification is not a table"
   end
 
   local actors = mod.actors or {}
-  local messages = mod.messages or {}
   local kills = mod.kills or {}
+  if type(mod.messages) == "table" and next(mod.messages) ~= nil then
+    return nil, "messages are delivered by topology, not the fold"
+  end
   if mod.rules ~= nil then
     return nil, "rules are not a supported modification field"
   end
 
   if not is_array(actors) then
     return nil, "actors must be an array"
-  end
-  if not is_array(messages) then
-    return nil, "messages must be an array"
   end
   if not is_array(kills) then
     return nil, "kills must be an array"
@@ -167,25 +162,6 @@ local function validate(self, mod)
     end
   end
 
-  -- messages: shape + target reachability. A target is valid when it
-  -- exists in the inventory (alive or dead) or is created within this same
-  -- modification (docs/ir.md). Never-existed targets are program bugs and
-  -- reject the modification; dead targets are race artifacts (the sender
-  -- computed the send while the target lived) and drop at execution as
-  -- logged no-ops.
-  for idx, msg in ipairs(messages) do
-    if type(msg) ~= "table" then
-      return nil, string.format("messages[%d] is not a table", idx)
-    end
-    if type(msg.to) ~= "string" or msg.to == "" then
-      return nil, string.format("messages[%d] missing string 'to'", idx)
-    end
-    local entry = self.actors[msg.to]
-    if entry == nil and not spawned[msg.to] then
-      return nil, string.format("unknown message target '%s'", msg.to)
-    end
-  end
-
   -- Factory specialization remains a registry contract; topology has already
   -- validated route transforms and endpoint coverage before inventory apply.
   local err = validate_actor_contracts(self, mod)
@@ -193,14 +169,12 @@ local function validate(self, mod)
     return nil, err
   end
 
-  return spawned, nil
+  return true, nil
 end
 
 -- ---------------------------------------------------------------------------
 -- execution — mutates the inventory. Only reached after validate passed,
--- so shape and targets are already sound. Order: spawns, then sends, then
--- kills, so a message addressed to an id created in the same modification
--- finds its input contract already registered.
+-- so shape is already sound. Order: spawns, then kills.
 -- ---------------------------------------------------------------------------
 
 -- Register a new actor record. Returns true when a fresh id was created,
@@ -225,10 +199,9 @@ local function do_spawn(self, actor, index_sequence)
     return false
   end
 
-  -- New id: register the spec record and a mailbox used only by the hook-less
-  -- bare-VM path (see do_send). The on_spawn hook surfaces the registration
-  -- (the observer emits mag.actor_spawned through it) before any send in the
-  -- same modification can fire the actor.
+  -- New id: register the spec record. The on_spawn hook surfaces the
+  -- registration (the observer emits mag.actor_spawned through it) before any
+  -- value can fire the actor.
   self.actors[actor.id] = {
     id = actor.id,
     factory = actor.factory,
@@ -240,31 +213,9 @@ local function do_spawn(self, actor, index_sequence)
     spec = spec_of(actor),
     operation_collection_seq = index_sequence,
     state = ALIVE,
-    mailbox = {},
   }
   self.on_spawn(self.actors[actor.id])
   return true
-end
-
-local function do_send(self, msg)
-  local entry = self.actors[msg.to]
-  -- validate guaranteed the target exists (alive or just created) or is
-  -- dead. A live target routes through the injected `deliver` hook, the
-  -- single delivery decision point: routing feeds the firing machine, which
-  -- buffers partial product inputs and constructs + fires the actor when its
-  -- input contract is satisfied (actor-model.md). Absent a hook (bare-VM fold
-  -- tests) the send queues in the record's mailbox — there is no routing
-  -- layer to fire into. A dead target drops the send as a logged no-op — the
-  -- race artifact of first-applied-wins.
-  if entry and entry.state == ALIVE then
-    if self.deliver then
-      self.deliver(msg.to, "mag.control", msg.content, msg)
-    else
-      entry.mailbox[#entry.mailbox + 1] = msg.content
-    end
-  else
-    self.log.info(string.format("send dropped: target '%s' is dead", msg.to))
-  end
 end
 
 local function do_kill(self, id)
@@ -283,7 +234,6 @@ local function do_kill(self, id)
   -- actor dies the same way: the spec drops, no instance ever exists.
   entry.operation_collection_seq = nil
   entry.state = DEAD
-  entry.mailbox = {}
   -- Notify the routing layer so it drops the instance (when one was
   -- constructed), the firing slots, and outstanding capability correlations
   -- (kill drops slots; actor-model.md).
@@ -291,19 +241,13 @@ local function do_kill(self, id)
 end
 
 -- Apply order (docs/ir.md, "Application semantics"): register spawns, then
--- sends, then kills. Registration precedes sends so every route and input
--- contract in the modification resolves before the first delivery can
--- construct + fire an actor. Returns the set of ids spawned by this
--- modification.
+-- kills. Returns the set of ids spawned by this modification.
 local function execute(self, mod, index_sequences)
   local created = {}
   for _, actor in ipairs(mod.actors or {}) do
     if do_spawn(self, actor, index_sequences and index_sequences[actor.id]) then
       created[actor.id] = true
     end
-  end
-  for _, msg in ipairs(mod.messages or {}) do
-    do_send(self, msg)
   end
   for _, id in ipairs(mod.kills or {}) do
     do_kill(self, id)
@@ -326,7 +270,7 @@ end
 -- publish metadata that must precede actor-spawn events without publishing it
 -- for rejected modifications.
 function M.apply(self, mod, before_execute, index_sequences)
-  local _spawned, err = validate(self, mod)
+  local _, err = validate(self, mod)
   if err then
     self.log.error(string.format("modification rejected: %s", err))
     return { ok = false, error = err }
@@ -334,18 +278,6 @@ function M.apply(self, mod, before_execute, index_sequences)
   if before_execute then before_execute() end
   local created = execute(self, mod, index_sequences)
   return { ok = true, spawned = created }
-end
-
--- Drop every actor record, dead tombstones included. Monotone lifecycles are
--- scoped to ONE run, and the composition layer enforces that by giving each
--- run its own inventory (init.lua run contexts) — a new run's fold starts
--- from never-existed by construction, so nothing calls this per run anymore.
--- Kept for bare-VM fold tests that reuse one inventory across scenarios.
--- Live actors must be killed through a modification FIRST (so kill handlers
--- run and the routing layer forgets them — do_kill's on_kill seam); clear
--- itself runs no hooks.
-function M.clear(self)
-  self.actors = {}
 end
 
 -- Read-only lifecycle probe: "alive" | "dead" | "never-existed".
@@ -395,10 +327,7 @@ end
 local noop = function() end
 
 -- Construct an inventory. `opts.log` is a sink with info/warn/error
--- functions (defaults to no-ops). `opts.deliver` is the delivery hook,
--- usually set after the router exists (set_deliver) to break the
--- construction-order cycle; it defaults to nil (bare-VM fold tests run
--- without it, queueing sends in the record mailbox).
+-- functions (defaults to no-ops).
 function M.new(opts)
   opts = opts or {}
   local log = opts.log or {}
@@ -409,9 +338,6 @@ function M.new(opts)
       warn = log.warn or noop,
       error = log.error or noop,
     },
-    -- Delivery hook: fn(to, from, content) -> routing feeds the firing
-    -- machine for a live target. Absent, do_send queues into the mailbox.
-    deliver = opts.deliver,
     -- Kill notification hook (actor-model.md, Signals: kill drops slots).
     -- Defaults to a no-op; init.lua rebinds it to routing's dispatch_kill +
     -- forget once both are built (M.set_on_kill), breaking the
@@ -428,9 +354,6 @@ function M.new(opts)
   self.apply = function(mod, before_execute, index_sequences)
     return M.apply(self, mod, before_execute, index_sequences)
   end
-  self.clear = function()
-    return M.clear(self)
-  end
   self.state_of = function(id)
     return M.state_of(self, id)
   end
@@ -446,9 +369,6 @@ function M.new(opts)
   end
   self.set_on_spawn = function(fn)
     return M.set_on_spawn(self, fn)
-  end
-  self.set_deliver = function(fn)
-    self.deliver = fn
   end
   return self
 end

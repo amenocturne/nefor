@@ -5,7 +5,7 @@ local feedback_persistence = require("feedback-persistence")
 local feedback_acceptance = require("feedback-acceptance")
 local new_writer_cohort = require("feedback-writer-cohort")
 local current_writer_opening
-local feedback_bank = require("feedback-slots").new(128, 16 * 1024 * 1024,
+local feedback_bank = require("feedback-slots").new(
   function(scope, ordinal, captured) return scope.write_feedback_snapshot(captured, ordinal) end)
 -- A standalone kernel still uses eager persistence: without a valid stock
 -- writer opening and exclusive stock route there is no deferred snapshot.
@@ -34,13 +34,11 @@ local compaction_policy = require("nefor.compaction_policy")
 local inventory = require("inventory")
 local Registry = require("registry")
 local routing = require("routing")
-local modlog = require("modlog")
 local observer = require("observer")
 local plain_data = require("plain-data")
 local operations = require("operations")
 local Topology = require("topology")
 local stub = require("factories.stub")
-local sink = require("factories.sink")
 local source = require("factories.source")
 local llm = require("factories.llm")
 local structured_output = require("factories.structured-output")
@@ -96,7 +94,6 @@ local function build_registry()
     end
   end
   seed(stub)
-  seed(sink)
   seed(source)
   seed(require("factories.host-port"))
   seed(llm)
@@ -130,7 +127,7 @@ local registry = build_registry()
 -- ── run contexts ────────────────────────────────────────────────────────────
 --
 -- runs: run_id → context. Each context is a complete kernel-in-miniature:
--- inventory + router + modlog + observer, plus the host-facing run state
+-- inventory + router + observer, plus the host-facing run state
 -- (terminal captures, last persisted path). A fresh context IS starting from
 -- NullGraph — this replaces the old kill-sweep-and-clear a single global
 -- constellation needed per execute.
@@ -149,14 +146,6 @@ local registry = build_registry()
 -- all speak the program's own names; scoping happens only at the bus seam.
 local runs = {}
 local run_seq = 0
-
--- Modification-log JSONL sink (one line per entry; docs/ir.md). No host fs/json
--- surface yet, so entries are traced until it lands; the in-memory log is
--- always retained regardless.
-local function persist_modlog_entry(entry)
-  nefor.log(string.format("[modlog] #%d %s",
-    tonumber(entry.seq) or -1, tostring(entry.outcome)))
-end
 
 local function has_model_context(factory)
   return factory == "nefor.factory.llm" or factory == "llm"
@@ -495,7 +484,7 @@ local function new_run_context(meta)
     if not opening or opening.session_id ~= ctx.session_id then return end
     local destination = feedback_persistence.stock_right_destination(topo, inv.get, ctx.operations, sender, arrival_source.type_id)
     local results = output.value and output.value.results
-    if not destination or type(results) ~= "table" or #results == 0 or #results > 32 then return end
+    if not destination or type(results) ~= "table" or #results == 0 then return end
     local raw = {}
     for i, result in ipairs(results) do
       if type(result) ~= "table" or result.error ~= nil or type(result.output) ~= "string" then return end
@@ -832,16 +821,11 @@ local function new_run_context(meta)
     end
     return registry:construct(record.factory, record.id, actor_params, emit, deps)
   end)
-  inv.set_deliver(function(to, from, content, message)
-    message = message or { content = content }
-    router:deliver_initial(to, from, message)
-  end)
 
-  -- Observability: the observer wraps apply, deriving lifecycle events and one
-  -- ordered modification-log entry from the fold boundary (observer.lua). The
-  -- inventory itself stays pure; this is the composition layer.
-  local mlog = modlog.new({ persist = persist_modlog_entry })
-  local obs = observer.new({ inventory = inv, emit_event = emit_event, modlog = mlog })
+  -- Observability: the observer wraps apply, deriving lifecycle events from the
+  -- fold boundary (observer.lua). The inventory itself stays pure; this is the
+  -- composition layer.
+  local obs = observer.new({ inventory = inv, emit_event = emit_event })
 
   ctx.inventory = inv
   ctx.router = router
@@ -854,7 +838,6 @@ local function new_run_context(meta)
     end
     return ok, err
   end
-  ctx.modlog = mlog
   ctx.observer = obs
   ctx.drain_operations = function()
     if ctx.operation_draining or ctx.operation_failed then return not ctx.operation_failed end
@@ -940,7 +923,7 @@ local function preflight_topology(modification)
   if not state then return nil, err end
   local prepared = plain_data.copy(modification)
   topo:install(prepared,state)
-  prepared.routes,prepared.messages=nil,{}
+  prepared.routes,prepared.messages=nil,nil
   local result=inv.apply(prepared)
   if not result.ok then return nil,result.error end
   return true
@@ -1170,8 +1153,7 @@ return {
   -- (registration already put every route and input contract in place), and
   -- each actor constructs lazily at its first satisfied input contract
   -- (docs/ir.md, Running a program). Applied through the observer-wrapped
-  -- apply, so modification #0 is recorded in the run's modlog and its
-  -- lifecycle events fire. The context is fresh from begin_run — starting IS
+  -- apply, so modification #0's lifecycle events fire. The context is fresh from begin_run — starting IS
   -- starting from NullGraph; no sweep, and a run starting mid-another-run
   -- touches nothing outside its own context. Returns the fold's verbatim
   -- { ok = true } | { ok = false, error = "..." }.
@@ -1237,20 +1219,6 @@ return {
     return outcome
   end,
 
-
-  -- Drain one actor gracefully within a run (actor-model.md, Signals: drain /
-  -- SIGTERM): calls its handle_drain where declared. This is the graceful path
-  -- and is never auto-invoked from kill; removal, when it comes, is a separate
-  -- kill in a modification. Returns true when a drain handler ran.
-  drain = function(run_id, id)
-    local ctx = runs[run_id]
-    if not ctx then
-      return false
-    end
-    local handled = ctx.router:drain(id)
-    if handled then ctx.drain_topology(); ctx.drain_operations(); ctx.drain_topology() end
-    return handled
-  end,
 
   steer_run = function(run_id, id, message)
     local ctx = runs[run_id]
@@ -1473,8 +1441,7 @@ return {
     return ctx.inventory.get(id)
   end,
 
-  -- A run's whole context — inventory, router, observer, modlog ("the
-  -- modification log is the run"; docs/ir.md), scope token — for tests and
+  -- A run's whole context — inventory, router, observer, scope token — for tests and
   -- host wiring that need more than the seams above. nil once the run ended.
   context = function(run_id)
     return runs[run_id]

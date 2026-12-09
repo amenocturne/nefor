@@ -8,29 +8,25 @@ local function snapshot(captured)
   return { bytes = captured.bytes, path = captured.path, dir = captured.dir, relpath = captured.relpath }
 end
 
-function M.new(max_count, max_bytes, write_fallback)
-  local pending, count, bytes = {}, 0, 0
+function M.new(write_fallback)
+  local pending = {}
   local scopes = setmetatable({}, { __mode = "k" })
   local store = {}
 
   function store.hold(scope, ordinal, captured)
     assert(type(scope) == "table" and math.type(ordinal) == "integer")
-    local length = #captured.bytes
     local state = scopes[scope]
-    if count >= max_count or length > max_bytes - bytes
-        or (state and (state.sealed or state.active or state.ordinals[ordinal])) then return nil end
+    if state and (state.sealed or state.active or state.ordinals[ordinal]) then return nil end
     if not state then state = { ordinals = {} }; scopes[scope] = state end
     local handle = {}
-    pending[handle] = { scope = scope, ordinal = ordinal, captured = snapshot(captured), length = length }
+    pending[handle] = { scope = scope, ordinal = ordinal, captured = snapshot(captured) }
     state.ordinals[ordinal] = handle
-    count, bytes = count + 1, bytes + length
     return handle
   end
 
   local function release(handle, slot)
     pending[handle] = nil
     scopes[slot.scope].ordinals[slot.ordinal] = nil
-    count, bytes = count - 1, bytes - slot.length
   end
 
   local function find(scope, handle)
@@ -47,7 +43,7 @@ function M.new(max_count, max_bytes, write_fallback)
 
   -- A writer returns "written", evidence; "terminal", reason (e.g. collision);
   -- or "retry", reason. Throws and unknown outcomes retain custody as well.
-  -- Run the callback while the scope is busy and the bytes are still charged.
+  -- Run the callback while the scope is busy.
   local function write(scope, handle, slot)
     local ok, outcome, detail = pcall(write_fallback, scope, slot.ordinal, snapshot(slot.captured))
     if not ok then return "retry", outcome end

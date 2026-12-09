@@ -50,8 +50,7 @@ local function noop() end
 
 -- Construct an observer. `opts.inventory` is required (the fold it observes).
 -- `opts.emit_event` is `fn(event) -> ()`, the injected lifecycle-event sink
--- (defaults to no-op). `opts.modlog` is an optional modification log to record
--- into (modlog.lua).
+-- (defaults to no-op).
 --
 -- `mag.actor_spawned` is emitted through the inventory's on_spawn seam, AT
 -- REGISTRATION — inside the fold's spawn pass, before any send in the same
@@ -63,7 +62,6 @@ function M.new(opts)
   local self = setmetatable({
     inventory = assert(opts.inventory, "observer needs an inventory"),
     emit_event = opts.emit_event or noop,
-    modlog = opts.modlog,
   }, M)
   self.inventory.set_on_spawn(function(record)
     self.emit_event(graph_protocol.actor_spawned {
@@ -101,8 +99,8 @@ function M:nodes_declared(nodes)
   self.emit_event(graph_protocol.nodes_declared { nodes = plain_data.copy(nodes) })
 end
 
--- Apply one modification through the fold, deriving lifecycle events and one
--- modification-log entry from the state diff around inventory.apply. Returns the
+-- Apply one modification through the fold, deriving lifecycle events from the
+-- state diff around inventory.apply. Returns the
 -- inventory's own result verbatim ({ ok = true } | { ok = false, error = ... }),
 -- so this is a transparent wrapper for callers.
 -- `opts.kill_reason` names why this modification's kills happen — display
@@ -134,7 +132,7 @@ function M:snapshot(modification)
   return pre
 end
 
--- Diff the fold boundary and emit events + record the log entry.
+-- Diff the fold boundary and emit events.
 function M:observe(modification, pre, result, opts)
   local kill_reason = (opts and opts.kill_reason) or "modification"
   if not result.ok then
@@ -142,7 +140,6 @@ function M:observe(modification, pre, result, opts)
       modification = modification,
       error = result.error,
     })
-    self:record(modification, "rejected", { error = result.error })
     return result
   end
 
@@ -152,7 +149,7 @@ function M:observe(modification, pre, result, opts)
   -- no-op whose flavor mirrors the inventory's own log levels (docs/ir.md).
   -- The per-actor mag.actor_spawned event already fired at registration (the
   -- on_spawn seam, M.new); this diff only classifies for the applied/noop
-  -- summary and the modlog entry.
+  -- summary.
   for _, actor in ipairs(modification.actors or {}) do
     local id = actor.id
     if type(id) == "string" then
@@ -184,44 +181,17 @@ function M:observe(modification, pre, result, opts)
     end
   end
 
-  -- Messages: a send to a live target (incl. one created in this same mod) is a
-  -- real change (it queues); a send to a dead target drops as a no-op.
-  local delivered = false
-  for _, msg in ipairs(modification.messages or {}) do
-    if type(msg.to) == "string" then
-      if self.inventory.state_of(msg.to) == "alive" then
-        delivered = true
-      else
-        noops[#noops + 1] = { op = "send", to = msg.to, flavor = "dropped-dead" }
-      end
-    end
-  end
-
-  if #spawned > 0 or #killed > 0 or delivered then
+  if #spawned > 0 or #killed > 0 then
     self.emit_event(graph_protocol.modification_applied {
       spawned = spawned,
       killed = killed,
     })
-    self:record(modification, "applied", { spawned = spawned, killed = killed, noops = noops })
   else
     self.emit_event(graph_protocol.modification_noop {
       noops = noops,
     })
-    self:record(modification, "noop", { noops = noops })
   end
   return result
-end
-
--- Record one ordered modification-log entry (no-op if no log is wired).
-function M:record(modification, outcome, extra)
-  if not self.modlog then
-    return
-  end
-  local entry = { outcome = outcome, modification = modification }
-  for k, v in pairs(extra or {}) do
-    entry[k] = v
-  end
-  self.modlog:record(entry)
 end
 
 return M

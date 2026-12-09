@@ -15,7 +15,7 @@ pub mod kernel {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/kernel.rs"));
 
     impl LuaHost {
-        /// Create the run's kernel context (inventory, router, modlog, observer)
+        /// Create the run's kernel context (inventory, router, observer)
         /// and emit `mag.run_started`. Run identity is injected, never ambient
         /// (docs/ir.md). The outcome carries the stale run ids the kernel reaped
         /// at the session boundary; a duplicate live `run_id` rejects.
@@ -752,15 +752,6 @@ pub mod kernel {
 
         #[test]
         fn authored_turn_cancel_settles_without_refiring() {
-            check_authored_turn_cancel(false);
-        }
-
-        #[test]
-        fn authored_turn_drain_settles_without_refiring() {
-            check_authored_turn_cancel(true);
-        }
-
-        fn check_authored_turn_cancel(drain_actor: bool) {
             use serde_json::json;
             let host = shipped_host();
             let run = "cancel-turn";
@@ -805,17 +796,11 @@ pub mod kernel {
                 .all(|e| e.get("name").unwrap_or(&JsonValue::Null) != "mock-provider"));
             let command_result =
                 json!({"stdout":"", "stderr":"", "termination":{"kind":"code","code":0}});
-            let reason = if drain_actor {
-                let drain: mlua::Function = host.kernel.get("drain").unwrap();
-                assert!(drain.call::<bool>((run, "model")).unwrap());
-                "actor_drained"
-            } else {
-                reply(
-                    tool_invoke(&calls, "shell.script")["id"].as_str().unwrap(),
-                    command_result.clone(),
-                );
-                "user cancelled"
-            };
+            reply(
+                tool_invoke(&calls, "shell.script")["id"].as_str().unwrap(),
+                command_result.clone(),
+            );
+            let reason = "user cancelled";
             let stopped = drain();
             assert!(
                 stopped
@@ -889,12 +874,6 @@ pub mod kernel {
                 command_result,
             );
             let next = drain();
-            if drain_actor {
-                assert!(next
-                    .iter()
-                    .all(|e| e.get("name").unwrap_or(&JsonValue::Null) != "mock-provider"));
-                return;
-            }
             assert_eq!(
                 next.iter()
                     .filter(|e| e["kind"] == "tool.invoke"
@@ -1499,13 +1478,11 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
         #[test]
         fn worker_cancel_settles_explicit_output() {
             for tools in [false, true] {
-                for graceful in [false, true] {
-                    check_worker_cancel(tools, graceful);
-                }
+                check_worker_cancel(tools);
             }
         }
 
-        fn check_worker_cancel(tools: bool, graceful: bool) {
+        fn check_worker_cancel(tools: bool) {
             use serde_json::json;
             let host = shipped_host();
             let run = "worker-cancel";
@@ -1530,16 +1507,8 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                     .unwrap()
                     .to_owned();
             }
-            let reason = if graceful {
-                let drain: mlua::Function = host.kernel.get("drain").unwrap();
-                assert!(drain.call::<bool>((run, "worker.llm")).unwrap());
-                // The authored cancel arriving afterwards must not settle twice.
-                mock_reply(&host, barrier, mock_barrier_result(), None);
-                "actor_drained"
-            } else {
-                mock_reply(&host, barrier, mock_barrier_result(), None);
-                "user cancelled"
-            };
+            mock_reply(&host, barrier, mock_barrier_result(), None);
+            let reason = "user cancelled";
             let stopped = drain_canonical(&host).unwrap();
             assert_eq!(
                 stopped

@@ -1,6 +1,6 @@
 -- Shared provider round lifecycle for provider-boundary factories.
 -- Classification policy stays in the thin consumer (`llm` or
--- `structured-output`); correlation, tool calls, cancellation and drain
+-- `structured-output`); correlation, tool calls and cancellation
 -- behavior live here once. Canonical conversation history is emitted as facts;
 -- provider actors reconstruct their private request view from that shared state.
 
@@ -1427,26 +1427,6 @@ function M.construct(id, params, emit, options)
     if facts and was_active then facts:interrupt_turn({ reason = "actor_killed" }) end
   end
 
-  function instance.handle_drain()
-    if draining then return end
-    draining = true
-    if full_turn then
-      request_cancel("actor_drained")
-      return
-    end
-    prompts = {}
-    interrupt_held_batch("compaction_interrupted")
-    if pending == nil then cancel_wait("actor_drained") end
-    held_batch = nil
-    if pending == nil then
-      local was_active = turn_active
-      continuation_slots = nil
-      turn_active = false
-      interrupt_stream("actor_drained")
-      if facts and was_active then facts:interrupt_turn({ reason = "actor_drained" }) end
-      state:emit({ kind = kinds.complete })
-    end
-  end
 
   function instance.handle_steer(message)
     if draining or not options.steerable or type(message) ~= "table" then return false end

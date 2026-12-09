@@ -310,22 +310,6 @@ if real_validate then
   end
 end
 
--- Drain must settle pending recoverable responses instead of waiting forever
--- for a correction round that lifecycle policy disallows.
-for _, pending_calls in ipairs({
-  {{id = "bad", name = "write_output", arguments = "["}},
-  {call("write_output", {new_string = "{}"})},
-  {call("submit_output")},
-}) do
-  local a, o, f = make()
-  a.handle_drain()
-  reply(a, o, pending_calls)
-  assert(count(o, "mag.failed") == 1 and count(o, "capability.invoke") == 1)
-  local terminal = 0
-  for _, fact in ipairs(f) do if fact.kind == "turn_failed" then terminal = terminal + 1 end end
-  assert(terminal == 1)
-end
-
 -- Intrinsic receipts can return synchronously through the graph. Continuation
 -- must be latched before emitting calls, so repair uses the same draft/firing.
 do

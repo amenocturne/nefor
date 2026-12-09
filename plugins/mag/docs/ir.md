@@ -373,9 +373,6 @@ rule is required.
   typo, not a race. A DYNAMIC mismatch validation cannot see (a message
   whose kind no port of a live target accepts) escalates at delivery as
   `mag.run_failed` instead of silently dropping.
-- **The modification log is the run.** Graph state at any moment is a
-  prefix of the fold; replay is deterministic even though arrival order was
-  not. Debugging is diffing prefixes.
 
 ## Terminal run results
 

@@ -86,10 +86,6 @@ local CAP_INVOKE = "capability.invoke"
 local BUSY = kinds.busy
 local COMPLETE = kinds.complete
 local FAILED = kinds.failed
--- The sink's terminal run-complete signal (factories/sink.lua). Intercepted
--- here so it reaches the control plane as a lifecycle event rather than routing
--- nowhere (the sink declares no outputs).
-local RUN_COMPLETE = kinds.RunComplete
 
 local DYNAMIC_LIST = "nefor.dynamic.DynamicList"
 
@@ -129,14 +125,6 @@ function M.new(opts)
     transform_route = opts.transform_route,
     output_port = opts.output_port,
     record_image_binding = opts.record_image_binding,
-    settle_result = opts.settle_result or function(id, result, persist_result, persisted)
-      (opts.events or noop)(graph_protocol.run_complete {
-        from = id,
-        result = result,
-        persisted = persisted == true or persist_result ~= nil,
-      })
-      return true
-    end,
     -- Injected clock for the busy-window stamps (mag.actor_idle's busy_ms).
     -- init.lua wires the host's nefor.now_ms; pure unit tests pass a fake or
     -- take the zero default.
@@ -157,8 +145,7 @@ function M.new(opts)
     machines = {}, -- id -> { port -> firing machine }
     ready = {}, -- id -> true once the factory confirmed ready
     busy = {}, -- id -> busy-since stamp while an activation window is open
-    activation_queues = {}, -- id -> FIFO of assembled activations for an opt-in actor
-    signaling = {}, -- id -> true while a signal handler (kill/drain) is running
+    signaling = {}, -- id -> true while the kill handler is running
     generations = {}, -- id -> emitter generation currently authorized to speak
     dynamic_streams = {}, -- actor -> wire -> ordered DynamicList protocol state
     published_arrivals = {}, -- arrival id -> true once its payload became a bus fact
@@ -253,9 +240,7 @@ function M:on_emit(id, message, generation, observation, discard_tool_batch, rej
   local dead = not actor or actor.state ~= "alive"
   local signal_bus_envelope = self.signaling[id] and kind ~= READY
     and kind ~= CAP_INVOKE and kind ~= BUSY and kind ~= COMPLETE and kind ~= FAILED
-    and kind ~= RUN_COMPLETE
-  local terminal_control_signal = kind == RUN_COMPLETE
-  if generation ~= nil and not terminal_control_signal
+  if generation ~= nil
       and (generation ~= current_generation or (dead and not signal_bus_envelope)) then
     self.events(graph_protocol.emission_ignored {
       from = id,
@@ -280,10 +265,8 @@ function M:on_emit(id, message, generation, observation, discard_tool_batch, rej
     self:apply_completion(id, { status = "ok" })
   elseif kind == FAILED then
     self:apply_completion(id, { status = "failed", failure = message.failure, value = message.value })
-  elseif kind == RUN_COMPLETE then
-    self:on_run_complete(id, message)
-  elseif self.signaling[id] == "kill" or (self.signaling[id] and not (self.output_port and self.output_port(id, kind))) then
-    -- Final non-reserved envelopes from a signal handler are capability-bus
+  elseif self.signaling[id] == "kill" then
+    -- Final non-reserved envelopes from the kill handler are capability-bus
     -- traffic, not declared graph outputs. Bypass route_output while the
     -- instance remains bound; dispatch_kill removes it only afterward.
     self.bus_emit(message)
@@ -324,18 +307,6 @@ function M:factory_output_fields(id, wire, payload)
       end
       endpoint = output
     end
-  end
-  if not endpoint and actor and #(actor.outputs or {}) == 0 then
-    endpoint = {
-      type_id = tostring(wire),
-      type = { kind = "named", name = "legacy." .. tostring(wire), arguments = {} },
-    }
-  end
-  if endpoint and (type(endpoint.type_id) ~= "string" or type(endpoint.type) ~= "table") then
-    endpoint = {
-      type_id = tostring(wire),
-      type = { kind = "named", name = "legacy." .. tostring(wire), arguments = {} },
-    }
   end
   if not endpoint or type(endpoint.type_id) ~= "string" or type(endpoint.type) ~= "table" then
     return nil, string.format(
@@ -499,14 +470,6 @@ function M:factory_output_fields(id, wire, payload)
   }
 end
 
--- The sink's terminal completion signal (factories/sink.lua). It carries the
--- final result and whether the sink's own writer persisted it; surface it to the
--- control plane as a `mag.run_complete` lifecycle event. The sink declares no
--- outputs, so there is nothing to route.
-function M:on_run_complete(id, message)
-  self.settle_result(id, message.result, message.persist_result, message.persisted)
-end
-
 function M:output_arrival(fields)
   local arrival_id, ordinal = self:next_arrival_id()
   fields.arrival_id = arrival_id
@@ -604,23 +567,8 @@ end
 -- lived). Live target → fed to the firing machine, constructed or not: the
 -- machine buffers partial product inputs, and an assembled activation
 -- constructs the instance on demand (activate).
-function M:deliver(dest_id, arrival, legacy_tag, legacy_message)
-  if not typed_value.is_trusted(arrival) then
-    local from = arrival
-    local dest = self.inventory.get(dest_id)
-    local input = dest and dest.input
-    arrival = typed_value.initial({
-      arrival_id = self:next_arrival_id(),
-      from = from,
-      type_id = (input and input.type_id) or tostring(legacy_tag),
-      type = (input and input.type) or
-        { kind = "named", name = "legacy." .. tostring(legacy_tag), arguments = {} },
-      constructor_id = (input and input.type_id) or tostring(legacy_tag),
-      protocol_wire = legacy_tag,
-      product_position = -1,
-      payload = legacy_message,
-    })
-  end
+function M:deliver(dest_id, arrival)
+  assert(typed_value.is_trusted(arrival), "deliver needs a typed arrival")
   local dest = self.inventory.get(dest_id)
   if not dest or dest.state == "dead" then
     if arrival.reject_deferred then arrival.reject_deferred() end
@@ -630,49 +578,6 @@ function M:deliver(dest_id, arrival, legacy_tag, legacy_message)
   end
   self:publish_arrival(arrival)
   self:fire(dest_id, arrival)
-end
-
-function M:deliver_initial(dest_id, from, message)
-  local dest = self.inventory.get(dest_id)
-  if not dest or type(dest.input) ~= "table" then
-    local content = message.content or {}
-    return self:deliver(dest_id, from, content.kind, content)
-  end
-  local type_id = message.semantic_type_id or dest.input.type_id or
-    ((message.content or {}).kind)
-  local descriptor = message.semantic_type or dest.input.type or
-    { kind = "named", name = "legacy." .. tostring(type_id), arguments = {} }
-  local content = message.content
-  local host = nefor and nefor.semantic_type
-  if dest.input.type_id and (type(host) ~= "table"
-      or type(host.accepts) ~= "function"
-      or not host.accepts(dest.input.type, descriptor)) then
-    local detail = string.format(
-      "initial message for '%s' has incompatible semantic type id '%s', expected '%s'",
-      tostring(dest_id), tostring(type_id), tostring(dest.input.type_id))
-    self.events(graph_protocol.run_failed { from = dest_id, failure = "typed-input", error = detail })
-    return
-  end
-  local constructor_id = nil
-  if type(descriptor) == "table" and descriptor.kind == "adt"
-      and type(content) == "table" and type(content.value) == "table"
-      and type(content.value.constructor) == "string"
-      and type(host) == "table" and type(host.constructor) == "function" then
-    local ok, constructor = pcall(host.constructor, descriptor, content.value.constructor)
-    if ok and type(constructor) == "table" then constructor_id = constructor.id end
-  end
-  self:deliver(dest_id, typed_value.initial({
-    arrival_id = self:next_arrival_id(),
-    from = from,
-    type_id = type_id,
-    type = descriptor,
-    declared_type_id = dest.input.type_id,
-    declared_type = dest.input.type,
-    constructor_id = constructor_id,
-    protocol_wire = (content and content.kind) or dest.input.wire,
-    product_position = -1,
-    payload = content,
-  }))
 end
 
 -- Feed one arrival to the destination's firing machine (the port whose input
@@ -687,23 +592,7 @@ end
 -- escalates to the control plane as mag.run_failed and the host fails the
 -- run. Sends to DEAD targets stay drop-and-log (deliver above — settled race
 -- semantics, untouched).
-function M:fire(dest_id, arrival, legacy_tag, legacy_message)
-  if not typed_value.is_trusted(arrival) then
-    local from = arrival
-    local dest = self.inventory.get(dest_id)
-    local input = dest and dest.input
-    arrival = typed_value.initial({
-      arrival_id = self:next_arrival_id(),
-      from = from,
-      type_id = (input and input.type_id) or tostring(legacy_tag),
-      type = (input and input.type) or
-        { kind = "named", name = "legacy." .. tostring(legacy_tag), arguments = {} },
-      constructor_id = (input and input.type_id) or tostring(legacy_tag),
-      protocol_wire = legacy_tag,
-      product_position = -1,
-      payload = legacy_message,
-    })
-  end
+function M:fire(dest_id, arrival)
   self:publish_arrival(arrival)
   local ports = self:machines_for(dest_id, arrival)
   for port, machine in pairs(ports) do
@@ -758,40 +647,7 @@ function M:machines_for(id, _arrival)
 end
 
 function M:activate(id, activation)
-  local queue = self.activation_queues[id]
-  if not queue then
-    local actor = self.inventory.get(id)
-    if not actor or not self.registry:queues_while_busy(actor.factory) then
-      return self:deliver_activation(id, activation)
-    end
-    queue = { head = 1, tail = 0, items = {}, phase = "ready" }
-    self.activation_queues[id] = queue
-  end
-  queue.tail = queue.tail + 1
-  queue.items[queue.tail] = activation
-  self:advance_activations(id, queue)
-end
-
-function M:advance_activations(id, queue)
-  if queue.pumping or queue.phase ~= "ready" then return end
-  -- A synchronous completion may make the next input ready before deliver
-  -- returns. Let this loop start it rather than growing the Lua stack.
-  queue.pumping = true
-  while self.activation_queues[id] == queue and queue.phase == "ready" do
-    if queue.head > queue.tail then
-      self.activation_queues[id] = nil
-      break
-    end
-    local activation = queue.items[queue.head]
-    queue.items[queue.head] = nil
-    queue.head = queue.head + 1
-    queue.phase = "running"
-    if not self:deliver_activation(id, activation) then
-      self.activation_queues[id] = nil
-      break
-    end
-  end
-  queue.pumping = nil
+  return self:deliver_activation(id, activation)
 end
 
 -- Hand one assembled activation to the instance — constructing it first when
@@ -879,9 +735,6 @@ function M:apply_completion(id, completion)
   if completion == "ok" then
     completion = { status = "ok" }
   end
-  local queue = self.activation_queues[id]
-  -- Keep the queue locked through status routing: a status edge can feed a
-  -- new input back to this actor, behind the inputs already waiting.
   -- Any real settle — ok or failed, routed or escalated — closes the busy
   -- window BEFORE the status type routes downstream, so the wire reads
   -- idle(this actor) → busy(dependent) in delivery order.
@@ -912,12 +765,6 @@ function M:apply_completion(id, completion)
       })
       return
     end
-  else
-    return
-  end
-  if queue and self.activation_queues[id] == queue then
-    queue.phase = "ready"
-    self:advance_activations(id, queue)
   end
 end
 
@@ -1174,20 +1021,6 @@ function M:dispatch_kill(id)
   return true
 end
 
--- Graceful drain calls the instance's local handler where declared. Reserved
--- completion signals keep their control-plane paths;
--- non-reserved signal traffic reaches the bus directly.
-function M:drain(id)
-  local instance = self.instances[id]
-  if not instance or type(instance.handle_drain) ~= "function" then
-    return false
-  end
-  self.signaling[id] = "drain"
-  instance.handle_drain()
-  self.signaling[id] = nil
-  return true
-end
-
 -- Queue a user message at an LLM actor's transcript boundary. The factory
 -- owns when it is safe to append it: after the current provider exchange and
 -- any tool results, immediately before the next provider request.
@@ -1205,7 +1038,6 @@ function M:forget(id)
   for request_id, entry in pairs(self.deferred_replies) do
     if entry.requester == id then self.deferred_replies[request_id] = nil end
   end
-  self.activation_queues[id] = nil
   self.machines[id] = nil
   self.dynamic_streams[id] = nil
   self.ready[id] = nil

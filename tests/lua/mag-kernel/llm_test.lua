@@ -148,8 +148,8 @@ do
 
   local sigs = {}
   for _, s in ipairs(reg:declaration("llm").signals) do sigs[s] = true end
-  assert_true(sigs.kill and sigs.drain and sigs.steer,
-    "declares the kill, drain, and steer signals")
+  assert_true(sigs.kill and sigs.steer and not sigs.drain,
+    "declares the kill and steer signals")
 end
 
 -- The first user activation keeps its typed value for model context while
@@ -1347,71 +1347,7 @@ do
     "a reply arriving after kill produces no output")
 end
 
--- ==================================================================
--- drain: idle completes immediately; in-flight defers, then the reply flushes
--- ==================================================================
-
-do
-  -- Idle drain → mag.complete now (the unified completion ack).
-  local idle, im = make("idle.llm", { provider = "p" })
-  idle.handle_drain()
-  assert_true(find_kind(im, "mag.complete") ~= nil, "drain while idle completes immediately")
-
-  -- In-flight drain → no immediate completion; a new turn is refused; the
-  -- pending reply still flushes its output and completes.
-  local busy, bm = make("busy.llm", { provider = "p" })
-  busy.deliver(turn({}))
-  local invoke = find_kind(bm, "capability.invoke")
-  busy.handle_drain()
-  assert_true(find_kind(bm, "mag.complete") == nil, "drain while in flight does not complete yet")
-
-  local refused = busy.deliver(turn({ another = true }))
-  assert_eq(refused, nil, "a new turn arriving mid-drain is refused (no completion)")
-  local invokes = 0
-  for _, m in ipairs(bm) do if m.kind == "capability.invoke" then invokes = invokes + 1 end end
-  assert_eq(invokes, 1, "no second provider request is started while draining")
-
-  busy.deliver({ kind = "reply", ref = invoke.ref, result = { text = "flush" } })
-  assert_true(find_kind(bm, "nefor.agent.Result") ~= nil,
-    "the pending reply flushes its output during drain")
-  assert_true(find_kind(bm, "mag.complete") ~= nil, "and signals deferred completion")
-end
-
 print("mag-kernel llm_test: all assertions passed")
-
-do
-  local instance, messages = make("steered-drain.llm", {provider = "p"})
-  instance.deliver(turn({text = "initial"}))
-  local request = find_last_kind(messages, "capability.invoke")
-  assert_true(instance.handle_steer({role = "user", content = "steering"}))
-  instance.handle_drain()
-  instance.deliver({kind = "reply", ref = request.ref, result = {text = "final"}})
-  assert_eq(count_kind(messages, "mag.failed"), 1, "drain settles blocked steered continuation")
-  assert_eq(count_kind(messages, "capability.invoke"), 1, "drain never invokes another provider round")
-end
-
-do
-  local instance, messages = make("tool-continuation-drain.llm", {provider = "p"})
-  instance.deliver(turn({text = "initial"}))
-  local request = find_last_kind(messages, "capability.invoke")
-  instance.deliver({kind = "reply", ref = request.ref, result = {
-    tool_calls = {{id = "ordinary", name = "read_file", args = {path = "fixture"}}}}})
-  instance.handle_drain()
-  instance.deliver(turn({messages = {{role = "tool", tool_call_id = "ordinary", name = "read_file", content = "late"}}}))
-  assert_eq(count_kind(messages, "capability.invoke"), 1, "late tool continuation cannot resurrect a drained actor")
-end
-
-do
-  local instance, messages, facts = make("idle-drain.llm", {provider = "p"})
-  instance.handle_drain()
-  instance.handle_drain()
-  assert_eq(count_kind(messages, "mag.complete"), 1, "duplicate idle drain settles once")
-  assert_true(not instance.handle_steer({role = "user", content = "late steering"}), "drained actor rejects steering")
-  assert_true(not instance.handle_observation({binding = "transcript", value = {text = "late stream"}}), "idle/drained actor ignores late observations")
-  instance.deliver(turn({text = "new activation"}))
-  assert_eq(count_kind(messages, "capability.invoke"), 0, "idle drain refuses new activation")
-  assert_eq(#facts, 0, "idle drain invents no turn or terminal fact")
-end
 
 -- A queued selection changes the turn provenance, not the conversation's
 -- creation provenance. Use the real manager for notice/compaction admission.

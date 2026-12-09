@@ -121,8 +121,15 @@ do
   local routing = require("routing")
   local id = "overlapping-batches"
   local calls_wire, handle_wire = "generic-tool.ToolCalls", "generic-tool.ToolHandle"
+  local calls_type = { kind = "named", name = "nefor.wire.ToolCalls", arguments = nefor.json.mark_array({}) }
+  local handle_descriptor = { kind = "named", name = "nefor.wire.ToolHandle", arguments = nefor.json.mark_array({}) }
+  local function typed_port(wire, descriptor)
+    return { endpoint = { constructor = "ActorEndpoint", value = { id = id } }, wire = wire,
+      type = descriptor, type_id = nefor.semantic_type.id(descriptor) }
+  end
   local actor = { id = id, state = "alive", factory = "run-tool",
-    params = { tool_approval_policy = { constructor = "ReadOnly" } } }
+    params = { tool_approval_policy = { constructor = "ReadOnly" } },
+    input = typed_port(calls_wire, calls_type), outputs = { typed_port(handle_wire, handle_descriptor) } }
   local registry = Registry.new()
   assert(registry:register(run_tool))
   local bus, emit_bus = capture()
@@ -150,9 +157,11 @@ do
     return run_tool.construct(id, { tools = nefor.json.mark_array({}), tool_approval_policy = { constructor = "ReadOnly" } }, router:emitter(id))
   end)
   for _, label in ipairs({ "first", "second" }) do
-    router:deliver(id, "model", calls_wire, test_batch({
-      calls = { { id = "same-id", name = "fs/read", args = { path = label .. ".txt" } } },
-    }))
+    router:deliver(id, require("typed-value").initial({ arrival_id = "arrival:" .. label, from = "model",
+      type_id = actor.input.type_id, type = actor.input.type, constructor_id = actor.input.type_id,
+      protocol_wire = calls_wire, payload = test_batch({
+        calls = { { id = "same-id", name = "fs/read", args = { path = label .. ".txt" } } },
+      }) }))
   end
   local requests = collect_kind(bus, "tool.invoke")
   assert_eq(#requests, 2, "both batches invoke before either receives a reply")

@@ -42,8 +42,7 @@ function M.routed(source, destination, declared_type)
   return build({
     arrival_id = source.arrival_id,
     from = source.from,
-    edge_id = destination.edge_id or
-      ("legacy:" .. tostring(source.from) .. ":" .. tostring(destination.actor)),
+    edge_id = destination.edge_id,
     type_id = source.type_id,
     type = source.type,
     declared_type_id = destination.destination_type_id,

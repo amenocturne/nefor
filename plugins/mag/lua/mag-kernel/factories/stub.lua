@@ -3,8 +3,8 @@
 --
 -- This file is the whole truth about the stub actor (actor-model.md, Signals:
 -- "reading a factory definition shows exactly which signals it handles").
--- Nothing wraps it; the `drain` handler below is written out explicitly, and
--- the declaration's `signals` list matches what the constructor implements.
+-- Nothing wraps it; the declaration's `signals` list matches what the
+-- constructor implements.
 
 local kinds = require("kinds")
 local node_approval = require("node-approval")
@@ -42,9 +42,7 @@ M.declaration = {
 
   -- Signals the factory handles. Declared here AND implemented in construct;
   -- the two must agree by reading, not by machinery.
-  signals = {
-    "drain",
-  },
+  signals = {},
 }
 
 -- construct(id, params, emit, deps) -> instance
@@ -86,13 +84,6 @@ function M.construct(id, params, emit, _deps)
     return { status = "ok" }
   end
 
-  -- Explicit drain handler (SIGTERM analog): flush, then a signed completion.
-  -- Written inline — no wrapper composed this in. The completion ack is the
-  -- reserved kinds.complete (the kernel routes mag.Unit along dependency edges);
-  -- there is no separate "Completed" kind.
-  function instance.handle_drain()
-    emit(sign({ kind = kinds.complete }))
-  end
 
   -- Readiness confirmation (actor-model.md, Lifecycle): construction happens at
   -- the first activation, so this emit coincides with beginning work.

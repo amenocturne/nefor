@@ -168,18 +168,6 @@ return function(make, thresholds, calls, eq, count, last)
     eq(count(t.out, "mag.failed"), 1)
   end
 
-  -- Drain while a provider round is live keeps its delivery chain alive;
-  -- it can finish the round but must not start another provider request.
-  do
-    local t = make(thresholds, 60); t.start(); include(t)
-    t.transport.raw.handle_drain()
-    reply(t, { text = "done" })
-    t.transport.pump()
-    eq(t.view.policy_state.delivered_notice_id, "notice1")
-    eq(count(t.out, "capability.invoke"), 1)
-    eq(count(t.out, "answer"), 1)
-  end
-
   -- Kill a self/sibling batch while its tail barrier is pending. Already
   -- recorded sibling tails stay once-only; held self calls receive errors.
   do

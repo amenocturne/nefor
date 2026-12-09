@@ -3,9 +3,9 @@
 -- executor/tests/example_mag_kernel_test.rs.
 --
 -- Exercises the fold over scripted modification sequences: normal apply,
--- duplicate spawn (identical + different spec), kill-on-dead, unknown
--- message-target rejection, id-collision rejection, non-empty rules
--- rejection, plus lifecycle monotonicity and actor registration.
+-- duplicate spawn (identical + different spec), kill-on-dead, message
+-- rejection, id-collision rejection, non-empty rules rejection, plus
+-- lifecycle monotonicity and actor registration.
 
 local inventory = require("inventory")
 
@@ -52,7 +52,7 @@ local function actor_spec(id, factory, params)
 end
 
 -- ------------------------------------------------------------------
--- normal apply — spawns register alive, message queued
+-- normal apply — spawns register alive
 -- ------------------------------------------------------------------
 
 do
@@ -62,9 +62,6 @@ do
       actor_spec("docs-explorer.entry", "adapter", { seed = "provider-in" },
         { ["generic-provider.ProviderOut"] = { { actor = "docs-explorer.llm", wire = "generic-provider.ProviderOut" } } }),
       actor_spec("docs-explorer.llm", "llm", { model = "opus" }, {}),
-    },
-    messages = {
-      { to = "docs-explorer.entry", content = { kind = "task", prompt = "go" } },
     },
     kills = {},
   })
@@ -77,8 +74,6 @@ do
   local entry = inv.get("docs-explorer.entry")
   assert_eq(entry.factory, "adapter", "factory retained")
   assert_eq(entry.routes, nil, "inventory does not own topology")
-  assert_eq(#entry.mailbox, 1, "message queued in the bare-VM mailbox (no deliver hook)")
-  assert_eq(entry.mailbox[1].prompt, "go", "queued message content preserved")
 end
 
 -- ------------------------------------------------------------------
@@ -146,60 +141,22 @@ do
 end
 
 -- ------------------------------------------------------------------
--- message target created within the same modification is valid
--- ------------------------------------------------------------------
-
-do
-  local inv = new_inv()
-  local res = inv.apply({
-    actors = { actor_spec("b", "llm", {}, {}) },
-    messages = { { to = "b", content = { kind = "seed" } } },
-  })
-  assert_true(res.ok, "message to an id spawned in the same modification is valid")
-  assert_eq(#inv.get("b").mailbox, 1, "message queued for same-modification spawn")
-end
-
--- ------------------------------------------------------------------
--- unknown message target — rejected, inventory untouched, run continues
+-- messages belong to topology — the fold rejects them, untouched, run continues
 -- ------------------------------------------------------------------
 
 do
   local inv, rec = new_inv()
   inv.apply({ actors = { actor_spec("a", "llm", {}, {}) } })
 
-  local res = inv.apply({ messages = { { to = "ghost", content = {} } } })
-  assert_true(not res.ok, "message to an unknown target is rejected")
-  assert_contains(res.error, "unknown message target", "error names the unknown target")
-  assert_eq(inv.state_of("ghost"), "never-existed", "rejected modification did not mutate")
+  local res = inv.apply({ actors = { actor_spec("b", "llm", {}, {}) },
+    messages = { { to = "a", content = {} } } })
+  assert_true(not res.ok, "a modification carrying messages is rejected")
+  assert_contains(res.error, "delivered by topology", "error says where messages go")
+  assert_eq(inv.state_of("b"), "never-existed", "rejected modification did not mutate")
   assert_true(#rec.error >= 1, "rejection logged at error")
 
-  -- run continues: a subsequent valid modification still applies
   local ok = inv.apply({ actors = { actor_spec("c", "llm", {}, {}) } })
   assert_true(ok.ok, "run continues after a rejection")
-end
-
--- ------------------------------------------------------------------
--- message to a dead target — dropped as a logged no-op, not rejected
--- (race artifact of first-applied-wins: the sender computed the send
--- while the target lived; docs/ir.md)
--- ------------------------------------------------------------------
-
-do
-  local inv, rec = new_inv()
-  inv.apply({ actors = { actor_spec("a", "llm", {}, {}), actor_spec("b", "llm", {}, {}) } })
-  inv.apply({ kills = { "a" } })
-
-  local res = inv.apply({ messages = {
-    { to = "a", content = {} },
-    { to = "b", content = { note = "sibling delivery" } },
-  } })
-  assert_true(res.ok, "modification with a dead-target send still applies")
-  assert_eq(#inv.get("b").mailbox, 1, "sibling send in the same modification delivered")
-  local dropped = false
-  for _, m in ipairs(rec.info) do
-    if m:find("send dropped", 1, true) then dropped = true end
-  end
-  assert_true(dropped, "dead-target send logged as dropped at info")
 end
 
 -- ------------------------------------------------------------------
@@ -244,29 +201,6 @@ do
 
   local res2 = inv.apply({ actors = { actor_spec("y", "llm", "invalid") } })
   assert_true(not res2.ok, "non-table parameters are rejected")
-end
-
--- ==================================================================
--- clear: the per-program reset drops all records, tombstones included
--- ==================================================================
-
-do
-  local inv = new_inv()
-  assert_true(inv.apply({ actors = { actor_spec("a", "f"), actor_spec("b", "f") } }).ok,
-    "spawn a + b")
-  assert_true(inv.apply({ kills = { "a" } }).ok, "kill a (tombstoned)")
-  assert_eq(inv.state_of("a"), "dead", "a is a tombstone before clear")
-  assert_eq(inv.state_of("b"), "alive", "b is alive before clear")
-
-  inv.clear()
-
-  assert_eq(inv.state_of("a"), "never-existed", "clear drops the tombstone")
-  assert_eq(inv.state_of("b"), "never-existed", "clear drops the live record")
-  -- Monotone lifecycles are scoped to one program run: after clear the same
-  -- ids spawn fresh (the re-execute path — init.lua start resets, then applies).
-  local res = inv.apply({ actors = { actor_spec("a", "f") } })
-  assert_true(res.ok and res.spawned["a"] == true, "a cleared id spawns fresh, not as a duplicate no-op")
-  assert_eq(inv.state_of("a"), "alive", "the respawned id is alive")
 end
 
 -- ==================================================================

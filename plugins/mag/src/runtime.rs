@@ -935,10 +935,6 @@ enum CompileFailure {
 type CompileOutcome = Result<CompiledArtifact, CompileFailure>;
 type CompileCompletion = (Option<String>, CompileOutcome);
 
-// A four-call run-tool batch plus an independent lead load can arrive while a
-// different compile is running. Keep this backlog small relative to CHANNEL_CAP.
-const PENDING_COMPILE_CAP: usize = 5;
-
 struct CompileJob {
     id: Option<String>,
     request: CompileRequest,
@@ -988,22 +984,6 @@ impl CompilerQueue {
             Ok(request) => request,
             Err(error) => return send_event(out_tx, error_body(id, &error)).await,
         };
-        if self.pending.len() == PENDING_COMPILE_CAP {
-            // Input can win select even when the join is ready. Reclaim that
-            // slot before declaring overload, without waiting for the worker.
-            if let Some(completion) = self.running.try_join_next() {
-                self.settle(out_tx, in_rx, host, completion).await?;
-            }
-        }
-        if out_tx.is_closed() {
-            return Err(TransportError::WriterClosed.into());
-        }
-        if self.abandon_if_ingress_closed(in_rx) {
-            return Ok(());
-        }
-        if self.pending.len() == PENDING_COMPILE_CAP {
-            return send_event(out_tx, error_body(id, "MAG compiler queue is full; retry the compile request")).await;
-        }
         self.pending.push_back(CompileJob { id: id.map(str::to_owned), request });
         if self.running.is_empty() {
             self.start_next(host);

@@ -310,8 +310,7 @@
         "item_schema": "table"
       },
       "signals": [
-        "kill",
-        "drain"
+        "kill"
       ],
       "type_scheme": {
         "input_tags": [
@@ -375,8 +374,7 @@
       "implementation": "dynamic-each",
       "params": {},
       "signals": [
-        "kill",
-        "drain"
+        "kill"
       ],
       "type_scheme": {
         "input_tags": [
@@ -508,8 +506,7 @@
       "implementation": "dynamic-output",
       "params": {},
       "signals": [
-        "kill",
-        "drain"
+        "kill"
       ],
       "type_scheme": {
         "input_tags": [
@@ -645,7 +642,6 @@
       },
       "signals": [
         "kill",
-        "drain",
         "steer"
       ],
       "template": {
@@ -733,7 +729,6 @@
       },
       "signals": [
         "kill",
-        "drain",
         "steer"
       ],
       "template": {
@@ -991,7 +986,6 @@
       },
       "signals": [
         "kill",
-        "drain",
         "steer"
       ],
       "template": {
@@ -1921,65 +1915,6 @@
       }
     },
     {
-      "identity": "nefor.factory.sink",
-      "implementation": "sink",
-      "params": {},
-      "signals": [],
-      "type_scheme": {
-        "input_tags": [
-          "generic-provider.TextAnswer",
-          "mag.Text"
-        ],
-        "inputs": {
-          "final": [
-            "generic-provider.TextAnswer",
-            "mag.Text"
-          ]
-        },
-        "outputs": [
-          "mag.Unit"
-        ],
-        "semantic": {
-          "input": {
-            "kind": "variable",
-            "name": "T"
-          },
-          "inputs": [
-            {
-              "type": {
-                "kind": "variable",
-                "name": "T"
-              },
-              "wire": "generic-provider.TextAnswer"
-            },
-            {
-              "type": {
-                "kind": "variable",
-                "name": "T"
-              },
-              "wire": "mag.Text"
-            }
-          ],
-          "output": {
-            "kind": "primitive",
-            "name": "Unit"
-          },
-          "outputs": [
-            {
-              "type": {
-                "kind": "primitive",
-                "name": "Unit"
-              },
-              "wire": "mag.Unit"
-            }
-          ]
-        },
-        "variables": [
-          "T"
-        ]
-      }
-    },
-    {
       "identity": "nefor.factory.source",
       "implementation": "source",
       "params": {
@@ -2062,8 +1997,7 @@
         "turn_id": "string?"
       },
       "signals": [
-        "kill",
-        "drain"
+        "kill"
       ],
       "template": {
         "parameter_equals": {
@@ -2155,8 +2089,7 @@
         "turn_id": "string?"
       },
       "signals": [
-        "kill",
-        "drain"
+        "kill"
       ],
       "template": {
         "parameter_equals": {
@@ -2418,8 +2351,7 @@
         "turn_id": "string?"
       },
       "signals": [
-        "kill",
-        "drain"
+        "kill"
       ],
       "template": {
         "parameter_equals": {
@@ -2717,9 +2649,7 @@
         "greeting": "string?",
         "value": "data?"
       },
-      "signals": [
-        "drain"
-      ],
+      "signals": [],
       "template": {
         "relocations": {}
       },
@@ -3143,18 +3073,6 @@
         "tool": "shell.script"
       },
       "noun": "shell script",
-      "permission": {
-        "kind": "noop"
-      }
-    },
-    "nefor.factory.sink": {
-      "cancel": {
-        "kind": "noop"
-      },
-      "judge": {
-        "kind": "noop"
-      },
-      "noun": "sink",
       "permission": {
         "kind": "noop"
       }
