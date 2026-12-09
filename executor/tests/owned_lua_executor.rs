@@ -676,18 +676,24 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         );
         tokio::pin!(run);
         let complete = dir.path().join("flood-complete");
-        tokio::select! {
+        let count = tokio::select! {
             end = &mut run => panic!(
                 "broker stopped during the peer flood: {end:?}; executor end: {:?}",
                 std::fs::read_to_string(dir.path().join("executor-end"))
             ),
             () = async {
-                while !complete.exists() {
+                loop {
+                    match std::fs::read_to_string(&complete) {
+                        Ok(count) if !count.is_empty() => break count,
+                        Ok(_) => {},
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+                        Err(error) => panic!("reading flood marker: {error}"),
+                    }
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             } => {}
-        }
-        assert_eq!(std::fs::read_to_string(&complete).unwrap(), "400");
+        };
+        assert_eq!(count, "400");
         let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
         assert!(
             matches!(
