@@ -9,6 +9,8 @@
 //! request controls. The local servers only inspect the resulting wire request and return a
 //! deterministic draft-edit and standalone-submission tool calls.
 
+#[path = "support/backend.rs"]
+mod backend;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -116,13 +118,17 @@ fn provider_binaries() -> &'static HashMap<&'static str, PathBuf> {
     BINARIES.get_or_init(|| {
         support::require_prepared_binaries(
             "structured_provider_e2e",
-            &["mag-plugin", "openai-provider", "chatgpt-provider"],
+            &[
+                backend::binary_name(),
+                "openai-provider",
+                "chatgpt-provider",
+            ],
         )
     })
 }
 
 fn kernel_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/init.lua")
+    backend::entry()
 }
 
 fn example_dir() -> PathBuf {
@@ -132,7 +138,7 @@ fn example_dir() -> PathBuf {
 async fn spawn_mag(data_dir: &Path) -> Child {
     tokio::process::Command::new(
         provider_binaries()
-            .get("mag-plugin")
+            .get(backend::binary_name())
             .expect("mag-plugin is in the declared prerequisite set"),
     )
     .arg("--kernel")

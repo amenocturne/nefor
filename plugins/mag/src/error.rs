@@ -18,6 +18,10 @@ pub(crate) enum MagError {
     #[error("lua error: {0}")]
     Lua(#[from] mlua::Error),
 
+    /// The graph runtime refused or failed a call.
+    #[error("graph runtime: {0}")]
+    Graph(String),
+
     /// The kernel source file could not be read from disk.
     #[error("failed to read kernel {path}: {source}")]
     KernelRead {
@@ -47,7 +51,7 @@ pub(crate) enum MagError {
     /// No kernel path could be resolved from argv or the environment.
     #[error(
         "no kernel path: pass --kernel <path>, or thread --lua-root so \
-         <lua-root>/../plugins/mag/lua/mag-kernel/init.lua resolves"
+         <lua-root>/../plugins/mag/lua/mag-kernel/<entry> resolves"
     )]
     NoKernelPath,
 }

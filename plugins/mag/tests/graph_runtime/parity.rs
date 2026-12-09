@@ -3,14 +3,13 @@
 //! on the bus.
 
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use serde_json::{json, Map, Value};
 
-use crate::graph::kernel::Kernel;
-use crate::graph::registry::Registry;
-use crate::kernel::{ApplyOutcome, LuaHost, RunMetadata};
-use crate::work_bridge::WorkBridge;
+use crate::graph_runtime::GraphRuntime;
+use crate::kernel::RunMetadata;
+use crate::lua_kernel::LuaHost;
+use crate::rust_runtime::RustRuntime;
 
 const PROGRAM: &str = r#"import nefor.{AgentConfig, AgentError, AuthoredModel, Graph, ModelPorts, ResolvedModel, TextAnswer, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, llm, no_reasoning_effort, output, round_edge, source, subgraph, tools, whole_input, whole_output}
 import core.types.{Result}
@@ -54,17 +53,6 @@ fn compile(contracts: Value) -> crate::DecodedProgram {
     crate::artifact_program(&artifact).expect("the artifact decodes")
 }
 
-/// The calls the test makes, in the shape both runtimes answer.
-trait Drive {
-    fn lua(&self) -> &mlua::Lua;
-    fn begin(&mut self, run_id: &str);
-    fn start(&mut self, run_id: &str, program: &crate::DecodedProgram) -> ApplyOutcome;
-    fn drain(&mut self) -> Vec<Map<String, Value>>;
-    fn canonical(&mut self, from: &str, body: &Map<String, Value>);
-    fn respond(&mut self, id: &str, result: &Value) -> Option<String>;
-    fn completed(&mut self, run_id: &str) -> Option<Value>;
-}
-
 fn metadata(run_id: &str) -> RunMetadata<'_> {
     RunMetadata {
         run_id,
@@ -77,101 +65,33 @@ fn metadata(run_id: &str) -> RunMetadata<'_> {
     }
 }
 
-impl Drive for LuaHost {
-    fn lua(&self) -> &mlua::Lua {
-        &self.lua
-    }
-
-    fn begin(&mut self, run_id: &str) {
-        assert!(self.begin_run_with_metadata(metadata(run_id)).unwrap().ok);
-    }
-
-    fn start(&mut self, run_id: &str, program: &crate::DecodedProgram) -> ApplyOutcome {
-        self.start_bound_program(run_id, &program.initial, &program.operations, None)
-            .unwrap()
-    }
-
-    fn drain(&mut self) -> Vec<Map<String, Value>> {
-        self.drain_emits().unwrap()
-    }
-
-    fn canonical(&mut self, from: &str, body: &Map<String, Value>) {
-        self.canonical_event(from, body).unwrap();
-    }
-
-    fn respond(&mut self, id: &str, result: &Value) -> Option<String> {
-        self.bus_response(id, Some(result), None, None).unwrap()
-    }
-
-    fn completed(&mut self, run_id: &str) -> Option<Value> {
-        self.take_run_complete(run_id)
-            .unwrap()
-            .and_then(|completion| completion.result)
-    }
-}
-
-struct Rust {
-    lua: mlua::Lua,
-    kernel: Kernel<'static, WorkBridge>,
-}
-
-impl Drive for Rust {
-    fn lua(&self) -> &mlua::Lua {
-        &self.lua
-    }
-
-    fn begin(&mut self, run_id: &str) {
-        assert!(self.kernel.begin_run_with_metadata(metadata(run_id)).ok);
-    }
-
-    fn start(&mut self, run_id: &str, program: &crate::DecodedProgram) -> ApplyOutcome {
-        self.kernel
-            .start_bound_program(run_id, &program.initial, &program.operations, None)
-            .unwrap()
-    }
-
-    fn drain(&mut self) -> Vec<Map<String, Value>> {
-        self.kernel.drain_emits().unwrap()
-    }
-
-    fn canonical(&mut self, from: &str, body: &Map<String, Value>) {
-        self.kernel.canonical_event(from, body).unwrap();
-    }
-
-    fn respond(&mut self, id: &str, result: &Value) -> Option<String> {
-        self.kernel
-            .bus_response(id, Some(result), None, None)
-            .unwrap()
-    }
-
-    fn completed(&mut self, run_id: &str) -> Option<Value> {
-        self.kernel
-            .take_run_complete(run_id)
-            .and_then(|completion| completion.result)
-    }
-}
-
 /// Drains until quiet, answering conversation commands as the canonical
 /// conversation service would.
-fn settle(drive: &mut dyn Drive) -> Vec<Map<String, Value>> {
+fn settle(drive: &dyn GraphRuntime) -> Vec<Map<String, Value>> {
     let mut out = Vec::new();
     loop {
-        let batch = drive.drain();
+        let batch = drive.drain_emits().unwrap();
         if batch.is_empty() {
             return out;
         }
         for body in batch {
             let output =
-                crate::canonical_conversation::handle(drive.lua(), &body, "openai-provider");
+                crate::canonical_conversation::handle(drive.work_lua(), &body, "openai-provider");
             for event in output["events"].as_array().into_iter().flatten() {
-                drive.canonical(
-                    event["from"].as_str().unwrap(),
-                    event["body"].as_object().unwrap(),
-                );
+                drive
+                    .canonical_event(
+                        event["from"].as_str().unwrap(),
+                        event["body"].as_object().unwrap(),
+                    )
+                    .unwrap();
             }
             out.push(body);
         }
     }
+}
+
+fn respond(drive: &dyn GraphRuntime, id: &str, result: &Value) -> Option<String> {
+    drive.bus_response(id, Some(result), None, None).unwrap()
 }
 
 fn invoke<'a>(emits: &'a [Map<String, Value>], name: &str) -> &'a str {
@@ -201,26 +121,35 @@ fn mask_opaque(value: &mut Value) {
 
 /// The bus events of one run, with the clock readings and opaque ids taken
 /// out.
-fn transcript(drive: &mut dyn Drive, program: &crate::DecodedProgram) -> (Vec<Value>, Value) {
-    drive.begin("run-1");
-    let started = drive.start("run-1", program);
+fn transcript(drive: &dyn GraphRuntime, program: &crate::DecodedProgram) -> (Vec<Value>, Value) {
+    assert!(drive.begin_run_with_metadata(metadata("run-1")).unwrap().ok);
+    let started = drive
+        .start_bound_program("run-1", &program.initial, &program.operations, None)
+        .unwrap();
     assert!(started.ok, "{:?}", started.error);
     let mut events = settle(drive);
     let call = invoke(&events, "mock-provider").to_owned();
     let calls = json!({"finish_reason": "tool_calls",
         "tool_calls": [{"id": "call-1", "name": "echo", "args": {"text": "hi"}}]});
-    assert_eq!(drive.respond(&call, &calls).as_deref(), Some("run-1"));
+    assert_eq!(respond(drive, &call, &calls).as_deref(), Some("run-1"));
     let round = settle(drive);
     let tool = invoke(&round, "echo").to_owned();
     events.extend(round);
-    assert_eq!(drive.respond(&tool, &json!("hi")).as_deref(), Some("run-1"));
+    assert_eq!(
+        respond(drive, &tool, &json!("hi")).as_deref(),
+        Some("run-1")
+    );
     let round = settle(drive);
     let call = invoke(&round, "mock-provider").to_owned();
     events.extend(round);
     let answer = json!({"finish_reason": "stop", "text": "done"});
-    assert_eq!(drive.respond(&call, &answer).as_deref(), Some("run-1"));
+    assert_eq!(respond(drive, &call, &answer).as_deref(), Some("run-1"));
     events.extend(settle(drive));
-    let result = drive.completed("run-1").expect("the run completed");
+    let result = drive
+        .take_run_complete("run-1")
+        .unwrap()
+        .and_then(|completion| completion.result)
+        .expect("the run completed");
     let events = events
         .into_iter()
         .map(|mut body| {
@@ -234,36 +163,36 @@ fn transcript(drive: &mut dyn Drive, program: &crate::DecodedProgram) -> (Vec<Va
     (events, result)
 }
 
+fn load(runtime: Box<dyn GraphRuntime>) -> Box<dyn GraphRuntime> {
+    crate::canonical_conversation::install(runtime.work_lua());
+    runtime
+}
+
 #[test]
 fn a_model_and_tool_round_trip_emits_what_the_lua_kernel_emits() {
-    let mut lua = LuaHost::load_kernel(
-        &manifest().join("lua/mag-kernel/init.lua"),
-        &[manifest().join("../../lua")],
-        concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-parity-lua").to_owned(),
-        None,
-    )
-    .expect("the Lua kernel loads");
-    crate::canonical_conversation::install(&lua.lua);
+    let trees = [manifest().join("../../lua")];
+    let lua = load(Box::new(
+        LuaHost::load_kernel(
+            &manifest().join("lua/mag-kernel/init.lua"),
+            &trees,
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-parity-lua").to_owned(),
+            None,
+        )
+        .expect("the Lua kernel loads"),
+    ));
+    let rust = load(Box::new(
+        RustRuntime::load(
+            &manifest().join("lua/mag-kernel/work-host.lua"),
+            &trees,
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-parity-rust").to_owned(),
+            None,
+        )
+        .expect("the Rust runtime loads"),
+    ));
     let program = compile(lua.registry_contracts().unwrap());
 
-    let bridge = WorkBridge::load(
-        &manifest().join("lua/mag-kernel/work-host.lua"),
-        &[manifest().join("../../lua")],
-        concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-parity-rust").to_owned(),
-        None,
-    )
-    .expect("the work host loads");
-    let work_lua = bridge.lua().clone();
-    crate::canonical_conversation::install(&work_lua);
-    let registry: &'static Registry =
-        Box::leak(Box::new(Registry::shipped().expect("the shipped registry")));
-    let mut rust = Rust {
-        lua: work_lua,
-        kernel: Kernel::new(registry, bridge, Rc::new(|| 0), None),
-    };
-
-    let (expected, expected_result) = transcript(&mut lua, &program);
-    let (actual, actual_result) = transcript(&mut rust, &program);
+    let (expected, expected_result) = transcript(&*lua, &program);
+    let (actual, actual_result) = transcript(&*rust, &program);
     assert_eq!(actual_result, expected_result);
     let differences: Vec<String> = (0..actual.len().max(expected.len()))
         .filter(|&index| actual.get(index) != expected.get(index))

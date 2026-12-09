@@ -6,7 +6,9 @@ factory.construct = function(id, params, _emit, deps)
   captured = { params = params, deps = deps }
   return { id = id, deliver = function() return nil end }
 end
+-- A fresh kernel and registry, seeded with the observing constructor.
 package.loaded["init"] = nil
+package.loaded["shipped-registry"] = nil
 local kernel = require("init")
 factory.construct = original
 local function program()

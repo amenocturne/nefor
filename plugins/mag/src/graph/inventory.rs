@@ -200,14 +200,6 @@ impl<'r> Inventory<'r> {
         self.actors.get(id)
     }
 
-    /// Takes the private operation collection sequence at lazy construction.
-    /// It is handed out once; later calls return `None`.
-    pub(crate) fn take_operation_collection_seq(&mut self, id: &str) -> Option<u64> {
-        self.actors
-            .get_mut(id)
-            .and_then(|record| record.operation_collection_seq.take())
-    }
-
     /// Every record, tombstones included.
     pub(crate) fn records(&self) -> impl Iterator<Item = &ActorRecord> {
         self.actors.values()
@@ -593,10 +585,14 @@ mod tests {
                 || {},
             )
             .unwrap();
-        assert_eq!(inventory.take_operation_collection_seq("plain"), None);
-        assert_eq!(inventory.take_operation_collection_seq("indexed"), Some(19));
-        assert_eq!(inventory.take_operation_collection_seq("indexed"), None);
+        let seq = |inventory: &Inventory<'_>, id: &str| {
+            inventory
+                .get(id)
+                .and_then(ActorRecord::operation_collection_seq)
+        };
+        assert_eq!(seq(&inventory, "plain"), None);
+        assert_eq!(seq(&inventory, "indexed"), Some(19));
         apply(&mut inventory, &mut hooks, json!({"kills": ["killed"]})).unwrap();
-        assert_eq!(inventory.take_operation_collection_seq("killed"), None);
+        assert_eq!(seq(&inventory, "killed"), None);
     }
 }

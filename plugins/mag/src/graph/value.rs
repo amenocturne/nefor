@@ -136,6 +136,7 @@ pub(crate) struct ArrivalFields {
 }
 
 /// The compiled destination of a routed arrival.
+#[cfg(test)]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RoutedDestination {
     pub(crate) actor: Option<String>,
@@ -161,6 +162,7 @@ impl TypedArrival {
 
     /// This arrival re-addressed to a compiled destination. Observation and
     /// transport handles stay behind with the source.
+    #[cfg(test)]
     pub(crate) fn routed(&self, destination: &RoutedDestination, declared_type: Value) -> Self {
         let edge_id = destination.edge_id.clone().unwrap_or_else(|| {
             format!(

@@ -19,6 +19,7 @@ use serde_json::Value;
 #[error("{0}")]
 pub(crate) struct ShapeError(&'static str);
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShapeKind {
     Single,
@@ -26,6 +27,7 @@ pub(crate) enum ShapeKind {
     Product,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Firing {
     /// Every arriving message is one activation.
@@ -44,10 +46,12 @@ pub(crate) enum Shape {
 }
 
 impl Shape {
+    #[cfg(test)]
     pub(crate) fn single(tag: impl Into<String>) -> Self {
         Self::Single(tag.into())
     }
 
+    #[cfg(test)]
     pub(crate) fn union(tags: Vec<String>) -> Result<Self, ShapeError> {
         if tags.is_empty() {
             return Err(ShapeError("union shape needs at least one tag"));
@@ -55,6 +59,7 @@ impl Shape {
         Ok(Self::Union(tags))
     }
 
+    #[cfg(test)]
     pub(crate) fn product(tags: Vec<String>) -> Result<Self, ShapeError> {
         if tags.is_empty() {
             return Err(ShapeError("product shape needs at least one component"));
@@ -92,6 +97,7 @@ impl Shape {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn kind(&self) -> ShapeKind {
         match self {
             Self::Single(_) => ShapeKind::Single,
@@ -101,6 +107,7 @@ impl Shape {
     }
 
     /// The firing rule this shape carries as an input contract.
+    #[cfg(test)]
     pub(crate) fn firing(&self) -> Firing {
         match self.kind() {
             ShapeKind::Single => Firing::PerMessage,
@@ -121,10 +128,12 @@ impl Shape {
     /// Whether one edge carrying `tag` is a valid input, independent of
     /// firing. A product accepts any component; which slot it fills is the
     /// firing machine's business.
+    #[cfg(test)]
     pub(crate) fn accepts(&self, tag: &str) -> bool {
         self.tags().iter().any(|candidate| candidate == tag)
     }
 
+    #[cfg(test)]
     pub(crate) fn to_json(&self) -> Value {
         match self {
             Self::Single(tag) => Value::String(tag.clone()),

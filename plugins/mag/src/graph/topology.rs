@@ -67,6 +67,7 @@ impl Port {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn to_json(&self) -> Value {
         json!({
             "endpoint": {"constructor": "ActorEndpoint", "value": {"id": self.actor}},

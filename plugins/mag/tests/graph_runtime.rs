@@ -16,6 +16,23 @@ mod kernel {
 #[path = "../src/work_bridge.rs"]
 mod work_bridge;
 
+#[path = "../src/graph_runtime.rs"]
+mod graph_runtime;
+
+#[path = "../src/rust_runtime.rs"]
+mod rust_runtime;
+
+#[path = "../src/lua_kernel.rs"]
+mod lua_kernel;
+
+#[path = "support/backend.rs"]
+mod backend;
+
+#[path = "support/runtimes.rs"]
+mod runtimes;
+
+use runtimes::{kernel_entry, load_runtime};
+
 #[path = "support/canonical_conversation.rs"]
 mod canonical_conversation;
 
@@ -29,9 +46,9 @@ include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime.rs"));
 /// deliberately leave out.
 const DROPPED: &[&str] = &["nefor.factory.sink"];
 
-fn lua_kernel() -> kernel::LuaHost {
+fn lua_kernel() -> lua_kernel::LuaHost {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    kernel::LuaHost::load_kernel(
+    lua_kernel::LuaHost::load_kernel(
         &root.join("lua/mag-kernel/init.lua"),
         &[root.join("../../lua")],
         concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),

@@ -24,6 +24,7 @@ pub(crate) struct Fire {
 impl Fire {
     /// The activation's payloads: the one payload of a single value, else the
     /// list of them.
+    #[cfg(test)]
     pub(crate) fn observed_value(&self) -> Value {
         match self.activation.messages.as_slice() {
             [one] => one.message.clone(),
@@ -391,10 +392,6 @@ impl Occurrence<'_> {
     /// The arrival about to be routed; observation may withdraw its tokens.
     pub(crate) fn arrival_mut(&mut self) -> &mut TypedArrival {
         self.arrival
-    }
-
-    pub(crate) fn ordinal(&self) -> u64 {
-        self.ordinal
     }
 
     /// Persists the occurrence on the first call.

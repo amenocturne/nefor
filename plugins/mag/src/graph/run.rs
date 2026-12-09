@@ -49,8 +49,6 @@ const UNIT: &str = "mag.Unit";
 pub(crate) enum RunError {
     #[error(transparent)]
     Topology(#[from] TopologyError),
-    #[error("actor '{actor}' has no descriptor for semantic id '{type_id}'")]
-    NoDescriptor { actor: String, type_id: String },
     /// The work host raised an error inside a call that could not return it.
     #[error("work host failed: {0}")]
     Host(String),
@@ -160,10 +158,7 @@ impl<'r, H: WorkHost> Run<'r, H> {
         &self.routing.inventory
     }
 
-    pub(crate) fn host(&self) -> &H {
-        &self.routing.host
-    }
-
+    #[cfg(test)]
     pub(crate) fn host_mut(&mut self) -> &mut H {
         &mut self.routing.host
     }
@@ -219,43 +214,8 @@ impl<'r, H: WorkHost> Run<'r, H> {
         }
     }
 
-    /// The descriptor of `type_id` as `actor_id` knows it: one of its
-    /// outputs, its input, or a registered artifact declaration.
-    pub(crate) fn descriptor_for_id(
-        &self,
-        actor_id: &str,
-        type_id: &str,
-    ) -> Result<&Value, RunError> {
-        let actor = self.routing.inventory.get(actor_id);
-        let ports = actor
-            .and_then(|actor| actor.outputs.as_ref())
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .chain(actor.and_then(|actor| actor.input.as_ref()));
-        for port in ports {
-            if port.get("type_id").and_then(Value::as_str) == Some(type_id) {
-                if let Some(descriptor) = port.get("type") {
-                    return Ok(descriptor);
-                }
-            }
-        }
-        self.routing
-            .type_declarations
-            .get(type_id)
-            .ok_or_else(|| RunError::NoDescriptor {
-                actor: actor_id.to_owned(),
-                type_id: type_id.to_owned(),
-            })
-    }
-
-    /// Publishes an arrival's payload as a bus fact, once per arrival id.
-    pub(crate) fn publish_arrival(&mut self, arrival: &TypedArrival) {
-        let routing = &mut self.routing;
-        publish(&mut routing.published, &mut routing.hooks.events, arrival);
-    }
-
     /// The next `arrival:<n>` id and its ordinal.
+    #[cfg(test)]
     pub(crate) fn next_arrival_id(&mut self) -> (String, u64) {
         self.routing.next_arrival_id()
     }
@@ -268,34 +228,16 @@ impl<'r, H: WorkHost> Run<'r, H> {
     }
 
     /// Delivers one typed value to a destination id.
+    #[cfg(test)]
     pub(crate) fn deliver(&mut self, dest_id: &str, arrival: TypedArrival) -> Result<(), RunError> {
         self.routing.deliver(&mut self.topology, dest_id, arrival)
     }
 
-    /// Hands one assembled activation to the node's work host, opening the
-    /// node first when this is its first activation.
-    pub(crate) fn activate(&mut self, id: &str, fire: Fire) -> Result<bool, RunError> {
-        self.routing
-            .activate(&mut self.topology, id, Activate::Fire(fire))
-    }
-
     /// Emits the runtime status type for a completion.
+    #[cfg(test)]
     pub(crate) fn apply_completion(&mut self, id: &str, status: Status) -> Result<(), RunError> {
         self.routing
             .apply_completion(&mut self.topology, id, status)
-    }
-
-    /// Routes an output. Without `fields` it is a runtime-synthesized output
-    /// whose type comes from the topology port that consumes it.
-    pub(crate) fn route_output(
-        &mut self,
-        sender_id: &str,
-        tag: &str,
-        message: Value,
-        fields: Option<ArrivalFields>,
-    ) -> Result<(), RunError> {
-        self.routing
-            .route_output(&mut self.topology, sender_id, tag, message, fields)
     }
 
     /// Persists and publishes the result node's output, which has only the
@@ -319,18 +261,9 @@ impl<'r, H: WorkHost> Run<'r, H> {
     }
 
     /// Whether this id opened: true only for actors that began work.
+    #[cfg(test)]
     pub(crate) fn is_ready(&self, id: &str) -> bool {
         self.routing.nodes.ready.contains(id)
-    }
-
-    /// The node left the graph outside an inventory apply.
-    pub(crate) fn kill(&mut self, id: &str) {
-        kill_node(&mut self.routing.host, &mut self.routing.nodes, id);
-    }
-
-    /// Drops all routing state for an id.
-    pub(crate) fn forget(&mut self, id: &str) {
-        self.routing.nodes.forget(id);
     }
 }
 
@@ -453,6 +386,7 @@ impl<H: WorkHost> Routing<'_, H> {
         }
     }
 
+    #[cfg(test)]
     fn next_arrival_id(&mut self) -> (String, u64) {
         next_arrival_id(&mut self.arrival_seq)
     }

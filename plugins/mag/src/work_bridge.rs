@@ -47,7 +47,13 @@ impl WorkBridge {
         Ok(Self { lua, entry })
     }
 
+    /// The entry table's `name`, as `mag.hello` advertises it.
+    pub(crate) fn name(&self) -> Option<String> {
+        self.entry.get::<Option<String>>("name").ok().flatten()
+    }
+
     /// The work-host Lua state, for tests that reach node code directly.
+    #[cfg(test)]
     pub(crate) fn lua(&self) -> &Lua {
         &self.lua
     }

@@ -26,6 +26,33 @@ pub(crate) trait OutputSink {
     fn write_new(&mut self, path: &str, bytes: &[u8], atomic: bool) -> Result<(), String>;
 }
 
+/// Arrival artifacts on the local filesystem.
+pub(crate) struct FsSink;
+
+impl OutputSink for FsSink {
+    fn mkdir_p(&mut self, dir: &str) -> bool {
+        std::fs::create_dir_all(dir).is_ok()
+    }
+
+    fn write_new(&mut self, path: &str, bytes: &[u8], atomic: bool) -> Result<(), String> {
+        use std::io::Write as _;
+        let written = if atomic {
+            crate::kernel::publish_arrival_file(std::path::Path::new(path), |file| {
+                file.write_all(bytes)
+            })
+        } else {
+            std::fs::File::create_new(path).and_then(|mut file| file.write_all(bytes))
+        };
+        written.map_err(|error| {
+            if atomic && error.kind() == std::io::ErrorKind::AlreadyExists {
+                "already_exists".into()
+            } else {
+                "write_failed".into()
+            }
+        })
+    }
+}
+
 /// The sink and the sessions root arrival artifacts are laid out under:
 /// `<root>/<session>/mag/runs/<run>/@arrival-<ordinal>.output`.
 pub(crate) struct Persistence {
@@ -118,7 +145,6 @@ pub(crate) struct RunState {
     pub(crate) run_failed: Option<String>,
     pub(crate) last_output_path: Option<String>,
     pub(crate) last_output_ordinal: u64,
-    pub(crate) collection_seq: u64,
     pub(crate) host_ports: Option<HostPorts>,
     pub(crate) operations: Vec<Value>,
     pub(crate) operation_queue: VecDeque<Trigger>,
@@ -201,12 +227,6 @@ impl RunServices {
         let run_id = self.state.borrow().run_id.clone();
         envelope.insert("run_id".into(), json!(run_id));
         self.outbox.queue.borrow_mut().push(envelope);
-    }
-
-    pub(crate) fn next_collection_seq(&self) -> u64 {
-        let mut state = self.state.borrow_mut();
-        state.collection_seq += 1;
-        state.collection_seq
     }
 
     /// Captures one output arrival of `node_id` without writing it.

@@ -47,7 +47,9 @@ local registry = require("shipped-registry")
 -- Live runs, for session boundaries that revoke every run's feedback cohorts.
 local runs = {}
 
-local M = { name = "mag-work-host", registry = registry }
+-- `name` is the kernel identity `mag.hello` advertises, the same for either
+-- graph runtime.
+local M = { name = "mag-kernel", registry = registry }
 
 function M.new_run(meta, callbacks)
   local sessions_root = nefor.fs and nefor.fs.sessions_root and nefor.fs.sessions_root()

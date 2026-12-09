@@ -38,7 +38,9 @@ use super::work::{Answer, RunMeta, Settled, WorkRun, WorkRuns};
 use crate::kernel::{ApplyOutcome, BeginRunOutcome, RunCompletion, RunMetadata, TeardownReason};
 
 use apply::{event, validate_logical_nodes};
-pub(crate) use services::{Clock, OutputSink, Persistence, RunServices};
+#[cfg(test)]
+pub(crate) use services::OutputSink;
+pub(crate) use services::{Clock, FsSink, Persistence, RunServices};
 
 pub(crate) use services::{Outbox, RunState};
 use settle::{settle_quiescent, settle_result, synthetic};
@@ -284,10 +286,6 @@ where
             }),
             persistence: Rc::new(RefCell::new(persistence)),
         }
-    }
-
-    pub(crate) fn kernel_name(&self) -> Option<String> {
-        Some("mag-kernel".into())
     }
 
     pub(crate) fn registry_names(&self) -> Vec<String> {
@@ -652,6 +650,7 @@ where
         self.runs.keys().cloned().collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn state_of(&self, run_id: &str, actor_id: &str) -> Lifecycle {
         self.runs
             .get(run_id)
@@ -745,6 +744,7 @@ where
         self.offer(false, |host| host.bus_observation(&observation))
     }
 
+    #[cfg(test)]
     pub(crate) fn bus_response(
         &mut self,
         id: &str,
@@ -788,14 +788,15 @@ where
         &mut self,
         id: &str,
         output: &Value,
-    ) -> Option<Map<String, Value>> {
-        self.runs.values().find_map(|context| {
-            let event = context
-                .host
-                .borrow_mut()
-                .record_prepared_write(id, output)?;
-            Some(context.services.stamp(event))
-        })
+    ) -> Result<Option<Map<String, Value>>, RunError> {
+        for context in self.runs.values_mut() {
+            let recorded = context.host.borrow_mut().record_prepared_write(id, output);
+            context.settle_pending()?;
+            if let Some(event) = recorded {
+                return Ok(Some(context.services.stamp(event)));
+            }
+        }
+        Ok(None)
     }
 
     /// A deferred workflow reply. Unclaimed, a delivered reply is receipted

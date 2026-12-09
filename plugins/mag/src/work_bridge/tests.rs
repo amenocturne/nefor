@@ -17,7 +17,10 @@ fn bridge() -> WorkBridge {
     WorkBridge::load(
         &root.join("lua/mag-kernel/work-host.lua"),
         &[root.join("../../lua")],
-        concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-work-data").to_owned(),
+        std::env::temp_dir()
+            .join("mag-work-data")
+            .display()
+            .to_string(),
         None,
     )
     .expect("the work host loads")

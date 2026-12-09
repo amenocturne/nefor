@@ -1403,6 +1403,7 @@ fn host_facing_calls_find_their_run() {
     let prepared = h
         .kernel
         .record_prepared_write("r1/cap-1", &json!("x"))
+        .unwrap()
         .unwrap();
     assert_eq!(prepared["run_id"], "run-A");
     assert!(prepared["observation_seq"].is_u64());
@@ -1413,6 +1414,7 @@ fn host_facing_calls_find_their_run() {
     assert!(h
         .kernel
         .record_prepared_write("nobody", &json!("x"))
+        .unwrap()
         .is_none());
 
     assert_eq!(
