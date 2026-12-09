@@ -12,18 +12,11 @@ function M.new(peer)
   end
 
   return {
-    invoke = function(id, operation, args, scope)
+    invoke = function(id, operation, args)
       local encoded, payload = pcall(encode, invoke { id = id, capability = operation, args = args })
       if not encoded then return false, payload, false end
-      if scope then
-        local admitted, fault = pcall(nefor.engine.deliver_action, peer, scope, payload)
-        return admitted, fault, true
-      end
       local admitted, fault = pcall(nefor.engine.deliver, peer, payload)
       return admitted, fault, true
-    end,
-    retire = function(scope)
-      return pcall(nefor.engine.retire_action, peer, scope.id)
     end,
     cancel = function(id)
       return pcall(function() nefor.engine.deliver(peer, encode(cancel { id = id })) end)

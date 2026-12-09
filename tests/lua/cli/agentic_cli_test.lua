@@ -19,7 +19,7 @@ nefor.engine.try_send = function(payload)
   record_send(payload)
   return true
 end
-nefor.engine.shutdown = function(spec) exits[#exits + 1] = spec end
+local function shutdown(code) exits[#exits + 1] = code end
 local old_out, old_err = io.stdout, io.stderr
 io.stdout = { write = function(_, s) out[#out + 1] = s end, flush = function() end }
 io.stderr = { write = function(_, s) err[#err + 1] = s end, flush = function() end }
@@ -42,7 +42,7 @@ end
 local function start(format, initial_session_id, resume_id)
   return cli.start { is_ready = loop.is_ready, fail_request = loop.fail_request,
     interrupt_request = loop.interrupt_request, initial_session_id = initial_session_id, resume_id = resume_id,
-    prompt = "question", format = format, readiness = {
+    prompt = "question", format = format, shutdown = shutdown, readiness = {
     required_plugins = { "tool-gate" },
     required_provider = function() return "provider" end,
     required_tools = { "read_file" },
@@ -157,7 +157,7 @@ for _, stage in ipairs({ "before activation", "reconstruction" }) do
     emit { kind = "sessions.flush_done", request_id = id }
   end
   local outcome = nefor.json.decode(table.concat(out))
-  assert(exits[1].code == 1 and outcome.error.code == "session_failure" and outcome.error.message == stage)
+  assert(exits[1] == 1 and outcome.error.code == "session_failure" and outcome.error.message == stage)
   assert(table.concat(err) == "nefor: " .. stage .. "\n")
 end
 
@@ -189,7 +189,7 @@ do
   emit { kind = "sessions.flush_done", request_id = id }
   local answer = nefor.json.decode(table.concat(out))
   assert(answer.session_id == "s1" and answer.request_id == id and answer.answer == "final")
-  assert(exits[1].code == 0 and #exits == 1)
+  assert(exits[1] == 0 and #exits == 1)
   emit { kind = "agentic_loop.request_completed", request_id = id, status = "success", answer = "duplicate" }
   assert(#exits == 1)
   assert(table.concat(err) == "session_id: s1\nnefor: Lua actor failed: cli-fixture: synthetic CLI error\n")
@@ -205,33 +205,33 @@ do
   assert(#exits == 0, "approval failure must settle accepted work")
   emit { kind = "agentic_loop.request_completed", request_id = id, status = "error", error = failures[1].error }
   emit { kind = "sessions.flush_done", request_id = id }
-  assert(exits[1].code == 1 and #out == 0)
+  assert(exits[1] == 1 and #out == 0)
 end
 reset()
 do
-  local id = start("json")
+  local id, _, _, process_exit = start("json")
   activate()
   emit { kind = "agentic_loop.request_completed", request_id = id, status = "success", answer = "not durable" }
-  emit { kind = "engine.plugin_process_terminated", plugin = "basic-tools" }
+  process_exit("basic-tools")
   assert(#exits == 0, "plugin death during flush must not bypass the barrier")
   emit { kind = "sessions.flush_done", request_id = id, error = { code = "persistence_failed", message = "disk full" } }
-  assert(exits[1].code == 1)
+  assert(exits[1] == 1)
   assert(nefor.json.decode(table.concat(out)).status == "error")
 end
 reset()
 do
-  local id = start("json")
+  local id, _, _, process_exit = start("json")
   activate()
   emit { kind = "agentic_loop.request_completed", request_id = id,
     status = "success", answer = "canonical" }
-  emit { kind = "engine.plugin_process_terminated", plugin = "basic-tools" }
-  emit { kind = "engine.plugin_process_terminated", plugin = "tool-gate" }
+  process_exit("basic-tools")
+  process_exit("tool-gate")
   assert(#exits == 0 and #out == 0, "later plugin deaths preserve the flush barrier")
   emit { kind = "sessions.flush_done", request_id = id }
   local result = nefor.json.decode(table.concat(out))
   assert(result.status == "success" and result.answer == "canonical",
     "canonical request completion is immutable while flushing")
-  assert(exits[1].code == 0)
+  assert(exits[1] == 0)
 end
 reset()
 do
@@ -239,14 +239,22 @@ do
   activate()
   emit { kind = "agentic_loop.request_completed", request_id = id, status = "interrupted" }
   emit { kind = "sessions.flush_done", request_id = id }
-  assert(exits[1].code == 130)
+  assert(exits[1] == 130)
 end
 reset()
 do
-  local id = start("json")
+  local id, _, _, _, interrupt = start("json")
   activate()
-  emit { kind = "engine.interrupt_requested", signal = "SIGINT" }
-  emit { kind = "engine.interrupt_requested", signal = "SIGINT" }
+  local receive_line
+  nefor.process.connect_unix_lines = function(path, receive)
+    assert(path == "headless.sock")
+    receive_line = receive
+  end
+  require("frontend.cli_interrupt").listen("headless.sock", interrupt)
+  receive_line('{"kind":"key"}')
+  assert(#interruptions == 0)
+  receive_line('{"kind":"interrupt"}')
+  receive_line('{"kind":"interrupt"}')
   assert(interruptions[1] == id and #interruptions == 1)
   assert(#exits == 0 and #out == 0, "SIGINT waits for canonical request settlement")
   emit { kind = "mag.run_result", run_id = "lead-run", status = "killed" }
@@ -255,31 +263,31 @@ do
     status = "interrupted", error = { code = "interrupted", message = "request interrupted" } }
   assert(sent[#sent].body.kind == "sessions.flush_request" and #exits == 0)
   emit { kind = "sessions.flush_done", request_id = id }
-  assert(exits[1].code == 130)
+  assert(exits[1] == 130)
 end
 reset()
 do
-  local id = start("json")
+  local id, _, _, process_exit = start("json")
   activate()
-  emit { kind = "engine.plugin_process_terminated", plugin = "mock-plugin" }
+  process_exit("mock-plugin")
   assert(#failures == 0 and #exits == 0, "optional plugin death must not cancel accepted work")
-  emit { kind = "engine.plugin_process_terminated", plugin = "provider" }
+  process_exit("provider")
   assert(failures[1].id == id and failures[1].error.code == "plugin_terminated")
   assert(#exits == 0 and #out == 0, "required plugin death waits for canonical request settlement")
   emit { kind = "agentic_loop.request_completed", request_id = id, session_id = "s1",
     status = "error", error = failures[1].error }
   assert(sent[#sent].body.kind == "sessions.flush_request" and #exits == 0)
   emit { kind = "sessions.flush_done", request_id = id }
-  assert(exits[1].code == 1)
+  assert(exits[1] == 1)
 end
 -- The canonical request diagnostic is authoritative whether the CLI sees the
 -- gate's OS exit before completion, or only while waiting for persistence.
 for _, exit_first in ipairs({ false, true }) do
   reset()
-  local id = start("json")
+  local id, _, _, process_exit = start("json")
   activate()
   local function gate_exit()
-    emit { kind = "engine.plugin_process_terminated", plugin = "tool-gate" }
+    process_exit("tool-gate")
   end
   if exit_first then gate_exit() end
   local diagnostic = { code = "capability_lost", authority = "tool-gate", outcome = "unknown",
@@ -293,7 +301,7 @@ for _, exit_first in ipairs({ false, true }) do
   assert(result.status == "error" and result.error.code == "capability_lost")
   assert(result.error.authority == "tool-gate" and result.error.outcome == "unknown")
   assert(result.error.message == diagnostic.message, "OS accounting cannot rewrite canonical completion")
-  assert(#exits == 1 and exits[1].code == 1)
+  assert(#exits == 1 and exits[1] == 1)
 end
 reset()
 do
@@ -307,7 +315,7 @@ do
   emit { kind = "sessions.persistence_failed", request_id = id, message = "flush owner failed" }
   local result = nefor.json.decode(table.concat(out))
   assert(result.status == "error" and result.error.code == "session_failure")
-  assert(#exits == 1 and exits[1].code == 1)
+  assert(#exits == 1 and exits[1] == 1)
   emit { kind = "sessions.flush_done", request_id = id }
   assert(#exits == 1, "late flush acknowledgment is inert")
 end
@@ -322,7 +330,7 @@ do
   end
   emit { kind = "agentic_loop.request_completed", request_id = id, status = "error", error = { message = "rejected" } }
   nefor.engine.send = send
-  assert(#exits == 1 and exits[1].code == 1)
+  assert(#exits == 1 and exits[1] == 1)
   assert(nefor.json.decode(table.concat(out)).error.code == "session_failure")
 end
 reset()
@@ -330,7 +338,7 @@ start("json")
 timers[1]()
 assert(#exits == 0 and sent[1].body.kind == "sessions.flush_request")
 emit { kind = "sessions.flush_done", request_id = sent[1].body.request_id }
-assert(exits[1].code == 1 and nefor.json.decode(table.concat(out)).error.code == "startup_failure")
+assert(exits[1] == 1 and nefor.json.decode(table.concat(out)).error.code == "startup_failure")
 reset()
 local invalid, invalid_err = cli.start { is_ready = loop.is_ready, fail_request = loop.fail_request,
   interrupt_request = loop.interrupt_request, prompt = " ", readiness = {} }
@@ -346,4 +354,123 @@ emit { kind = "tool.register", tools = { { name = "read_file" } } }
 assert(#sent == 1 and sent[1].body.submission_id == id)
 assert(cli.configure == nil and cli.run == nil)
 io.stdout, io.stderr = old_out, old_err
+
+-- An interrupt received on attachment need not wait for session readiness.
+reset()
+do
+  local _, _, _, _, interrupt = start("json")
+  interrupt()
+  prerequisites()
+  assert(#sent == 0 and exits[1] == 130 and #exits == 1)
+end
+
+-- Keep processing peer exits and journal callbacks after a stop intent.
+do
+  local calls, finish_journal, actors_stopped = {}, nil, nil
+  local stop = require("config.shutdown").new {
+    graph_host = "mag",
+    stop_actors = function(done) calls[#calls + 1] = "cancel"; actors_stopped = done end,
+    close_input = function(peer) calls[#calls + 1] = "eof:" .. peer end,
+    finish_journal = function(callback) finish_journal = callback end,
+    report = function(message) error(message) end,
+    exit = function(code) calls[#calls + 1] = code end,
+  }
+  stop.started("mag")
+  stop.started("provider")
+  stop.stop(130)
+  stop.stop(0)
+  assert(#calls == 1)
+  actors_stopped()
+  assert(table.concat(calls, ",") == "cancel,eof:mag" and not finish_journal)
+  stop.exited("mag")
+  assert(calls[3] == "eof:provider" and not finish_journal)
+  stop.exited("provider")
+  assert(#calls == 3 and finish_journal, "a slow journal is not an engine exit")
+  finish_journal(true)
+  assert(calls[4] == 130)
+end
+
+-- A late callback from a cancelled classifier cannot settle a separate job.
+do
+  local jobs, timers_by_job, results = {}, {}, {}
+  local submit = require("libs.tool-validator.local-process").submit({
+    spawn = function(spec)
+      jobs[#jobs + 1] = spec
+      return { kill = function() spec.killed = true end }
+    end,
+    after = function(delay, callback)
+      assert(delay == 5000)
+      local timer = { callback = callback }
+      timers_by_job[#timers_by_job + 1] = timer
+      return function() timer.cancelled = true end
+    end,
+  }, 5000)
+  local function start_job(job_id)
+    local thread = coroutine.create(submit)
+    local ok, await = coroutine.resume(thread, { "/classifier", "--policy" }, job_id)
+    assert(ok)
+    return await(function(outcome, detail) results[job_id] = { outcome, detail } end)
+  end
+  local cancel = start_job("first")
+  start_job("second")
+  cancel()
+  jobs[1].on_exit(0)
+  assert(jobs[1].killed and timers_by_job[1].cancelled and results.first == nil)
+  assert(not jobs[2].killed and jobs[2].stdin == "second" and jobs[2].args[1] == "--policy")
+  jobs[2].on_exit(2)
+  assert(results.second[1] == "denied" and timers_by_job[2].cancelled)
+  start_job("third")
+  timers_by_job[3].callback()
+  jobs[3].on_exit(0)
+  assert(jobs[3].killed and results.third[1] == nil and results.third[2] == "classifier timed out")
+  start_job("fourth")
+  jobs[4].on_exit(1)
+  assert(results.fourth[1] == "unsure")
+  start_job("fifth")
+  jobs[5].on_exit(0)
+  assert(results.fifth[1] == "safe")
+end
+
+-- The journal folds preceding rows and syncs its own end row before exit.
+do
+  local old_fs, old_open = nefor.fs, io.open
+  local records, closed, synced = {}, false, false
+  io.open = function() return nil end
+  nefor.fs = {
+    mkdir_p = function() end,
+    exists = function() return false end,
+    open_append = function()
+      return {
+        write = function(_, line) records[#records + 1] = nefor.json.decode(line); return true end,
+        flush = function() return true end,
+        check_path = function() return true end,
+        sync = function()
+          assert(nefor.json.decode(records[#records].payload).body.kind == "sessions.session_end")
+          synced = true
+          return true
+        end,
+        close = function() closed = true end,
+      }
+    end,
+  }
+  local writer = assert(require("libs.sessions").new { root = "mock-sessions" })
+  reset()
+  writer.init()
+  local function fold(body, target, from)
+    writer.receive_msg { origin = "step", target = target,
+      payload = nefor.json.encode { type = "event", from = from or "cli", body = body } }
+  end
+  fold { kind = "chat.input.submit", text = "question" }
+  local exited = false
+  writer.finish_after_flush(function(ok)
+    assert(ok and synced and closed)
+    exited = true
+  end)
+  assert(not exited and not synced)
+  fold { kind = "example.terminal" }
+  fold(sent[#sent].body, "sessions", "sessions")
+  assert(exited and nefor.json.decode(records[#records - 1].payload).body.kind == "example.terminal")
+  nefor.fs, io.open = old_fs, old_open
+end
+
 print("agentic_cli_test: all assertions passed")

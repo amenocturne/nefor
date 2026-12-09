@@ -1,7 +1,6 @@
 -- A noninteractive frontend over the shared session and request lifecycle.
 -- It never interprets tool names, graph activity, or turn terminals as completion.
 local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
-local engine_protocol = require("nefor.engine_protocol")
 local actor_protocol = require("nefor.actor_protocol")
 local approval_protocol = require("nefor.approval_protocol")
 local chat_protocol = require("nefor.chat_protocol")
@@ -29,6 +28,7 @@ function M.start(opts)
       or (format ~= "text" and format ~= "json") then
     return nil, { code = "invalid_startup_arguments", message = "CLI requires a nonempty --prompt and --format text|json" }
   end
+  local shutdown = assert(opts.shutdown, "cli.start requires a shutdown callback")
   local envelope = require("core.envelope")
   local request_id = "request-" .. envelope.uuid_lite()
   local phase = "starting"
@@ -64,7 +64,7 @@ function M.start(opts)
       stdout(outcome.answer .. "\n")
     end
     local code = outcome.status == "success" and 0 or (outcome.status == "interrupted" and 130 or 1)
-    nefor.engine.shutdown { code = code, reason = "CLI request " .. outcome.status, grace_ms = 2000 }
+    shutdown(code)
   end
 
   local function flush(outcome)
@@ -96,15 +96,19 @@ function M.start(opts)
     end
   end
 
+  local interruption = { code = "interrupted", message = "Request interrupted by SIGINT" }
+  local interrupted = false
   local function interrupt()
+    if phase == "finished" or interrupted then return end
+    interrupted = true
     if phase == "submitted" then
       if settlement_requested then return end
       settlement_requested = true
       interrupt_request(request_id)
-    elseif phase ~= "flushing" then
-      finish { status = "interrupted", error = {
-        code = "interrupted", message = "Request interrupted by runtime signal",
-      } }
+    elseif phase == "flushing" then
+      result.status, result.error = "interrupted", interruption
+    else
+      finish { status = "interrupted", error = interruption }
     end
   end
 
@@ -152,10 +156,6 @@ function M.start(opts)
       end
     elseif control == session_protocol.resume_ended.kind then
       if phase == "starting" and matches_opening(body) then activate(opening.session_id) end
-    elseif kind == engine_protocol.interrupt_requested.kind then
-      interrupt()
-    elseif kind == engine_protocol.plugin_process_terminated.kind then
-      process_exit(body.plugin)
     elseif kind == session_protocol.transition_failed.kind then
       if phase ~= "starting" or body.request_id ~= request_id or body.operation ~= "resume"
           or type(body.message) ~= "string" or body.message == "" then return end
@@ -180,7 +180,8 @@ function M.start(opts)
       fail("approval_required", "Tool requires interactive approval; no approval was granted")
     elseif phase == "submitted" and kind == agentic_loop_protocol.request_completed.kind and body.request_id == request_id then
       flush { session_id = body.session_id, request_id = request_id,
-        status = body.status, answer = body.answer or "", error = body.error }
+        status = interrupted and "interrupted" or body.status, answer = body.answer or "",
+        error = interrupted and (body.status == "interrupted" and body.error or interruption) or body.error }
     elseif phase == "flushing" and kind == session_protocol.flush_done.kind and body.request_id == request_id then
       if body.error then result.status = "error"; result.error = body.error end
       finish(result)
@@ -188,12 +189,6 @@ function M.start(opts)
       fail("startup_failure", body.message or body.title)
     end
   end)
-
-  if nefor.events and nefor.events.on then
-    nefor.events.on("shutdown", function()
-      if phase == "submitted" then interrupt_request(request_id) end
-    end)
-  end
 
   local readiness = {}
   for k, v in pairs(opts.readiness) do readiness[k] = v end
@@ -218,7 +213,7 @@ function M.start(opts)
     if phase == "starting" then
       finish { status = "error", error = { code = "startup_failure", message = message } }
     end
-  end, process_exit
+  end, process_exit, interrupt
 end
 
 return M

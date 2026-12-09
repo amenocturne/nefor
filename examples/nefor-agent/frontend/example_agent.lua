@@ -43,16 +43,17 @@ function M.new(options)
     if pending and pending.cancel then pending.cancel() end
   end
 
+  local function failed(message)
+    nefor.log.error("Private frontend: " .. tostring(message))
+  end
+
   local function close(code, reason)
     if closed then return end
     closed, stopped = true, true
     retire_terminal_receipt()
     if inspector then inspector.disconnect() end
-    shutdown { code = code, reason = reason, grace_ms = 2000 }
-  end
-
-  local function failed(message)
-    nefor.log.error("Private frontend: " .. tostring(message))
+    if code ~= 0 and reason then failed(reason) end
+    shutdown(code)
   end
 
   local function finish_failure()

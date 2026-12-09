@@ -65,12 +65,9 @@ local function new(options, test_hooks)
     return nil, { code = "invalid_sessions_config", message = "sessions.new: root must be a non-empty string" }
   end
 
-  local finalize_session = options.finalize_on_private_shutdown == true
-  local record_actions = options.record_action_drain
-  local record_drain = finalize_session or record_actions
   local observe_flushed_tool_row = options.observe_flushed_tool_row
   if type(observe_flushed_tool_row) ~= "function" then observe_flushed_tool_row = nil end
-  local identify_opening = observe_flushed_tool_row or finalize_session
+  local identify_opening = observe_flushed_tool_row
   local allow_empty_handoff = options.allow_empty_handoff == true
 
   local state = {
@@ -125,9 +122,7 @@ local function new(options, test_hooks)
       probe:close()
     end
 
-    local fh, err
-    if record_drain then fh, err = nefor.fs.open_append(path)
-    else fh, err = io.open(path, "a") end
+    local fh, err = nefor.fs.open_append(path)
     if not fh then return nil, tostring(err) end
 
     if not has_content then
@@ -528,14 +523,21 @@ local function new(options, test_hooks)
 
   local function do_shutdown()
     state.shutting_down = true
-    -- Under private finalization the end row was already offered at cutoff;
-    -- ingress is closed by the time this notification runs.
-    if state.current_session_id and not finalize_session then
-      send_control(session_protocol.session_end { session_id = state.current_session_id })
+    if persistence_error then return nil, persistence_error.message end
+    if state.should_prune_session then
+      close_and_prune_if_empty()
+      return true
     end
-    -- The broker still drains the canonical tail, including session_end,
-    -- after this private lifecycle callback. The writer flushes each append.
-    if state.should_prune_session then close_and_prune_if_empty() end
+    local fh, path = state.current_session_file, state.current_session_path
+    if not fh then return nil, "Missing session journal" end
+    local ending = control_envelope(session_protocol.session_end { session_id = state.current_session_id })
+    local ok, err = fh:check_path(path)
+    if ok then
+      ok, err = append_row(fh, { ts = ending.ts, origin = "step", payload = json.encode(ending) })
+    end
+    if ok then ok, err = fh:sync(path) end
+    close_session_file()
+    return ok, err
   end
 
   ---@param target_session_id string|nil
@@ -584,104 +586,37 @@ local function new(options, test_hooks)
     return id
   end
 
-  local ordinary_through = 0
-
-  if record_drain then
-    local register = finalize_session
-      and assert(nefor.engine.on_private_session_finalize, "session finalization requires the private executor role")
-      or assert(nefor.engine.on_recorded_action_drain, "action drain requires the owned Lua executor")
-    register(function(after)
-      local fh, path = state.current_session_file, state.current_session_path
-      local session_id, opening = state.current_session_id, state.writer_opening_id
-      local function same_active_writer()
-        return fh ~= nil and fh == state.current_session_file and path == state.current_session_path
-          and not persistence_error
-          and not state.shutting_down and session_id == state.current_session_id
-          and opening == state.writer_opening_id
-      end
-      local bound = after == ordinary_through and same_active_writer()
-      local function record(entries)
-        if not record_actions then
-          return true -- No Actions persistence was selected by composition.
-        end
-        -- An opening that never committed a journal has no file to extend;
-        -- finalization then confirms the explicit no-journal outcome.
-        if fh == nil and state.current_session_file == nil and state.should_prune_session
-            and not persistence_error and not state.shutting_down and session_id == state.current_session_id then
-          return true
-        end
-        if not bound or not same_active_writer() then return false end
-        local ok, err = fh:check_path(path)
-        if not ok then
-          -- A missing writer may decline admission. A writer whose path was
-          -- replaced is persistence uncertainty, not a harmless decline.
-          persistence_error = { code = "persistence_failed", message = tostring(err) }
-          error("drain journal identity unconfirmed: " .. tostring(err), 0)
-        end
-        if entries == nil then return true end
-        -- The host verified broker positions; journal byte offsets are independent.
-        -- No control messages, observers or session selection from this private fold.
-        ok, err = write_rows(fh, entries)
-        if ok then ok, err = fh:sync(path) end
-        if not ok then
-          persistence_error = { code = "persistence_failed", message = tostring(err) }
-          return false
-        end
-        return true
-      end
-      if not finalize_session then return record end
-      local function finalize()
-        local function unconfirmed(why)
-          error("Sessions finalization incomplete: " .. why, 0)
-        end
-        if after ~= ordinary_through then
-          unconfirmed(("Sessions folded through %d, cutoff is %d"):format(ordinary_through, after))
-        end
-        if persistence_error then unconfirmed("persistence failed: " .. tostring(persistence_error.message)) end
-        if state.shutting_down then unconfirmed("Sessions was already shutting down") end
-        -- No journal has been committed for this opening. Do not invent an end
-        -- or claim a journal sync for a session that never accepted a submit.
-        if not fh and state.should_prune_session then
-          state.shutting_down = true
-          close_and_prune_if_empty()
-          return false -- Explicitly no committed journal; distinct from a missing response.
-        end
-        assert(bound and same_active_writer() and opening and not state.should_prune_session,
-          "Sessions finalization incomplete: no committed writer at cutoff")
-        assert(fh:check_path(path))
-        -- Sessions authors its own end row; the engine stores it unchanged.
-        local row = nefor.json.encode(control_envelope(session_protocol.session_end { session_id = session_id }))
-        return row, function(entries)
-          if not same_active_writer() or not fh:check_path(path) then return false end
-          local ok, err = write_rows(fh, entries)
-          if ok then ok, err = fh:sync(path) end
-          if not ok then
-            persistence_error = { code = "persistence_failed", message = tostring(err) }
-            return false
-          end
-          state.shutting_down = true
-          return true
-        end
-      end
-      return record, finalize
-    end)
+  local final_flush
+  local function finish_after_flush(done)
+    local id = uuid_v4()
+    final_flush = { id = id, done = done }
+    local sent, err = require("core.envelope").checked_emit_as("sessions", "sessions",
+      session_protocol.flush_requested { request_id = id })
+    if not sent then
+      final_flush = nil
+      done(nil, err)
+    end
   end
 
   -- receive_msg — runtime-driven inbound handler.
   ---@param entry { ts: string?, origin: string?, target: string?, payload: string }
-  local function receive_msg(entry, before_attachment, index)
+  local function receive_msg(entry, before_attachment)
     -- Saved rows are already in the journal; there is nothing to decode.
-    if entry.historical then
-      if index == ordinary_through + 1 then ordinary_through = index end
-      return
-    end
+    if entry.historical or state.shutting_down then return end
     local saved = event.decode(entry)
     local kind = saved and saved.kind
-    persist_envelope(entry, kind)
-    if index == ordinary_through + 1 then ordinary_through = index end
-    if not saved then return end
-    local decoded = saved.decoded
+    local decoded = saved and saved.decoded
 
+    if final_flush and kind == session_protocol.flush_requested.kind
+      and decoded.body.request_id == final_flush.id and not before_attachment and entry.origin == "step"
+        and entry.target == "sessions" and decoded.from == "sessions" then
+      local done = final_flush.done
+      final_flush = nil
+      local ok, err = do_shutdown()
+      done(ok, err)
+      return
+    end
+    persist_envelope(entry, kind)
     if kind == session_protocol.flush_requested.kind then
       if before_attachment then return end
       -- NCP ingress republishes a broadcast, even if a plugin claims to be example.
@@ -714,7 +649,6 @@ local function new(options, test_hooks)
     name        = "sessions",
     receive_msg = receive_msg,
     read_all_entries = true,
-    read_fold_index = record_drain,
 
     -- public Lua API
     init             = do_init,
@@ -729,7 +663,7 @@ local function new(options, test_hooks)
     writer_opening     = function() return state.writer_opening_id end,
     current_id       = function() return state.current_session_id end,
     current_path     = function() return state.current_session_path end,
-    handle_shutdown = do_shutdown,
+    finish_after_flush = finish_after_flush,
   }
 
   if test_hooks then

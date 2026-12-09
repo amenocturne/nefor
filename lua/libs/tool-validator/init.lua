@@ -54,9 +54,8 @@
 --   * Optional `classifier_check(path)` replaces the generic usability probe;
 --     it must raise if the composition's executable contract is not met.
 --   * Optional `submit(argv, stdin) -> outcome, detail` runs the classifier
---     command some other way than a synchronous subprocess (the standalone
---     executor asks the engine to run it). `outcome` is `safe`, `unsure`,
---     `denied` or `unavailable` with a `detail`.
+--     command via a caller-selected adapter, such as a cancellable local
+--     job. `outcome` is `safe`, `unsure`, `denied`, or nil with a `detail`.
 --   * `command_fastpaths` — list of `function(command, policy) -> bool`. If
 --     any returns true the command is safe before the classifier is asked.
 --     A downstream config passes its narrow approvals here instead of forking

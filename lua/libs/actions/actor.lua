@@ -11,9 +11,6 @@ local M = {}
 function M.new(opts)
   local name, on_loss = assert(opts.name), assert(opts.on_loss)
   local peers, callers, private = {}, {}, {}
-  local drain_handler = opts.on_drain_terminal
-  local register_terminal = nefor.engine.on_action_drain_terminal
-
   local function publish(entry, message, fields)
     fields.id, fields.caller = entry.id, entry.caller
     return envelope.checked_emit_as(name, nil, message(fields))
@@ -24,15 +21,6 @@ function M.new(opts)
     local active = callers[entry.caller]
     active[entry.id] = nil
     if not next(active) then callers[entry.caller] = nil end
-  end
-
-  local function retire(entry)
-    if entry.registration then entry.backend.client.retire(entry.registration) end
-  end
-
-  local function retire_unresolved(entry)
-    -- Cancellation/detachment removes a waiter, not an accepted native effect.
-    if entry.registration and not entry.registration.drain then retire(entry) end
   end
 
   local function reply(entry, fields)
@@ -47,26 +35,24 @@ function M.new(opts)
       entry.private.fail(entry.slot)
       return false
     end
-    if publish(entry, action.result, fields) then return true, true end
+    if publish(entry, action.result, fields) then return true end
     return publish(entry, action.result, {
       error = "Capability response publication failed; prior effects are unknown",
       error_code = "output_rejected",
     })
   end
 
-  local function terminal(entry, fields, native_terminal)
+  local function terminal(entry, fields)
     if entry.native_id then remove(entry) end
-    local published, primary = reply(entry, fields)
-    if native_terminal and primary then retire(entry) else retire_unresolved(entry) end
-    return published
+    return reply(entry, fields)
   end
 
   local function response_lost(entry)
     on_loss(entry.peer, "Capability response authority unavailable; accepted outcomes are unknown")
   end
 
-  local function settle(entry, fields, native_terminal)
-    if not terminal(entry, fields, native_terminal) then response_lost(entry) end
+  local function settle(entry, fields)
+    if not terminal(entry, fields) then response_lost(entry) end
   end
 
   local function lose(peer, backend, message)
@@ -75,7 +61,6 @@ function M.new(opts)
     local unpublished = false
     for _, entry in pairs(backend.pending) do
       remove(entry)
-      retire_unresolved(entry)
       if not reply(entry, { error = message, error_code = entry.root_query and "backend_unavailable" or nil }) then
         unpublished = true
       end
@@ -107,7 +92,6 @@ function M.new(opts)
     local detached = {}
     for _, entry in pairs(active) do
       remove(entry)
-      retire_unresolved(entry)
       detached[#detached + 1] = entry
     end
     for _, entry in ipairs(detached) do
@@ -158,25 +142,12 @@ function M.new(opts)
       if not active then active = {}; callers[caller] = active end
       active[id] = entry
       backend.pending[entry.native_id] = entry
-      -- Private replies never produce a canonical action.result. Embedded
-      -- Lua has no detached drain and keeps the ordinary directed path.
-      -- The engine binds the reply to this connection and matches only these
-      -- exact fields; it interprets nothing else.
       local function invoke()
         -- A held request can be cancelled or lose its backend while it waits.
         local waiting = callers[caller]
         if not waiting or waiting[id] ~= entry or backend.state ~= "live" then return end
-        local scope
-        if not entry.private and nefor.engine.deliver_action then
-          scope = { owner = name, id = entry.native_id,
-            matches = { { pointer = "/kind", value = native.capability_result.kind },
-                        { pointer = "/id", value = entry.native_id } },
-            drain = drain_handler ~= nil and register_terminal ~= nil
-              and (not opts.drain_peer or opts.drain_peer(spec.peer) == true) }
-        end
-        local ok, fault, delivered = backend.client.invoke(entry.native_id, body.operation, body.args, scope)
+        local ok, fault, delivered = backend.client.invoke(entry.native_id, body.operation, body.args)
         if ok then
-          entry.registration = scope
           if opts.on_dispatch then opts.on_dispatch(env) end
         else
           local message = "Capability invocation publication failed; prior effects are unknown"
@@ -206,12 +177,10 @@ function M.new(opts)
       -- Dropping the waiter neither rolls back file/Git effects nor confirms
       -- that a running process stopped. Late replies have no waiter.
       remove(existing)
-      retire_unresolved(existing)
       cancel_native(existing)
     end
   end
 
-  -- The same result fields for a live reply and for one captured at cutoff.
   local function result_fields(entry, body)
     local fields = { output = body.output, error = body.error }
     if entry.image_reference and not native.has_error(body) and model_context.is_image_media(body.output) then
@@ -230,7 +199,7 @@ function M.new(opts)
         if type(body) == "table" then
           local entry = backend.pending[body.id]
           if body.kind == native.capability_result.kind then
-            if entry then settle(entry, result_fields(entry, body), true) end
+            if entry then settle(entry, result_fields(entry, body)) end
           elseif body.kind == native.capability_stream.kind then
             if entry and entry.private then
               settle(entry, { error_code = "output_rejected", error = "Unexpected stream from read capability" })
@@ -258,31 +227,6 @@ function M.new(opts)
         end
       end
     end
-  end
-
-  if drain_handler and register_terminal then
-    register_terminal(name, function(id, peer, line)
-      local backend = peers[peer]
-      local entry = backend and backend.pending[id]
-      local registration = entry and entry.registration
-      if not registration or not registration.drain or registration.id ~= id then return end
-      local ok, frame = pcall(nefor.json.decode, line)
-      local body = ok and type(frame) == "table" and frame.body
-      if type(body) ~= "table" or body.kind ~= native.capability_result.kind or body.id ~= id then return end
-      -- This waiter is consumed without native retirement, ordinary reply,
-      -- or loss handling. The scoped append is a separate authority.
-      remove(entry)
-      if drain_handler(entry.caller, peer, body) ~= true then return end
-      local fields = result_fields(entry, body)
-      fields.id, fields.caller = entry.id, entry.caller
-      local encoded, row = pcall(nefor.json.encode, {
-        type = "event", from = name, ts = nefor.engine.now(), body = action.result(fields),
-      })
-      if not encoded then return end
-      return function(position)
-        if opts.on_drain_receipt then opts.on_drain_receipt(position) end
-      end, row
-    end)
   end
 
   local function private_reply_binding(requester)

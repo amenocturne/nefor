@@ -31,12 +31,9 @@ for _, arg in ipairs(argv) do
   if arg == "--help" then
     io.stdout:write(dofile(EXAMPLE_ROOT .. "/config/usage.lua"))
     io.stdout:flush()
-    os.exit(0)
+    return nefor.engine.exit(0)
   end
 end
-
--- Package preparation is a one-shot launch that installs packages and exits.
-local prepare_packages = #argv == 1 and argv[1] == "--prepare-packages"
 
 local startup
 local lead_workflow
@@ -61,7 +58,6 @@ local feedback_deferral_override = os.getenv("NEFOR_DEFER_STOCK_TOOL_FEEDBACK")
 local runtime_settings = {
   defer_stock_tool_feedback = feedback_deferral_override == nil or feedback_deferral_override == "1",
   cli_ready_timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000,
-  shutdown_grace_ms = 2000,
 }
 
 -- Provider settings. Mock is always available; the other actors start only
@@ -206,9 +202,20 @@ local function stop_startup(err, status)
   end
   io.stderr:write("nefor: " .. message .. "\n")
   io.stderr:flush()
-  -- The broker's shutdown sink is installed only after init returns.
-  os.exit(status or 2)
+  nefor.engine.exit(status or 2)
 end
+
+-- The wrapper prepends its private socket argument to the ordinary run argv.
+local private_channel
+if argv[1] == "--channel" then
+  private_channel = argv[2]
+  if not private_channel or private_channel == "" or private_channel:sub(1, 2) == "--" then
+    return stop_startup { code = "private_frontend", message = "Missing wrapper channel path" }
+  end
+  argv = { table.unpack(argv, 3) }
+end
+-- Package preparation is a one-shot launch that installs packages and exits.
+local prepare_packages = #argv == 1 and argv[1] == "--prepare-packages"
 
 -- Resolve the Nefor runtime and command classifier (config/packages.lua).
 local host = dofile(EXAMPLE_ROOT .. "/config/package_host.lua")
@@ -271,21 +278,12 @@ if not runtime or not classifier then
   local missing = not runtime and "nefor" or "da"
   return stop_startup { code = "package_bootstrap", message = "Required example package missing: " .. missing }
 end
-if prepare_packages then os.exit(0) end
--- From here on Lua runs no subprocess itself; the engine runs them.
+if prepare_packages then return nefor.engine.exit(0) end
+-- Do not block the Lua owner on subprocesses after package installation.
 nefor.engine.refuse_sync_processes()
 local exposed, expose_err = host.expose(EXAMPLE_ROOT, runtime)
 if not exposed then return stop_startup(expose_err) end
 local startup_args = require("libs.startup")
--- The wrapper prepends its private socket argument to the ordinary run argv.
-local private_channel
-if argv[1] == "--channel" then
-  private_channel = argv[2]
-  if not private_channel or private_channel == "" or private_channel:sub(1, 2) == "--" then
-    return stop_startup { code = "private_frontend", message = "Missing wrapper channel path" }
-  end
-  argv = { table.unpack(argv, 3) }
-end
 local options, parse_err = startup_args.parse(argv)
 if parse_err then return stop_startup(parse_err) end
 startup = options
@@ -298,8 +296,6 @@ if startup.frontend == "tui" then
   if not require("libs.sessions.replay").optional_id(replacement_request_id) then
     return stop_startup { code = "private_frontend", message = "Invalid wrapper session request ID" }
   end
-elseif private_channel then
-  return stop_startup { code = "private_frontend", message = "Wrapper channel requires the TUI frontend" }
 end
 local defaults = require("config.defaults")
 local cfg, config_err = require("config.preferences").resolve(defaults)
@@ -436,7 +432,6 @@ if sessions_root == nil or sessions_root == "" then
 end
 local instruction_cwd = nefor.engine.cwd()
 -- Build the session actors and their replay dependencies.
-local engine_protocol = require("nefor.engine_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
 local ncp            = require("core.ncp")
@@ -446,22 +441,21 @@ local actor          = require("core.actor")
 -- at the named phases below. Stock startup has no fixture.
 local function fixture(phase, value)
   local ok, result = pcall(require("config.fixture").run, phase, value)
-  if not ok then stop_startup { code = "example_fixture_failed", message = tostring(result) } end
+  if not ok then return nil, { code = "example_fixture_failed", message = tostring(result) } end
   return result
 end
-fixture("composition-start")
+local _, composition_fixture_err = fixture("composition-start")
+if composition_fixture_err then return stop_startup(composition_fixture_err) end
 local sessions_factory = require("libs.sessions")
 local conversation_manager = require("libs.conversation-manager.runtime")
 local provider_peers = {}
 local resuming = startup.session_id ~= nil
-local import_opening = private_channel ~= nil or resuming
+local tui_channel = startup.frontend == "tui" and private_channel or nil
+local import_opening = tui_channel ~= nil or resuming
 local observe_mag_writer_row
 local sessions, sessions_err = sessions_factory.new {
   root = sessions_root,
-  allow_empty_handoff = private_channel ~= nil,
-  -- Every launch ends through the executor, which commits after cutoff.
-  finalize_on_private_shutdown = true,
-  record_action_drain = true,
+  allow_empty_handoff = tui_channel ~= nil,
   observe_flushed_tool_row = runtime_settings.defer_stock_tool_feedback and function(receipt)
     if observe_mag_writer_row then observe_mag_writer_row(receipt) end
   end or nil,
@@ -475,51 +469,11 @@ local prompts        = require("config.prompts").load(EXAMPLE_ROOT)
 
 local file_backend
 local file_gate
-local lifecycle_hwm = 0
 local inspector_transport
 local private_tool_transport
-local function dispatch_lifecycle(current_log)
-  local tail = #current_log
-  for i = lifecycle_hwm + 1, tail do
-    local entry = current_log[i]
-    -- A saved transport fault or termination cannot affect this process.
-    if not entry.historical and entry.origin == "engine" then
-      local ok, decoded = pcall(nefor.json.decode, entry.payload)
-      local body = ok and type(decoded) == "table" and decoded.body or nil
-      if type(body) == "table" then
-        if body.kind == engine_protocol.plugin_process_terminated.kind then
-          plugin_process_terminated(body)
-        elseif body.kind == engine_protocol.interrupt_requested.kind then
-          interrupt_requested(body)
-        end
-      end
-    end
-  end
-  lifecycle_hwm = tail
-end
 
 function invoke_from_plugin(source, payload)
   ncp.invoke_from_plugin(source, payload)
-end
-
--- Ordinary interactive exits tear down immediately; the CLI settles first.
-function plugin_process_terminated(fact)
-  if fact.plugin == file_backend or fact.plugin == file_gate then return end
-  if startup and startup.frontend == "cli" then return end
-  nefor.engine.shutdown {
-    code = fact.outcome and fact.outcome.kind == "clean_exit" and 0 or 1,
-    reason = "plugin " .. tostring(fact.plugin) .. " terminated",
-    grace_ms = runtime_settings.shutdown_grace_ms,
-  }
-end
-
-function interrupt_requested(_fact)
-  if startup and startup.frontend == "cli" then return end
-  nefor.engine.shutdown {
-    code = 0,
-    reason = "external interrupt",
-    grace_ms = runtime_settings.shutdown_grace_ms,
-  }
 end
 
 -- Appended to the lead system prompt so the agent knows where it is operating.
@@ -599,18 +553,13 @@ local tool_gate_argv = { executables["tool-gate"] }
 -- `mag-apply` decide from it. Its actor forwards the gate's
 -- chat.tool.permission_request to the chat surface as
 -- chat.tool.popup_request, so it must be spawned BEFORE tool-gate.
--- Lua runs no subprocess itself: the engine runs the classifier command
--- named here and reports its verdict.
-local submit_classification = nefor.engine.classify_private_command
+-- Each judgment is an executor-local job. A cancelled approval kills only
+-- that job; it does not stop any concurrent judgment.
 local validator_options = {
   classifier = SHELL_CLASSIFIER,
   classifier_args = classifier_args,
   command_fastpaths = approval_settings.command_fastpaths,
-  submit = function(command, stdin)
-    return coroutine.yield(function(done)
-      return submit_classification(command, stdin, approval_settings.classifier_timeout_ms, done)
-    end)
-  end,
+  submit = require("libs.tool-validator.local-process").submit(nefor.process, approval_settings.classifier_timeout_ms),
 }
 local validator_ok, tool_validator = pcall(require("libs.tool-validator").build, validator_options)
 if not validator_ok then
@@ -619,8 +568,6 @@ end
 local observe_action_scope
 local actions = require("libs.actions.actor").new {
   name = "actions",
-  on_drain_terminal = function() return true end,
-  drain_peer = function(peer) return peer == file_backend or peer == "git-worktree" end,
   settle_loss = function(peer) return peer == file_backend end,
   before_dispatch = function(env, proceed) observe_action_scope(env, proceed) end,
   on_loss = function(peer, message)
@@ -655,7 +602,6 @@ local basic_tools, basic_tools_err = tools.basic_actor_spec {
   observe_file_dispatch = function(env, done) observe_action_scope(env, done) end,
   max_read_bytes = model_context_policy.item_limit,
   prepared_writes = write_policy.prepared_writes,
-  drain_prepared_writes = true,
   decide_write = write_policy.decide_write,
   ordered_file_approval = true,
   private_ordered_read_replies = true,
@@ -667,7 +613,7 @@ file_backend = basic_tools.name
 file_gate = tool_settings.gate
 tool_gate_argv[#tool_gate_argv + 1] = "--file-tool-source"
 tool_gate_argv[#tool_gate_argv + 1] = file_backend
-dispatch = require("config.file-approval-route").new(file_gate, file_backend, dispatch_lifecycle)
+dispatch = require("config.file-approval-route").new(file_gate, file_backend)
 
 -- Build the approval decision before spawning; the gate's first hello can
 -- trigger workflow tool advertisement immediately.
@@ -812,7 +758,6 @@ local mag = actor.identity_spec("mag", {
   "--data-root=" .. nefor.fs.data_root(),
   "--sessions-root", sessions_root,
 })
-mag = require("libs.compositors.mag").settle_runs_at_cutoff(mag)
 
 local capture_writer_context_read
 local publish_from_mag = mag.from_plugin
@@ -991,7 +936,24 @@ local startup_actors = {
   { actors = { basic_tools } },
 }
 
-local git_startup, cli_startup_failure, cli_process_exit
+local shutdown = require("config.shutdown").new {
+  graph_host = mag.name,
+  stop_actors = function(done)
+    agentic_loop.cancel_all()
+    lead_workflow.interrupt_active_runs()
+    -- Let the ordinary bus forward those requests before closing stdin.
+    nefor.engine.defer(done)
+  end,
+  close_input = nefor.engine.close_input,
+  finish_journal = sessions.finish_after_flush,
+  report = function(err)
+    io.stderr:write("nefor: session finalization failed: " .. tostring(err) .. "\n")
+    io.stderr:flush()
+  end,
+  exit = nefor.engine.exit,
+}
+
+local git_startup, cli_startup_failure, cli_process_exit, cli_interrupt
 
 -- The Lua owner calls this after the child's final output has folded. Dependency
 -- notices name what the receiver lost, not how the process stopped.
@@ -1020,16 +982,26 @@ function on_process_observation(observation)
       message = string.format("%s stopped (%s)", peer, tostring(detail)),
     })
   end
-  if cli_process_exit then cli_process_exit(peer) end
-  plugin_process_terminated { plugin = peer, outcome = outcome }
+  if not shutdown.stopping() then
+    if cli_process_exit then cli_process_exit(peer)
+    elseif peer ~= file_backend and peer ~= file_gate then
+      shutdown.exited(peer)
+      shutdown.stop(outcome.kind == "clean_exit" and 0 or 1)
+    end
+  end
+  shutdown.exited(peer)
 end
 
-fixture("actor-start", startup_actors)
+local _, actor_fixture_err = fixture("actor-start", startup_actors)
+if actor_fixture_err then return stop_startup(actor_fixture_err) end
 local function start_actors()
   actor.install()
   for _, step in ipairs(startup_actors) do
     if step.before then step.before() end
-    for _, spec in ipairs(step.actors or {}) do actor.spawn(spec) end
+    for _, spec in ipairs(step.actors or {}) do
+      actor.spawn(spec)
+      if spec.command then shutdown.started(spec.name) end
+    end
   end
 end
 if not resuming then start_actors() end
@@ -1046,7 +1018,7 @@ if prepare_project_skills then
       if cli_startup_failure then return cli_startup_failure(message) end
       io.stderr:write("nefor: " .. message:gsub("%c", " ") .. "\n")
       io.stderr:flush()
-      nefor.engine.shutdown { code = 1, reason = message, grace_ms = runtime_settings.shutdown_grace_ms }
+      shutdown.stop(1)
     end,
   }
 end
@@ -1063,15 +1035,19 @@ if startup.frontend == "cli" then
     before_timeout = git_startup and git_startup.timeout,
   }
   local cli_err
-  local start_cli = fixture("cli-frontend", require("libs.cli").start)
-  startup_request_id, cli_err, cli_startup_failure, cli_process_exit = start_cli {
+  local start_cli, fixture_err = fixture("cli-frontend", require("libs.cli").start)
+  if fixture_err then return stop_startup(fixture_err) end
+  startup_request_id, cli_err, cli_startup_failure, cli_process_exit, cli_interrupt = start_cli {
     resume_id = resume_id, initial_session_id = startup.session_id, producer_id = sessions.producer_id(),
     is_ready = agentic_loop.is_ready,
     fail_request = agentic_loop.fail_request,
     interrupt_request = agentic_loop.interrupt_request,
-    prompt = startup.prompt, format = startup.format, readiness = readiness,
+    prompt = startup.prompt, format = startup.format, readiness = readiness, shutdown = shutdown.stop,
   }
   if cli_err then return stop_startup(cli_err) end
+  if private_channel then
+    require("frontend.cli_interrupt").listen(private_channel, cli_interrupt)
+  end
 end
 
 local boot_prompt = startup.frontend == "tui" and startup.prompt or nil
@@ -1085,9 +1061,9 @@ if resume_id then
   }
 end
 local frontend
-if private_channel then
+if tui_channel then
   frontend = require("frontend.example_agent").new {
-    channel = private_channel, sessions = sessions,
+    channel = tui_channel, sessions = sessions,
     provider_peers = provider_peers, tool_gate = tool_settings.gate, inspector = inspector_transport,
     validate_import = conversation_manager.validate_import,
     when_terminal_projection_ready = lead_workflow.when_terminal_projection_ready,
@@ -1095,16 +1071,17 @@ if private_channel then
     startup_mode = startup.mode or "safe",
     expected_opening = { session_id = startup.session_id, producer_id = sessions.producer_id(),
       resume_id = resume_id, request_id = startup_request_id },
-    shutdown = nefor.engine.shutdown,
+    shutdown = shutdown.stop,
   }
 end
 
 local function activate_startup(active_session)
-  if private_channel and not active_session and not startup.session_id and not replacement_request_id then
+  if shutdown.stopping() then return end
+  if tui_channel and not active_session and not startup.session_id and not replacement_request_id then
     local message = "Could not open a new session"
     if not git_startup then return stop_startup({ code = "private_session_open_failed", message = message }, 1) end
     io.stderr:write("nefor: " .. message .. "\n")
-    return nefor.engine.shutdown { code = 1, reason = message, grace_ms = runtime_settings.shutdown_grace_ms }
+    return shutdown.stop(1)
   end
   if active_session and resume_id and boot_prompt ~= nil then
     local envelope = require("core.envelope")
@@ -1128,7 +1105,7 @@ local function activate_startup(active_session)
     })
     if not opened_ok then
       io.stderr:write("nefor: example fixture failed: " .. tostring(opened_err):gsub("%c", " ") .. "\n")
-      nefor.engine.shutdown { code = 1, reason = "example fixture failed", grace_ms = runtime_settings.shutdown_grace_ms }
+      shutdown.stop(1)
     end
   end
 end
@@ -1136,12 +1113,13 @@ end
 if not resuming and frontend then frontend.start() end
 
 -- A repository fixture can observe the opening from its first row.
-fixture("session-opening", {
+local _, opening_fixture_err = fixture("session-opening", {
   session_id = startup.session_id, producer_id = sessions.producer_id(),
   request_id = startup_request_id, resume_id = resume_id,
   sessions_root = sessions_root, current_session_id = sessions.current_id,
   agentic_loop = agentic_loop, basic_tools = basic_tools.name,
 })
+if opening_fixture_err then return stop_startup(opening_fixture_err) end
 if resuming then
   local release, discard
   local id, saved_count = sessions.init_import(startup.session_id, startup_request_id, resume_id,
@@ -1154,12 +1132,14 @@ if resuming then
   start_actors()
   if frontend then frontend.start() end
   local function activate_resume()
+    if shutdown.stopping() then return end
     if release then release() end
     activate_startup(id)
   end
   if git_startup then git_startup.then_activate(activate_resume, discard) else activate_resume() end
 else
   local function open_and_activate()
+    if shutdown.stopping() then return end
     local id
     if frontend then
       id = sessions.init_import(nil, startup_request_id, nil, conversation_manager.validate_import, frontend.prepare_import)

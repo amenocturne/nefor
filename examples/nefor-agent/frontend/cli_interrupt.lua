@@ -1,0 +1,12 @@
+-- A headless invocation receives only the wrapper's stop intent here. Prompt,
+-- answer and errors continue to use ordinary arguments and stdout/stderr.
+local M = {}
+
+function M.listen(channel, interrupt)
+  nefor.process.connect_unix_lines(channel, function(line)
+    local ok, frame = pcall(nefor.json.decode, line)
+    if ok and type(frame) == "table" and frame.kind == "interrupt" then interrupt() end
+  end, function() end)
+end
+
+return M
