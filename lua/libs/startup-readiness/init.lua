@@ -162,8 +162,12 @@ function M.wait(opts)
   end)
 
   local timeout_ms = tonumber(opts.timeout_ms) or 10000
-  local timer = nefor.process.after(math.max(1, math.floor(timeout_ms)), function() barrier.timeout() end)
-  return barrier, timer
+  nefor.engine.defer(function()
+    if not barrier.settled() then
+      nefor.process.after(math.max(1, math.floor(timeout_ms)), function() barrier.timeout() end)
+    end
+  end)
+  return barrier
 end
 
 M._new = new_barrier

@@ -125,8 +125,12 @@ do
     assert_eq(pattern, "*")
     observe = callback
   end }
-  nefor.process = { after = function() end }
-  local barrier = readiness.wait { tool_gate = tool_gate, required_tools = { "read_file" } }
+  local defer, armed
+  local previous_engine = nefor.engine
+  nefor.engine = { defer = function(callback) defer = callback end }
+  nefor.process = { after = function(ms) armed = ms end }
+  local barrier = readiness.wait { tool_gate = tool_gate, required_tools = { "read_file" }, timeout_ms = 42 }
+  assert_eq(armed, nil, "config setup does not arm the readiness timer")
   local function register(from, fields)
     local entry = fields or {}
     entry.origin = entry.origin or "step"
@@ -141,9 +145,11 @@ do
   assert_eq(barrier.snapshot().ready, false, "a targeted registration is not the public catalog")
   register(tool_gate, { historical = true })
   assert_eq(barrier.snapshot().ready, false, "a saved catalog does not establish current readiness")
+  defer()
+  assert_eq(armed, 42, "the first live turn arms the original configured budget")
   register(tool_gate)
   assert_eq(barrier.snapshot().ready, true, "the configured gate's live broadcast supplies the catalog")
-  nefor.bus, nefor.process = nil, nil
+  nefor.bus, nefor.process, nefor.engine = nil, nil, previous_engine
 end
 
 print("startup_readiness_test: all assertions passed")

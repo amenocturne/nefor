@@ -11,6 +11,9 @@ local loop = {
 nefor.bus.on_event = function(pattern, callback) subscriptions[#subscriptions + 1] = { pattern, callback } end
 nefor.process = { after = function(_, callback) timers[#timers + 1] = callback end }
 local function record_send(payload) sent[#sent + 1] = nefor.json.decode(payload) end
+-- These CLI scenarios start on a live owner. The readiness unit test
+-- separately drives the deferred turn after folding saved entries.
+nefor.engine.defer = function(callback) callback() end
 nefor.engine.send = record_send
 nefor.engine.try_send = function(payload)
   record_send(payload)

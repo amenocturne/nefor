@@ -23,14 +23,16 @@ function M.install(opts)
     end
   end
 
-  -- The timer and the hello both run on the live owner; neither waits in init.
+  -- The readiness budget starts after the saved rows have been folded.
   local function timeout()
     if not state then return false end
     finish("startup deadline expired " .. state)
     return true
   end
   if opts.timeout_ms then
-    cancel = nefor.process.after(math.max(1, math.floor(opts.timeout_ms)), timeout)
+    nefor.engine.defer(function()
+      if state then cancel = nefor.process.after(math.max(1, math.floor(opts.timeout_ms)), timeout) end
+    end)
   end
   nefor.bus.on_event("*", function(entry, before_attachment)
     if not state or before_attachment then return end
