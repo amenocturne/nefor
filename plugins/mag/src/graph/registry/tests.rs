@@ -120,9 +120,11 @@ fn template_factory_contract_is_closed_to_single_result_workers() {
     let relocations = registry.declaration("run-tool").unwrap()["template"]["relocations"]
         .as_array()
         .unwrap();
-    assert_eq!(relocations.len(), 1);
+    assert_eq!(relocations.len(), 2);
     assert_eq!(relocations[0]["shape"], "actor_id");
     assert_eq!(relocations[0]["path"], json!(["conversation_peer"]));
+    assert_eq!(relocations[1]["shape"], "actor_id");
+    assert_eq!(relocations[1]["path"], json!(["workflow_results"]));
 }
 
 #[test]

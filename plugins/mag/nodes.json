@@ -1864,6 +1864,64 @@
       "judge": {
         "kind": "noop"
       },
+      "noun": "workflow results",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "result": "nefor.turn.WorkflowResult"
+    },
+    "name": "workflow-results",
+    "outputs": [
+      "nefor.turn.WorkflowResult"
+    ],
+    "params": {},
+    "semantic": {
+      "input": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.turn.WorkflowResult"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.WorkflowResult"
+          },
+          "wire": "nefor.turn.WorkflowResult"
+        }
+      ],
+      "output": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.turn.WorkflowResult"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.WorkflowResult"
+          },
+          "wire": "nefor.turn.WorkflowResult"
+        }
+      ]
+    },
+    "signals": {},
+    "template": {
+      "relocations": {}
+    }
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
       "noun": "turn inbox",
       "permission": {
         "kind": "noop"
@@ -2490,8 +2548,7 @@
     },
     "name": "run-tool",
     "outputs": [
-      "generic-tool.ToolHandle",
-      "nefor.turn.WorkflowResult"
+      "generic-tool.ToolHandle"
     ],
     "params": {
       "conversation_peer": "string?",
@@ -2499,6 +2556,7 @@
       "provider": "string?",
       "tool_approval_policy": "table",
       "tools": "table",
+      "workflow_results": "string?",
       "workflow_start_tool": "string?"
     },
     "semantic": {
@@ -2538,15 +2596,6 @@
             "name": "nefor.wire.ToolHandle"
           },
           "wire": "generic-tool.ToolHandle"
-        },
-        {
-          "required": false,
-          "type": {
-            "arguments": {},
-            "kind": "named",
-            "name": "nefor.turn.WorkflowResult"
-          },
-          "wire": "nefor.turn.WorkflowResult"
         }
       ]
     },
@@ -2559,6 +2608,13 @@
           "optional": true,
           "path": [
             "conversation_peer"
+          ],
+          "shape": "actor_id"
+        },
+        {
+          "optional": true,
+          "path": [
+            "workflow_results"
           ],
           "shape": "actor_id"
         }
