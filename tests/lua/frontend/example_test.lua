@@ -54,7 +54,7 @@ local function install(expected, replacement, current_id)
         if id == 'bad' then return 'invalid import' end
       end,
     },
-    shutdown = function(fact) shutdowns[#shutdowns + 1] = fact end,
+    shutdown = function(code) shutdowns[#shutdowns + 1] = { code = code } end,
   }
   frontend.start()
   return frontend.prepare_import
