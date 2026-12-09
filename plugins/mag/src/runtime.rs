@@ -190,7 +190,7 @@ async fn main() {
 
 async fn run() -> Result<(), MagError> {
     let data_root = resolve_data_root()?;
-    let (out_tx, _writer_handle) = spawn_stdout_writer(CHANNEL_CAP);
+    let (out_tx, writer) = spawn_stdout_writer(CHANNEL_CAP);
     let (in_tx, mut in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(CHANNEL_CAP);
     let _reader_handle = spawn_stdin_reader(in_tx);
 
@@ -238,6 +238,11 @@ async fn run() -> Result<(), MagError> {
     if let Err(error) = checked_send(&out_tx, PluginOutgoing::event(goodbye_body())).await {
         tracing::warn!(%error, "goodbye admission failed during teardown");
     }
+    // main exits the process right after this returns. Let the writer finish
+    // the queued lines first: the killed results of runs ended at EOF are
+    // among them.
+    drop(out_tx);
+    let _ = writer.await;
     Ok(())
 }
 

@@ -98,7 +98,7 @@ fn parse_args() -> bool {
 }
 
 async fn run(prepared_writes_only: bool) -> Result<(), TransportError> {
-    let (out_tx, _writer_handle) = spawn_stdout_writer(CHANNEL_CAP);
+    let (out_tx, writer) = spawn_stdout_writer(CHANNEL_CAP);
     let (in_tx, mut in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(CHANNEL_CAP);
     let _reader_handle = spawn_stdin_reader(in_tx);
 
@@ -111,7 +111,11 @@ async fn run(prepared_writes_only: bool) -> Result<(), TransportError> {
 
     send_event(&out_tx, hello_body()).await?;
 
-    run_dispatch_loop(&out_tx, &mut in_rx, prepared_writes_only).await
+    let result = run_dispatch_loop(&out_tx, &mut in_rx, prepared_writes_only).await;
+    // Let the writer finish results queued before EOF before the process exits.
+    drop(out_tx);
+    let _ = writer.await;
+    result
 }
 
 async fn run_dispatch_loop(
