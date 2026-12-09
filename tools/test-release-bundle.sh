@@ -29,7 +29,7 @@ actual="$bundle_tmp/actual"
 for plugin_path in "$dist_dir/share/nefor/plugins/"*; do
   [ -f "$plugin_path" ] || continue
   case $(basename "$plugin_path") in
-    nefor | nefor-engine | nefor-private-broker | nefor-lua-executor) ;;
+    nefor | nefor-engine | nefor-lua-executor) ;;
     *) basename "$plugin_path" ;;
   esac
 done | LC_ALL=C sort > "$actual"
@@ -49,7 +49,7 @@ fi
 # The public launcher and the broker, executor and engine identity it runs.
 test -L "$dist_dir/bin/nefor"
 test "$(readlink "$dist_dir/bin/nefor")" = ../share/nefor/plugins/nefor
-for name in nefor nefor-engine nefor-private-broker nefor-lua-executor nefor-tui; do
+for name in nefor nefor-engine nefor-lua-executor nefor-tui; do
   test -x "$dist_dir/share/nefor/plugins/$name"
 done
 test -x "$dist_dir/bin/mag"

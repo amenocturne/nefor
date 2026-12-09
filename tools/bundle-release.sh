@@ -18,7 +18,7 @@ if [ -e "$dist_dir" ]; then
 fi
 # The public `nefor` runs the broker and the Lua executor beside its own
 # canonical path; bin/nefor is a symlink into that directory.
-private_bins="nefor nefor-engine nefor-private-broker nefor-lua-executor"
+private_bins="nefor nefor-engine nefor-lua-executor"
 for name in $private_bins; do
   if [ ! -x "$target_bin/$name" ]; then
     echo "missing launch binary: $target_bin/$name" >&2

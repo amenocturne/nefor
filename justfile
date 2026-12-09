@@ -328,7 +328,7 @@ install-source expected_commit command engine_dir mag_dir plugin_root build_targ
     mkdir -p "{{engine_dir}}" "{{mag_dir}}" "{{plugin_root}}"
     install -m 0755 "$release_dir/nefor" "{{engine_dir}}/{{command}}"
     # The public nefor launches only the matched siblings next to it.
-    for name in nefor-engine nefor-private-broker nefor-lua-executor; do
+    for name in nefor-engine nefor-lua-executor; do
       install -m 0755 "$release_dir/$name" "{{engine_dir}}/$name"
     done
     install -m 0755 "$release_dir/mag" "{{mag_dir}}/mag"
@@ -513,7 +513,7 @@ install-nefor channel="source" source_config="":
         cp -R lua plugins mag "$LIBEXEC_ROOT/runtime/"
         cp -R "$stage/nefor-agent" "$LIBEXEC_ROOT/runtime/examples/"
         cp -R "target/lua-dependencies" "$LIBEXEC_ROOT/runtime/lua-dependencies"
-        launch="nefor nefor-engine nefor-private-broker nefor-lua-executor"
+        launch="nefor nefor-engine nefor-lua-executor"
         for name in $plugins $launch; do
           install -m 0755 "target/release/$name" "$LIBEXEC_BIN/$name"
           echo "  $LIBEXEC_BIN/$name"

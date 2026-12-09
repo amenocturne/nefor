@@ -81,7 +81,7 @@ plugins="$bundle/share/nefor/plugins"
 mkdir -p "$bundle/bin" "$plugins"
 # As tools/bundle-release.sh lays it out: nefor and its private programs sit
 # with the plugins, and bin/nefor links there.
-for name in nefor nefor-engine nefor-private-broker nefor-lua-executor tool-gate basic-tools git-worktree mag-plugin mock-plugin; do
+for name in nefor nefor-engine nefor-lua-executor tool-gate basic-tools git-worktree mag-plugin mock-plugin; do
   cp "$CARGO_TARGET_DIR/debug/$name" "$plugins/$name"
 done
 ln -s ../share/nefor/plugins/nefor "$bundle/bin/nefor"

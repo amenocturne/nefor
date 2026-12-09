@@ -40,7 +40,7 @@ stub "$root/bin/cargo" <<'STUB'
 set -eu
 mkdir -p target/release
 printf '#!/usr/bin/env bash\necho "nefor 0.4.0 commit-g%s"\n' "$NEFOR_BUILD_REVISION" > target/release/nefor
-for name in mag mock-plugin nefor-engine nefor-private-broker nefor-lua-executor; do
+for name in mag mock-plugin nefor-engine nefor-lua-executor; do
   cp target/release/nefor "target/release/$name"
 done
 chmod +x target/release/*
@@ -53,7 +53,7 @@ assert_layout user-install
 test -x "$HOME/.local/share/nefor/bin/mock-plugin"
 assert_launcher() {
   test "$(readlink "$PREFIX/bin/nefor")" = "$HOME/.local/share/nefor/bin/nefor"
-  for name in nefor nefor-engine nefor-private-broker nefor-lua-executor; do
+  for name in nefor nefor-engine nefor-lua-executor; do
     test -x "$HOME/.local/share/nefor/bin/$name"
   done
 }
@@ -72,7 +72,7 @@ cp -R examples/nefor-agent "$example"
 stub "$bundle/share/nefor/plugins/nefor" <<STUB
 echo "nefor fixture-g$artifact_pin"
 STUB
-for name in mock-plugin nefor-engine nefor-private-broker nefor-lua-executor; do
+for name in mock-plugin nefor-engine nefor-lua-executor; do
   cp "$bundle/share/nefor/plugins/nefor" "$bundle/share/nefor/plugins/$name"
 done
 cp "$bundle/share/nefor/plugins/nefor" "$bundle/bin/mag"
