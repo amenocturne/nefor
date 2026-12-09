@@ -1,7 +1,6 @@
 -- Host the example agent lead's live MAG program and coordinate each admission
 -- with conversation-manager's authoritative commit and delivery fence.
 
-local actor_protocol = require("nefor.actor_protocol")
 local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
 local ncp_protocol = require("nefor.ncp_protocol")
 local graph_protocol = require("nefor.graph_protocol")
@@ -1934,8 +1933,6 @@ local function new(opts, test_hooks)
       end
     end
     if entry.historical and (entry.target ~= nil or kind ~= conversation_protocol.fact_recorded.kind) then return end
-    -- Engine shutdown — sessions handles persistence; nothing for us.
-    if kind == actor_protocol.shutdown.kind then return end
 
     if kind == conversation_protocol.fact_recorded.kind then
       if decoded.from ~= "conversation-manager" and images.has_acceptance(body) then return end

@@ -31,9 +31,6 @@ use std::sync::{Arc, Mutex};
 // engine-internal only (plugins never see it); terminal input/resize events
 // live in whichever plugin owns the terminal, not here.
 
-/// Lifecycle event: binary is about to exit cleanly.
-pub const SHUTDOWN: &str = "shutdown";
-
 /// Lifecycle event: periodic engine tick (1 Hz by default; concrete schedulers
 /// set their own cadence).
 pub const TICK: &str = "tick";
@@ -81,7 +78,7 @@ impl From<String> for EventName {
 /// `Arc<dyn Any + Send + Sync>` so the bus remains payload-agnostic and
 /// handler dispatch stays cheap (cloning the `Arc`, not the payload).
 pub enum EventPayload {
-    /// No payload. Used for events like `startup` / `shutdown`.
+    /// No payload. Used for events that carry no data.
     None,
 
     /// Redraw / scheduler tick. Distinct from [`EventPayload::None`] so

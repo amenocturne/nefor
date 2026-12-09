@@ -66,8 +66,7 @@ end
 -- the bus dispatcher with no path back to the run — engine logs the
 -- error but the broker keeps idling, hanging the user. On encode
 -- failure: emit a synthesised chat.popup so the user sees something
--- failed, log loudly, and request engine exit so the run terminates
--- cleanly instead of hanging.
+-- failed and log loudly. Whether the run continues is the config's call.
 function M.emit(target, body)
   return M.emit_as("engine", target, body)
 end
@@ -106,9 +105,6 @@ local function emit_as(from, target, body, checked)
       for _, peer in ipairs(nefor.engine.plugins()) do
         pcall(nefor.engine.send, popup_payload, peer)
       end
-    end
-    if nefor.engine and type(nefor.engine.shutdown) == "function" then
-      nefor.engine.shutdown { code = 1, reason = "composition requested shutdown", grace_ms = 2000 }
     end
     return
   end

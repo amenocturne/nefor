@@ -119,10 +119,8 @@ pub trait EngineOps: Send + Sync {
     /// sends instead.
     fn plugins(&self) -> Vec<PluginName>;
 
-    /// Request engine shutdown. The first request accepted by the broker owns
-    /// the exit code, reason, and one cooperative grace deadline; later
-    /// requests are ignored.
-    fn request_shutdown(&self, _code: i32, _reason: String, _grace_ms: u64) {}
+    /// Exit the engine with this status. The engine sends no receipt.
+    fn exit(&self, _code: i32) {}
 }
 
 fn admission_result<T>(
@@ -495,49 +493,14 @@ pub(crate) fn install_engine_ops(
     let ops_for_plugins = Arc::clone(&ops);
     install_plugin_list(lua, engine, move |_| Ok(ops_for_plugins.plugins()))?;
 
-    // nefor.engine.shutdown { code, reason, grace_ms } — composition-owned
-    // shutdown policy. All fields are explicit; the broker applies first-request
-    // semantics to the complete request.
-    let ops_for_shutdown = Arc::clone(&ops);
-    install_shutdown(lua, engine, move |_, code, reason, grace_ms| {
-        ops_for_shutdown.request_shutdown(code, reason, grace_ms);
-        Ok(())
-    })?;
-
-    Ok(())
-}
-
-pub(crate) fn install_shutdown(
-    lua: &Lua,
-    engine: &Table,
-    submit: impl Fn(&Lua, i32, String, u64) -> mlua::Result<()> + mlua::MaybeSend + 'static,
-) -> mlua::Result<()> {
-    let shutdown_fn = lua.create_function(move |lua, request: Table| {
-        let code = request
-            .get::<i64>("code")
-            .map_err(|_| mlua::Error::runtime("nefor.engine.shutdown: code must be an integer"))?;
-        let code = i32::try_from(code).map_err(|_| {
-            mlua::Error::runtime(format!(
-                "nefor.engine.shutdown: code {code} does not fit in i32"
-            ))
-        })?;
-        let reason = request
-            .get::<String>("reason")
-            .map_err(|_| mlua::Error::runtime("nefor.engine.shutdown: reason must be a string"))?;
-        if reason.is_empty() {
-            return Err(mlua::Error::runtime(
-                "nefor.engine.shutdown: reason must not be empty",
-            ));
-        }
-        let grace_ms = request.get::<i64>("grace_ms").map_err(|_| {
-            mlua::Error::runtime("nefor.engine.shutdown: grace_ms must be a non-negative integer")
-        })?;
-        let grace_ms = u64::try_from(grace_ms).map_err(|_| {
-            mlua::Error::runtime("nefor.engine.shutdown: grace_ms must be a non-negative integer")
-        })?;
-        submit(lua, code, reason, grace_ms)
-    })?;
-    engine.set("shutdown", shutdown_fn)
+    let ops_for_exit = Arc::clone(&ops);
+    engine.set(
+        "exit",
+        lua.create_function(move |_, code: i32| {
+            ops_for_exit.exit(code);
+            Ok(())
+        })?,
+    )
 }
 
 #[cfg(test)]
@@ -549,7 +512,7 @@ mod tests {
         calls: Mutex<Vec<(SendTarget, String)>>,
         deliveries: Mutex<Vec<(PluginName, String)>>,
         plugins: Mutex<Vec<PluginName>>,
-        shutdown_request: Mutex<Option<(i32, String, u64)>>,
+        exit_code: Mutex<Option<i32>>,
         // When set, deliver() returns Err with this message — lets tests
         // exercise the error surface without needing a real broker.
         deliver_err: Mutex<Option<String>>,
@@ -561,7 +524,7 @@ mod tests {
                 calls: Mutex::new(Vec::new()),
                 deliveries: Mutex::new(Vec::new()),
                 plugins: Mutex::new(Vec::new()),
-                shutdown_request: Mutex::new(None),
+                exit_code: Mutex::new(None),
                 deliver_err: Mutex::new(None),
             })
         }
@@ -582,8 +545,8 @@ mod tests {
             *self.deliver_err.lock().unwrap() = Some(msg.to_owned());
         }
 
-        fn shutdown_request(&self) -> Option<(i32, String, u64)> {
-            self.shutdown_request.lock().unwrap().clone()
+        fn exit_code(&self) -> Option<i32> {
+            *self.exit_code.lock().unwrap()
         }
     }
 
@@ -603,8 +566,8 @@ mod tests {
         fn plugins(&self) -> Vec<PluginName> {
             self.plugins.lock().unwrap().clone()
         }
-        fn request_shutdown(&self, code: i32, reason: String, grace_ms: u64) {
-            *self.shutdown_request.lock().unwrap() = Some((code, reason, grace_ms));
+        fn exit(&self, code: i32) {
+            *self.exit_code.lock().unwrap() = Some(code);
         }
     }
 
@@ -932,27 +895,18 @@ mod tests {
     }
 
     #[test]
-    fn engine_shutdown_records_explicit_request() {
+    fn engine_exit_records_the_code() {
         let (lua, ops) = setup();
-        lua.load(
-            r#"nefor.engine.shutdown { code = 7, reason = "plugin exited", grace_ms = 2000 }"#,
-        )
-        .exec()
-        .unwrap();
-        assert_eq!(
-            ops.shutdown_request(),
-            Some((7, "plugin exited".into(), 2000))
-        );
+        lua.load("nefor.engine.exit(7)").exec().unwrap();
+        assert_eq!(ops.exit_code(), Some(7));
     }
 
     #[test]
-    fn engine_shutdown_rejects_incomplete_request() {
+    fn engine_exit_rejects_a_non_integer_code() {
         let (lua, ops) = setup();
-        let err = lua
-            .load(r#"nefor.engine.shutdown { code = 0, grace_ms = 1 }"#)
+        lua.load(r#"nefor.engine.exit("soon")"#)
             .exec()
-            .expect_err("reason is required");
-        assert!(err.to_string().contains("reason"));
-        assert_eq!(ops.shutdown_request(), None);
+            .expect_err("code must be an integer");
+        assert_eq!(ops.exit_code(), None);
     }
 }

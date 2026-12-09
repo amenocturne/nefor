@@ -49,7 +49,6 @@ pub(crate) fn run_one_cooperative_task(
 /// clone the inner handle via [`LuaHost::lua`].
 pub struct LuaHost {
     lua: Lua,
-    bus: Arc<EventBus>,
     /// Registry key for the global `dispatch` function, populated by
     /// [`LuaHost::cache_dispatch`] after `init.lua` runs. `None` until
     /// then; [`LuaHost::invoke_dispatch`] errors with
@@ -134,7 +133,6 @@ impl LuaHost {
         install().map_err(LuaError::VmInit)?;
         Ok(Self {
             lua,
-            bus,
             dispatch: None,
             invoke_from_plugin: None,
             invoke_from_plugin_batch: None,
@@ -203,14 +201,6 @@ impl LuaHost {
     /// Borrow the inner Lua VM. Exposed for follow-up bindings and tests.
     pub fn lua(&self) -> &Lua {
         &self.lua
-    }
-
-    /// Borrow the engine-internal lifecycle bus. The broker uses this to
-    /// emit [`crate::events::SHUTDOWN`] inside its cooperative-shutdown
-    /// grace window so Lua subscribers (`nefor.events.on("shutdown",
-    /// ...)`) fire before plugin connections close.
-    pub fn events_bus(&self) -> Arc<EventBus> {
-        Arc::clone(&self.bus)
     }
 
     /// Load and execute `path` as the user's `init.lua`.

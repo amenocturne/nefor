@@ -38,13 +38,6 @@
 -- from index zero for a new subscriber, then follows the live tail.
 -- An append during delivery is read in a later pass, not re-entrantly.
 --
--- ## Lifecycle
-
---
--- Engine shutdown arrives as a synthesized wire envelope of kind
--- `engine.shutdown`, so actors handle it via `receive_msg` like any
--- other message. No separate teardown hook.
---
 -- ## Anti-patterns (will silently degrade behaviour)
 --
 --   * An actor calling another actor's methods directly (synchronous
@@ -204,32 +197,6 @@ end
 function M.install()
   if M.installed then return end
   for _, spec in ipairs(M.actors) do subscribe(spec) end
-
-  if nefor.events and nefor.events.on then
-    -- Synthesize a wire envelope for engine shutdown so actors handle
-    -- it via receive_msg like any other message. Manifesto §3e lists
-    -- `shutdown` as a system kind on the wire; engine.shutdown here is
-    -- the in-VM analogue for Lua actors that don't have a stdin.
-    nefor.events.on("shutdown", function(_payload)
-      local now = nefor.engine.now()
-      local ok, payload = pcall(nefor.json.encode, {
-        type = "shutdown",
-        from = "engine",
-        ts   = now,
-        body = actor_protocol.shutdown {},
-      })
-      if not ok then return end
-      local entry = { ts = now, origin = "engine", payload = payload }
-      for _, spec in ipairs(M.actors) do
-        if spec.read_all_entries then
-          -- This notification was not appended to the canonical log.
-          if spec.handle_shutdown then spec.handle_shutdown() end
-        else
-          deliver(spec, entry, false)
-        end
-      end
-    end)
-  end
 
   M.installed = true
 end
