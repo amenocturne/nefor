@@ -4,8 +4,8 @@ return function(frame)
             payload = "fixture.unconfirmed"}}
         local ok, err = pcall(nefor.engine.publish, batch)
         assert(not ok and tostring(err):find("bus outcome unknown: disconnected", 1, true), tostring(err))
-        local retry, err = pcall(nefor.engine.publish, batch)
-        assert(not retry and tostring(err):find("not submitted", 1, true), tostring(err))
+        local retry, retry_err = pcall(nefor.engine.publish, batch)
+        assert(not retry and tostring(retry_err):find("not submitted", 1, true), tostring(retry_err))
     elseif frame.position == 2 then
         assert(frame.row.payload == "disconnected")
     else
