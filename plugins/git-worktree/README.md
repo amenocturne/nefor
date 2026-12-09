@@ -45,8 +45,8 @@ undeliverable fallback ends the plugin with a transport error. Bounded malformed
 JSON remains parse noise. Detached invocation errors reach the plugin supervisor;
 trusted task panics are not converted to successful tool outcomes.
 
-Shutdown and transport teardown retain outstanding Git task ownership until each
-blocking operation finishes. Dropping an async waiter cannot cancel a running
-Git operation. There is no retry or deletion during teardown; downstream consumers
-must treat accepted effects as unknown if transport disappears before a result.
-The engine's process termination policy may still interrupt this local drain.
+Each Git command runs as the leader of its own process group. At EOF on stdin
+the plugin stops starting commands, kills the groups of the commands still
+running, reaps their leaders and exits. Effects already made stay: there is no
+retry or deletion during teardown, and downstream consumers must treat accepted
+effects as unknown if transport disappears before a result.

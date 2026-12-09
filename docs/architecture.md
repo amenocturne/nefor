@@ -4,7 +4,7 @@ nefor runs as a small engine plus user-owned Lua composition. The shipped exampl
 
 | Layer                         | What it owns                                                                                                                                                                                                                                                           | What it avoids                                                                                                                                                                                                         |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Engine / bus                  | Spawning the exact plugin commands registered by Lua, bridging stdio, hosting Lua, routing raw lines through the Lua dispatch hook, stamping in-memory log entries with origin and timestamp, and reporting typed process-termination facts.                           | Parsing NCP bodies for routing, owning sessions or selecting their root, writing session jsonl, discovering plugin directories/inventory, deciding whether a plugin exit shuts down the runtime, or owning TLS policy. |
+| Engine / bus                  | Running the commands it is given, carrying their lines, keeping one ordered in-memory bus (batch publish and positioned reads), and reporting process output, exits and transport faults to the client that started each process.                                    | Parsing NCP bodies for routing, owning sessions or selecting their root, writing session jsonl, discovering plugin directories/inventory, deciding when a process or the runtime stops, or owning TLS policy.         |
 | Plugins                       | Self-contained capabilities over stdin/stdout: providers, tool capabilities, TUI, MAG runtime, registries, test actors. Provider plugins own HTTPS policy and construct clients through `nefor-provider-http`, which adds native system roots to bundled WebPKI roots. | Cross-plugin policy or hard-coded knowledge of how another plugin is used.                                                                                                                                             |
 | Lua composition and libraries | Dispatch, NCP handshake/routing semantics, explicit plugin commands and distribution resolution, actor spawning, sessions and their root, lifecycle/shutdown policy, approvals, UI reducers, CLI/TUI surfaces.                                                         | Heavy provider/tool implementation that belongs in a process plugin.                                                                                                                                                   |
 | MAG                           | Pure namespaced evaluation; libraries define ordinary typed graph data, validation, and lowering into a generic `Artifact`. Nefor's library/runtime boundary uses immutable inline `nefor.mag` v4 program and delta envelopes.                                         | Knowing actors, factories, shell, sinks, or Nefor wire types; those live in libraries and runtime contracts. The runtime retains no artifact cache or callable compiler environment.                                   |
@@ -21,28 +21,35 @@ carry the single closed `InstantiateDeltaTemplate` operation with its five
 expression forms; raw modifications, a general runtime expression language,
 and post-compilation function application are not part of version 4.
 
-## Scope of private-generation teardown
+## Stopping and process groups
 
-The broker tracks only work it can identify through its managed process and
-operation registrations. A successful drain is evidence about that identified
-scope, not an inventory of all native effects. Descendants that a trusted
-native module creates on its own are outside the broker's tracked scope.
-OS-enforced containment of arbitrary descendants is deferred to the
-post-overhaul freeze-and-thaw follow-up; this is not a promise of whole-tree
-termination or a change to the Lua process APIs.
+The engine has no stop policy. It exits when a client sends it an exit code,
+and otherwise stays up, also when it has no children left. It closes a process's
+stdin only when its client asks (`nefor.engine.close_input`) and never kills a
+process for being slow, quiet or loud. Each process it starts leads its own
+process group, outside the terminal's foreground group, so a terminal Ctrl-C
+reaches only the wrapper.
 
-The example composition keeps package installation outside the recoverable
-generation: inside the executor the package loader only finds installed
+Every process that starts jobs (the executor's `nefor.process.spawn`, Basic
+Tools' process and shell capabilities, git-worktree's Git commands) keeps the
+process groups of its unreaped jobs. Cancelling a job kills that job's group.
+When the process quits, including at EOF on its stdin, it kills the groups it
+still holds before reaping their leaders, then exits; a group is forgotten once
+its leader is reaped. Killing the engine closes every pipe it holds, so each
+direct child sees EOF and cleans up the same way. A child that ignores EOF keeps
+running until it is killed. Deliberately detached jobs, and SIGKILL of the
+process that started a job, are outside this.
+
+The example composition keeps package installation outside the running
+session: inside the executor the package loader only finds installed
 packages, and a missing one stops startup
 ([installation](../examples/nefor-agent/docs/installation.md#compatibility)).
-The broker knows nothing about which classifier the config uses. The stock
-validator sends the classifier command it names (program and flags) and the
-exact command bytes on the live private connection; the broker runs that
-command with those bytes on stdin and reports its exit status as the verdict
-(0 approves, 1 defers, 2 denies). It never runs the input itself. Classification waits off the Lua
-owner, is not replayed or journaled, and the broker observes its direct child
-wait on cancellation or loss. This does not track arbitrary native effects or
-change the ordinary embedded route.
+The engine knows nothing about which classifier the config uses. Each judgment
+runs the classifier the config names as an executor-local job
+(`lua/libs/tool-validator/local-process.lua`) with the command bytes on stdin;
+its exit status is the verdict (0 approves, 1 defers, 2 denies), the caller's
+timeout kills it, and cancelling one judgment kills only that job.
+Classification is not replayed or journaled.
 
 ## Lua bus payload decoding
 
@@ -266,7 +273,7 @@ The composition owns `package.path`, `package.cpath`, dependency declarations,
 and installation. The engine has no package-manager interface or knowledge of
 individual Lua libraries. Native modules must target the host's Lua ABI and
 platform; their build and distribution remain outside the engine. On the supported
-macOS and Linux targets, the executable exports its embedded Lua symbols so
+macOS and Linux targets, the executor exports its embedded Lua symbols so
 native modules resolve the host runtime rather than bringing a second Lua VM.
 Pure Lua modules need only a composition-selected `package.path`; native modules
 also need a compatible binary in `package.cpath`. The debug library is available as part of the trusted Lua runtime; external
@@ -318,12 +325,11 @@ Lua owns behavior that is composition-specific or bus-aware:
 - MAG submission/control and workspace management.
 - The tools node reserves an ordered result slot for every call. The example agent explicitly enables ordered file approval for `read_file`, `read_image`, and `write_file` when the gate's advertised owner is the configured basic-tools source. A different owner of the same name stays on the legacy route. The gate requests assessment from the selected source. The serial gate applies the existing approval table and orders its terminal decision against cancellation. It does not invoke those file tools. MAG holds the one-shot continuation until the verdict (or authority loss), without retaining the graph. If cancel wins, nothing runs. If allow wins, the basic-tools source revalidates the effective arguments and sends the same `action.request` as before, even after result detachment. Cancelling after dispatch detaches the result subscriber without trying to roll back the file effect. Other tools still use the existing gate dispatch path. The example agent delivers engine gate and backend loss to MAG on the same ordered ingress as verdicts and results. Backend loss closes unresolved file approvals; actions still settle already-accepted native work. The result payload and conversation settlement contracts are unchanged.
 - The basic file tools declare their required permission and a decision function in one record. Their source sends the same `action.request` contract that MAG nodes use. One Lua actions actor validates and correlates all native dispatch to the separate basic-tools and git-worktree processes. Cancelling a file or Git action detaches the caller, not the native operation; process cancellation reaches the backend. Late replies to detached work are ignored. Action messages are live transport, not session history. Startup waits for both native backend hellos, not workflow tool names. Worktree nodes still require an explicit repository, path, and branch, and callers supply each command's cwd.
-  In the detached executor, bus-backed Actions register their actor/caller/request and native correlation ID before enqueue. The broker binds the registration to the exact native writer connection, not a peer name echoed from the wire. This records admission only; it neither changes the ingress cutoff nor writes a result. Private replies and embedded Actions still use ordinary directed delivery.
 
   - Action request and cancel IDs are scoped to the envelope sender. An outstanding request cannot be replaced. The caller can reuse its ID after settlement or cancellation, but each native invocation uses a fresh private ID. Routed tools also use fresh action IDs so queued replies cannot cross tool-call generations.
   - Raw action subscribers fold replay delimiters at their own log positions and skip commands from before attachment. NCP catch-up delivers only gate discovery to the native adapters. Backend goodbye or engine-reported transport failure, delivery loss, or process exit closes that backend to further actions and fails its waiters without claiming rollback.
 - Repository instruction discovery and ordinary skill loading (`lua/libs/instruction-files`, `lua/libs/read-only-tools`). Discovery reports AGENTS.md/CLAUDE.md paths; `read_file` loads their contents. Configurations select skill loaders and custom read tools explicitly. Directory/search commands and Python analysis use the configured process capabilities; internal filesystem primitives remain independent of the callable tool catalog.
-- Plugin process and external-interrupt lifecycle policy. Rust reports typed `engine.plugin_process_terminated` and `engine.interrupt_requested` facts; composition decides whether to reconcile accepted work or request `nefor.engine.shutdown { code, reason, grace_ms }`. Reporting an interrupt does not begin teardown. The first actual shutdown request owns the complete request and its single cooperative grace window. Engine-spawned plugins lead dedicated process groups; composition may explicitly grant one terminal-owning plugin foreground authority without giving up that isolation. After the shutdown window Rust terminates remaining groups, restores prior terminal authority where needed, and consumes their exit accounting before returning.
+- Process lifecycle and shutdown policy. A process's final stdout reaches Lua before its exit, which arrives at `on_process_observation`; composition decides what an exit means. The example config stops on an unexpected exit or a stop request (`config/shutdown.lua`): it cancels turns and runs, closes the graph host's stdin and then its dependencies', waits for their exits, seals the journal with `sessions.finish_after_flush`, and calls `nefor.engine.exit(code)`. Any timeout is the config's. The CLI exits 130 after the wrapper's interrupt; the TUI quits on a second Ctrl-C.
 
 Pure reusable mechanisms live under `lua/core` or `lua/libs`; example opinions and concrete wiring live under `examples/nefor-agent`.
 
@@ -610,130 +616,49 @@ no certificates and reports errors, provider startup fails visibly. Hostname
 and certificate-chain validation remain enabled. This is provider mechanism,
 not engine or Lua policy, and there is no custom-PEM configuration surface.
 
-### Opt-in standalone Lua executor
+### The Lua executor
 
 The Lua executor is its own crate (`executor/`, binary `nefor-lua-executor`).
-It shares the executor stdio codec, line framing and plugin spawn specs with
-the engine through `nefor-protocol`, and the private launch contract (build
-identity, argv, executable checks, logging) through `nefor-launch`; it does
-not depend on the engine crate.
+It shares the bus wire, line framing and plugin spawn specs with the engine
+through `nefor-protocol`, and the private launch contract (build identity,
+argv, executable checks, logging) through `nefor-launch`; it does not depend on
+the engine crate.
 
-The standalone private broker used by the opt-in source installation takes an explicit child command:
+The wrapper starts `nefor-engine` with the executor as its one initial command:
 `<executor> --private-executor-child-v1 <revision> <engine> <config> <data> -- <lua argv…>`.
-The caller stages and vets the binaries and sets the cwd and environment. The
-broker checks that the two executable paths are canonical, absolute, and
-refer to distinct executable files; both private programs require their exact
-build revision before entering the runtime. The legacy engine path is passed
-through for `nefor.engine.executable()` (for example, to locate plugins relative
-to the installed engine). It is not invoked as the child. Native modules
-loaded by the child resolve Lua symbols from the child executable itself.
+The engine runs that command unchanged, with the bus socket as its stdin. The
+executor checks its own revision and that the engine path is a distinct
+executable; the engine path is passed through for `nefor.engine.executable()`
+(for example, to locate plugins relative to the installed engine). Native
+modules loaded by the executor resolve Lua symbols from the executor itself.
+The executor is one ordinary bus client: it publishes batches, reads from a
+position, starts and stops processes, and exits the engine through the same
+commands any client could send.
 
-The private programs use the existing detached child transport, broker loop,
-canonical log, and generation status report. Direct CLI and embedded generation roles on `nefor` remain available. The fresh
-source-install opt-in lets the public launcher select the standalone pair for
-supervised execution only after checking the matching installation and configuration.
+Stock startup and lead-workflow deadlines use the in-process
+`nefor.process.after(delay_ms, callback)` timer (returning a cancel function),
+not shell processes. The callback runs on the Lua owner just like a process
+callback.
 
-A composition can additionally select `libs.sessions.new { ..., finalize_on_private_shutdown = true }`
-in the standalone private executor role. At voluntary shutdown, the broker
-closes ordinary ingress and settles registered replies first (see below).
-One private finalization offer follows the cutoff prefix and confirmed
-consumption of the settlement receipts. The Sessions owner authors the end for its active journal, and
-folds and syncs the broker's positional receipt through that same writer.
-The broker requires the matching sync confirmation before accepting the host
-finish; process wait and peer drain are still independent observations. A
-missing committed writer, invalid receipt, or elapsed grace leaves required
-finalization unconfirmed, without reopening ingress or retrying the append.
-If no journal was ever committed, the owner can instead confirm an explicit
-no-journal outcome at the offered prefix; it emits no end and claims no sync.
-The private generation report carries this persistence observation separately
-from host finish, executor wait, and peer drain. It distinguishes an unavailable
-observation, no accepted finalization request, an unconfirmed request, an
-explicit no-journal confirmation, and a confirmed sync. The broker still
-publishes its observations when teardown is unconfirmed. Neither a persistence
-confirmation nor a selected exit code authorizes replacement: explicit recovery
-still requires an observed executor wait and completed drain. The report also
-records whether tracked settlement is unresolved, none remains outstanding, or
-no observation is available. Outstanding admitted Actions and prepared writes
-can remain unresolved after safe peer teardown and an actual executor wait.
-That observation is neither a result nor a journal receipt, and it neither
-permits nor blocks replacement. Explicit resume restores recorded history only;
-unknown work is never retried.
-
-The standalone executor's `nefor.process.spawn` remains local, but must
-receive a broker acknowledgement before starting a command. The broker
-records one fact per executor connection, during boot or live operation:
-a local process group may have been created without descendant containment
-proof. Neither leader wait, pipe EOF, host finish nor an acknowledged request
-whose reply was lost clears that fact. With no containment proof the report
-uses unknown teardown rather than completed, preserving the actual executor
-wait and refusing replacement. This does not affect a generation that never
-needed local spawn admission, and adds no peer cleanup time or PID tracking. Stock startup and lead-workflow
-deadlines use the in-process `nefor.process.after(delay_ms, callback)` timer
-(returning a cancel function), not shell processes. The callback runs on
-the Lua owner just like a process callback.
-
-A standalone composition that uses only owned process operations can call
+A composition that uses only owned process operations can call
 `nefor.engine.refuse_sync_processes()` during config boot. The opt-in is
-permanent for that VM. The host then refuses `nefor.engine.exec`, `os.execute`,
-and `io.popen` before they can launch, including through aliases saved before
-opt-in. Calls made before the opt-in (installing packages) are allowed. The
-opt-in raises after config boot. The
-embedded and direct hosts do not expose this opt-in.
-
-This policy is not a sandbox: trusted native Lua loading remains available, and
-processes created by trusted native modules themselves are outside tracked
-recovery accounting. Standalone compositions that do not opt in retain the
-legacy synchronous calls; a completed report in that mode does not establish
-coverage of those calls. The stock standalone composition installs missing
+permanent for that VM. The executor then refuses `nefor.engine.exec`,
+`os.execute`, and `io.popen` before they can launch, including through aliases
+saved before opt-in. Calls made before the opt-in (installing packages) are
+allowed. The opt-in raises after config boot. This is not a sandbox: trusted
+native Lua loading remains available. The stock composition installs missing
 packages with git and their build steps (stopping startup with their output on
-failure), then selects refusal. After that it resolves instruction scope
-through the managed Git peer and asks the broker to run the classifier command
-it names. Package preparation (`--prepare-packages`) exits before the opt-in.
-The embedded and raw routes retain their existing behavior.
-
-The M7 recovery path is replacement-only, not freeze/thaw of a live Lua VM or
-its children. Explicit resume restores recorded history without restarting
-unknown work. Completed peer teardown does not prove that outstanding effects
-settled, and says nothing about subprocesses launched by arbitrary trusted native
-modules.
-
-Drain settlement is a Lua-declared contract; the broker knows no plugin names
-or message kinds. When Lua delivers work whose reply must survive cutoff, it
-registers an opaque settlement id with exact JSON-pointer = value predicates on
-the reply body, and the broker binds the registration to the connection it
-delivered on. After cutoff, the first matching line from that connection is
-captured verbatim and handed back to Lua, which settles it one of four ways:
-record the reply unchanged under the peer's stamp, record a row Lua authors as
-one of its own actors, decline it, or forward one payload to a *watch* (a
-registration made earlier without a payload, whose connection writer the
-broker keeps open for that single post-cutoff delivery). Sessions authors its
-own `session_end`; the broker only checks that engine process facts follow the
-offered prefix and appends the row unchanged. Accepted registrations still
-waiting at cutoff that cannot settle count as unresolved settlement.
-
-The stock supervised config uses this for Actions (the live Actions code builds
-the `action.result` row) limited to registered basic-tools and Git-worktree
-waiters that use canonical replies, and for prepared writes: a subscribed write
-registers on the backend's result and watches MAG's run-stamped
-`mag.diagnostic` for that slot. A result handled live retires both, since the
-tool result then carries it to MAG. A result captured after cutoff is forwarded
-to MAG as `mag.record_prepared_write`, and MAG's diagnostic reply is stored
-unchanged.
+failure), then selects refusal. Package preparation (`--prepare-packages`)
+exits before the opt-in.
 
 ### Asynchronous engine callbacks
 
-The broker drives one event loop and owns the canonical in-memory log in both
-embedded and detached execution. The embedded Lua adapter owns the VM's dispatch
-cursor and subscription catch-up; the detached executor uses its native log
-and receipt exchange instead. Neither path owns a second canonical log.
-
-For embedded execution, runtime tasks never invoke Lua directly. Process stdout,
-stderr, and exit observations are serialized per process onto the adapter's
-callback channel. Channel readiness wakes the broker for one bounded callback
-turn on the same task as inbound dispatch. The loop drains the resulting log
-tail before selecting again. A queued callback retains readiness even if it
-arrives just before select. Shutdown stops selecting callback turns, and
-dropping the adapter drops the receiver.
+The engine owns the one ordered in-memory bus. The executor reads it from a
+position, so a late reader catches up through the same read as new appends.
+Runtime tasks never invoke Lua directly: process stdout, stderr and exit
+observations, timers and bus entries all run on the Lua owner thread, one
+bounded callback turn at a time. A process's stdout published before its exit
+is folded before the exit callback runs.
 
 ## Control plane
 
@@ -777,8 +702,8 @@ share a five-request pending FIFO in dispatch order. Five slots cover a
 four-call tool batch (a batch size exercised by the example agent's tool-resume
 process test) and an independent lead load behind an already running job.
 The slots are interchangeable: no request has reserved capacity or priority,
-and the FIFO is separate from the unchanged 128-frame MAG stdio ingress and
-1,024-frame default broker queue. Admission never waits for a slot. If all
+and the FIFO is separate from the unchanged 128-frame MAG stdio ingress and the
+engine's uncapped queues. Admission never waits for a slot. If all
 five slots are occupied and the running completion is not ready to settle,
 MAG replies with a correlated `mag.error`; the rejected job does not run.
 
@@ -788,7 +713,7 @@ Dispatch alone preflights against the running Lua kernel and sends each reply
 before starting the oldest pending job. Once dispatch observes closed stdin
 ingress, it stops admitting and starting compiles and discards unsettled compile
 results, even while buffered noncompile events still drain. Observed writer
-closure or handling an explicit shutdown also stops compile work. The process
+closure also stops compile work. The process
 exits without waiting for an executing blocking compiler job, which cannot
 publish a reply on its own.
 
@@ -805,7 +730,7 @@ and a bounded `message`. This is an observation, not a request outcome: the
 runtime cannot know which work was affected or which effects already happened.
 The chat frontend renders an error entry without changing turn state; the CLI
 writes to stderr without changing its correlated result or JSON output.
-If broker admission rejects the report, the runtime logs the returned error.
+If the engine rejects the report, the runtime logs the returned error.
 Exceptions while handling `actor.handler_failed` are log-only, as are exceptions
 while handling an engine `ncp.delivery_failed` whose complete correlations name
 only these reports. Unrelated, mixed, or incompletely correlated delivery
@@ -836,10 +761,10 @@ detached-run registry retains `rejected` admission outcomes separately from
 executor terminals, with no fabricated `mag.run_result` or canonical body.
 Known MAG delivery rejection settles only the matching invocation. Unknown
 egress extent ordinarily makes accepted effects unknown. A typed `writer_closed`
-observation for MAG is diagnostic: the broker can still dispatch already
-received terminals before reporting `engine.plugin_transport_failed`. That fact
+observation for MAG is diagnostic: already received terminals are still
+dispatched before the transport fault reaches `on_process_observation`. That fact
 settles only work still outstanding. A normal MAG exit without a transport
-failure is handled by the composition's process-termination path.
+failure is handled by the composition's process-exit path.
 
 Lua read-only tools and lead-workflow translate rejected output into one small
 correlated tool error. Config-provided read-only tools settle at most once,

@@ -81,15 +81,15 @@ the first canonical submit opens persistence before the loop creates and seeds
 its root. Resume instead waits for full replay and its correlated context query.
 Direct `agentic_loop.submit` is not a frontend persistence boundary.
 
-Invalid startup arguments must exit during composition loading, before spawning
-processes. The example agent uses `os.exit(2)` there: the broker shutdown sink is not
-yet installed during `init.lua`. After startup the frontend uses cooperative
-`nefor.engine.shutdown`. SIGINT is first reported as
-`engine.interrupt_requested`; required-process termination is reported as
-`engine.plugin_process_terminated`. For accepted CLI work, either fact starts
-request cancellation while surviving plugins remain live. The CLI waits for the
+Invalid startup arguments end the run during composition loading, before
+spawning processes: the example agent calls `nefor.engine.exit(2)`. After
+startup the CLI asks the config to stop (`shutdown` in its start options) with
+the request's exit status. SIGINT reaches the CLI as one `{"kind":"interrupt"}`
+line on the wrapper's private channel, and required-process exits arrive at
+`on_process_observation`. For accepted CLI work, either starts request
+cancellation while surviving plugins remain live. The CLI waits for the
 canonical MAG result, correlated whole-request completion, and session flush
-before it prints and asks the engine to tear down processes. If MAG itself
+before it prints and stops; an interrupted request exits 130. If MAG itself
 dies, lead-workflow marks its live handles unknown and request lifecycle emits a
 correlated `mag_authority_lost` completion after releasing obligations. This is
 not a `mag.run_result`: only MAG can author that canonical execution terminal.

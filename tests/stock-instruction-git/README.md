@@ -2,13 +2,13 @@
 
 The focused `test-stock-instruction-git` recipe takes a directory of matching
 binaries, the actual pinned `da 0.3.0` executable and a prepared native Lua
-library tree. Build the Lua-free `nefor-private-broker`, `nefor-lua-executor`,
+library tree. Build `nefor-engine`, `nefor-lua-executor`,
 `nefor`, and the
 headless plugins from this checkout. Use locked offline builds. Run the recipe
 on Apple Silicon macOS.
 
 The witness stages the unmodified stock composition, verifies locally prepared
-material, and boots the real broker and executor under a no-IP profile. A stdio
+material, and boots the real engine and executor under a no-IP profile. A stdio
 tap counts actual Git requests and selectively withholds one kind of reply in
 the deadline cases. It checks ordinary, linked and explicit worktree
 roots, completed non-Git fallback, and refusal on a Git error. The live mock

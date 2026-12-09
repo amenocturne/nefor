@@ -181,8 +181,9 @@ If the constant diagnostic plus unmodified ID also cannot fit, or the writer is
 closed, the error reaches the task supervisor. It cancels and joins owned work
 before exiting. Terminal stdin framing, UTF-8, and I/O faults take the same
 cleanup path; malformed bounded JSON remains parse noise. Accepted effects are
-unknown after transport loss. Required startup/advertisement failures are fatal;
-goodbye is checked but best effort during selected teardown. Frame admission is separate from the per-stream logical capture and preview
+unknown after transport loss. Required startup/advertisement failures are fatal.
+At EOF on stdin the plugin kills the process groups of its running jobs before
+reaping their leaders, then exits. Frame admission is separate from the per-stream logical capture and preview
 bounds; IDs, rendered errors and serialization add further memory.
 
 ## Native prepared-write candidate (not wired)

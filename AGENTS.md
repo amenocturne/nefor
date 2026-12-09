@@ -2,15 +2,15 @@
 
 ## What this is
 
-Agent harness substrate. Pure string-bus engine + separate-process plugins (NCP over JSON-line stdio) + Lua composition. Plugins can be Rust or any language that can produce JSON lines on stdout and consume them on stdin. Lua owns `init.lua` composition, either embedded in the engine or hosted by the opt-in standalone executor.
+Agent harness substrate. Pure string-bus engine + separate-process plugins (NCP over JSON-line stdio) + Lua composition. Plugins can be Rust or any language that can produce JSON lines on stdout and consume them on stdin. Lua owns `init.lua` composition, hosted by the Lua executor, which the engine runs as its initial command.
 
 ## Layout
 
-- `engine/` — the broker (transport and the canonical in-memory log), the private standalone broker entry, and the embedded `nefor` entry that still links the Lua host in-process until that path is removed.
-- `executor/` — the Lua executor (`nefor-lua-executor`): Lua VMs, the actor runtime, the `nefor.*` API a config sees, and its owned NCP stdio client. Owns composition dispatch; reaches the engine only over that stdio connection. In-process Lua test targets live in `executor/tests/`.
-- `wrapper/` — supervises terminal generations and selects the matched standalone pair on the opt-in installed route.
-- `crates/nefor-protocol/` — shared NCP envelope and system-body types, including private engine and wrapper contracts, the executor stdio codec, line framing and plugin spawn specs shared by the engine and the executor.
-- `crates/nefor-launch/` — private launch contract shared by the engine and the executor: build identity, private argv, executable identity checks and log setup.
+- `engine/` — `nefor-engine`: runs its arguments as one initial command, carries lines to and from the processes its clients start, and keeps the one ordered in-memory bus (batch publish, positioned reads). It has no stop policy.
+- `executor/` — the Lua executor (`nefor-lua-executor`): Lua VMs, the actor runtime, the `nefor.*` API a config sees, and its bus client. Owns composition dispatch; reaches the engine only over the socket it gets as stdin. In-process Lua test targets live in `executor/tests/`.
+- `wrapper/` — the public `nefor`: starts `nefor-engine` with the executor, relays the TUI's private channel, sends the CLI's SIGINT as a stop intent, and starts the next engine after a clean exit that followed a `/new` or `/resume` request.
+- `crates/nefor-protocol/` — shared NCP envelope and system-body types, the bus commands and frames (`bus`), line framing, lag reporting and plugin spawn specs shared by the engine and its clients.
+- `crates/nefor-launch/` — private launch contract shared by the wrapper, the engine and the executor: build identity, private argv, executable identity checks and log setup.
 - `plugins/nefor-tui/` — declarative TUI plugin (Rust): reconciler + line-diff renderer + Lua VM + 15 layout primitives. Hosts the chat surface as a Lua composition (`examples/nefor-agent/chat/init.lua`).
 - `plugins/openai-provider/` — generic OpenAI-compatible provider. The compositor uses request-scoped `<prefix>.completion.request` and `<prefix>.completion.event` messages. Configurable base URL + model. Declares `Into` against `generic-provider` types.
 - `plugins/tool-gate/` — tool advertisement aggregator + permission gate. Sources advertise via `tools.advertise`; callers invoke via `tool.invoke` with their agent's `approval_policy` (required; declared workflow actions use `action.request` instead); the gate asks the source to prepare and assess the call (`<source>.tool.prepare` / `tool.prepared`), applies the one decision table (policy, mode, assessment) in `src/policy.rs`, then forwards `<source>.tool.invoke`, asks the user, or answers with an error, and echoes `tool.result`. Its only setting is `--deny <tool>`.
@@ -47,8 +47,8 @@ Agent harness substrate. Pure string-bus engine + separate-process plugins (NCP 
 
 | Env / launcher input    | CLI flag     | Default                          | Owner / purpose                                                                                        |
 | ----------------------- | ------------ | -------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `NEFOR_CONFIG_DIR`      | `--config`   | `$XDG_CONFIG_HOME/nefor`         | Engine-selected directory containing `init.lua`                                                        |
-| `NEFOR_DATA_DIR`        | `--data-dir` | `$XDG_DATA_HOME/nefor`           | Engine-selected writable data root                                                                     |
+| `NEFOR_CONFIG_DIR`      | `--config`   | `$XDG_CONFIG_HOME/nefor`         | Wrapper-selected directory containing `init.lua`                                                       |
+| `NEFOR_DATA_DIR`        | `--data-dir` | `$XDG_DATA_HOME/nefor`           | Wrapper-selected writable data root                                                                    |
 | `NEFOR_LOG_FILE`        | `--log-file` | `$NEFOR_DATA_DIR/logs/nefor.log` | Engine aggregate log destination; non-empty `NEFOR_LOG_STDERR` takes precedence over every file choice |
 | `NEFOR_SESSIONS_DIR`    | —            | `$NEFOR_DATA_DIR/sessions`       | Example agent composition-selected session event-log and MAG root                                            |
 | `NEFOR_DEV_DIR`         | —            | (unset)                          | Example agent config: install nefor from this checkout instead of its pin                                    |
@@ -56,7 +56,7 @@ Agent harness substrate. Pure string-bus engine + separate-process plugins (NCP 
 
 The engine executes the exact commands registered by Lua. It has no plugin directory, discovery, manifest, or installation-provenance model; those are distribution concerns.
 
-If no `init.lua` is found, the engine prints a friendly error pointing at the README install section.
+If no `init.lua` is found, the wrapper prints a friendly error pointing at the README install section.
 
 ## Manifesto
 
