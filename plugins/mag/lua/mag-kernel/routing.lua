@@ -146,9 +146,9 @@ function M:publish_firing(id, activation)
   })
 end
 
--- A node's `done`: route its outputs in order; a done with a status closes
--- the firing it names and applies the status. A done from a node the runtime
--- no longer routes is ignored, each part reported.
+-- A node's `done`: route its outputs in order, close the firing it answers
+-- and apply its status. A done from a node the runtime no longer routes is
+-- ignored, each part reported.
 function M:on_done(id, done)
   local actor = self.inventory.get(id)
   if not actor or actor.state ~= "alive" then
