@@ -2488,8 +2488,7 @@ fn chat_error_body_msg(config: &Config, chat_id: &ChatId, message: String) -> Ma
 
 /// Emit a `<prefix>.chat.complete.result` body.
 ///
-/// `output` follows the `generic-provider.ProviderOut` shape (per the
-/// Schelling-point docstring on generic-provider/main.rs):
+/// `output` follows the `generic-provider.ProviderOut` shape:
 /// `{ text, tool_calls?, finish_reason?, usage?, reasoning? }`.
 ///
 /// The optional `reasoning` field carries the model's full thinking

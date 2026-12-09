@@ -11,7 +11,6 @@ Process-isolated NCP plugins. Each plugin is its own crate with a binary entry p
 - `tool-gate/` — tool advertisement + permission gate.
 - `basic-tools/` — file/image/edit/process capabilities behind the Lua-defined `read_file`, `read_image`, `write_file`, `process.exec`, `shell.script` tools.
 - `git-worktree/` — explicit Git worktree creation and reuse validation for MAG workflows.
-- `generic-provider/` — passive hub that emits provider type-registry events for graph composition.
 - `mock-plugin/` — scriptable NCP actor for integration tests.
 
 ## Authoring
