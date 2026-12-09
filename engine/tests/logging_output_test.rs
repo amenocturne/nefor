@@ -13,7 +13,7 @@ fn write_config(root: &Path) -> std::path::PathBuf {
         config.join("init.lua"),
         r#"
             nefor.log.error("runtime-error-sentinel")
-            os.exit(0)
+            nefor.engine.exit(0)
         "#,
     )
     .expect("write init.lua");

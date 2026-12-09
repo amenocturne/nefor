@@ -7,7 +7,7 @@ local json = nefor.json
 local function finish(line)
   io.stdout:write(line, "\n")
   io.stdout:flush()
-  nefor.engine.shutdown { code = 0, reason = "example startup fixture finished", grace_ms = 2000 }
+  nefor.engine.exit(0)
 end
 
 -- Wrap the native send: record the request completions the fixture expects,

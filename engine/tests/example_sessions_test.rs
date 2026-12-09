@@ -58,11 +58,11 @@ fn session_factory_keeps_roots_identity_and_flush_state_separate() {
       deliver(first, { kind = "sessions.flush_request", request_id = "first" })
       assert(sent[#sent].kind == "sessions.flush_done" and sent[#sent].error.code == "persistence_failed")
       deliver(second, { kind = "chat.input.submit", text = "retained", submission_id = "second" })
-      first.handle_shutdown()
+      require("sessions.finish")(first)
       deliver(second, { kind = "sessions.flush_request", request_id = "second" })
       assert(sent[#sent].kind == "sessions.flush_done" and sent[#sent].request_id == "second")
       assert(sent[#sent].session_id == second_id and sent[#sent].error == nil)
-      second.handle_shutdown()
+      require("sessions.finish")(second)
     "#).exec().expect("scoped sessions");
 }
 
@@ -124,7 +124,7 @@ fn session_writer_tool_confirmation_follows_real_flush_and_never_crosses_opening
       local fail_flush, fail_append, fail_observer = false, false, false
       local intercepted_flush = false
       local function wrap(fh)
-        return {
+        return setmetatable({
           write = function(_, content)
             if fail_append and content:find("append-failed", 1, true) then return nil, "injected append failure" end
             return fh:write(content)
@@ -133,12 +133,19 @@ fn session_writer_tool_confirmation_follows_real_flush_and_never_crosses_opening
             if fail_flush then intercepted_flush = true; return nil, "injected flush failure" end
             return fh:flush()
           end,
-          close = function() return fh:close() end,
-        }
+        }, { __index = function(_, key)
+          return function(_, ...) return fh[key](fh, ...) end
+        end })
       end
       io.open = function(path, mode)
         local fh, err = real_open(path, mode)
         if not fh or mode ~= "a" then return fh, err end
+        return wrap(fh)
+      end
+      local real_append = nefor.fs.open_append
+      nefor.fs.open_append = function(...)
+        local fh, err = real_append(...)
+        if not fh then return fh, err end
         return wrap(fh)
       end
       -- A reopened journal is appended through the verified handle.
@@ -190,7 +197,7 @@ fn session_writer_tool_confirmation_follows_real_flush_and_never_crosses_opening
       fail_append = true
       fact("append-failed", 8); fail_append = false
       assert(#confirmations == 3)
-      actor.handle_shutdown()
+      require("sessions.finish")(actor)
       -- Reopen with an independent, previously uninitialized recorder.
       actor = assert(factory.new { root = os.getenv("NEFOR_DATA_DIR") .. "/writer-proof",
         observe_flushed_tool_row = observe_receipt })
@@ -203,6 +210,7 @@ fn session_writer_tool_confirmation_follows_real_flush_and_never_crosses_opening
       fact("flush-failed", 10); fail_flush = false
       assert(intercepted_flush and #confirmations == 4)
       io.open = real_open
+      nefor.fs.open_append = real_append
       nefor.fs.open_verified_append = real_verified
     "#).exec().expect("same-opening writer confirmation");
 }
@@ -264,8 +272,16 @@ fn empty_handoff_flush_requires_an_active_session_and_preserves_errors() {
 
       recorder = assert(sessions.new(settings))
       assert(recorder.init())
-      recorder.handle_shutdown()
-      assert_missing(flush("inactive-after-shutdown", true))
+      require("sessions.finish")(recorder)
+      -- A sealed recorder answers nothing: the config exits next.
+      local sealed = #sent
+      recorder.receive_msg {
+        origin = "step", target = "sessions",
+        payload = nefor.json.encode { type = "event", from = "example-agent", body =
+          protocol.flush_requested { request_id = "after-seal", allow_empty_handoff = true,
+            session_id = recorder.current_id(), producer_id = recorder.producer_id() } },
+      }
+      assert(#sent == sealed)
     "#).exec().expect("empty handoff flush");
 }
 
@@ -826,7 +842,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     bus_tbl.set("on_event", on_event)?;
     nefor.set("bus", bus_tbl)?;
 
-    // events.on — no-op (handle_shutdown uses this).
+    // events.on — no-op.
     let events_tbl = lua.create_table()?;
     let events_on = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
     events_tbl.set("on", events_on)?;
@@ -1243,17 +1259,26 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
     assert_eq!(decode(lines.next().unwrap())["_session"], true);
     let rows = lines.map(decode).collect::<Vec<_>>();
     let seen = witness.lines().map(decode).collect::<Vec<_>>();
-    // Under the executor, rows appended after shutdown begins are drained to
-    // the journal by Sessions' finalization but no longer delivered to
-    // actors: the witness is a prefix, followed only by that tail.
-    assert_eq!(rows[..seen.len()], seen[..]);
-    for row in &rows[seen.len()..] {
-        let payload = row["payload"].as_str().unwrap();
-        assert!(
-            row["origin"] == "engine" || payload.contains("sessions.session_end"),
-            "unexpected row after the witness: {row}"
-        );
-    }
+    // Sessions seals the journal when it reads its own final flush request:
+    // that request is on the bus but not in the journal, and session_end is
+    // in the journal but not on the bus.
+    let (end, rows) = rows.split_last().unwrap();
+    assert!(end["payload"]
+        .as_str()
+        .unwrap()
+        .contains("sessions.session_end"));
+    let final_flush = |row: &serde_json::Value| {
+        row["target"] == "sessions"
+            && row["payload"]
+                .as_str()
+                .unwrap()
+                .contains("sessions.flush_request\"")
+    };
+    let seen = seen
+        .iter()
+        .filter(|row| !final_flush(row))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.iter().collect::<Vec<_>>(), seen);
     assert_eq!(
         rows[0]["payload"],
         r#" { "type": "event", "from": "fixture", "body": { "kind": "fixture.earliest", "id": "pre-attach" } } "#
@@ -1272,7 +1297,6 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
         "opaque before submit",
         "opaque tail",
         "wire-nonframe",
-        "sessions.session_end",
         "sessions.flush_done",
     ] {
         assert!(
@@ -1281,13 +1305,7 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
             "{required}"
         );
     }
-    assert!(rows.iter().any(|row| {
-        row["origin"] == "engine"
-            && row["payload"]
-                .as_str()
-                .unwrap()
-                .contains("engine.plugin_process_terminated")
-    }));
+    assert!(!rows.iter().any(|row| row["origin"] == "engine"));
 }
 
 #[tokio::test]
@@ -1566,7 +1584,7 @@ return function(phase, value)
       return openai(binary, p)
     end
   elseif phase == "actor-start" then
-    os.exit(0)
+    nefor.engine.exit(0); error("fixture stopped the config", 0)
   end
   return value
 end

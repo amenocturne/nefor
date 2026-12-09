@@ -5,12 +5,11 @@ local sessions_root = value.sessions_root
 local sessions = { current_id = value.current_session_id }
 local phase = value.session_id and 'cold' or 'live'
 local event = require('core.event')
-local envelope = require('core.envelope')
 local read_mag = require('libs.mag-run-result').read
 local read_action = require('libs.action-image').read
 local json = nefor.json
-local deliver, shutdown, example = nefor.engine.deliver, nefor.engine.shutdown, dispatch
-local finish
+local deliver, example = nefor.engine.deliver, dispatch
+local captured = false
 
 local function write(path, bytes, mode)
   local fh = assert(io.open(path, mode or 'wb'))
@@ -43,15 +42,6 @@ function nefor.engine.deliver(peer, payload)
   local sent = deliver(peer, payload)
   tap(peer, payload)
   return sent
-end
--- Actions deliver a native invoke with a drain registration.
-local deliver_action = nefor.engine.deliver_action
-if deliver_action then
-  function nefor.engine.deliver_action(peer, scope, payload)
-    local sent = deliver_action(peer, scope, payload)
-    tap(peer, payload)
-    return sent
-  end
 end
 
 local function assert_duplicate_request(rows, terminal, reference)
@@ -111,24 +101,18 @@ local function snapshot(log)
   write('linked-' .. phase .. '-read.json', json.encode(report))
 end
 
--- The CLI has already flushed. Capture the prefix at dispatch, then honor
--- its original shutdown; only the test runner can open the next engine.
-function nefor.engine.shutdown(opts)
-  if opts.reason == 'CLI request success' then
-    finish = opts
-    envelope.emit_as('linked-fixture', nil, { kind = 'fixture.linked_cli_flushed' })
-    return
-  end
-  return shutdown(opts)
+-- Capture the prefix when the CLI request's flush completes, before the
+-- config seals the journal and exits; only the test runner opens the next engine.
+local function cli_flushed(row)
+  local ev = row and event.decode(row)
+  return ev and ev.kind == 'sessions.flush_done' and ev.body.request_id == value.request_id
 end
 
 function dispatch(log)
   example(log)
-  if finish then
-    local opts = finish
-    finish = nil
+  if not captured and cli_flushed(log[#log]) then
+    captured = true
     snapshot(log)
-    shutdown(opts)
   end
 end
 return value

@@ -58,7 +58,7 @@ if LOCAL_HISTORY then spec.fold_before_egress = local_history.observe end
 
 local function finish(code, reason)
   io.stderr:write(reason, "\n")
-  nefor.engine.shutdown { code = code, reason = reason, grace_ms = 1000 }
+  nefor.engine.exit(code)
 end
 
 local baseline_chat

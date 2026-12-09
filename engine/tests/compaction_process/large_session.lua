@@ -90,7 +90,7 @@ function M.start(reader, resumed_sessions, resume_id)
   local function finish(result)
     local f = assert(io.open(DIR .. "/result.json", "w"))
     f:write(nefor.json.encode(result)); f:close()
-    nefor.engine.shutdown { code = 0, reason = "large session fixture complete", grace_ms = 1000 }
+    nefor.engine.exit(0)
   end
 
   if resuming then
@@ -102,7 +102,7 @@ function M.start(reader, resumed_sessions, resume_id)
       local b = e.body
       if b.kind == "chat.error.append" and not started then
         nefor.log.error("Resume before prompt: " .. b.title .. ": " .. b.message)
-        nefor.engine.shutdown { code = 1, reason = "unexpected resume diagnostic", grace_ms = 1000 }
+        io.stderr:write(tostring("unexpected resume diagnostic") .. "\n"); nefor.engine.exit(1)
       elseif b.kind == "chat.error.append" then
         diagnostic = b.message
       elseif b.kind == "agentic_loop.ready" and not started then
@@ -179,7 +179,7 @@ function M.start(reader, resumed_sessions, resume_id)
         and entry.origin == "step" and entry.target == "nefor-tui" and not entry.historical then
       -- Actor handlers catch Lua errors. Fail the actual process, not only
       -- this callback, if the retired engine receipt becomes live again.
-      nefor.engine.shutdown { code = 1, reason = "duplicate loop compaction success receipt", grace_ms = 1000 }
+      io.stderr:write(tostring("duplicate loop compaction success receipt") .. "\n"); nefor.engine.exit(1)
     elseif b.kind == "agentic_loop.request_completed" then
       assert(b.status == "success" and b.answer == "mock answer", nefor.json.encode(b))
       if b.request_id == "initial" then
@@ -192,7 +192,7 @@ function M.start(reader, resumed_sessions, resume_id)
         f:write(nefor.json.encode { conversation_id = conversation_id, session_id = session_id,
           compaction_id = committed, continued_turn = continued })
         f:close()
-        nefor.engine.shutdown { code = 0, reason = "large session continued", grace_ms = 1000 }
+        nefor.engine.exit(0)
       end
     end
   end }

@@ -43,7 +43,7 @@ return function(session, roots, gate, backend, trace_native_writes)
     elseif b.kind == 'chat.tool.permission_request' or b.kind == 'actor.handler_failed' then
       witness { kind = b.kind }
     elseif b.kind == 'containment.drained' then
-      nefor.engine.shutdown { code = 0, reason = 'containment fixture complete', grace_ms = 200 }
+      nefor.engine.exit(0)
     end
   end)
 end

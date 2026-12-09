@@ -84,7 +84,7 @@ local function inspect(log)
         checkpoints = checkpoints })))
       assert(out:close())
       asked = false
-      nefor.engine.shutdown { code = 0, reason = 'instruction observation complete', grace_ms = 100 }
+      nefor.engine.exit(0)
       return
     end
   end

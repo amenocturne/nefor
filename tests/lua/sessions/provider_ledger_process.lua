@@ -98,7 +98,7 @@ actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
     out:write(nefor.json.encode({ session_id = sessions.current_id(), producer_id = sessions.producer_id(),
       query_id = query_id, direct = provider._internals.usage_value(usage_id), reported = body.values }))
     out:close()
-    nefor.engine.shutdown { code = 0, reason = 'ledger observation complete', grace_ms = 100 }
+    nefor.engine.exit(0)
   end
 end }
 actor.install()

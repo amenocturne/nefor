@@ -40,8 +40,8 @@ return function(case, session, roots, gate, backend, agentic_loop)
       or (case == "result-first" and b.kind == "tool.result" and env.from == backend and popup and b.id == popup.id)
   end
   local function stop()
-    nefor.engine.deliver(lost, nefor.json.encode { type = "system", from = "engine", ts = nefor.engine.now(),
-      body = { kind = "shutdown", reason = "example agent loss regression", grace_ms = 100 } })
+    -- The lost peer ends at EOF on its stdin.
+    nefor.engine.close_input(lost)
   end
   local function witness(body)
     local f = assert(io.open("file-loss-trace.jsonl", "a"))
@@ -122,7 +122,7 @@ return function(case, session, roots, gate, backend, agentic_loop)
       witness(b)
     end
     if b.kind == "fixture.loss_drained" then
-      nefor.engine.shutdown { code = 0, reason = "example agent loss fixture complete", grace_ms = 200 }
+      nefor.engine.exit(0)
     elseif not drain_requested and terminal and (case ~= "loss-first" or drained)
         and (case ~= "verdict-first" or gate_failed) and (case ~= "result-first" or unrelated_failed) then
       -- Let the actor's settlement or failure report reach the observer before shutdown.

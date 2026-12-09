@@ -2594,7 +2594,7 @@ do
   fresh()
   owning_session = sessions.current_id()
   local stale_mag = invocation(owning_session, "lead", "r-stale/cap-1")
-  sessions.handle_shutdown()
+  dofile(_repo_root .. "/tests/lua/sessions/finish.lua")(sessions)
   fresh()
   _test.calls_clear()
   invoke_tool_with_metadata("stale-mag", "mag-apply", {

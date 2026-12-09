@@ -4715,7 +4715,7 @@ return function(phase, value)
             if {case:?} == 'native-result-withheld' and b.kind == 'basic-tools.write.result' then
               -- Fault injection at authenticated native ingress, before the stock consumer.
               -- Do not translate, publish, or synthesize the missing result.
-              nefor.engine.shutdown {{ code = 0, reason = 'native prepared result withheld', grace_ms = 200 }}
+              nefor.engine.exit(0)
             else
               native_ingress {{ env }}
             end

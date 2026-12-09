@@ -225,10 +225,10 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
     native_results = native_results + 1
     finish_cancel()
   elseif b.kind == "test.finish" then
-    nefor.engine.shutdown { code = 0, reason = "approval-order fixture complete", grace_ms = 100 }
+    nefor.engine.exit(0)
   elseif b.kind == "actor.handler_failed" or b.kind == "mag.error" then
     witness(b)
-    nefor.engine.shutdown { code = 1, reason = "approval-order fixture failed", grace_ms = 100 }
+    io.stderr:write(tostring("approval-order fixture failed") .. "\n"); nefor.engine.exit(1)
   end
   if ready and registered and mode_ready and not started then
     started = true

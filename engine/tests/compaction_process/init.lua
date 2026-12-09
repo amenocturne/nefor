@@ -113,12 +113,12 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
       return
     end
     local out=assert(io.open(DIR.."/result.json","w")); out:write(nefor.json.encode{events=events,result=b}); out:close()
-    nefor.engine.shutdown{code=0,reason="compaction acceptance complete",grace_ms=1000}
+    nefor.engine.exit(0)
   elseif b.kind=="test.replay.done" then
     local context=assert(service:reader():context(replay_conversation,{provider="gpt",model="gpt-test"}))
     assert(context.compaction and context.policy_state.epoch_id==context.compaction.request_id)
     assert(context.pending_compaction==nil)
     local out=assert(io.open(DIR.."/result.json","w")); out:write(nefor.json.encode{events=events,result=saved_result,replayed_context=context}); out:close()
-    nefor.engine.shutdown{code=0,reason="compaction replay complete",grace_ms=1000}
+    nefor.engine.exit(0)
   end
 end}

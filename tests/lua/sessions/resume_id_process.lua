@@ -81,9 +81,9 @@ runtime.spawn {
       local witness = assert(io.open(nefor.fs.data_root() .. "/openings", "a"))
       assert(witness:write("complete\n"))
       assert(witness:close())
-      nefor.engine.shutdown { code = 0, reason = "resume fixture complete", grace_ms = 100 }
+      nefor.engine.exit(0)
     elseif kind == "actor.handler_failed" or kind == protocol.transition_failed.kind then
-      nefor.engine.shutdown { code = 1, reason = body.message, grace_ms = 100 }
+      io.stderr:write(tostring(body.message) .. "\n"); nefor.engine.exit(1)
     end
   end,
 }

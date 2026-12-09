@@ -4,8 +4,7 @@ local runtime = require("core.actor")
 local emit = require("core.envelope").emit_as
 local protocol = require("nefor.session_protocol")
 local data = nefor.fs.data_root()
--- Sessions authors its own end row at the shutdown cutoff, as the example config does.
-local sessions = assert(require("libs.sessions").new { root = data .. "/sessions", finalize_on_private_shutdown = true })
+local sessions = assert(require("libs.sessions").new { root = data .. "/sessions" })
 local ncp = require("core.ncp")
 ncp.set_protocol_name("fixture-config")
 local opened_id
@@ -70,11 +69,15 @@ runtime.spawn {
       local text = assert(file:read("*a"))
       assert(file:close())
       assert(text:find("first%-input") and text:find("fixture%.earliest"))
-      -- Deliberately append a final opaque row after flush and before shutdown.
+      -- Deliberately append a final opaque row after flush and before sealing.
       nefor.engine.send("opaque tail")
-      nefor.engine.shutdown { code = 0, reason = "fixture complete", grace_ms = 100 }
+      -- Sessions writes session_end after everything before its final flush.
+      sessions.finish_after_flush(function(ok, err)
+        if not ok then io.stderr:write(tostring(err) .. "\n") end
+        nefor.engine.exit(ok and 0 or 1)
+      end)
     elseif event.kind == "actor.handler_failed" then
-      nefor.engine.shutdown { code = 1, reason = event.body.message, grace_ms = 100 }
+      io.stderr:write(tostring(event.body.message) .. "\n"); nefor.engine.exit(1)
     end
     if submitted and publisher_checked then
       submitted = false

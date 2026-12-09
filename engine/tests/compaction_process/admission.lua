@@ -85,7 +85,7 @@ local function image_admission(reader, sessions)
       local f = assert(io.open(DIR .. "/result.json", "w"))
       f:write(nefor.json.encode { session_id = session_id, canonical = canonical, settlement = settlement,
         completion = completion or 0 }); f:close()
-      nefor.engine.shutdown { code = 0, reason = "image admission fixture complete", grace_ms = 1000 }
+      nefor.engine.exit(0)
     end
     if ready and provider_ready and not requested then
       local runtime = require("libs.conversation-manager.runtime")
@@ -179,7 +179,7 @@ return function(service)
   local function finish(diagnostic, code)
     local f = assert(io.open(DIR .. "/result.json", "w"))
     f:write(nefor.json.encode { case = CASE, diagnostic = diagnostic, code = code }); f:close()
-    nefor.engine.shutdown { code = 0, reason = "conversation admission fixture complete", grace_ms = 1000 }
+    nefor.engine.exit(0)
   end
 
   local broker, facet
@@ -326,7 +326,7 @@ return function(service)
       local reason = "duplicate loop compaction receipt " .. b.kind
       local f = assert(io.open(DIR .. "/result.json", "w"))
       f:write(nefor.json.encode { case = reason, diagnostic = reason, code = reason }); f:close()
-      nefor.engine.shutdown { code = 1, reason = reason, grace_ms = 1000 }
+      io.stderr:write(tostring(reason) .. "\n"); nefor.engine.exit(1)
     end
   end }
   sessions.init()

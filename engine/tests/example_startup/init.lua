@@ -21,7 +21,7 @@ if fixture == "shared-model-default" then
     return { new = function(options)
       assert(options.model == "fixture-stock-model", options.model)
       print("fixture: engine selected authored stock model")
-      os.exit(0)
+      nefor.engine.exit(0); error("fixture stopped the config", 0)
     end }
   end
 end
@@ -74,7 +74,7 @@ if fixture == "provider-retry" then
     end
     assert(seen == 2 and #commands == 3, "expected openrouter, ollama and chatgpt commands")
     print("fixture: provider commands share one retry policy")
-    os.exit(0)
+    nefor.engine.exit(0); error("fixture stopped the config", 0)
   end
 end
 if fixture == "missing-cli-resume" then

@@ -56,7 +56,7 @@ local terminals = {}
 local function check(ok, message)
   if ok then return end
   io.stderr:write(message .. "\n")
-  nefor.engine.shutdown { code = 1, reason = message, grace_ms = 100 }
+  nefor.engine.exit(1)
 end
 
 -- A late-ready backend must catch up on discovery, never on this old command.
@@ -94,7 +94,7 @@ runtime.spawn {
         check(losses == 1 and advertised == 1, "duplicate loss or discovery")
         check(body.error:find("not ready", 1, true), "backend still accepts actions after loss")
         print("action broker fixture complete")
-        nefor.engine.shutdown { code = 0, reason = "complete", grace_ms = 100 }
+        nefor.engine.exit(0)
       end
     elseif kind == "actor.handler_failed" or kind == "sessions.transition_failed" then
       check(false, body.message)

@@ -40,7 +40,7 @@ nefor.bus.on_event(protocol.flush_done.kind, function(entry)
   local proof = assert(io.open(data .. "/flush-proof", "w"))
   assert(proof:write(mode))
   assert(proof:close())
-  nefor.engine.shutdown { code = 0, reason = "fixture complete", grace_ms = 100 }
+  nefor.engine.exit(0)
 end)
 if targeted then
   nefor.plugins.spawn { name = "idle", command = { "/bin/cat" } }

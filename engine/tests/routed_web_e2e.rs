@@ -149,7 +149,7 @@ actor.spawn({{
       local file = assert(io.open("{result_path}", "w"))
       file:write(nefor.json.encode(artifact))
       file:close()
-      nefor.engine.shutdown {{ code = 0, reason = "routed web e2e complete", grace_ms = 1000 }}
+      nefor.engine.exit(0)
     end
   end,
 }})

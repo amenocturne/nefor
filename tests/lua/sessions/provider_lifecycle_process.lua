@@ -74,7 +74,7 @@ nefor.bus.on_event("conversation.compaction.prepared", function(entry)
   assert(body.request_id == "waiting" and body.outcome.kind == "Error"
     and body.outcome.error.code == "compaction_session_changed")
   print("fixture: matched start settled preparation")
-  nefor.engine.shutdown { code = 0, reason = "fixture complete", grace_ms = 100 }
+  nefor.engine.exit(0)
 end)
 if attaching then
   offer_preparation()

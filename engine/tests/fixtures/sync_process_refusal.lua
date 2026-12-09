@@ -50,5 +50,5 @@ function invoke_from_plugin_batch()
   started = true
   exercise('live')
   rejected(refuse, 'must opt in during config boot')
-  nefor.engine.shutdown { code = 0, reason = 'sync process fixture', grace_ms = 1000 }
+  nefor.engine.exit(0)
 end

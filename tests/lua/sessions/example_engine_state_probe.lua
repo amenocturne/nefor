@@ -205,7 +205,7 @@ finish_observation = function()
     emit('fixture', nil, { kind = 'fixture.owners_observed' })
     return
   end
-  nefor.engine.shutdown { code = 0, reason = 'passive actor observation complete', grace_ms = 100 }
+  nefor.engine.exit(0)
 end
 
 if compact_live then
@@ -227,7 +227,7 @@ if compact_live then
       emit('cli', nil, chat.submitted { text = opts.prompt, submission_id = seed_id })
     end
     readiness.on_error = function(message)
-      nefor.engine.shutdown { code = 1, reason = message, grace_ms = 100 }
+      io.stderr:write(tostring(message) .. "\n"); nefor.engine.exit(1)
     end
     require('libs.startup-readiness').wait(readiness)
     return seed_id
@@ -271,7 +271,7 @@ nefor.bus.on_event('*', function(row)
   end
   if rewind and b.request_id == 'fixture.rewind' and decoded.decoded.from == 'conversation-manager' then
     if b.kind == conversation_protocol.rewind_rejected.kind then
-      nefor.engine.shutdown { code = 1, reason = 'fixture rewind rejected: ' .. tostring(b.code), grace_ms = 100 }
+      io.stderr:write(tostring('fixture rewind rejected: ' .. tostring(b.code)) .. "\n"); nefor.engine.exit(1)
     elseif b.kind == conversation_protocol.rewind_committed.kind then
       rewind_sequence = assert(b.sequence)
       nefor.engine.defer(function() query_context('fixture.rewound-context') end)
@@ -279,7 +279,7 @@ nefor.bus.on_event('*', function(row)
   elseif rewind and b.kind == sessions.flush_done.kind and b.request_id == 'fixture.rewind.flush'
       and decoded.decoded.from == 'sessions' and b.producer_id == actors.sessions.producer_id()
       and b.session_id == opening.session_id then
-    nefor.engine.shutdown { code = b.error and 1 or 0, reason = b.error and b.error.message or 'fixture rewind flushed', grace_ms = 100 }
+    io.stderr:write(tostring(b.error and b.error.message or 'fixture rewind flushed') .. "\n"); nefor.engine.exit(b.error and 1 or 0)
   end
   if b.kind == tool_protocol.registered.kind and decoded.decoded.from == 'tool-gate' then
     registrations = {}
@@ -313,7 +313,7 @@ nefor.bus.on_event('*', function(row)
     if fact and fact.kind == 'context_compaction_requested' then
       accepted_id = fact.request_id
     elseif fact and fact.kind == 'context_compaction_failed' then
-      nefor.engine.shutdown { code = 1, reason = nefor.json.encode(fact.error), grace_ms = 100 }
+      io.stderr:write(tostring(nefor.json.encode(fact.error)) .. "\n"); nefor.engine.exit(1)
     elseif fact and fact.kind == 'context_compaction_completed' then
       assert(accepted_id and fact.request_id == accepted_id)
       compaction_sequence = assert(fact.sequence)
@@ -327,11 +327,11 @@ nefor.bus.on_event('*', function(row)
       assert(b.status == 'success' and compaction_sequence, nefor.json.encode(b))
       tail_settled = true
     elseif b.kind == chat.compaction_failed.kind then
-      nefor.engine.shutdown { code = 1, reason = tostring(b.message), grace_ms = 100 }
+      io.stderr:write(tostring(tostring(b.message)) .. "\n"); nefor.engine.exit(1)
     elseif b.kind == sessions.flush_done.kind and b.request_id == 'fixture.compact.flush'
         and sender == 'sessions' and b.producer_id == actors.sessions.producer_id()
         and b.session_id == actors.sessions.current_id() then
-      nefor.engine.shutdown { code = b.error and 1 or 0, reason = b.error and b.error.message or 'checkpoint flushed', grace_ms = 100 }
+      io.stderr:write(tostring(b.error and b.error.message or 'checkpoint flushed') .. "\n"); nefor.engine.exit(b.error and 1 or 0)
     end
   end
   if b.kind == loop_protocol.request_completed.kind then

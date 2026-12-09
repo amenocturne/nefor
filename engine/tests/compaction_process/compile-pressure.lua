@@ -8,7 +8,7 @@ local assistant_id
 local function finish(result, code)
   local f = assert(io.open(DIR.."/result.json", "w"))
   f:write(nefor.json.encode{events=events,result=result}); f:close()
-  nefor.engine.shutdown{code=code,reason="compile pressure fixture complete",grace_ms=1000}
+  io.stderr:write(tostring("compile pressure fixture complete") .. "\n"); nefor.engine.exit(code)
 end
 
 actor.spawn{name="test-driver",receive_msg=function(entry)

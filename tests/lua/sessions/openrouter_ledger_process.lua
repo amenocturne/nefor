@@ -125,7 +125,7 @@ actor.spawn { name = source, receive_msg = function(entry)
     assert(out:write(nefor.json.encode { session_id = sessions.current_id(), producer_id = producer_id,
       query_id = query_id, values = snapshot }))
     assert(out:close())
-    nefor.engine.shutdown { code = 0, reason = 'configured OpenRouter observation flushed', grace_ms = 100 }
+    nefor.engine.exit(0)
   end
 end }
 actor.install()

@@ -51,7 +51,7 @@ local function control(constructor, starting)
 end
 local function finish(code, reason)
   io.stderr:write(reason, '\n')
-  nefor.engine.shutdown { code = code, reason = reason, grace_ms = 1000 }
+  nefor.engine.exit(code)
 end
 local observed = assert(io.open(TRACE, 'w'))
 local ready, launched = {}, false

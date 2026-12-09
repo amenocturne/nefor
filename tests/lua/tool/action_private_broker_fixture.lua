@@ -21,7 +21,7 @@ function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payl
 local function check(ok, message)
   if ok then return end
   io.stderr:write(message .. "\n")
-  nefor.engine.shutdown { code = 1, reason = message, grace_ms = 100 }
+  nefor.engine.exit(1)
   error(message)
 end
 local actions = require("libs.actions.actor").new { name = "actions", on_loss = function() check(false, "unexpected action loss") end }
@@ -96,7 +96,7 @@ runtime.spawn {
     end
     if terminals == 2 and fence then
       print("private action broker fixture complete")
-      nefor.engine.shutdown { code = 0, reason = "complete", grace_ms = 100 }
+      nefor.engine.exit(0)
     end
   end,
 }

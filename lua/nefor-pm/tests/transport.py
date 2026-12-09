@@ -82,7 +82,7 @@ print("external transport passed")
 function dispatch(_) end
 -- The ordered log is not live while the config loads, so end the run after boot.
 nefor.engine.defer(function()
-  nefor.engine.shutdown {{ code = 0, reason = "transport check done", grace_ms = 1000 }}
+  nefor.engine.exit(0)
 end)
 """)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)

@@ -13,7 +13,7 @@ local finished, failed
 local function check(ok, message)
   if ok then return end
   io.stderr:write(message .. "\n")
-  if not failed then nefor.engine.shutdown { code = 1, reason = message, grace_ms = 100 } end
+  if not failed then nefor.engine.exit(1) end
   failed = true
 end
 local actions = require("libs.actions.actor").new {
@@ -102,7 +102,7 @@ runtime.spawn {
       if failed then return end
       finished = true
       print("action requester loss fixture complete")
-      nefor.engine.shutdown { code = 0, reason = "complete", grace_ms = 100 }
+      nefor.engine.exit(0)
     elseif kind == "actor.handler_failed" then
       check(false, body.message)
     end

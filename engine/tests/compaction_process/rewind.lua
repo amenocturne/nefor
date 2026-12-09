@@ -44,7 +44,7 @@ end
 local function finish(result)
   local file = assert(io.open(DIR .. "/result.json", "w"))
   assert(file:write(json.encode(result))); assert(file:close())
-  nefor.engine.shutdown { code = 0, grace_ms = 1000, reason = "rewind fixture complete" }
+  nefor.engine.exit(0)
 end
 
 local large_count = 18
@@ -153,6 +153,6 @@ local function observe(entry)
 end
 actor.spawn { name = "rewind-fixture", receive_msg = function(entry)
   local ok, err = pcall(observe, entry)
-  if not ok then nefor.engine.shutdown { code = 1, grace_ms = 1000, reason = tostring(err) }; error(err) end
+  if not ok then io.stderr:write(tostring(tostring(err)) .. "\n"); nefor.engine.exit(1); error(err) end
 end }
 
