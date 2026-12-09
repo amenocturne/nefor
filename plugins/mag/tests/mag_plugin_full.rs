@@ -66,17 +66,32 @@ pub mod kernel {
             path
         }
 
-        fn shipped_host() -> LuaHost {
+        /// A shipped kernel whose data root (output drafts and the like) is
+        /// a temporary directory that lives as long as the host.
+        struct ShippedHost {
+            host: LuaHost,
+            _data: tempfile::TempDir,
+        }
+
+        impl std::ops::Deref for ShippedHost {
+            type Target = LuaHost;
+            fn deref(&self) -> &LuaHost {
+                &self.host
+            }
+        }
+
+        fn shipped_host() -> ShippedHost {
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let data = tempfile::tempdir().unwrap();
             let host = LuaHost::load_kernel(
                 &manifest.join("lua/mag-kernel/init.lua"),
                 &[manifest.join("../../lua")],
-                manifest.display().to_string(),
+                data.path().display().to_string(),
                 None,
             )
             .expect("load shipped kernel");
             crate::canonical_conversation::install(&host.lua);
-            host
+            ShippedHost { host, _data: data }
         }
 
         #[test]
