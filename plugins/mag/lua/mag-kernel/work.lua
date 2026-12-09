@@ -11,10 +11,9 @@
 --                    signal(id, name, msg)   e.g. steer
 --   host → runtime   done(id, done)          outputs and a status
 --
--- A `done` carries the outputs a node produced and, when they answer a
--- firing, that firing's id and its status: "ok" or "failed". Returning the
--- output is what ends a firing. Outputs are routed by the runtime after the
--- call into the node returns.
+-- A `done` carries output a node produced for a firing (its id), and the
+-- firing's status when the done closes it: "ok" or "failed". A firing's output
+-- may arrive in parts, each routed as it comes; the status ends the firing.
 
 -- Values that travel through the graph sometimes carry a way back to the node
 -- that produced them (a tool batch that is discarded, a deferred reply that is
@@ -151,55 +150,39 @@ local function take_open(self, id, firing_id)
   return nil
 end
 
-local function flush(self, id, segment)
-  self.runtime_done(id, segment)
+local function peek_open(self, id)
+  local open = self.open_firings[id]
+  return open and open[1] or nil
 end
 
--- Run `call` as one call into node `id`. Everything the node emits during
--- the call is collected and handed to the runtime as `done` messages once
--- the call returns. `firing_id` names the firing when the call is a `fire`.
+-- Run `call` as one call into node `id`. `firing_id` names the firing when
+-- the call is a `fire`. Each part of the node's output reaches the runtime as
+-- soon as the node produces it, so the node sees the graph react to one part
+-- before it produces the next; the firing closes when the call returns, or
+-- later when the node answers.
 function M:collect(id, firing_id, call)
   local frames = self.frames[id]
   if frames == nil then frames = {}; self.frames[id] = frames end
-  local frame = { firing_id = firing_id, segments = {}, current = { outputs = {} } }
+  local frame = { firing_id = firing_id, produced = false }
   frames[#frames + 1] = frame
   local ok, completion = pcall(call)
   frames[#frames] = nil
   if #frames == 0 then self.frames[id] = nil end
   if not ok then error(completion, 0) end
-  local trailing = frame.current
-  if firing_id ~= nil then
-    local status = nil
-    if completion == nil or completion == "ok" then
-      status = "ok"
-    elseif type(completion) == "table" and completion.status ~= "pending" then
-      status = completion.status == "failed" and "failed" or "ok"
-    end
-    if status ~= nil and take_open(self, id, firing_id) then
-      trailing.firing_id, trailing.status = firing_id, status
-      if type(completion) == "table" then trailing.failure, trailing.value = completion.failure, completion.value end
-    elseif status == "failed" then
-      trailing.status, trailing.failure, trailing.value = "failed", completion.failure, completion.value
-    end
-  else
-    -- A reply or observation answers the node's oldest open firing when it
-    -- reports a status or produces output.
-    local status = nil
-    if completion == "ok" then
-      status = "ok"
-    elseif type(completion) == "table" and completion.status ~= "pending" then
-      status = completion.status == "failed" and "failed" or "ok"
-    elseif #trailing.outputs > 0 then
-      status = "ok"
-    end
-    if status ~= nil then
-      trailing.firing_id = take_open(self, id)
-      trailing.status = (trailing.firing_id or status == "failed") and status or nil
-      if type(completion) == "table" then trailing.failure, trailing.value = completion.failure, completion.value end
-    end
+  local status = nil
+  if completion == "ok" or (completion == nil and firing_id ~= nil) then
+    status = "ok"
+  elseif type(completion) == "table" and completion.status ~= "pending" then
+    status = completion.status == "failed" and "failed" or "ok"
+  elseif firing_id == nil and frame.produced then
+    status = "ok"
   end
-  for _, segment in ipairs(frame.segments) do flush(self, id, segment) end
-  if #trailing.outputs > 0 or trailing.status ~= nil then flush(self, id, trailing) end
+  if status == nil then return end
+  local closed = take_open(self, id, firing_id)
+  local done = { outputs = {}, firing_id = closed }
+  if closed ~= nil or status == "failed" then done.status = status end
+  if type(completion) == "table" then done.failure, done.value = completion.failure, completion.value end
+  if done.status ~= nil then self.runtime_done(id, done) end
 end
 
 local function top_frame(self, id)
@@ -211,18 +194,11 @@ end
 -- with no firing left open still reaches the runtime: it must fail the run.
 function M:status(id, status, failure, value)
   local frame = top_frame(self, id)
+  if frame then frame.produced = false end
   local firing_id = take_open(self, id)
-  local segment = frame and frame.current or { outputs = {} }
-  if firing_id == nil and status ~= "failed" then
-    status = nil
-  end
-  segment.firing_id, segment.status, segment.failure, segment.value = firing_id, status, failure, value
-  if frame then
-    frame.segments[#frame.segments + 1] = segment
-    frame.current = { outputs = {} }
-  elseif #segment.outputs > 0 or status ~= nil then
-    flush(self, id, segment)
-  end
+  if firing_id == nil and status ~= "failed" then return end
+  self.runtime_done(id, { outputs = {}, firing_id = firing_id, status = status,
+    failure = failure, value = value })
 end
 
 function M:output(id, message, observation, discard_tool_batch, reject_deferred)
@@ -234,11 +210,11 @@ function M:output(id, message, observation, discard_tool_batch, reject_deferred)
   }
   local frame = top_frame(self, id)
   if frame then
-    local outputs = frame.current.outputs
-    outputs[#outputs + 1] = output
+    frame.produced = true
+    self.runtime_done(id, { outputs = { output }, firing_id = frame.firing_id or peek_open(self, id) })
   else
     local firing_id = take_open(self, id)
-    flush(self, id, { outputs = { output }, firing_id = firing_id, status = firing_id and "ok" or nil })
+    self.runtime_done(id, { outputs = { output }, firing_id = firing_id, status = firing_id and "ok" or nil })
   end
 end
 

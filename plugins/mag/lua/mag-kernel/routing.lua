@@ -146,8 +146,9 @@ function M:publish_firing(id, activation)
   })
 end
 
--- A node's `done`: route its outputs in order, then apply its status. A done
--- from a node the runtime no longer routes is ignored, each part reported.
+-- A node's `done`: route its outputs in order; a done with a status closes
+-- the firing it names and applies the status. A done from a node the runtime
+-- no longer routes is ignored, each part reported.
 function M:on_done(id, done)
   local actor = self.inventory.get(id)
   if not actor or actor.state ~= "alive" then
@@ -176,7 +177,7 @@ function M:on_done(id, done)
     fields.discard_tool_batch = output.discard_tool_batch
     self:route_output(id, kind, message, fields, output.reject_deferred)
   end
-  if done.firing_id ~= nil then self:close_firing(id, done.firing_id) end
+  if done.firing_id ~= nil and done.status ~= nil then self:close_firing(id, done.firing_id) end
   if done.status ~= nil then
     self:apply_completion(id, { status = done.status, failure = done.failure, value = done.value })
   end

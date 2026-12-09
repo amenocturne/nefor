@@ -1,17 +1,5 @@
 local graph_protocol = require("nefor.graph_protocol")
 local run_result = require("libs.mag-run-result")
-local compaction_broker = require("compaction-broker")
-local feedback_persistence = require("feedback-persistence")
-local feedback_acceptance = require("feedback-acceptance")
-local new_writer_cohort = require("feedback-writer-cohort")
-local current_writer_opening
-local feedback_bank = require("feedback-slots").new(
-  function(scope, ordinal, captured) return scope.write_feedback_snapshot(captured, ordinal) end)
--- A standalone kernel still uses eager persistence: without a valid stock
--- writer opening and exclusive stock route there is no deferred snapshot.
-local sidecar_setting = os.getenv("NEFOR_DEFER_STOCK_TOOL_FEEDBACK")
-local defer_stock_feedback = sidecar_setting == nil or sidecar_setting == "1"
-local compaction_policy = require("nefor.compaction_policy")
 -- plugins/mag/lua/mag-kernel/init.lua — MAG actor-kernel entry.
 --
 -- Loaded by the `mag` plugin's embedded Lua VM at startup. This module is
@@ -35,6 +23,7 @@ local inventory = require("inventory")
 local Registry = require("registry")
 local routing = require("routing")
 local Work = require("work")
+local WorkRun = require("work-run")
 local observer = require("observer")
 local plain_data = require("plain-data")
 local operations = require("operations")
@@ -125,6 +114,12 @@ nefor.log("mag-kernel loading")
 
 local registry = build_registry()
 
+local builtin_factories = {}
+for _, name in ipairs({ "source", "host-port", "dynamic-each", "dynamic-index", "dynamic-output" }) do
+  builtin_factories[name] = true
+  builtin_factories["nefor.factory." .. name] = true
+end
+
 -- ── run contexts ────────────────────────────────────────────────────────────
 --
 -- runs: run_id → context. Each context is a complete kernel-in-miniature:
@@ -148,76 +143,6 @@ local registry = build_registry()
 local runs = {}
 local run_seq = 0
 
-local function has_model_context(factory)
-  return factory == "nefor.factory.llm" or factory == "llm"
-      or factory == "nefor.factory.model-turn" or factory == "model-turn"
-      or factory == "nefor.factory.model-prompt" or factory == "model-prompt"
-      or factory == "nefor.factory.structured-output" or factory == "structured-output"
-      or factory == "nefor.factory.structured-turn" or factory == "structured-turn"
-      or factory == "nefor.factory.structured-prompt" or factory == "structured-prompt"
-      or factory == "nefor.factory.run-tool" or factory == "run-tool"
-end
-
-local function lower_reasoning_effort(value)
-  if value == nil then return nil end
-  if type(value) == "string" then
-    if value == "" then return nil, "reasoning_effort must be a non-empty string when present" end
-    return value
-  end
-  if type(value) ~= "table" or type(value.present) ~= "boolean"
-      or type(value.value) ~= "string" then
-    return nil, "reasoning_effort must be a string or { present = Bool, value = String }"
-  end
-  local fields = 0
-  for key in pairs(value) do
-    if key ~= "present" and key ~= "value" then
-      return nil, "reasoning_effort record has unknown field " .. tostring(key)
-    end
-    fields = fields + 1
-  end
-  if fields ~= 2 then
-    return nil, "reasoning_effort record must contain exactly present and value"
-  end
-  if value.present then
-    if value.value == "" then
-      return nil, "reasoning_effort present=true requires a non-empty value"
-    end
-    return value.value
-  end
-  if value.value ~= "" then
-    return nil, "reasoning_effort present=false requires an empty value"
-  end
-  return nil
-end
-
-local function lower_model_profile(value)
-  if value == nil then return nil end
-  if type(value) ~= "table" or type(value.present) ~= "boolean"
-      or type(value.value) ~= "string" then
-    return nil, "model_profile must be { present = Bool, value = String }"
-  end
-  local fields = 0
-  for key in pairs(value) do
-    if key ~= "present" and key ~= "value" then
-      return nil, "model_profile record has unknown field " .. tostring(key)
-    end
-    fields = fields + 1
-  end
-  if fields ~= 2 then
-    return nil, "model_profile record must contain exactly present and value"
-  end
-  if value.present then
-    if value.value == "" then
-      return nil, "model_profile present=true requires a non-empty value"
-    end
-    return value.value
-  end
-  if value.value ~= "" then
-    return nil, "model_profile present=false requires an empty value"
-  end
-  return nil
-end
-
 -- Build one run context. `meta` carries the host-provided run identity
 -- (run_id/parent_run_id/run_name/session_id/model_snapshot) — injected, never ambient
 -- (docs/ir.md).
@@ -236,12 +161,6 @@ local function new_run_context(meta)
     run_name = meta.run_name,
     session_id = meta.session_id,
     principal = meta.principal,
-    model_snapshot = type(meta.model_snapshot) == "table"
-      and plain_data.copy(meta.model_snapshot) or nil,
-    conversation_id = meta.conversation_id
-      or (tostring(meta.session_id or "sessionless") .. "/" .. tostring(meta.run_id)),
-    actor_conversations = {},
-    conversation_peers = {},
     last_output_path = nil,
     last_output_ordinal = 0,
     run_complete = nil,
@@ -326,47 +245,6 @@ local function new_run_context(meta)
     return persist_captured_output(capture_output(node_id, output, arrival_ordinal), arrival_ordinal)
   end
 
-  local feedback_arrivals, feedback_writes = {}, {}
-  local cohort_by_event = {}
-  ctx.writer_receipt = function(body)
-    local cohort = cohort_by_event[body.event_id]
-    if cohort then cohort.written(body.event_id, body.sequence, body.opening_id) end
-  end
-  ctx.revoke_writer_opening = function()
-    local pending = {}
-    for _, cohort in pairs(cohort_by_event) do pending[cohort] = true end
-    for cohort in pairs(pending) do cohort.revoke() end
-  end
-  local function artifact_outcome(ordinal, status, artifact)
-    local arrival_id = feedback_arrivals[ordinal]
-    if not arrival_id then return end
-    feedback_arrivals[ordinal] = nil
-    emit_event(graph_protocol.arrival_artifact {
-      arrival_id = arrival_id, ordinal = ordinal, status = status,
-      output_path = artifact and artifact.output_path or nil,
-      output_relpath = artifact and artifact.output_relpath or nil,
-    })
-  end
-  ctx.write_feedback_snapshot = function(captured, ordinal)
-    local artifact, reason = persist_captured_output(captured, ordinal, true)
-    if artifact then artifact_outcome(ordinal, "written", artifact); return "written", artifact end
-    if reason == "already_exists" then artifact_outcome(ordinal, "collision"); return "terminal", "collision" end
-    return "retry", reason or "write_failed"
-  end
-  ctx.pump_feedback = function()
-    local pending = feedback_writes
-    feedback_writes = {}
-    for _, handle in ipairs(pending) do feedback_bank.fallback(ctx, handle) end
-    return #pending > 0
-  end
-  ctx.flush_feedback = function(final)
-    feedback_writes = {}
-    local failures = feedback_bank.drain(ctx)
-    if final then
-      for ordinal in pairs(feedback_arrivals) do artifact_outcome(ordinal, "failed") end
-    end
-    if failures and #failures > 0 then log.warn("some original feedback artifacts could not be written") end
-  end
   -- The sole terminal linearization point. Persistence and completion become
   -- visible together, and the accepted value remains latched after host take.
   local function publish_completion(settlement)
@@ -467,89 +345,12 @@ local function new_run_context(meta)
   -- modification instead of warn-dropping at delivery.
   local inv = inventory.new({ log = log, registry = registry })
 
-  -- Capability correlation ids are minted scope-prefixed (`r3/cap-7`) so two
-  -- concurrent runs' requests stay distinct on the shared bus and an inbound
-  -- tool.result dispatches to exactly one context (bus_response below tries
-  -- each run; unique ids make at most one claim it).
-  local cap_seq = 0
   local collection_seq = 0
   local function next_collection_seq()
     collection_seq = collection_seq + 1
     return collection_seq
   end
   local topo
-  local function defer_feedback(sender, wire, output, arrival_source, ordinal)
-    if not defer_stock_feedback or wire ~= "generic-tool.ToolHandle" then return end
-    local opening = current_writer_opening
-    if not opening or opening.session_id ~= ctx.session_id then return end
-    local destination = feedback_persistence.stock_right_destination(topo, inv.get, ctx.operations, sender, arrival_source.type_id)
-    local results = output.value and output.value.results
-    if not destination or type(results) ~= "table" or #results == 0 then return end
-    local raw = {}
-    for i, result in ipairs(results) do
-      if type(result) ~= "table" or result.error ~= nil or type(result.output) ~= "string" then return end
-      raw[i] = { id = result.id, name = result.name, output = result.output }
-    end
-    local captured = capture_output(sender, output, ordinal)
-    if not captured then return end
-    local handle = feedback_bank.hold(ctx, ordinal, captured)
-    if not handle then return end
-    feedback_arrivals[ordinal] = arrival_source.arrival_id
-    local handoff, cancel_watch, writer_cohort, event_ids = { destination = destination }, nil, nil, {}
-    local function clear_cohort()
-      if writer_cohort then writer_cohort.terminal() end
-      for _, id in ipairs(event_ids) do
-        if cohort_by_event[id] == writer_cohort then cohort_by_event[id] = nil end
-      end
-    end
-    function handoff.fallback()
-      if handoff.closed then return end
-      handoff.closed, raw = true, nil
-      clear_cohort()
-      if cancel_watch then cancel_watch(); cancel_watch = nil end
-      feedback_writes[#feedback_writes + 1] = handle
-    end
-    function handoff.claim(expected, conversation_id, turn_id)
-      if handoff.closed or handoff.claimed then return end
-      if current_writer_opening ~= opening then handoff.fallback(); return end
-      for i, original in ipairs(raw) do
-        local item = expected[i]
-        if not item or item.result ~= original.output or item.tool_call_id ~= original.id or item.name ~= original.name then
-          handoff.fallback(); return
-        end
-        event_ids[#event_ids + 1] = item.result_event_id
-        event_ids[#event_ids + 1] = item.message_event_id
-      end
-      local unique = {}
-      for _, id in ipairs(event_ids) do
-        if unique[id] or cohort_by_event[id] then handoff.fallback(); return end
-        unique[id] = true
-      end
-      if #event_ids ~= 2 * #raw then handoff.fallback(); return end
-      writer_cohort = new_writer_cohort(opening.opening_id, event_ids, function()
-        handoff.closed = true
-        clear_cohort()
-        if cancel_watch then cancel_watch(); cancel_watch = nil end
-        if feedback_bank.discard_accepted(ctx, handle) then feedback_arrivals[ordinal] = nil end
-      end)
-      writer_cohort.revoke = handoff.fallback
-      for _, id in ipairs(event_ids) do cohort_by_event[id] = writer_cohort end
-      local acceptance_observer = feedback_acceptance.new({ session_id = ctx.session_id, conversation_id = conversation_id,
-        turn_id = turn_id, run_id = ctx.run_id, actor_id = destination }, expected,
-        writer_cohort.exact_acceptance, handoff.fallback, writer_cohort.canonical)
-      if acceptance_observer then
-        -- Keep abort registration through the manager-to-writer interval.
-        -- The acceptance observer itself is already done in that interval.
-        cancel_watch = ctx.compaction.watch_feedback(destination, event_ids, acceptance_observer.observe, handoff.fallback, true)
-      end
-      if not cancel_watch then
-        handoff.fallback(); return
-      end
-      handoff.claimed, raw = true, nil
-    end
-    return handoff
-  end
-
   local router
   local function publish_synthetic_result(actor, result, wire, descriptor, type_id, constructor_id, payload, observation)
     local artifact, arrival_id = router:synthesize_result(actor, wire, descriptor, type_id, constructor_id, payload, observation)
@@ -565,33 +366,6 @@ local function new_run_context(meta)
     end, transformed.observation)
   end
 
-  local function invocation_provenance(actor_id, capability_id, request)
-    local provenance = {
-      session_id = ctx.session_id,
-      run_id = ctx.run_id,
-      run_scope = ctx.scope,
-      actor_id = actor_id,
-      model_actor_id = ctx.conversation_peers[actor_id] or actor_id,
-      capability_id = capability_id,
-      principal = ctx.principal,
-      conversation_id = ctx.actor_conversations[actor_id],
-      root_conversation_id = ctx.conversation_id,
-    }
-    if type(request) == "table" then
-      provenance.turn_id = request.turn_id
-      if type(request.conversation_id) == "string" and request.conversation_id ~= "" then
-        provenance.conversation_id = request.conversation_id
-      end
-      if type(request.provider) == "string" and request.provider ~= "" then
-        provenance.provider = request.provider
-      end
-      if type(request.model) == "string" and request.model ~= "" then
-        provenance.model = request.model
-      end
-    end
-    return provenance
-  end
-
   router = routing.new({
     inventory = inv,
     registry = registry,
@@ -600,20 +374,7 @@ local function new_run_context(meta)
     dropped = function(token, ...) ctx.work:dropped(token, ...) end,
     arrival_routed = function(token) ctx.work:arrival_routed(token) end,
     persist_output = persist_output,
-    defer_feedback = function(...)
-      local handoff = defer_feedback(...)
-      return handoff and ctx.work:token(handoff) or nil
-    end,
-    settle_result = function(actor, result, persisted_result)
-      local record = inv.get(actor)
-      local input = record and record.input
-      return settle_result(actor, result, function()
-        local output = persisted_result or result
-        if not input or type(output) ~= "table" then return end
-        return publish_synthetic_result(actor, result, output.kind or "out", input.type, input.type_id,
-          output.constructor_id or input.type_id, output)
-      end)
-    end,
+    defer_feedback = function(...) return ctx.work_run.claim_arrival(...) end,
     observe_output = function(actor, wire, output, arrival, persist_occurrence)
       if not host_ports.observe(ctx, actor, output, bus_emit) then return false end
       local accepted = observe_typed_output({constructor="ActorEndpoint",value={id=actor}}, wire, output, arrival.collection_seq)
@@ -646,7 +407,9 @@ local function new_run_context(meta)
     -- nil-safe: routing falls back to a zero clock where the host surface
     -- lacks now_ms (the bare-VM test stub).
     now_ms = nefor.now_ms,
-    host_for = function() return ctx.work end,
+    host_for = function(record)
+      return builtin_factories[record.factory] and ctx.builtins or ctx.work
+    end,
   })
 
   topo = Topology.new({
@@ -666,174 +429,56 @@ local function new_run_context(meta)
   -- node opened has nothing to settle: the spec just drops.
   inv.set_on_kill(function(id)
     router:kill(id)
-    if ctx.compaction then ctx.compaction.detach_owner(id) end
+    ctx.work_run.compaction.detach_owner(id)
   end)
 
   -- Construction (work.lua open): builds the instance via the registry at the
   -- actor's FIRST satisfied input contract — never at apply. `deps` carries
   -- kernel-injected capabilities (actor-model.md). A failure return escalates
   -- inside routing (mag.run_failed).
-  ctx.compaction = compaction_broker.new({
-    scope = ctx.scope,
-    observer_failed = function() log.warn("private feedback receipt observer failed") end,
-    writer_evidence = function(row)
-      local opening = current_writer_opening
-      if opening and row.opening_id == opening.opening_id and row.session_id == opening.session_id
-          and ctx.session_id == row.session_id then ctx.writer_receipt(row) end
-    end,
-    emit = function(body)
-      body.run_id = ctx.run_id
-      nefor.emit(body)
-    end,
-    live = function(id)
-      local record = inv.get(id)
-      return record ~= nil and record.state ~= "dead"
-    end,
-    complete = function(id, completion) ctx.work:complete(id, completion) end,
-  })
-  local function construct(record, emit)
-    local actor_params = record.params or {}
-    if has_model_context(record.factory) then
-      local effective = {}
-      for key, value in pairs(actor_params) do effective[key] = value end
-      actor_params = effective
-      local profile, profile_error = lower_model_profile(actor_params.model_profile)
-      if profile_error then return nil, profile_error end
-      actor_params.model_profile = nil
-      local effort, effort_error = lower_reasoning_effort(actor_params.reasoning_effort)
-      if effort_error then return nil, effort_error end
-      actor_params.reasoning_effort = effort
-      -- A snapshot is availability, not an instruction to replace authored settings.
-      -- Only the actor's explicit profile binding selects from the launch snapshot.
-      if profile ~= nil then
-        local snapshot = ctx.model_snapshot
-        if snapshot == nil then
-          return nil, "model profile " .. string.format("%q", profile)
-            .. " requires a run model_snapshot"
-        end
-        local selected = type(snapshot.profiles) == "table" and snapshot.profiles[profile] or nil
-        if selected == nil then
-          return nil, "model profile " .. string.format("%q", profile)
-            .. " is absent from the run model_snapshot"
-        end
-        actor_params.provider = selected.provider
-        actor_params.model = selected.model
-        actor_params.reasoning_effort = selected.reasoning_effort
-        actor_params.provider_options = plain_data.copy(selected.provider_options)
-        actor_params.compaction_policy = selected.compaction_policy
-      end
-    end
-    local explicit_conversation_id = type(actor_params.conversation_id) == "string"
-        and actor_params.conversation_id ~= "" and actor_params.conversation_id or nil
-    local conversation_peer = type(actor_params.conversation_peer) == "string"
-        and actor_params.conversation_peer ~= "" and actor_params.conversation_peer or nil
-    actor_params.conversation_peer = nil
-    local peer_conversation_id = conversation_peer
-      and ctx.actor_conversations[conversation_peer] or nil
-    if conversation_peer and peer_conversation_id == nil then
-      return nil, "conversation peer " .. string.format("%q", conversation_peer)
-        .. " must be constructed before " .. string.format("%q", record.id)
-    end
-    local actor_conversation_id = (actor_params.root_conversation == true and ctx.conversation_id)
-      or explicit_conversation_id or peer_conversation_id
-      or tostring(ctx.conversation_id) .. "/turns/" .. tostring(ctx.run_id)
-        .. "/actors/" .. tostring(record.id)
-    ctx.actor_conversations[record.id] = actor_conversation_id
-    ctx.conversation_peers[record.id] = conversation_peer
-    local is_root_conversation = actor_conversation_id == ctx.conversation_id
-    -- Tool dispatch shares model identity, but only provider actors consume policy.
-    if has_model_context(record.factory) and record.factory ~= "nefor.factory.run-tool"
-        and record.factory ~= "run-tool" then
-      local raw_policy = actor_params.compaction_policy
-      if is_root_conversation and ctx.model_snapshot ~= nil then
-        raw_policy = ctx.model_snapshot.compaction_policy
-      end
-      local policy, policy_error = compaction_policy.lower(raw_policy)
-      if policy == nil then return nil, policy_error end
-      actor_params.compaction_policy = compaction_policy.raw(policy)
-    end
-    local explicit_turn_id = type(actor_params.turn_id) == "string"
-        and actor_params.turn_id ~= "" and actor_params.turn_id or nil
-    local actor_turn_id = explicit_turn_id
-      or (is_root_conversation and ctx.run_id or (ctx.run_id .. "/" .. tostring(record.id)))
-    local outputs = {}
-    for _, endpoint in ipairs(record.outputs or {}) do outputs[endpoint.wire] = true end
-    local deps = {
-      outputs = outputs,
-      next_collection_seq = next_collection_seq,
-      operation_collection_seq = inv.take_operation_collection_seq(record.id),
-      compaction = ctx.compaction.facet(record.id),
-      conversation = {
-        id = actor_conversation_id,
-        root_id = ctx.conversation_id,
-        is_root = is_root_conversation,
-        turn_id = actor_turn_id,
-        provenance = {
-          session_id = ctx.session_id,
-          run_id = ctx.run_id,
-          root_conversation_id = ctx.conversation_id,
-          actor_id = record.id,
-          factory = record.factory,
-        },
-        emit = function(fact)
-          ctx.compaction.emit(fact)
-        end,
-      },
-      prepare_diagnostic = function(diagnostic)
-        diagnostic = diagnostic or {}
-        local owned, diagnostic_error = plain_data.owned(diagnostic, "diagnostic")
-        if not owned then
-          log.warn("diagnostic dropped: " .. tostring(diagnostic_error))
-          return nil
-        end
-        return graph_protocol.diagnostic {
-          from = record.id,
-          diagnostic = owned,
-        }
-      end,
-    }
-    deps.diagnostic = function(diagnostic)
-      local event = deps.prepare_diagnostic(diagnostic)
-      if not event then return false end
-      emit_event(event)
-      return true
-    end
-    if record.factory == "run-tool" or record.factory == "nefor.factory.run-tool" then
-      deps.unused_tool_handle = function()
-        local wire = "generic-tool.ToolHandle"
-        if topo:output_port(record.id, wire) then return false end
-        for _, operation in ipairs(ctx.operations) do
-          local on = operation.on
-          if on.endpoint.value.id == record.id and on.wire == wire then return false end
-        end
-        return true
-      end
-      deps.persist_tool_slot = function(firing_id, index, output)
-        -- The embedded kernel can run without a filesystem-backed session.
-        if persistence and type(sessions_root) == "string" and sessions_root ~= "" then
-          return persistence.persist_tool_slot(sessions_root, ctx.session_id, ctx.run_id, firing_id, index, output)
-        end
-      end
-    end
-    return registry:construct(record.factory, record.id, actor_params, emit, deps)
-  end
-  ctx.work = Work.new({
-    construct = construct,
+  ctx.work_run = WorkRun.new({
+    run_id = ctx.run_id, scope = ctx.scope, session_id = ctx.session_id, principal = ctx.principal,
+    model_snapshot = meta.model_snapshot, conversation_id = meta.conversation_id,
+    registry = registry, log = log,
+  }, {
     done = function(id, done) router:on_done(id, done) end,
-    bus = bus_emit,
+    observe = emit_event,
+    record = inv.get,
+    output_routed = function(id, wire)
+      if topo:output_port(id, wire) then return true end
+      for _, operation in ipairs(ctx.operations) do
+        local on = operation.on
+        if on.endpoint.value.id == id and on.wire == wire then return true end
+      end
+      return false
+    end,
+    operations = function() return ctx.operations end,
+    topology = function() return topo end,
+    capture = capture_output,
+    persist_captured = persist_captured_output,
+  })
+  ctx.work = ctx.work_run.host
+
+  -- The structural nodes are the runtime's own: they carry its collection
+  -- numbering and constants, and do no work of their own.
+  ctx.builtins = Work.new({
+    construct = function(record, emit)
+      local outputs = {}
+      for _, endpoint in ipairs(record.outputs or {}) do outputs[endpoint.wire] = true end
+      return registry:construct(record.factory, record.id, record.params or {}, emit, {
+        outputs = outputs,
+        next_collection_seq = next_collection_seq,
+        operation_collection_seq = inv.take_operation_collection_seq(record.id),
+      })
+    end,
+    done = function(id, done) router:on_done(id, done) end,
     observe = emit_event,
     live = function(id)
       local record = inv.get(id)
       return record ~= nil and record.state == "alive"
     end,
-    invocation_provenance = invocation_provenance,
-    gen_id = function()
-      cap_seq = cap_seq + 1
-      return scope .. "/cap-" .. tostring(cap_seq)
-    end,
     log = log,
   })
-
   -- Observability: the observer wraps apply, deriving lifecycle events from the
   -- fold boundary (observer.lua). The inventory itself stays pure; this is the
   -- composition layer.
@@ -912,8 +557,7 @@ local function reap_run(run_id, reason)
     table.sort(leftovers)
     ctx.observer:apply({ kills = leftovers }, { kill_reason = reason })
   end
-  ctx.flush_feedback(true)
-  feedback_bank.abandon(ctx)
+  ctx.work_run.close()
   ctx.topology:clear()
   runs[run_id] = nil
   return true
@@ -1267,7 +911,7 @@ return {
     if not ctx then
       return { ok = false, error = err }
     end
-    ctx.compaction.interrupt(failure)
+    ctx.work_run.compaction.interrupt(failure)
     local settled = ctx.work:interrupt(failure)
     ctx.drain_topology(); ctx.drain_operations(); ctx.drain_topology()
     -- Observable interrupt marker for the panel/transcript (run_id-stamped by
@@ -1293,7 +937,7 @@ return {
 
   output_evidence = function(run_id)
     local ctx = runs[run_id]
-    if ctx then ctx.flush_feedback() end
+    if ctx then ctx.work_run.flush_feedback() end
     return ctx and ctx.last_output_path or nil
   end,
 
@@ -1352,34 +996,24 @@ return {
 
   pump_commands = function()
     for _, ctx in pairs(runs) do
-      ctx.compaction.pump()
+      ctx.work_run.compaction.pump()
       ctx.drain_topology(); ctx.drain_operations(); ctx.drain_topology()
     end
   end,
 
   pump_feedback_artifacts = function()
     local any = false
-    for _, ctx in pairs(runs) do if ctx.pump_feedback() then any = true end end
+    for _, ctx in pairs(runs) do if ctx.work_run.pump_feedback() then any = true end end
     return any
   end,
 
   canonical_event = function(from, body)
-    if body.kind == "sessions.session_start" or body.kind == "sessions.session_end" then
-      if not defer_stock_feedback or from ~= "sessions" then return {} end
-      local prior = current_writer_opening
-      if body.kind == "sessions.session_end" and (not prior or prior.session_id ~= body.session_id) then return {} end
-      local opening_id = body.kind == "sessions.session_start" and body.writer_opening_id
-      if prior and prior.opening_id == opening_id and prior.session_id == body.session_id then return {} end
-      for _, ctx in pairs(runs) do ctx.revoke_writer_opening() end
-      current_writer_opening = nil
-      if type(opening_id) == "string" and opening_id ~= "" and type(body.session_id) == "string" and body.session_id ~= "" then
-        current_writer_opening = { session_id = body.session_id, opening_id = opening_id }
-      end
-      return {}
-    end
+    local work_runs = {}
+    for run_id, ctx in pairs(runs) do work_runs[run_id] = ctx.work_run end
+    if WorkRun.session_boundary(from, body, work_runs) then return {} end
     local claimed = {}
     for run_id, ctx in pairs(runs) do
-      if ctx.compaction.event(from, body) then claimed[#claimed + 1] = run_id end
+      if ctx.work_run.compaction.event(from, body) then claimed[#claimed + 1] = run_id end
     end
     return claimed
   end,
