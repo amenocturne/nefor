@@ -2615,6 +2615,10 @@ async fn check_authored_model(case: ModelCase) {
     let mut replies = std::collections::BTreeMap::new();
     let mut answers = Vec::new();
     let mut turn_failed = 0;
+    // The conversation settles each turn before the next prompt is recorded.
+    // A turn's graph answer travels with the firing that settled it, so its
+    // arrival may follow the next turn's first facts on the bus.
+    let mut settled_turns = 0;
     let mut raw_batches = 0;
     let mut published_outputs = Vec::new();
     let mut projected_answers = 0;
@@ -2664,12 +2668,20 @@ async fn check_authored_model(case: ModelCase) {
         match body_kind(body).unwrap() {
             "mag.firing" if body["id"] == "model" && requests < 2 => accepted_prompts += 1,
             "conversation.fact.append"
+                if matches!(
+                    body["fact"]["kind"].as_str(),
+                    Some("turn_completed" | "turn_failed" | "turn_interrupted")
+                ) && expected_failure.is_none() =>
+            {
+                settled_turns += 1;
+            }
+            "conversation.fact.append"
                 if body["fact"]["kind"] == "message_started" && body["fact"]["role"] == "user" =>
             {
                 assert_eq!(
-                    answers.len(),
+                    settled_turns,
                     recorded.len(),
-                    "started a user message before the prior answer"
+                    "started a user message before the prior turn settled"
                 );
                 users.insert(body["fact"]["message_id"].as_str().unwrap().to_owned());
             }
@@ -2681,9 +2693,9 @@ async fn check_authored_model(case: ModelCase) {
             {
                 let user = body["fact"]["chunk"]["data"].as_str().unwrap();
                 assert_eq!(
-                    answers.len(),
+                    settled_turns,
                     recorded.len(),
-                    "prompt {user} recorded before prior answer"
+                    "prompt {user} recorded before the prior turn settled"
                 );
                 recorded.push(user.to_owned());
             }

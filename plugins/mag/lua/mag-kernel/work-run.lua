@@ -13,6 +13,7 @@
 --   topology()                     { routes, result } as plain data
 --   capture(id, output, ordinal)   capture an arrival file without writing it
 --   persist_captured(captured, ordinal, atomic)
+--   next_collection_seq()          the run's next DynamicList collection number
 
 local graph_protocol = require("nefor.graph_protocol")
 local compaction_broker = require("compaction-broker")
@@ -358,6 +359,7 @@ function M.new(meta, view)
     for _, endpoint in ipairs(record.outputs or {}) do outputs[endpoint.wire] = true end
     local deps = {
       outputs = outputs,
+      next_collection_seq = view.next_collection_seq,
       compaction = run.compaction.facet(record.id),
       conversation = {
         id = actor_conversation_id,

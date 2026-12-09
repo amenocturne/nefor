@@ -37,15 +37,12 @@ local function construct(id, emit, until_completion, one_shot, publish_cancelled
   local function send(tag, value, observation, discard, metadata)
     emit({kind=OUT, from=id, value={constructor=tag, value=value}, control_metadata=metadata}, observation, discard)
   end
-  local task_occurrence, collection_candidate
+  local collection_candidate
   local function start(queued_prompt)
     phase = "active"
-    task_occurrence = one_shot and nefor.opaque_id() or nil
-    emit({kind=OUT, from=id, value=queued_prompt.value, messages=queued_prompt.messages,
-      control_metadata=task_occurrence and {task_occurrence=task_occurrence}})
+    emit({kind=OUT, from=id, value=queued_prompt.value, messages=queued_prompt.messages})
   end
   local function next_prompt()
-    task_occurrence = nil
     if #prompts > 0 then start(table.remove(prompts, 1)) else phase = "idle" end
   end
   local function take_nudges()
@@ -56,17 +53,15 @@ local function construct(id, emit, until_completion, one_shot, publish_cancelled
   end
   local function revise_candidate()
     if not one_shot or #nudges == 0 then return false end
-    -- Keep the task occurrence across model legs; only publishing retires it.
-    send("Followup", take_nudges(), nil, nil, {task_occurrence=task_occurrence})
+    send("Followup", take_nudges())
     return true
   end
   local function commit_candidate(publish, revisable)
     if phase ~= "active" then return end
     if revisable and revise_candidate() then return end
-    -- Routing is synchronous. Close admission before emitting any part of the
-    -- result, but don't start queued work until all its routes have returned.
-    phase, task_occurrence = "publishing", nil
-    nudges, collection_candidate = {}, nil
+    -- The answer and the next queued prompt leave as one output. Whatever the
+    -- answer sets off arrives afterwards and is collected for the next turn.
+    collection_candidate = nil
     publish()
     next_prompt()
   end
@@ -105,22 +100,10 @@ local function construct(id, emit, until_completion, one_shot, publish_cancelled
     end
     local event = message.value
     local tag, value = event.constructor, event.value
-    if phase == "publishing" and tag ~= "Prompt" and tag ~= "Projected" then
-      if arrival.reject_deferred then arrival.reject_deferred() end
-      local discard = arrival and arrival.discard_tool_batch
-      if discard then discard("feedback_after_worker_commit") end
-      return {status="ok"}
-    end
-    if tag == "WorkflowResult" and one_shot
-        and (phase ~= "active" or not arrival.control_metadata
-          or arrival.control_metadata.task_occurrence ~= task_occurrence) then
-      if arrival.reject_deferred then arrival.reject_deferred() end
-      return {status="ok"}
-    end
     if tag == "Cancelled" then
       -- Clearing a turn is not permission to release work it held.
       phase, prompts, nudges = "idle", {}, {}
-      task_occurrence, collection_candidate = nil, nil
+      collection_candidate = nil
       if publish_cancelled then emit({kind=cancelled.wire, from=id, value=value}) end
     elseif tag == "Prompt" or tag == "Projected" then
       -- Native prompt messages carry per-message type evidence outside ProviderInput.
@@ -130,12 +113,11 @@ local function construct(id, emit, until_completion, one_shot, publish_cancelled
       }
       if phase ~= "idle" then prompts[#prompts+1] = incoming_prompt else start(incoming_prompt) end
     elseif tag == "Nudge" or tag == "WorkflowResult" then
-      if one_shot and phase ~= "active" then
-        return {status="ok"}
-      end
+      -- Collected for the next turn. Between turns a persistent inbox starts
+      -- one; a one-shot inbox waits for its next task.
       local origin = tag == "Nudge" and "Person" or "InternalAsyncCompletion"
       nudges[#nudges+1] = {constructor=origin, value=value}
-      if phase == "idle" then phase = "active"; send("Followup", take_nudges()) end
+      if phase == "idle" and not one_shot then phase = "active"; send("Followup", take_nudges()) end
     elseif phase ~= "active" then
       local discard = incoming.arrival and incoming.arrival.discard_tool_batch
       if discard then discard("feedback_without_open_inbox_turn") end

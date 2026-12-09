@@ -242,8 +242,6 @@ function M.construct(id, params, emit, options)
   local invoke_provider, advance_prompts
   local full_turn = options.full_turn
   local prompts, prompt_head, prompt_tail = {}, 1, 0
-  local task_occurrence
-  local settling_task_result = false
 
   local draining = false
   local turn_active = false
@@ -544,7 +542,6 @@ function M.construct(id, params, emit, options)
   end
 
   local function settle_result(messages, terminal_detail, outcome)
-    settling_task_result = task_occurrence ~= nil
     if not full_turn then turn_active = false end
     continuation_slots = nil
     if outcome == "interrupted" then
@@ -567,7 +564,6 @@ function M.construct(id, params, emit, options)
     -- Error settles the firing but never emits Completed. The model's own
     -- prompt queue has its separate release rule.
     state:emit({ kind = kinds.complete })
-    settling_task_result = false
     if full_turn then
       turn_active = false
       if release then advance_prompts() end
@@ -842,7 +838,6 @@ function M.construct(id, params, emit, options)
       metadata = metadata or {}
       metadata.cancel_group = cancel_group
       metadata.tool_batch_context = batch_context
-      metadata.task_occurrence = task_occurrence
       state:emit({ kind = "nefor.tools.ToolCalls", value = { calls = batch.calls }, control_metadata = metadata })
     else
       batch.request_local_tools = request_local_names(params.tool_specs)
@@ -1123,7 +1118,6 @@ function M.construct(id, params, emit, options)
     if input.constructor == "Cancel" then
       -- A result can route synchronously back to this port while the model
       -- is unwinding its finished leg. There is no cancellable leg then.
-      if settling_task_result then return end
       return request_cancel(input.value)
     end
     if draining and not (stopping and input.constructor == "Right" and continuation_slots) then
@@ -1146,7 +1140,7 @@ function M.construct(id, params, emit, options)
       return nil
     end
     if input.constructor == "Steer" or input.constructor == "StopTurn" then
-      if not turn_active or settling_task_result or input.value.turn_id ~= firing_turn_id then
+      if not turn_active or input.value.turn_id ~= firing_turn_id then
         return not turn_active and { status = "idle" } or nil
       end
       if input.constructor == "StopTurn" then return request_cancel(input.value.reason, input.value.turn_id) end
@@ -1168,7 +1162,6 @@ function M.construct(id, params, emit, options)
       return { status = "pending" }
     end
     if input.constructor == "Left" or input.constructor == "Projected" or input.constructor == "Followup" then
-      local metadata = incoming.arrival and incoming.arrival.control_metadata
       local prompt
       prompt_tail = prompt_tail + 1
       if input.constructor == "Followup" then
@@ -1180,8 +1173,7 @@ function M.construct(id, params, emit, options)
       else
         prompt = input.value
       end
-      prompts[prompt_tail] = {input=prompt, task_occurrence=metadata and metadata.task_occurrence,
-        followup=input.constructor == "Followup"}
+      prompts[prompt_tail] = {input=prompt, followup=input.constructor == "Followup"}
       advance_prompts()
       return { status = "pending" }
     end
@@ -1371,9 +1363,8 @@ function M.construct(id, params, emit, options)
       local prompt = prompts[prompt_head]
       prompts[prompt_head] = nil
       prompt_head = prompt_head + 1
-      -- Only an explicitly routed followup of this occurrence reuses task state.
-      local same_task = prompt.followup and task_occurrence ~= nil and task_occurrence == prompt.task_occurrence
-      task_occurrence = prompt.task_occurrence
+      -- A followup continues the current task; a new prompt starts one.
+      local same_task = prompt.followup
       deliver_input(prompt.input, nil, nil, nil, same_task, prompt.start)
     end
     pumping = false

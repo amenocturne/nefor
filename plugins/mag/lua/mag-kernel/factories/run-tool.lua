@@ -265,7 +265,6 @@ function M.construct(id, params, emit, deps)
           cancel_group = metadata and metadata.cancel_group,
           capability = call_name,
           deferred_output = deferred_output,
-          control_metadata = deferred_output and metadata and metadata.task_occurrence and {task_occurrence=metadata.task_occurrence} or nil,
           conversation_id = conversation_id,
           turn_id = context and context.turn_id,
           provider = batch_provider,

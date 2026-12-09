@@ -456,6 +456,7 @@ local function new_run_context(meta)
     topology = function() return topo end,
     capture = capture_output,
     persist_captured = persist_captured_output,
+    next_collection_seq = next_collection_seq,
   })
   ctx.work = ctx.work_run.host
 

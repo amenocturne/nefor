@@ -1266,8 +1266,10 @@ pub mod kernel {
             assert_ne!(request(&followup), round_request);
         }
 
+        /// A deferred reply to task A's tool that arrives during task B is
+        /// accepted and collected for B's turn.
         #[test]
-        fn stale_deferred_reply_is_rejected_by_a_live_worker() {
+        fn earlier_task_deferred_reply_reaches_the_current_task() {
             use serde_json::json;
             let host = shipped_host();
             let run = "stale-deferred";
@@ -1321,12 +1323,25 @@ pub mod kernel {
                 .filter(|e| e["kind"] == "mag.deferred_reply_received" && e["id"] == apply["id"])
                 .collect();
             assert_eq!(receipts.len(), 1);
-            assert_eq!(receipts[0]["accepted"], false);
+            assert_eq!(receipts[0]["accepted"], true);
             assert!(!events.iter().any(|e| e["kind"] == "tool.invoke"));
 
             mock_reply(
                 &host,
                 task_b,
+                json!({"finish_reason":"stop", "text":"Task B published"}),
+                None,
+            );
+            let revised = drain();
+            assert!(
+                revised.iter().any(|e| e
+                    .get("fact")
+                    .is_some_and(|f| f["chunk"]["data"] == "Task A private result")),
+                "B's candidate is revised with A's result before it publishes"
+            );
+            mock_reply(
+                &host,
+                tool_invoke(&revised, "mock-provider"),
                 json!({"finish_reason":"stop", "text":"Task B published"}),
                 None,
             );
@@ -1550,8 +1565,10 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             serde_json::json!({"termination":{"kind":"code","code":0},"stdout":"","stderr":""})
         }
 
+        /// A worker's inbox collects every input for its current turn,
+        /// including workflow results started by an earlier task.
         #[test]
-        fn worker_reuse_admits_only_current_task_workflow_results() {
+        fn worker_reuse_collects_earlier_task_workflow_results_into_the_current_turn() {
             check_worker_reuse(false);
         }
 
@@ -1608,16 +1625,6 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 tool_arrival["control_metadata"]["tool_result_refs"][0]["tool_call_id"],
                 "child-a"
             );
-            for event in initial.iter().chain(&calls) {
-                assert!(
-                    event
-                        .get("control_metadata")
-                        .and_then(|m| m.get("task_occurrence"))
-                        .is_none(),
-                    "private task occurrence published by {}",
-                    event["kind"]
-                );
-            }
             let child_a = tool_invoke(&calls, "mag-apply");
             ack(child_a);
             let a_final = drain();
@@ -1658,10 +1665,10 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let b_followup = drain();
             let all = [&b_calls, &b_final, &b_followup];
             assert!(
-                !all.iter().flat_map(|events| events.iter()).any(|e| e
+                all.iter().flat_map(|events| events.iter()).any(|e| e
                     .get("fact")
                     .is_some_and(|f| f["chunk"]["data"] == "STALE A CHILD")),
-                "A's deferred result steered B"
+                "A's deferred result reaches B's turn"
             );
             assert!(b_followup.iter().any(|e| e
                 .get("fact")
@@ -1683,12 +1690,15 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
         }
 
         #[test]
-        fn worker_reuse_after_cancel_admits_only_current_task_workflow_results() {
+        fn worker_reuse_after_cancel_collects_earlier_task_workflow_results() {
             check_worker_reuse(true);
         }
 
+        /// The inbox collects whatever A's publication sets off for B's turn:
+        /// the feedback it triggers reaches B. A's draft never becomes B's
+        /// answer, and a cancel A's publication sets off does not cancel A.
         #[test]
-        fn worker_publication_does_not_carry_feedback_or_draft_into_the_next_task() {
+        fn worker_publication_feedback_reaches_the_next_task_but_its_draft_does_not() {
             use serde_json::json;
             let run = "worker-publication";
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1759,15 +1769,22 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 .is_some_and(|s| s.contains("draft_read_failed"))));
             provider(&rejected, write("draft-b", "[\"answer B\"]"));
             provider(&drain(), submit("commit-b"));
-            let events = drain();
+            let revised = drain();
+            assert_eq!(
+                revised.iter().filter(arrive).count(),
+                0,
+                "B's candidate is revised with the feedback before it publishes"
+            );
             assert!(
-                !events.iter().any(|e| e
+                revised.iter().any(|e| e
                     .get("fact")
                     .is_some_and(|f| f["chunk"]["data"] == "Feedback from committed collection")),
-                "committed A fed B"
+                "A's publication feedback reaches B's turn"
             );
+            provider(&revised, submit("commit-b-revised"));
+            let events = drain();
             let b = events.iter().filter(arrive).collect::<Vec<_>>();
-            assert_eq!(b.len(), 2, "B must publish without another provider leg");
+            assert_eq!(b.len(), 2, "B publishes after the revision leg");
             assert_eq!(b[0]["value"]["value"]["value"], "answer B");
             assert_eq!(b[1]["value"]["dynamic"]["kind"], "complete");
             assert!(recorded_text(&events, "Task from publication callback"));
@@ -2526,10 +2543,9 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                         ("From a workflow", Some("internal_async_completion"))
                     ]
                 );
-                assert_eq!(
-                    activity(&completed),
-                    ["completed", "firing", "idle", "busy", "request"]
-                );
+                // The followup firing opens while the settling firing's output
+                // is routed, so the model stays busy across the two.
+                assert_eq!(activity(&completed), ["completed", "firing", "request"]);
                 let followup = request(&completed);
                 assert_ne!(followup, request(&retry));
                 assert!(activity(&drain()).is_empty());
