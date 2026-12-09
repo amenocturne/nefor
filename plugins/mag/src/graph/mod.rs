@@ -11,6 +11,7 @@ pub(crate) mod inventory;
 pub(crate) mod operations;
 pub(crate) mod plain;
 pub(crate) mod registry;
+pub(crate) mod run;
 pub(crate) mod semantic;
 pub(crate) mod shape;
 pub(crate) mod topology;
