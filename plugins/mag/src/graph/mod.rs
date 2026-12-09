@@ -5,6 +5,7 @@
 // Not wired into the host yet; removed when the runtime drives graphs.
 #![allow(dead_code)]
 
+pub(crate) mod firing;
 pub(crate) mod host_ports;
 pub(crate) mod inventory;
 pub(crate) mod operations;
