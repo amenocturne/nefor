@@ -132,16 +132,16 @@ do
   local reg = Registry.new()
   local decl, err = reg:register({ declaration = llm.declaration, construct = llm.construct })
   assert_true(decl ~= nil and err == nil, "llm factory registers cleanly")
-  assert_eq(reg:declared_input("llm", "provider_input"), "generic-provider.ProviderOut",
+  assert_eq(llm.declaration.inputs.provider_input, "generic-provider.ProviderOut",
     "declares a single generic-provider.ProviderOut input")
 
   local outs = {}
-  for _, t in ipairs(reg:declaration("llm").outputs) do outs[t] = true end
+  for _, t in ipairs(llm.declaration.outputs) do outs[t] = true end
   assert_true(outs["generic-tool.ToolCalls"], "declares the ToolCalls exit")
   assert_true(outs["nefor.agent.Result"], "declares the typed agent result exit")
 
   local sigs = {}
-  for _, s in ipairs(reg:declaration("llm").signals) do sigs[s] = true end
+  for _, s in ipairs(llm.declaration.signals) do sigs[s] = true end
   assert_true(sigs.kill and sigs.steer and not sigs.drain,
     "declares the kill and steer signals")
 end

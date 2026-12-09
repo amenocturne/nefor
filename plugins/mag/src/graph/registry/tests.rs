@@ -330,6 +330,16 @@ fn declaration_errors_keep_their_messages() {
         register(json!({"name": "a"})),
         "declaration.approval: must contain noun, permission, judge and cancel"
     );
+    // Ported from creator_ceiling_test.lua: each meaning is required.
+    for field in ["permission", "judge", "cancel"] {
+        let mut approval = inert("n");
+        approval.as_object_mut().unwrap().remove(field);
+        assert_eq!(
+            register(json!({"name": "a", "approval": approval, "inputs": {}, "outputs": []})),
+            "declaration.approval: must contain noun, permission, judge and cancel",
+            "{field}"
+        );
+    }
     assert_eq!(
         register(json!({"name": "a", "approval": inert("n"), "inputs": {"in": []}, "outputs": []})),
         "input port \"in\": empty table is neither a union nor a product shape"

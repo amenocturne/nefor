@@ -32,8 +32,8 @@ fn accepted() -> ApplyOutcome {
     }
 }
 
-/// A list as the Lua kernel's event bodies carry it: an empty Lua table
-/// decodes as an empty object.
+/// A list as event bodies carry it: an empty one is spelled as an empty
+/// object, the way Lua consumers decode an empty table.
 pub(crate) fn lua_list(values: Vec<Value>) -> Value {
     if values.is_empty() {
         Value::Object(Map::new())

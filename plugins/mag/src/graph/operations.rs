@@ -724,7 +724,7 @@ fn preflight_operation(
         local_actors.push(value);
     }
     // Template routes take the first route positions, replacing initial
-    // routes there, exactly as the Lua kernel builds this check.
+    // routes there.
     let mut topology_routes: Vec<Value> = items(initial.get("routes")).to_vec();
     for (index, route) in items(template.get("routes")).iter().enumerate() {
         let value = json!({

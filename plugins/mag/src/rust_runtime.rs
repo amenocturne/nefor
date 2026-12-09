@@ -1,5 +1,6 @@
-//! The Rust graph runtime: the run lifecycle in [`Kernel`] over the Lua work
-//! host in [`WorkBridge`], behind [`GraphRuntime`].
+//! The graph runtime the plugin's dispatch loop drives: the run lifecycle in
+//! [`Kernel`] over the Lua work host in [`WorkBridge`], holding every live
+//! run.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,6 @@ use crate::error::MagError;
 use crate::graph::kernel::{FsSink, Kernel, Persistence};
 use crate::graph::registry::Registry;
 use crate::graph::run::RunError;
-use crate::graph_runtime::GraphRuntime;
 use crate::kernel::{ApplyOutcome, BeginRunOutcome, RunCompletion, RunMetadata, TeardownReason};
 use crate::work_bridge::WorkBridge;
 
@@ -73,31 +73,37 @@ impl RustRuntime {
             lua,
         })
     }
-}
 
-impl GraphRuntime for RustRuntime {
-    /// The work host entry's name.
-    fn kernel_name(&self) -> Option<String> {
+    /// The name `mag.hello` advertises.
+    pub(crate) fn kernel_name(&self) -> Option<String> {
         self.name.clone()
     }
 
-    fn registry_names(&self) -> Result<Vec<String>, MagError> {
+    pub(crate) fn registry_names(&self) -> Result<Vec<String>, MagError> {
         Ok(self.kernel.borrow().registry_names())
     }
 
-    fn registry_contracts(&self) -> Result<Value, MagError> {
+    /// Serializable factory declarations for MAG library validation.
+    pub(crate) fn registry_contracts(&self) -> Result<Value, MagError> {
         Ok(self.kernel.borrow().registry_contracts())
     }
 
-    fn registry_approvals(&self) -> Result<Value, MagError> {
+    /// What each factory's nodes mean for approval, by factory identity.
+    pub(crate) fn registry_approvals(&self) -> Result<Value, MagError> {
         Ok(self.kernel.borrow().registry_approvals())
     }
 
-    fn begin_run_with_metadata(&self, run: RunMetadata<'_>) -> Result<BeginRunOutcome, MagError> {
+    /// Creates a run context; beginning a run under another session reaps
+    /// the previous session's contexts, whose ids come back in the outcome.
+    pub(crate) fn begin_run_with_metadata(
+        &self,
+        run: RunMetadata<'_>,
+    ) -> Result<BeginRunOutcome, MagError> {
         Ok(self.kernel.borrow_mut().begin_run_with_metadata(run))
     }
 
-    fn preflight_program(
+    /// Validates a complete immutable program before any run exists.
+    pub(crate) fn preflight_program(
         &self,
         initial: &Value,
         operations: &[Value],
@@ -105,7 +111,8 @@ impl GraphRuntime for RustRuntime {
         Ok(self.kernel.borrow().preflight_program(initial, operations))
     }
 
-    fn preflight_execute(
+    /// Validates a program and its host binding for execution.
+    pub(crate) fn preflight_execute(
         &self,
         initial: &Value,
         operations: &[Value],
@@ -117,7 +124,8 @@ impl GraphRuntime for RustRuntime {
             .preflight_execute(initial, operations, binding))
     }
 
-    fn start_bound_program(
+    /// Applies a run's program as its first modification.
+    pub(crate) fn start_bound_program(
         &self,
         run_id: &str,
         modification: &Value,
@@ -130,14 +138,20 @@ impl GraphRuntime for RustRuntime {
             .map_err(graph)
     }
 
-    fn apply(&self, run_id: &str, modification: &Value) -> Result<ApplyOutcome, MagError> {
+    /// Applies one program delta to a run.
+    pub(crate) fn apply(
+        &self,
+        run_id: &str,
+        modification: &Value,
+    ) -> Result<ApplyOutcome, MagError> {
         self.kernel
             .borrow_mut()
             .apply(run_id, modification)
             .map_err(graph)
     }
 
-    fn host_input(
+    /// Admits a host packet on a named input port.
+    pub(crate) fn host_input(
         &self,
         run_id: &str,
         session_id: &str,
@@ -151,14 +165,20 @@ impl GraphRuntime for RustRuntime {
             .map_err(graph)
     }
 
-    fn steer_run(&self, run_id: &str, actor_id: &str, message: &Value) -> Result<bool, MagError> {
+    pub(crate) fn steer_run(
+        &self,
+        run_id: &str,
+        actor_id: &str,
+        message: &Value,
+    ) -> Result<bool, MagError> {
         self.kernel
             .borrow_mut()
             .steer_run(run_id, actor_id, message)
             .map_err(graph)
     }
 
-    fn resume_actor(
+    /// Hands a live actor its owner's result as a firing of its own.
+    pub(crate) fn resume_actor(
         &self,
         run_id: &str,
         actor_id: &str,
@@ -170,34 +190,41 @@ impl GraphRuntime for RustRuntime {
             .map_err(graph)
     }
 
-    fn end_run(&self, run_id: &str, reason: TeardownReason) -> Result<bool, MagError> {
+    /// Reaps the run's live actors with `reason` and drops the context.
+    /// False when no live context existed.
+    pub(crate) fn end_run(&self, run_id: &str, reason: TeardownReason) -> Result<bool, MagError> {
         Ok(self.kernel.borrow_mut().end_run(run_id, reason))
     }
 
-    fn run_ids(&self) -> Result<Vec<String>, MagError> {
+    /// The live run ids, sorted.
+    pub(crate) fn run_ids(&self) -> Result<Vec<String>, MagError> {
         Ok(self.kernel.borrow().run_ids())
     }
 
-    fn fail_output(&self, run_id: &str) -> Result<bool, MagError> {
+    pub(crate) fn fail_output(&self, run_id: &str) -> Result<bool, MagError> {
         Ok(self.kernel.borrow_mut().fail_output(run_id))
     }
 
-    fn output_evidence(&self, run_id: &str) -> Result<RunCompletion, MagError> {
+    /// The run's newest persisted output, after deferred feedback flushed.
+    pub(crate) fn output_evidence(&self, run_id: &str) -> Result<RunCompletion, MagError> {
         Ok(self.kernel.borrow_mut().output_evidence(run_id))
     }
 
-    fn output_failed(&self, run_id: &str) -> Result<bool, MagError> {
+    pub(crate) fn output_failed(&self, run_id: &str) -> Result<bool, MagError> {
         Ok(self.kernel.borrow().output_failed(run_id))
     }
 
-    fn interrupt_run(&self, run_id: &str, failure: &str) -> Result<u64, MagError> {
+    /// Gracefully interrupts a run's in-flight work; returns how many
+    /// requests settled.
+    pub(crate) fn interrupt_run(&self, run_id: &str, failure: &str) -> Result<u64, MagError> {
         self.kernel
             .borrow_mut()
             .interrupt_run(run_id, failure)
             .map_err(graph)
     }
 
-    fn bus_observation(
+    /// A correlated observation (a provider stream event); the owning run.
+    pub(crate) fn bus_observation(
         &self,
         id: &str,
         operation: &str,
@@ -210,7 +237,8 @@ impl GraphRuntime for RustRuntime {
             .map_err(graph)
     }
 
-    fn bus_response_with_tool_artifact(
+    /// A correlated capability response; the owning run.
+    pub(crate) fn bus_response_with_tool_artifact(
         &self,
         id: &str,
         result: Option<&Value>,
@@ -224,7 +252,19 @@ impl GraphRuntime for RustRuntime {
             .map_err(graph)
     }
 
-    fn record_prepared_write(
+    pub(crate) fn bus_response(
+        &self,
+        id: &str,
+        result: Option<&Value>,
+        error: Option<&str>,
+        completion_delivery: Option<&str>,
+    ) -> Result<Option<String>, MagError> {
+        self.bus_response_with_tool_artifact(id, result, error, completion_delivery, None)
+    }
+
+    /// Persists a prepared write's slot and returns the owning run's stamped
+    /// diagnostic, without emitting it.
+    pub(crate) fn record_prepared_write(
         &self,
         id: &str,
         output: &Value,
@@ -235,22 +275,32 @@ impl GraphRuntime for RustRuntime {
             .map_err(graph)
     }
 
-    fn bus_deferred_reply(&self, reply: &Map<String, Value>) -> Result<Option<String>, MagError> {
+    /// A deferred workflow reply; the owning run.
+    pub(crate) fn bus_deferred_reply(
+        &self,
+        reply: &Map<String, Value>,
+    ) -> Result<Option<String>, MagError> {
         self.kernel
             .borrow_mut()
             .bus_deferred_reply(reply)
             .map_err(graph)
     }
 
-    fn take_run_complete(&self, run_id: &str) -> Result<Option<RunCompletion>, MagError> {
+    /// Takes a run's completion, once.
+    pub(crate) fn take_run_complete(
+        &self,
+        run_id: &str,
+    ) -> Result<Option<RunCompletion>, MagError> {
         Ok(self.kernel.borrow_mut().take_run_complete(run_id))
     }
 
-    fn take_run_failed(&self, run_id: &str) -> Result<Option<String>, MagError> {
+    /// Takes a run's unhandled failure, once.
+    pub(crate) fn take_run_failed(&self, run_id: &str) -> Result<Option<String>, MagError> {
         Ok(self.kernel.borrow_mut().take_run_failed(run_id))
     }
 
-    fn canonical_event(
+    /// A conversation or compaction event: the runs whose work claimed it.
+    pub(crate) fn canonical_event(
         &self,
         source: &str,
         body: &Map<String, Value>,
@@ -261,16 +311,23 @@ impl GraphRuntime for RustRuntime {
             .map_err(graph)
     }
 
-    fn pump_feedback_artifacts(&self) -> Result<bool, MagError> {
+    /// Writes deferred feedback whose hand-off fell back; true when any was
+    /// pending.
+    pub(crate) fn pump_feedback_artifacts(&self) -> Result<bool, MagError> {
         Ok(self.kernel.borrow_mut().pump_feedback_artifacts())
     }
 
-    fn drain_emits(&self) -> Result<Vec<Map<String, Value>>, MagError> {
+    /// Moves compaction forward, then hands over everything emitted since the
+    /// last drain, in order.
+    pub(crate) fn drain_emits(&self) -> Result<Vec<Map<String, Value>>, MagError> {
         self.kernel.borrow_mut().drain_emits().map_err(graph)
     }
 
+    /// The Lua state node code runs in, for tests that reach it directly.
+    /// Not every test target does.
     #[cfg(test)]
-    fn work_lua(&self) -> &mlua::Lua {
+    #[allow(dead_code)]
+    pub(crate) fn work_lua(&self) -> &mlua::Lua {
         &self.lua
     }
 }

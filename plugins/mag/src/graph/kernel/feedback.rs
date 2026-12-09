@@ -125,8 +125,8 @@ fn walk(
             }
         }
         Value::Object(fields) => {
-            // Keys in sorted order, as the Lua kernel walks them, so the
-            // references come out in the same order.
+            // Keys in sorted order, so the references come out in a stable
+            // order.
             let mut keys: Vec<&String> = fields.keys().collect();
             keys.sort();
             for key in keys {

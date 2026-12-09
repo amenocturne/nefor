@@ -196,87 +196,6 @@ fn dynamic_index_preserves_occurrence_identity() {
 }
 
 #[test]
-fn strict_routing_enforces_the_whole_dynamic_protocol() {
-    harness()
-        .load(
-            r#"
-            nefor = { semantic_type = {
-              validate_value = function(descriptor, value)
-                return { ok = descriptor.kind == "primitive"
-                  and descriptor.name == "String" and type(value) == "string" }
-              end,
-            }}
-            local routing = require("routing")
-            local item = { kind = "primitive", name = "String" }
-            local dynamic = { kind = "named", name = "nefor.dynamic.DynamicList",
-              arguments = { item }, body = { kind = "record", fields = {} } }
-            local actor = { state = "alive", semantic_strict = true, outputs = {{
-              wire = "Out", type_id = "dynamic-tag", type = dynamic,
-            }} }
-            local function router()
-              return routing.new({
-                inventory = { get = function(id) return id == "producer" and actor or nil end },
-                registry = {},
-              })
-            end
-
-            local ordered = router()
-            assert(ordered:factory_output_fields("producer", "Out", {
-              value = "a", collection_seq = 1, dynamic = { kind = "item", collection = "c", index = 0 }
-            }))
-            assert(ordered:factory_output_fields("producer", "Out", {
-              value = "b", collection_seq = 1, dynamic = { kind = "item", collection = "c", index = 1 }
-            }))
-            assert(ordered:factory_output_fields("producer", "Out", {
-              collection_seq = 1, dynamic = { kind = "complete", collection = "c", count = 2 }
-            }))
-            local after, after_error = ordered:factory_output_fields("producer", "Out", {
-              value = "late", collection_seq = 1, dynamic = { kind = "item", collection = "c", index = 2 }
-            })
-            assert(after == nil and after_error:find("after DynamicList completion"))
-
-            local skipped = router()
-            local arrival, error = skipped:factory_output_fields("producer", "Out", {
-              value = "b", collection_seq = 1, dynamic = { kind = "item", collection = "c", index = 1 }
-            })
-            assert(arrival == nil and error:find("noncontiguous"))
-
-            local wrong_count = router()
-            assert(wrong_count:factory_output_fields("producer", "Out", {
-              value = "a", collection_seq = 1, dynamic = { kind = "item", collection = "c", index = 0 }
-            }))
-            local completion, completion_error = wrong_count:factory_output_fields("producer", "Out", {
-              collection_seq = 1, dynamic = { kind = "complete", collection = "c", count = 2 }
-            })
-            assert(completion == nil and completion_error:find("invalid DynamicList completion"))
-
-            local malformed = router()
-            local bad_value, bad_value_error = malformed:factory_output_fields("producer", "Out", {
-              value = 4, collection_seq = 1, dynamic = { kind = "item", collection = "c", index = 0 }
-            })
-            assert(bad_value == nil and bad_value_error:find("malformed DynamicList item"))
-
-            nefor.semantic_type.validate_value = function()
-              _G.error("deserialize error: invalid type: byte array, expected any valid JSON value")
-            end
-            local host_failure, host_failure_error = router():factory_output_fields("producer", "Out", {
-              value = "valid", collection_seq = 1, dynamic = { kind = "item", collection = "c", index = 0 }
-            })
-            assert(host_failure == nil)
-            assert(host_failure_error:find("malformed DynamicList item"))
-
-            actor.outputs[1].type = item
-            local output_failure, output_failure_error = router():factory_output_fields(
-              "producer", "Out", { value = "valid" })
-            assert(output_failure == nil)
-            assert(output_failure_error:find("semantic validation failed"))
-            "#,
-        )
-        .exec()
-        .unwrap();
-}
-
-#[test]
 fn dynamic_all_waits_for_completion_and_preserves_order() {
     harness()
         .load(
@@ -369,21 +288,16 @@ fn dynamic_output_overlaps_collections_and_numbers_them_ready_first() {
         .unwrap();
 }
 
+/// Empty collections arrive as completion markers alone, numbered by their
+/// sequence; the structural nodes keep no closed collection and fail a stale
+/// marker. The runtime's half (`run/tests.rs`,
+/// `empty_dynamic_collections_advance_the_stream_and_stale_sequences_fail`)
+/// refuses the stale marker before it is routed.
 #[test]
 fn dynamic_empty_streams_reject_stale_sequences_without_retaining_closed_collections() {
     harness()
         .load(
             r#"
-            nefor.semantic_type = { validate_value = function() return { ok = true } end }
-            local routing = require("routing")
-            local dynamic = { kind = "named", name = "nefor.dynamic.DynamicList",
-              arguments = {{ kind = "primitive", name = "String" }} }
-            local producer = { semantic_strict = true, outputs = {{
-              wire = "Out", type_id = "dynamic-tag", type = dynamic,
-            }} }
-            local router = routing.new({
-              inventory = { get = function() return producer end }, registry = {},
-            })
             local function discard() end
             local each = require("factories.dynamic-each").construct("each", {}, discard)
             local all = require("factories.dynamic-all").construct("all", {
@@ -393,20 +307,23 @@ fn dynamic_empty_streams_reject_stale_sequences_without_retaining_closed_collect
             local output = require("factories.dynamic-output").construct("output", {}, discard, {
               next_collection_seq = function() emitted = emitted + 1; return emitted end,
             })
+            -- What routing hands a node for an empty collection's marker.
             local function marker(seq)
-              return { collection_seq = seq,
-                dynamic = { kind = "complete", collection = "empty-" .. seq, count = 0 } }
+              local dynamic = { kind = "complete", collection = "empty-" .. seq, count = 0 }
+              return { collection_seq = seq, payload = { kind = "Out", dynamic = dynamic } }
             end
             local function delivery(fields, message)
               return { messages = {{ arrival = fields, message = message or fields.payload }} }
             end
+            local function complete(fields)
+              return { value = { constructor = "Complete",
+                value = { collection = fields.payload.dynamic.collection, count = 0 } } }
+            end
             local function collect(seq)
-              local fields = assert(router:factory_output_fields("producer", "Out", marker(seq)))
-              assert(fields.collection_seq == seq and fields.payload.collection_seq == nil)
+              local fields = marker(seq)
               assert(each.deliver(delivery(fields)).status == "ok")
               assert(all.deliver(delivery(fields)).status == "ok")
-              assert(output.deliver(delivery(fields, { value = { constructor = "Complete",
-                value = { collection = fields.payload.dynamic.collection, count = 0 } } })).status == "ok")
+              assert(output.deliver(delivery(fields, complete(fields))).status == "ok")
             end
             for seq = 1, 64 do collect(seq) end
             collectgarbage("collect")
@@ -416,12 +333,9 @@ fn dynamic_empty_streams_reject_stale_sequences_without_retaining_closed_collect
             assert(collectgarbage("count") - baseline < 64, "closed collections accumulated")
             assert(emitted == 8192)
             local stale = marker(17)
-            local result, err = router:factory_output_fields("producer", "Out", stale)
-            assert(result == nil and err:find("after DynamicList completion"))
-            assert(each.deliver(delivery(stale, stale)).status == "failed")
-            assert(all.deliver(delivery(stale, stale)).status == "failed")
-            assert(output.deliver(delivery(stale, { value = { constructor = "Complete",
-              value = { collection = stale.dynamic.collection, count = 0 } } })).status == "failed")
+            assert(each.deliver(delivery(stale)).status == "failed")
+            assert(all.deliver(delivery(stale)).status == "failed")
+            assert(output.deliver(delivery(stale, complete(stale))).status == "failed")
             assert(emitted == 8192)
             "#,
         )

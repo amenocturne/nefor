@@ -2015,4 +2015,72 @@ mod tests {
         topology.restore(snapshot);
         assert_eq!(topology, Topology::new());
     }
+
+    /// Ported from `multi_run_test.lua`: only the factory's observation
+    /// confers provenance through an assembly and a projection; a slot
+    /// without one keeps its live body and gains no observation.
+    #[test]
+    fn observations_follow_their_slot_through_assemble_and_project() {
+        let handle = json!({"kind": "named", "name": "nefor.wire.ToolHandle", "arguments": [],
+            "body": {"kind": "primitive", "name": "JsonValue"}});
+        let pair = product(&[handle.clone(), handle.clone()]);
+        let value = json!({"results": [{"id": "matching", "output": "opaque body"}]});
+        let observation = Observation::of(
+            Some(json!("tool_result_status")),
+            Some(json!({"results": [{"id": "matching", "status": "ok"}]})),
+        );
+        for position in 0..=2_usize {
+            let mut topology = Topology::new();
+            let mut assembled = None;
+            for slot in 0..=1_usize {
+                let mut steps = vec![assemble(
+                    &[handle.clone(), handle.clone()],
+                    &pair,
+                    slot,
+                    json!([position]),
+                )];
+                if position < 2 {
+                    steps.push(step(
+                        "Project",
+                        json!({"input": pair, "output": handle, "index": position}),
+                    ));
+                }
+                let transforms = parse_transforms(Some(&json!(steps)), "test").unwrap();
+                let arrival = TypedArrival::factory(ArrivalFields {
+                    arrival_id: format!("slot:{slot}"),
+                    protocol_wire: "fixture".into(),
+                    type_id: id(&handle),
+                    r#type: handle.clone(),
+                    payload: json!({"value": value}),
+                    observation: (slot == 0).then(|| observation.clone()),
+                    ..ArrivalFields::default()
+                });
+                assembled = topology
+                    .transform("result", arrival, &transforms)
+                    .unwrap()
+                    .map(|(arrival, _)| arrival);
+            }
+            let assembled = assembled.expect("the assembly completes");
+            let observed = assembled.observation.as_ref().map(|o| o.value().cloned());
+            match position {
+                0 => {
+                    let observed = observed.flatten().expect("slot 0 keeps its observation");
+                    assert_eq!(observed["results"][0]["id"], "matching");
+                    assert!(observed["results"][0].get("output").is_none());
+                }
+                1 => {
+                    assert_eq!(observed, None, "no observation is inferred");
+                    assert_eq!(
+                        assembled.payload["value"]["results"][0]["output"],
+                        "opaque body"
+                    );
+                }
+                _ => {
+                    let observed = observed.flatten().expect("the product's observation");
+                    assert!(observed[0]["results"][0].get("output").is_none());
+                    assert_eq!(observed[1]["results"][0]["output"], "opaque body");
+                }
+            }
+        }
+    }
 }

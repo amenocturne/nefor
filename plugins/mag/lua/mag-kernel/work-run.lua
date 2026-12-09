@@ -2,14 +2,13 @@
 -- node itself. Conversation identities and model profiles for model nodes,
 -- the compaction broker, deferred tool-feedback persistence, capability
 -- provenance, and the structural nodes' collection numbering. The graph
--- runtime (init.lua, or Rust through work-host.lua) creates one per run and
--- talks to it through `view`, the functions below and the hosts (work.lua).
+-- runtime creates one per run through work-host.lua and talks to it through
+-- `view`, the functions below and the hosts (work.lua).
 --
 -- view (supplied by the runtime):
 --   done(id, done)                 a node's outputs and status
 --   observe(event)                 publish a run-stamped observation event
 --   bus(envelope)                  put a run-stamped envelope on the bus
---                                  (defaults to nefor.emit)
 --   capture(id, output, ordinal)   capture an arrival file without writing it
 --   persist_captured(captured, ordinal, atomic)
 --
@@ -144,7 +143,7 @@ function M.new(meta, view)
     conversation_peers = {},
   }
   local sessions_root = nefor.fs and nefor.fs.sessions_root and nefor.fs.sessions_root()
-  local bus_sink = view.bus or nefor.emit
+  local bus_sink = view.bus
   local function bus(envelope)
     if type(envelope) == "table" then
       envelope.run_id = run.run_id

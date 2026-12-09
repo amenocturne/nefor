@@ -173,8 +173,8 @@ pub fn cache_catalog_fingerprint() -> String {
     fingerprint(&serde_json::to_vec(&definitions()).expect("serialize cache scenario catalog"))
 }
 
-/// Loads the shipped MAG runtime factory contracts from the kernel registry
-/// path; the benchmark loads the real registry, tests may supply a fixture.
+/// Loads the shipped MAG runtime factory contracts from the plugin's contract
+/// snapshot path; the benchmark reads the snapshot, tests may supply a fixture.
 pub type RuntimeContracts = fn(&Path) -> Value;
 
 pub fn run_sample(
@@ -389,8 +389,9 @@ impl PreparedScenario {
                     source_root.join("mag/lib"),
                     source_root.join("examples/nefor-agent/mag/lib"),
                 ];
-                let contracts =
-                    runtime_contracts(&source_root.join("plugins/mag/lua/mag-kernel/init.lua"));
+                let contracts = runtime_contracts(
+                    &source_root.join("plugins/mag/tests/fixtures/contracts.json"),
+                );
                 self.inputs = json!({"factory_contracts": contracts});
             }
             "read-target-changed" => {

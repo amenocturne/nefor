@@ -170,8 +170,6 @@ fn prepare_mag_e2e_helpers(root: &Path, artifact_dir: &Path) -> io::Result<i32> 
             "mag-plugin",
             "--bin",
             "mag-plugin",
-            "--bin",
-            "mag-plugin-lua",
             "-p",
             "tool-gate-plugin",
             "--bin",

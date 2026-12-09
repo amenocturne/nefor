@@ -520,3 +520,151 @@ fn closing_a_run_settles_nothing_further() {
     run.close();
     assert_eq!(run.take_failure(), None);
 }
+
+/// Ported from `routing_test.lua`: a kill cancels every open request of the
+/// dying node, before it goes, and no other node's.
+#[test]
+fn a_kill_cancels_every_open_request_of_that_node_only() {
+    let bridge = bridge();
+    let (mut run, emits) = run(&bridge);
+    open(&mut run, &run_tool("rt", json!({})));
+    open(&mut run, &run_tool("other", json!({})));
+    let mine = invoke(&emits, &mut run, "rt", &["read_file", "read_file"]);
+    let theirs = invoke(&emits, &mut run, "other", &["read_file"]);
+    assert_eq!(mine.len(), 2);
+
+    run.kill("rt");
+    let cancels: Vec<String> = bus(&emits)
+        .iter()
+        .map(|envelope| {
+            assert_eq!(envelope["kind"], "tool.cancel");
+            envelope["id"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(cancels, mine);
+    run.kill("rt");
+    assert_eq!(bus(&emits), Vec::new(), "a second kill cancels nothing");
+    for id in &mine {
+        assert!(
+            !run.bus_response(&object(json!({"id": id, "result": "late"})))
+                .claimed
+        );
+    }
+    let settled = run.bus_response(&object(json!({"id": theirs[0], "result": "body"})));
+    assert!(settled.claimed, "the other node's request survives");
+    assert_eq!(settled.answers[0].node, "other");
+}
+
+/// Ported from `tools_test.lua`: two batches reach one node before either is
+/// answered; each reply settles only its own batch, in any order.
+#[test]
+fn overlapping_batches_settle_their_own_firings() {
+    let bridge = bridge();
+    let (mut run, emits) = run(&bridge);
+    let read_only = json!({"tool_approval_policy": {"constructor": "ReadOnly"}});
+    open(&mut run, &run_tool("rt", read_only));
+    let batch = |label: &str| {
+        let mut message = calls(&["read_file"]);
+        message["value"]["calls"][0]["id"] = json!("same-id");
+        message["value"]["calls"][0]["args"]["path"] = json!(label);
+        fire("generic-tool.ToolCalls", message)
+    };
+    let mut answers = Vec::new();
+    run.fire("rt", "firing:1", &batch("first"), &mut answers);
+    run.fire("rt", "firing:2", &batch("second"), &mut answers);
+    assert_eq!(answers, Vec::new(), "both batches pend");
+    let invokes = bus(&emits);
+    assert_eq!(invokes.len(), 2);
+    for (envelope, firing) in invokes.iter().zip(["firing:1", "firing:2"]) {
+        let invocation = &envelope["invocation"];
+        assert_eq!(invocation["creator_policy"], "ReadOnly");
+        assert_eq!(invocation["tool_slot"]["firing_id"], firing);
+        assert_eq!(invocation["tool_slot"]["index"], 1);
+    }
+
+    for (index, firing, label) in [(1, "firing:2", "second"), (0, "firing:1", "first")] {
+        let settled = run.bus_response(&object(json!({"id": invokes[index]["id"],
+            "result": label})));
+        let [Answer { node, done }] = settled.answers.as_slice() else {
+            panic!("one answer: {:?}", settled.answers);
+        };
+        assert_eq!(node, "rt");
+        assert_eq!(
+            done.outputs[0].message["value"]["results"][0]["output"],
+            label
+        );
+        assert_eq!(
+            done.outputs[0].message["control_metadata"]["firing_id"], firing,
+            "an out-of-order reply stays with its own firing"
+        );
+    }
+    assert_eq!(run.take_failure(), None);
+}
+
+/// Ported from `interrupt_test.lua`: a graceful interrupt cancels the open
+/// tool call and settles it as a failed result the model reads as one
+/// tool-role message; the nodes stay open.
+#[test]
+fn an_interrupt_cancels_and_settles_the_open_tool_call() {
+    let bridge = bridge();
+    let (mut run, emits) = run(&bridge);
+    let mut answers = Vec::new();
+    assert_eq!(run.interrupt("interrupted by user", &mut answers), 0);
+    assert_eq!(
+        bus(&emits),
+        Vec::new(),
+        "nothing in flight, nothing cancelled"
+    );
+    assert_eq!(answers, Vec::new());
+
+    open(&mut run, &run_tool("rt", json!({})));
+    let feedback = record(
+        "tr",
+        "nefor.factory.tool-result",
+        json!({}),
+        "generic-tool.ToolHandle",
+        &["generic-provider.ProviderOut"],
+    );
+    open(&mut run, &feedback);
+    let ids = invoke(&emits, &mut run, "rt", &["read_file"]);
+
+    assert_eq!(run.interrupt("interrupted by user", &mut answers), 1);
+    let cancels = bus(&emits);
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(cancels[0]["kind"], "tool.cancel");
+    assert_eq!(cancels[0]["id"], ids[0].as_str());
+    let [Answer { node, done }] = answers.as_slice() else {
+        panic!("one answer: {answers:?}");
+    };
+    assert_eq!(node, "rt");
+    let handle = done.outputs[0].message.clone();
+
+    let mut prepared = Vec::new();
+    run.fire(
+        "tr",
+        "firing:2",
+        &fire("generic-tool.ToolHandle", handle),
+        &mut prepared,
+    );
+    let turn = &prepared[0].outputs[0].message;
+    let messages = turn["value"]["content"].as_array().unwrap();
+    assert_eq!(
+        messages.len(),
+        1,
+        "one tool message for the interrupted call"
+    );
+    assert_eq!(messages[0]["role"], "tool");
+    assert!(
+        messages[0].get("content").is_none(),
+        "the error is not repeated as content"
+    );
+    assert_eq!(messages[0]["error"], "interrupted by user");
+
+    let mut again = Vec::new();
+    assert_eq!(
+        run.interrupt("interrupted by user", &mut again),
+        0,
+        "a settled request is closed"
+    );
+    assert_eq!(run.take_failure(), None);
+}

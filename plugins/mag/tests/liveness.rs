@@ -6,8 +6,6 @@
 //! Mirrors the subprocess-driving pattern from
 //! `plugins/basic-tools/tests/concurrency.rs`.
 
-#[path = "support/backend.rs"]
-mod backend;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -19,12 +17,12 @@ use tokio::process::{Child, ChildStdin};
 use tokio::time::timeout;
 
 fn binary_path() -> PathBuf {
-    backend::binary()
+    PathBuf::from(env!("CARGO_BIN_EXE_mag-plugin"))
 }
 
 /// The in-repo stub kernel, resolved relative to this crate.
 fn kernel_path() -> PathBuf {
-    backend::entry()
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua")
 }
 
 async fn spawn_mag() -> Child {

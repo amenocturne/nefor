@@ -1,7 +1,7 @@
 //! Run-lifecycle cases ported from `tests/lua/mag-kernel/multi_run_test.lua`,
 //! `observability_test.lua` (the observer half) and
-//! `feedback_persistence_predicate_test.lua`, plus the init.lua paths the
-//! Lua suites reach only through the real work host: settlement, operations,
+//! `feedback_persistence_predicate_test.lua`, plus the run-lifecycle paths the
+//! Lua suites reached only through the real work host: settlement, operations,
 //! host ports, deferred replies, resume and interrupts. A fake work host
 //! stands in for work.lua: each factory's behavior answers a firing.
 

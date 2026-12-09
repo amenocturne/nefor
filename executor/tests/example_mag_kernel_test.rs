@@ -3,8 +3,8 @@
 //! `example_loop_counter_reasoner_test.rs`: install a minimal `nefor` stub
 //! (`nefor.log` as a function, matching the real mag plugin host —
 //! `plugins/mag/src/kernel.rs`, `install_nefor`), point `package.path` at
-//! the kernel directory so bare requires (`require("inventory")`,
-//! `require("registry")`) resolve, then exec the test chunk (which
+//! the kernel directory so bare requires (`require("registry")`,
+//! `require("factories.llm")`) resolve, then exec the test chunk (which
 //! `error()`s on the first failed assertion).
 
 use std::path::PathBuf;
@@ -20,38 +20,13 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn example_mag_kernel_fold() {
-    run_lua_test("tests/lua/mag-kernel/fold_test.lua");
+fn example_mag_kernel_registry() {
+    run_lua_test("tests/lua/mag-kernel/registry_test.lua");
 }
 
 #[test]
-fn example_mag_kernel_factory_contracts() {
-    run_lua_test("tests/lua/mag-kernel/factory_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_routing() {
-    run_lua_test("tests/lua/mag-kernel/routing_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_interrupt() {
-    run_lua_test("tests/lua/mag-kernel/interrupt_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_lazy_construction() {
-    run_lua_test("tests/lua/mag-kernel/lazy_construct_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_observability() {
-    run_lua_test("tests/lua/mag-kernel/observability_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_activity_events() {
-    run_lua_test("tests/lua/mag-kernel/activity_test.lua");
+fn example_mag_kernel_plain_data() {
+    run_lua_test("tests/lua/mag-kernel/plain_data_test.lua");
 }
 
 #[test]
@@ -82,16 +57,6 @@ fn example_mag_kernel_process_primitives() {
 #[test]
 fn example_mag_kernel_adapter_factory() {
     run_lua_test("tests/lua/mag-kernel/adapter_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_multi_run() {
-    run_lua_test("tests/lua/mag-kernel/multi_run_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_validation() {
-    run_lua_test("tests/lua/mag-kernel/validation_test.lua");
 }
 
 #[test]
@@ -127,26 +92,15 @@ fn run_lua_test(rel_path: &str) {
 /// no-op, plus `nefor.json.{encode, decode}` over serde_json — the same
 /// surface the plugin host installs (`plugins/mag/src/kernel.rs`,
 /// `install_json`), which the llm factory uses to serialize tool-call
-/// arguments for its transcript — plus `nefor.emit`, the host's bus-emit
-/// queue seam, appended to a global `__emitted` array so tests loading the
-/// full kernel entry (multi_run_test) can assert on the wire traffic, plus a
-/// deterministic `nefor.opaque_id` matching the host binding used for provider
-/// routing correlation, and the compiler-owned semantic identity/compatibility
-/// operations used by typed fixture validation. Kernel modules take their
+/// arguments for its transcript — plus a deterministic `nefor.opaque_id`
+/// matching the host binding used for provider routing correlation, and the
+/// compiler-owned semantic identity/compatibility operations used by typed
+/// fixture validation. Kernel modules take their
 /// logger by injection.
 fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
     let log: Function = lua.create_function(|_, _: Variadic<Value>| Ok(()))?;
     nefor.set("log", log)?;
-
-    lua.globals().set("__emitted", lua.create_table()?)?;
-    let emit = lua.create_function(|lua, body: mlua::Table| {
-        let emitted: mlua::Table = lua.globals().get("__emitted")?;
-        let n = emitted.raw_len();
-        emitted.raw_set(n + 1, body)?;
-        Ok(())
-    })?;
-    nefor.set("emit", emit)?;
 
     let mut opaque_sequence = 0_u64;
     let opaque_id = lua.create_function_mut(move |_, _: ()| {
@@ -312,11 +266,6 @@ fn example_mag_kernel_tool_truncation_parity() {
 #[test]
 fn example_mag_kernel_inspector_refresh() {
     run_lua_test("tests/lua/mag-kernel/inspector_refresh_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_feedback_persistence_predicate() {
-    run_lua_test("tests/lua/mag-kernel/feedback_persistence_predicate_test.lua");
 }
 
 #[test]

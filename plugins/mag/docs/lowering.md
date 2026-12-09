@@ -102,7 +102,7 @@ typed trigger/captures -> closed expression references -> structural DeltaTempla
   -> InstantiateDeltaTemplate -> ordered program operation
 ```
 
-The Lua kernel preflights the complete operation set before initial apply,
+The graph runtime preflights the complete operation set before initial apply,
 registers it immutably in artifact order, and matches every canonical output
 against those subscriptions. A run-local FIFO evaluates the five expression
 forms against that exact emission's `value`, clones and relocates the template,

@@ -709,7 +709,7 @@ MAG replies with a correlated `mag.error`; the rejected job does not run.
 
 The queue holds request arguments and reply IDs, not file snapshots. A job
 reads project configuration, source files, and cache state when it runs.
-Dispatch alone preflights against the running Lua kernel and sends each reply
+Dispatch alone preflights against the running graph runtime and sends each reply
 before starting the oldest pending job. Once dispatch observes closed stdin
 ingress, it stops admitting and starting compiles and discards unsettled compile
 results, even while buffered noncompile events still drain. Observed writer

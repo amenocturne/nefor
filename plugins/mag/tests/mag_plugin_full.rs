@@ -1,22 +1,14 @@
-#[path = "support/backend.rs"]
-mod backend;
-#[path = "../src/graph/mod.rs"]
-mod graph;
-#[path = "../src/graph_runtime.rs"]
-mod graph_runtime;
-#[path = "../src/lua_kernel.rs"]
-mod lua_kernel;
-#[path = "support/runtimes.rs"]
-mod runtimes;
-#[path = "../src/rust_runtime.rs"]
-mod rust_runtime;
-#[path = "../src/work_bridge.rs"]
-mod work_bridge;
-use runtimes::{kernel_entry, load_runtime};
 #[path = "support/canonical_conversation.rs"]
 mod canonical_conversation;
 mod dynamic_list_lua;
-mod topology_lua;
+#[path = "../src/graph/mod.rs"]
+mod graph;
+#[path = "../src/rust_runtime.rs"]
+mod rust_runtime;
+#[path = "graph_runs/settlement.rs"]
+mod settlement;
+#[path = "../src/work_bridge.rs"]
+mod work_bridge;
 
 pub mod bridge {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bridge.rs"));
@@ -29,7 +21,7 @@ mod error {
 pub mod kernel {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/kernel.rs"));
 
-    impl<'a> dyn crate::graph_runtime::GraphRuntime + 'a {
+    impl crate::rust_runtime::RustRuntime {
         /// Create the run's kernel context (inventory, router, observer)
         /// and emit `mag.run_started`. Run identity is injected, never ambient
         /// (docs/ir.md). The outcome carries the stale run ids the kernel reaped
@@ -72,8 +64,6 @@ pub mod kernel {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::graph_runtime::GraphRuntime;
-        use crate::lua_kernel::LuaHost;
         use std::io::Write;
 
         fn write_kernel(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
@@ -86,22 +76,22 @@ pub mod kernel {
         /// A shipped kernel whose data root (output drafts and the like) is
         /// a temporary directory that lives as long as the host.
         struct ShippedHost {
-            host: Box<dyn GraphRuntime>,
+            host: crate::rust_runtime::RustRuntime,
             _data: tempfile::TempDir,
         }
 
         impl std::ops::Deref for ShippedHost {
-            type Target = dyn GraphRuntime;
+            type Target = crate::rust_runtime::RustRuntime;
             fn deref(&self) -> &Self::Target {
-                &*self.host
+                &self.host
             }
         }
 
         fn shipped_host() -> ShippedHost {
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let data = tempfile::tempdir().unwrap();
-            let host = crate::runtimes::load_runtime(
-                &crate::backend::entry(),
+            let host = crate::rust_runtime::RustRuntime::load(
+                &crate::work_host(),
                 &[manifest.join("../../lua")],
                 data.path().display().to_string(),
                 None,
@@ -119,8 +109,8 @@ pub mod kernel {
             let scratch = tempfile::tempdir().unwrap();
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let root = scratch.path().display().to_string();
-            let host = crate::runtimes::load_runtime(
-                &crate::backend::entry(),
+            let host = crate::rust_runtime::RustRuntime::load(
+                &crate::work_host(),
                 &[manifest.join("../../lua")],
                 root.clone(),
                 Some(root),
@@ -136,7 +126,7 @@ pub mod kernel {
                     "policy: ToolApprovalPolicy.ReadOnly",
                     "policy: ToolApprovalPolicy.Default",
                 );
-            let mut graph = compile_mag_source(&*host, "workflow-result-cause", &source);
+            let mut graph = compile_mag_source(&host, "workflow-result-cause", &source);
             let prompt = graph["actors"]
                 .as_array()
                 .unwrap()
@@ -161,10 +151,10 @@ pub mod kernel {
                 assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
                 let started = host.start(run, &graph).unwrap();
                 assert!(started.ok, "{:?}", started.error);
-                let initial = drain_canonical(&*host).unwrap();
+                let initial = drain_canonical(&host).unwrap();
                 let args = json!({"path":"note.txt","new_string":"test"});
                 mock_reply(
-                    &*host,
+                    &host,
                     tool_invoke(&initial, "mock-provider"),
                     json!({
                         "finish_reason":"tool_calls", "tool_calls":[
@@ -173,7 +163,7 @@ pub mod kernel {
                     }),
                     None,
                 );
-                let invoked = drain_canonical(&*host).unwrap();
+                let invoked = drain_canonical(&host).unwrap();
                 let request = tool_invoke(&invoked, "write_file");
                 let id = request["id"].as_str().unwrap();
                 let invocation = &request["invocation"];
@@ -286,7 +276,7 @@ pub mod kernel {
                             .as_deref(),
                         Some(run)
                     );
-                    let continued = drain_canonical(&*host).unwrap();
+                    let continued = drain_canonical(&host).unwrap();
                     assert!(continued
                         .iter()
                         .any(|e| e.get("wire").and_then(JsonValue::as_str)
@@ -369,7 +359,6 @@ pub mod kernel {
         // concrete receiver via its installed routes with controlled source arrivals.
         #[test]
         fn edge_into_interleaves_complete_alternative_with_waiting_pair() {
-            use mlua::LuaSerdeExt;
             use serde_json::json;
             let book = include_str!("../../../mag/book/02. nefor/02. Graphs as Library Data.md");
             let example = book
@@ -491,45 +480,14 @@ pub mod kernel {
                 ("Either<Bool, (String, Int)>", named, "Left", "Right"),
             ] {
                 let artifact = compile(&graph(input, edges)).unwrap();
-                let host = shipped_host();
-                let lua = host.work_lua();
                 let modification = crate::artifact_modification(&artifact).unwrap();
-                let mod_value = lua.to_value(&modification).unwrap();
-                let test = lua
-                    .load(
-                        r#"
-                  local mod = ...
-                  local Topology = require("topology")
-                  local typed_value = require("typed-value")
-                  local seen, actors = {}, {}
-                  for _, actor in ipairs(mod.actors) do actors[actor.id] = actor end
-                  local topo = Topology.new({inventory={pairs=function() return pairs(actors) end},
-                    semantic=nefor.semantic_type, settle_result=function() end,
-                    dispatch=function(_,id,_,arrival)
-                      assert(id=="receiver"); seen[#seen+1]=arrival.payload.value
-                    end})
-                  local state, err=topo:preflight(mod); assert(state,err); topo:install(mod,state)
-                  local function send(id, value)
-                    local from=actors[id].outputs[1]
-                    topo:route(id, from.wire, typed_value.initial({arrival_id=id, from=id,
-                      type_id=from.type_id, type=from.type, declared_type_id=from.type_id,
-                      declared_type=from.type, constructor_id=from.type_id, protocol_wire=from.wire,
-                      product_position=-1, payload={value=value,semantic_value=value}}))
-                  end
-                  send("a", "A"); assert(#seen==0)
-                  send("c", true); assert(#seen==1)
-                  send("b", 2); assert(#seen==2)
-                  return seen
-                "#,
-                    )
-                    .into_function()
-                    .unwrap();
-                let result: mlua::Value = test.call(mod_value).unwrap();
                 assert_eq!(
-                    lua.from_value::<serde_json::Value>(result).unwrap(),
-                    json!([
-                        {"constructor":solo,"value":true}, {"constructor":assembled,"value":["A",2]}
-                    ])
+                    route_into_receiver(&modification),
+                    vec![
+                        json!(null),
+                        json!({"constructor":solo,"value":true}),
+                        json!({"constructor":assembled,"value":["A",2]}),
+                    ]
                 );
             }
 
@@ -561,8 +519,73 @@ pub mod kernel {
             compile(&graph(input, "edge_into(c, receiver, Into.Left),")).unwrap();
         }
 
+        /// Installs `modification`'s routes in a fresh topology, then sends
+        /// "A" from `a`, true from `c` and 2 from `b`; after each send, the
+        /// newest value the receiver got, or null when it got none.
+        fn route_into_receiver(modification: &JsonValue) -> Vec<JsonValue> {
+            use crate::graph::topology::{Delivery, RouteHost, Topology, TopologyError};
+            use crate::graph::value::{ArrivalFields, DiscardToken, TypedArrival};
+            use serde_json::json;
+
+            #[derive(Default)]
+            struct Receiver(Vec<JsonValue>);
+            impl RouteHost for Receiver {
+                type Error = TopologyError;
+                fn dispatch(
+                    &mut self,
+                    _: &mut Topology,
+                    delivery: Delivery,
+                ) -> Result<(), TopologyError> {
+                    assert_eq!(delivery.actor_id, "receiver");
+                    self.0.push(delivery.arrival.payload["value"].clone());
+                    Ok(())
+                }
+                fn discard_tool_batch(&mut self, _: DiscardToken, _: &'static str) {}
+            }
+
+            let mut topology = Topology::new();
+            let state = topology.preflight(modification, &[]).unwrap();
+            topology.install(&state);
+            let actors = modification["actors"].as_array().unwrap();
+            let mut receiver = Receiver::default();
+            let mut seen = Vec::new();
+            for (id, value) in [("a", json!("A")), ("c", json!(true)), ("b", json!(2))] {
+                let from = &actors.iter().find(|actor| actor["id"] == id).unwrap()["outputs"][0];
+                let type_id = from["type_id"].as_str().unwrap().to_owned();
+                let wire = from["wire"].as_str().unwrap().to_owned();
+                let before = receiver.0.len();
+                topology
+                    .route(
+                        &mut receiver,
+                        id,
+                        &wire,
+                        TypedArrival::initial(ArrivalFields {
+                            arrival_id: id.to_owned(),
+                            from: Some(id.to_owned()),
+                            type_id: type_id.clone(),
+                            r#type: from["type"].clone(),
+                            declared_type_id: Some(type_id.clone()),
+                            declared_type: Some(from["type"].clone()),
+                            constructor_id: Some(type_id),
+                            protocol_wire: wire.clone(),
+                            product_position: Some(-1),
+                            payload: json!({"value": value, "semantic_value": value}),
+                            ..ArrivalFields::default()
+                        }),
+                    )
+                    .unwrap();
+                assert!(receiver.0.len() <= before + 1);
+                seen.push(if receiver.0.len() > before {
+                    receiver.0[before].clone()
+                } else {
+                    json!(null)
+                });
+            }
+            seen
+        }
+
         fn drain_canonical(
-            host: &dyn GraphRuntime,
+            host: &crate::rust_runtime::RustRuntime,
         ) -> Result<Vec<Map<String, JsonValue>>, crate::error::MagError> {
             let mut out = Vec::new();
             loop {
@@ -647,12 +670,12 @@ pub mod kernel {
             use mlua::LuaSerdeExt;
             let host = shipped_host();
             let source = include_str!("fixtures/nudges.mag");
-            let graph = compile_mag_source(&*host, "nudges", source);
+            let graph = compile_mag_source(&host, "nudges", source);
             let wrong = source.replace(
                 "edge(prompt, \"out\", gate, \"in\")",
                 "edge(prompt, \"out\", gate, \"nudge\")",
             );
-            assert!(compile_mag_source_error(&*host, &wrong).contains("incompatible type"));
+            assert!(compile_mag_source_error(&host, &wrong).contains("incompatible type"));
             let inbox = graph["actors"]
                 .as_array()
                 .unwrap()
@@ -670,7 +693,7 @@ pub mod kernel {
             use serde_json::json;
             let host = shipped_host();
             let graph = compile_mag_source(
-                &*host,
+                &host,
                 "deferred-workflow",
                 include_str!("fixtures/deferred-workflow.mag"),
             );
@@ -796,11 +819,11 @@ pub mod kernel {
             use serde_json::json;
             let host = shipped_host();
             let run = "cancel-turn";
-            let graph = compile_mag_source(&*host, run, include_str!("fixtures/cancel-turn.mag"));
+            let graph = compile_mag_source(&host, run, include_str!("fixtures/cancel-turn.mag"));
             assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
-            let drain = || drain_canonical(&*host).unwrap();
+            let drain = || drain_canonical(&host).unwrap();
             let reply = |id: &str, result: JsonValue| {
                 assert_eq!(
                     host.bus_response(id, Some(&result), None, None)
@@ -940,7 +963,7 @@ pub mod kernel {
             let run = "workflow-result-budget";
             let source = include_str!("fixtures/workflow-result-cause.mag")
                 .replace("tools: [\"mag-apply\"]", "tools: [\"mag-apply\", \"echo\"]");
-            let mut graph = compile_mag_source(&*host, run, &source);
+            let mut graph = compile_mag_source(&host, run, &source);
             let prompt = graph["actors"]
                 .as_array()
                 .unwrap()
@@ -964,7 +987,7 @@ pub mod kernel {
             assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
-            let drain = || drain_canonical(&*host).unwrap();
+            let drain = || drain_canonical(&host).unwrap();
             let initial = drain();
             let children = ["first", "second", "third", "later"];
             let mut calls: Vec<_> = children
@@ -973,7 +996,7 @@ pub mod kernel {
                 .collect();
             calls.push(json!({"id":"ordinary","name":"echo","args":{}}));
             mock_reply(
-                &*host,
+                &host,
                 tool_invoke(&initial, "mock-provider"),
                 json!({"finish_reason":"tool_calls","tool_calls":calls}),
                 None,
@@ -1009,7 +1032,7 @@ pub mod kernel {
                             .is_some_and(|args| args["args"]["label"] == children[index])
                     })
                     .unwrap();
-                mock_reply(&*host, call, json!({"status":"executing"}), Some("async"));
+                mock_reply(&host, call, json!({"status":"executing"}), Some("async"));
                 terminal(index, call);
             };
             for i in [0, 1, 2] {
@@ -1023,12 +1046,12 @@ pub mod kernel {
                         .is_some_and(|args| args["args"]["label"] == "later")
                 })
                 .unwrap();
-            mock_reply(&*host, later, json!({"status":"executing"}), Some("async"));
+            mock_reply(&host, later, json!({"status":"executing"}), Some("async"));
             assert!(!drain()
                 .iter()
                 .any(|e| e.get("name").is_some_and(|name| name == "mock-provider")));
             let tool = "tool:".to_owned() + &"λ🙂".repeat(8000);
-            mock_reply(&*host, tool_invoke(&dispatched, "echo"), json!(tool), None);
+            mock_reply(&host, tool_invoke(&dispatched, "echo"), json!(tool), None);
             let round = drain();
             let request = tool_invoke(&round, "mock-provider");
             let view = |events: &[Map<String, JsonValue>]| {
@@ -1124,7 +1147,7 @@ pub mod kernel {
             }
             assert!((95 * 1024..=96 * 1024).contains(&used), "used {used} bytes");
             mock_reply(
-                &*host,
+                &host,
                 request,
                 json!({"finish_reason":"stop","text":"Turn done"}),
                 None,
@@ -1148,7 +1171,7 @@ pub mod kernel {
             let host = shipped_host();
             let run = "workflow-result-cause";
             let mut graph = compile_mag_source(
-                &*host,
+                &host,
                 run,
                 include_str!("fixtures/workflow-result-cause.mag"),
             );
@@ -1175,7 +1198,7 @@ pub mod kernel {
             assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
-            let drain = || drain_canonical(&*host).unwrap();
+            let drain = || drain_canonical(&host).unwrap();
             let request = |events: &[Map<String, JsonValue>]| {
                 tool_invoke(events, "mock-provider")["id"]
                     .as_str()
@@ -1318,17 +1341,17 @@ pub mod kernel {
             let host = shipped_host();
             let run = "stale-deferred";
             let graph = compile_mag_source(
-                &*host,
+                &host,
                 run,
                 include_str!("fixtures/worker-stale-deferred.mag"),
             );
             assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
-            let drain = || drain_canonical(&*host).unwrap();
+            let drain = || drain_canonical(&host).unwrap();
             let initial = drain();
             mock_reply(
-                &*host,
+                &host,
                 tool_invoke(&initial, "mock-provider"),
                 json!({"finish_reason":"tool_calls", "tool_calls":[{"id":"child","name":"mag-apply","args":{}}]}),
                 None,
@@ -1336,9 +1359,9 @@ pub mod kernel {
             let calls = drain();
             let apply = tool_invoke(&calls, "mag-apply");
             assert_eq!(apply["invocation"]["deferred_reply"], true);
-            mock_reply(&*host, apply, json!({"status":"executing"}), Some("async"));
+            mock_reply(&host, apply, json!({"status":"executing"}), Some("async"));
             mock_reply(
-                &*host,
+                &host,
                 tool_invoke(&drain(), "mock-provider"),
                 json!({"finish_reason":"stop", "text":"Task A published"}),
                 None,
@@ -1351,7 +1374,7 @@ pub mod kernel {
                 .iter()
                 .find(|e| e["kind"] == "tool.invoke" && e["from"] == "start-b")
                 .unwrap();
-            mock_reply(&*host, start_b, mock_barrier_result(), None);
+            mock_reply(&host, start_b, mock_barrier_result(), None);
             let next = drain();
             let task_b = tool_invoke(&next, "mock-provider");
             let reply = json!({"id":apply["id"],"disposition":"deliver","value":workflow_result("Task A private result")});
@@ -1371,7 +1394,7 @@ pub mod kernel {
             assert!(!events.iter().any(|e| e["kind"] == "tool.invoke"));
 
             mock_reply(
-                &*host,
+                &host,
                 task_b,
                 json!({"finish_reason":"stop", "text":"Task B published"}),
                 None,
@@ -1384,7 +1407,7 @@ pub mod kernel {
                 "B's candidate is revised with A's result before it publishes"
             );
             mock_reply(
-                &*host,
+                &host,
                 tool_invoke(&revised, "mock-provider"),
                 json!({"finish_reason":"stop", "text":"Task B published"}),
                 None,
@@ -1405,9 +1428,9 @@ pub mod kernel {
             let parent = "parent";
             let child = "child";
             let graph =
-                compile_mag_source(&*host, parent, include_str!("fixtures/worker-nudges.mag"));
+                compile_mag_source(&host, parent, include_str!("fixtures/worker-nudges.mag"));
             let child_graph = compile_mag_source(
-                &*host,
+                &host,
                 child,
                 r#"
 import nefor.{>>>, AgentConfig, WorkerConfig, WorkflowStart, AuthoredModel, ResolvedModel, TextAnswer, Toolset, ToolApprovalPolicy, agent, compile_graph, disabled_compaction, no_reasoning_effort, source}
@@ -1420,7 +1443,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 let started = host.start(id, graph).unwrap();
                 assert!(started.ok, "{:?}", started.error);
             };
-            let drain = || drain_canonical(&*host).unwrap();
+            let drain = || drain_canonical(&host).unwrap();
             let reply = |id, call: &Map<String, JsonValue>, value: JsonValue, delivery| {
                 assert_eq!(
                     host.bus_response(call["id"].as_str().unwrap(), Some(&value), None, delivery)
@@ -1545,30 +1568,30 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             use serde_json::json;
             let host = shipped_host();
             let run = "worker-cancel";
-            let graph = compile_mag_source(&*host, run, include_str!("fixtures/worker-cancel.mag"));
+            let graph = compile_mag_source(&host, run, include_str!("fixtures/worker-cancel.mag"));
             assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
-            let initial = drain_canonical(&*host).unwrap();
+            let initial = drain_canonical(&host).unwrap();
             let request = tool_invoke(&initial, "mock-provider");
             let barrier = tool_invoke(&initial, "shell.script");
             let mut cancelled = request["id"].as_str().unwrap().to_owned();
             if tools {
                 mock_reply(
-                    &*host,
+                    &host,
                     request,
                     json!({"finish_reason":"tool_calls", "tool_calls":[{"id":"echo","name":"echo","args":{}}]}),
                     None,
                 );
-                let batch = drain_canonical(&*host).unwrap();
+                let batch = drain_canonical(&host).unwrap();
                 cancelled = tool_invoke(&batch, "echo")["id"]
                     .as_str()
                     .unwrap()
                     .to_owned();
             }
-            mock_reply(&*host, barrier, mock_barrier_result(), None);
+            mock_reply(&host, barrier, mock_barrier_result(), None);
             let reason = "user cancelled";
-            let stopped = drain_canonical(&*host).unwrap();
+            let stopped = drain_canonical(&host).unwrap();
             assert_eq!(
                 stopped
                     .iter()
@@ -1594,7 +1617,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
         }
 
         fn mock_reply(
-            host: &dyn GraphRuntime,
+            host: &crate::rust_runtime::RustRuntime,
             call: &Map<String, JsonValue>,
             value: JsonValue,
             delivery: Option<&str>,
@@ -1624,11 +1647,11 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             } else {
                 "worker-reuse"
             };
-            let graph = compile_mag_source(&*host, run, include_str!("fixtures/worker-reuse.mag"));
+            let graph = compile_mag_source(&host, run, include_str!("fixtures/worker-reuse.mag"));
             assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
-            let drain = || drain_canonical(&*host).unwrap();
+            let drain = || drain_canonical(&host).unwrap();
             let initial = drain();
             let barrier = |from: &str| {
                 initial
@@ -1638,13 +1661,13 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             };
             let child_call = |request, id| {
                 mock_reply(
-                    &*host,
+                    &host,
                     request,
                     json!({"finish_reason":"tool_calls", "tool_calls":[{"id":id,"name":"mag-apply","args":{}}]}),
                     None,
                 )
             };
-            let ack = |call| mock_reply(&*host, call, json!({"status":"executing"}), Some("async"));
+            let ack = |call| mock_reply(&host, call, json!({"status":"executing"}), Some("async"));
             let relay = |call: &Map<String, JsonValue>, text| {
                 let reply =
                     json!({"id":call["id"],"disposition":"deliver","value":workflow_result(text)});
@@ -1674,16 +1697,16 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let a_final = drain();
             if cancelled {
                 mock_reply(
-                    &*host,
+                    &host,
                     barrier("deliver-cancel"),
                     mock_barrier_result(),
                     None,
                 );
             } else {
-                mock_reply(&*host, barrier("queue-b"), mock_barrier_result(), None);
+                mock_reply(&host, barrier("queue-b"), mock_barrier_result(), None);
                 assert!(!drain().iter().any(|e| e["kind"] == "tool.invoke"));
                 mock_reply(
-                    &*host,
+                    &host,
                     tool_invoke(&a_final, "mock-provider"),
                     json!({"finish_reason":"stop","text":"A settled"}),
                     None,
@@ -1701,7 +1724,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let b_final = drain();
             relay(tool_invoke(&b_calls, "mag-apply"), "Fresh B child");
             mock_reply(
-                &*host,
+                &host,
                 tool_invoke(&b_final, "mock-provider"),
                 json!({"finish_reason":"stop","text":"B candidate"}),
                 None,
@@ -1718,14 +1741,14 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 .get("fact")
                 .is_some_and(|f| f["chunk"]["data"] == "Fresh B child")));
             mock_reply(
-                &*host,
+                &host,
                 tool_invoke(&b_followup, "mock-provider"),
                 json!({"finish_reason":"stop","text":"B settled"}),
                 None,
             );
             let observed = drain();
             mock_reply(
-                &*host,
+                &host,
                 tool_invoke(&observed, "shell.script"),
                 mock_barrier_result(),
                 None,
@@ -1747,8 +1770,8 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let run = "worker-publication";
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let data = tempfile::tempdir_in(&manifest).unwrap();
-            let host = crate::runtimes::load_runtime(
-                &crate::backend::entry(),
+            let host = crate::rust_runtime::RustRuntime::load(
+                &crate::work_host(),
                 &[manifest.join("../../lua")],
                 data.path().display().to_string(),
                 None,
@@ -1756,14 +1779,14 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             .unwrap();
             crate::canonical_conversation::install(host.work_lua());
             let graph =
-                compile_mag_source(&*host, run, include_str!("fixtures/worker-publication.mag"));
+                compile_mag_source(&host, run, include_str!("fixtures/worker-publication.mag"));
             assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
-            let drain = || drain_canonical(&*host).unwrap();
+            let drain = || drain_canonical(&host).unwrap();
             let initial = drain();
             let provider = |events: &[Map<String, JsonValue>], value| {
-                mock_reply(&*host, tool_invoke(events, "mock-provider"), value, None)
+                mock_reply(&host, tool_invoke(events, "mock-provider"), value, None)
             };
             let write = |id, text| json!({"finish_reason":"tool_calls","tool_calls":[{"id":id,"name":"write_output","arguments":{"new_string":text}}]});
             let submit = |id| json!({"finish_reason":"tool_calls","tool_calls":[{"id":id,"name":"submit_output","arguments":{}}]});
@@ -1776,7 +1799,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 .iter()
                 .find(|e| e["kind"] == "tool.invoke" && e["from"] == "queue-b")
                 .unwrap();
-            mock_reply(&*host, queue_b, mock_barrier_result(), None);
+            mock_reply(&host, queue_b, mock_barrier_result(), None);
             assert!(!drain().iter().any(|e| e["kind"] == "tool.invoke"));
             provider(&initial, write("draft-a", "[\"answer A\"]"));
             provider(&drain(), submit("commit-a"));
@@ -1843,8 +1866,8 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             ] {
                 let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
                 let data = tempfile::tempdir_in(&manifest).unwrap();
-                let host = crate::runtimes::load_runtime(
-                    &crate::backend::entry(),
+                let host = crate::rust_runtime::RustRuntime::load(
+                    &crate::work_host(),
                     &[manifest.join("../../lua")],
                     data.path().display().to_string(),
                     None,
@@ -1852,14 +1875,14 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 .unwrap();
                 crate::canonical_conversation::install(host.work_lua());
                 let graph = compile_mag_source(
-                    &*host,
+                    &host,
                     run,
                     include_str!("fixtures/worker-dynamic-nudges.mag"),
                 );
                 assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
                 let started = host.start(run, &graph).unwrap();
                 assert!(started.ok, "{:?}", started.error);
-                let drain = || drain_canonical(&*host).unwrap();
+                let drain = || drain_canonical(&host).unwrap();
                 let initial = drain();
                 let receipt = |events: &[Map<String, JsonValue>], operation: &str| {
                     events
@@ -1875,7 +1898,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                         })
                 };
                 let provider = |events: &[Map<String, JsonValue>], value| {
-                    mock_reply(&*host, tool_invoke(events, "mock-provider"), value, None)
+                    mock_reply(&host, tool_invoke(events, "mock-provider"), value, None)
                 };
                 let write = |id, draft: &JsonValue| json!({"id":id,"name":"write_output","arguments":{"new_string":draft.to_string(),"validate":true}});
                 let submit = |id| json!({"finish_reason":"tool_calls","tool_calls":[{"id":id,"name":"submit_output","arguments":{}}]});
@@ -1885,7 +1908,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 );
                 let calls = drain();
                 let apply = tool_invoke(&calls, "mag-apply");
-                mock_reply(&*host, apply, json!({"status":"executing"}), Some("async"));
+                mock_reply(&host, apply, json!({"status":"executing"}), Some("async"));
                 let candidate = drain();
                 let barrier = |from: &str| {
                     initial
@@ -1893,7 +1916,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                         .find(|e| e["kind"] == "tool.invoke" && e["from"] == from)
                         .unwrap()
                 };
-                mock_reply(&*host, barrier("deliver-note"), mock_barrier_result(), None);
+                mock_reply(&host, barrier("deliver-note"), mock_barrier_result(), None);
                 let child = json!({"id":apply["id"],"disposition":"deliver","value":workflow_result("Late child")});
                 assert_eq!(
                     host.bus_deferred_reply(child.as_object().unwrap())
@@ -1929,7 +1952,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 // A nudge admitted during the continuation can revise even a
                 // resubmission of the original draft; no candidate is leaked.
                 mock_reply(
-                    &*host,
+                    &host,
                     barrier("deliver-later-note"),
                     mock_barrier_result(),
                     None,
@@ -1988,8 +2011,8 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let data = tempfile::tempdir_in(&manifest).unwrap();
-            let host = crate::runtimes::load_runtime(
-                &crate::backend::entry(),
+            let host = crate::rust_runtime::RustRuntime::load(
+                &crate::work_host(),
                 &[manifest.join("../../lua")],
                 data.path().display().to_string(),
                 None,
@@ -1998,7 +2021,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             crate::canonical_conversation::install(host.work_lua());
             let run = "authored-structured";
             let graph = compile_mag_source(
-                &*host,
+                &host,
                 run,
                 include_str!("fixtures/model-node/structured.mag"),
             );
@@ -2006,7 +2029,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
             let turn = |call: JsonValue| {
-                let events = drain_canonical(&*host).unwrap();
+                let events = drain_canonical(&host).unwrap();
                 assert!(!events
                     .iter()
                     .any(|e| e.get("wire").and_then(JsonValue::as_str)
@@ -2032,7 +2055,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 json!({"id":"write","name":"write_output","arguments":{"new_string":review.to_string(),"validate":true}}),
             );
             turn(json!({"id":"submit","name":"submit_output","arguments":{}}));
-            drain_canonical(&*host).unwrap();
+            drain_canonical(&host).unwrap();
             let result = host
                 .take_run_complete(run)
                 .unwrap()
@@ -2074,8 +2097,8 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             for run in ["synthetic", "finish-reason", "observation"] {
                 let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
                 let data = tempfile::tempdir_in(&manifest).unwrap();
-                let host = crate::runtimes::load_runtime(
-                    &crate::backend::entry(),
+                let host = crate::rust_runtime::RustRuntime::load(
+                    &crate::work_host(),
                     &[manifest.join("../../lua")],
                     data.path().display().to_string(),
                     None,
@@ -2084,10 +2107,10 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 crate::canonical_conversation::install(host.work_lua());
                 let source = include_str!("fixtures/dynamic-turn.mag")
                     .replace("], terminal_edges)", "], stream_edges)");
-                let graph = compile_mag_source(&*host, run, &source);
+                let graph = compile_mag_source(&host, run, &source);
                 assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
                 assert!(host.start(run, &graph).unwrap().ok);
-                let events = drain_canonical(&*host).unwrap();
+                let events = drain_canonical(&host).unwrap();
                 let id = tool_invoke(&events, "mock-provider")["id"]
                     .as_str()
                     .unwrap();
@@ -2098,7 +2121,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                     &json!({"kind":"text", "text":"Partial answer"}),
                 )
                 .unwrap();
-                let partial = drain_canonical(&*host).unwrap();
+                let partial = drain_canonical(&host).unwrap();
                 assert!(
                     partial
                         .iter()
@@ -2133,7 +2156,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                         Some(run)
                     );
                 }
-                let settled = drain_canonical(&*host).unwrap();
+                let settled = drain_canonical(&host).unwrap();
                 assert!(host.take_run_failed(run).unwrap().is_none(), "{settled:?}");
                 let result = host
                     .take_run_complete(run)
@@ -2185,7 +2208,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                     .unwrap()
                     .is_none());
                 assert!(host.end_run(run, TeardownReason::RunComplete).unwrap());
-                let reaped = drain_canonical(&*host).unwrap();
+                let reaped = drain_canonical(&host).unwrap();
                 assert!(
                     reaped
                         .iter()
@@ -2202,8 +2225,8 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let data = tempfile::tempdir_in(&manifest).unwrap();
             let root = data.path().display().to_string();
-            let host = crate::runtimes::load_runtime(
-                &crate::backend::entry(),
+            let host = crate::rust_runtime::RustRuntime::load(
+                &crate::work_host(),
                 &[manifest.join("../../lua")],
                 root.clone(),
                 Some(root),
@@ -2213,10 +2236,10 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let run = "dynamic-tool-kill";
             let source = include_str!("fixtures/dynamic-turn.mag")
                 .replace("], terminal_edges)", "], stream_edges)");
-            let graph = compile_mag_source(&*host, run, &source);
+            let graph = compile_mag_source(&host, run, &source);
             assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
             assert!(host.start(run, &graph).unwrap().ok);
-            let started = drain_canonical(&*host).unwrap();
+            let started = drain_canonical(&host).unwrap();
             let provider = tool_invoke(&started, "mock-provider")["id"]
                 .as_str()
                 .unwrap();
@@ -2226,7 +2249,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             ]});
             host.bus_response(provider, Some(&calls), None, None)
                 .unwrap();
-            let round = drain_canonical(&*host).unwrap();
+            let round = drain_canonical(&host).unwrap();
             let ids: Vec<_> = round
                 .iter()
                 .filter(|e| e["kind"] == "tool.invoke" && e["name"] == "mag-apply")
@@ -2243,7 +2266,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             )
             .unwrap();
             assert!(host.end_run(run, TeardownReason::Killed).unwrap());
-            let reaped = drain_canonical(&*host).unwrap();
+            let reaped = drain_canonical(&host).unwrap();
             assert!(!reaped.iter().any(|e| e["kind"] == "tool.invoke"));
             assert_eq!(
                 reaped
@@ -2267,8 +2290,8 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let data = tempfile::tempdir_in(&manifest).unwrap();
-            let host = crate::runtimes::load_runtime(
-                &crate::backend::entry(),
+            let host = crate::rust_runtime::RustRuntime::load(
+                &crate::work_host(),
                 &[manifest.join("../../lua")],
                 data.path().display().to_string(),
                 None,
@@ -2301,11 +2324,11 @@ let config = WorkerConfig<Unit> {{
 compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker", resolve, config))
 "#
                 );
-                let graph = compile_mag_source(&*host, run, &source);
+                let graph = compile_mag_source(&host, run, &source);
                 assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
                 let started = host.start(run, &graph).unwrap();
                 assert!(started.ok, "{:?}", started.error);
-                let events = drain_canonical(&*host).unwrap();
+                let events = drain_canonical(&host).unwrap();
                 let request = tool_invoke(&events, "mock-provider")["id"]
                     .as_str()
                     .unwrap();
@@ -2320,7 +2343,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                         .as_deref(),
                     Some(run)
                 );
-                let events = drain_canonical(&*host).unwrap();
+                let events = drain_canonical(&host).unwrap();
                 for name in ["start-child", "lookup", "mag-apply"] {
                     let call = tool_invoke(&events, name);
                     assert_eq!(
@@ -2341,8 +2364,8 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let data = tempfile::tempdir_in(&manifest).unwrap();
-            let host = crate::runtimes::load_runtime(
-                &crate::backend::entry(),
+            let host = crate::rust_runtime::RustRuntime::load(
+                &crate::work_host(),
                 &[manifest.join("../../lua")],
                 data.path().display().to_string(),
                 None,
@@ -2361,11 +2384,11 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 source.to_owned()
             };
             let case = if provider_error { "dynamic-error" } else { run };
-            let graph = compile_mag_source(&*host, case, &source);
+            let graph = compile_mag_source(&host, case, &source);
             assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
-            let drain = || drain_canonical(&*host).unwrap();
+            let drain = || drain_canonical(&host).unwrap();
             let request = |events: &[Map<String, JsonValue>]| {
                 tool_invoke(events, "mock-provider")["id"]
                     .as_str()
@@ -2620,8 +2643,8 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let data = tempfile::tempdir_in(&manifest).unwrap();
-            let host = crate::runtimes::load_runtime(
-                &crate::backend::entry(),
+            let host = crate::rust_runtime::RustRuntime::load(
+                &crate::work_host(),
                 &[manifest.join("../../lua")],
                 data.path().display().to_string(),
                 None,
@@ -2661,7 +2684,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 .start_program(run, &graph.initial, &graph.operations)
                 .unwrap();
             assert!(started.ok, "{:?}", started.error);
-            let drain = || drain_canonical(&*host).unwrap();
+            let drain = || drain_canonical(&host).unwrap();
             let request = |events: &[Map<String, JsonValue>]| {
                 tool_invoke(events, "mock-provider")["id"]
                     .as_str()
@@ -2754,7 +2777,11 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
             assert!(host.end_run(run, TeardownReason::Killed).unwrap());
         }
 
-        fn compile_mag_source(host: &dyn GraphRuntime, name: &str, source: &str) -> JsonValue {
+        fn compile_mag_source(
+            host: &crate::rust_runtime::RustRuntime,
+            name: &str,
+            source: &str,
+        ) -> JsonValue {
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let scratch = tempfile::Builder::new()
                 .prefix("mag-kernel-shell-")
@@ -2784,7 +2811,10 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
             crate::artifact_modification(&artifact).expect("normalize shell artifact")
         }
 
-        fn compile_mag_source_error(host: &dyn GraphRuntime, source: &str) -> String {
+        fn compile_mag_source_error(
+            host: &crate::rust_runtime::RustRuntime,
+            source: &str,
+        ) -> String {
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
                 source,
@@ -2813,7 +2843,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
         }
 
         fn compile_mag_eval_expression(
-            host: &dyn GraphRuntime,
+            host: &crate::rust_runtime::RustRuntime,
             name: &str,
             expression: &str,
         ) -> JsonValue {
@@ -2878,7 +2908,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 let (source, _) = entry
                     .split_once("\n```\n")
                     .expect("embedded Nefor guide standalone MAG fence");
-                compile_book_workflow(&*host, source).expect("compile exact embedded Nefor guide");
+                compile_book_workflow(&host, source).expect("compile exact embedded Nefor guide");
                 count += 1;
             }
             assert_eq!(
@@ -2888,7 +2918,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
         }
 
         fn compile_book_workflow(
-            host: &dyn GraphRuntime,
+            host: &crate::rust_runtime::RustRuntime,
             source: &str,
         ) -> Result<JsonValue, mag::error::MagError> {
             let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -2907,8 +2937,8 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
         fn development_workflow_fixture_satisfies_v4_runtime_contracts() {
             let host = shipped_host();
             let source = include_str!("fixtures/development_workflow_v4.mag");
-            let artifact = compile_book_workflow(&*host, source)
-                .expect("compile development workflow fixture");
+            let artifact =
+                compile_book_workflow(&host, source).expect("compile development workflow fixture");
             let decoded =
                 crate::artifact_program(&artifact).expect("decode development workflow fixture");
             let actors = decoded.initial["actors"]
@@ -3116,12 +3146,12 @@ nefor.artifact.compile_graph(contextual)
                 );
 
                 assert!(host.begin_run(name, name, None).unwrap().ok);
-                drain_canonical(&*host).unwrap();
+                drain_canonical(&host).unwrap();
                 let started = host
                     .start_program(name, &decoded.initial, &decoded.operations)
                     .unwrap();
                 assert!(started.ok, "{name} start: {:?}", started.error);
-                let emitted = drain_canonical(&*host).unwrap();
+                let emitted = drain_canonical(&host).unwrap();
                 let request = tool_invoke(&emitted, "test-provider");
                 host.bus_response(
                     request["id"].as_str().unwrap(),
@@ -3134,7 +3164,7 @@ nefor.artifact.compile_graph(contextual)
                 )
                 .unwrap();
                 assert!(host.take_run_complete(name).unwrap().is_none());
-                let emitted = drain_canonical(&*host).unwrap();
+                let emitted = drain_canonical(&host).unwrap();
                 let request = tool_invoke(&emitted, "test-provider");
                 host.bus_response(
                     request["id"].as_str().unwrap(),
@@ -3154,7 +3184,7 @@ nefor.artifact.compile_graph(contextual)
                     "{name}: {result}"
                 );
                 host.end_run(name, TeardownReason::RunComplete).unwrap();
-                drain_canonical(&*host).unwrap();
+                drain_canonical(&host).unwrap();
             }
 
             std::fs::remove_dir_all(source_dir).expect("remove traversal test workspace");
@@ -3165,8 +3195,8 @@ nefor.artifact.compile_graph(contextual)
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             let data = tempfile::tempdir_in(&manifest).unwrap();
-            let host = crate::runtimes::load_runtime(
-                &crate::backend::entry(),
+            let host = crate::rust_runtime::RustRuntime::load(
+                &crate::work_host(),
                 &[manifest.join("../../lua")],
                 data.path().display().to_string(),
                 None,
@@ -3192,7 +3222,7 @@ nefor.artifact.compile_graph(contextual)
                 .start_program(run, &graph.initial, &graph.operations)
                 .unwrap();
             assert!(started.ok, "{:?}", started.error);
-            let drain = || drain_canonical(&*host).unwrap();
+            let drain = || drain_canonical(&host).unwrap();
             let reply = |request: &Map<String, JsonValue>, value: JsonValue| {
                 assert_eq!(
                     host.bus_response(request["id"].as_str().unwrap(), Some(&value), None, None)
@@ -3314,7 +3344,7 @@ nefor.artifact.compile_graph(contextual)
                 let source = format!(
                     "import core.types.{{}}\nimport nefor.artifact.{{}}\nimport nefor.graph.{{}}\nimport nefor.node.{{}}\n{definition}\nnefor.artifact.compile_graph(operation)"
                 );
-                let modification = compile_mag_source(&*host, name, &source);
+                let modification = compile_mag_source(&host, name, &source);
                 assert!(modification.get("junctions").is_none(), "{name}");
                 let actor_free = name == "operator-empty-sequence";
                 assert_eq!(
@@ -3337,7 +3367,7 @@ nefor.artifact.compile_graph(contextual)
                     );
                 }
                 assert!(host.begin_run(name, name, None).expect("begin run").ok);
-                drain_canonical(&*host).expect("drain begin events");
+                drain_canonical(&host).expect("drain begin events");
                 let started = host
                     .start_program(name, &modification, &[])
                     .unwrap_or_else(|error| panic!("start {name}: {error:?}"));
@@ -3352,7 +3382,7 @@ nefor.artifact.compile_graph(contextual)
                 );
                 host.end_run(name, TeardownReason::RunComplete)
                     .expect("end run");
-                drain_canonical(&*host).expect("drain end events");
+                drain_canonical(&host).expect("drain end events");
             }
         }
 
@@ -3368,7 +3398,7 @@ nefor.artifact.compile_graph(contextual)
     let right = nefor.node.compose("right", shared, nefor.graph.identity<Int>("right-value"))
     nefor.artifact.compile_graph(nefor.node.fanout("branched", left, right))
     "#;
-            let modification = compile_mag_source(&*host, "shared-source-union", source);
+            let modification = compile_mag_source(&host, "shared-source-union", source);
             assert_eq!(
                 modification["actors"]
                     .as_array()
@@ -3383,7 +3413,7 @@ nefor.artifact.compile_graph(contextual)
                     .expect("begin shared source run")
                     .ok
             );
-            drain_canonical(&*host).expect("drain begin events");
+            drain_canonical(&host).expect("drain begin events");
             let started = host
                 .start_program("shared-source-union", &modification, &[])
                 .expect("start shared source program");
@@ -3459,7 +3489,7 @@ nefor.artifact.compile_graph(contextual)
                 }
             };
             let launch = |run_id: &str, source: &str, snapshot: &ExecutionModelSnapshot| {
-                let modification = compile_mag_source(&*host, run_id, source);
+                let modification = compile_mag_source(&host, run_id, source);
                 let begun = host
                     .begin_run_with_metadata(crate::kernel::RunMetadata {
                         run_id,
@@ -3472,10 +3502,10 @@ nefor.artifact.compile_graph(contextual)
                     })
                     .expect("begin run");
                 assert!(begun.ok, "begin failed: {:?}", begun.error);
-                drain_canonical(&*host).expect("drain begin");
+                drain_canonical(&host).expect("drain begin");
                 let outcome = host.start(run_id, &modification).expect("start run");
                 assert!(outcome.ok, "start failed: {:?}", outcome.error);
-                drain_canonical(&*host).expect("drain start")
+                drain_canonical(&host).expect("drain start")
             };
             let first = launch_snapshot("first-provider", "first-model", "low");
             for (run_id, source) in [("fixed-text", direct), ("fixed-structured", &structured)] {
@@ -3502,19 +3532,19 @@ nefor.artifact.compile_graph(contextual)
                 .replace("\"task\"", "\"patch-task\"")
                 .replace("\"worker\"", "\"patch\"")
                 .replace("\"result\"", "\"patch-result\"");
-            let mut patch = compile_mag_source(&*host, "old-worker-patch", &patch_source);
+            let mut patch = compile_mag_source(&host, "old-worker-patch", &patch_source);
             patch
                 .as_object_mut()
                 .expect("patch object")
                 .remove("result");
             let outcome = host.apply("old-worker", &patch).expect("apply patch");
             assert!(outcome.ok, "patch failed: {:?}", outcome.error);
-            let emits = drain_canonical(&*host).expect("drain patch invoke");
+            let emits = drain_canonical(&host).expect("drain patch invoke");
             let invoke = tool_invoke(&emits, "first-provider");
             assert_eq!(invoke["args"]["model"], "first-model");
             assert_eq!(invoke["args"]["reasoning_effort"], "low");
 
-            let modification = compile_mag_source(&*host, "malformed-effort", direct);
+            let modification = compile_mag_source(&host, "malformed-effort", direct);
             let mut malformed = modification;
             let llm = malformed["actors"]
                 .as_array_mut()
@@ -3527,7 +3557,7 @@ nefor.artifact.compile_graph(contextual)
                 .begin_run("malformed-effort", "malformed-effort", Some("session"))
                 .expect("begin malformed run");
             assert!(begun.ok);
-            drain_canonical(&*host).expect("drain malformed begin");
+            drain_canonical(&host).expect("drain malformed begin");
             let outcome = host
                 .start("malformed-effort", &malformed)
                 .expect("start malformed run");
@@ -3594,7 +3624,7 @@ nefor.artifact.compile_graph(contextual)
                     "nefor.factory.structured-prompt",
                 ),
             ] {
-                let modification = compile_mag_source(&*host, run_id, &source);
+                let modification = compile_mag_source(&host, run_id, &source);
                 assert_eq!(
                     actor_params(&modification, "worker.llm")["model_profile"],
                     serde_json::json!({"present": true, "value": "fast"}),
@@ -3634,12 +3664,12 @@ nefor.artifact.compile_graph(contextual)
                     })
                     .expect("begin profiled run");
                 assert!(begun.ok, "begin failed: {:?}", begun.error);
-                drain_canonical(&*host).expect("drain begin");
+                drain_canonical(&host).expect("drain begin");
                 let outcome = host
                     .start(run_id, &modification)
                     .expect("start profiled run");
                 assert!(outcome.ok, "start failed: {:?}", outcome.error);
-                let emits = drain_canonical(&*host).expect("drain profiled invoke");
+                let emits = drain_canonical(&host).expect("drain profiled invoke");
                 let spawned = emits
                     .iter()
                     .find(|event| {
@@ -3658,27 +3688,27 @@ nefor.artifact.compile_graph(contextual)
                         .replace("\"task\"", "\"patch-task\"")
                         .replace("\"worker\"", "\"patch\"")
                         .replace("\"result\"", "\"patch-result\"");
-                    let mut patch = compile_mag_source(&*host, "profile-patch", &patch_source);
+                    let mut patch = compile_mag_source(&host, "profile-patch", &patch_source);
                     patch
                         .as_object_mut()
                         .expect("patch object")
                         .remove("result");
                     let outcome = host.apply(run_id, &patch).expect("apply profiled patch");
                     assert!(outcome.ok, "patch failed: {:?}", outcome.error);
-                    let patch_emits = drain_canonical(&*host).expect("drain profiled patch");
+                    let patch_emits = drain_canonical(&host).expect("drain profiled patch");
                     let patch_invoke = tool_invoke(&patch_emits, "fast-provider");
                     assert_eq!(patch_invoke["args"]["model"], "fast-model");
                 }
 
                 host.end_run(run_id, TeardownReason::Killed)
                     .expect("end profiled run");
-                drain_canonical(&*host).expect("drain profiled end");
+                drain_canonical(&host).expect("drain profiled end");
             }
 
             let standard_source =
                 direct.replace("model_profile(\"fast\")", "model_profile(\"standard\")");
             let modification =
-                compile_mag_source(&*host, "profile-clears-options", &standard_source);
+                compile_mag_source(&host, "profile-clears-options", &standard_source);
             let mut profiles = BTreeMap::new();
             profiles.insert(
                 "standard".to_owned(),
@@ -3713,12 +3743,12 @@ nefor.artifact.compile_graph(contextual)
                 })
                 .expect("begin standard-profile run");
             assert!(begun.ok, "begin failed: {:?}", begun.error);
-            drain_canonical(&*host).expect("drain begin");
+            drain_canonical(&host).expect("drain begin");
             let outcome = host
                 .start("profile-clears-options", &modification)
                 .expect("start standard-profile run");
             assert!(outcome.ok, "start failed: {:?}", outcome.error);
-            let emits = drain_canonical(&*host).expect("drain standard-profile invoke");
+            let emits = drain_canonical(&host).expect("drain standard-profile invoke");
             let invoke = tool_invoke(&emits, "standard-provider");
             assert_eq!(invoke["args"]["model"], "standard-model");
             assert!(
@@ -3727,9 +3757,9 @@ nefor.artifact.compile_graph(contextual)
             );
             host.end_run("profile-clears-options", TeardownReason::Killed)
                 .expect("end standard-profile run");
-            drain_canonical(&*host).expect("drain standard-profile end");
+            drain_canonical(&host).expect("drain standard-profile end");
 
-            let modification = compile_mag_source(&*host, "missing-profile", direct);
+            let modification = compile_mag_source(&host, "missing-profile", direct);
             let snapshot = ExecutionModelSnapshot {
                 compaction_policy: serde_json::json!({"kind":"Disabled"}),
                 provider: "current-provider".to_owned(),
@@ -3750,7 +3780,7 @@ nefor.artifact.compile_graph(contextual)
                 })
                 .expect("begin missing-profile run");
             assert!(begun.ok);
-            drain_canonical(&*host).expect("drain missing-profile begin");
+            drain_canonical(&host).expect("drain missing-profile begin");
             let outcome = host
                 .start("missing-profile", &modification)
                 .expect("start missing-profile run");
@@ -3781,12 +3811,12 @@ nefor.artifact.compile_graph(contextual)
     let result = nefor.graph.output<InvestigationInput>("result")
     nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
     "#;
-            let modification = compile_mag_source(&*host, "task-source-runtime", source);
+            let modification = compile_mag_source(&host, "task-source-runtime", source);
             let begun = host
                 .begin_run("task-source-runtime", "task-source-runtime", None)
                 .expect("begin Task source run");
             assert!(begun.ok, "begin failed: {:?}", begun.error);
-            drain_canonical(&*host).expect("drain begin event");
+            drain_canonical(&host).expect("drain begin event");
             let outcome = host
                 .start("task-source-runtime", &modification)
                 .expect("start Task source run");
@@ -3844,10 +3874,10 @@ nefor.artifact.compile_graph(operation)
                 ),
             ] {
                 let host = shipped_host();
-                let modification = compile_mag_source(&*host, run_id, source);
+                let modification = compile_mag_source(&host, run_id, source);
                 let begun = host.begin_run(run_id, run_id, None).expect("begin run");
                 assert!(begun.ok, "begin failed: {:?}", begun.error);
-                drain_canonical(&*host).expect("drain begin event");
+                drain_canonical(&host).expect("drain begin event");
                 let outcome = host.start(run_id, &modification).expect("start run");
                 assert!(outcome.ok, "start failed: {:?}", outcome.error);
                 let completion = host
@@ -3879,10 +3909,10 @@ nefor.artifact.compile_graph(operation)
                 let source = format!(
                     "import core.types.{{}}\nimport nefor.artifact.{{}}\nimport nefor.graph.{{}}\nimport nefor.result.{{}}\n{operation}\nnefor.artifact.compile_graph(operation)"
                 );
-                let modification = compile_mag_source(&*host, run_id, &source);
+                let modification = compile_mag_source(&host, run_id, &source);
                 let begun = host.begin_run(run_id, run_id, None).expect("begin run");
                 assert!(begun.ok, "begin failed: {:?}", begun.error);
-                drain_canonical(&*host).expect("drain begin event");
+                drain_canonical(&host).expect("drain begin event");
                 let outcome = host.start(run_id, &modification).expect("start run");
                 assert!(outcome.ok, "start failed: {:?}", outcome.error);
                 let completion = host
@@ -3910,7 +3940,10 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
 
         // Execute only the harmless command requested by the shipped shell factory;
         // the capability response then re-enters the real kernel routing path.
-        fn execute_unit_root_command(host: &dyn GraphRuntime, invoke: &Map<String, JsonValue>) {
+        fn execute_unit_root_command(
+            host: &crate::rust_runtime::RustRuntime,
+            invoke: &Map<String, JsonValue>,
+        ) {
             let args = &invoke["args"];
             let output = std::process::Command::new("/bin/sh")
                 .arg("-c")
@@ -3943,12 +3976,12 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
                 .and_then(|(_, rest)| rest.split_once("\n```\n").map(|(source, _)| source))
                 .expect("Nefor MAG in Five Minutes opens with a standalone single-command program");
             let run_id = "guide-single-command";
-            let modification = compile_mag_source(&*host, run_id, source);
+            let modification = compile_mag_source(&host, run_id, source);
             assert!(host.begin_run(run_id, run_id, None).unwrap().ok);
-            drain_canonical(&*host).unwrap();
+            drain_canonical(&host).unwrap();
             let started = host.start(run_id, &modification).unwrap();
             assert!(started.ok, "{:?}", started.error);
-            let emits = drain_canonical(&*host).unwrap();
+            let emits = drain_canonical(&host).unwrap();
             assert_eq!(
                 emits
                     .iter()
@@ -3958,7 +3991,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
                 "the documented graph dispatches one shell command"
             );
             assert!(host.take_run_complete(run_id).unwrap().is_none());
-            execute_unit_root_command(&*host, tool_invoke(&emits, "shell.script"));
+            execute_unit_root_command(&host, tool_invoke(&emits, "shell.script"));
             let completion = host
                 .take_run_complete(run_id)
                 .unwrap()
@@ -3997,13 +4030,12 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
                 ),
             ] {
                 let host = shipped_host();
-                let modification =
-                    compile_mag_source(&*host, name, &unit_root_program(definitions));
+                let modification = compile_mag_source(&host, name, &unit_root_program(definitions));
                 assert!(host.begin_run(name, name, None).unwrap().ok);
-                drain_canonical(&*host).unwrap();
+                drain_canonical(&host).unwrap();
                 let started = host.start(name, &modification).unwrap();
                 assert!(started.ok, "{:?}", started.error);
-                let emits = drain_canonical(&*host).unwrap();
+                let emits = drain_canonical(&host).unwrap();
                 let invocations: Vec<_> = emits
                     .iter()
                     .filter(|event| event["kind"] == "tool.invoke")
@@ -4015,8 +4047,8 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
                     if dependent { "dependency" } else { "command" }
                 );
                 assert!(host.take_run_complete(name).unwrap().is_none());
-                execute_unit_root_command(&*host, invoke);
-                let emits = drain_canonical(&*host).unwrap();
+                execute_unit_root_command(&host, invoke);
+                let emits = drain_canonical(&host).unwrap();
                 if dependent {
                     assert!(host.take_run_complete(name).unwrap().is_none());
                     assert_eq!(
@@ -4028,7 +4060,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
                     );
                     let invoke = tool_invoke(&emits, "shell.script");
                     assert_eq!(invoke["from"], "command");
-                    execute_unit_root_command(&*host, invoke);
+                    execute_unit_root_command(&host, invoke);
                 } else {
                     assert!(!emits.iter().any(|event| event["kind"] == "tool.invoke"));
                 }
@@ -4049,7 +4081,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
         }
 
         fn start_shell_expression(
-            host: &dyn GraphRuntime,
+            host: &crate::rust_runtime::RustRuntime,
             run_id: &str,
             expression: &str,
         ) -> Vec<Map<String, JsonValue>> {
@@ -4078,21 +4110,21 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
         }
 
         #[test]
-        fn loads_a_table_returning_kernel() {
+        fn loads_a_table_returning_entry() {
             let dir = std::env::temp_dir().join(format!("mag-kernel-{}", std::process::id()));
             std::fs::create_dir_all(&dir).expect("mkdir");
             let path = write_kernel(&dir, "nefor.log(\"hi\")\nreturn { name = \"k\" }");
-            let host = LuaHost::load_kernel(&path, &[], ".".into(), None).expect("load");
-            assert_eq!(host.kernel_name().as_deref(), Some("k"));
+            let (_lua, entry) = load_entry(&path, &[], ".".into(), None).expect("load");
+            assert_eq!(entry.get::<String>("name").expect("name"), "k");
             std::fs::remove_dir_all(&dir).ok();
         }
 
         #[test]
-        fn rejects_non_table_kernel() {
+        fn rejects_non_table_entry() {
             let dir = std::env::temp_dir().join(format!("mag-kernel-nt-{}", std::process::id()));
             std::fs::create_dir_all(&dir).expect("mkdir");
             let path = write_kernel(&dir, "return 42");
-            let err = match LuaHost::load_kernel(&path, &[], ".".into(), None) {
+            let err = match load_entry(&path, &[], ".".into(), None) {
                 Ok(_) => panic!("expected KernelNotTable error"),
                 Err(e) => e,
             };
@@ -4101,8 +4133,8 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
         }
 
         #[test]
-        fn surfaces_missing_kernel_file() {
-            let err = match LuaHost::load_kernel(
+        fn surfaces_missing_entry_file() {
+            let err = match load_entry(
                 std::path::Path::new("/nonexistent/mag/kernel.lua"),
                 &[],
                 ".".into(),
@@ -4115,10 +4147,10 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
         }
 
         #[test]
-        fn json_and_now_and_emit_bindings_are_installed() {
+        fn json_and_now_and_fs_bindings_are_installed() {
             let dir = std::env::temp_dir().join(format!("mag-kernel-bind-{}", std::process::id()));
             std::fs::create_dir_all(&dir).expect("mkdir");
-            // A kernel that exercises the new native surface and returns a table.
+            // An entry that exercises the native surface and returns a table.
             let path = write_kernel(
                 &dir,
                 r#"
@@ -4126,51 +4158,10 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
                 assert(nefor.json.decode(nefor.json.encode({a=1})).a == 1, "json roundtrip")
                 assert(type(nefor.now_ms) == "function" and nefor.now_ms() > 0, "now_ms")
                 assert(type(nefor.fs.data_root) == "function", "fs.data_root")
-                nefor.emit({ kind = "test.event", n = 7 })
                 return { name = "bindings" }
                 "#,
             );
-            let host = LuaHost::load_kernel(&path, &[], ".".into(), None).expect("load");
-            let drained = host.drain_emits().expect("drain");
-            assert_eq!(drained.len(), 1, "one queued emit");
-            assert_eq!(
-                drained[0].get("kind").and_then(JsonValue::as_str),
-                Some("test.event")
-            );
-            // Draining again yields an empty queue.
-            assert!(host.drain_emits().expect("drain2").is_empty());
-            std::fs::remove_dir_all(&dir).ok();
-        }
-
-        #[test]
-        fn reads_registry_contract_snapshot_as_json() {
-            let dir =
-                std::env::temp_dir().join(format!("mag-kernel-contract-{}", std::process::id()));
-            std::fs::create_dir_all(&dir).expect("mkdir");
-            let path = write_kernel(
-                &dir,
-                r#"
-                return {
-                  registry_contracts = function()
-                    return {{
-                      identity = "nefor.factory.example",
-                      implementation = "example",
-                      params = { count = "int" },
-                      type_scheme = {
-                        variables = { "T" },
-                        inputs = { value = "T" },
-                        outputs = { "T" },
-                      },
-                      signals = {},
-                    }}
-                  end,
-                }
-                "#,
-            );
-            let host = LuaHost::load_kernel(&path, &[], ".".into(), None).expect("load");
-            let contracts = host.registry_contracts().expect("contracts");
-            assert_eq!(contracts[0]["identity"], "nefor.factory.example");
-            assert_eq!(contracts[0]["type_scheme"]["variables"][0], "T");
+            load_entry(&path, &[], ".".into(), None).expect("load");
             std::fs::remove_dir_all(&dir).ok();
         }
 
@@ -4179,7 +4170,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
             let host = shipped_host();
             let run_id = "provenance-run";
             let expression = r#"nefor.process.exec("command", nefor.process.ProcessExecParams {argv: ["printf", "provenance"], cwd: nefor.process.cwd, timeout: nefor.contracts.Timeout.Unlimited})"#;
-            let modification = compile_mag_eval_expression(&*host, run_id, expression);
+            let modification = compile_mag_eval_expression(&host, run_id, expression);
             let begun = host
                 .begin_run_with_metadata(crate::kernel::RunMetadata {
                     run_id,
@@ -4192,10 +4183,10 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
                 })
                 .expect("begin provenance run");
             assert!(begun.ok, "begin failed: {:?}", begun.error);
-            drain_canonical(&*host).expect("drain begin event");
+            drain_canonical(&host).expect("drain begin event");
             let outcome = host.start(run_id, &modification).expect("start run");
             assert!(outcome.ok, "start failed: {:?}", outcome.error);
-            let emits = drain_canonical(&*host).expect("drain start");
+            let emits = drain_canonical(&host).expect("drain start");
             let invoke = tool_invoke(&emits, "process.exec");
             assert_eq!(
                 invoke["args"]["argv"],
@@ -4214,7 +4205,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
         fn process_and_script_keep_structured_results_and_explicit_timeouts() {
             let host = shipped_host();
             let expression = r#"nefor.shell.script("script", nefor.shell.ShellScriptParams {script: "printf output", cwd: nefor.process.cwd, timeout: nefor.contracts.Timeout.Milliseconds(30000)})"#;
-            let emits = start_shell_expression(&*host, "shell-script", expression);
+            let emits = start_shell_expression(&host, "shell-script", expression);
             let invoke = tool_invoke(&emits, "shell.script");
             assert_eq!(invoke["args"]["cwd"], ".");
             assert_eq!(
@@ -4249,7 +4240,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
             assert_eq!(value["value"]["termination"]["value"]["code"], 9);
 
             let expression = r#"nefor.process.exec("signaled", nefor.process.ProcessExecParams {argv: ["sleep", "5"], cwd: nefor.process.cwd, timeout: nefor.contracts.Timeout.Unlimited})"#;
-            let emits = start_shell_expression(&*host, "process-signaled", expression);
+            let emits = start_shell_expression(&host, "process-signaled", expression);
             let invoke = tool_invoke(&emits, "process.exec");
             assert_eq!(invoke["args"]["argv"], serde_json::json!(["sleep", "5"]));
             assert!(invoke["args"].get("exited_type").is_none());
@@ -4289,7 +4280,7 @@ import nefor.process.{{}}
 let operation = nefor.process.exec("invalid", nefor.process.ProcessExecParams {{argv: ["true"], cwd: ".", timeout: nefor.contracts.Timeout.Milliseconds({milliseconds})}})
 nefor.artifact.compile_graph(operation)"#
                 );
-                let error = compile_mag_source_error(&*host, &source);
+                let error = compile_mag_source_error(&host, &source);
                 assert!(
                     error.contains("Timeout must be strictly positive"),
                     "{error}"
@@ -4298,7 +4289,7 @@ nefor.artifact.compile_graph(operation)"#
 
             let run_id = "process-empty";
             let expression = r#"nefor.process.exec("invalid", nefor.process.ProcessExecParams {argv: ([]: List<String>), cwd: ".", timeout: nefor.contracts.Timeout.Unlimited})"#;
-            let emits = start_shell_expression(&*host, run_id, expression);
+            let emits = start_shell_expression(&host, run_id, expression);
             assert!(emits.iter().all(|event| {
                 event.get("kind").and_then(JsonValue::as_str) != Some("tool.invoke")
             }));
@@ -4312,7 +4303,7 @@ nefor.artifact.compile_graph(operation)"#
         fn ordinary_source_node_output_graph_executes_to_its_typed_result() {
             let host = shipped_host();
             let modification = compile_mag_source(
-                &*host,
+                &host,
                 "ordinary-source-node-output",
                 r#"
     import core.map.{}
@@ -4339,7 +4330,7 @@ nefor.artifact.compile_graph(operation)"#
                 )
                 .expect("begin ordinary run");
             assert!(begun.ok, "begin failed: {:?}", begun.error);
-            drain_canonical(&*host).expect("drain begin event");
+            drain_canonical(&host).expect("drain begin event");
             let outcome = host
                 .start("ordinary-source-node-output", &modification)
                 .expect("start ordinary run");
@@ -4361,7 +4352,7 @@ nefor.artifact.compile_graph(operation)"#
         fn factory_output_with_correct_type_id_but_malformed_value_fails_the_run() {
             let host = shipped_host();
             let modification = compile_mag_source(
-                &*host,
+                &host,
                 "malformed-typed-output",
                 r#"
     import core.map.{}
@@ -4381,7 +4372,7 @@ nefor.artifact.compile_graph(operation)"#
             );
             let run_id = "malformed-typed-output";
             assert!(host.begin_run(run_id, run_id, None).expect("begin").ok);
-            drain_canonical(&*host).expect("drain begin event");
+            drain_canonical(&host).expect("drain begin event");
             let outcome = host.start(run_id, &modification).expect("start");
             assert!(outcome.ok, "modification remains structurally valid");
             let failure = host
@@ -4403,7 +4394,7 @@ nefor.artifact.compile_graph(operation)"#
         fn whole_product_reaches_output_through_ordinary_firing() {
             let host = shipped_host();
             let modification = compile_mag_source(
-                &*host,
+                &host,
                 "whole-product-output",
                 r#"
     import nefor.artifact.{}
@@ -4421,7 +4412,7 @@ nefor.artifact.compile_graph(operation)"#
                 .begin_run("whole-product-output", "whole-product-output", None)
                 .expect("begin product run");
             assert!(begun.ok, "begin failed: {:?}", begun.error);
-            drain_canonical(&*host).expect("drain begin event");
+            drain_canonical(&host).expect("drain begin event");
             let outcome = host
                 .start("whole-product-output", &modification)
                 .expect("start product run");
@@ -4442,7 +4433,7 @@ nefor.artifact.compile_graph(operation)"#
         fn adt_arrival_routes_only_to_its_explicit_branch_and_keeps_constructor_id() {
             let host = shipped_host();
             let modification = compile_mag_source(
-                &*host,
+                &host,
                 "direct-sum-routing",
                 r#"
     import core.map.{}
@@ -4473,12 +4464,12 @@ nefor.artifact.compile_graph(operation)"#
                 .begin_run("direct-sum-routing", "direct-sum-routing", None)
                 .expect("begin direct sum run");
             assert!(begun.ok, "begin failed: {:?}", begun.error);
-            drain_canonical(&*host).expect("drain begin event");
+            drain_canonical(&host).expect("drain begin event");
             let outcome = host
                 .start("direct-sum-routing", &modification)
                 .expect("start direct sum run");
             assert!(outcome.ok, "start failed: {:?}", outcome.error);
-            let emits = drain_canonical(&*host).expect("drain direct sum events");
+            let emits = drain_canonical(&host).expect("drain direct sum events");
             assert!(
                 emits.iter().any(|event| {
                     event.get("kind").and_then(JsonValue::as_str) == Some("mag.actor_ready")
@@ -4545,12 +4536,12 @@ let result = nefor.graph.output_for("result", bound)
 nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(bound, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
 "#
                 );
-                let modification = compile_mag_source(&*host, run_id, &source);
+                let modification = compile_mag_source(&host, run_id, &source);
                 assert!(host.begin_run(run_id, run_id, None).expect("begin").ok);
-                drain_canonical(&*host).expect("drain begin");
+                drain_canonical(&host).expect("drain begin");
                 let outcome = host.start(run_id, &modification).expect("start");
                 assert!(outcome.ok, "{run_id}: {:?}", outcome.error);
-                drain_canonical(&*host).expect("drain");
+                drain_canonical(&host).expect("drain");
                 let completion = host
                     .take_run_complete(run_id)
                     .expect("take")
@@ -4558,7 +4549,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
                 assert_eq!(completion.result.expect("result")["value"], expected);
                 host.end_run(run_id, TeardownReason::RunComplete)
                     .expect("end");
-                drain_canonical(&*host).expect("drain end");
+                drain_canonical(&host).expect("drain end");
             }
         }
 
@@ -4597,12 +4588,12 @@ let result = nefor.graph.output_for("result", mapped)
 nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(mapped, result)])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
 "#
                 );
-                let modification = compile_mag_source(&*host, run_id, &source);
+                let modification = compile_mag_source(&host, run_id, &source);
                 assert!(host.begin_run(run_id, run_id, None).expect("begin").ok);
-                drain_canonical(&*host).expect("drain begin");
+                drain_canonical(&host).expect("drain begin");
                 let outcome = host.start(run_id, &modification).expect("start");
                 assert!(outcome.ok, "{run_id}: {:?}", outcome.error);
-                let emits = drain_canonical(&*host).expect("drain");
+                let emits = drain_canonical(&host).expect("drain");
                 let completion = host
                     .take_run_complete(run_id)
                     .expect("take")
@@ -4614,7 +4605,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
                 assert_eq!(mapper_ran, constructor == "Error");
                 host.end_run(run_id, TeardownReason::RunComplete)
                     .expect("end");
-                drain_canonical(&*host).expect("drain end");
+                drain_canonical(&host).expect("drain end");
             }
         }
 
@@ -4626,7 +4617,7 @@ import nefor.contracts.{}
 import nefor.process.{}
 let operation = nefor.process.exec("broken", nefor.process.ProcessExecParams {argv: ["true"], cwd: nefor.process.cwd, timeout: nefor.contracts.Timeout.Milliseconds(0)})
 nefor.artifact.compile_graph(operation)"#;
-            let error = compile_mag_source_error(&*host, source);
+            let error = compile_mag_source_error(&host, source);
             assert!(
                 error.contains("Timeout must be strictly positive"),
                 "{error}"
@@ -4636,6 +4627,12 @@ nefor.artifact.compile_graph(operation)"#;
 }
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime.rs"));
+
+/// The work host the graph runtime loads.
+#[allow(dead_code)]
+fn work_host() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua")
+}
 
 fn artifact_modification(artifact: &Value) -> Result<Value, String> {
     artifact_program(artifact).map(|program| program.initial)
@@ -4674,8 +4671,8 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
         let config_module_root =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nefor-agent/mag/lib");
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let host = crate::runtimes::load_runtime(
-            &crate::backend::entry(),
+        let host = crate::rust_runtime::RustRuntime::load(
+            &crate::work_host(),
             &[manifest.join("../../lua")],
             manifest.display().to_string(),
             None,
@@ -4694,7 +4691,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
             .admit(
                 &out_tx,
                 &in_rx,
-                &*host,
+                &host,
                 LOAD_KIND,
                 body.as_object().expect("load body"),
             )
@@ -4702,7 +4699,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
             .expect("load admission");
         let completion = compiler.running.join_next().await.expect("load task");
         compiler
-            .settle(&out_tx, &in_rx, &*host, completion)
+            .settle(&out_tx, &in_rx, &host, completion)
             .await
             .expect("load reply");
 

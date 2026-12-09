@@ -180,8 +180,7 @@ impl RunEvent {
         }
     }
 
-    /// The wire body, with the fields the Lua kernel emits; absent optional
-    /// fields are left out as Lua's `nil` is.
+    /// The wire body; absent optional fields are left out.
     pub(crate) fn to_json(&self) -> Value {
         let mut body = Map::new();
         body.insert("kind".into(), json!(self.kind()));

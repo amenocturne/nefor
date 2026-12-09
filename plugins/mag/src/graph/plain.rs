@@ -2,8 +2,8 @@
 //!
 //! Artifacts and deltas arrive as JSON, but the contracts and checks were
 //! written against Lua tables, where an empty list and an empty object are the
-//! same value. These helpers keep that equivalence so the Rust checks accept
-//! and reject exactly what the Lua kernel does.
+//! same value. These helpers keep that equivalence, so a check treats both
+//! spellings alike.
 
 use serde_json::Value;
 

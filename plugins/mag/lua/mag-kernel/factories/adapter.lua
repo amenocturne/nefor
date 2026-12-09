@@ -67,7 +67,7 @@ M.declaration = {
   },
   template = { relocations = {} },
 
-  -- Union input (shape.lua): a fresh typed turn or an already-built provider
+  -- Union input (`graph/shape.rs`): a fresh typed turn or an already-built provider
   -- continuation. Firing "on any".
   inputs = {
     boundary = { AGENT_INPUT, PROVIDER_INPUT },
@@ -146,7 +146,7 @@ function M.construct(id, params, emit, _deps)
 
   local instance = { id = id }
 
-  -- deliver(activation) -> completion (routing.lua, the kernel⇄factory
+  -- deliver(activation) -> completion (work.lua, the kernel⇄factory
   -- contract). Union input: fires per arriving boundary message. Synchronous —
   -- lift it into the provider turn and return a successful completion (the
   -- kernel then emits mag.Unit along any dependency edges).

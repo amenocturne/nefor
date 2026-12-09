@@ -1,5 +1,3 @@
-#[path = "support/backend.rs"]
-mod backend;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -14,7 +12,7 @@ use tokio::time::timeout;
 const READ_TIMEOUT: Duration = Duration::from_secs(180);
 
 fn binary_path() -> PathBuf {
-    backend::binary()
+    PathBuf::from(env!("CARGO_BIN_EXE_mag-plugin"))
 }
 
 fn repo_root() -> PathBuf {
@@ -22,7 +20,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn kernel_path() -> PathBuf {
-    backend::entry()
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua")
 }
 
 fn source_files(root: &Path, extension: &str) -> Vec<PathBuf> {

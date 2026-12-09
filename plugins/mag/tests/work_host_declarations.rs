@@ -1,0 +1,94 @@
+//! The factories' own Lua declarations, as the work host registers them,
+//! against `nodes.json`, the declarations the graph runtime validates and
+//! serves contracts and approvals from. Node work still runs in Lua, so the
+//! two copies must not drift.
+
+// The runtime's modules compile in whole; this target uses little of them.
+#![allow(dead_code)]
+
+#[path = "../src/graph/mod.rs"]
+mod graph;
+
+mod error {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/error.rs"));
+}
+
+mod kernel {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/kernel.rs"));
+}
+
+#[path = "../src/work_bridge.rs"]
+mod work_bridge;
+
+#[path = "../src/rust_runtime.rs"]
+mod rust_runtime;
+
+use std::path::PathBuf;
+
+use mlua::LuaSerdeExt;
+use serde_json::Value;
+
+/// Lua cannot tell an empty list from an empty map, so neither side's
+/// spelling of an empty table counts.
+fn normalized(value: Value) -> Value {
+    match value {
+        Value::Array(items) if items.is_empty() => Value::Object(serde_json::Map::new()),
+        Value::Array(items) => Value::Array(items.into_iter().map(normalized).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key, normalized(value)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+#[test]
+fn work_host_factory_declarations_match_nodes_json() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let runtime = rust_runtime::RustRuntime::load(
+        &manifest.join("lua/mag-kernel/work-host.lua"),
+        &[manifest.join("../../lua")],
+        concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
+        None,
+    )
+    .expect("the work host loads");
+    let lua = runtime.work_lua();
+    let registered: mlua::Table = lua
+        .load(
+            "local out = {}
+             for name, entry in pairs(require('shipped-registry').factories) do
+               out[name] = entry.declaration
+             end
+             return out",
+        )
+        .eval()
+        .expect("the shipped registry's declarations");
+
+    let nodes: Vec<Value> =
+        serde_json::from_str(include_str!("../nodes.json")).expect("nodes.json parses");
+    graph::registry::Registry::shipped().expect("nodes.json registers");
+    let mut names: Vec<String> = Vec::new();
+    for node in nodes {
+        let name = node["name"].as_str().expect("named declaration").to_owned();
+        let declaration: mlua::Value = registered.get(name.as_str()).expect("lookup");
+        assert!(
+            !declaration.is_nil(),
+            "{name} is in nodes.json but the work host does not register it"
+        );
+        let declaration: Value = lua.from_value(declaration).expect("plain declaration");
+        assert_eq!(
+            normalized(declaration),
+            normalized(node),
+            "{name}: the Lua declaration differs from nodes.json"
+        );
+        names.push(name);
+    }
+    let registered_count = registered.pairs::<String, mlua::Value>().count();
+    assert_eq!(
+        registered_count,
+        names.len(),
+        "the work host registers factories nodes.json does not declare"
+    );
+}

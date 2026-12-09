@@ -29,3 +29,16 @@ local eager = assert(persist.persist(root, body, {text = "full\ntext"}, 6))
 assert(files[eager.output_path] == "full\ntext")
 assert(not persist.persist(root, {}, output, 5))
 print("output persistence capture: bytes, identity, create-only and eager verified")
+
+-- Tool slots persist create-only, to distinct files for run ids that would
+-- collide once flattened, under relative roots too.
+local function persist_slot(slot_root, slot_run_id, slot_output)
+  return persist.persist_tool_slot(slot_root, "s2", slot_run_id, "firing:1", 1, slot_output)
+end
+local first_path = assert(persist_slot("/settlement-test", "same/run", "one"))
+local second_path = assert(persist_slot("/settlement-test", "same-run", "two"))
+assert(first_path ~= second_path)
+assert(persist_slot("/settlement-test", "same/run", "replacement") == nil)
+assert(files[first_path] == "one")
+assert(files[second_path] == "two")
+assert(files[assert(persist_slot("relative", "some-run", "written"))] == "written")

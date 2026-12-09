@@ -62,7 +62,7 @@ impl WorkHost for FakeHost {
     }
 }
 
-/// Stands in for observer.lua's spawn and kill events.
+/// Records the spawn and kill events the run's observer publishes.
 struct Observer(State);
 
 impl InventoryHooks for Observer {
@@ -158,7 +158,7 @@ impl Harness {
     }
 
     /// Topology preflight and install, then the actor fold, then the
-    /// initial messages: the order init.lua applies a modification in.
+    /// initial messages: the order the kernel applies a modification in.
     fn apply(&mut self, modification: Value) -> Result<(), String> {
         let existing: Vec<ActorPorts> = self
             .run
@@ -1457,4 +1457,163 @@ fn kernel_status_outputs_observe_terminal_boundaries_once() {
             "an unreachable failure fails the run"
         );
     }
+}
+
+/// Ported from `observability_test.lua`: one value fanned out to two
+/// consumers is one published arrival, and every firing names the arrival it
+/// consumed.
+#[test]
+fn a_fanned_out_output_is_published_once_and_firings_reference_it() {
+    let mut h = harness(vec![
+        declaration("endpoint", json!({"named": "stub.In"}), &["stub.Out"]),
+        declaration("sink", json!({"input": "stub.Out"}), &[]),
+    ]);
+    h.behave("endpoint", |id, firing_id, fire| {
+        let value = fire.activation.messages[0].message["value"].clone();
+        emit(
+            firing_id,
+            vec![json!({"kind": "stub.Out", "from": id, "value": value})],
+        )
+    });
+    h.behave("sink", |_, firing_id, _| ok(firing_id));
+    h.spawn("D1", "sink", &[]);
+    h.spawn("D2", "sink", &[]);
+    let endpoint = h.spawn("E", "endpoint", &[("stub.Out", "D1"), ("stub.Out", "D2")]);
+    h.apply(json!({"messages": [typed_initial(&endpoint["input"], "full-value")]}))
+        .unwrap();
+
+    let events = h.events();
+    let arrivals: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["kind"] == "mag.arrival")
+        .collect();
+    let firings: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["kind"] == "mag.firing")
+        .collect();
+    assert_eq!(
+        arrivals.len(),
+        2,
+        "input and output are each published once"
+    );
+    assert_eq!(firings.len(), 3);
+    assert_eq!(
+        firings[0]["arrivals"][0]["arrival_id"], arrivals[0]["arrival_id"],
+        "the firing names the input arrival"
+    );
+    assert_eq!(arrivals[1]["wire"], "stub.Out", "the declared output wire");
+    assert_eq!(
+        arrivals[1]["value"]["value"], "full-value",
+        "the output fact is whole, not clipped"
+    );
+    for consumer in &firings[1..] {
+        assert_eq!(
+            consumer["arrivals"][0]["arrival_id"], arrivals[1]["arrival_id"],
+            "each fan-out consumer names the one output arrival"
+        );
+    }
+    assert!(
+        arrivals[1].get("binding").is_none(),
+        "a shared fact has no consumer alias"
+    );
+}
+
+/// A semantic-strict producer whose `Out` wire carries
+/// `nefor.dynamic.DynamicList<String>`, or `String` when not `dynamic`.
+fn strict_producer(dynamic: bool) -> Harness {
+    let mut h = harness(vec![declaration(
+        "producer",
+        json!({"input": "start.Kick"}),
+        &["Out"],
+    )]);
+    let ty = if dynamic {
+        json!({"kind": "named", "name": "nefor.dynamic.DynamicList",
+            "arguments": [string_type()], "body": json_value()})
+    } else {
+        string_type()
+    };
+    let mut actor = actor(
+        "producer",
+        "producer",
+        Some(&port("producer", "start.Kick", &descriptor("start.Kick"))),
+        &[&port("producer", "Out", &ty)],
+    );
+    actor["semantic_strict"] = json!(true);
+    h.apply(json!({"actors": [actor]})).unwrap();
+    h
+}
+
+fn item(value: Value, index: u64) -> Value {
+    json!({"value": value, "collection_seq": 1,
+        "dynamic": {"kind": "item", "collection": "c", "index": index}})
+}
+
+fn completion(seq: u64, collection: &str, count: u64) -> Value {
+    json!({"collection_seq": seq,
+        "dynamic": {"kind": "complete", "collection": collection, "count": count}})
+}
+
+/// Ported from `tests/dynamic_list_lua.rs`.
+#[test]
+fn strict_routing_enforces_the_whole_dynamic_protocol() {
+    let check = |h: &mut Harness, payload: Value| {
+        h.run
+            .routing
+            .factory_output_fields("producer", Some("Out"), &payload)
+    };
+    let error = |h: &mut Harness, payload: Value| check(h, payload).unwrap_err();
+
+    let mut ordered = strict_producer(true);
+    check(&mut ordered, item(json!("a"), 0)).unwrap();
+    check(&mut ordered, item(json!("b"), 1)).unwrap();
+    check(&mut ordered, completion(1, "c", 2)).unwrap();
+    let after = error(&mut ordered, item(json!("late"), 2));
+    assert!(after.contains("after DynamicList completion"), "{after}");
+
+    let skipped = error(&mut strict_producer(true), item(json!("b"), 1));
+    assert!(skipped.contains("noncontiguous"), "{skipped}");
+
+    let mut wrong_count = strict_producer(true);
+    check(&mut wrong_count, item(json!("a"), 0)).unwrap();
+    let count = error(&mut wrong_count, completion(1, "c", 2));
+    assert!(count.contains("invalid DynamicList completion"), "{count}");
+
+    let malformed = error(&mut strict_producer(true), item(json!(4), 0));
+    assert!(
+        malformed.contains("malformed DynamicList item"),
+        "{malformed}"
+    );
+
+    let not_dynamic = error(&mut strict_producer(false), json!({"value": 4}));
+    assert!(
+        not_dynamic.contains("malformed semantic value"),
+        "{not_dynamic}"
+    );
+}
+
+/// Ported from `tests/dynamic_list_lua.rs`: empty collections are
+/// completion markers alone; the routed arrival carries their sequence, the
+/// value does not, and a sequence already completed is refused.
+#[test]
+fn empty_dynamic_collections_advance_the_stream_and_stale_sequences_fail() {
+    let mut h = strict_producer(true);
+    for seq in 1..=64 {
+        let fields = h
+            .run
+            .routing
+            .factory_output_fields(
+                "producer",
+                Some("Out"),
+                &completion(seq, &format!("empty-{seq}"), 0),
+            )
+            .unwrap();
+        assert_eq!(fields.collection_seq, Some(seq));
+        assert!(fields.payload.get("collection_seq").is_none());
+    }
+    let stale = h
+        .run
+        .routing
+        .factory_output_fields("producer", Some("Out"), &completion(17, "empty-17", 0))
+        .unwrap_err();
+    assert!(stale.contains("after DynamicList completion"), "{stale}");
 }

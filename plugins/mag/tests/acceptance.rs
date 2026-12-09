@@ -40,8 +40,6 @@
 //! reasoner-graph kinds. The whole run is event-driven and settles in well
 //! under a second.
 
-#[path = "support/backend.rs"]
-mod backend;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -62,11 +60,11 @@ use regression_conversation_process::ProcessStream as ProcessReader;
 use tokio::time::timeout;
 
 fn binary_path() -> PathBuf {
-    backend::binary()
+    PathBuf::from(env!("CARGO_BIN_EXE_mag-plugin"))
 }
 
 fn kernel_path() -> PathBuf {
-    backend::entry()
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua")
 }
 
 /// The provider capability name targeted by the `llm` actors.

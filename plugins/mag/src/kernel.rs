@@ -1,13 +1,9 @@
-// The embedded Lua VM and the types the graph runtimes share.
+// The embedded Lua VM and the types the graph runtime shares with its callers.
 //
 // `load_entry` creates a VM with the native surface MAG's Lua code needs
-// (log, json, fs, a millisecond clock, and a bus-emit queue) and evaluates an
-// entry file: the Lua kernel (`init.lua`, see `lua_kernel.rs`) or the work
-// host the Rust runtime drives (`work-host.lua`, see `work_bridge.rs`).
-//
-// The bus seam is a queue, not an async callback: Lua code calls
-// `nefor.emit` synchronously, so emitted bodies land on an in-VM array that
-// the host drains after each call.
+// (log, json, fs, a millisecond clock, opaque ids) and evaluates an entry
+// file: the work host the graph runtime drives (`work-host.lua`, see
+// `work_bridge.rs`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,9 +14,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as JsonValue};
 
 use crate::error::MagError;
-
-/// Global Lua array `nefor.emit` appends to; the Lua kernel host drains it.
-pub(crate) const EMIT_QUEUE: &str = "__mag_emit_queue";
 
 /// The fold's verdict on one applied modification (`{ ok, error }` from the
 /// kernel's `start` / `apply` seams).
@@ -162,7 +155,7 @@ impl ExecutionModelSnapshot {
 /// (a completed run's sweep must not read as death), not mechanics: kill
 /// handlers run and abort envelopes flush identically for every reason.
 /// The kernel's fourth reason, `reaped` (session-boundary sweep), is minted
-/// Lua-side inside `begin_run` and never passes through here.
+/// inside `begin_run` and never passes through here.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum TeardownReason {
     RunComplete,
@@ -195,7 +188,7 @@ pub(crate) struct RunCompletion {
 
 /// Creates a VM with the `nefor` surface, points `package.path` at the entry's
 /// directory and `lua_trees`, and evaluates the entry file, which must return
-/// a table. Shared by the kernel (init.lua) and the work host (work-host.lua).
+/// a table.
 pub(crate) fn load_entry(
     path: &Path,
     lua_trees: &[PathBuf],
@@ -248,8 +241,8 @@ fn set_kernel_path(lua: &Lua, dir: &Path, lua_trees: &[PathBuf]) -> Result<(), M
     Ok(())
 }
 
-/// Install the `nefor` global the kernel needs: `log`, `json`, `fs`, a
-/// millisecond clock, and the bus-emit queue.
+/// Install the `nefor` global node code needs: `log`, `json`, `fs`, a
+/// millisecond clock, and opaque ids.
 fn install_nefor(
     lua: &Lua,
     data_root: String,
@@ -279,18 +272,6 @@ fn install_nefor(
 
     let opaque_id = lua.create_function(|_, _: ()| Ok(uuid::Uuid::new_v4().to_string()))?;
     nefor.set("opaque_id", opaque_id)?;
-
-    // Bus-emit queue. `nefor.emit(body)` appends onto a global array the host
-    // drains after each kernel call; the kernel's injected `bus_emit`/
-    // `emit_event` seams call it synchronously from inside the fold.
-    lua.globals().set(EMIT_QUEUE, lua.create_table()?)?;
-    let emit = lua.create_function(|lua, body: Table| {
-        let queue: Table = lua.globals().get(EMIT_QUEUE)?;
-        let n = queue.raw_len();
-        queue.raw_set(n + 1, body)?;
-        Ok(())
-    })?;
-    nefor.set("emit", emit)?;
 
     lua.globals().set("nefor", nefor)?;
     Ok(())

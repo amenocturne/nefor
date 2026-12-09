@@ -1,4 +1,3 @@
-use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
 use nefor_mag_bench_support::cache_scenarios::*;
 use nefor_mag_bench_support::*;
 use serde::Serialize;
@@ -85,7 +84,7 @@ fn marginal_main(args: &[String]) {
     );
 
     let scratch = fresh_scratch(&root);
-    let contracts = load_runtime_contracts(&root.join("plugins/mag/lua/mag-kernel/init.lua"));
+    let contracts = load_runtime_contracts(&root.join("plugins/mag/tests/fixtures/contracts.json"));
     let mut timed = timed_cases(&root, &scratch, &contracts);
     let mut oracle_fixtures = oracle_cases(&root, &scratch, &contracts);
     refresh_fixture_fingerprints(&mut timed);
@@ -824,7 +823,7 @@ fn worker_main(args: &[String]) -> Result<(), String> {
     )?;
     let warmups = positive_env("MAG_BENCH_WARMUPS", DEFAULT_WARMUPS);
     let scratch = fresh_scratch(&root);
-    let contracts = load_runtime_contracts(&root.join("plugins/mag/lua/mag-kernel/init.lua"));
+    let contracts = load_runtime_contracts(&root.join("plugins/mag/tests/fixtures/contracts.json"));
     let mut timed = timed_cases(&root, &scratch, &contracts);
     let mut oracle_fixtures = oracle_cases(&root, &scratch, &contracts);
     refresh_fixture_fingerprints(&mut timed);
@@ -1599,60 +1598,11 @@ fn command_output(root: &Path, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
+/// The factory contracts the MAG plugin exports, from its frozen snapshot
+/// (`plugins/mag/tests/fixtures/contracts.json`, checked against the runtime by
+/// the plugin's contract snapshot test).
 fn load_runtime_contracts(path: &Path) -> Value {
-    let source = fs::read_to_string(path).expect("read shipped MAG registry");
-    let lua = Lua::new();
-    install_runtime_registry_host(&lua);
-    let directory = path.parent().expect("registry parent");
-    let package: Table = lua.globals().get("package").expect("Lua package table");
-    let current: String = package.get("path").expect("Lua package path");
-    let prefix = [
-        directory.join("?.lua"),
-        directory.join("?/init.lua"),
-        directory.join("../../../../lua/?.lua"),
-        directory.join("../../../../lua/?/init.lua"),
-    ]
-    .iter()
-    .map(|pattern| pattern.display().to_string())
-    .collect::<Vec<_>>()
-    .join(";");
-    package
-        .set("path", format!("{prefix};{current}"))
-        .expect("set Lua package path");
-    let registry: Table = lua
-        .load(&source)
-        .set_name(path.display().to_string())
-        .eval()
-        .expect("load registry");
-    let contracts: mlua::Function = registry
-        .get("registry_contracts")
-        .expect("registry_contracts");
-    let value: LuaValue = contracts
-        .call(lua.array_metatable())
-        .expect("read registry contracts");
-    lua.from_value(value).expect("serialize registry contracts")
-}
-fn install_runtime_registry_host(lua: &Lua) {
-    let nefor = lua.create_table().expect("host");
-    nefor
-        .set(
-            "log",
-            lua.create_function(|_, _: String| Ok(())).expect("log"),
-        )
-        .expect("install log");
-    let semantic = lua.create_table().expect("semantic");
-    semantic
-        .set(
-            "id",
-            lua.create_function(|lua, descriptor: LuaValue| {
-                let descriptor: Value = lua.from_value(descriptor)?;
-                let descriptor = nefor_mag::json::concrete_type_from_json(&descriptor)
-                    .map_err(|error| mlua::Error::runtime(error.to_string()))?;
-                Ok(descriptor.stable_id().to_string())
-            })
-            .expect("id"),
-        )
-        .expect("install id");
-    nefor.set("semantic_type", semantic).expect("semantic host");
-    lua.globals().set("nefor", nefor).expect("registry host");
+    let source = fs::read_to_string(path).expect("read the MAG contract snapshot");
+    let snapshot: Value = serde_json::from_str(&source).expect("parse the MAG contract snapshot");
+    snapshot["contracts"].clone()
 }

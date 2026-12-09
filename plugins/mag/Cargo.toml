@@ -16,13 +16,6 @@ name = "mag-plugin"
 path = "src/main.rs"
 test = false
 
-# The Lua kernel, temporary: the parity baseline the Rust runtime is tested
-# against (tests pick it with NEFOR_MAG_BACKEND=lua).
-[[bin]]
-name = "mag-plugin-lua"
-path = "src/main_lua.rs"
-test = false
-
 [dependencies]
 nefor-protocol = { path = "../../crates/nefor-protocol" }
 nefor-plugin-sdk = { path = "../../crates/nefor-plugin-sdk" }

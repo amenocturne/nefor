@@ -1,6 +1,4 @@
-use std::path::{Path, PathBuf};
-
-use mlua::{Lua, LuaSerdeExt};
+use std::path::PathBuf;
 
 use mag::{
     compile_file_with_inputs_and_module_roots_and_options_and_syntax,
@@ -15,7 +13,7 @@ fn repo_root() -> PathBuf {
 fn nefor_book_graph_example_compiles() {
     let repo = repo_root();
     let root = repo.join("mag/examples");
-    let inputs = book_inputs(&repo);
+    let inputs = book_inputs();
     let entry = "05-dynamic-workflow.mag";
     let module_root = repo.join("mag/lib");
     let example = repo.join("examples/nefor-agent/mag/lib");
@@ -31,31 +29,11 @@ fn nefor_book_graph_example_compiles() {
     .unwrap_or_else(|error| panic!("MAG Book example {entry} failed: {error}"));
 }
 
-// Load the kernel's own registry without creating a run or invoking factories.
-fn book_inputs(repo: &Path) -> serde_json::Value {
-    let lua = Lua::new();
-    let kernel = repo.join("plugins/mag/lua/mag-kernel");
-    let shared = repo.join("lua");
-    let package: mlua::Table = lua.globals().get("package").unwrap();
-    package
-        .set(
-            "path",
-            format!(
-                "{0}/?.lua;{0}/?/init.lua;{1}/?.lua;{1}/?/init.lua",
-                kernel.display(),
-                shared.display()
-            ),
-        )
-        .unwrap();
-    package.set("cpath", "").unwrap();
-    lua.load("nefor = { log = function() end }").exec().unwrap();
-    let kernel: mlua::Table = lua
-        .load(kernel.join("init.lua"))
-        .eval()
-        .expect("load the shipped MAG kernel");
-    let registry_contracts: mlua::Function = kernel.get("registry_contracts").unwrap();
-    let contracts: mlua::Value = registry_contracts.call(lua.array_metatable()).unwrap();
-    let mut contracts: serde_json::Value = lua.from_value(contracts).unwrap();
+// The runtime's own registry contracts, without creating a run.
+fn book_inputs() -> serde_json::Value {
+    let mut contracts = crate::graph::registry::Registry::shipped()
+        .expect("the shipped declarations register")
+        .contracts();
     contracts.sort_all_objects();
     assert!(contracts.as_array().is_some_and(|list| !list.is_empty()));
     serde_json::json!({"factory_contracts": contracts})
@@ -98,7 +76,7 @@ fn nefor_book_fences_match_compiler() {
         .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
         .collect();
     paths.sort();
-    let inputs = book_inputs(&repo);
+    let inputs = book_inputs();
     let mut checked = 0;
     let mut quick_guide_entrypoints = Vec::new();
     let mut failures = Vec::new();

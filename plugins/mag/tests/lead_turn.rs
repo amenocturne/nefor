@@ -1,7 +1,5 @@
 //! Process coverage for hosted lead turns, typed model output and dynamic agents.
 
-#[path = "support/backend.rs"]
-mod backend;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -66,7 +64,7 @@ const CONVERSATION_ID: &str = "lead-conversation";
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn binary_path() -> PathBuf {
-    backend::binary()
+    PathBuf::from(env!("CARGO_BIN_EXE_mag-plugin"))
 }
 
 fn example_dir() -> PathBuf {
@@ -85,7 +83,7 @@ fn module_roots() -> [PathBuf; 2] {
 }
 
 fn kernel_path() -> PathBuf {
-    backend::entry()
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua")
 }
 
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) {

@@ -8,7 +8,7 @@
 -- routes back to exactly the actor that asked — and nothing else.
 --
 -- Pure and bus-unaware: it mints ids and remembers owners. Putting the request
--- on the wire and delivering the reply are routing's job (routing.lua).
+-- on the wire and delivering the reply are the work host's job (work.lua).
 
 local M = {}
 M.__index = M
@@ -48,7 +48,7 @@ end
 
 -- The wire ids of every open (unanswered) request, sorted for determinism.
 -- The interrupt path snapshots these to settle each in-flight capability as a
--- failure without mutating the table it iterates (routing.lua interrupt).
+-- failure without mutating the table it iterates (work.lua interrupt).
 function M:pending_ids()
   local ids = {}
   for rid in pairs(self.pending) do

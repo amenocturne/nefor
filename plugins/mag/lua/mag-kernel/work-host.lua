@@ -4,8 +4,7 @@
 -- The Rust runtime owns routing, topology, the inventory and operations; this
 -- entry loads only what runs node work: the factory registry and one
 -- work-run.lua per run (hosts, compaction broker, feedback bank, capability
--- provenance, persistence). init.lua is the other entry over the same
--- work.lua and work-run.lua, for the Lua graph runtime.
+-- provenance, persistence).
 --
 -- Nothing here reads run state. What the runtime knows about the graph comes
 -- in as arguments: the node's record at open, the stock feedback destination
@@ -47,14 +46,13 @@ local registry = require("shipped-registry")
 -- Live runs, for session boundaries that revoke every run's feedback cohorts.
 local runs = {}
 
--- `name` is the kernel identity `mag.hello` advertises, the same for either
--- graph runtime.
+-- `name` is the kernel identity `mag.hello` advertises.
 local M = { name = "mag-kernel", registry = registry }
 
 function M.new_run(meta, callbacks)
   local sessions_root = nefor.fs and nefor.fs.sessions_root and nefor.fs.sessions_root()
-  -- Deferred tool feedback lands in the session layout init.lua persists
-  -- outputs in (sessions/<id>/mag/runs/<run>/@arrival-<ordinal>.output).
+  -- Deferred tool feedback lands in the session layout run outputs persist
+  -- in (sessions/<id>/mag/runs/<run>/@arrival-<ordinal>.output).
   local function capture(node_id, output, ordinal)
     if not persistence then return end
     return persistence.capture(sessions_root, {

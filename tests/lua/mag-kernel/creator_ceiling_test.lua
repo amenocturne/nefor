@@ -1,32 +1,21 @@
-local Registry = require("registry")
-local node_approval = require("node-approval")
 local ceiling = require("libs.mag-workspace.creator-ceiling")
 local mag = require("libs.mag-workspace")
 
-local registry = Registry.new()
-local function register(factory)
-  return registry:register(factory)
-end
+-- The approvals the runtime serves, by qualified factory identity, read from
+-- the factories' own declarations (the Rust registry serves the same from
+-- nodes.json; tests/work_host_declarations.rs keeps the two equal).
+local approvals = {}
 for _, factory in ipairs({ require("factories.run-tool"), require("factories.worktree-create"),
     require("factories.worktree-open"), require("factories.process").script, require("factories.process").exec,
     (require("factories.stub")) }) do
-  assert(register(factory))
+  local declaration = factory.declaration
+  approvals[declaration.identity or ("nefor.factory." .. declaration.name)] = declaration.approval
 end
-
-local approvals = registry:approvals()
 assert(approvals["run-tool"] == nil)
 assert(approvals["nefor.factory.run-tool"].judge.kind == "noop")
 assert(approvals["nefor.factory.shell-script"].judge.kind == "capability")
 assert(approvals["nefor.factory.stub"].permission.kind == "noop")
 for _, contract in pairs(approvals) do assert(contract.cancel.kind == "noop") end
-registry:approvals()["nefor.factory.run-tool"].permission.parameter = "spoofed"
-assert(registry:approvals()["nefor.factory.run-tool"].permission.parameter == "tool_approval_policy")
-
-for _, field in ipairs({ "permission", "judge", "cancel" }) do
-  local decl = { name = "missing-" .. field, inputs = {}, outputs = {}, approval = node_approval.inert("test") }
-  decl.approval[field] = nil
-  assert(not register({ declaration = decl, construct = function() end }))
-end
 
 local function actor(name, factory, params, bindings)
   local spec = {

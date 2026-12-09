@@ -10,8 +10,6 @@
 //! a real `basic-tools.capability.invoke`. Provider native request/HTTP
 //! lowering is covered by the provider-owned suites.
 
-#[path = "support/backend.rs"]
-mod backend;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -43,7 +41,7 @@ fn prepared_binaries() -> &'static HashMap<&'static str, PathBuf> {
     BINARIES.get_or_init(|| {
         support::require_prepared_binaries(
             "chatgpt_tools_e2e",
-            &[backend::binary_name(), "tool-gate", "basic-tools"],
+            &["mag-plugin", "tool-gate", "basic-tools"],
         )
     })
 }
@@ -55,9 +53,9 @@ fn prepared_binary(name: &str) -> &PathBuf {
 }
 
 async fn spawn_mag(data_dir: &Path) -> Child {
-    tokio::process::Command::new(prepared_binary(backend::binary_name()))
+    tokio::process::Command::new(prepared_binary("mag-plugin"))
         .arg("--kernel")
-        .arg(backend::entry())
+        .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua"))
         .arg("--tool-gate")
         .arg("tool-gate")
         .env("NEFOR_DATA_DIR", data_dir)

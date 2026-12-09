@@ -292,7 +292,7 @@ function M.construct(id, params, emit, deps)
     return { status = "pending" }
   end
 
-  -- deliver(activation) -> completion (routing.lua, the kernel⇄factory
+  -- deliver(activation) -> completion (work.lua, the kernel⇄factory
   -- contract). A reply activation is a correlated tool answer; any other is a
   -- graph delivery of a ToolCalls message.
   function instance.deliver(activation)

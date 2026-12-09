@@ -27,7 +27,7 @@ M.declaration = {
   },
   template = { relocations = {} },
 
-  -- Input ports, each a firing-bearing shape (shape.lua). The stub declares
+  -- Input ports, each a firing-bearing shape (`graph/shape.rs`). The stub declares
   -- one single-typed input: it fires per arriving message.
   inputs = {
     input = "stub.In",
@@ -64,7 +64,7 @@ function M.construct(id, params, emit, _deps)
 
   local instance = { id = id }
 
-  -- deliver(activation) -> completion (routing.lua, the kernel⇄factory
+  -- deliver(activation) -> completion (work.lua, the kernel⇄factory
   -- contract). The stub is single-input and synchronous: it reads the one
   -- delivered message, emits its declared `stub.Out` (id-signed, routed by
   -- tag), and returns a successful completion so the kernel emits mag.Unit

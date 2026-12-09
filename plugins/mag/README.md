@@ -30,14 +30,16 @@ throughput without knowing which provider produced the response.
 
 ## Kernel
 
-The plugin ships its own kernel Lua tree at `lua/mag-kernel/` (entry
-`lua/mag-kernel/init.lua`: actor fold, factories, routing, run contexts,
-observer stream). The embedded VM loads it at startup — configs no longer
-carry a kernel copy. Resolution order, highest precedence first:
+The graph runtime (routing, topology, the actor inventory, operations, run
+contexts and the observer stream) is Rust, under `src/graph/`. Node work runs
+in Lua: the plugin ships that tree at `lua/mag-kernel/` (entry
+`lua/mag-kernel/work-host.lua`: the factory registry, the factories and each
+run's work). The embedded VM loads it at startup — configs no longer carry a
+kernel copy. Resolution order, highest precedence first:
 
 1. `--kernel <path>` (or `-k`) — explicit override for dev experiments and the
    plugin's integration tests.
-2. `<lua-root>/../plugins/mag/lua/mag-kernel/init.lua` — the default. The
+2. `<lua-root>/../plugins/mag/lua/mag-kernel/work-host.lua` — the default. The
    composition threads `--lua-root` (`NEFOR_ROOT/lua`); its parent is
    `NEFOR_ROOT`, which carries the whole `plugins/` tree in every install mode
    (dev checkout, `NEFOR_LOCAL_DIR` override, or the pm sparse-clone whose cone

@@ -1,7 +1,6 @@
 -- The factory registry shipped with the kernel: every factory seeded once. The
--- registry is read-only after seeding and shared by every run in the VM, by
--- init.lua (the Lua graph runtime) and work-host.lua (the work host the Rust
--- runtime drives) alike.
+-- registry is read-only after seeding and shared by every run in the work
+-- host's VM.
 
 local Registry = require("registry")
 local llm = require("factories.llm")

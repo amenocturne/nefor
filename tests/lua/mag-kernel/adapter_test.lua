@@ -80,7 +80,7 @@ local function conversation_messages(facts)
   return completed
 end
 
--- Build a single boundary activation (routing.lua, the kernel⇄factory
+-- Build a single boundary activation (work.lua, the kernel⇄factory
 -- contract): one delivered { from, tag, message } triple. The adapter is a
 -- union-input actor firing on any, so one triple is the activation it sees.
 local function single(from, tag, message)
@@ -94,7 +94,7 @@ do
   assert_true(decl ~= nil and err == nil, "adapter factory registers cleanly: " .. tostring(err))
 
   -- The only runtime alternatives are derived from semantic entry modes.
-  local input = reg:declared_input("adapter", "boundary")
+  local input = adapter.declaration.inputs.boundary
   assert_true(type(input) == "table", "adapter declares a union boundary input")
   local tags = {}
   for _, t in ipairs(input) do tags[t] = true end

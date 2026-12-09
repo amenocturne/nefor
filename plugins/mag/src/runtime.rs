@@ -10,9 +10,7 @@
 //
 // Layering mirrors the sibling plugins (`reasoner-graph`, `tool-gate`):
 // - `main.rs` — entry, handshake, dispatch loop, execute drive, bus encoding.
-// - `graph_runtime.rs` — the graph runtime the dispatch loop drives; each
-//   binary supplies its implementation through `load_runtime` and
-//   `kernel_entry`.
+// - `rust_runtime.rs` — the graph runtime the dispatch loop drives.
 // - `kernel.rs` — the embedded Lua VM and its host bindings.
 // - `error.rs` — `MagError` domain error hierarchy.
 
@@ -28,7 +26,7 @@ use tokio::task::JoinSet;
 
 use crate::bridge::CapabilityBridge;
 use crate::error::MagError;
-use crate::graph_runtime::GraphRuntime;
+use crate::rust_runtime::RustRuntime;
 use crate::kernel::{ExecutionModelSnapshot, RunCompletion, RunMetadata, TeardownReason};
 
 /// A run driven asynchronously to completion: the execute reply is deferred
@@ -88,7 +86,7 @@ async fn handle_host_input(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     body: &Map<String, Value>,
     in_reply_to: Option<&str>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
@@ -158,7 +156,7 @@ const INTERRUPT_RUN_KIND: &str = "mag.interrupt_run";
 const INTERRUPT_FAILURE: &str = "interrupted by user";
 
 /// Correlation id echoed by capability responses (tool.result). The kernel
-/// mints these on `capability.invoke` (routing.lua); the reply carries `output`
+/// mints these on `capability.invoke` (work.lua); the reply carries `output`
 /// (tool/provider convention) or `result`, plus an optional `error`. The tool
 /// gate answers its `<gate>.tool.invoke` with exactly this shape, keyed by the
 /// caller's id, so gated tool invocations correlate back through this path.
@@ -214,8 +212,8 @@ async fn run() -> Result<(), MagError> {
     let sessions_root =
         arg_value("--sessions-root").unwrap_or_else(|| standalone_sessions_root(&data_root));
     let lua_trees = shared_lua_trees(&kernel_path, lua_root, &data_root);
-    let runtime = load_runtime(&kernel_path, &lua_trees, data_root, Some(sessions_root))?;
-    let host = &*runtime;
+    let runtime = RustRuntime::load(&kernel_path, &lua_trees, data_root, Some(sessions_root))?;
+    let host = &runtime;
 
     // Advertise the registry's factory names on hello so the control plane has
     // a validation snapshot from plugin startup — the source of truth for
@@ -302,11 +300,14 @@ fn standalone_sessions_root(data_root: &str) -> String {
         .unwrap_or_else(|| format!("{data_root}/sessions"))
 }
 
+/// The Lua entry the plugin loads: the work host the graph runtime drives.
+const KERNEL_ENTRY: &str = "work-host.lua";
+
 /// Resolve where the kernel entry Lua lives, highest precedence first:
 ///
 /// 1. `--kernel <path>` (or `-k`) argv — an explicit override for dev
 ///    experiments and the plugin's integration tests.
-/// 2. `<lua-root>/../plugins/mag/lua/mag-kernel/<kernel_entry()>` — the
+/// 2. `<lua-root>/../plugins/mag/lua/mag-kernel/work-host.lua` — the
 ///    binary's own shipped entry, the DEFAULT. Located via the composition-threaded
 ///    `--lua-root` (`NEFOR_ROOT/lua`), whose parent is `NEFOR_ROOT`. That root
 ///    carries the whole `plugins/` tree in every install mode — dev checkout,
@@ -318,7 +319,7 @@ fn resolve_kernel_path(lua_root: Option<&Path>) -> Result<PathBuf, MagError> {
     }
 
     if let Some(nefor_root) = lua_root.and_then(Path::parent) {
-        let candidate = nefor_root.join("plugins/mag/lua/mag-kernel").join(kernel_entry());
+        let candidate = nefor_root.join("plugins/mag/lua/mag-kernel").join(KERNEL_ENTRY);
         if candidate.exists() {
             return Ok(candidate);
         }
@@ -333,7 +334,7 @@ fn resolve_kernel_path(lua_root: Option<&Path>) -> Result<PathBuf, MagError> {
 fn shared_lua_trees(kernel_path: &Path, lua_root: Option<PathBuf>, data_root: &str) -> Vec<PathBuf> {
     lua_root
         .into_iter()
-        // Entry layout: <root>/plugins/mag/lua/mag-kernel/init.lua.
+        // Entry layout: <root>/plugins/mag/lua/mag-kernel/work-host.lua.
         .chain(kernel_path.ancestors().nth(5).map(|root| root.join("lua")))
         .chain(std::iter::once(Path::new(data_root).join("nefor/lua")))
         .collect()
@@ -359,7 +360,7 @@ fn arg_value(flag: &str) -> Option<String> {
 async fn run_dispatch_loop(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     in_rx: &mut mpsc::Receiver<Result<Envelope, TransportError>>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
 ) -> Result<(), MagError> {
     // The in-flight async runs, keyed by run_id (deferred-completion path).
     // Concurrent `mag.execute` requests each hold one entry; each settles
@@ -450,7 +451,7 @@ const RECORD_PREPARED_WRITE: &str = "mag.record_prepared_write";
 
 async fn record_draining_write(
     out: &mpsc::Sender<PluginOutgoing>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     bridge: &mut CapabilityBridge,
     body: &Map<String, Value>,
 ) -> Result<(), MagError> {
@@ -484,7 +485,7 @@ async fn record_draining_write(
 /// forwards unchanged.
 async fn flush_emits(
     out_tx: &mpsc::Sender<PluginOutgoing>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
     loop {
@@ -546,7 +547,7 @@ async fn flush_emits(
 /// Other runs are untouched: kill semantics are per run.
 async fn settle_run(
     out_tx: &mpsc::Sender<PluginOutgoing>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
     run_id: &str,
@@ -596,7 +597,7 @@ async fn settle_run(
 /// envelopes (actor_killed events, abort/cancel emits).
 async fn settle_reaped(
     out_tx: &mpsc::Sender<PluginOutgoing>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
     reaped: &[String],
@@ -690,7 +691,7 @@ async fn handle_event(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     source: &str,
     body: &Map<String, Value>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
@@ -973,7 +974,7 @@ impl CompilerQueue {
         &mut self,
         out_tx: &mpsc::Sender<PluginOutgoing>,
         in_rx: &mpsc::Receiver<Result<Envelope, TransportError>>,
-        host: &dyn GraphRuntime,
+        host: &RustRuntime,
         kind: &str,
         body: &Map<String, Value>,
     ) -> Result<(), MagError> {
@@ -999,7 +1000,7 @@ impl CompilerQueue {
         Ok(())
     }
 
-    fn start_next(&mut self, host: &dyn GraphRuntime) {
+    fn start_next(&mut self, host: &RustRuntime) {
         debug_assert!(self.running.is_empty());
         if let Some(CompileJob { id, request }) = self.pending.pop_front() {
             let contracts = host.registry_contracts().unwrap_or_else(|_| Value::Array(Vec::new()));
@@ -1011,7 +1012,7 @@ impl CompilerQueue {
         &mut self,
         out_tx: &mpsc::Sender<PluginOutgoing>,
         in_rx: &mpsc::Receiver<Result<Envelope, TransportError>>,
-        host: &dyn GraphRuntime,
+        host: &RustRuntime,
         completion: Result<CompileCompletion, tokio::task::JoinError>,
     ) -> Result<(), MagError> {
         if out_tx.is_closed() {
@@ -1066,7 +1067,7 @@ fn compile(request: CompileRequest, contracts: Value) -> CompileOutcome {
 async fn finish_compile(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     in_reply_to: Option<&str>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     outcome: CompileOutcome,
 ) -> Result<(), MagError> {
     let CompiledArtifact { artifact, build, hash, decoded, schemas } = match outcome {
@@ -1303,7 +1304,7 @@ async fn handle_execute(
     source: &str,
     body: &Map<String, Value>,
     in_reply_to: Option<&str>,
-    runtime: (&dyn GraphRuntime, &mut ActiveExecutes, &mut CapabilityBridge),
+    runtime: (&RustRuntime, &mut ActiveExecutes, &mut CapabilityBridge),
 ) -> Result<(), MagError> {
     let (host, active, bridge) = runtime;
     let artifact = match body.get("artifact") {
@@ -1633,7 +1634,7 @@ async fn handle_apply(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     body: &Map<String, Value>,
     in_reply_to: Option<&str>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
@@ -1744,7 +1745,7 @@ async fn handle_apply(
 async fn handle_kill_run(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     body: &Map<String, Value>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
@@ -1774,7 +1775,7 @@ async fn handle_kill_run(
 
 async fn handle_kill_all_runs(
     out_tx: &mpsc::Sender<PluginOutgoing>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
@@ -1802,7 +1803,7 @@ async fn handle_kill_all_runs(
 async fn handle_steer_run(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     body: &Map<String, Value>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     active: &ActiveExecutes,
 ) -> Result<(), MagError> {
     let in_reply_to = body.get("id").and_then(Value::as_str);
@@ -1825,7 +1826,7 @@ async fn handle_steer_run(
 async fn handle_resume_actor(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     body: &Map<String, Value>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
@@ -1870,7 +1871,7 @@ async fn handle_resume_actor(
 async fn handle_interrupt_run(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     body: &Map<String, Value>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
@@ -1924,7 +1925,7 @@ async fn handle_interrupt_run(
 async fn handle_tool_stream(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     body: &Map<String, Value>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
     let id = match body.get("id").and_then(Value::as_str) {
@@ -1958,7 +1959,7 @@ async fn handle_tool_stream(
 async fn handle_tool_result(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     body: &Map<String, Value>,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
@@ -1986,7 +1987,7 @@ async fn handle_tool_result(
 async fn handle_provider_reply(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     reply: bridge::ProviderReply,
-    host: &dyn GraphRuntime,
+    host: &RustRuntime,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {

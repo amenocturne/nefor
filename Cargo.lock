@@ -1572,7 +1572,6 @@ name = "nefor-mag"
 version = "0.4.0"
 dependencies = [
  "clap",
- "mlua",
  "nefor-mag-bench-support",
  "pretty_assertions",
  "serde",

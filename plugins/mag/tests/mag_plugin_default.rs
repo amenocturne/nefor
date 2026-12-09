@@ -1,23 +1,14 @@
-#[path = "support/backend.rs"]
-mod backend;
 #[path = "../src/graph/mod.rs"]
 mod graph;
-#[path = "../src/graph_runtime.rs"]
-mod graph_runtime;
-#[path = "../src/lua_kernel.rs"]
-mod lua_kernel;
-#[path = "support/runtimes.rs"]
-mod runtimes;
-#[path = "../src/rust_runtime.rs"]
-mod rust_runtime;
-#[path = "../src/work_bridge.rs"]
-mod work_bridge;
-use runtimes::{kernel_entry, load_runtime};
 #[path = "consumer/graph_analysis.rs"]
 mod graph_analysis;
 #[path = "consumer/nefor_book.rs"]
 mod nefor_book;
+#[path = "../src/rust_runtime.rs"]
+mod rust_runtime;
 mod structured_output_lua;
+#[path = "../src/work_bridge.rs"]
+mod work_bridge;
 
 pub mod bridge {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bridge.rs"));
@@ -506,6 +497,12 @@ pub mod kernel {
 }
 
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime.rs"));
+
+/// The work host the graph runtime loads.
+#[allow(dead_code)]
+fn work_host() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua")
+}
 
 fn artifact_modification(artifact: &Value) -> Result<Value, String> {
     artifact_program(artifact).map(|program| program.initial)
@@ -1306,10 +1303,10 @@ mod project_build_tests {
     use super::*;
     use serde_json::json;
 
-    fn host() -> Box<dyn GraphRuntime> {
+    fn host() -> crate::rust_runtime::RustRuntime {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        crate::runtimes::load_runtime(
-            &crate::backend::entry(),
+        crate::rust_runtime::RustRuntime::load(
+            &crate::work_host(),
             &[root.join("../../lua")],
             // Kernel factories write drafts under the data root; keep them out of the source tree.
             concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
@@ -1318,7 +1315,10 @@ mod project_build_tests {
         .unwrap()
     }
 
-    pub(super) async fn build(host: &dyn GraphRuntime, mut request: Value) -> Map<String, Value> {
+    pub(super) async fn build(
+        host: &crate::rust_runtime::RustRuntime,
+        mut request: Value,
+    ) -> Map<String, Value> {
         let (tx, mut rx) = mpsc::channel(4);
         request["id"] = json!("build-id");
         let (_in_tx, in_rx) = mpsc::channel(1);
@@ -1373,7 +1373,7 @@ mod project_build_tests {
                 .admit(
                     &out_tx,
                     &in_rx,
-                    &*host,
+                    &host,
                     BUILD_KIND,
                     request(id, cache).as_object().unwrap(),
                 )
@@ -1394,7 +1394,7 @@ mod project_build_tests {
         assert!(in_rx.is_closed() && !in_rx.is_empty());
 
         compiler
-            .settle(&out_tx, &in_rx, &*host, completion)
+            .settle(&out_tx, &in_rx, &host, completion)
             .await
             .unwrap();
         let replied = out_rx.try_recv().is_ok();
@@ -1437,7 +1437,7 @@ mod project_build_tests {
                 .admit(
                     &out_tx,
                     &in_rx,
-                    &*host,
+                    &host,
                     BUILD_KIND,
                     body.as_object().unwrap(),
                 )
@@ -1475,9 +1475,7 @@ mod project_build_tests {
         drop(in_tx);
         assert!(in_rx.is_closed() && !in_rx.is_empty());
 
-        run_dispatch_loop(&out_tx, &mut in_rx, &*host)
-            .await
-            .unwrap();
+        run_dispatch_loop(&out_tx, &mut in_rx, &host).await.unwrap();
         let Body::Event(reply) = out_rx.try_recv().unwrap().body else {
             panic!("expected pong");
         };
@@ -1512,16 +1510,16 @@ mod project_build_tests {
         let request =
             json!({"project_root":project.path(), "entry":"main.mag", "cache_dir":cache.path()});
         let host = host();
-        let miss = build(&*host, request.clone()).await;
+        let miss = build(&host, request.clone()).await;
         assert_eq!(miss["kind"], "mag.loaded", "{miss:?}");
         assert_eq!(miss["build"]["status"], "miss");
-        let hit = build(&*host, request.clone()).await;
+        let hit = build(&host, request.clone()).await;
         assert_eq!(hit["build"]["status"], "hit");
         assert_eq!(miss["artifact"], hit["artifact"]);
         assert_eq!(miss["hash"], hit["hash"]);
         let mut bypass = request.clone();
         bypass["no_cache"] = json!(true);
-        let bypass = build(&*host, bypass).await;
+        let bypass = build(&host, bypass).await;
         assert_eq!(bypass["build"]["status"], "bypass");
         assert_eq!(bypass["hash"], hit["hash"]);
         fn corrupt(path: &Path) {
@@ -1536,12 +1534,12 @@ mod project_build_tests {
         }
         corrupt(cache.path());
         assert_eq!(
-            build(&*host, request.clone()).await["build"]["status"],
+            build(&host, request.clone()).await["build"]["status"],
             "miss"
         );
         std::fs::write(project.path().join("artifact.json"), b"{}").unwrap();
         for _ in 0..2 {
-            let rejected = build(&*host, request.clone()).await;
+            let rejected = build(&host, request.clone()).await;
             assert_eq!(rejected["kind"], "mag.error");
         }
         let mut invalid = request;
@@ -1551,13 +1549,12 @@ mod project_build_tests {
 }
 
 #[tokio::test]
-async fn project_build_deep_program_hit_rechecks_current_kernel() {
+async fn project_build_deep_program_loads_on_miss_and_hit() {
     let project = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     std::fs::write(project.path().join("mag.toml"), "version = 1\n").unwrap();
-    let bindings = (1..=140)
-        .map(|index| format!("let n{index} = [n{}]\n", index - 1))
-        .collect::<String>();
+    // The result boundary's type evidence nests past serde_json's default
+    // 128-level limit.
     let deep_type = (0..140).fold("Int".to_owned(), |ty, _| format!("List<{ty}>"));
     let source = format!(
         r#"type ActorId {{id: String}}
@@ -1567,41 +1564,40 @@ type Leaf {{port: Port, steps: List<String>}}
 type Flow {{steps: List<String>}}
 type StoredBoundary {{`type`: TypeDescriptor, type_id: SemanticTypeId, leaves: List<Leaf>, through: List<Flow>}}
 type Boundary {{from: StoredBoundary}}
-type Types {{deep: {deep_type}}}
-type Initial {{types: Types, actors: List<String>, routes: List<String>, messages: List<String>, nodes: List<String>, kills: List<String>, result: Boundary}}
+type Initial {{types: Map<String, TypeDescriptor>, actors: List<String>, routes: List<String>, messages: List<String>, nodes: List<String>, kills: List<String>, result: Boundary}}
 type Program {{initial: Initial, operations: List<String>}}
 type Envelope {{format: String, version: Int, kind: String, program: Program}}
-let n0 = 0
-{bindings}artifact(Envelope {{
+artifact(Envelope {{
   format: "nefor.mag",
   version: 4,
   kind: "program",
   program: Program {{
     initial: Initial {{
-      types: Types {{deep: n140}},
+      types: (__map_empty(type_tag<String>()): Map<String, TypeDescriptor>),
       actors: ([]: List<String>),
       routes: ([]: List<String>),
       messages: ([]: List<String>),
       nodes: ([]: List<String>),
       kills: ([]: List<String>),
-      result: Boundary {{from: StoredBoundary {{`type`: type_evidence(type_tag<Unit>()), type_id: type_id(type_evidence(type_tag<Unit>())), leaves: ([]: List<Leaf>), through: ([]: List<Flow>)}}}},
+      result: Boundary {{from: StoredBoundary {{`type`: type_evidence(type_tag<{deep_type}>()), type_id: type_id(type_evidence(type_tag<{deep_type}>())), leaves: ([]: List<Leaf>), through: ([]: List<Flow>)}}}},
     }},
     operations: ([]: List<String>),
   }},
 }})"#
     );
     std::fs::write(project.path().join("main.mag"), source).unwrap();
-    let kernel = project.path().join("kernel.lua");
-    std::fs::write(
-        &kernel,
-        "return {preflight_program = function() return {ok=true} end}",
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let host = crate::rust_runtime::RustRuntime::load(
+        &crate::work_host(),
+        &[root.join("../../lua")],
+        concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
+        None,
     )
     .unwrap();
-    let accepted = crate::lua_kernel::LuaHost::load_kernel(&kernel, &[], ".".into(), None).unwrap();
     let request = serde_json::json!({"project_root":project.path(), "entry":"main.mag", "cache_dir":cache.path()});
     let mut hash = None;
     for status in ["miss", "hit"] {
-        let reply = project_build_tests::build(&accepted, request.clone()).await;
+        let reply = project_build_tests::build(&host, request.clone()).await;
         assert_eq!(reply["kind"], "mag.loaded", "{reply:?}");
         assert_eq!(reply["build"]["status"], status);
         if let Some(hash) = &hash {
@@ -1611,11 +1607,6 @@ let n0 = 0
         let bytes = serde_json::to_vec(&reply["artifact"]).unwrap();
         assert!(serde_json::from_slice::<Value>(&bytes).is_err());
     }
-    std::fs::write(&kernel, "return {preflight_program = function() return {ok=false,error='current kernel rejection'} end}").unwrap();
-    let rejected = crate::lua_kernel::LuaHost::load_kernel(&kernel, &[], ".".into(), None).unwrap();
-    let reply = project_build_tests::build(&rejected, request).await;
-    assert_eq!(reply["kind"], "mag.error");
-    assert_eq!(reply["message"], "current kernel rejection");
 }
 
 #[cfg(test)]
@@ -1623,10 +1614,10 @@ mod output_admission_tests {
     use super::*;
     use serde_json::json;
 
-    fn host() -> Box<dyn GraphRuntime> {
+    fn host() -> crate::rust_runtime::RustRuntime {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        crate::runtimes::load_runtime(
-            &crate::backend::entry(),
+        crate::rust_runtime::RustRuntime::load(
+            &crate::work_host(),
             &[root.join("../../lua")],
             // Kernel factories write drafts under the data root; keep them out of the source tree.
             concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
@@ -1635,7 +1626,7 @@ mod output_admission_tests {
         .unwrap()
     }
 
-    fn compile(host: &dyn GraphRuntime, source: &str) -> Value {
+    fn compile(host: &crate::rust_runtime::RustRuntime, source: &str) -> Value {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
             source,
@@ -1651,7 +1642,7 @@ mod output_admission_tests {
         .unwrap()
     }
 
-    fn program(host: &dyn GraphRuntime) -> Value {
+    fn program(host: &crate::rust_runtime::RustRuntime) -> Value {
         compile(
             host,
             r#"import nefor.{compile_graph, source, identity, >>>}
@@ -1674,7 +1665,7 @@ compile_graph(source("input", "MARKER") >>> identity<String>("answer"))"#,
     async fn parent_run_id_is_immediate_optional_and_fixed_at_execute() {
         let host = host();
         let artifact = compile(
-            &*host,
+            &host,
             r#"import nefor.{compile_graph, script, ShellScriptParams, Timeout}
 compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)}))"#,
         );
@@ -1701,7 +1692,7 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
                 source,
                 request.as_object().unwrap(),
                 Some(run_id),
-                (&*host, &mut active, &mut bridge),
+                (&host, &mut active, &mut bridge),
             )
             .await
             .unwrap();
@@ -1728,7 +1719,7 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
             &tx,
             &apply,
             Some("reparent"),
-            &*host,
+            &host,
             &mut active,
             &mut bridge,
         )
@@ -1749,7 +1740,7 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
             &tx,
             &apply,
             Some("continue"),
-            &*host,
+            &host,
             &mut active,
             &mut bridge,
         )
@@ -1777,7 +1768,7 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
     #[tokio::test]
     async fn accepted_giant_terminal_releases_kernel_and_allows_later_run() {
         let host = host();
-        let mut artifact = program(&*host);
+        let mut artifact = program(&host);
         replace_marker(&mut artifact, &"x".repeat(16 * 1024 * 1024));
         let (tx, mut rx) = mpsc::channel(128);
         let mut active = ActiveExecutes::new();
@@ -1788,7 +1779,7 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
             "test",
             request.as_object().unwrap(),
             Some("execute-giant"),
-            (&*host, &mut active, &mut bridge),
+            (&host, &mut active, &mut bridge),
         )
         .await
         .unwrap();
@@ -1812,13 +1803,13 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
             .unwrap()
             .contains("effects may have occurred"));
         let request =
-            json!({"artifact":program(&*host),"run_id":"later","session_id":"admission-test"});
+            json!({"artifact":program(&host),"run_id":"later","session_id":"admission-test"});
         handle_execute(
             &tx,
             "test",
             request.as_object().unwrap(),
             Some("execute-later"),
-            (&*host, &mut active, &mut bridge),
+            (&host, &mut active, &mut bridge),
         )
         .await
         .unwrap();
@@ -1838,7 +1829,7 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
     async fn giant_capability_request_fails_its_firing_without_wire_publication() {
         let host = host();
         let mut artifact = compile(
-            &*host,
+            &host,
             r#"import nefor.{compile_graph, script, ShellScriptParams, Timeout}
 compile_graph(script("shell", ShellScriptParams {script: "MARKER", cwd: ".", timeout: Timeout.Seconds(30)}))"#,
         );
@@ -1853,7 +1844,7 @@ compile_graph(script("shell", ShellScriptParams {script: "MARKER", cwd: ".", tim
             "test",
             request.as_object().unwrap(),
             Some("execute-capability"),
-            (&*host, &mut active, &mut bridge),
+            (&host, &mut active, &mut bridge),
         )
         .await
         .unwrap();
@@ -1880,7 +1871,7 @@ compile_graph(script("shell", ShellScriptParams {script: "MARKER", cwd: ".", tim
     async fn deferred_giant_output_cancels_parallel_branch_and_late_reply_is_inert() {
         let host = host();
         let artifact = compile(
-            &*host,
+            &host,
             r#"import nefor.{compile_graph, script, ShellScriptParams, Timeout, &&&}
 let left = script("left", ShellScriptParams {script: "left", cwd: ".", timeout: Timeout.Seconds(30)})
 let right = script("right", ShellScriptParams {script: "right", cwd: ".", timeout: Timeout.Seconds(30)})
@@ -1896,7 +1887,7 @@ compile_graph(left &&& right)"#,
             "test",
             request.as_object().unwrap(),
             Some("execute-parallel"),
-            (&*host, &mut active, &mut bridge),
+            (&host, &mut active, &mut bridge),
         )
         .await
         .unwrap();
@@ -1914,7 +1905,7 @@ compile_graph(left &&& right)"#,
             &tx,
             "actions",
             unrelated.as_object().unwrap(),
-            &*host,
+            &host,
             &mut active,
             &mut bridge,
         )
@@ -1927,7 +1918,7 @@ compile_graph(left &&& right)"#,
             &tx,
             "actions",
             reply.as_object().unwrap(),
-            &*host,
+            &host,
             &mut active,
             &mut bridge,
         )
@@ -1970,7 +1961,7 @@ compile_graph(left &&& right)"#,
             "test",
             json!({"artifact":{}}).as_object().unwrap(),
             Some("rejected"),
-            (&*host, &mut active, &mut bridge),
+            (&host, &mut active, &mut bridge),
         )
         .await
         .unwrap();
@@ -2038,7 +2029,7 @@ compile_graph(left &&& right)"#,
             }
             let outcome = tokio::time::timeout(
                 std::time::Duration::from_secs(2),
-                run_dispatch_loop(&tx, &mut incoming, &*host),
+                run_dispatch_loop(&tx, &mut incoming, &host),
             )
             .await
             .unwrap();
@@ -2096,7 +2087,7 @@ async fn mag_data_root_precedence() {
     }
 
     let observe = |args: &[&Path], data_env: &Path, xdg_env: &Path, session_env: &Path| {
-        let mut command = Command::new(crate::backend::binary());
+        let mut command = Command::new(crate::PathBuf::from(env!("CARGO_BIN_EXE_mag-plugin")));
         let mut child = command
             .current_dir(temp.path())
             .args(args)
@@ -2248,7 +2239,7 @@ async fn mag_data_root_invalid_value_is_reported_before_handshake() {
     for (arg, message) in cases {
         let output = timeout(
             Duration::from_secs(10),
-            Command::new(crate::backend::binary())
+            Command::new(crate::PathBuf::from(env!("CARGO_BIN_EXE_mag-plugin")))
                 .arg(arg)
                 .env("RUST_LOG", "off")
                 .stdin(Stdio::null())
@@ -2274,8 +2265,8 @@ mod contract_snapshot {
     #[test]
     fn exported_contracts_and_approvals_match_the_frozen_snapshot() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let host = crate::runtimes::load_runtime(
-            &crate::backend::entry(),
+        let host = crate::rust_runtime::RustRuntime::load(
+            &crate::work_host(),
             &[root.join("../../lua")],
             concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
             None,

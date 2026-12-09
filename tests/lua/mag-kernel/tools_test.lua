@@ -9,7 +9,7 @@
 -- activation messages (graph deliveries and correlated replies), assert what
 -- it emits. Emit is stubbed; there is no real tool-gate: capability.invoke
 -- envelopes are captured and their refs replayed as reply activations, exactly
--- as routing.lua's bus_response would.
+-- as the work host's bus_response would (work.lua).
 
 local Registry    = require("registry")
 local run_tool    = require("factories.run-tool")
@@ -71,12 +71,12 @@ local function collect_kind(msgs, kind)
   return out
 end
 
--- Single-input graph activation (routing.lua, the kernel⇄factory contract).
+-- Single-input graph activation (work.lua, the kernel⇄factory contract).
 local function single(from, tag, message)
   return { shape = "single", messages = { { from = from, tag = tag, message = message } } }
 end
 
--- A correlated reply activation, the way routing.lua's bus_response builds it
+-- A correlated reply activation, the way work.lua's bus_response builds it
 -- from a captured capability.invoke's ref.
 local function reply(ref, result, err, completion_delivery)
   return {
@@ -95,100 +95,16 @@ do
   end
 
   -- run-tool: ToolCalls in, the aggregated ToolHandle out (fixture-reconciled).
-  local rt = reg:declaration("run-tool")
+  local rt = run_tool.declaration
   assert_eq(rt.inputs.calls, "generic-tool.ToolCalls", "run-tool input is ToolCalls")
   assert_eq(rt.outputs[1], "generic-tool.ToolHandle", "run-tool output is ToolHandle")
   assert_eq(rt.signals[1], "kill", "run-tool declares the kill signal")
 
   -- tool-result: ToolHandle in, ProviderInput out.
-  local tr = reg:declaration("tool-result")
+  local tr = tool_result.declaration
   assert_eq(tr.inputs.handle, "generic-tool.ToolHandle", "tool-result input is ToolHandle")
   assert_eq(tr.outputs[1], "generic-provider.ProviderOut", "tool-result output is ProviderInput")
   assert_eq(#tr.signals, 0, "tool-result declares no signals (synchronous)")
-end
-
--- Route two batches through the kernel before answering either. The second
--- batch must start while the first is still pending, and its reply must settle
--- only the second batch. This goes through the actual input firing machine and
--- reply correlation, not just the factory's deliver method.
-do
-  local routing = require("routing")
-  local id = "overlapping-batches"
-  local calls_wire, handle_wire = "generic-tool.ToolCalls", "generic-tool.ToolHandle"
-  local calls_type = { kind = "named", name = "nefor.wire.ToolCalls", arguments = nefor.json.mark_array({}) }
-  local handle_descriptor = { kind = "named", name = "nefor.wire.ToolHandle", arguments = nefor.json.mark_array({}) }
-  local function typed_port(wire, descriptor)
-    return { endpoint = { constructor = "ActorEndpoint", value = { id = id } }, wire = wire,
-      type = descriptor, type_id = nefor.semantic_type.id(descriptor) }
-  end
-  local actor = { id = id, state = "alive", factory = "run-tool",
-    params = { tool_approval_policy = { constructor = "ReadOnly" } },
-    input = typed_port(calls_wire, calls_type), outputs = { typed_port(handle_wire, handle_descriptor) } }
-  local registry = Registry.new()
-  assert(registry:register(run_tool))
-  local bus, emit_bus = capture()
-  local handles, emit_handle = capture()
-  local events, emit_event = capture()
-  local sequence = 0
-  local handle_type = { kind = "named", name = "nefor.wire.ToolHandle", arguments = {} }
-  local router = routing.new({
-    inventory = { get = function(target) if target == id then return actor end end },
-    registry = registry,
-    events = emit_event,
-    output_port = function(_, wire)
-      if wire == handle_wire then return { type = handle_type, type_id = nefor.semantic_type.id(handle_type) } end
-    end,
-    observe_output = function(_, wire, message)
-      if wire == handle_wire then emit_handle(message) end
-    end,
-  })
-  local work = require("work").new({
-    construct = function(_, emit)
-      return run_tool.construct(id, { tools = nefor.json.mark_array({}), tool_approval_policy = { constructor = "ReadOnly" } }, emit)
-    end,
-    done = function(done_id, done) router:on_done(done_id, done) end,
-    bus = emit_bus,
-    observe = emit_event,
-    live = function(target) return target == id end,
-    invocation_provenance = function(actor_id, capability)
-      return { actor_id = actor_id, capability_id = capability }
-    end,
-    gen_id = function() sequence = sequence + 1; return "overlap-" .. sequence end,
-  })
-  router:set_host_for(function() return work end)
-  for _, label in ipairs({ "first", "second" }) do
-    router:deliver(id, require("typed-value").initial({ arrival_id = "arrival:" .. label, from = "model",
-      type_id = actor.input.type_id, type = actor.input.type, constructor_id = actor.input.type_id,
-      protocol_wire = calls_wire, payload = test_batch({
-        calls = { { id = "same-id", name = "fs/read", args = { path = label .. ".txt" } } },
-      }) }))
-  end
-  local requests = collect_kind(bus, "tool.invoke")
-  assert_eq(#requests, 2, "both batches invoke before either receives a reply")
-  assert_eq(#handles, 0, "neither batch has completed")
-  local firings = collect_kind(events, "mag.firing")
-  assert_eq(#firings, 2)
-  assert_true(firings[1].firing_id ~= firings[2].firing_id)
-  for i, request in ipairs(requests) do
-    assert_eq(request.invocation.creator_policy, "ReadOnly", "policy comes from the installed actor")
-    assert_eq(request.invocation.tool_slot.firing_id, firings[i].firing_id)
-    assert_eq(request.invocation.tool_slot.index, 1)
-  end
-  for _, arrival in ipairs(collect_kind(events, "mag.arrival")) do
-    assert_eq(arrival.control_metadata, nil, "no conversation lookup for standalone calls")
-  end
-  for index, label in ipairs({ "second", "first" }) do
-    assert_true(work:bus_response({ id = requests[3 - index].id, result = { output = label } }))
-    assert_eq(#handles, index, "each reply completes only its own batch")
-    assert_eq(#handles[index].results, 1, "one result in each batch")
-    assert_eq(handles[index].results[1].id, "same-id")
-    assert_eq(handles[index].results[1].output.output, label)
-    local arrivals = collect_kind(events, "mag.arrival")
-    local output = arrivals[#arrivals]
-    assert_eq(output.wire, handle_wire)
-    assert_eq(output.control_metadata.firing_id, firings[3 - index].firing_id,
-      "out-of-order replies stay with their own firing")
-  end
 end
 
 
@@ -343,7 +259,7 @@ do
   })))
   local inv = find_kind(msgs, "capability.invoke")
 
-  -- an errored answer (routing.lua bus_response delivers error, not result)
+  -- an errored answer (work.lua bus_response delivers error, not result)
   inst.deliver(reply(inv.ref, nil, "command failed: exit 1"))
 
   local handle = find_kind(msgs, "generic-tool.ToolHandle")

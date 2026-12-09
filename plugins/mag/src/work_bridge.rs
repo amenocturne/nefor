@@ -583,7 +583,7 @@ fn record_table(lua: &Lua, record: &ActorRecord) -> mlua::Result<Table> {
     Ok(table)
 }
 
-/// The activation the way routing.lua hands it to a factory.
+/// The activation a factory's `deliver` receives.
 fn activation_table(lua: &Lua, firing_id: &str, fire: &Fire) -> mlua::Result<Table> {
     let messages = lua.create_table()?;
     messages.set_metatable(Some(lua.array_metatable()));
@@ -607,7 +607,7 @@ fn activation_table(lua: &Lua, firing_id: &str, fire: &Fire) -> mlua::Result<Tab
     Ok(activation)
 }
 
-/// typed-value.lua's arrival record, tokens included.
+/// The arrival record a factory reads, tokens included.
 fn arrival_table(lua: &Lua, arrival: &TypedArrival, payload: LuaValue) -> mlua::Result<Table> {
     let table = lua.create_table()?;
     table.set("arrival_id", arrival.arrival_id.as_str())?;
