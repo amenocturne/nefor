@@ -449,13 +449,10 @@ async fn dispatch_from(
         return Ok(());
     }
     let approved = match kind {
-        "engine.plugin_transport_failed"
-        | "engine.plugin_process_terminated"
-        | "engine.plugin_delivery_lost"
-            if source == "engine"
-                && state.file_source.as_deref().is_some_and(|peer| {
-                    body.get("plugin").and_then(Value::as_str) == Some(peer)
-                }) =>
+        "tool.file_source_lost"
+            if state.file_source.as_deref().is_some_and(|peer| {
+                body.get("dependency").and_then(Value::as_str) == Some(peer)
+            }) =>
         {
             state.file_source_lost = true;
             let mut ids: Vec<_> = state
@@ -1799,6 +1796,58 @@ mod tests {
             invocation: None,
             allowlist: None,
         }
+    }
+
+    #[tokio::test]
+    async fn direct_file_source_loss_closes_only_pending_file_approvals() {
+        let (tx, mut rx) = mpsc::channel(16);
+        let mut state = make_state();
+        state.file_source = Some("files".into());
+        let mut file = pending_invocation(json!({}));
+        file.file_only = true;
+        file.source = "files".into();
+        file.inner_id = "file-assessment/outer".into();
+        state.pending.insert(
+            file.inner_id.clone(),
+            PendingForward {
+                cancel_owner: None,
+                file_only: true,
+                outer_id: file.outer_id.clone(),
+                source: file.source.clone(),
+                name: file.name.clone(),
+            },
+        );
+        state.awaiting_approval.insert(file.outer_id.clone(), file);
+        let mut other = pending_invocation(json!({}));
+        other.outer_id = "other".into();
+        state
+            .awaiting_approval
+            .insert(other.outer_id.clone(), other);
+        for dependency in ["unrelated", "files", "files"] {
+            dispatch_from(
+                &tx,
+                "composition",
+                json!({"kind": "tool.file_source_lost", "dependency": dependency})
+                    .as_object()
+                    .unwrap(),
+                &mut state,
+            )
+            .await
+            .unwrap();
+            if dependency == "unrelated" {
+                assert!(!state.file_source_lost);
+            }
+        }
+        assert!(state.file_source_lost);
+        assert!(!state.pending.contains_key("file-assessment/outer"));
+        assert!(!state.awaiting_approval.contains_key("outer"));
+        assert!(state.awaiting_approval.contains_key("other"));
+        let closed = rx.try_recv().expect("file approval popup closed");
+        assert_eq!(
+            wire_body(closed),
+            json!({"kind": "chat.tool.permission_closed", "id": "outer"})
+        );
+        assert!(rx.try_recv().is_err(), "duplicate loss is inert");
     }
 
     #[tokio::test]

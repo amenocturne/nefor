@@ -6,6 +6,7 @@ return function(case, session, roots, gate, backend, agentic_loop)
   local run = "example-file-loss"
   local popup, seen, holding, released = nil, 0, false, false
   local route = dispatch
+  local held_log
   local delivery = nefor.engine.deliver
   local function observe(peer, payload)
     if peer == backend then
@@ -33,9 +34,6 @@ return function(case, session, roots, gate, backend, agentic_loop)
     local ok, env = pcall(nefor.json.decode, entry.payload)
     if ok and type(env) == "table" and type(env.body) == "table" then return env end
   end
-  local function exit(entry, b)
-    return entry.origin == "engine" and b.kind == "engine.plugin_process_terminated" and b.plugin == lost
-  end
   local function trigger(env)
     local b = env.body
     return (case == "verdict-first" and b.kind == "tool.file_allowed" and env.from == gate)
@@ -58,15 +56,11 @@ return function(case, session, roots, gate, backend, agentic_loop)
     for i = seen + 1, #log do
       local env = event(log[i])
       if env and not released then
-        if exit(log[i], env.body) then
-          holding = case == "loss-first"
-          released = not holding
-        elseif trigger(env) then holding = true
-        elseif env.body.kind == "fixture.stale_end" then holding, released = false, true end
+        if trigger(env) then holding = true end
       end
     end
     seen = #log
-    if not holding then route(log) end
+    if holding then held_log = log else route(log) end
   end
   local function approve()
     emit("file-loss-fixture", nil, { kind = "tool.permission_response", id = popup.id,
@@ -103,23 +97,6 @@ return function(case, session, roots, gate, backend, agentic_loop)
     elseif b.kind == "chat.tool.permission_request" then
       popup = b; witness(b)
       if case == "loss-first" then stop() else approve() end
-    elseif exit(entry, b) then
-      witness(b)
-      if case == "verdict-first" then
-        -- A clean exit need not produce a transport fault. Attempt delivery
-        -- to the exited gate and publish the same diagnostic as NCP egress.
-        local ok, err = pcall(nefor.engine.deliver, gate, entry.payload)
-        assert(not ok, "delivery to the exited gate unexpectedly succeeded")
-        emit("engine", nil, delivery_failed { peer = gate, phase = "enqueue",
-          extent = "none", error_kind = nefor.engine.error_kind(err), message = tostring(err),
-          count = 1, correlations = {} })
-      elseif case == "loss-first" then
-        emit(gate, nil, { kind = "tool.file_allowed", id = popup.id,
-          args = { path = "edited.txt", new_string = "stale verdict" } })
-        approve()
-        emit("file-loss-fixture", nil, { kind = gate .. ".set_mode", mode = "auto" })
-        emit("file-loss-fixture", nil, { kind = "fixture.stale_end" })
-      end
     elseif b.kind == "tool.file_allowed" or b.kind == backend .. ".file.execute"
         or b.kind == "action.request" or b.kind == "action.result"
         or b.kind == "chat.tool.permission_closed" or (b.kind == "tool.result" and popup and b.id == popup.id) then
@@ -153,4 +130,26 @@ return function(case, session, roots, gate, backend, agentic_loop)
       emit("file-loss-fixture", nil, { kind = "fixture.loss_drained" })
     end
   end)
+  return function(observation, consume)
+    if observation.kind ~= "exit" or observation.peer ~= lost or released then return consume(observation) end
+    released, holding = true, false
+    witness { kind = "fixture.process_exit", peer = observation.peer, outcome = observation.outcome }
+    if held_log then route(held_log); held_log = nil end
+    consume(observation)
+    if case == "verdict-first" then
+      -- A clean exit need not produce a transport fault. Attempt delivery
+      -- to the exited gate and publish the same diagnostic as NCP egress.
+      local ok, err = pcall(nefor.engine.deliver, gate, nefor.json.encode { type = "event", from = "file-loss-fixture", ts = nefor.engine.now(),
+        body = { kind = gate .. ".set_mode", mode = "auto" } })
+      assert(not ok, "delivery to the exited gate unexpectedly succeeded")
+      emit("engine", nil, delivery_failed { peer = gate, phase = "enqueue",
+        extent = "none", error_kind = nefor.engine.error_kind(err), message = tostring(err),
+        count = 1, correlations = {} })
+    elseif case == "loss-first" then
+      emit(gate, nil, { kind = "tool.file_allowed", id = popup.id,
+        args = { path = "edited.txt", new_string = "stale verdict" } })
+      approve()
+      emit("file-loss-fixture", nil, { kind = gate .. ".set_mode", mode = "auto" })
+    end
+  end
 end

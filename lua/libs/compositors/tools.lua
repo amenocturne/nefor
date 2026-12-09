@@ -8,7 +8,6 @@ local private_replies = require("libs.actions.private-replies")
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local session_protocol = require("nefor.session_protocol")
-local engine_protocol = require("nefor.engine_protocol")
 local ncp_protocol = require("nefor.ncp_protocol")
 local envelope     = require("core.envelope")
 local event = require("core.event")
@@ -469,31 +468,22 @@ function M.capability_tools_spec(opts)
     end)
   end
 
+  local function dependency_lost(peer)
+    if result_transport and peer == "mag" then result_transport.disconnect() end
+    if writes then writes.loss(peer, gate) end
+  end
+
   local cancel_kind = tool_protocol.addressed(name, tool_protocol.cancel).kind
   local function receive(entry, before_attachment)
-    if (entry.origin ~= "step" and not ((writes or result_transport) and entry.origin == "engine"))
-        or (entry.target ~= nil and entry.target ~= name) then return end
+    if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= name) then return end
     local ev = event.decode(entry)
     if not ev or ev.decoded.type ~= "event" then return end
     local body, from = ev.body, ev.decoded.from
     if before_attachment or entry.historical then return end
-    if result_transport and entry.target == nil and from == "engine" then
-      if (entry.origin == "engine" and body.plugin == "mag"
-          and (body.kind == engine_protocol.plugin_transport_failed.kind
-            or body.kind == engine_protocol.plugin_process_terminated.kind
-            or body.kind == engine_protocol.plugin_delivery_lost.kind))
-          or (entry.origin == "step" and body.kind == ncp_protocol.delivery_failed.kind
-            and body.peer == "mag" and body.error_kind ~= "writer_closed") then
-        result_transport.disconnect()
-        if writes then writes.loss("mag", gate) end
-        return
-      end
-    end
-    if writes and entry.origin == 'engine' then
-      if from == 'engine' and (body.kind == 'engine.plugin_process_terminated'
-          or body.kind == 'engine.plugin_transport_failed' or body.kind == 'engine.plugin_delivery_lost') then
-        writes.loss(body.plugin, gate)
-      end
+    if result_transport and entry.target == nil and from == "engine"
+        and body.kind == ncp_protocol.delivery_failed.kind and body.peer == "mag"
+        and body.error_kind ~= "writer_closed" then
+      dependency_lost("mag")
       return
     end
     if writes and from == gate then
@@ -606,6 +596,7 @@ function M.capability_tools_spec(opts)
     to_plugin   = to_plugin,
     to_plugin_readonly = true,
     receive_msg = receive,
+    dependency_lost = dependency_lost,
   }
 end
 

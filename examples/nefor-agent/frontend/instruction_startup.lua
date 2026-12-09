@@ -1,4 +1,3 @@
-local engine = require("nefor.engine_protocol")
 local event = require("core.event")
 local replay = require("libs.sessions.replay")
 
@@ -43,14 +42,17 @@ function M.install(opts)
       opts.prepare(opts.resolve, function(ok, err)
         if ok then finish() else finish(err.message) end
       end)
-    elseif entry.origin == "engine" and msg.decoded.from == "engine" and msg.body.plugin == opts.peer
-        and (msg.kind == engine.plugin_transport_failed.kind or msg.kind == engine.plugin_delivery_lost.kind
-          or msg.kind == engine.plugin_process_terminated.kind) then
-      local detail = msg.body.reason or msg.body.outcome or {}
-      finish(opts.peer .. " " .. msg.kind .. " (" .. tostring(detail.message or detail.kind or "unknown") .. ") " .. state)
     end
   end)
-  return { timeout = timeout, then_activate = function(open, abort) activate, discard = open, abort end }
+  return {
+    timeout = timeout,
+    then_activate = function(open, abort) activate, discard = open, abort end,
+    on_process_observation = function(observation)
+      if not state or observation.peer ~= opts.peer then return end
+      local detail = observation.reason or observation.outcome
+      finish(opts.peer .. " " .. observation.kind .. " (" .. tostring(detail.message or detail.kind) .. ") " .. state)
+    end,
+  }
 end
 
 return M

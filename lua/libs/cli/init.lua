@@ -120,6 +120,12 @@ function M.start(opts)
     stderr("session_id: " .. session_id .. "\n")
   end
 
+  local function process_exit(peer)
+    if phase ~= "finished" and required_plugin(peer) then
+      fail("plugin_terminated", "Required runtime process terminated: " .. peer)
+    end
+  end
+
   nefor.bus.on_event("*", function(entry)
     if phase == "finished" or (entry.origin == "step" and entry.target ~= nil) then return end
     local ok, env = pcall(json_decode.owned, entry.payload or "")
@@ -148,8 +154,8 @@ function M.start(opts)
       if phase == "starting" and matches_opening(body) then activate(opening.session_id) end
     elseif kind == engine_protocol.interrupt_requested.kind then
       interrupt()
-    elseif kind == engine_protocol.plugin_process_terminated.kind and required_plugin(body.plugin) then
-      fail("plugin_terminated", "Required runtime process terminated: " .. tostring(body.plugin))
+    elseif kind == engine_protocol.plugin_process_terminated.kind then
+      process_exit(body.plugin)
     elseif kind == session_protocol.transition_failed.kind then
       if phase ~= "starting" or body.request_id ~= request_id or body.operation ~= "resume"
           or type(body.message) ~= "string" or body.message == "" then return end
@@ -212,7 +218,7 @@ function M.start(opts)
     if phase == "starting" then
       finish { status = "error", error = { code = "startup_failure", message = message } }
     end
-  end
+  end, process_exit
 end
 
 return M

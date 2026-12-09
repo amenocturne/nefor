@@ -93,17 +93,6 @@ runtime.spawn {
       elseif frame.kind == "basic-tools.capability.cancel" then
         cancels[#cancels + 1] = frame.id
       end
-    elseif kind == "engine.plugin_process_terminated" and body.plugin == requester then
-      check(raw.origin == "engine" and body.outcome.kind == "signal" and body.outcome.signal == 9,
-        "requester did not terminate abruptly through the broker")
-      -- Run after the action actor has consumed the same loss fact. The mock
-      -- echoes commands in stdin order, then supplies late native output.
-      nefor.engine.defer(function()
-        native_reply { kind = "capability.stream", id = ids.lost, stream = "stdout", text = "late" }
-        native_reply { kind = "capability.result", id = ids.lost, error = "cancelled" }
-        native_reply { kind = "capability.result", id = ids["lost-file"], output = "late file" }
-        native_reply { kind = "capability.result", id = ids.live, output = "survivor finished" }
-      end)
     elseif kind == "action.stream" or kind == "action.result" then
       check(body.caller == survivor, "lost requester received late output: " .. body.id)
       if body.caller ~= survivor then return end
@@ -119,3 +108,14 @@ runtime.spawn {
     end
   end,
 }
+
+function on_process_observation(observation)
+  actions.on_process_observation(observation)
+  if observation.kind ~= "exit" or observation.peer ~= requester then return end
+  check(observation.outcome.kind == "signal" and observation.outcome.signal == 9,
+    "requester did not terminate abruptly through the broker")
+  native_reply { kind = "capability.stream", id = ids.lost, stream = "stdout", text = "late" }
+  native_reply { kind = "capability.result", id = ids.lost, error = "cancelled" }
+  native_reply { kind = "capability.result", id = ids["lost-file"], output = "late file" }
+  native_reply { kind = "capability.result", id = ids.live, output = "survivor finished" }
+end

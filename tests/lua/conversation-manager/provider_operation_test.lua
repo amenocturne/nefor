@@ -229,13 +229,12 @@ for _, case in ipairs({
     if body.kind == "test.native-operation" or case.phase == "enqueue" then error(fault, 0) end
     deliver(body)
   end
-  local function fact()
-    queue("engine", "engine", { kind = "engine.plugin_transport_failed", plugin = "p", phase = "write",
-      reason = { kind = "write_io" } })
-    return log[#log]
+  local function observe_write_fault()
+    case_spec.on_process_observation { kind = "transport_error", peer = "p", phase = "write",
+      reason = { kind = "write_io" } }
   end
   queue("step", "consumer", { kind = "test.operation" })
-  local early_fact = case.order == "fact-first" and fact()
+  local early_fact = case.order == "fact-first"
   ncp.dispatch(log)
   local diagnostic = log[#log]
   local body = nefor.json.decode(diagnostic.payload).body
@@ -243,13 +242,13 @@ for _, case in ipairs({
   assert(body.count == 1 and body.correlations[1].kind == "test.operation")
 
   if early_fact then
-    case_spec.receive_msg(early_fact, false)
+    observe_write_fault()
     assert(#sent == 2 and #attempts == 1, "Engine fact settles before the diagnostic")
   end
   case_spec.receive_msg(diagnostic, false)
   if case.order == "diagnostic-first" then
     assert(#sent == 2 and #attempts == 1, "closed-writer diagnostic settles before the Engine fact")
-    case_spec.receive_msg(fact(), false)
+    observe_write_fault()
   end
   ncp.dispatch(log)
   assert(attempts[1] == "test.native-operation")

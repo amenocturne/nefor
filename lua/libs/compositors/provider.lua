@@ -40,7 +40,6 @@
 
 local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
-local engine_protocol = require("nefor.engine_protocol")
 local ncp_protocol = require("nefor.ncp_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local provider_protocol = require("nefor.provider_protocol")
@@ -1073,17 +1072,91 @@ function M.spawn_spec(name, command, opts)
     end
   end
 
+  local function delivery_failed(body, from, transport_lost)
+    local correlation = body.positioned_callback == true and body.count == 1
+      and from == "engine" and (body.correlations or {})[1]
+    if correlation and correlation.kind == provider_protocol.generate.kind then
+      local id, cid = correlation.request_id, correlation.conversation_id
+      if correlation.provider == name and type(id) == "string" and type(cid) == "string" then
+        local pending = pending_requests[id]
+        if not pending or pending.conversation_id == cid then
+          pending_requests[id], cancelled_requests[id], request_usage_versions[id] = nil, nil, nil
+          report({ request_id = id, conversation_id = cid, event = "error",
+            error = { code = "provider_delivery_failed", outcome = "unknown",
+              message = "Provider invocation callback failed; physical delivery is unknown" } })
+        end
+      end
+      return
+    end
+    local ids, compactions, model, identified, incomplete = {}, {}, false, false, false
+    if not transport_lost and body.extent == "none" then
+      for _, failed_correlation in ipairs(body.correlations or {}) do
+        if failed_correlation.chat_id then
+          identified = true
+          if pending_compactions[failed_correlation.chat_id] then compactions[failed_correlation.chat_id] = true end
+        end
+        if failed_correlation.kind == kinds.models_list_requested then
+          identified = true
+          fail_preparation({ code = "compaction_catalog_failed", message = "Catalog request delivery failed" })
+        end
+        if failed_correlation.kind == kinds.model_set then
+          identified = true
+          incomplete = incomplete or type(failed_correlation.model) ~= "string"
+          model = pending_model_set ~= nil and failed_correlation.model == pending_model_set.model
+        end
+        if failed_correlation.kind == kinds.completion_request and type(failed_correlation.request_id) == "string" then
+          identified = true
+          if pending_requests[failed_correlation.request_id] then ids[failed_correlation.request_id] = true end
+        end
+      end
+    end
+    for _, cleanup_correlation in ipairs(body.correlations or {}) do
+      local resource = cleanup_resources[cleanup_correlation.chat_id]
+      if resource then cleanup_failed(resource, { code = "compaction_cleanup_failed", message = "Cleanup delivery failed" }) end
+    end
+    local unknown = not identified or incomplete
+      or (type(body.count) == "number" and body.count > #(body.correlations or {}))
+    if unknown then
+      fail_preparation({ code = "compaction_catalog_failed", message = "Provider transport lost during catalog preparation" })
+      local resources = cleanup_resources
+      cleanup_resources = {}
+      for _, resource in pairs(resources) do
+        cleanup_failed(resource, { code = "compaction_cleanup_failed", message = "Provider transport lost during cleanup" })
+      end
+      for id in pairs(pending_requests) do ids[id] = true end
+      for id in pairs(pending_compactions) do compactions[id] = true end
+      model = true
+    end
+    -- Callback admission rejection leaves earlier effects unknown, but
+    -- unlike enqueue failure it does not report a lost writer.
+    local skip_native_cleanup = transport_lost or (body.extent == "unknown" and (body.phase == "enqueue" or body.phase == "egress"))
+    for id in pairs(compactions) do
+      settle_failed(id, { code = "provider_delivery_failed", outcome = "unknown",
+        message = "Provider compaction delivery failed; prior effects are unknown" }, true, skip_native_cleanup)
+    end
+    if model and pending_model_set then
+      local pending = pending_model_set
+      pending_model_set = nil
+      emit_synthetic(name, session_protocol.model_selection_failed {
+        provider = name,
+        model = pending.model, outcome = unknown and "unknown" or "rejected",
+        error = "Provider model selection delivery failed" })
+    end
+    for id in pairs(ids) do
+      local pending = pending_requests[id]
+      pending_requests[id] = nil
+      cancelled_requests[id] = nil
+      request_usage_versions[id] = nil
+      report({ request_id = id, conversation_id = pending.conversation_id, event = "error",
+        error = { code = "provider_delivery_failed", outcome = unknown and "unknown" or "rejected",
+          message = "Provider delivery failed; prior effects are unknown" } })
+    end
+  end
+
   -- to_plugin (bus → binary) — per-envelope:
   --   1. translator.inbound: kind rename, drop UI-shaped prompts,
   --      target-filter provider-scoped envelopes.
   --   2. translator.deliver to the peer's stdin.
-  -- A write or flush fault on the peer's pipe is found by its writer after
-  -- enqueue, so no delivery diagnostic reports it; only the Engine fact does.
-  local function is_writer_failure(body)
-    return body.kind == engine_protocol.plugin_transport_failed.kind
-      and (body.phase == "write" or body.phase == "flush")
-  end
-
   local function to_plugin(envs)
     for _, env in ipairs(envs) do
       -- The gate's public registry: kept for the per-policy tool descriptions.
@@ -1109,88 +1182,8 @@ function M.spawn_spec(name, command, opts)
             request_id = body.request_id, outcome = outcome })
         end
         goto continue
-      elseif type(body) == "table" and ((kind == ncp_protocol.delivery_failed.kind and body.peer == name)
-          or ((kind == engine_protocol.plugin_transport_failed.kind or kind == engine_protocol.plugin_delivery_lost.kind)
-            and body.plugin == name)) then
-        local correlation = body.positioned_callback == true and body.count == 1
-          and env.from == "engine" and (body.correlations or {})[1]
-        if correlation and correlation.kind == provider_protocol.generate.kind then
-          local id, cid = correlation.request_id, correlation.conversation_id
-          if correlation.provider == name and type(id) == "string" and type(cid) == "string" then
-            local pending = pending_requests[id]
-            if not pending or pending.conversation_id == cid then
-              pending_requests[id], cancelled_requests[id], request_usage_versions[id] = nil, nil, nil
-              report({ request_id = id, conversation_id = cid, event = "error",
-                error = { code = "provider_delivery_failed", outcome = "unknown",
-                  message = "Provider invocation callback failed; physical delivery is unknown" } })
-            end
-          end
-          goto continue
-        end
-        local ids, compactions, model, identified, incomplete = {}, {}, false, false, false
-        if kind == ncp_protocol.delivery_failed.kind and body.extent == "none" then
-          for _, failed_correlation in ipairs(body.correlations or {}) do
-            if failed_correlation.chat_id then
-              identified = true
-              if pending_compactions[failed_correlation.chat_id] then compactions[failed_correlation.chat_id] = true end
-            end
-            if failed_correlation.kind == kinds.models_list_requested then
-              identified = true
-              fail_preparation({ code = "compaction_catalog_failed", message = "Catalog request delivery failed" })
-            end
-            if failed_correlation.kind == kinds.model_set then
-              identified = true
-              incomplete = incomplete or type(failed_correlation.model) ~= "string"
-              model = pending_model_set ~= nil and failed_correlation.model == pending_model_set.model
-            end
-            if failed_correlation.kind == kinds.completion_request and type(failed_correlation.request_id) == "string" then
-              identified = true
-              if pending_requests[failed_correlation.request_id] then ids[failed_correlation.request_id] = true end
-            end
-          end
-        end
-        for _, cleanup_correlation in ipairs(body.correlations or {}) do
-          local resource = cleanup_resources[cleanup_correlation.chat_id]
-          if resource then cleanup_failed(resource, { code = "compaction_cleanup_failed", message = "Cleanup delivery failed" }) end
-        end
-        local unknown = not identified or incomplete
-          or (type(body.count) == "number" and body.count > #(body.correlations or {}))
-        if unknown then
-          fail_preparation({ code = "compaction_catalog_failed", message = "Provider transport lost during catalog preparation" })
-          local resources = cleanup_resources
-          cleanup_resources = {}
-          for _, resource in pairs(resources) do
-            cleanup_failed(resource, { code = "compaction_cleanup_failed", message = "Provider transport lost during cleanup" })
-          end
-          for id in pairs(pending_requests) do ids[id] = true end
-          for id in pairs(pending_compactions) do compactions[id] = true end
-          model = true
-        end
-        -- Callback admission rejection leaves earlier effects unknown, but
-        -- unlike enqueue failure it does not report a lost writer.
-        local skip_native_cleanup = is_writer_failure(body) or (kind == ncp_protocol.delivery_failed.kind
-          and body.extent == "unknown" and (body.phase == "enqueue" or body.phase == "egress"))
-        for id in pairs(compactions) do
-          settle_failed(id, { code = "provider_delivery_failed", outcome = "unknown",
-            message = "Provider compaction delivery failed; prior effects are unknown" }, true, skip_native_cleanup)
-        end
-        if model and pending_model_set then
-          local pending = pending_model_set
-          pending_model_set = nil
-          emit_synthetic(name, session_protocol.model_selection_failed {
-            provider = name,
-            model = pending.model, outcome = unknown and "unknown" or "rejected",
-            error = "Provider model selection delivery failed" })
-        end
-        for id in pairs(ids) do
-          local pending = pending_requests[id]
-          pending_requests[id] = nil
-          cancelled_requests[id] = nil
-          request_usage_versions[id] = nil
-          report({ request_id = id, conversation_id = pending.conversation_id, event = "error",
-            error = { code = "provider_delivery_failed", outcome = unknown and "unknown" or "rejected",
-              message = "Provider delivery failed; prior effects are unknown" } })
-        end
+      elseif kind == ncp_protocol.delivery_failed.kind and body.peer == name then
+        delivery_failed(body, env.from, false)
         goto continue
       end
       if provider_tools ~= nil and type(env.body) == "table"
@@ -1398,14 +1391,16 @@ function M.spawn_spec(name, command, opts)
     fold_before_egress = owned_history and fold_provider_prefix,
     -- These diagnostics are not physical egress. The Lua compositor still
     -- owns the pending operations after its provider's pipe is gone.
-    receive_msg = function(entry, before_attachment)
+    receive_msg = function(entry)
       local ok, env = pcall(json_decode.owned, entry.payload or "")
       if not ok or type(env) ~= "table" or type(env.body) ~= "table" then return end
       local body = env.body
-      if (not before_attachment and entry.origin == "engine" and body.plugin == name and is_writer_failure(body))
-          or (not entry.historical and body.kind == ncp_protocol.delivery_failed.kind and body.peer == name) then
-        to_plugin({ env })
+      if not entry.historical and body.kind == ncp_protocol.delivery_failed.kind and body.peer == name then
+        delivery_failed(body, env.from, false)
       end
+    end,
+    on_process_observation = function(observation)
+      if observation.peer == name then delivery_failed({}, nil, true) end
     end,
     compaction = {
       prepare = prepare_compaction,

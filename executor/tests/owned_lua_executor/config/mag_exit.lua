@@ -40,7 +40,7 @@ local function verify()
     assert(#seen == 2, 'must observe exactly the peer terminal and the genuine exit: ' .. #seen)
     local a, b = seen[1], seen[2]
     assert(a.kind == 'mag.run_result' and a.from == 'mag')
-    assert(b.kind == 'engine.plugin_process_terminated' and b.origin == 'engine' and b.exit == 'clean_exit')
+    assert(b.kind == 'exit' and b.peer == 'mag' and b.exit == 'clean_exit')
     assert(a.finished == 'completed' and b.finished == 'completed')
     assert(a.finished_body.result.text == 'usable result' and b.finished_body == a.finished_body)
     assert(a.missing ~= 'unknown' and b.missing == 'unknown' and b.missing_body == nil)
@@ -48,22 +48,27 @@ local function verify()
     mark('mag-exit-folded')
 end
 
+local function snapshot(fields)
+    local a, b = registry:get(finished), registry:get(missing)
+    fields.finished, fields.missing, fields.losses = a.status, b.status, losses
+    fields.finished_body, fields.missing_body = a.canonical_body, b.canonical_body
+    seen[#seen + 1] = fields
+end
+
 nefor.bus.on_entry(function(row)
-    local decoded = nefor.json.decode(row.payload)
-    local body = decoded.body
-    if body.kind == 'mag.run_result' or (body.kind == 'engine.plugin_process_terminated' and body.plugin == 'mag') then
-        local a, b = registry:get(finished), registry:get(missing)
-        seen[#seen + 1] = {
-            kind = body.kind, origin = row.origin, from = decoded.from, exit = body.outcome and body.outcome.kind,
-            finished = a.status, missing = b.status, losses = losses,
-            finished_body = a.canonical_body, missing_body = b.canonical_body,
-        }
-        if body.kind == 'engine.plugin_process_terminated' then
-            -- By the time the lead folds the exit, MAG is no longer a recipient.
-            for _, peer in ipairs(nefor.engine.plugins()) do
-                assert(peer ~= 'mag', 'MAG still listed when its exit is folded')
-            end
-            verify()
-        end
-    end
+    local env = nefor.json.decode(row.payload)
+    assert(env.body.kind ~= 'engine.plugin_process_terminated' or env.body.plugin ~= 'mag',
+        'live process exit must not enter the bus')
+    if env.body.kind == 'mag.run_result' then snapshot { kind = env.body.kind, from = env.from } end
 end)
+
+function on_process_observation(observation)
+    if observation.peer ~= 'mag' then return end
+    assert(observation.kind == 'exit', 'expected a genuine clean exit')
+    for _, peer in ipairs(nefor.engine.plugins()) do
+        assert(peer ~= 'mag', 'MAG still listed when its exit is observed')
+    end
+    lead.on_process_observation(observation)
+    snapshot { kind = observation.kind, peer = observation.peer, exit = observation.outcome.kind }
+    verify()
+end

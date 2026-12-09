@@ -66,7 +66,7 @@
 --      envelope verbatim to the wrapper's peer (skipping self-emissions
 --      and respecting log-entry `target` if set).
 --   3. Engine entries (synthetic `engine.*`) go through the engine
---      translator (`handle_engine_envelope`) which decides whether to
+--      route predicate which decides whether to
 --      publish chat-popup events.
 --
 -- Wrappers that want bespoke routing override `to_plugin`. Wrappers that
@@ -80,9 +80,7 @@
 -- publishing in one callback would conflate "translate the shape" with
 -- "decide whether to publish" and obscure the replay/persistence path.
 
-local engine_protocol = require("nefor.engine_protocol")
 local ncp_protocol = require("nefor.ncp_protocol")
-local chat_protocol = require("nefor.chat_protocol")
 local json = nefor.json
 local json_data = require("nefor.json_copy")
 local utf8_prefix = require("nefor.utf8_prefix")
@@ -171,15 +169,6 @@ local function deep_copy(v, is_root)
   end)
 end
 
-local function engine_envelope(body_tbl, kind)
-  return {
-    type = kind,
-    from = "engine",
-    ts   = nefor.engine.now(),
-    body = body_tbl,
-  }
-end
-
 -- Targeted error reply via `deliver` — no log entry, no bus traffic for
 -- a peer's protocol fault. The peer sees the error on its stdin; the
 -- rest of the bus is unaffected.
@@ -228,7 +217,7 @@ local function handle_ready(origin, body, current_log)
   -- Flush any popups buffered while nefor-tui was still booting.
   if origin == "nefor-tui" and #pending_chat_popups > 0 then
     for _, popup in ipairs(pending_chat_popups) do
-      pcall(nefor.engine.deliver, "nefor-tui", encode(popup))
+      M.deliver_event(origin, popup)
     end
     pending_chat_popups = {}
   end
@@ -466,40 +455,26 @@ replay_prior_events = function(target, current_log)
   call_to_plugin_for_batch(target, envs, entry_targets, nil, current_log, entry_positions)
 end
 
--- ------------------------------------------------------------------
--- engine envelopes (synthetic engine.*)
--- ------------------------------------------------------------------
-
-local function handle_engine_envelope(decoded)
-  local body = decoded.body
-  if type(body) ~= "table" or type(body.kind) ~= "string" then return end
-
-  if body.kind == engine_protocol.plugin_process_terminated.kind then
-    local outcome = body.outcome or {}
-    if outcome.kind ~= "clean_exit" then
-      local chat_present = false
-      for _, name in ipairs(nefor.engine.plugins()) do
-        if name == "nefor-tui" then chat_present = true; break end
-      end
-      if chat_present then
-        local detail = outcome.reason or outcome.code or outcome.signal or outcome.kind or "unknown"
-        local popup = engine_envelope(chat_protocol.popup {
-          level   = "error",
-          title   = "plugin stopped",
-          message = string.format("%s stopped (%s)", tostring(body.plugin or "<unknown>"), tostring(detail)),
-          source  = "engine",
-        }, "event")
-        if not ready_plugins["nefor-tui"] then
-          pending_chat_popups[#pending_chat_popups + 1] = popup
-        else
-          pcall(nefor.engine.deliver, "nefor-tui", encode(popup))
-        end
-      end
-    end
-
-    return
+function M.deliver_event(target, body)
+  local ok, err = pcall(nefor.engine.deliver, target, encode({
+    type = "event", from = assert(protocol_name), ts = nefor.engine.now(), body = body,
+  }))
+  if not ok then
+    nefor.log.warn("Direct composition event could not be delivered", {
+      peer = target, kind = body.kind, error = tostring(err),
+    })
   end
+  return ok
+end
 
+function M.chat_popup(body)
+  for _, name in ipairs(nefor.engine.plugins()) do
+    if name == "nefor-tui" then
+      if ready_plugins[name] then M.deliver_event(name, body)
+      else pending_chat_popups[#pending_chat_popups + 1] = body end
+      return
+    end
+  end
 end
 
 -- ------------------------------------------------------------------
@@ -661,7 +636,7 @@ end
 -- sessions, etc.). We accumulate per-peer envs lists across the whole
 -- tail, then fire each ready wrapper's `to_plugin(envs)` ONCE with its
 -- batch. Engine-origin entries (synthetic engine.*) interleave; they
--- run through `handle_engine_envelope` in their original position,
+-- filtered by the composition route in their original position,
 -- and the composition can select live engine facts for the same ordered
 -- per-peer batch. Attachment catches up only the step events selected
 -- by the same route with origin "attach" (never the live engine facts).
@@ -698,7 +673,6 @@ function M.dispatch(current_log, route)
     elseif entry.origin == "engine" then
       local decoded, decode_err = try_decode(entry.payload)
       if decode_err == nil and type(decoded) == "table" then
-        handle_engine_envelope(decoded)
         if route and decoded.type == "event" and type(decoded.body) == "table" then
           for _, name in ipairs(plugins_snapshot) do
             local envs = per_peer_envs[name]

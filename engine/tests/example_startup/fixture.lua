@@ -91,13 +91,9 @@ local function mag_clean_exit(session_id, loop)
   local completions = observe_sends({ [request[1]] = true })
   loop.acquire_request_obligation(request, "in-flight", session_id)
   assert(completions[request[1]] == nil)
-  -- The fact as the engine reports it; the fixture hands it to lead-workflow
-  -- the way its subscription would.
-  FIXTURE_SPECS["lead-workflow"].receive_msg({ origin = "engine", payload = json.encode({
-    type = "event", from = "engine", body = {
-      kind = "engine.plugin_process_terminated", plugin = "mag", outcome = { kind = "clean_exit" },
-    },
-  }) })
+  FIXTURE_SPECS["lead-workflow"].on_process_observation {
+    kind = "exit", peer = "mag", outcome = { kind = "clean_exit" },
+  }
   local result = assert(completions[request[1]], "clean exit without a transport fault must settle the request")
   assert(result.status == "error" and result.error.code == "mag_authority_lost"
     and result.error.outcome == "unknown", json.encode(result))

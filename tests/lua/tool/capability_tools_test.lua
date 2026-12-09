@@ -797,10 +797,9 @@ do
       return env
     end
     local envs = { prefix = { body = { kind = "prefix" } }, ordinary = { body = { kind = "ordinary" } },
-      a = marker("a"), b = marker("b"), loss = { from = "engine", body = { kind = "test-loss", plugin = "mag" } } }
+      a = marker("a"), b = marker("b") }
     local wrapper = module.mag_egress { transport = stage, not_for_mag = {},
       error_kind = function(err) return err end,
-      mag_transport_lost = function(body) return body.kind == "test-loss" end,
       ordinary = function(entries)
         for _, env in ipairs(entries) do
           attempts[#attempts + 1] = env.body.kind
@@ -822,12 +821,13 @@ do
     local wire_open = stage.wire_open()
     assert(stage.reserve("earlier-execute", "read_file"), "an earlier approved execution can still fold")
     stage.disconnect()
+    wrapper { envs.b }
     stage.disconnect()
     eq(source_retired, 1, "ordered source retirement is idempotent")
     return ok, table.concat(writes, ","), table.concat(attempts, ","), wire_open
   end
-  local ok, writes, attempts, live = run({ "prefix", "a", "loss", "b" })
-  assert(ok and not live)
+  local ok, writes, attempts, live = run({ "prefix", "a" })
+  assert(ok and live, "prefix reaches MAG before disconnection")
   eq(writes, "prefix,a"); eq(attempts, "prefix,a")
   ok, writes, attempts, live = run({ "prefix", "ordinary", "a", "b" }, "prefix")
   assert(not ok and not live, "closed writer awaits ordered broker loss")
@@ -884,11 +884,8 @@ do
   local probe = stage.reserve("live-read-after-replay", "read_file")
   eq(type(probe), "table", "a seeded diagnostic cannot disconnect current private reads")
   stage.cancel(probe)
-  stage.close_wire()
-  local engine_loss = raw("engine", { kind = "engine.plugin_process_terminated", plugin = "mag" })
-  engine_loss.origin = "engine"
-  source.receive_msg(engine_loss)
-  source.receive_msg(engine_loss)
+  source.dependency_lost("mag")
+  source.dependency_lost("mag")
   source.from_plugin { { body = { kind = "capability.result", id = invokes[1].id, output = "late-result" } } }
   source.from_plugin { { body = { kind = "basic-tools.write.prepared", id = "write-assess",
     output = { handle = "late", resolved = "/fixture/pending.txt" } } } }
@@ -898,6 +895,36 @@ do
   eq(#frames, frames_before, "no post-loss result or marker")
   eq(loss_count, 0, "already known MAG loss does not manufacture another loss")
   nefor.engine.send, nefor.engine.deliver = saved_send, saved_deliver
+end
+
+-- A pipe fault is not a caller exit. Native terminal output already accepted
+-- at ingress wins; only unresolved backend work gets an unknown outcome.
+do
+  local lost = 0
+  local router = require("libs.actions.actor").new { name = "actions", on_loss = function() lost = lost + 1 end }
+  local ingress = router.bind_peer("basic-tools")
+  ingress { { body = { kind = "basic-tools.hello" } } }
+  local function request_action(id)
+    router.receive_msg(raw("caller", action.request { executor = "actions", id = id, operation = "read_file",
+      args = { path = id } }))
+    return native_id()
+  end
+  local first = request_action("before-pipe-fault")
+  local second = request_action("missing-after-pipe-fault")
+  local pipe_fault = { kind = "transport_error", phase = "write", reason = { kind = "write_io" } }
+  pipe_fault.peer = "caller"
+  router.on_process_observation(pipe_fault)
+  ingress { { body = { kind = "capability.result", id = first, output = "accepted final output" } } }
+  eq(last_sent("action.result", "before-pipe-fault").output, "accepted final output")
+  pipe_fault.peer = "basic-tools"
+  router.on_process_observation(pipe_fault)
+  local missing = assert(last_sent("action.result", "missing-after-pipe-fault"))
+  assert(missing.error:find("accepted outcomes are unknown", 1, true))
+  local settled_after_fault = #sent
+  ingress { { body = { kind = "capability.result", id = second, output = "late" } } }
+  router.on_process_observation { kind = "exit", peer = "basic-tools", outcome = { kind = "clean_exit" } }
+  eq(#sent, settled_after_fault, "late native output and following OS exit cannot resettle either action")
+  eq(lost, 1)
 end
 
 -- A failed pre-forward observation must not wedge the gate's deferred queue.

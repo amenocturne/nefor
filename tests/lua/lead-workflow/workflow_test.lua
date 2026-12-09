@@ -3055,10 +3055,20 @@ for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
   check_queued_input()
 end
 
+local function observe_loss(kind, peer)
+  if kind == "ncp.delivery_failed" then
+    feed("engine", { kind = kind, peer = peer, extent = "unknown" })
+  elseif kind == "exit" then
+    lw.on_process_observation { kind = kind, peer = peer, outcome = { kind = "clean_exit" } }
+  else
+    lw.on_process_observation { kind = kind, peer = peer, phase = "write", reason = { kind = "write_io" } }
+  end
+end
+
 -- A gate write can fail before the OS exit is observed. This must fail the
 -- whole request as unknown, while retaining the surviving MAG authority's
 -- obligation until its real terminal arrives.
-for _, kind in ipairs({ "ncp.delivery_failed", "engine.plugin_transport_failed", "engine.plugin_delivery_lost" }) do
+for _, kind in ipairs({ "ncp.delivery_failed", "transport_error", "exit" }) do
   fresh()
   local registry = lw._internals.run_registry
   local run_id = registry:mint_run_id()
@@ -3067,7 +3077,7 @@ for _, kind in ipairs({ "ncp.delivery_failed", "engine.plugin_transport_failed",
     "gate-delivery-run", sessions.current_id(), nil, nil, { request_id })
   feed("mag", { kind = "mag.run_started", run_id = run_id })
   _test.calls_clear()
-  feed("engine", { kind = kind, peer = "tool-gate", plugin = "tool-gate", extent = "unknown" })
+  observe_loss(kind, "tool-gate")
   local calls = decode_calls()
   assert_true(find_call(calls, function(c)
     return c.body.kind == "mag.interrupt_run" and c.body.run_id == run_id
@@ -3090,8 +3100,8 @@ for _, body in ipairs({
   { kind = "ncp.delivery_failed", peer = "unrelated-provider", extent = "none",
     correlations = {{ kind = "unrelated-provider.tool.invoke", id = "unrelated-call" }} },
   { kind = "ncp.delivery_failed", peer = "unrelated-provider", extent = "unknown" },
-  { kind = "engine.plugin_transport_failed", plugin = "nefor-tui" },
-  { kind = "engine.plugin_delivery_lost", plugin = "nefor-tui" },
+  { kind = "transport_error", peer = "nefor-tui" },
+  { kind = "exit", peer = "nefor-tui" },
 }) do
   fresh()
   local registry = lw._internals.run_registry
@@ -3101,7 +3111,8 @@ for _, body in ipairs({
   feed("mag", { kind = "mag.run_started", run_id = run_id })
   invoke_tool("surviving-waiter", "mag-await", { run_id = run_id })
   _test.calls_clear()
-  feed(body.kind == "ncp.delivery_failed" and "tool-gate" or "engine", body)
+  if body.kind == "ncp.delivery_failed" then feed("tool-gate", body)
+  else observe_loss(body.kind, body.peer) end
   assert_eq(#decode_calls(), 0, "unrelated destination must not settle calls or interrupt runs")
   assert_eq(registry:get(run_id).status, "running")
   feed("mag", { kind = "mag.run_result", run_id = run_id, status = "completed",
@@ -3165,10 +3176,8 @@ for _, wrapped in ipairs({ true, false }) do
   assert_eq(tool_result("buffered-terminal").body.output.result.text, "actual result")
   assert_eq(registry:get(missing).status, "running")
 
-  local fault = { kind = "engine.plugin_transport_failed", plugin = "mag", phase = "write",
-    reason = { kind = "write_io" } }
-  feed("engine", fault)
-  feed("engine", fault)
+  observe_loss("transport_error", "mag")
+  observe_loss("exit", "mag")
   assert_eq(registry:get(completed).status, "completed")
   assert_eq(registry:get(missing).status, "unknown")
   assert_eq(registry:get(missing).canonical_body, nil)
@@ -3183,7 +3192,7 @@ end
 
 -- The live capability observation, not process exit timing, reconciles unknown
 -- delivery extent. Known-none delivery errors reject only their correlation.
-for _, kind in ipairs({ "ncp.delivery_failed", "engine.plugin_transport_failed", "engine.plugin_delivery_lost" }) do
+for _, kind in ipairs({ "ncp.delivery_failed", "transport_error", "exit" }) do
   fresh()
   local registry = lw._internals.run_registry
   local run_id = registry:mint_run_id()
@@ -3196,13 +3205,13 @@ for _, kind in ipairs({ "ncp.delivery_failed", "engine.plugin_transport_failed",
     correlations = {{ kind = "mag.host.input", run_id = "host", id = "steer" }} })
   assert_eq(tool_result("delivery-waiter"), nil, "a rejected Steer cannot fail a child waiter")
   assert_true(registry:get(run_id).status ~= "unknown", "child remains under MAG authority")
-  feed("engine", { kind = kind, peer = "mag", plugin = "mag", extent = "unknown" })
+  observe_loss(kind, "mag")
   local waiter = assert(tool_result("delivery-waiter"))
   assert_eq(waiter.body.error_code, "await_run_authority_lost")
   assert_eq(registry:get(run_id).status, "unknown")
   assert_eq(registry:get(run_id).canonical_body, nil)
   _test.calls_clear()
-  feed("engine", { kind = kind, peer = "mag", plugin = "mag", extent = "unknown" })
+  observe_loss(kind, "mag")
   assert_eq(#decode_calls(), 0, "duplicate uncertainty is inert")
 end
 
@@ -3234,7 +3243,7 @@ do
   assert_eq(prepared.body.decision, "safe")
   _test.calls_clear()
 
-  feed("engine", { kind = "engine.plugin_delivery_lost", peer = "mag", plugin = "mag", extent = "unknown" })
+  observe_loss("transport_error", "mag")
   local session_id = sessions.current_id()
   assert_eq(sessions.current_id(), session_id, "loss does not end the session")
   _test.calls_clear()

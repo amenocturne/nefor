@@ -96,8 +96,8 @@ function M.mag_egress(opts)
     if not opts.transport.wire_open() then return end
     local inputs = {}
     local function close_egress(err)
-      -- The broker reports failure on the ordered bus. Leave Lua custody
-      -- untouched until that row, so earlier accepted work still folds.
+      -- The owner reports the pipe failure separately. Leave Lua custody
+      -- untouched until that observation, so earlier accepted work still folds.
       opts.transport.close_wire()
       -- Keep normal NCP failure reporting and stop the ordered batch; the
       -- private reply must not overtake an unattempted prefix member.
@@ -124,10 +124,6 @@ function M.mag_egress(opts)
             if not ok then close_egress(err) end
           end
         end
-      elseif env.from == "engine" and opts.mag_transport_lost(env.body) then
-        flush_before_private()
-        opts.transport.close_wire()
-        return
       elseif not opts.not_for_mag[env.body.kind] then
         inputs[#inputs + 1] = env
       end

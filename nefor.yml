@@ -23,6 +23,8 @@ globals:
     property: full-write
   plugin_process_terminated:
     property: full-write
+  on_process_observation:
+    property: full-write
   interrupt_requested:
     property: full-write
   # Test-harness globals read by name from another file or from Rust.

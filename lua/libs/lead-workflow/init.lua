@@ -24,7 +24,6 @@
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local session_protocol = require("nefor.session_protocol")
-local engine_protocol = require("nefor.engine_protocol")
 local ncp_protocol = require("nefor.ncp_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local utf8_prefix = require("nefor.utf8_prefix")
@@ -2312,13 +2311,6 @@ local function new(opts, test_hooks)
     if entry.historical or (entry.origin == "step" and entry.target ~= nil) then return end
     local body = decoded.body
     local kind = body.kind
-    if not before_attachment and not entry.historical and entry.target == nil
-        and decoded.type == "event" and decoded.from == "engine" and entry.origin == "engine"
-        and body.plugin == "mag" and (kind == engine_protocol.plugin_process_terminated.kind
-          or kind == engine_protocol.plugin_transport_failed.kind or kind == engine_protocol.plugin_delivery_lost.kind) then
-      reconcile_mag_authority_loss("MAG transport capability was lost; accepted outcomes are unknown")
-      return
-    end
     -- Catch-up can supply readiness but must not reissue tool commands.
     if before_attachment and (kind == prepare_kind or kind == invoke_kind or kind == cancel_kind) then return end
     local control = replay.bus_control(entry, decoded)
@@ -2402,17 +2394,14 @@ local function new(opts, test_hooks)
       resume_pending_load(body)
       return
     end
-    if (kind == ncp_protocol.delivery_failed.kind and body.peer ~= "mag")
-        or ((kind == engine_protocol.plugin_transport_failed.kind or kind == engine_protocol.plugin_delivery_lost.kind)
-          and body.plugin ~= "mag") then
-      local peer = body.plugin
-      if kind == ncp_protocol.delivery_failed.kind then peer = body.peer end
+    if kind == ncp_protocol.delivery_failed.kind and body.peer ~= "mag" then
+      local peer = body.peer
       -- Select the failed destination, not the actor reporting failure.
-      -- The example agent's surviving MAG loop correlates gate loss in bus order.
+      -- The surviving MAG loop gets gate loss directly after the folded prefix.
       if ordered_gate_loss and peer == tool_gate then
-        -- A closed writer is followed by the broker's ordered loss fact.
+        -- A closed writer is followed by the ordered process observation.
         -- The egress diagnostic may describe an already-admitted prefix.
-        if entry.origin == "engine" or body.error_kind == "unavailable"
+        if body.error_kind == "unavailable"
             or body.error_kind == "writer_closed" then return end
       end
       local peer_invoke_kind = tool_delivery_invocations[peer]
@@ -2440,8 +2429,7 @@ local function new(opts, test_hooks)
     end
     if kind == ncp_protocol.delivery_failed.kind and body.peer == "mag" then
       -- Enqueue can see the closed writer before the broker drains already
-      -- received terminals and publishes the transport failure. A normal
-      -- process exit instead settles through composition's termination path.
+      -- received terminals and reports the process observation.
       if body.error_kind == "writer_closed" then return end
       if body.extent == "none" then
         local identified = false
@@ -2589,6 +2577,15 @@ local function new(opts, test_hooks)
   local M = {
     interrupt_active_runs = interrupt_active_runs,
     name        = "lead-workflow",
+    on_process_observation = function(observation)
+      local peer = observation.peer
+      if peer == "mag" then
+        reconcile_mag_authority_loss("MAG transport capability was lost; accepted outcomes are unknown")
+      elseif tool_delivery_invocations[peer] and not (ordered_gate_loss and peer == tool_gate) then
+        al.capability_lost(peer, "Capability delivery failed; accepted outcomes are unknown")
+        interrupt_active_runs()
+      end
+    end,
     receive_msg = receive_msg,
     read_imported = true,
     when_terminal_projection_ready = terminal_history.when_ready,

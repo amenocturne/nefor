@@ -96,21 +96,25 @@ runtime.spawn {
         print("action broker fixture complete")
         nefor.engine.shutdown { code = 0, reason = "complete", grace_ms = 100 }
       end
-    elseif kind == "engine.plugin_process_terminated" and body.plugin == "basic-tools" then
-      -- Allow both Lua action settlements (including the routed mapping) to drain.
-      local function finish()
-        if terminals["live-direct"] and terminals["live-routed"] then
-          check(losses == 1, "termination and goodbye settled the same outage twice")
-          local detail = scenario == "goodbye" and "backend stopped" or "backend lost"
-          check(terminals["live-direct"]:find(detail, 1, true), "wrong loss fact settled the action")
-          direct("after-loss", "after-loss")
-        else
-          nefor.engine.defer(finish)
-        end
-      end
-      nefor.engine.defer(finish)
     elseif kind == "actor.handler_failed" or kind == "sessions.transition_failed" then
       check(false, body.message)
     end
   end,
 }
+
+function on_process_observation(observation)
+  actions.on_process_observation(observation)
+  if observation.kind ~= "exit" or observation.peer ~= "basic-tools" then return end
+  -- Allow both Lua action settlements (including the routed mapping) to drain.
+  local function finish()
+    if terminals["live-direct"] and terminals["live-routed"] then
+      check(losses == 1, "termination and goodbye settled the same outage twice")
+      local detail = scenario == "goodbye" and "backend stopped" or "backend lost"
+      check(terminals["live-direct"]:find(detail, 1, true), "wrong loss fact settled the action")
+      direct("after-loss", "after-loss")
+    else
+      nefor.engine.defer(finish)
+    end
+  end
+  nefor.engine.defer(finish)
+end

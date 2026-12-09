@@ -998,10 +998,10 @@ fn provider_output_errors_and_capability_loss_release_exact_requests_once() {
         kind="engine.plugin_transport_failed", plugin="owner", phase="write", reason={kind="write_io"},
       }}
       spec.receive_msg({origin="step", payload=nefor.json.encode(fault)})
-      assert(#_test.sent() == 0, "bus lookalike is not an engine writer fault")
+      assert(#_test.sent() == 0, "bus lookalike cannot act as a process observation")
       spec.receive_msg({origin="engine", payload=nefor.json.encode(fault)}, true)
       assert(#_test.sent() == 0, "historical writer fault does not settle new work")
-      spec.receive_msg({origin="engine", payload=nefor.json.encode(fault)})
+      spec.on_process_observation {kind="transport_error",peer="owner",phase="write",reason={kind="write_io"}}
       assert(#_test.delivered() == 0, "transport fact must not use failed peer's pipe")
       sent = _test.sent()
       assert(#sent == 1 and sent[1].body.request_id == "unknown")
@@ -1087,7 +1087,7 @@ fn routed_provider_egress_failure_settles_completion_compaction_and_model_locall
       spec.from_plugin({{type="event",from="owner",body={kind="owner.chat.compaction.commit",
         chat_id="conversation-compact:compact",model="model",model_context_artifact={}}}})
       assert(#log==before,"late acknowledgments are inert")
-      publish {kind="engine.plugin_delivery_lost",plugin="owner"}
+      spec.on_process_observation {kind="transport_error",peer="owner",phase="write",reason={kind="write_io"}}
       local function count(kind)
         local n=0
         for _,entry in ipairs(log) do if nefor.json.decode(entry.payload).body.kind==kind then n=n+1 end end
@@ -1101,7 +1101,7 @@ fn routed_provider_egress_failure_settles_completion_compaction_and_model_locall
       publish {kind="ncp.delivery_failed",peer="owner",extent="none",correlations={{kind="owner.model.set",model="next"}}}
       assert(count("chat.model.set_failed")==2)
       publish(pending("owner", "model", "scoped"), "conversation-manager")
-      publish {kind="engine.plugin_delivery_lost",plugin="owner"}
+      spec.on_process_observation {kind="transport_error",peer="owner",phase="write",reason={kind="write_io"}}
       assert(count("conversation.context.compact.failed")==2,"surviving queue loss settles compaction")
       publish {kind = "conversation.provider.invoke", approval_policy = "Default",provider="owner",request_id="later",conversation_id="lead",watermark=1}
       assert(spec._internals.pending_requests().later~=nil,"surviving provider accepts later work")

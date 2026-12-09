@@ -4683,11 +4683,16 @@ return function(phase, value)
   if phase == "session-open" then
     local wrapper = dispatch
     dispatch = FIXTURE_ROUTING.stock
-    driver({case:?}, value.session_id, value.module_roots, value.gate, value.basic_tools, value.agentic_loop)
+    FIXTURE_ROUTING.observe = driver({case:?}, value.session_id, value.module_roots, value.gate, value.basic_tools, value.agentic_loop)
     FIXTURE_ROUTING.held, dispatch = dispatch, wrapper
   end
   if phase == "actor-start" then
     FIXTURE_ROUTING = {{ stock = dispatch }}
+    local consume = on_process_observation
+    on_process_observation = function(observation)
+      if FIXTURE_ROUTING.observe then FIXTURE_ROUTING.observe(observation, consume)
+      else consume(observation) end
+    end
     dispatch = function(log) return (FIXTURE_ROUTING.held or FIXTURE_ROUTING.stock)(log) end
   end
   if phase ~= "actor-start" then return value end
@@ -4854,7 +4859,14 @@ end
                 "Invocation was not delivered; earlier effects are unknown"
             );
         }
-        let exit = one("engine.plugin_process_terminated");
+        let exit = one("fixture.process_exit");
+        let expected_peer = if case == "verdict-first" {
+            "tool-gate"
+        } else {
+            "basic-tools"
+        };
+        assert_eq!(rows[exit]["peer"], expected_peer);
+        assert_eq!(rows[exit]["outcome"]["kind"], "clean_exit", "{trace}");
         let allowed = one("tool.file_allowed");
         let canonical = one("conversation.fact.recorded");
         let feedback = std::fs::read_to_string(dir.join("file-loss-feedback.json")).unwrap();

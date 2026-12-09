@@ -478,11 +478,6 @@ local file_gate
 local lifecycle_hwm = 0
 local inspector_transport
 local private_tool_transport
-local function mag_transport_lost(body)
-  return body.plugin == "mag" and (body.kind == engine_protocol.plugin_transport_failed.kind
-    or body.kind == engine_protocol.plugin_delivery_lost.kind or body.kind == engine_protocol.plugin_process_terminated.kind)
-end
-
 local function dispatch_lifecycle(current_log)
   local tail = #current_log
   for i = lifecycle_hwm + 1, tail do
@@ -492,9 +487,6 @@ local function dispatch_lifecycle(current_log)
       local ok, decoded = pcall(nefor.json.decode, entry.payload)
       local body = ok and type(decoded) == "table" and decoded.body or nil
       if type(body) == "table" then
-        if private_tool_transport and decoded.from == "engine" and mag_transport_lost(body) then
-          private_tool_transport.close_wire()
-        end
         if body.kind == engine_protocol.plugin_process_terminated.kind then
           plugin_process_terminated(body)
         elseif body.kind == engine_protocol.interrupt_requested.kind then
@@ -956,7 +948,7 @@ end
 mag.to_plugin = private_tool_replies.mag_egress {
   transport = private_tool_transport, error_kind = nefor.engine.error_kind,
   ordinary = deliver_ordinary_to_mag, deliver = function(...) return nefor.engine.deliver(...) end,
-  mag_transport_lost = mag_transport_lost, not_for_mag = provider_messages_not_for_mag,
+  not_for_mag = provider_messages_not_for_mag,
 }
 
 -- Validate the actual gate sources before installing actors or activating a
@@ -999,6 +991,39 @@ local startup_actors = {
   { actors = { basic_tools } },
 }
 
+local git_startup, cli_startup_failure, cli_process_exit
+
+-- The Lua owner calls this after the child's final output has folded. Dependency
+-- notices name what the receiver lost, not how the process stopped.
+function on_process_observation(observation)
+  local peer = observation.peer
+  basic_tools.dependency_lost(peer)
+  actions.on_process_observation(observation)
+  lead_workflow.on_process_observation(observation)
+  for _, spec in ipairs(provider_specs) do spec.on_process_observation(observation) end
+
+  if peer == file_backend or peer == file_gate then
+    ncp.deliver_event("mag", { kind = "mag.tool_dependency_lost", dependency = peer })
+  end
+  if peer == file_backend then
+    -- Keep the notice behind gate inputs held for instruction discovery.
+    gate_spec.to_plugin { { type = "event", from = "nefor-agent", ts = nefor.engine.now(),
+      body = { kind = "tool.file_source_lost", dependency = peer } } }
+  end
+  if git_startup then git_startup.on_process_observation(observation) end
+  if observation.kind ~= "exit" then return end
+  local outcome = observation.outcome
+  if outcome.kind ~= "clean_exit" then
+    local detail = outcome.reason or outcome.code or outcome.signal or outcome.kind
+    ncp.chat_popup(chat_protocol.popup {
+      level = "error", title = "plugin stopped", source = "nefor-agent",
+      message = string.format("%s stopped (%s)", peer, tostring(detail)),
+    })
+  end
+  if cli_process_exit then cli_process_exit(peer) end
+  plugin_process_terminated { plugin = peer, outcome = outcome }
+end
+
 fixture("actor-start", startup_actors)
 local function start_actors()
   actor.install()
@@ -1012,7 +1037,6 @@ if not resuming then start_actors() end
 -- Register observers before activation, but don't connect the TUI until the
 -- saved prefix is published.
 local startup_request_id = replacement_request_id
-local git_startup, cli_startup_failure
 if prepare_project_skills then
   git_startup = require("frontend.instruction_startup").install {
     peer = tool_settings.git_worktree, prepare = prepare_project_skills,
@@ -1040,7 +1064,7 @@ if startup.frontend == "cli" then
   }
   local cli_err
   local start_cli = fixture("cli-frontend", require("libs.cli").start)
-  startup_request_id, cli_err, cli_startup_failure = start_cli {
+  startup_request_id, cli_err, cli_startup_failure, cli_process_exit = start_cli {
     resume_id = resume_id, initial_session_id = startup.session_id, producer_id = sessions.producer_id(),
     is_ready = agentic_loop.is_ready,
     fail_request = agentic_loop.fail_request,

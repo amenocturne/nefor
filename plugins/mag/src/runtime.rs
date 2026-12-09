@@ -876,8 +876,8 @@ async fn handle_event(
             }
             Ok(())
         }
-        "engine.plugin_transport_failed" | "engine.plugin_process_terminated" | "engine.plugin_delivery_lost" if source == "engine" => {
-            if let Some(peer) = body.get("plugin").and_then(Value::as_str) {
+        "mag.tool_dependency_lost" => {
+            if let Some(peer) = body.get("dependency").and_then(Value::as_str) {
                 for (id, subscribed, close_popup) in bridge.file_service_lost(peer) {
                     if close_popup {
                         let closed = Map::from_iter([

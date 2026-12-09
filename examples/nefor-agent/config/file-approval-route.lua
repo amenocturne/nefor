@@ -2,7 +2,6 @@
 -- requests admission through the gate; gate verdicts go back to MAG. The Lua
 -- tool source consumes ordered execution messages from the log.
 
-local engine = require("nefor.engine_protocol")
 local conversation = require("nefor.conversation_protocol")
 
 local tool = require("nefor.tool_protocol")
@@ -11,14 +10,7 @@ local M = {}
 function M.predicate(gate, source)
   return function(env, peer, origin)
     local body = env.body
-    local loss = body.kind == engine.plugin_transport_failed.kind
-        or body.kind == engine.plugin_process_terminated.kind
-        or body.kind == engine.plugin_delivery_lost.kind
-    if origin == "engine" then
-      return env.from == "engine" and loss and ((peer == "mag" and (body.plugin == gate or body.plugin == "mag"))
-        or ((peer == "mag" or peer == gate) and body.plugin == source))
-    end
-    if loss then return false end
+    if origin == "engine" then return false end
     if body.kind == tool.pending_result_kind then
       return origin == "step" and env.from == source and peer == "mag", "private_tool_reply"
     end

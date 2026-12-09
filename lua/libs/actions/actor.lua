@@ -1,6 +1,5 @@
 local action = require("nefor.action_protocol")
 local native = require("nefor.tool_protocol")
-local engine = require("nefor.engine_protocol")
 local contracts = require("libs.actions.contracts")
 local transport = require("libs.actions.client")
 local envelope = require("core.envelope")
@@ -116,24 +115,19 @@ function M.new(opts)
     end
   end
 
+  local function on_process_observation(observation)
+    local peer = observation.peer
+    if observation.kind == "exit" then detach_caller(peer) end
+    local backend = peers[peer]
+    if backend then lose(peer, backend, "Capability backend lost; accepted outcomes are unknown") end
+  end
+
   local function receive(raw, before_attachment)
     local ev = event.decode(raw)
     if not ev or ev.decoded.type ~= "event" or (raw.target ~= nil and raw.target ~= name) then return end
     local env, body = ev.decoded, ev.body
     if raw.origin == "step" and raw.historical then return end
     if before_attachment then return end
-    if raw.origin == "engine" and env.from == "engine" then
-      local disconnected = body.kind == engine.plugin_transport_failed.kind
-        or body.kind == engine.plugin_process_terminated.kind
-      if disconnected then detach_caller(body.plugin) end
-      -- Dropped deliveries can invalidate a backend's outcomes without
-      -- disconnecting a requester.
-      if disconnected or body.kind == engine.plugin_delivery_lost.kind then
-        local backend = peers[body.plugin]
-        if backend then lose(body.plugin, backend, "Capability backend lost; accepted outcomes are unknown") end
-      end
-      return
-    end
     if raw.origin ~= "step" or body.executor ~= name then return end
     local id, caller = body.id, env.from
     if type(id) ~= "string" or id == "" or type(caller) ~= "string" or caller == "" then return end
@@ -298,7 +292,8 @@ function M.new(opts)
     return { request = binding.request, detach = binding.detach, take = binding.take }
   end
 
-  return { name = name, receive_msg = receive, bind_peer = bind_peer, private_reply_binding = private_reply_binding }
+  return { name = name, receive_msg = receive, bind_peer = bind_peer,
+    private_reply_binding = private_reply_binding, on_process_observation = on_process_observation }
 end
 
 return M
