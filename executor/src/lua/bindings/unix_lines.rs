@@ -69,7 +69,9 @@ pub(super) fn install(
                             while let Some(bytes) = outbound.recv().await {
                                 write.write_all(&bytes).await?;
                             }
-                            Ok::<(), io::Error>(())
+                            // A Lua caller that dropped its writer only reads;
+                            // the connection lasts until the peer closes it.
+                            std::future::pending::<io::Result<()>>().await
                         };
                         tokio::select! { result = read => result, result = write => result }
                     }
@@ -146,6 +148,39 @@ mod tests {
             lua.load(r#"
                 assert(#seen == 3 and seen[1] == 'input' and seen[2] == 'accepted' and seen[3] == 'peer closed')
                 assert(not write('after close\n'))
+            "#).exec().unwrap();
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dropping_the_writer_keeps_reading_until_the_peer_closes() {
+        timeout(Duration::from_secs(3), async {
+            let dir = tempfile::tempdir_in(".").unwrap();
+            let path = std::path::Path::new(".").join(dir.path().file_name().unwrap()).join("sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let lua = Lua::new();
+            let process = lua.create_table().unwrap();
+            let (send, mut callbacks) = mpsc::unbounded_channel();
+            install(&lua, &process, send).unwrap();
+            lua.globals().set("process", process).unwrap();
+            lua.globals().set("path", path.to_str().unwrap()).unwrap();
+            lua.load(r#"
+                seen = {}
+                process.connect_unix_lines(path,
+                    function(line) table.insert(seen, line) end,
+                    function(reason) table.insert(seen, reason) end)
+                collectgarbage()
+                collectgarbage()
+            "#).exec().unwrap();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            socket.write_all(b"interrupt\n").await.unwrap();
+            drop(socket);
+            for _ in 0..2 {
+                invoke_runtime_callback(&lua, callbacks.recv().await.unwrap());
+            }
+            lua.load(r#"
+                assert(#seen == 2 and seen[1] == 'interrupt' and seen[2] == 'peer closed', table.concat(seen, ','))
             "#).exec().unwrap();
         }).await.unwrap();
     }
