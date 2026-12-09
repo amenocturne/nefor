@@ -8,7 +8,7 @@ local function mark(name)
 end
 if mode == 'tail-eof' then
     local ok, err = pcall(nefor.bus.on_fold, function() mark('unexpected-handler') end, true)
-    assert(not ok and tostring(err):find('log-tail attachment outcome unknown', 1, true), tostring(err))
+    assert(not ok and tostring(err):find('bus outcome unknown', 1, true), tostring(err))
     mark('tail-unknown')
     function dispatch() error('dispatch before ready') end
     return
@@ -19,7 +19,8 @@ if mode == 'large-seed' then
     for i = 1, 7 do
         rows[i] = {ts = '2026-04-23T12:00:00.000Z', origin = 'step', payload = i .. string.rep('x', 15 * 1024 * 1024)}
     end
-    assert(select('#', nefor.engine.seed_log(rows)) == 0)
+    assert(nefor.engine.publish(rows) == #rows)
+    nefor.bus.set_resumed_predicate(function(position) return position <= #rows end)
     function dispatch(log)
         if #log >= 7 and log[7].historical then mark('large-seed') end
     end
@@ -46,10 +47,9 @@ refused(foreground, 'only detached command peers')
 local fence = mode == 'attachment'
 if fence then saved.payload = '{"body":{"kind":"fixture.saved"}}' end
 if mode == 'seeded' or mode == 'seed-error' or fence then
-    assert(not pcall(nefor.engine.seed_log, {saved, {payload = 'bad row'}}))
-    assert(select('#', nefor.engine.seed_log({saved})) == 0)
-    local ok, err = pcall(nefor.engine.seed_log, {saved})
-    assert(not ok and tostring(err):find('cannot seed a nonempty log', 1, true))
+    assert(not pcall(nefor.engine.publish, {saved, {payload = 'bad row'}}))
+    assert(nefor.engine.publish({saved}) == 1)
+    nefor.bus.set_resumed_predicate(function(position) return position == 1 end)
 end
 local observations = {}
 local function observe(text) observations[#observations + 1] = text end
@@ -89,7 +89,7 @@ end
 if mode == 'fresh' or mode == 'error' then
     local position = assert(nefor.engine.try_send_indexed('boot-effect', 'fixture-target'))
     assert(position == 1)
-    assert(not pcall(nefor.engine.seed_log, {saved}))
+    assert(nefor.engine.publish({}) == 1)
 end
 print('config diagnostics are not NCP')
 local actions = dofile(NEFOR_CONFIG_DIR .. '/setup.lua')
@@ -115,8 +115,7 @@ function dispatch(log)
             if fence then
                 observe('dispatch:live-input')
             end
-            local ok, err = pcall(nefor.engine.seed_log, {})
-            assert(not ok and tostring(err):find('config boot is not open', 1, true))
+            assert(nefor.engine.publish({}) == i)
             refused(peer('too-late', 'forbidden'), 'config boot is not open')
             assert(nefor.engine.try_send_indexed('live-effect') == i + 1)
         elseif fence and row.payload == 'live-effect' then

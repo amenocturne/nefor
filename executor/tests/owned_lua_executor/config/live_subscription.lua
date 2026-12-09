@@ -11,8 +11,7 @@ if mode ~= 'subscription-real' then
     function dispatch(log)
         if log[#log].payload == 'register' then
             local expected = ({
-                ['subscription-eof'] = 'attachment outcome unknown: disconnected',
-                ['subscription-refused'] = 'attachment refused: invalid request',
+                ['subscription-eof'] = 'bus outcome unknown: disconnected',
             })[mode]
             fails(nefor.bus.on_entry, expected)
             mark('settled')
@@ -24,7 +23,8 @@ if mode ~= 'subscription-real' then
 end
 
 local repeated = '{"body":{"kind":"fixture.same"}}'
-nefor.engine.seed_log({{ts = '2026-04-23T12:00:00.000Z', origin = 'saved', payload = repeated}})
+nefor.engine.publish({{ts = '2026-04-23T12:00:00.000Z', origin = 'saved', payload = repeated}})
+nefor.bus.set_resumed_predicate(function(position) return position == 1 end)
 nefor.plugins.spawn({name = 'subscription-peer', command = {fixture, 'owned-subscription-peer', dir}})
 local first, second, nested, raised = {}, {}, {}, {}
 local in_lua = false

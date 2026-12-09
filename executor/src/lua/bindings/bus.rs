@@ -114,10 +114,6 @@ impl EventSubscriptions {
             .collect()
     }
 
-    pub(crate) fn attachments_within(&self, through: usize) -> bool {
-        self.subs.iter().all(|sub| sub.attached_at <= through)
-    }
-
     /// Append a subscription.
     pub fn push(&mut self, sub: Subscription) {
         self.subs.push(sub);
@@ -144,6 +140,14 @@ pub(crate) fn install_bus_with_attachment(
     attachment: impl Fn(&Lua) -> mlua::Result<usize> + Send + Clone + 'static,
 ) -> mlua::Result<()> {
     let bus = lua.create_table()?;
+
+    bus.set(
+        "set_resumed_predicate",
+        lua.create_function(|lua, function: Function| {
+            lua.set_app_data(ResumedPredicate(function));
+            Ok(())
+        })?,
+    )?;
 
     let register = move |lua: &Lua, pattern, handler, historical, with_index| {
         let sub = Subscription {
@@ -214,6 +218,15 @@ pub(crate) fn install_bus_with_attachment(
     Ok(())
 }
 
+struct ResumedPredicate(Function);
+
+pub(crate) fn is_resumed(lua: &Lua, position: usize) -> mlua::Result<bool> {
+    let predicate = lua
+        .app_data_ref::<ResumedPredicate>()
+        .map(|predicate| predicate.0.clone());
+    predicate.map_or(Ok(false), |predicate| predicate.call(position))
+}
+
 /// Deliver a snapshot of subscriptions through the exclusive log index
 /// `end`. `load_entries` supplies only the needed range, without holding
 /// the log lock during Lua calls. Each entry's `payload` is parsed as JSON to extract
@@ -248,8 +261,15 @@ pub(crate) fn dispatch_subscriptions<'a>(
         } else {
             None
         };
+        let resumed = match is_resumed(lua, index + 1) {
+            Ok(value) => value,
+            Err(error) => {
+                tracing::error!(%error, "resumed predicate raised");
+                continue;
+            }
+        };
         for sub in &snap {
-            if (entry.historical && !sub.historical)
+            if (resumed && !sub.historical)
                 || index < sub.next_entry
                 || sub
                     .pattern
@@ -280,6 +300,12 @@ pub(crate) fn dispatch_subscriptions<'a>(
                     continue;
                 }
             };
+            if resumed {
+                if let Err(error) = env.set("historical", true) {
+                    tracing::error!(%error, "failed to mark resumed row");
+                    continue;
+                }
+            }
             let before_attachment = index < sub.attached_at;
             let result = if sub.with_index {
                 handler.call::<()>((env, before_attachment, index + 1))

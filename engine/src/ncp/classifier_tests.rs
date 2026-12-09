@@ -34,6 +34,7 @@ fn classifier_fixture() -> (Broker, ConnectionId, MockPlugin) {
     let (peer, transport) = make_transport();
     let (connection, writer) = broker.attach_managed_transport(transport, pn("config"), true);
     lock_shared(&shared).remove_writer(&pn("config"), connection);
+    broker.conns_by_id.get_mut(&connection).unwrap().bus = Some(BusPeer { writer: writer.clone(), next: Some(NonZeroUsize::MIN), writing: None });
     broker.executor = Some(OwnedExecutor {
         local_spawn_unproven: false,
         connection,
@@ -42,7 +43,7 @@ fn classifier_fixture() -> (Broker, ConnectionId, MockPlugin) {
         shutdown: VoluntaryShutdown::Unrequested,
         last_append_id: None,
         config_runtime: Some(ConfigRuntime::default()),
-        replay: Some(ExecutorReplay::new(0, true)),
+        replay: Some(ExecutorInput::new()),
     });
     broker.classifier = Some(classifier::Service::new());
     (broker, connection, peer)

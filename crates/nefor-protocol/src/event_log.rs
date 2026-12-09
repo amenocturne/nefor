@@ -56,9 +56,6 @@ impl<'de> Deserialize<'de> for Origin {
 pub struct LogEntry {
     /// Engine-stamped wall clock (ISO-8601 UTC, ms precision).
     pub ts: String,
-    /// In-memory delivery metadata, not part of the recorded row.
-    #[serde(skip)]
-    pub historical: bool,
     /// Who produced the line.
     pub origin: Origin,
     /// For `Origin::Step` emissions, the intended plugin target (if any).
@@ -85,7 +82,6 @@ mod tests {
     #[test]
     fn origin_plugin_serializes_as_plain_string() {
         let entry = LogEntry {
-            historical: false,
             ts: mk_ts("2026-04-23T12:00:00.000Z").to_iso8601(),
             origin: Origin::Plugin(mk_plugin("mock-plugin")),
             target: None,
@@ -101,7 +97,6 @@ mod tests {
     #[test]
     fn origin_step_serializes_as_literal_step() {
         let entry = LogEntry {
-            historical: false,
             ts: mk_ts("2026-04-23T12:00:00.000Z").to_iso8601(),
             origin: Origin::Step,
             target: None,
@@ -117,7 +112,6 @@ mod tests {
     #[test]
     fn origin_target_omitted_when_none() {
         let entry = LogEntry {
-            historical: false,
             ts: mk_ts("2026-04-23T12:00:00.000Z").to_iso8601(),
             origin: Origin::Step,
             target: None,
@@ -133,7 +127,6 @@ mod tests {
     #[test]
     fn origin_target_present_when_some() {
         let entry = LogEntry {
-            historical: false,
             ts: mk_ts("2026-04-23T12:00:00.000Z").to_iso8601(),
             origin: Origin::Step,
             target: Some(mk_plugin("nefor-tui")),

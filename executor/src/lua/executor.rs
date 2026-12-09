@@ -3,7 +3,7 @@
 
 use std::{
     collections::VecDeque,
-    num::NonZeroU64,
+    num::{NonZeroU64, NonZeroUsize},
     path::PathBuf,
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     sync::{Arc, Mutex},
@@ -12,7 +12,6 @@ use std::{
 };
 
 use mlua::{Function, Lua, LuaSerdeExt, RegistryKey, Table};
-use serde_json::{Map, Value};
 use tokio::{
     sync::{mpsc, oneshot},
     time::{timeout_at, Instant},
@@ -28,7 +27,7 @@ use super::{
         bus::{dispatch_subscriptions, install_bus_with_attachment, EventSubscriptions},
         engine::{
             install_check_frame, install_check_ncp_envelope, install_defer, install_delivery,
-            install_plugin_list, install_seed, install_send, install_shutdown,
+            install_plugin_list, install_publish, install_send, install_shutdown,
         },
         plugins::install_boot_plugins,
         process::{self, RuntimeProcessRegistry},
@@ -42,24 +41,23 @@ use super::{
 };
 
 use nefor_protocol::{
-    event_log::LogEntry,
-    executor_append::{encode_request, AppendOperation, AppendOutcome, RawAppend},
-    executor_boot::{
-        LogTailAdmission, LogTailRequest, RegisterOutcome, RegisterRequest, SeedOutcome,
-        SeedRequest, SEED_UNAVAILABLE,
-    },
+    bus::BusFrame,
+    event_log::{LogEntry, Origin},
+    executor_append::AppendOutcome,
+    executor_boot::{RegisterOutcome, RegisterRequest},
     executor_classifier::{Outcome as ClassifierOutcome, MAX_INPUT},
     executor_delivery::{
         ActionDrainFrame, ActionSettlement, DeliveryAdmission, DeliveryOutcome, DirectedDelivery,
         DrainSubject, Forward,
     },
-    executor_replay::{LogFrame, PeerInput, ReplayCursor},
+    executor_replay::PeerInput,
     executor_shutdown::{SessionEndSynced, ShutdownAdmission, ShutdownFinished},
     frame::admit_frame,
+    Timestamp,
 };
 
 use crate::executor_stdio::{
-    AppendClient, BootReply, BootRequest, Deliveries, ExecutorStdio, StdioEnd,
+    AppendClient, BootReply, BootRequest, BusCommandBody, Deliveries, ExecutorStdio, StdioEnd,
 };
 use nefor_protocol::frame::{BoxedReader, BoxedWriter};
 
@@ -315,7 +313,7 @@ fn run_owner(
         move || config.engine_executable.canonicalize(),
         Arc::clone(&events),
     )?;
-    lua.set_app_data(ReplayCursor::default());
+
     lua.set_app_data(OwnAppendFrontier::default());
     lua.set_app_data(VoluntaryShutdown::default());
     let engine = nefor.get::<Table>("engine")?;
@@ -331,74 +329,6 @@ fn run_owner(
     let ready = if let Some((ready, boot_requests)) = boot {
         let next = Arc::new(AtomicU64::new(0));
         boot_append = Some((boot_requests.clone(), Arc::clone(&next)));
-        let seed_next = Arc::clone(&next);
-        let seed = boot_requests.clone();
-        install_seed(&lua, &engine, move |rows| {
-            let through = rows.len();
-            let (reply, result) = oneshot::channel();
-            submit_boot(
-                &seed,
-                &seed_next,
-                "seed",
-                BootReply::Seed { through, reply },
-                |request_id| Ok(SeedRequest { request_id, rows }.encode()),
-            )?;
-            match result.blocking_recv() {
-                Ok(SeedOutcome::Seeded { .. }) => Ok(()),
-                Ok(SeedOutcome::Unavailable) => Err(mlua::Error::runtime(SEED_UNAVAILABLE)),
-                Err(_) => Err(mlua::Error::runtime(
-                    "seed outcome unknown: no matching boot receipt",
-                )),
-            }
-        })?;
-        let tail = boot_requests.clone();
-        let tail_next = Arc::clone(&next);
-        let live_tail = Arc::clone(&append);
-        install_bus_with_attachment(&lua, &nefor, Arc::clone(&subscriptions), move |lua| {
-            match lua.app_data_ref::<SubscriptionPhase>().as_deref() {
-                // A fold started late catches up from the local mirror
-                // like an ordinary subscriber (principle 21); both attach
-                // at the broker's live tail.
-                Some(SubscriptionPhase::Live) => {
-                    let message = match live_tail.log_tail_blocking(None) {
-                        Ok(Ok(LogTailAdmission::Attached { through })) => return Ok(through),
-                        Ok(Ok(LogTailAdmission::ReplayIncomplete)) => {
-                            "log-tail attachment refused: replay incomplete".into()
-                        }
-                        Ok(Ok(LogTailAdmission::InvalidRequest)) => {
-                            "log-tail attachment refused: invalid request".into()
-                        }
-                        Ok(Err(reason)) => {
-                            format!("log-tail attachment outcome unknown: {}", reason.as_str())
-                        }
-                        Err(error) => format!("log-tail attachment not submitted: {error}"),
-                    };
-                    return Err(mlua::Error::runtime(message));
-                }
-                // Registered while the boot snapshot is delivered: every row
-                // of the snapshot precedes it, and it catches up like above.
-                Some(SubscriptionPhase::SnapshotEnd(through)) => return Ok(*through),
-                Some(SubscriptionPhase::Snapshot) => {
-                    return Err(mlua::Error::runtime(
-                        "log-tail attachment not submitted: snapshot delivery incomplete",
-                    ))
-                }
-                None => {} // init.lua, before boot-ready
-            }
-            let (reply, result) = oneshot::channel();
-            submit_boot(
-                &tail,
-                &tail_next,
-                "log-tail attachment",
-                BootReply::LogTail(reply),
-                |id| Ok(LogTailRequest { request_id: id }.encode()),
-            )?;
-            result.blocking_recv().map_err(|_| {
-                mlua::Error::runtime(
-                    "log-tail attachment outcome unknown: no matching boot receipt",
-                )
-            })
-        })?;
         install_boot_plugins(&lua, &nefor, move |name, command, terminal| {
             let (reply, result) = oneshot::channel();
             submit_boot(
@@ -428,6 +358,53 @@ fn run_owner(
     } else {
         None
     };
+    let request = {
+        let boot = boot_append.clone();
+        let live = Arc::clone(&append);
+        move |lua: &Lua, body: BusCommandBody| {
+            if let Some((requests, next)) = boot
+                .as_ref()
+                .filter(|_| lua.app_data_ref::<SubscriptionPhase>().is_none())
+            {
+                let (reply, result) = oneshot::channel();
+                submit_boot(
+                    requests,
+                    next,
+                    "bus command",
+                    BootReply::Bus(body.operation(), reply),
+                    |id| Ok(body.encode(id)),
+                )?;
+                return result
+                    .blocking_recv()
+                    .map_err(|_| mlua::Error::runtime("bus outcome unknown: disconnected"));
+            }
+            match live.bus_blocking(body) {
+                Ok(Ok(through)) => Ok(through),
+                Ok(Err(reason)) => Err(mlua::Error::runtime(format!(
+                    "bus outcome unknown: {}",
+                    reason.as_str()
+                ))),
+                Err(error) => Err(mlua::Error::runtime(format!(
+                    "bus command not submitted: {error}"
+                ))),
+            }
+        }
+    };
+    if matches!(&source, Source::Config { .. }) {
+        let request = request.clone();
+        install_bus_with_attachment(&lua, &nefor, Arc::clone(&subscriptions), move |lua| {
+            request(lua, BusCommandBody::Publish(Vec::new()))
+        })?;
+    }
+    let publish = {
+        let request = request.clone();
+        move |lua: &Lua, rows| {
+            let through = request(lua, BusCommandBody::Publish(rows))?;
+            record_append(lua, through);
+            Ok(through)
+        }
+    };
+    install_publish(&lua, &engine, publish.clone())?;
     if matches!(&source, Source::Config { .. }) {
         let boot = boot_append.clone();
         let live = Arc::clone(&append);
@@ -467,64 +444,26 @@ fn run_owner(
     }
     install_check_frame(&lua, &engine)?;
     install_check_ncp_envelope(&lua, &engine)?;
-    let raw = Arc::clone(&append);
+    let send = publish.clone();
     install_send(&lua, &engine, move |lua, target, payload| {
-        // Preflight native limits before JSON encoding; the broker still
-        // validates and commits at the same point as embedded send.
         let payload = match admit_frame(payload) {
             Ok(payload) => payload,
             Err(error) => return Ok(Err(error)),
         };
         let target = match target {
             SendTarget::Broadcast => None,
-            SendTarget::Targeted(name) => Some(name.as_str().to_owned()),
+            SendTarget::Targeted(name) => Some(name),
         };
-        let outcome = if log_is_live(lua) {
-            raw.raw_append_blocking(payload, target, None)
-        } else if let Some((requests, next)) = boot_append
-            .as_ref()
-            .filter(|_| lua.app_data_ref::<SubscriptionPhase>().is_none())
-        {
-            let (reply, result) = oneshot::channel();
-            submit_boot(
-                requests,
-                next,
-                "append",
-                BootReply::RawAppend(reply),
-                |id| {
-                    encode_request(
-                        id.get(),
-                        AppendOperation::Raw(RawAppend { payload, target }),
-                    )
-                },
-            )?;
-            Ok(result.blocking_recv().map_err(|_| {
-                mlua::Error::runtime("append admission unknown: no matching boot receipt")
-            })?)
-        } else {
-            return Err(mlua::Error::runtime(
-                "append not submitted: ordered log is not live",
-            ));
-        };
-        match outcome {
-            Ok(AppendOutcome::Appended(position)) => record_append(lua, position).map(Ok),
-            Ok(AppendOutcome::RawRejected(error)) => Ok(Err(error)),
-            Ok(
-                AppendOutcome::ActionRecorded(_)
-                | AppendOutcome::DrainReceiptConsumed
-                | AppendOutcome::Forwarded,
-            ) => Err(mlua::Error::runtime("unexpected action receipt")),
-            Ok(AppendOutcome::Unknown(reason)) => Err(mlua::Error::runtime(format!(
-                "append admission unknown: {}",
-                reason.as_str()
-            ))),
-            Ok(AppendOutcome::Rejected(reason)) => {
-                Err(mlua::Error::runtime(format!("append rejected: {reason}")))
-            }
-            Err(error) => Err(mlua::Error::runtime(format!(
-                "append not submitted: {error}"
-            ))),
-        }
+        send(
+            lua,
+            vec![LogEntry {
+                ts: Timestamp::now().to_iso8601(),
+                origin: Origin::Step,
+                target,
+                payload,
+            }],
+        )
+        .map(Ok)
     })?;
     let private_sessions_role = matches!(
         source,
@@ -725,43 +664,7 @@ fn run_owner(
             move |lua, target, payloads| submit(lua, target, DirectedDelivery::Batch { payloads }),
         )?;
     }
-    let executor = lua.create_table()?;
-    let ordinary_append = Arc::clone(&append);
-    executor.set(
-        "append",
-        lua.create_function(move |lua, event: Table| {
-            if !log_is_live(lua) {
-                return Ok((
-                    None,
-                    Some("not_submitted"),
-                    Some("ordered log is not live".into()),
-                ));
-            }
-            let event = lua.from_value::<Map<String, Value>>(mlua::Value::Table(event))?;
-            match ordinary_append.append_blocking(event, None) {
-                Ok(AppendOutcome::Appended(position)) => {
-                    record_append(lua, position)?;
-                    Ok((Some(position.get()), None, None))
-                }
-                Ok(AppendOutcome::Rejected(reason)) => Ok((None, Some("rejected"), Some(reason))),
-                Ok(AppendOutcome::Unknown(reason)) => {
-                    Ok((None, Some("unknown"), Some(reason.as_str().into())))
-                }
-                Ok(
-                    AppendOutcome::ActionRecorded(_)
-                    | AppendOutcome::DrainReceiptConsumed
-                    | AppendOutcome::Forwarded,
-                ) => Err(mlua::Error::runtime("unexpected action receipt")),
-                Ok(AppendOutcome::RawRejected(error)) => {
-                    Ok((None, Some("rejected"), Some(error.to_string())))
-                }
-                Err(error) => Ok((None, Some("not_submitted"), Some(error.to_string()))),
-            }
-        })?,
-    )?;
-    nefor.set("executor", executor)?;
     lua.globals().set("nefor", nefor.clone())?;
-
     let (callback, ingress) = match source {
         Source::Callback { name, source } => (
             Dispatch::Frame(lua.load(source).set_name(name).eval()?),
@@ -787,8 +690,13 @@ fn run_owner(
             )
         }
     };
+    let through = request(&lua, BusCommandBody::ReadFrom(NonZeroUsize::MIN))?;
+    lua.set_app_data(if through == 0 {
+        SubscriptionPhase::Live
+    } else {
+        SubscriptionPhase::CatchingUp(through)
+    });
     if let Some(ready) = ready {
-        lua.set_app_data(SubscriptionPhase::Snapshot);
         if ready.send(()).is_err() {
             return Ok(None);
         }
@@ -1003,9 +911,7 @@ fn run_owner(
                         || request_id != expected
                         || consumed_through != after
                         || fold_pending(&lua, &callback, rows.len())
-                        || !lua
-                            .app_data_ref::<ReplayCursor>()
-                            .is_some_and(|cursor| cursor.at_live_tail(through))
+                        || !(log_is_live(&lua) && rows.len() == through)
                         || Instant::now() >= deadline
                     {
                         return Err(mlua::Error::runtime(
@@ -1042,9 +948,7 @@ fn run_owner(
                     };
                     // The engine appends the row verbatim; anything else is not ours.
                     if !range.rows.last().is_some_and(|stored| {
-                        !stored.entry.historical
-                            && stored.entry.target.is_none()
-                            && stored.entry.payload == row
+                        stored.entry.target.is_none() && stored.entry.payload == row
                     }) {
                         return Err(mlua::Error::runtime(
                             "session_end receipt does not match the authored row",
@@ -1071,9 +975,7 @@ fn run_owner(
                 } => {
                     if drain_finalization_selected(&action_recorder)?
                         || request_id != expected
-                        || !lua
-                            .app_data_ref::<ReplayCursor>()
-                            .is_some_and(|cursor| cursor.at_live_tail(through))
+                        || !(log_is_live(&lua) && rows.len() == through)
                     {
                         return Err(mlua::Error::runtime(
                             "action drain ended outside the shutdown log prefix",
@@ -1088,10 +990,7 @@ fn run_owner(
             .as_ref()
             .and_then(|hooks| PeerInput::decode(&wire).map(|input| (hooks, input)))
         {
-            if !lua
-                .app_data_ref::<ReplayCursor>()
-                .is_some_and(|cursor| cursor.at_live_tail(input.through))
-            {
+            if !(log_is_live(&lua) && rows.len() == input.through) {
                 return Err(mlua::Error::runtime(
                     "peer input does not match the live log tail",
                 ));
@@ -1108,63 +1007,43 @@ fn run_owner(
             }
             continue;
         }
-        let frame = LogFrame::decode(&wire);
-        let valid = lua
-            .app_data_mut::<ReplayCursor>()
-            .is_some_and(|mut cursor| cursor.observe(frame.as_ref()));
-        if !valid {
-            return Err(mlua::Error::runtime("ordered executor log is invalid"));
+        let frame = serde_json::from_str::<BusFrame>(&wire)
+            .map_err(|_| mlua::Error::runtime("ordered executor log is invalid"))?;
+        let BusFrame::Entry { position, row } = &frame else {
+            return Err(mlua::Error::runtime("expected an ordered bus entry"));
+        };
+        if position.get() != rows.len() + 1 {
+            return Err(mlua::Error::runtime("ordered executor log has a gap"));
         }
-        match (&callback, frame) {
-            (Dispatch::Frame(callback), frame) => {
+        match &callback {
+            Dispatch::Frame(callback) => {
+                rows.push(row.clone());
                 if callback.call::<bool>(lua.to_value(&frame)?)? {
                     break;
                 }
             }
-            (Dispatch::Log { callback, log }, Some(frame)) => {
-                let snapshot_end = match frame {
-                    LogFrame::Historical {
-                        position,
-                        seeded,
-                        mut row,
-                    } => {
-                        row.historical = seeded;
-                        log.set(position.get(), log_entry_to_lua_table(&lua, &row)?)?;
-                        rows.push(row);
-                        continue;
-                    }
-                    LogFrame::SnapshotEnd { through } => {
-                        if !subscriptions
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .attachments_within(through)
-                        {
-                            return Err(mlua::Error::runtime(
-                                "ordered snapshot ends before attachment",
-                            ));
-                        }
-                        lua.set_app_data(SubscriptionPhase::SnapshotEnd(through));
-                        true
-                    }
-                    LogFrame::Live { position, row } => {
-                        log.set(position.get(), log_entry_to_lua_table(&lua, &row)?)?;
-                        rows.push(row);
-                        false
-                    }
+            Dispatch::Log { callback, log } => {
+                let view = log_entry_to_lua_table(&lua, row)?;
+                if super::bindings::bus::is_resumed(&lua, position.get())? {
+                    view.set("historical", true)?;
+                }
+                log.set(position.get(), view)?;
+                rows.push(row.clone());
+                let catching_up = match lua.app_data_ref::<SubscriptionPhase>().as_deref() {
+                    Some(SubscriptionPhase::CatchingUp(through)) => rows.len() < *through,
+                    _ => false,
                 };
-                if !rows.is_empty() {
-                    if let Err(error) = callback.call::<()>(log.clone()) {
-                        tracing::error!(%error, "detached dispatch invocation failed");
-                    }
-                    dispatch_subscriptions(&lua, &subscriptions, rows.len(), |range| {
-                        (&rows[range]).into()
-                    });
+                if catching_up {
+                    continue;
                 }
-                if snapshot_end {
-                    lua.set_app_data(SubscriptionPhase::Live);
+                lua.set_app_data(SubscriptionPhase::Live);
+                if let Err(error) = callback.call::<()>(log.clone()) {
+                    tracing::error!(%error, "detached dispatch invocation failed");
                 }
+                dispatch_subscriptions(&lua, &subscriptions, rows.len(), |range| {
+                    (&rows[range]).into()
+                });
             }
-            (Dispatch::Log { .. }, None) => {}
         }
     }
     Ok(None)
@@ -1395,9 +1274,7 @@ impl PluginHooks {
 }
 
 enum SubscriptionPhase {
-    Snapshot,
-    /// The snapshot through this position is being delivered.
-    SnapshotEnd(usize),
+    CatchingUp(usize),
     Live,
 }
 
@@ -1457,13 +1334,10 @@ enum Dispatch {
 #[derive(Default)]
 struct OwnAppendFrontier(usize);
 
-fn record_append(lua: &Lua, position: NonZeroU64) -> mlua::Result<usize> {
-    let position = usize::try_from(position.get())
-        .map_err(|_| mlua::Error::runtime("append admission unknown: invalid position"))?;
+fn record_append(lua: &Lua, position: usize) {
     if let Some(mut frontier) = lua.app_data_mut::<OwnAppendFrontier>() {
         frontier.0 = frontier.0.max(position);
     }
-    Ok(position)
 }
 
 fn fold_pending(lua: &Lua, dispatch: &Dispatch, folded: usize) -> bool {
@@ -1474,75 +1348,15 @@ fn fold_pending(lua: &Lua, dispatch: &Dispatch, folded: usize) -> bool {
 }
 
 fn log_is_live(lua: &Lua) -> bool {
-    lua.app_data_ref::<ReplayCursor>()
-        .is_some_and(|cursor| cursor.is_live())
+    matches!(
+        lua.app_data_ref::<SubscriptionPhase>().as_deref(),
+        Some(SubscriptionPhase::Live)
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn owner_folds_buffered_frames_after_transport_eof() {
-        let scratch = tempfile::tempdir().unwrap();
-        let observed = scratch.path().join("observed");
-        let mut frames = LogFrame::SnapshotEnd { through: 0 }.encode();
-        for (position, payload) in [(1, "first"), (2, "second")] {
-            let row = serde_json::from_value(serde_json::json!({
-                "ts": "2026-12-02T00:00:00Z", "origin": "fixture", "payload": payload,
-            }))
-            .unwrap();
-            frames.push_str(
-                &LogFrame::Live {
-                    position: std::num::NonZeroUsize::new(position).unwrap(),
-                    row,
-                }
-                .encode(),
-            );
-        }
-        let (driver, client, mut deliveries) = ExecutorStdio::new(
-            Box::pin(std::io::Cursor::new(frames.into_bytes())),
-            Box::pin(tokio::io::sink()),
-        );
-        // Force EOF before the Lua owner can take even the first frame.
-        driver.run().await;
-        assert!(deliveries.is_closed());
-        let source = Source::Callback {
-            name: "buffered-eof".into(),
-            source: format!(
-                r#"return function(frame)
-                if frame.phase == "live" then
-                    local out = assert(io.open({:?}, "a"))
-                    out:write(frame.row.payload, "\n")
-                    out:close()
-                end
-                return false
-            end"#,
-                observed.to_str().unwrap()
-            ),
-        };
-        let config = ExecutorConfig {
-            data_dir: DataDir::new(scratch.path().into()),
-            engine_executable: std::env::current_exe().unwrap(),
-            shutdown_grace: Duration::from_secs(1),
-        };
-        assert!(tokio::task::spawn_blocking(move || run_owner(
-            source,
-            config,
-            client,
-            &mut deliveries,
-            None,
-            &RuntimeProcessRegistry::default(),
-        )
-        .map(|result| result.is_none()))
-        .await
-        .unwrap()
-        .unwrap());
-        assert_eq!(
-            std::fs::read_to_string(observed).unwrap(),
-            "first\nsecond\n"
-        );
-    }
 
     #[test]
     fn deferred_turn_observes_shutdown_before_polling_input() -> mlua::Result<()> {

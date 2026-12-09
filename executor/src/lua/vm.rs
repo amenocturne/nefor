@@ -790,7 +790,6 @@ mod tests {
         h.cache_dispatch().expect("cache ok");
         let current: Vec<LogEntry> = (0..3)
             .map(|i| LogEntry {
-                historical: false,
                 ts: ts().to_iso8601(),
                 origin: Origin::Plugin(plugin("mock-plugin")),
                 target: None,
@@ -848,7 +847,6 @@ mod tests {
         .unwrap();
         h.cache_dispatch().expect("cache ok");
         let entry = LogEntry {
-            historical: false,
             ts: ts().to_iso8601(),
             origin: Origin::Step,
             target: Some(plugin("mock-plugin")),
@@ -867,7 +865,6 @@ mod tests {
 
     fn entry(payload: &str) -> LogEntry {
         LogEntry {
-            historical: false,
             ts: ts().to_iso8601(),
             origin: Origin::Plugin(plugin("p")),
             target: None,

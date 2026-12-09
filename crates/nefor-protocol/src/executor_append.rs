@@ -10,33 +10,17 @@ use crate::event_log::{LogEntry, Origin};
 use crate::executor_delivery::{ActionSettlement, ACTION_SETTLE};
 use crate::frame::{admit_frame, AdmissionError};
 
-pub const EXECUTOR_APPEND: &str = "engine.executor.append";
 pub const EXECUTOR_APPEND_OUTCOME: &str = "engine.executor.append_outcome";
-
-pub enum AppendOperation {
-    Event(Map<String, Value>),
-    Raw(RawAppend),
-    ActionSettlement(ActionSettlement),
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RawAppend {
-    pub payload: String,
-    pub target: Option<String>,
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AppendOutcome {
     /// A one-based position in the broker's in-memory log, not a dispatch or
     /// persistence acknowledgement.
-    Appended(NonZeroU64),
     ActionRecorded(DrainRange),
     DrainReceiptConsumed,
     /// A captured reply's payload was delivered to its watch, not recorded.
     Forwarded,
     Rejected(String),
-    RawRejected(AdmissionError),
     Unknown(UnknownReason),
 }
 
@@ -96,7 +80,7 @@ impl DrainRange {
 }
 
 pub fn is_process_fact(row: &LogEntry) -> bool {
-    !row.historical && row.target.is_none() && row.origin == Origin::Plugin(PluginName::engine())
+    row.target.is_none() && row.origin == Origin::Plugin(PluginName::engine())
         && Envelope::parse_line(&row.payload).is_ok_and(|env| {
             env.from == PluginName::engine() && matches!(env.body, Body::Event(body)
                 if body.get("kind").and_then(Value::as_str) == Some("engine.plugin_process_terminated"))
@@ -118,60 +102,40 @@ impl UnknownReason {
     }
 }
 
-pub fn encode_request(id: u64, operation: AppendOperation) -> Result<String, AdmissionError> {
-    let mut body = Map::from_iter([
-        ("kind".into(), EXECUTOR_APPEND.into()),
-        ("request_id".into(), id.into()),
+pub fn encode_settlement(
+    id: NonZeroU64,
+    settlement: ActionSettlement,
+) -> Result<String, AdmissionError> {
+    let body = Map::from_iter([
+        ("kind".into(), ACTION_SETTLE.into()),
+        ("request_id".into(), id.get().into()),
+        ("settlement".into(), serde_json::json!(settlement)),
     ]);
-    let raw = match operation {
-        AppendOperation::Event(event) => {
-            body.insert("event".into(), Value::Object(event));
-            false
-        }
-        AppendOperation::Raw(send) => {
-            body.insert("raw".into(), serde_json::json!(send));
-            true
-        }
-        AppendOperation::ActionSettlement(settlement) => {
-            body.insert("kind".into(), ACTION_SETTLE.into());
-            body.insert("settlement".into(), serde_json::json!(settlement));
-            false
-        }
-    };
-    let encoded = PluginOutgoing::event(body).to_line();
-    if raw {
-        Ok(encoded + "\n")
-    } else {
-        let mut line = admit_frame(encoded)?;
-        line.push('\n');
-        Ok(line)
-    }
+    let mut line = admit_frame(PluginOutgoing::event(body).to_line())?;
+    line.push('\n');
+    Ok(line)
 }
 
-pub fn decode_receipt(line: &str, id: u64, raw: bool) -> Option<AppendOutcome> {
-    decode_outcome(line, id, raw, false)
-}
-
-pub fn decode_outcome(line: &str, id: u64, raw: bool, action: bool) -> Option<AppendOutcome> {
+pub fn decode_settlement(line: &str, id: NonZeroU64) -> Option<AppendOutcome> {
     let envelope = Envelope::parse_line(line).ok()?;
     let Body::Event(body) = envelope.body else {
         return None;
     };
     if envelope.from != PluginName::engine()
-        || body.get("request_id")?.as_u64()? != id
+        || body.get("request_id")?.as_u64()? != id.get()
         || body.len() != 3
         || body.get("kind")?.as_str()? != EXECUTOR_APPEND_OUTCOME
     {
         return None;
     }
     let outcome = body.get("outcome")?.as_object()?;
-    if action && outcome.len() == 1 && outcome.get("kind")?.as_str()? == "drain_receipt_consumed" {
+    if outcome.len() == 1 && outcome.get("kind")?.as_str()? == "drain_receipt_consumed" {
         return Some(AppendOutcome::DrainReceiptConsumed);
     }
-    if action && outcome.len() == 1 && outcome.get("kind")?.as_str()? == "forwarded" {
+    if outcome.len() == 1 && outcome.get("kind")?.as_str()? == "forwarded" {
         return Some(AppendOutcome::Forwarded);
     }
-    if action && outcome.len() == 2 && outcome.get("kind")?.as_str()? == "action_recorded" {
+    if outcome.len() == 2 && outcome.get("kind")?.as_str()? == "action_recorded" {
         let range = serde_json::from_value(outcome.get("range")?.clone()).ok()?;
         return Some(AppendOutcome::ActionRecorded(range));
     }
@@ -179,18 +143,6 @@ pub fn decode_outcome(line: &str, id: u64, raw: bool, action: bool) -> Option<Ap
         return None;
     }
     match outcome.get("kind")?.as_str()? {
-        "appended" if !action => {
-            NonZeroU64::new(outcome.get("position")?.as_u64()?).map(AppendOutcome::Appended)
-        }
-        "raw_rejected" if raw => {
-            let error = serde_json::from_value(outcome.get("error")?.clone()).ok()?;
-            match error {
-                AdmissionError::InvalidFraming | AdmissionError::FrameTooLarge { .. } => {
-                    Some(AppendOutcome::RawRejected(error))
-                }
-                _ => None,
-            }
-        }
         "rejected" => Some(AppendOutcome::Rejected(
             outcome.get("reason")?.as_str()?.to_owned(),
         )),

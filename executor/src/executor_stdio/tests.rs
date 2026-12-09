@@ -1,4 +1,3 @@
-use std::num::NonZeroU64;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -13,15 +12,20 @@ const FIRST: &str = r#"{"type":"event","from":"worker","ts":"2026-12-02T00:00:00
 const SECOND: &str = r#"{"type":"event","from":"worker","ts":"2026-12-02T00:00:00Z","body":{"kind":"fixture.other"}}"#;
 const THIRD: &str = r#"{"type":"event","from":"worker","ts":"2026-12-02T00:00:00Z","body":{"kind":"fixture.later"}}"#;
 
-fn effect() -> Map<String, Value> {
-    Map::from_iter([("kind".into(), "fixture.effect".into())])
+fn effect() -> Vec<LogEntry> {
+    vec![serde_json::from_value(
+        json!({"ts":"2026-12-02T00:00:00Z", "origin":"step", "payload":"fixture.effect"}),
+    )
+    .unwrap()]
 }
 
 fn receipt(from: &str, id: u64) -> String {
-    json!({"type":"event", "ts":"2026-12-02T00:00:00Z", "from":from,
-        "body":{"kind":"engine.executor.append_outcome", "request_id":id,
-            "outcome":{"kind":"appended","position":4}}})
-    .to_string()
+    let op = if from == "engine" {
+        "published"
+    } else {
+        "reading"
+    };
+    json!({"op":op,"request_id":id,"through":4}).to_string()
 }
 // A controlled stdio endpoint: first read exactly one request, emit the
 // supplied delivery/receipt frames, optionally close stdout, then fail if
@@ -33,7 +37,7 @@ const ENDPOINT: &str = r#"
     if [ "$mode" = normal ]; then trailing="$1"; shift; fi
     IFS= read -r line || exit 91
     case "$line" in
-        *'"kind":"engine.executor.append"'*'"request_id":1'*) ;;
+        *'"op":"publish"'*'"request_id":1'*) ;;
         *) exit 92 ;;
     esac
     if [ "$mode" = truncated ]; then printf %s "$1";
@@ -49,7 +53,7 @@ async fn paired(
     replies: &[&str],
     budget: Duration,
     check_busy: bool,
-) -> (AppendOutcome, Vec<String>, StdioEnd) {
+) -> (Result<usize, UnknownReason>, Vec<String>, StdioEnd) {
     let mut child = Command::new("/bin/sh")
         .args(["-c", ENDPOINT, "append-fixture", mode])
         .args(replies)
@@ -66,7 +70,7 @@ async fn paired(
         let mut lines = Vec::new();
         let deadline = Instant::now() + budget;
         let outcome = {
-            let append = client.append(effect(), Some(deadline));
+            let append = client.publish(effect(), Some(deadline));
             tokio::pin!(append);
             if check_busy {
                 // The peer emits FIRST only after reading the submission and
@@ -79,7 +83,7 @@ async fn paired(
                 assert_eq!(line.as_deref(), Some(FIRST));
                 lines.extend(line);
                 assert!(matches!(
-                    client.append(effect(), Some(deadline)).await,
+                    client.publish(effect(), Some(deadline)).await,
                     Err(BeginError::Pending)
                 ));
             }
@@ -114,10 +118,7 @@ async fn owned_stdio_settles_receipt_apart_from_ordered_delivery() {
         false,
     )
     .await;
-    assert_eq!(
-        outcome,
-        AppendOutcome::Appended(NonZeroU64::new(4).unwrap())
-    );
+    assert_eq!(outcome, Ok(4));
     assert_eq!(deliveries, [FIRST, SECOND, THIRD]);
     assert!(matches!(end, StdioEnd::Read(ReaderEnd::Eof)));
 }
@@ -125,7 +126,7 @@ async fn owned_stdio_settles_receipt_apart_from_ordered_delivery() {
 #[tokio::test]
 async fn owned_stdio_quiet_peer_hits_deadline_without_retry() {
     let (outcome, deliveries, end) = paired("quiet", &[], Duration::from_secs(1), false).await;
-    assert_eq!(outcome, AppendOutcome::Unknown(UnknownReason::Deadline));
+    assert_eq!(outcome, Err(UnknownReason::Deadline));
     assert!(deliveries.is_empty());
     assert!(matches!(end, StdioEnd::Read(ReaderEnd::Eof)));
 }
@@ -140,7 +141,7 @@ async fn owned_stdio_delivers_while_receipt_missing_and_gates_second_request() {
         true,
     )
     .await;
-    assert_eq!(outcome, AppendOutcome::Unknown(UnknownReason::Deadline));
+    assert_eq!(outcome, Err(UnknownReason::Deadline));
     assert_eq!(deliveries, [FIRST, SECOND]);
     assert!(matches!(end, StdioEnd::Read(ReaderEnd::Eof)));
 }
@@ -149,7 +150,7 @@ async fn owned_stdio_delivers_while_receipt_missing_and_gates_second_request() {
 async fn owned_stdio_eof_without_receipt_is_unknown_without_retry() {
     let (outcome, deliveries, end) =
         paired("eof", &[FIRST, SECOND], Duration::from_secs(5), false).await;
-    assert_eq!(outcome, AppendOutcome::Unknown(UnknownReason::Disconnected));
+    assert_eq!(outcome, Err(UnknownReason::Disconnected));
     assert_eq!(deliveries, [FIRST, SECOND]);
     assert!(matches!(end, StdioEnd::Read(ReaderEnd::Eof)));
 }
@@ -163,7 +164,7 @@ async fn owned_stdio_eof_does_not_confirm_unterminated_receipt() {
         false,
     )
     .await;
-    assert_eq!(outcome, AppendOutcome::Unknown(UnknownReason::Disconnected));
+    assert_eq!(outcome, Err(UnknownReason::Disconnected));
     assert!(deliveries.is_empty());
     assert!(matches!(end, StdioEnd::Read(ReaderEnd::Eof)));
 }
@@ -175,13 +176,13 @@ async fn deadline_during_partial_write_retires_both_halves() {
     let (driver, client, _deliveries) = ExecutorStdio::new(Box::pin(reader), Box::pin(writer));
     let run_client = async {
         let outcome = client
-            .append(effect(), Some(Instant::now() + Duration::from_millis(100)))
+            .publish(effect(), Some(Instant::now() + Duration::from_millis(100)))
             .await
             .unwrap();
-        assert_eq!(outcome, AppendOutcome::Unknown(UnknownReason::Deadline));
+        assert_eq!(outcome, Err(UnknownReason::Deadline));
         assert!(matches!(
             client
-                .append(effect(), Some(Instant::now() + Duration::from_secs(5)))
+                .publish(effect(), Some(Instant::now() + Duration::from_secs(5)))
                 .await,
             Err(BeginError::Closed)
         ));
@@ -199,61 +200,8 @@ async fn deadline_during_partial_write_retires_both_halves() {
 }
 
 #[tokio::test]
-async fn boot_seed_requires_a_matching_engine_receipt_and_never_resends() {
-    use super::{drive_boot_request, BootReply, BootRequest, SeedOutcome, SeedReceipt};
-    use std::num::NonZeroU64;
-    use tokio::io::AsyncBufReadExt;
-
-    for (id, through, reply_from_engine) in [(2, 1, true), (1, 0, true), (1, 1, false)] {
-        let connection = ConnectionId::next();
-        let (driver, peer) = tokio::io::duplex(128);
-        let mut writer: BoxedWriter = Box::pin(driver);
-        let mut peer = tokio::io::BufReader::new(peer);
-        let (frames, mut rx) = mpsc::channel(1);
-        let (reply, result) = oneshot::channel();
-        let seed = BootRequest {
-            id: NonZeroU64::new(1).unwrap(),
-            line: "request\n".into(),
-            reply: BootReply::Seed { through: 1, reply },
-        };
-        let exchange = async {
-            let end = drive_boot_request(connection, seed, &mut writer, &mut rx).await;
-            drop(writer);
-            end
-        };
-        let observe = async {
-            let mut line = String::new();
-            peer.read_line(&mut line).await.unwrap();
-            assert_eq!(line, "request\n");
-            let receipt = SeedReceipt {
-                request_id: NonZeroU64::new(id).unwrap(),
-                outcome: SeedOutcome::Seeded { through },
-            }
-            .encode();
-            let receipt = if reply_from_engine {
-                receipt
-            } else {
-                receipt.replace("\"from\":\"engine\"", "\"from\":\"mock\"")
-            };
-            frames
-                .send((connection, ConnectionInbound::Line(receipt)))
-                .await
-                .unwrap();
-            line.clear();
-            assert_eq!(peer.read_line(&mut line).await.unwrap(), 0);
-        };
-        let (end, ()) = tokio::join!(exchange, observe);
-        assert!(matches!(end, Err(StdioEnd::BootProtocol)));
-        assert!(result.await.is_err());
-    }
-}
-
-#[tokio::test]
 async fn boot_registration_receipt_requires_id_origin_and_operation() {
-    use super::{
-        drive_boot_request, BootReply, BootRequest, RegisterOutcome, RegisterReceipt, SeedOutcome,
-        SeedReceipt,
-    };
+    use super::{drive_boot_request, BootReply, BootRequest, RegisterOutcome, RegisterReceipt};
     use std::num::NonZeroU64;
     use tokio::io::AsyncBufReadExt;
 
@@ -275,11 +223,7 @@ async fn boot_registration_receipt_requires_id_origin_and_operation() {
             false,
         ),
         (
-            SeedReceipt {
-                request_id: id,
-                outcome: SeedOutcome::Unavailable,
-            }
-            .encode(),
+            r#"{"op":"published","request_id":1,"through":4}"#.into(),
             false,
         ),
     ] {
@@ -367,19 +311,14 @@ async fn classification_does_not_occupy_the_ordinary_writer_and_cancel_is_correl
             .send((connection, ConnectionInbound::Line(FIRST.into())))
             .await
             .unwrap();
-        let append = client
-            .submit(AppendOperation::Event(effect()), Some(expires))
-            .unwrap();
+        let append = client.submit_for_fixture(effect(), Some(expires)).unwrap();
         let line = lines.next_line().await.unwrap().unwrap();
-        assert!(line.contains("engine.executor.append"));
+        assert!(line.contains("publish"));
         send_frames
-            .send((connection, ConnectionInbound::Line(receipt("engine", 1))))
+            .send((connection, ConnectionInbound::Line(receipt("engine", 2))))
             .await
             .unwrap();
-        assert!(matches!(
-            append.await.unwrap(),
-            Ok(AppendOutcome::Appended { .. })
-        ));
+        assert!(matches!(append.await.unwrap(), Ok(Ok(4))));
         assert_eq!(delivered.recv().await.as_deref(), Some(FIRST));
         assert!(matches!(
             reply.try_recv(),
@@ -389,7 +328,7 @@ async fn classification_does_not_occupy_the_ordinary_writer_and_cancel_is_correl
         let line: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(
             line["body"],
-            json!({"kind": classify::CANCEL, "request_id":2, "classification_id":1})
+            json!({"kind": classify::CANCEL, "request_id":3, "classification_id":1})
         );
         assert_eq!(
             reply.await.unwrap(),
@@ -448,21 +387,15 @@ async fn a_stalled_consumer_loses_no_frame_and_replies_still_settle() {
         // settles: receipts are matched by the driver, not queued behind
         // the frames waiting for the owner.
         let append = client
-            .submit(
-                AppendOperation::Event(effect()),
-                Some(Instant::now() + Duration::from_secs(5)),
-            )
+            .submit_for_fixture(effect(), Some(Instant::now() + Duration::from_secs(5)))
             .unwrap();
         let line = lines.next_line().await.unwrap().unwrap();
-        assert!(line.contains("engine.executor.append"));
+        assert!(line.contains("publish"));
         send_frames
             .send((connection, ConnectionInbound::Line(receipt("engine", 1))))
             .await
             .unwrap();
-        assert!(matches!(
-            append.await.unwrap(),
-            Ok(AppendOutcome::Appended { .. })
-        ));
+        assert!(matches!(append.await.unwrap(), Ok(Ok(4))));
         for _ in 0..FRAMES {
             assert_eq!(delivered.recv().await.as_deref(), Some(FIRST));
         }

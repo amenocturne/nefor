@@ -44,9 +44,6 @@ pub fn log_entry_to_lua_table_with(
         None => tbl.set("target", Value::Nil)?,
     }
     tbl.set("payload", payload)?;
-    if e.historical {
-        tbl.set("historical", true)?;
-    }
     Ok(tbl)
 }
 
@@ -67,7 +64,6 @@ mod tests {
     fn log_entry_to_lua_table_origin_and_target() {
         let l = lua();
         let entry = LogEntry {
-            historical: false,
             ts: ts().to_iso8601(),
             origin: Origin::Plugin(PluginName::new("mock-plugin").unwrap()),
             target: Some(PluginName::new("nefor-tui").unwrap()),
@@ -88,7 +84,6 @@ mod tests {
     fn log_entry_step_origin_serializes_as_step() {
         let l = lua();
         let entry = LogEntry {
-            historical: false,
             ts: ts().to_iso8601(),
             origin: Origin::Step,
             target: None,

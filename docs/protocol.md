@@ -51,16 +51,23 @@ Rust SDK producers use `nefor_plugin_sdk::checked_send(&sender, message).await`,
 
 `nefor.bus.on_entry(handler)` has the same cursor and attachment semantics but visits every raw log entry in order, even when there is no decodable `body.kind`. It shares the subscription order with `on_event`; neither subscription changes routing to peers.
 
-A config can call `nefor.engine.seed_log(rows)` before its first publication.
-It accepts an ordered array of existing `{ts, origin, target?, payload}` rows
-all at once, or rejects the batch without publishing it. It does not stamp,
-route to subprocesses, or parse payloads. The executor sends the whole seed
-as one JSON line on its private pipe, which has no fixed per-line byte limit.
-The ordinary peer limit still applies to ordinary frames. `nefor.bus.on_fold(handler)` visits
-this prefix and the live tail through the same ordered cursor, including on
-late attachment. Imported entries have `entry.historical == true` in Lua;
-this metadata is not part of the recorded row and is independent of
-`before_attachment`. Fold handlers must not run effects for historical rows.
+`nefor.engine.publish(batch)` appends an ordered array of `{ts, origin, target?, payload}`
+rows and returns the last position in the in-memory log. An empty batch returns
+its current tail (zero for an empty log) without appending. The engine does not
+stamp these rows, parse their payloads, or deliver them to subprocesses. If
+stdio closes before the reply, publication is unknown; do not retry blindly.
+
+The executor uses the same command-framed `publish` and `read_from` operations
+as other bus clients. `read_from` opens a one-based inclusive read; catch-up and
+later writes both arrive as positioned `entry` frames. A publish result confirms
+in-memory admission, not consumption or journal persistence.
+
+A resuming config publishes saved rows before enabling live producers and calls
+`nefor.bus.set_resumed_predicate(fn)` with a function that classifies one-based
+positions. Only Lua views get `entry.historical == true`; it is not a recorded
+field and is independent of `before_attachment`. `nefor.bus.on_fold(handler)`
+visits resumed and live rows in order, even on late attachment. Fold handlers
+must not run effects for resumed rows.
 Pass `true` as the second argument to `on_fold` to receive
 `handler(entry, before_attachment, index)`, where `index` is the same
 one-based position as in `dispatch`'s log table. It is not a field of `entry`.

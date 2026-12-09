@@ -29,14 +29,8 @@ use crate::ncp::runner::{self, ExecutorIo};
 use crate::ncp::transport::{ExitOutcome, Transport};
 use crate::ncp::{spawn_plugin, BrokerError, PluginSpec, TerminalMode};
 use nefor_protocol::event_log::{LogEntry, Origin};
-use nefor_protocol::executor_append::{
-    AppendOperation, RawAppend, EXECUTOR_APPEND, EXECUTOR_APPEND_OUTCOME,
-};
-use nefor_protocol::executor_boot::{
-    self, LogTailReceipt, LogTailRequest, RegisterOutcome, RegisterReceipt, RegisterRequest,
-    SeedOutcome, SeedReceipt, SeedRequest, BOOT_ACCEPTED, BOOT_READY, REGISTER_OUTCOME,
-    REGISTER_PEER, SEED_LOG, SEED_OUTCOME,
-};
+use nefor_protocol::executor_append::EXECUTOR_APPEND_OUTCOME;
+use nefor_protocol::executor_boot::{self, RegisterOutcome, RegisterReceipt, RegisterRequest};
 use nefor_protocol::executor_delivery::{
     peer_event_body, ActionDrainFrame, ActionSettlement, DeliveryAdmission, DeliveryRequest,
     DeliveryResponse, DirectedDelivery, DrainSubject, SettlementId, SettlementScope, ACTION_SETTLE,
@@ -44,7 +38,7 @@ use nefor_protocol::executor_delivery::{
 };
 use nefor_protocol::executor_lag::{LagStep, LagWatch};
 use nefor_protocol::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS};
-use nefor_protocol::executor_replay::{LogFrame, PeerInput, EXECUTOR_LOG};
+use nefor_protocol::executor_replay::PeerInput;
 use nefor_protocol::executor_shutdown::{self, ShutdownAdmission, ShutdownResponse};
 use nefor_protocol::frame::{admit_frame, AdmissionError};
 use nefor_protocol::frame::{ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd};
@@ -57,7 +51,6 @@ pub struct BrokerShared {
     /// (`Origin::Plugin`) and outbound (`Origin::Step`), in routing order.
     /// The detached executor reads ordered ranges to drive Lua dispatch.
     pub event_log: Vec<LogEntry>,
-    replay_declared: bool,
     /// Unbounded sender onto each connected plugin's writer queue, keyed by
     /// plugin name. Populated by [`Broker::attach_transport`] and cleared
     /// when the connection tears down.
@@ -159,7 +152,6 @@ impl BrokerShared {
     pub fn new() -> Self {
         Self {
             event_log: Vec::new(),
-            replay_declared: false,
             conns: HashMap::new(),
             shutdown_request: None,
         }
@@ -220,14 +212,6 @@ fn register_boot_peer(
                 "plugin registration refused".into()
             }
         })
-}
-
-fn seed_empty_log(log: &mut Vec<LogEntry>, entries: Vec<LogEntry>) -> bool {
-    if !log.is_empty() {
-        return false;
-    }
-    *log = entries;
-    true
 }
 
 impl BrokerOps {
@@ -314,7 +298,6 @@ fn append_step(
     let payload = admit_frame(payload)?;
     let mut guard = lock_shared(shared);
     guard.event_log.push(LogEntry {
-        historical: false,
         ts: ts.to_iso8601(),
         origin: Origin::Step,
         target,
@@ -345,7 +328,56 @@ type BusWrite = BoxFuture<'static, (ConnectionId, bool)>;
 struct BusPeer {
     writer: mpsc::UnboundedSender<ConnectionOutbound>,
     next: Option<NonZeroUsize>,
-    writing: bool,
+    writing: Option<Instant>,
+}
+
+impl BusPeer {
+    fn send_tracked(
+        &mut self,
+        id: ConnectionId,
+        line: String,
+        writes: &mut FuturesUnordered<BusWrite>,
+    ) -> bool {
+        let (credit, flushed) = oneshot::channel();
+        if self
+            .writer
+            .send(ConnectionOutbound::SendTracked(line, credit))
+            .is_err()
+        {
+            self.next = None;
+            return false;
+        }
+        self.writing = Some(Instant::now());
+        writes.push(Box::pin(async move { (id, flushed.await.is_ok()) }));
+        true
+    }
+
+    fn pump_entry(
+        &mut self,
+        id: ConnectionId,
+        log: &[LogEntry],
+        writes: &mut FuturesUnordered<BusWrite>,
+    ) {
+        if self.writing.is_some() {
+            return;
+        }
+        let Some(position) = self.next else {
+            return;
+        };
+        let Some(row) = log.get(position.get() - 1) else {
+            return;
+        };
+        if let Some(line) = encode_bus_frame(&BusFrame::Entry {
+            position,
+            row: row.clone(),
+        }) {
+            if self.send_tracked(id, line, writes) {
+                self.next = position.get().checked_add(1).and_then(NonZeroUsize::new);
+            }
+        } else {
+            self.next = None;
+        }
+    }
 }
 
 /// Per-connection bookkeeping the broker keeps outside the shared state
@@ -410,16 +442,6 @@ pub struct Broker {
     abnormal_exits: Arc<std::sync::Mutex<Vec<(String, &'static str)>>>,
 }
 
-fn raw_append_outcome(shared: &Mutex<BrokerShared>, raw: RawAppend, ts: &Timestamp) -> Value {
-    match raw.target.map(PluginName::new).transpose() {
-        Ok(target) => match append_step(shared, target, raw.payload, ts) {
-            Ok(position) => json!({"kind": "appended", "position": position}),
-            Err(error) => json!({"kind": "raw_rejected", "error": error}),
-        },
-        Err(_) => json!({"kind": "rejected", "reason": "invalid_request"}),
-    }
-}
-
 fn append_receipt(id: NonZeroU64, ts: Timestamp, outcome: Value) -> String {
     Envelope::event(
         PluginName::engine(),
@@ -444,42 +466,6 @@ fn decode_action_settlement(line: &str) -> Option<(NonZeroU64, ActionSettlement)
         serde_json::from_value(body.remove("request_id")?).ok()?,
         serde_json::from_value(body.remove("settlement")?).ok()?,
     ))
-}
-
-fn decode_executor_append(line: &str) -> Option<(NonZeroU64, AppendOperation)> {
-    let Body::Event(mut request) = PluginOutgoing::parse_line(line).ok()?.body else {
-        return None;
-    };
-    if request.len() != 3 || request.get("kind")?.as_str()? != EXECUTOR_APPEND {
-        return None;
-    }
-    let id = NonZeroU64::new(request.get("request_id")?.as_u64()?)?;
-    if let Some(raw) = request.remove("raw") {
-        return Some((id, AppendOperation::Raw(serde_json::from_value(raw).ok()?)));
-    }
-    let Value::Object(event) = request.remove("event")? else {
-        return None;
-    };
-    match event.get("kind").and_then(Value::as_str) {
-        Some(
-            EXECUTOR_APPEND
-            | EXECUTOR_APPEND_OUTCOME
-            | EXECUTOR_LOG
-            | ACTION_SETTLE
-            | BOOT_READY
-            | BOOT_ACCEPTED
-            | SEED_LOG
-            | SEED_OUTCOME
-            | REGISTER_PEER
-            | REGISTER_OUTCOME
-            | executor_boot::LOG_TAIL
-            | executor_boot::LOG_TAIL_RECEIPT
-            | executor_boot::LOG_TAIL_OUTCOME
-            | executor_boot::LOCAL_SPAWN
-            | executor_boot::LOCAL_SPAWN_ACK,
-        ) => None,
-        _ => Some((id, AppendOperation::Event(event))),
-    }
 }
 
 #[derive(Default)]
@@ -535,7 +521,7 @@ struct OwnedExecutor {
     last_append_id: Option<NonZeroU64>,
     config_runtime: Option<ConfigRuntime>,
     writer: mpsc::UnboundedSender<ConnectionOutbound>,
-    replay: Option<ExecutorReplay>,
+    replay: Option<ExecutorInput>,
 }
 
 #[derive(Default)]
@@ -787,11 +773,7 @@ const LAG_CHECK: Duration = Duration::from_millis(500);
 /// peer input waits in `input` for as long as the executor takes, and a write
 /// the pipe does not accept is waited for, not timed out. When the executor
 /// falls behind, [`Broker::report_executor_lag`] says how far and how long.
-struct ExecutorReplay {
-    through: usize,
-    sent: usize,
-    marker_sent: bool,
-    in_flight: Option<ReplayWrite>,
+struct ExecutorInput {
     /// Peer batches for the executor, each with when it was queued and its size.
     input: VecDeque<(Instant, usize, PeerInput)>,
     input_bytes: usize,
@@ -801,13 +783,9 @@ struct ExecutorReplay {
     lag: nefor_protocol::executor_lag::LagWatch,
 }
 
-impl ExecutorReplay {
-    fn new(through: usize, marker_sent: bool) -> Self {
+impl ExecutorInput {
+    fn new() -> Self {
         Self {
-            through,
-            sent: 0,
-            marker_sent,
-            in_flight: None,
             input: VecDeque::new(),
             input_bytes: 0,
             rows_mark: None,
@@ -830,11 +808,6 @@ impl ExecutorReplay {
             );
         }
     }
-}
-
-struct ReplayWrite {
-    since: Instant,
-    flushed: oneshot::Receiver<()>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -999,7 +972,6 @@ impl Broker {
             }
         };
         let entry = LogEntry {
-            historical: false,
             ts: ts.to_iso8601(),
             origin: Origin::Plugin(PluginName::engine()),
             target: None,
@@ -1062,7 +1034,7 @@ impl Broker {
             record.bus = Some(BusPeer {
                 writer,
                 next: None,
-                writing: false,
+                writing: None,
             });
         }
         id
@@ -1189,7 +1161,7 @@ impl Broker {
         }
     }
 
-    /// One-shot private config boot. Init may seed the existing log before readiness;
+    /// One-shot private config boot. Init may publish before readiness;
     /// It may also register detached command peers in launch order and read
     /// the broker's append frontier for subscriptions.
     /// Nothing runs the normal broker loop until the boot exchange completes.
@@ -1325,86 +1297,42 @@ impl Broker {
             if executor_boot::is_ready(&line) {
                 break;
             }
-            let local_spawn = executor_boot::decode_local_spawn(&line);
-            let seed = SeedRequest::decode(&line);
-            let registration = if seed.is_none() {
-                RegisterRequest::decode(&line)
+            let receipt = if let Ok(command) = serde_json::from_str::<BusCommand>(&line) {
+                self.execute_bus_command(connection, command)
+                    .and_then(|frame| encode_bus_frame(&frame))
+                    .ok_or(ConfigBootFailure::WrongFrame)?
             } else {
-                None
-            };
-            let log_tail = if seed.is_none() && registration.is_none() {
-                LogTailRequest::decode(&line)
-            } else {
-                None
-            };
-            let append = if seed.is_none() && registration.is_none() && log_tail.is_none() {
-                match decode_executor_append(&line) {
-                    Some((id, AppendOperation::Raw(raw))) => Some((id, raw)),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            let id = seed
-                .as_ref()
-                .map(|request| request.request_id)
-                .or_else(|| registration.as_ref().map(|request| request.request_id))
-                .or_else(|| log_tail.as_ref().map(|request| request.request_id))
-                .or_else(|| append.as_ref().map(|(id, _)| *id))
-                .or(local_spawn)
-                .ok_or(ConfigBootFailure::WrongFrame)?;
-            if last_request.is_some_and(|last| id <= last) {
-                return Err(ConfigBootFailure::WrongFrame);
-            }
-            last_request = Some(id);
-            let receipt = if local_spawn.is_some() {
-                let executor = self
-                    .executor
-                    .as_mut()
+                let local_spawn = executor_boot::decode_local_spawn(&line);
+                let registration = RegisterRequest::decode(&line);
+                let id = local_spawn
+                    .or_else(|| registration.as_ref().map(|request| request.request_id))
                     .ok_or(ConfigBootFailure::WrongFrame)?;
-                executor.local_spawn_unproven = true;
-                executor_boot::local_spawn_ack(id)
-            } else if let Some((_, raw)) = append {
-                let ts = Timestamp::now();
-                let outcome = raw_append_outcome(&self.shared, raw, &ts);
-                append_receipt(id, ts, outcome)
-            } else if let Some(mut request) = seed {
-                for row in &mut request.rows {
-                    row.historical = true;
+                if last_request.is_some_and(|last| id <= last) {
+                    return Err(ConfigBootFailure::WrongFrame);
                 }
-                let mut guard = lock_shared(&self.shared);
-                let outcome = if seed_empty_log(&mut guard.event_log, request.rows) {
-                    SeedOutcome::Seeded {
-                        through: guard.event_log.len(),
-                    }
-                } else {
-                    SeedOutcome::Unavailable
-                };
-                SeedReceipt {
-                    request_id: id,
-                    outcome,
-                }
-                .encode()
-            } else if let Some(request) = registration {
-                let outcome =
-                    match register_boot_peer(registry, executor_name, request, allow_foreground) {
+                last_request = Some(id);
+                if let Some(request) = registration {
+                    let outcome = match register_boot_peer(
+                        registry,
+                        executor_name,
+                        request,
+                        allow_foreground,
+                    ) {
                         Ok(()) => RegisterOutcome::Registered,
                         Err(reason) => RegisterOutcome::Refused { reason },
                     };
-                RegisterReceipt {
-                    request_id: id,
-                    outcome,
+                    RegisterReceipt {
+                        request_id: id,
+                        outcome,
+                    }
+                    .encode()
+                } else {
+                    self.executor
+                        .as_mut()
+                        .expect("boot executor")
+                        .local_spawn_unproven = true;
+                    executor_boot::local_spawn_ack(id)
                 }
-                .encode()
-            } else {
-                // The subscription starts at the append frontier, not
-                // the replay watermark. Nothing about this read seals config boot.
-                let guard = lock_shared(&self.shared);
-                LogTailReceipt {
-                    request_id: id,
-                    through: guard.event_log.len(),
-                }
-                .encode()
             };
             let flushed = self.write_boot_frame(connection, receipt)?;
             tokio::select! {
@@ -1420,18 +1348,10 @@ impl Broker {
                 "config boot finished"
             );
         }
-        let through = lock_shared(&self.shared).event_log.len();
-        let replay = self
-            .executor
-            .as_mut()
-            .and_then(|executor| executor.replay.as_mut())
-            .ok_or(ConfigBootFailure::Disconnected)?;
-        replay.through = through;
         let flushed = self.write_boot_frame(connection, executor_boot::accepted_line())?;
         tokio::select! {
             biased;
             _ = self.shutdown_rx.recv() => Err(ConfigBootFailure::Shutdown),
-            // The compliant child cannot send another frame before replay.
             frame = self.inbound_rx.recv() => match frame {
                 Some((_, ConnectionInbound::Closed { reason: ReaderEnd::Eof })) | None => Err(ConfigBootFailure::Disconnected),
                 _ => Err(ConfigBootFailure::WrongFrame),
@@ -1491,10 +1411,8 @@ impl Broker {
         self.declare_executor(name, argv, false, ExecutorIo::ProtocolStdio)
     }
 
-    /// Declare an executor that receives only the private ordered log and
-    /// append outcomes. Seed the log before this call; its current length is
-    /// the fixed historical watermark, including any pre-launch rows.
-    pub fn declare_lua_executor_with_replay(
+    /// Declare an executor on the command-framed bus.
+    pub fn declare_lua_executor_with_bus(
         &mut self,
         name: PluginName,
         argv: Vec<String>,
@@ -1506,7 +1424,7 @@ impl Broker {
         &mut self,
         name: PluginName,
         argv: Vec<String>,
-        with_replay: bool,
+        with_bus: bool,
         io: ExecutorIo,
     ) -> Result<ConnectionId, BrokerError> {
         if self.executor.is_some() || self.conns_by_id.values().any(|record| record.name == name) {
@@ -1523,14 +1441,21 @@ impl Broker {
         };
         let transport = runner::spawn(&spec, io)?;
         let (connection, writer) =
-            self.attach_managed_transport(transport, spec.name.clone(), with_replay);
-        let replay = with_replay.then(|| {
+            self.attach_managed_transport(transport, spec.name.clone(), with_bus);
+        let replay = with_bus.then(|| {
             let mut guard = lock_shared(&self.shared);
-            guard.replay_declared = true;
             // Legacy name-addressed deliveries cannot impersonate log control
             // frames or duplicate the canonical stream on this connection.
             guard.remove_writer(&spec.name, connection);
-            ExecutorReplay::new(guard.event_log.len(), false)
+            self.conns_by_id
+                .get_mut(&connection)
+                .expect("attached executor")
+                .bus = Some(BusPeer {
+                writer: writer.clone(),
+                next: None,
+                writing: None,
+            });
+            ExecutorInput::new()
         });
         self.executor = Some(OwnedExecutor {
             local_spawn_unproven: false,
@@ -1545,12 +1470,9 @@ impl Broker {
         Ok(connection)
     }
 
-    fn stop_replay(&mut self, kind: &str) {
+    fn stop_executor_stream(&mut self, kind: &str) {
         tracing::error!(reason = kind, "stopping the Lua executor's log stream");
         if let Some(executor) = &mut self.executor {
-            if let Some(replay) = &mut executor.replay {
-                replay.in_flight = None;
-            }
             let id = executor.connection;
             if let Some(record) = self.conns_by_id.get(&id) {
                 record.writer.abort();
@@ -1559,7 +1481,7 @@ impl Broker {
         }
     }
 
-    fn pump_replay(&mut self) {
+    fn pump_executor_stream(&mut self) {
         let Some(executor) = &mut self.executor else {
             return;
         };
@@ -1571,29 +1493,28 @@ impl Broker {
         let Some(replay) = &mut executor.replay else {
             return;
         };
-        if self
+        let id = executor.connection;
+        let Some(bus) = self
             .conns_by_id
-            .get(&executor.connection)
-            .is_none_or(|record| record.closing)
-        {
+            .get_mut(&id)
+            .filter(|record| !record.closing)
+            .and_then(|record| record.bus.as_mut())
+            .filter(|bus| bus.writing.is_none())
+        else {
             return;
-        }
-        if replay.in_flight.is_some() {
-            return;
-        }
-        // Interleave with the canonical log without logging raw ingress.
-        // A pipe flush frees the writer slot; it does not mean Lua ran a callback.
+        };
+        let Some(next) = bus.next else { return };
+        let sent = next.get() - 1;
         let input = cutoff.is_none()
-            && replay.marker_sent
             && replay
                 .input
                 .front()
-                .is_some_and(|(_, _, input)| input.through == replay.sent);
-        let (line, frame) = if input {
+                .is_some_and(|(_, _, input)| input.through == sent);
+        let line = if input {
             let (_, bytes, input) = replay.input.pop_front().expect("checked front");
             replay.input_bytes -= bytes;
-            (input.encode(), None)
-        } else if cutoff.is_some_and(|through| replay.marker_sent && replay.sent >= through) {
+            input.encode()
+        } else if cutoff.is_some_and(|through| sent >= through) {
             let VoluntaryShutdown::Awaiting {
                 request_id,
                 through,
@@ -1616,7 +1537,7 @@ impl Broker {
             if state.actions.offered.is_some() {
                 return;
             }
-            let line = match state.actions.take_terminal() {
+            match state.actions.take_terminal() {
                 Some(line) => line,
                 None if !state.drain_incomplete() && state.actions.pending.is_empty() => {
                     if finalize_session {
@@ -1639,58 +1560,17 @@ impl Broker {
                     }
                 }
                 None => return,
-            };
-            (line, None)
-        } else {
-            let frame = if replay.sent == replay.through && !replay.marker_sent {
-                LogFrame::SnapshotEnd {
-                    through: replay.through,
-                }
-            } else {
-                let Some(row) = lock_shared(&self.shared)
-                    .event_log
-                    .get(replay.sent)
-                    .cloned()
-                else {
-                    return;
-                };
-                let Some(position) = replay.sent.checked_add(1).and_then(NonZeroUsize::new) else {
-                    return;
-                };
-                if replay.marker_sent {
-                    LogFrame::Live { position, row }
-                } else {
-                    LogFrame::Historical {
-                        position,
-                        seeded: row.historical,
-                        row,
-                    }
-                }
-            };
-            (frame.encode(), Some(frame))
-        };
-        let (credit, flushed) = oneshot::channel();
-        if executor
-            .writer
-            .send(ConnectionOutbound::SendTracked(line, credit))
-            .is_err()
-        {
-            self.stop_replay("writer_closed");
-            return;
-        }
-        // Keep one encoded row in the writer at a time, even when the child
-        // stops reading and other peers keep appending to the canonical log.
-        // A write that waits is reported as lag, never timed out.
-        replay.in_flight = Some(ReplayWrite {
-            since: Instant::now(),
-            flushed,
-        });
-        match frame {
-            Some(LogFrame::SnapshotEnd { .. }) => replay.marker_sent = true,
-            Some(LogFrame::Historical { position, .. } | LogFrame::Live { position, .. }) => {
-                replay.sent = position.get()
             }
-            None => {}
+        } else {
+            bus.pump_entry(
+                id,
+                &lock_shared(&self.shared).event_log,
+                &mut self.bus_writes,
+            );
+            return;
+        };
+        if !bus.send_tracked(id, line, &mut self.bus_writes) {
+            self.stop_executor_stream("writer_closed");
         }
     }
 
@@ -1700,6 +1580,15 @@ impl Broker {
     /// nothing for a while (its process is not reading).
     fn report_executor_lag(&mut self) {
         use nefor_protocol::executor_lag::REPORT_AFTER;
+        let Some(bus) = self
+            .executor
+            .as_ref()
+            .and_then(|executor| self.conns_by_id.get(&executor.connection))
+            .and_then(|record| record.bus.as_ref())
+        else {
+            return;
+        };
+        let sent = bus.next.map_or(0, |next| next.get() - 1);
         let log_len = lock_shared(&self.shared).event_log.len();
         let Some(replay) = self
             .executor
@@ -1709,10 +1598,10 @@ impl Broker {
             return;
         };
         let now = Instant::now();
-        let rows = log_len.saturating_sub(replay.sent);
+        let rows = log_len.saturating_sub(sent);
         replay.rows_mark = match replay.rows_mark {
             _ if rows == 0 => None,
-            Some((_, upto)) if replay.sent >= upto => Some((now, log_len)),
+            Some((_, upto)) if sent >= upto => Some((now, log_len)),
             None => Some((now, log_len)),
             mark => mark,
         };
@@ -1727,10 +1616,9 @@ impl Broker {
         match replay.lag.observe(now, behind) {
             LagStep::Quiet => {}
             LagStep::Behind { oldest } => {
-                let write_waiting = replay
-                    .in_flight
-                    .as_ref()
-                    .map(|write| now.saturating_duration_since(write.since));
+                let write_waiting = bus
+                    .writing
+                    .map(|since| now.saturating_duration_since(since));
                 let behind_ms = oldest.as_millis() as u64;
                 let write_waiting_ms = write_waiting.map(|wait| wait.as_millis() as u64);
                 let (peer_batches, peer_bytes) = (replay.input.len(), replay.input_bytes);
@@ -1852,7 +1740,7 @@ impl Broker {
             if shutdown_grace.is_some() && self.accepted_ingress_remaining.is_some() {
                 self.close_unneeded_drain_writers();
             }
-            self.pump_replay();
+            self.pump_executor_stream();
             self.pump_bus_reads();
             self.report_executor_lag();
 
@@ -1888,27 +1776,16 @@ impl Broker {
                 }
             }
 
-            // Replay writer progress wakes the broker without keeping the
-            // actor scheduler or lifecycle branches waiting on a pipe.
-            let replay_active = self.executor.as_ref().is_some_and(|executor| {
-                matches!(executor.shutdown, VoluntaryShutdown::Awaiting { .. })
-                    || (shutdown_grace.is_none() && self.accepted_ingress_remaining.is_none())
-            });
             // Lag is checked on every turn; this caps the sleep so a stalled
             // executor is still reported when nothing else happens.
             if self
                 .executor
                 .as_ref()
                 .and_then(|executor| executor.replay.as_ref())
-                .is_some_and(|replay| replay.in_flight.is_some() || !replay.input.is_empty())
+                .is_some_and(|replay| !replay.input.is_empty())
             {
                 sleep_dur = sleep_dur.min(LAG_CHECK);
             }
-            let replay_write = self
-                .executor
-                .as_mut()
-                .and_then(|executor| executor.replay.as_mut())
-                .and_then(|replay| replay.in_flight.as_mut());
             let classifier = async {
                 #[cfg(all(unix, feature = "private-broker"))]
                 if let Some(service) = &mut self.classifier {
@@ -1924,19 +1801,15 @@ impl Broker {
                 #[cfg(not(all(unix, feature = "private-broker")))]
                 let _ = (request_id, outcome);
             }
-            result = async { match replay_write {
-                Some(write) if replay_active => (&mut write.flushed).await,
-                _ => std::future::pending().await,
-            } } => {
-                if result.is_err() { self.stop_replay("writer_closed"); }
-                else if let Some(replay) = self.executor.as_mut().and_then(|executor| executor.replay.as_mut()) { replay.in_flight = None; }
-            }
                         Some((id, flushed)) = self.bus_writes.next(), if !self.bus_writes.is_empty() => {
                             if let Some(bus) = self.conns_by_id.get_mut(&id).and_then(|record| record.bus.as_mut()) {
-                                bus.writing = false;
+                                bus.writing = None;
                                 if !flushed {
                                     bus.next = None;
                                 }
+                            }
+                            if !flushed && self.executor.as_ref().is_some_and(|exec| exec.connection == id) {
+                                self.stop_executor_stream("writer_closed");
                             }
                         }
                         Some((conn_id, msg)) = self.inbound_rx.recv() => {
@@ -2065,8 +1938,8 @@ impl Broker {
                     let name = record.name.clone();
                     // Keep commands in broker arrival order across peers, not in peer groups.
                     if let Some((_, _, lines)) = batched
-                        .iter_mut()
-                        .find(|(peer, _, _)| record.bus.is_none() && *peer == id)
+                        .last_mut()
+                        .filter(|(peer, _, _)| record.bus.is_none() && *peer == id)
                     {
                         lines.push(line);
                     } else {
@@ -2110,10 +1983,11 @@ impl Broker {
         // event log — symmetric for plugin-emitted and Lua-emitted bus
         // events.
         for (id, name, lines) in batched_lines {
-            if self
-                .conns_by_id
-                .get(&id)
-                .is_some_and(|record| record.bus.is_some())
+            if owned_connection != Some(id)
+                && self
+                    .conns_by_id
+                    .get(&id)
+                    .is_some_and(|record| record.bus.is_some())
             {
                 for line in lines {
                     self.handle_bus_command(id, &line);
@@ -2129,6 +2003,10 @@ impl Broker {
                 continue;
             }
             for line in lines {
+                if let Ok(command) = serde_json::from_str::<BusCommand>(&line) {
+                    self.reply_bus_command(id, command);
+                    continue;
+                }
                 let parsed = serde_json::from_str::<Value>(&line).ok();
                 let body = parsed.as_ref().and_then(|env| env.get("body"));
                 match body
@@ -2191,15 +2069,6 @@ impl Broker {
                             self.handle_action_settlement(id, request_id, decision);
                         }
                     }
-                    Some(EXECUTOR_APPEND) => {
-                        if let Some(request_id) = body
-                            .and_then(|b| b.get("request_id"))
-                            .and_then(Value::as_u64)
-                            .and_then(NonZeroU64::new)
-                        {
-                            self.handle_executor_append(id, request_id, &line);
-                        }
-                    }
                     #[cfg(all(unix, feature = "private-broker"))]
                     Some(kind @ (classifier::CLASSIFY | classifier::CANCEL)) => {
                         if let Some(body) = body.filter(|_| {
@@ -2216,7 +2085,6 @@ impl Broker {
                         kind @ (DELIVER
                         | PLUGINS
                         | executor_shutdown::SHUTDOWN
-                        | executor_boot::LOG_TAIL
                         | executor_boot::LOCAL_SPAWN),
                     ) if self
                         .executor
@@ -2240,25 +2108,37 @@ impl Broker {
     }
 
     fn handle_bus_command(&mut self, id: ConnectionId, line: &str) {
-        let Some(record) = self
+        match serde_json::from_str::<BusCommand>(line) {
+            Ok(command) => self.reply_bus_command(id, command),
+            Err(error) => tracing::warn!(peer = ?id, %error, "invalid bus command"),
+        }
+    }
+
+    fn reply_bus_command(&mut self, id: ConnectionId, command: BusCommand) {
+        if self.accepted_ingress_remaining.is_some() {
+            return;
+        }
+        if let Some(line) = self
+            .execute_bus_command(id, command)
+            .and_then(|frame| encode_bus_frame(&frame))
+        {
+            let bus = self.conns_by_id[&id]
+                .bus
+                .as_ref()
+                .expect("command connection");
+            let _ = bus.writer.send(ConnectionOutbound::Send(line));
+        }
+    }
+
+    fn execute_bus_command(&mut self, id: ConnectionId, command: BusCommand) -> Option<BusFrame> {
+        let bus = self
             .conns_by_id
             .get_mut(&id)
-            .filter(|record| !record.closing)
-        else {
-            return;
-        };
-        let Some(bus) = &mut record.bus else {
-            return;
-        };
-        let command = match serde_json::from_str::<BusCommand>(line) {
-            Ok(command) => command,
-            Err(error) => {
-                tracing::warn!(peer = %record.name, %error, "invalid bus command");
-                return;
-            }
-        };
+            .filter(|record| !record.closing)?
+            .bus
+            .as_mut()?;
         let mut shared = lock_shared(&self.shared);
-        let frame = match command {
+        Some(match command {
             BusCommand::Publish { request_id, batch } => {
                 shared.event_log.extend(batch);
                 BusFrame::Published {
@@ -2276,46 +2156,21 @@ impl Broker {
                     through: shared.event_log.len(),
                 }
             }
-        };
-        if let Some(line) = encode_bus_frame(&frame) {
-            let _ = bus.writer.send(ConnectionOutbound::Send(line));
-        }
+        })
     }
 
     fn pump_bus_reads(&mut self) {
         let shared = lock_shared(&self.shared);
         for (&id, record) in &mut self.conns_by_id {
-            let Some(bus) = record
-                .bus
-                .as_mut()
-                .filter(|bus| !record.closing && !bus.writing)
-            else {
-                continue;
-            };
-            let Some(position) = bus.next else { continue };
-            let Some(row) = shared.event_log.get(position.get() - 1) else {
-                continue;
-            };
-            let Some(line) = encode_bus_frame(&BusFrame::Entry {
-                position,
-                row: row.clone(),
-            }) else {
-                bus.next = None;
-                continue;
-            };
-            let (credit, flushed) = oneshot::channel();
-            if bus
-                .writer
-                .send(ConnectionOutbound::SendTracked(line, credit))
-                .is_ok()
+            if !record.closing
+                && self
+                    .executor
+                    .as_ref()
+                    .is_none_or(|exec| exec.connection != id)
             {
-                // Leave unread rows in the canonical log even if the pipe stops draining.
-                bus.next = position.get().checked_add(1).and_then(NonZeroUsize::new);
-                bus.writing = true;
-                self.bus_writes
-                    .push(Box::pin(async move { (id, flushed.await.is_ok()) }));
-            } else {
-                bus.next = None;
+                if let Some(bus) = record.bus.as_mut() {
+                    bus.pump_entry(id, &shared.event_log, &mut self.bus_writes);
+                }
             }
         }
     }
@@ -2382,10 +2237,11 @@ impl Broker {
             return;
         }
         state.last_id = Some(id);
-        let live = executor
-            .replay
-            .as_ref()
-            .is_some_and(|replay| replay.marker_sent);
+        let live = self
+            .conns_by_id
+            .get(&executor.connection)
+            .and_then(|record| record.bus.as_ref())
+            .is_some_and(|bus| bus.next.is_some());
         let result = match (live, &mut self.classifier) {
             (false, _) | (_, None) => Err(Outcome::unavailable("classifier is not available")),
             (true, Some(service)) if kind == classifier::CANCEL => {
@@ -2454,10 +2310,11 @@ impl Broker {
             return;
         }
         state.last_id = Some(request_id);
-        let live = executor
-            .replay
-            .as_ref()
-            .is_some_and(|replay| replay.marker_sent);
+        let live = self
+            .conns_by_id
+            .get(&executor.connection)
+            .and_then(|record| record.bus.as_ref())
+            .is_some_and(|bus| bus.next.is_some());
         if kind == executor_boot::LOCAL_SPAWN {
             if live && executor_boot::decode_local_spawn(line) == Some(request_id) {
                 executor.local_spawn_unproven = true;
@@ -2499,25 +2356,6 @@ impl Broker {
                 ShutdownAdmission::InvalidRequest
             };
             self.reply_executor_shutdown(id, request_id, admission);
-            return;
-        }
-        if kind == executor_boot::LOG_TAIL {
-            use executor_boot::{LogTailAdmission, LogTailOutcome};
-            let admission = if !live {
-                LogTailAdmission::ReplayIncomplete
-            } else if LogTailRequest::decode(line).is_some() {
-                LogTailAdmission::Attached {
-                    through: lock_shared(&self.shared).event_log.len(),
-                }
-            } else {
-                LogTailAdmission::InvalidRequest
-            };
-            let line = LogTailOutcome {
-                request_id,
-                admission,
-            }
-            .encode();
-            let _ = executor.writer.send(ConnectionOutbound::Send(line));
             return;
         }
         if kind == PLUGINS {
@@ -2878,56 +2716,6 @@ impl Broker {
         {
             tracing::warn!("session end receipt not delivered to the executor");
         }
-    }
-
-    /// Private NCP event: {kind: engine.executor.append, request_id, event},
-    /// with `event` the application body, not a peer-stamped envelope.
-    /// The requester waits for the engine's append_outcome on the same
-    /// connection and ID. EOF or deadline without it is unknown: don't
-    /// resubmit or infer success from a delivery or a pipe write.
-    fn handle_executor_append(&mut self, id: ConnectionId, request_id: NonZeroU64, line: &str) {
-        let Some(executor) = self.executor.as_mut().filter(|exec| exec.connection == id) else {
-            return;
-        };
-        let Some(record) = self.conns_by_id.get(&id) else {
-            return;
-        };
-        if self.accepted_ingress_remaining.is_some() || record.closing {
-            return;
-        }
-        // Do not reply to a stale ID: that reply could be mistaken for the
-        // still-pending original. Invalid fresh requests also consume their ID.
-        if Some(request_id) <= executor.last_append_id {
-            return;
-        }
-        executor.last_append_id = Some(request_id);
-        let ts = Timestamp::now();
-        let outcome = match decode_executor_append(line).map(|(_, operation)| operation) {
-            _ if executor
-                .replay
-                .as_ref()
-                .is_some_and(|replay| !replay.marker_sent) =>
-            {
-                json!({"kind": "rejected", "reason": "replay_incomplete"})
-            }
-            Some(AppendOperation::Event(event)) => {
-                let payload = Envelope::event(record.name.clone(), ts, event).to_line();
-                match append_step(&self.shared, None, payload, &ts) {
-                    Ok(position) => json!({"kind": "appended", "position": position}),
-                    Err(_) => json!({"kind": "rejected", "reason": "invalid_frame"}),
-                }
-            }
-            Some(AppendOperation::Raw(raw)) if executor.replay.is_some() => {
-                raw_append_outcome(&self.shared, raw, &ts)
-            }
-            _ => json!({"kind": "rejected", "reason": "invalid_request"}),
-        };
-        let reply = append_receipt(request_id, ts, outcome);
-        // Reply on this launch's writer, not a name-based route. Failure
-        // never rolls back the append or triggers another send.
-        let _ = executor
-            .writer
-            .send(ConnectionOutbound::Send(with_trailing_newline(reply)));
     }
 
     async fn handle_reader_closes(&mut self, closed_msgs: Vec<(ConnectionId, ReaderEnd)>) {
@@ -3588,94 +3376,17 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn owned_executor_append_receipt_names_the_authoritative_row() {
-        let shared = shared_state();
-        append_step(
-            &shared,
-            None,
-            r#"{"body":{"kind":"fixture.prior"}}"#.into(),
-            &Timestamp::now(),
-        )
-        .unwrap();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (mut peer, transport) = make_transport();
-        broker.attach_transport(transport, pn("lua-executor"));
-        let connection = broker
-            .declare_lua_executor(
-                pn("declared-worker"),
-                shell_argv(
-                    r#"
-            request='{"type":"event","body":{"kind":"engine.executor.append","request_id":7,"event":{"kind":"fixture.effect"}}}'
-            printf '%s\n' "$request"
-            IFS= read -r line || exit 92
-            for field in '"type":"event"' '"from":"engine"' '"kind":"engine.executor.append_outcome"' '"request_id":7' '"kind":"appended"' '"position":2'; do
-                case "$line" in *"$field"*) ;; *) exit 93 ;; esac
-            done
-            # A stale ID is ignored, not resent or answered as if it were new.
-            printf '%s\n' "$request"
-            printf '%s\n' '{"type":"event","from":"other","body":{"kind":"engine.executor.append","request_id":8,"event":{"kind":"fixture.denied"}}}'
-            IFS= read -r line || exit 94
-            for field in '"request_id":8' '"kind":"rejected"' '"reason":"invalid_request"'; do
-                case "$line" in *"$field"*) ;; *) exit 95 ;; esac
-            done
-            case "$line" in *'"position"'*) exit 96 ;; esac
-            exit 0
-            "#,
-                ),
-            )
-            .unwrap();
-        let peer = async {
-            // Same request and ID, but only the declared connection can append.
-            send_line(&mut peer, r#"{"type":"event","body":{"kind":"engine.executor.append","request_id":7,"event":{"kind":"fixture.effect"}}}"#).await;
-            assert_eq!(recv_line(&mut peer).await, None);
-            peer.writer.shutdown().await.unwrap();
-        };
-        let (stop, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(broker.run(), peer)
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            stop,
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                local_spawn_unproven: false,
-                #[cfg(all(unix, feature = "private-broker"))]
-                classifier_wait_unconfirmed: false,
-                connection,
-                host_finished: false,
-                persistence: Persistence::NotRequested,
-                settlement: Settlement::NoOutstanding,
-                outcome: Some(ExitOutcome::CleanExit),
-                forced: false,
-            })
-        );
-        let state = lock_shared(&shared);
-        let rows: Vec<_> = state
-            .event_log
-            .iter()
-            .filter(|row| row.origin == Origin::Step)
-            .collect();
-        assert_eq!(rows.len(), 2);
-        let row = &state.event_log[1];
-        let envelope = Envelope::parse_line(&row.payload).unwrap();
-        assert_eq!(envelope.from, pn("declared-worker"));
-        assert_eq!(envelope.ts.to_iso8601(), row.ts);
-        assert!(matches!(envelope.body, Body::Event(ref body) if body["kind"] == "fixture.effect"));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn owned_executor_append_lost_reply_leaves_one_row_and_unknown() {
+    async fn owned_executor_publish_lost_reply_leaves_one_row_and_unknown() {
         let shared = shared_state();
         let mut broker = Broker::new_detached(Arc::clone(&shared));
         let connection = broker
-            .declare_lua_executor(
+            .declare_lua_executor_with_bus(
                 pn("worker"),
                 shell_argv(
                     r#"
             # Lose the reader before submission so the reply cannot arrive.
             exec 0</dev/null
-            printf '%s\n' '{"type":"event","body":{"kind":"engine.executor.append","request_id":1,"event":{"kind":"fixture.effect"}}}'
+            printf '%s\n' '{"op":"publish","request_id":1,"batch":[{"ts":"fixture-time","origin":"step","payload":"fixture.effect"}]}'
             IFS= read -r line && exit 97
             # Stay alive until the managed writer failure leads to owned reap.
             # Do not send a witness frame: writer failure can cut off later
@@ -3713,8 +3424,7 @@ mod tests {
             .filter(|row| row.origin == Origin::Step)
             .collect();
         assert_eq!(rows.len(), 1);
-        let envelope = Envelope::parse_line(&rows[0].payload).unwrap();
-        assert!(matches!(envelope.body, Body::Event(ref body) if body["kind"] == "fixture.effect"));
+        assert_eq!(rows[0].payload, "fixture.effect");
     }
 
     #[cfg(unix)]
@@ -3848,54 +3558,6 @@ mod tests {
     }
 
     // --- tests ---------------------------------------------------------
-
-    /// Seeding and appending keep exactly the recorded fields: the saved
-    /// row's origin and payload verbatim, `historical` only in memory, and a
-    /// target only when one was given. Lua's view of the same rows (receipt
-    /// positions, fold flags, seed refusals) is checked in owned_lua_executor.
-    #[test]
-    fn seeded_and_appended_rows_keep_only_their_recorded_fields() {
-        let shared = shared_state();
-        let saved = LogEntry {
-            ts: "2026-04-23T12:00:00+00:00".into(),
-            historical: true,
-            origin: Origin::Plugin(pn("old-peer")),
-            target: None,
-            payload: " opaque ".into(),
-        };
-        assert!(seed_empty_log(
-            &mut lock_shared(&shared).event_log,
-            vec![saved.clone()]
-        ));
-        assert!(!seed_empty_log(
-            &mut lock_shared(&shared).event_log,
-            vec![saved]
-        ));
-        let ts = Timestamp::now();
-        assert_eq!(
-            append_step(&shared, Some(pn("peer")), "targeted\n".into(), &ts).unwrap(),
-            2
-        );
-        assert_eq!(
-            append_step(&shared, None, "broadcast".into(), &ts).unwrap(),
-            3
-        );
-        let log = &lock_shared(&shared).event_log;
-        assert!(log[0].historical && !log[1].historical && !log[2].historical);
-        let rows: Vec<_> = log
-            .iter()
-            .map(|row| serde_json::to_value(row).unwrap())
-            .collect();
-        let ts = ts.to_iso8601();
-        assert_eq!(
-            rows,
-            [
-                json!({"ts": "2026-04-23T12:00:00+00:00", "origin": "old-peer", "payload": " opaque "}),
-                json!({"ts": ts, "origin": "step", "target": "peer", "payload": "targeted"}),
-                json!({"ts": ts, "origin": "step", "payload": "broadcast"}),
-            ]
-        );
-    }
 
     #[test]
     fn drain_forward_reaches_only_its_watch_writer_once() {
@@ -4044,6 +3706,11 @@ mod tests {
         let (mut owner, transport) = make_transport();
         let (connection, writer) = broker.attach_managed_transport(transport, pn("config"), true);
         lock_shared(&shared).remove_writer(&pn("config"), connection);
+        broker.conns_by_id.get_mut(&connection).unwrap().bus = Some(BusPeer {
+            writer: writer.clone(),
+            next: Some(NonZeroUsize::MIN),
+            writing: None,
+        });
         broker.executor = Some(OwnedExecutor {
             local_spawn_unproven: false,
             connection,
@@ -4052,7 +3719,7 @@ mod tests {
             shutdown: VoluntaryShutdown::Unrequested,
             last_append_id: None,
             config_runtime: Some(ConfigRuntime::default()),
-            replay: Some(ExecutorReplay::new(0, true)),
+            replay: Some(ExecutorInput::new()),
         });
         fn slots(broker: &Broker) -> &Vec<RegisteredAction> {
             &broker
@@ -4293,10 +3960,10 @@ mod tests {
             Some((replacement, terminal("native-action-4", "wrong connection"))),
             0,
         );
-        broker.pump_replay();
+        broker.pump_executor_stream();
         assert_eq!(slots(&broker).len(), 2 + usize::from(lose_third));
         broker.dispatch_inbound_batch(Some((original, terminal("native-action-4", "actual"))), 0);
-        broker.pump_replay();
+        broker.pump_executor_stream();
         let line = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
             .await
             .unwrap()
@@ -4318,8 +3985,15 @@ mod tests {
         assert_eq!(slots(&broker).len(), 1 + usize::from(lose_third));
         // This fixture drives the broker without its select loop. Retire the
         // tracked write as that loop would before pumping the next terminal.
-        let replay = broker.executor.as_mut().unwrap().replay.as_mut().unwrap();
-        replay.in_flight.take().unwrap().flushed.await.unwrap();
+        assert_eq!(broker.bus_writes.next().await, Some((connection, true)));
+        broker
+            .conns_by_id
+            .get_mut(&connection)
+            .unwrap()
+            .bus
+            .as_mut()
+            .unwrap()
+            .writing = None;
         // Lua's own row for the first reply; the second is stored verbatim.
         let lua_row = Envelope::event(
             pn("actions"),
@@ -4404,15 +4078,12 @@ mod tests {
                 ..
             }
         ));
-        broker.pump_replay();
-        assert!(broker
-            .executor
+        broker.pump_executor_stream();
+        assert!(broker.conns_by_id[&connection]
+            .bus
             .as_ref()
             .unwrap()
-            .replay
-            .as_ref()
-            .unwrap()
-            .in_flight
+            .writing
             .is_none());
         broker.confirm_drain_receipt_consumed(
             connection,
@@ -4425,7 +4096,7 @@ mod tests {
             consumed["body"]["outcome"]["kind"],
             "drain_receipt_consumed"
         );
-        broker.pump_replay();
+        broker.pump_executor_stream();
         assert!(matches!(
             ActionDrainFrame::decode(
                 &tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
@@ -4469,8 +4140,15 @@ mod tests {
             range.rows.remove(0);
             assert!(!range.follows(1), "a receipt cannot skip the exit fact");
         }
-        let replay = broker.executor.as_mut().unwrap().replay.as_mut().unwrap();
-        replay.in_flight.take().unwrap().flushed.await.unwrap();
+        assert_eq!(broker.bus_writes.next().await, Some((connection, true)));
+        broker
+            .conns_by_id
+            .get_mut(&connection)
+            .unwrap()
+            .bus
+            .as_mut()
+            .unwrap()
+            .writing = None;
         broker.confirm_drain_receipt_consumed(
             connection,
             NonZeroU64::new(4).unwrap(),
@@ -4482,11 +4160,16 @@ mod tests {
             consumed["body"]["outcome"]["kind"],
             "drain_receipt_consumed"
         );
-        broker.pump_replay();
+        broker.pump_executor_stream();
         if lose_third {
             let owned = broker.executor.as_ref().unwrap();
             assert!(owned.config_runtime.as_ref().unwrap().drain_incomplete());
-            assert!(owned.replay.as_ref().unwrap().in_flight.is_none());
+            assert!(broker.conns_by_id[&connection]
+                .bus
+                .as_ref()
+                .unwrap()
+                .writing
+                .is_none());
             assert!(matches!(
                 owned.shutdown,
                 VoluntaryShutdown::Awaiting {
@@ -5273,6 +4956,11 @@ mod tests {
         let (owner, transport) = make_transport();
         let (connection, writer) = broker.attach_managed_transport(transport, pn("config"), true);
         lock_shared(shared).remove_writer(&pn("config"), connection);
+        broker.conns_by_id.get_mut(&connection).unwrap().bus = Some(BusPeer {
+            writer: writer.clone(),
+            next: Some(NonZeroUsize::MIN),
+            writing: None,
+        });
         broker.executor = Some(OwnedExecutor {
             local_spawn_unproven: false,
             connection,
@@ -5281,7 +4969,7 @@ mod tests {
             shutdown: VoluntaryShutdown::Unrequested,
             last_append_id: None,
             config_runtime: Some(ConfigRuntime::default()),
-            replay: Some(ExecutorReplay::new(0, true)),
+            replay: Some(ExecutorInput::new()),
         });
         owner
     }

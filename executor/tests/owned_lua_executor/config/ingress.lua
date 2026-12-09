@@ -5,6 +5,8 @@ local ncp = require('core.ncp')
 ncp.set_protocol_name("fixture-config")
 invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
 
+nefor.bus.set_resumed_predicate(function(position) return position == 1 end)
+
 local next_seq, historic, in_callback = 1, false, false
 -- Every batch reaches Lua in stdin order and none is empty; seq 3, written
 -- alone after `finish`, arrives as a one-element batch.

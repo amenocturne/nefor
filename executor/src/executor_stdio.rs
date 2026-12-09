@@ -2,23 +2,37 @@
 //! pipes: the caller owns process invocation, Lua dispatch, and OS wait.
 
 use std::collections::VecDeque;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::{Arc, Mutex};
 
+use nefor_protocol::bus::{BusCommand, BusFrame};
+use nefor_protocol::event_log::LogEntry;
 use nefor_protocol::PluginName;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore, TryAcquireError};
 use tokio::time::{sleep_until, Instant};
 
-pub mod matcher;
-
-use matcher::{AppendMatcher, BeginError};
-use nefor_protocol::executor_append::{AppendOperation, AppendOutcome, RawAppend, UnknownReason};
-use nefor_protocol::executor_boot::{
-    LogTailAdmission, LogTailOutcome, LogTailReceipt, LogTailRequest, RegisterOutcome,
-    RegisterReceipt, SeedOutcome, SeedReceipt, LOG_TAIL, LOG_TAIL_OUTCOME,
+use nefor_protocol::executor_append::{
+    decode_settlement, encode_settlement, EXECUTOR_APPEND_OUTCOME,
 };
+use nefor_protocol::executor_delivery::{ActionSettlement, ACTION_SETTLE};
+
+#[derive(Debug, thiserror::Error)]
+pub enum BeginError {
+    #[error("a request is already pending")]
+    Pending,
+    #[error("the executor connection is closed")]
+    Closed,
+    #[error("the request deadline has already elapsed")]
+    Expired,
+    #[error("request IDs exhausted")]
+    Exhausted,
+    #[error(transparent)]
+    InvalidFrame(#[from] nefor_protocol::frame::AdmissionError),
+}
+use nefor_protocol::executor_append::{AppendOutcome, UnknownReason};
+use nefor_protocol::executor_boot::{RegisterOutcome, RegisterReceipt};
 use nefor_protocol::executor_classifier::{self as classify, Outcome as ClassificationOutcome};
 use nefor_protocol::executor_delivery::{
     DeliveryOutcome, DeliveryRequest, DeliveryResponse, DirectedDelivery, DELIVER, DELIVERY_OUTCOME,
@@ -40,14 +54,64 @@ pub(crate) struct BootRequest {
 }
 
 pub(crate) enum BootReply {
-    Seed {
-        through: usize,
-        reply: oneshot::Sender<SeedOutcome>,
-    },
+    Bus(BusOp, oneshot::Sender<usize>),
     Register(oneshot::Sender<RegisterOutcome>),
-    LogTail(oneshot::Sender<usize>),
-    RawAppend(oneshot::Sender<AppendOutcome>),
     LocalSpawn(oneshot::Sender<()>),
+}
+
+pub(crate) enum BusCommandBody {
+    Publish(Vec<LogEntry>),
+    ReadFrom(NonZeroUsize),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum BusOp {
+    Publish,
+    Read,
+}
+
+impl BusCommandBody {
+    pub(crate) fn operation(&self) -> BusOp {
+        match self {
+            Self::Publish(_) => BusOp::Publish,
+            Self::ReadFrom(_) => BusOp::Read,
+        }
+    }
+
+    pub(crate) fn encode(self, request_id: NonZeroU64) -> String {
+        let command = match self {
+            Self::Publish(batch) => BusCommand::Publish { request_id, batch },
+            Self::ReadFrom(position) => BusCommand::ReadFrom {
+                request_id,
+                position,
+            },
+        };
+        let mut line = serde_json::to_string(&command).expect("bus commands are JSON");
+        line.push('\n');
+        line
+    }
+}
+
+impl BusOp {
+    fn response(self, id: NonZeroU64, frame: &BusFrame) -> Option<usize> {
+        match (self, frame) {
+            (
+                Self::Publish,
+                BusFrame::Published {
+                    request_id,
+                    through,
+                },
+            )
+            | (
+                Self::Read,
+                BusFrame::Reading {
+                    request_id,
+                    through,
+                },
+            ) if id == *request_id => Some(*through),
+            _ => None,
+        }
+    }
 }
 
 type Reply = Result<AppendOutcome, BeginError>;
@@ -55,16 +119,16 @@ type Reply = Result<AppendOutcome, BeginError>;
 type DeliveryReply = Result<DeliveryOutcome, BeginError>;
 type PluginsReply = Result<Result<Vec<PluginName>, UnknownReason>, BeginError>;
 
-type LogTailReply = Result<Result<LogTailAdmission, UnknownReason>, BeginError>;
+type BusReply = Result<Result<usize, UnknownReason>, BeginError>;
 type ShutdownReply = Result<Result<(NonZeroU64, ShutdownAdmission), UnknownReason>, BeginError>;
 
 type ClassifyReply = oneshot::Sender<ClassificationOutcome>;
 
 enum Operation {
     LocalSpawn(oneshot::Sender<bool>),
-    LogTail(oneshot::Sender<LogTailReply>),
+    Bus(BusCommandBody, oneshot::Sender<BusReply>),
     Shutdown(i32, String, u64, bool, oneshot::Sender<ShutdownReply>),
-    Append(AppendOperation, oneshot::Sender<Reply>),
+    Settle(ActionSettlement, oneshot::Sender<Reply>),
     Deliver(String, DirectedDelivery, oneshot::Sender<DeliveryReply>),
     Plugins(oneshot::Sender<PluginsReply>),
 }
@@ -94,34 +158,36 @@ pub struct AppendClient {
 }
 
 impl AppendClient {
-    /// A busy or closed connection never enqueues a second submission. A
-    /// deadline, if any, includes time between enqueue and the first write.
-    pub async fn append(&self, event: Map<String, Value>, deadline: Option<Instant>) -> Reply {
-        self.submit(AppendOperation::Event(event), deadline)?
-            .await
-            .unwrap_or(Ok(AppendOutcome::Unknown(UnknownReason::Disconnected)))
-    }
-
-    /// Only for a synchronous owner thread, never the driver's runtime.
-    /// The driver settles the one-shot on receipt, a set deadline or disconnect.
-    pub(crate) fn append_blocking(
-        &self,
-        event: Map<String, Value>,
-        deadline: Option<Instant>,
-    ) -> Reply {
-        self.submit_blocking(AppendOperation::Event(event), deadline)
-    }
-
-    pub(crate) fn raw_append_blocking(
-        &self,
-        payload: String,
-        target: Option<String>,
-        deadline: Option<Instant>,
-    ) -> Reply {
-        self.submit_blocking(
-            AppendOperation::Raw(RawAppend { payload, target }),
+    #[cfg(test)]
+    async fn publish(&self, batch: Vec<LogEntry>, deadline: Option<Instant>) -> BusReply {
+        let (reply, result) = oneshot::channel();
+        self.enqueue(
+            Operation::Bus(BusCommandBody::Publish(batch), reply),
             deadline,
-        )
+        )?;
+        result.await.unwrap_or(Ok(Err(UnknownReason::Disconnected)))
+    }
+
+    #[cfg(test)]
+    fn submit_for_fixture(
+        &self,
+        batch: Vec<LogEntry>,
+        deadline: Option<Instant>,
+    ) -> Result<oneshot::Receiver<BusReply>, BeginError> {
+        let (reply, result) = oneshot::channel();
+        self.enqueue(
+            Operation::Bus(BusCommandBody::Publish(batch), reply),
+            deadline,
+        )?;
+        Ok(result)
+    }
+
+    pub(crate) fn bus_blocking(&self, body: BusCommandBody) -> BusReply {
+        let (reply, result) = oneshot::channel();
+        self.enqueue(Operation::Bus(body, reply), None)?;
+        result
+            .blocking_recv()
+            .unwrap_or(Ok(Err(UnknownReason::Disconnected)))
     }
 
     pub(crate) fn settle_action_blocking(
@@ -129,23 +195,11 @@ impl AppendClient {
         decision: nefor_protocol::executor_delivery::ActionSettlement,
         deadline: Option<Instant>,
     ) -> Reply {
-        self.submit_blocking(AppendOperation::ActionSettlement(decision), deadline)
-    }
-
-    fn submit_blocking(&self, operation: AppendOperation, deadline: Option<Instant>) -> Reply {
-        self.submit(operation, deadline)?
+        let (reply, result) = oneshot::channel();
+        self.enqueue(Operation::Settle(decision, reply), deadline)?;
+        result
             .blocking_recv()
             .unwrap_or(Ok(AppendOutcome::Unknown(UnknownReason::Disconnected)))
-    }
-
-    fn submit(
-        &self,
-        operation: AppendOperation,
-        deadline: Option<Instant>,
-    ) -> Result<oneshot::Receiver<Reply>, BeginError> {
-        let (reply, result) = oneshot::channel();
-        self.enqueue(Operation::Append(operation, reply), deadline)?;
-        Ok(result)
     }
 
     pub(crate) fn deliver_blocking(
@@ -164,14 +218,6 @@ impl AppendClient {
     pub(crate) fn plugins_blocking(&self, deadline: Option<Instant>) -> PluginsReply {
         let (reply, result) = oneshot::channel();
         self.enqueue(Operation::Plugins(reply), deadline)?;
-        result
-            .blocking_recv()
-            .unwrap_or(Ok(Err(UnknownReason::Disconnected)))
-    }
-
-    pub(crate) fn log_tail_blocking(&self, deadline: Option<Instant>) -> LogTailReply {
-        let (reply, result) = oneshot::channel();
-        self.enqueue(Operation::LogTail(reply), deadline)?;
         result
             .blocking_recv()
             .unwrap_or(Ok(Err(UnknownReason::Disconnected)))
@@ -548,34 +594,20 @@ async fn drive_boot_request(
         }
     };
     match reply {
-        BootReply::RawAppend(reply) => {
-            let outcome = nefor_protocol::executor_append::decode_receipt(&line, id.get(), true)
+        BootReply::Bus(op, reply) => {
+            let through = op
+                .response(
+                    id,
+                    &serde_json::from_str(&line).map_err(|_| StdioEnd::BootProtocol)?,
+                )
                 .ok_or(StdioEnd::BootProtocol)?;
-            let _ = reply.send(outcome);
-        }
-        BootReply::Seed { through, reply } => {
-            let receipt = SeedReceipt::decode(&line)
-                .filter(|receipt| receipt.request_id == id)
-                .ok_or(StdioEnd::BootProtocol)?;
-            if matches!(receipt.outcome,
-                SeedOutcome::Seeded { through: actual }
-                    if actual != through)
-            {
-                return Err(StdioEnd::BootProtocol);
-            }
-            let _ = reply.send(receipt.outcome);
+            let _ = reply.send(through);
         }
         BootReply::LocalSpawn(reply) => {
             if nefor_protocol::executor_boot::decode_local_spawn_ack(&line) != Some(id) {
                 return Err(StdioEnd::BootProtocol);
             }
             let _ = reply.send(());
-        }
-        BootReply::LogTail(reply) => {
-            let receipt = LogTailReceipt::decode(&line)
-                .filter(|receipt| receipt.request_id == id)
-                .ok_or(StdioEnd::BootProtocol)?;
-            let _ = reply.send(receipt.through);
         }
         BootReply::Register(reply) => {
             let receipt = RegisterReceipt::decode(&line)
@@ -599,10 +631,11 @@ fn boot_read_end(frame: Option<(ConnectionId, ConnectionInbound)>) -> StdioEnd {
 enum PendingReply {
     ClassifierWrite,
     LocalSpawn(NonZeroU64, oneshot::Sender<bool>, Option<bool>),
-    LogTail(
+    Bus(
         NonZeroU64,
-        oneshot::Sender<LogTailReply>,
-        Option<Result<LogTailAdmission, UnknownReason>>,
+        BusOp,
+        oneshot::Sender<BusReply>,
+        Option<Result<usize, UnknownReason>>,
     ),
     Shutdown(
         NonZeroU64,
@@ -614,7 +647,7 @@ enum PendingReply {
         oneshot::Sender<PluginsReply>,
         Option<Result<Vec<PluginName>, UnknownReason>>,
     ),
-    Append(oneshot::Sender<Reply>, Option<AppendOutcome>),
+    Settle(NonZeroU64, oneshot::Sender<Reply>, Option<AppendOutcome>),
     Deliver(
         NonZeroU64,
         oneshot::Sender<DeliveryReply>,
@@ -638,10 +671,10 @@ impl Pending {
             && match &self.reply {
                 PendingReply::ClassifierWrite => true,
                 PendingReply::LocalSpawn(_, _, ack) => ack.is_some(),
-                PendingReply::Append(_, outcome) => outcome.is_some(),
+                PendingReply::Settle(_, _, outcome) => outcome.is_some(),
                 PendingReply::Deliver(_, _, outcome) => outcome.is_some(),
                 PendingReply::Plugins(_, _, outcome) => outcome.is_some(),
-                PendingReply::LogTail(_, _, outcome) => outcome.is_some(),
+                PendingReply::Bus(_, _, _, outcome) => outcome.is_some(),
                 PendingReply::Shutdown(_, _, outcome) => outcome.is_some(),
             }
     }
@@ -653,7 +686,7 @@ impl Pending {
             PendingReply::LocalSpawn(_, reply, ack) => {
                 let _ = reply.send(ack.unwrap_or(false));
             }
-            PendingReply::Append(reply, outcome) => {
+            PendingReply::Settle(_, reply, outcome) => {
                 let _ = reply.send(Ok(
                     outcome.unwrap_or(AppendOutcome::Unknown(UnknownReason::Disconnected))
                 ));
@@ -664,7 +697,7 @@ impl Pending {
             PendingReply::Plugins(_, reply, outcome) => {
                 let _ = reply.send(Ok(outcome.unwrap_or(Err(UnknownReason::Disconnected))));
             }
-            PendingReply::LogTail(_, reply, outcome) => {
+            PendingReply::Bus(_, _, reply, outcome) => {
                 let _ = reply.send(Ok(outcome.unwrap_or(Err(UnknownReason::Disconnected))));
             }
             PendingReply::Deliver(_, reply, outcome) => {
@@ -693,6 +726,11 @@ fn report_waiting(active: &mut Pending) {
     );
 }
 
+fn control_kind(line: &str) -> Option<String> {
+    let env = serde_json::from_str::<Value>(line).ok()?;
+    Some(env.get("body")?.get("kind")?.as_str()?.to_owned())
+}
+
 fn is_runtime_control(line: &str) -> bool {
     serde_json::from_str::<Value>(line).ok().is_some_and(|env| {
         matches!(
@@ -704,8 +742,6 @@ fn is_runtime_control(line: &str) -> bool {
                     | PLUGINS_OUTCOME
                     | SHUTDOWN
                     | SHUTDOWN_OUTCOME
-                    | LOG_TAIL
-                    | LOG_TAIL_OUTCOME
                     | classify::CLASSIFY
                     | classify::CANCEL
                     | classify::OUTCOME
@@ -782,7 +818,6 @@ async fn drive(
     let mut writer = Some(writer);
     let mut accepted_shutdown = None;
     let mut requests_open = true;
-    let mut matcher = AppendMatcher::new(connection);
     let mut pending: Option<Pending> = None;
     let mut last_runtime_id = 0;
     let mut classification: Option<Classification> = None;
@@ -813,16 +848,17 @@ async fn drive(
             }
             () = async { if let Some(at) = deadline { sleep_until(at).await; } }, if deadline.is_some() => {
                 if let Some(active) = pending.as_mut() {
-                    if active.write.is_some() { break StdioEnd::WriteDeadline; }
+                    let partial = active.write.is_some();
                     match &mut active.reply {
                         PendingReply::ClassifierWrite => {},
                         PendingReply::LocalSpawn(_, _, ack) => *ack = Some(false),
-                        PendingReply::Append(_, outcome) => *outcome = matcher.expire(Instant::now().into_std()),
+                        PendingReply::Settle(_, _, outcome) => *outcome = Some(AppendOutcome::Unknown(UnknownReason::Deadline)),
                         PendingReply::Deliver(_, _, outcome) => *outcome = Some(DeliveryOutcome::Unknown(UnknownReason::Deadline)),
                         PendingReply::Plugins(_, _, outcome) => *outcome = Some(Err(UnknownReason::Deadline)),
-                        PendingReply::LogTail(_, _, outcome) => *outcome = Some(Err(UnknownReason::Deadline)),
+                        PendingReply::Bus(_, _, _, outcome) => *outcome = Some(Err(UnknownReason::Deadline)),
                         PendingReply::Shutdown(_, _, outcome) => *outcome = Some(Err(UnknownReason::Deadline)),
                     }
+                    if partial { break StdioEnd::WriteDeadline; }
                 }
             }
             failure = async {
@@ -911,20 +947,30 @@ async fn drive(
                                 *ack = Some(true);
                             }
                         }
-                        if let Some(Pending { deadline, reply: PendingReply::LogTail(request_id, _, outcome), .. }) = &mut pending {
-                            if id == connection && outcome.is_none() && open(*deadline) {
-                                if let Some(response) = LogTailOutcome::decode(&line).filter(|response| response.request_id == *request_id) {
-                                    *outcome = Some(Ok(response.admission));
+                        continue;
+                    }
+                    if let Ok(frame) = serde_json::from_str::<BusFrame>(&line) {
+                        match frame {
+                            BusFrame::Entry { .. } => {
+                                if deliveries.send(line).is_err() { break StdioEnd::DeliveryClosed; }
+                            }
+                            _ => {
+                                if let Some(Pending { deadline: pending_deadline, reply: PendingReply::Bus(request_id, op, _, outcome), .. }) = &mut pending {
+                                    if outcome.is_none() && open(*pending_deadline) {
+                                        *outcome = op.response(*request_id, &frame).map(Ok);
+                                    }
                                 }
                             }
                         }
                         continue;
                     }
-                    let observed = matcher.observe(id, &line, Instant::now().into_std());
-                    if let Some(outcome) = observed.settlement {
-                        if let Some(Pending { reply: PendingReply::Append(_, result), .. }) = &mut pending { *result = Some(outcome); }
-                    }
-                    if observed.delivery.is_some() && deliveries.send(line).is_err() {
+                    if matches!(control_kind(&line).as_deref(), Some(EXECUTOR_APPEND_OUTCOME | ACTION_SETTLE)) {
+                        if let Some(Pending { deadline, reply: PendingReply::Settle(request_id, _, outcome), .. }) = &mut pending {
+                            if id == connection && outcome.is_none() && open(*deadline) {
+                                *outcome = decode_settlement(&line, *request_id);
+                            }
+                        }
+                    } else if deliveries.send(line).is_err() {
                         break StdioEnd::DeliveryClosed;
                     }
                 }
@@ -957,7 +1003,7 @@ async fn drive(
                     continue;
                 };
                 let settle_in_drain = match &operation {
-                    Operation::Append(AppendOperation::ActionSettlement(decision), _) => {
+                    Operation::Settle(decision, _) => {
                         if accepted_shutdown != Some(decision.shutdown_id) {
                             refuse_closed_request(operation);
                             continue;
@@ -975,8 +1021,8 @@ async fn drive(
                         Ok((id, line)) => (line, PendingReply::LocalSpawn(id, reply, None)),
                         Err(_) => { drop(slot); let _ = reply.send(false); continue; }
                     },
-                    Operation::Append(operation, reply) => match matcher.begin_operation(operation, Instant::now().into_std(), deadline.map(Instant::into_std)) {
-                        Ok(line) => (line, PendingReply::Append(reply, None)),
+                    Operation::Settle(decision, reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |id| encode_settlement(id, decision)) {
+                        Ok((id, line)) => (line, PendingReply::Settle(id, reply, None)),
                         Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
                     },
                     Operation::Shutdown(code, reason, grace_ms, finalize_session, reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| Ok(ShutdownRequest { request_id, code, reason, grace_ms, finalize_session }.encode())) {
@@ -987,9 +1033,12 @@ async fn drive(
                         Ok((id, line)) => (line, PendingReply::Plugins(id, reply, None)),
                         Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
                     },
-                    Operation::LogTail(reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| Ok(LogTailRequest { request_id }.encode())) {
-                        Ok((id, line)) => (line, PendingReply::LogTail(id, reply, None)),
-                        Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
+                    Operation::Bus(body, reply) => {
+                        let op = body.operation();
+                        match begin_runtime_request(&mut last_runtime_id, deadline, |id| Ok(body.encode(id))) {
+                            Ok((id, line)) => (line, PendingReply::Bus(id, op, reply, None)),
+                            Err(error) => { drop(slot); let _ = reply.send(Err(error)); continue; }
+                        }
                     },
                     Operation::Deliver(target, delivery, reply) => match begin_runtime_request(&mut last_runtime_id, deadline, |request_id| Ok(DeliveryRequest { request_id, target, delivery }.encode())) {
                         Ok((id, line)) => (line, PendingReply::Deliver(id, reply, None)),
@@ -1032,10 +1081,7 @@ async fn drive(
     requests.close();
     // Publish closure to the ordered consumer before waking an RPC waiter.
     drop(deliveries);
-    if let Some(mut active) = pending {
-        if let PendingReply::Append(_, outcome @ None) = &mut active.reply {
-            *outcome = matcher.disconnect(connection, Instant::now().into_std());
-        }
+    if let Some(active) = pending {
         active.complete();
     }
     while let Ok(request) = requests.try_recv() {
@@ -1049,13 +1095,13 @@ fn refuse_closed_request(operation: Operation) {
         Operation::LocalSpawn(reply) => {
             let _ = reply.send(false);
         }
-        Operation::Append(_, reply) => {
+        Operation::Settle(_, reply) => {
             let _ = reply.send(Err(BeginError::Closed));
         }
         Operation::Shutdown(_, _, _, _, reply) => {
             let _ = reply.send(Err(BeginError::Closed));
         }
-        Operation::LogTail(reply) => {
+        Operation::Bus(_, reply) => {
             let _ = reply.send(Err(BeginError::Closed));
         }
         Operation::Plugins(reply) => {

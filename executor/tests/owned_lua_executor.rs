@@ -203,6 +203,28 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                 Some("example-agent") => example_agent(false).await,
                 Some("example-agent-tui") => example_agent(true).await,
                 Some("wrapper-status-fixture") => example_agent::wrapper_status_fixture().await,
+                Some("bus-client") => {
+                    tracing_subscriber::fmt().with_writer(std::io::stderr).without_time().with_ansi(false).init();
+                    for mode in ["fresh", "seeded", "attachment", "seed-error", "register-refused", "error", "missing", "wrong-phase"] {
+                        timeout(TEST_LIMIT, config_boot(mode)).await.unwrap_or_else(|_| panic!("config boot ({mode}) did not settle"));
+                        println!("ok: owned config boot ({mode})");
+                    }
+                    timeout(TEST_LIMIT, real_live_subscription()).await.unwrap();
+                    timeout(TEST_LIMIT, unconfirmed_live_subscription("subscription-eof")).await.unwrap();
+                    timeout(TEST_LIMIT, missing_tail_receipt("tail-eof")).await.unwrap();
+                    println!("ok: late subscriber reads the existing positions");
+                    timeout(TEST_LIMIT, real_peer_ingress()).await.unwrap();
+                    timeout(TEST_LIMIT, peer_flood_while_lua_is_slow()).await.unwrap();
+                    timeout(TEST_LIMIT, real_mag_exit()).await.unwrap();
+                    println!("ok: peer stdout and process facts retain their order");
+                    timeout(TEST_LIMIT, raw_send_contract()).await.unwrap();
+                    timeout(TEST_LIMIT, real_shutdown()).await.unwrap();
+                    timeout(TEST_LIMIT, raw_unknown()).await.unwrap();
+                    timeout(TEST_LIMIT, blocked_callback(false)).await.unwrap();
+                    timeout(TEST_LIMIT, real_broker()).await.unwrap();
+                    timeout(TEST_LIMIT, controlled_endpoint("owned-child-eof", "disconnected")).await.unwrap();
+                    println!("ok: publish positions, writer progress and uncertain publish");
+                }
                 Some("large-seed") => large_seed_witness().await,
                 Some("owned-config-child") => config_child().await,
                 Some("owned-config-peer") => {
@@ -219,8 +241,8 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                 }
                 Some("owned-config-wrong-phase") => {
                     println!("{}", nefor_protocol::PluginOutgoing::event(
-                        json!({"kind": "engine.executor.append", "request_id": 1,
-                               "event": {"kind": "fixture.not-live"}}).as_object().unwrap().clone()
+                        json!({"kind": "engine.executor.deliver", "request_id": 1,
+                               "target": "peer", "delivery": {"mode": "single", "payload": "too soon"}}).as_object().unwrap().clone()
                     ).to_line());
                     io::stdout().flush().unwrap();
                     std::future::pending::<()>().await;
@@ -252,7 +274,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                     timeout(TEST_LIMIT, real_mag_exit()).await.expect("MAG exit fold did not settle");
                     println!("ok: lead-workflow folds a MAG terminal before that peer's clean exit and loses authority once");
                     println!("ok: live attachment catches up identical occurrences at their canonical cutoffs");
-                    for mode in ["subscription-refused", "subscription-eof"] {
+                    for mode in ["subscription-eof"] {
                         timeout(TEST_LIMIT, unconfirmed_live_subscription(mode)).await.expect("live attachment outcome did not settle");
                         println!("ok: {mode} did not install a handler or retry");
                     }
@@ -555,7 +577,6 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             let state = shared.lock().unwrap();
             let rows = &state.event_log;
             assert_eq!(rows.len(), 4, "attachment appends no row");
-            assert!(rows[0].historical);
             assert_eq!(rows[0].payload, rows[1].payload);
             assert_eq!(rows[1].payload, rows[3].payload);
             assert_eq!(rows[2].payload, "fence");
@@ -715,6 +736,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         let _terminate = transport.terminate;
         let mut reads = BufReader::new(transport.reader).lines();
         let mut writer = transport.writer;
+        answer_read(&mut reads, &mut writer, 0).await;
         let ready: Value =
             serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(ready["body"], json!({"kind": "engine.executor.boot_ready"}));
@@ -722,67 +744,27 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             PluginName::engine(),
             json!({"kind": "engine.executor.boot_accepted"}),
         );
-        let marker = log_delivery(json!({"phase": "snapshot_end", "through": 0}));
         let live = |position, payload| {
-            log_delivery(json!({"phase": "live", "position": position,
+            log_delivery(json!({"op": "entry", "position": position,
             "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": payload}}))
         };
         let trigger = live(1, "register");
         writer
-            .write_all(format!("{acceptance}\n{marker}\n{trigger}\n").as_bytes())
+            .write_all(format!("{acceptance}\n{trigger}\n").as_bytes())
             .await
             .unwrap();
         let request: Value =
             serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(
-            request["body"],
-            json!({"kind": "engine.executor.log_tail", "request_id": 1})
+            request,
+            json!({"op": "publish", "request_id": 1, "batch": []})
         );
-        let response = |origin, request_id, admission| {
-            envelope(
-                origin,
-                json!({
-                    "kind": "engine.executor.log_tail_outcome", "request_id": request_id, "admission": admission
-                }),
-            )
-        };
-        for (origin, request_id) in [(PluginName::engine(), 2), (name("ordinary-peer"), 1)] {
-            let wrong = response(
-                origin,
-                request_id,
-                json!({"status": "attached", "through": 1}),
-            );
-            writer
-                .write_all(format!("{wrong}\n").as_bytes())
-                .await
-                .unwrap();
-        }
-        if mode == "subscription-refused" {
-            let refused = response(
-                PluginName::engine(),
-                1,
-                json!({"status": "invalid_request"}),
-            );
-            writer
-                .write_all(format!("{refused}\n").as_bytes())
-                .await
-                .unwrap();
-        }
-        if mode != "subscription-eof" {
-            wait_for_marker(dir.path(), "settled").await;
-            // Even a matching success after settlement must not install a handler.
-            let late = response(
-                PluginName::engine(),
-                1,
-                json!({"status": "attached", "through": 1}),
-            );
-            let later = live(2, "later");
-            writer
-                .write_all(format!("{late}\n{later}\n").as_bytes())
-                .await
-                .unwrap();
-            wait_for_marker(dir.path(), "later-dispatched").await;
-        }
+        let wrong_id = json!({"op":"published", "request_id": 2, "through":1});
+        let wrong_kind = json!({"op":"reading", "request_id": 1, "through":1});
+        writer
+            .write_all(format!("{wrong_id}\n{wrong_kind}\n").as_bytes())
+            .await
+            .unwrap();
         drop(writer);
         assert_eq!(
             reads.next_line().await.unwrap(),
@@ -1146,7 +1128,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                             () = wait_for_marker(dir.path(), "terminal-claims") => {}
                         }
                         shared.lock().unwrap().event_log.push(LogEntry {
-                            historical: false,
+
                             origin: Origin::Step,
                             target: None,
                             ts: Timestamp::now().to_iso8601(),
@@ -1427,14 +1409,13 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             assert!(evidence.get("results").is_none());
         }
         let state = shared.lock().unwrap();
+        assert!(state.event_log.len() >= saved.len());
         for (row, saved) in state.event_log.iter().zip(&saved) {
-            assert!(row.historical);
-            assert_eq!(row.payload, saved["payload"].as_str().unwrap());
+            let row = serde_json::to_value(row).unwrap();
+            for field in ["ts", "origin", "target", "payload"] {
+                assert_eq!(row[field], saved[field], "import changed {field}");
+            }
         }
-        assert_eq!(
-            state.event_log.iter().filter(|row| row.historical).count(),
-            saved.len()
-        );
         for row in state.event_log.iter().skip(saved.len()) {
             let env: Value = serde_json::from_str(&row.payload).unwrap();
             assert!(
@@ -1559,6 +1540,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             .write_all(format!("{ack}\n").as_bytes())
             .await
             .unwrap();
+        answer_read(&mut reads, &mut writer, 0).await;
         let ready: Value =
             serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(ready["body"], json!({"kind": "engine.executor.boot_ready"}));
@@ -1566,9 +1548,8 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             PluginName::engine(),
             json!({"kind": "engine.executor.boot_accepted"}),
         );
-        let marker = log_delivery(json!({"phase": "snapshot_end", "through": 0}));
         writer
-            .write_all(format!("{acceptance}\n{marker}\n").as_bytes())
+            .write_all(format!("{acceptance}\n").as_bytes())
             .await
             .unwrap();
         // Lua only writes the PID after the exact child has installed its
@@ -1591,6 +1572,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         let _terminate = transport.terminate;
         let mut reads = BufReader::new(transport.reader).lines();
         let mut writer = transport.writer;
+        answer_read(&mut reads, &mut writer, 0).await;
         let ready: Value =
             serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(ready["body"], json!({"kind": "engine.executor.boot_ready"}));
@@ -1598,11 +1580,10 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             PluginName::engine(),
             json!({"kind": "engine.executor.boot_accepted"}),
         );
-        let marker = log_delivery(json!({"phase": "snapshot_end", "through": 0}));
-        let trigger = log_delivery(json!({"phase": "live", "position": 1,
+        let trigger = log_delivery(json!({"op": "entry", "position": 1,
             "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": "request-close"}}));
         writer
-            .write_all(format!("{acceptance}\n{marker}\n{trigger}\n").as_bytes())
+            .write_all(format!("{acceptance}\n{trigger}\n").as_bytes())
             .await
             .unwrap();
         let request: Value =
@@ -1693,7 +1674,6 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             let env: Value = serde_json::from_str(&row.payload).unwrap();
             assert_eq!(row.origin, Origin::Step);
             assert_eq!(row.target, None);
-            assert!(!row.historical);
             assert_eq!(env["body"], json!({"kind":kind,"token":"turn-token"}));
         }
         let exit: Value = serde_json::from_str(&rows[kinds.len()].payload).unwrap();
@@ -1711,7 +1691,6 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             origin: Origin::Step,
             ts: Timestamp::now().to_iso8601(),
             payload: json!({"type":"event", "from":"ingress-peer", "body":{"kind":"fixture.input", "seq":0}}).to_string(),
-            historical: true,
             target: None,
         });
         let broker = Broker::new_detached(Arc::clone(&shared));
@@ -1776,7 +1755,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         let mut state = shared.lock().unwrap();
         state.event_log.push(LogEntry {
             ts: Timestamp::now().to_iso8601(),
-            historical: false,
+
             origin: Origin::Step,
             target: None,
             payload: payload.into(),
@@ -1888,6 +1867,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         let _terminate = transport.terminate;
         let mut reads = BufReader::new(transport.reader).lines();
         let mut writer = transport.writer;
+        answer_read(&mut reads, &mut writer, 0).await;
         let ready: Value =
             serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(ready["body"], json!({"kind": "engine.executor.boot_ready"}));
@@ -1895,13 +1875,12 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             PluginName::engine(),
             json!({"kind": "engine.executor.boot_accepted"}),
         );
-        let marker = log_delivery(json!({"phase": "snapshot_end", "through": 0}));
         let row = |position, payload| {
-            log_delivery(json!({"phase": "live", "position": position,
+            log_delivery(json!({"op": "entry", "position": position,
             "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": payload}}))
         };
         writer
-            .write_all(format!("{acceptance}\n{marker}\n{}\n", row(1, "route")).as_bytes())
+            .write_all(format!("{acceptance}\n{}\n", row(1, "route")).as_bytes())
             .await
             .unwrap();
         let request: Value =
@@ -1989,14 +1968,14 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         let request: Value =
             serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
         assert_eq!(
-            request["body"],
-            json!({"kind": "engine.executor.log_tail", "request_id": 1})
+            request,
+            json!({"op": "publish", "request_id": 1, "batch": []})
         );
         if mode == "tail-eof" {
             drop(writer.take());
         }
         assert_eq!(reads.next_line().await.unwrap(), None, "no retry or ready");
-        assert_eq!(transport.exit.unwrap().await, ExitOutcome::CleanExit);
+        assert_eq!(transport.exit.unwrap().await, ExitOutcome::ExitCode(25));
         assert!(dir.path().join("tail-unknown").exists());
         assert!(!dir.path().join("unexpected-handler").exists());
     }
@@ -2047,11 +2026,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             })
         ));
         let state = shared.lock().unwrap();
-        let seeded: Vec<_> = state
-            .event_log
-            .iter()
-            .take_while(|row| row.historical)
-            .collect();
+        let seeded: Vec<_> = state.event_log.iter().take(7).collect();
         assert_eq!(
             seeded
                 .iter()
@@ -2221,14 +2196,12 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                     panic!("expected one seed row");
                 };
                 assert_eq!(row.payload, "saved");
-                assert!(row.historical);
             } else if mode == "error" {
                 let [row] = state.event_log.as_slice() else {
                     panic!("expected one confirmed boot append");
                 };
                 assert_eq!(row.payload, "boot-effect");
                 assert_eq!(row.target.as_ref().unwrap().as_str(), "fixture-target");
-                assert!(!row.historical);
             } else {
                 assert!(state.event_log.is_empty());
             }
@@ -2291,7 +2264,6 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         let shared = Arc::new(Mutex::new(BrokerShared::new()));
         shared.lock().unwrap().event_log.push(LogEntry {
             ts: Timestamp::now().to_iso8601(),
-            historical: true,
             origin: Origin::Step,
             target: None,
             payload: "replay".into(),
@@ -2310,7 +2282,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             name("peer"),
         );
         let connection = broker
-            .declare_lua_executor_with_replay(name("raw-worker"), argv("owned-child-raw"))
+            .declare_lua_executor_with_bus(name("raw-worker"), argv("owned-child-raw"))
             .unwrap();
         let (reader, mut writer) = split(peer);
         let witness = async {
@@ -2355,10 +2327,9 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             ("  {\"raw\": \"ø\"}  \0tail".into(), Some(name("peer"))),
             ("\0".repeat(3 * 1024 * 1024), None),
         ];
-        for (index, (row, (payload, target))) in appends.into_iter().zip(expected).enumerate() {
+        for (row, (payload, target)) in appends.into_iter().zip(expected) {
             assert_eq!(row.payload, payload);
             assert_eq!(row.target, target);
-            assert_eq!(row.historical, index == 0);
         }
     }
 
@@ -2372,20 +2343,18 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         let _terminate = transport.terminate;
         let mut reads = BufReader::new(transport.reader).lines();
         let mut writer = transport.writer;
-        let marker = log_delivery(json!({"phase": "snapshot_end", "through": 0}));
+        answer_read(&mut reads, &mut writer, 1).await;
+        let entry = json!({"op":"entry", "position":1,"row":{"ts":"fixture", "origin":"step","payload":"start"}});
         writer
-            .write_all(format!("{marker}\n").as_bytes())
+            .write_all(format!("{entry}\n").as_bytes())
             .await
             .unwrap();
         let request: Value =
             serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(
-            request["body"],
-            json!({
-                "kind": "engine.executor.append", "request_id": 1,
-                "raw": {"payload": "exact  bytes", "target": "peer"}
-            })
-        );
+        assert_eq!(request["op"], "publish");
+        assert_eq!(request["request_id"], 2);
+        assert_eq!(request["batch"][0]["payload"], "exact  bytes");
+        assert_eq!(request["batch"][0]["target"], "peer");
         drop(writer);
         assert_eq!(reads.next_line().await.unwrap(), None, "no retry");
         assert_eq!(transport.exit.unwrap().await, ExitOutcome::CleanExit);
@@ -2397,7 +2366,6 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         let executor = name("lua-worker");
         let prior = LogEntry {
             ts: Timestamp::now().to_iso8601(),
-            historical: true,
             origin: Origin::Plugin(name("mock-input")),
             target: Some(name("saved-target")),
             payload: envelope(
@@ -2419,7 +2387,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             name("mock-input"),
         );
         let connection = broker
-            .declare_lua_executor_with_replay(executor.clone(), argv("owned-child-committed"))
+            .declare_lua_executor_with_bus(executor.clone(), argv("owned-child-committed"))
             .unwrap();
         let (peer_reader, mut peer_writer) = split(peer);
         let mock = async {
@@ -2458,8 +2426,6 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             3,
             "append or replay recorded more than once"
         );
-        assert!(state.event_log[0].historical);
-        assert!(!state.event_log[2].historical);
         let result: Value = serde_json::from_str(&state.event_log[2].payload).unwrap();
         assert_eq!(result["from"], executor.as_str());
         assert_eq!(
@@ -2474,13 +2440,12 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         let shutdown = broker.shutdown_handle();
         shared.lock().unwrap().event_log.push(LogEntry {
             ts: Timestamp::now().to_iso8601(),
-            historical: true,
             origin: Origin::Step,
             target: None,
             payload: "x".repeat(1024 * 1024),
         });
         let connection = broker
-            .declare_lua_executor_with_replay(name("stalling-lua"), argv("owned-child-stalled"))
+            .declare_lua_executor_with_bus(name("stalling-lua"), argv("owned-child-stalled"))
             .unwrap();
         let mock = async {
             // Publish directly at the broker log: the stalled executor cannot route peer ingress.
@@ -2521,10 +2486,22 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
     }
 
     fn log_delivery(delivery: Value) -> String {
-        envelope(
-            PluginName::engine(),
-            json!({"kind": "engine.executor.log", "delivery": delivery}),
-        )
+        delivery.to_string()
+    }
+
+    async fn answer_read<R: tokio::io::AsyncBufRead + Unpin>(
+        reads: &mut tokio::io::Lines<R>,
+        writer: &mut nefor_protocol::frame::BoxedWriter,
+        through: usize,
+    ) {
+        let read: Value = serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(read["op"], "read_from");
+        assert_eq!(read["position"], 1);
+        let frame = json!({"op":"reading", "request_id":read["request_id"], "through":through});
+        writer
+            .write_all(format!("{frame}\n").as_bytes())
+            .await
+            .unwrap();
     }
 
     async fn blocked_callback(disconnect: bool) {
@@ -2557,9 +2534,10 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         let _terminate = transport.terminate;
         let mut reads = BufReader::new(transport.reader).lines();
         let mut writes = transport.writer;
-        let marker = log_delivery(json!({"phase": "snapshot_end", "through": 0}));
+        answer_read(&mut reads, &mut writes, 1).await;
+        let start = json!({"op":"entry", "position":1, "row":{"ts":"fixture", "origin":"step","payload":"start"}});
         writes
-            .write_all(format!("{marker}\n").as_bytes())
+            .write_all(format!("{start}\n").as_bytes())
             .await
             .unwrap();
         while !dir.path().join("entered").exists() {
@@ -2567,32 +2545,29 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         }
         if !disconnect {
             let row = |position, payload| {
-                log_delivery(json!({"phase": "live", "position": position,
+                log_delivery(json!({"op": "entry", "position": position,
                 "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": payload}}))
             };
             // Neither write fits in the OS pipe. Finish both before releasing
             // the shell: a driver co-polled with Lua would deadlock here.
             for i in 1..=2 {
                 writes
-                    .write_all(format!("{}\n", row(i, i.to_string().repeat(256 * 1024))).as_bytes())
+                    .write_all(
+                        format!("{}\n", row(i + 1, i.to_string().repeat(256 * 1024))).as_bytes(),
+                    )
                     .await
                     .unwrap();
             }
             gate.write_all(b"release\n").unwrap();
             let request: Value =
                 serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
-            assert_eq!(
-                request["body"],
-                json!({"kind": "engine.executor.append", "request_id": 1,
-                "raw": {"payload": "fixture.after_block", "target": null}})
-            );
-            let receipt = envelope(
-                PluginName::engine(),
-                json!({"kind": "engine.executor.append_outcome", "request_id": 1,
-                "outcome": {"kind": "appended", "position": 3}}),
-            );
+            assert_eq!(request["op"], "publish");
+            assert_eq!(request["request_id"], 2);
+            assert_eq!(request["batch"][0]["payload"], "fixture.after_block");
+            assert_eq!(request["batch"][0]["target"], Value::Null);
+            let receipt = json!({"op":"published","request_id":2,"through":4});
             writes
-                .write_all(format!("{}\n{receipt}\n", row(3, "confirmed".into())).as_bytes())
+                .write_all(format!("{}\n{receipt}\n", row(4, "confirmed".into())).as_bytes())
                 .await
                 .unwrap();
         } else {
@@ -2628,30 +2603,23 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
         let mut reads = BufReader::new(transport.reader).lines();
         let mut writes = transport.writer;
         let through = 1;
+        answer_read(&mut reads, &mut writes, through).await;
         {
             // Make the last valid snapshot position depend on what was read,
             // not on the marker itself.
-            let history = log_delivery(json!({"phase": "historical", "position": 1,
+            let history = log_delivery(json!({"op": "entry", "position": 1,
         "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": "seed"}}));
             writes
                 .write_all(format!("{history}\n").as_bytes())
                 .await
                 .unwrap();
         }
-        let marker = log_delivery(json!({"phase": "snapshot_end", "through": through}));
-        writes
-            .write_all(format!("{marker}\n").as_bytes())
-            .await
-            .unwrap();
+
         let request: Value =
             serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(
-            request["body"],
-            json!({"kind": "engine.executor.append", "request_id": 1,
-            "event": {"kind": "fixture.unconfirmed", "value": 12}})
-        );
+        assert_eq!(request["op"], "publish");
         let delivery = |position| {
-            log_delivery(json!({"phase": "live", "position": position,
+            log_delivery(json!({"op": "entry", "position": position,
     "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": reason}}))
         };
         writes
@@ -2659,18 +2627,12 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
             .await
             .unwrap();
         if reason == "disconnected" {
-            let receipt = |from, request_id| {
-                envelope(
-                    from,
-                    json!({"kind": "engine.executor.append_outcome", "request_id": request_id, "outcome": {"kind": "appended", "position": 99}}),
-                )
-            };
-            let wrong_id = receipt(PluginName::engine(), 2);
-            let wrong_origin = receipt(name("other"), 1);
+            let wrong_id = json!({"op":"published", "request_id": 1, "through":99});
+            let wrong_origin = json!({"op":"reading", "request_id": 2, "through":99});
             let same_body = log_delivery(json!({
-                "phase": "live", "position": through + 2,
+                "op": "entry", "position": through + 2,
                 "row": {"ts": Timestamp::now().to_iso8601(), "origin": "controlled-lua",
-                    "payload": envelope(name("controlled-lua"), request["body"]["event"].clone())},
+                    "payload": request["batch"][0]["payload"].clone()},
             }));
             writes
                 .write_all(format!("{wrong_id}\n{wrong_origin}\n{same_body}\n").as_bytes())

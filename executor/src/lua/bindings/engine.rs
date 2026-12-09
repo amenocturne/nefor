@@ -69,11 +69,6 @@ pub trait EngineOps: Send + Sync {
         0
     }
 
-    /// Seed the empty ordered log without ordinary live publication.
-    fn seed_log(&self, _entries: Vec<LogEntry>) -> mlua::Result<()> {
-        Err(mlua::Error::runtime("no broker log to seed"))
-    }
-
     /// Emit `payload` onto the bus and route to `target`.
     ///
     /// Returns the appended Step's one-based position in the canonical log.
@@ -414,10 +409,10 @@ pub(crate) fn install_send(
     )
 }
 
-pub(crate) fn install_seed(
+pub(crate) fn install_publish(
     lua: &Lua,
     engine: &Table,
-    seed: impl Fn(Vec<LogEntry>) -> mlua::Result<()> + Send + 'static,
+    publish: impl Fn(&Lua, Vec<LogEntry>) -> mlua::Result<usize> + Send + 'static,
 ) -> mlua::Result<()> {
     engine.set(
         "check_log_entry",
@@ -428,15 +423,14 @@ pub(crate) fn install_seed(
     )?;
 
     engine.set(
-        "seed_log",
+        "publish",
         lua.create_function(move |lua, rows: Table| {
             let mut entries = Vec::new();
             for row in rows.sequence_values::<Value>() {
-                let mut entry: LogEntry = lua.from_value(row?)?;
-                entry.historical = true;
+                let entry: LogEntry = lua.from_value(row?)?;
                 entries.push(entry);
             }
-            seed(entries)
+            publish(lua, entries)
         })?,
     )
 }
@@ -472,11 +466,6 @@ pub(crate) fn install_engine_ops(
     engine: &Table,
     ops: Arc<dyn EngineOps>,
 ) -> mlua::Result<()> {
-    install_seed(lua, engine, {
-        let ops = Arc::clone(&ops);
-        move |entries| ops.seed_log(entries)
-    })?;
-
     let ops_for_send = Arc::clone(&ops);
     install_send(lua, engine, move |_, target, payload| {
         Ok(ops_for_send.send(target, payload))
