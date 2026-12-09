@@ -40,7 +40,7 @@ use super::inventory::{ActorRecord, Inventory, InventoryHooks, Lifecycle, LogLev
 use super::registry::Registry;
 use super::shape::Shape;
 use super::topology::{Delivery, InitialMessage, RouteHost, Topology, TopologyError};
-use super::value::{ArrivalFields, DiscardToken, Observation, RejectToken, TypedArrival};
+use super::value::{ArrivalFields, DiscardToken, Observation, TypedArrival};
 
 const UNIT: &str = "mag.Unit";
 
@@ -290,16 +290,9 @@ impl<'r, H: WorkHost> Run<'r, H> {
         tag: &str,
         message: Value,
         fields: Option<ArrivalFields>,
-        reject_deferred: Option<RejectToken>,
     ) -> Result<(), RunError> {
-        self.routing.route_output(
-            &mut self.topology,
-            sender_id,
-            tag,
-            message,
-            fields,
-            reject_deferred,
-        )
+        self.routing
+            .route_output(&mut self.topology, sender_id, tag, message, fields)
     }
 
     /// Persists and publishes the result node's output, which has only the
@@ -380,15 +373,7 @@ impl<H: WorkHost> Routing<'_, H> {
         self.inventory.state_of(id) == Lifecycle::Alive
     }
 
-    fn drop_tokens(
-        &mut self,
-        reject: Option<RejectToken>,
-        discard: Option<DiscardToken>,
-        reason: &'static str,
-    ) {
-        if let Some(token) = reject {
-            (self.hooks.dropped)(Dropped::Deferred(token));
-        }
+    fn drop_tokens(&mut self, discard: Option<DiscardToken>, reason: &'static str) {
         if let Some(token) = discard {
             (self.hooks.dropped)(Dropped::ToolBatch(token, reason));
         }
@@ -407,11 +392,7 @@ impl<H: WorkHost> Routing<'_, H> {
                     message_kind: kind_of(&output.message),
                     reason: "actor_dead",
                 });
-                self.drop_tokens(
-                    output.reject_deferred,
-                    output.discard_tool_batch,
-                    "feedback_target_dead",
-                );
+                self.drop_tokens(output.discard_tool_batch, "feedback_target_dead");
             }
             return Ok(());
         }
@@ -452,14 +433,7 @@ impl<H: WorkHost> Routing<'_, H> {
             fields.observation = output.observation;
             fields.discard_tool_batch = output.discard_tool_batch;
             let tag = fields.protocol_wire.clone();
-            self.route_output(
-                topology,
-                id,
-                &tag,
-                output.message,
-                Some(fields),
-                output.reject_deferred,
-            )?;
+            self.route_output(topology, id, &tag, output.message, Some(fields))?;
         }
         if let Some(firing_id) = closing {
             self.close_firing(id, &firing_id);
@@ -496,7 +470,6 @@ impl<H: WorkHost> Routing<'_, H> {
         tag: &str,
         message: Value,
         fields: Option<ArrivalFields>,
-        reject_deferred: Option<RejectToken>,
     ) -> Result<(), RunError> {
         if self.inventory.get(sender_id).is_none() {
             return Ok(());
@@ -573,7 +546,6 @@ impl<H: WorkHost> Routing<'_, H> {
             }
         }
         publish(&mut self.published, &mut self.hooks.events, &source);
-        source.transport.reject_deferred = reject_deferred;
         source.transport.private_feedback = feedback.clone();
         topology.route(self, sender_id, tag, source)?;
         if let Some(feedback) = feedback {
@@ -596,11 +568,7 @@ impl<H: WorkHost> Routing<'_, H> {
             Some(state) if state != Lifecycle::Dead
         );
         if !live {
-            self.drop_tokens(
-                arrival.transport.reject_deferred,
-                arrival.transport.discard_tool_batch,
-                "feedback_target_dead",
-            );
+            self.drop_tokens(arrival.transport.discard_tool_batch, "feedback_target_dead");
             self.log(
                 LogLevel::Info,
                 &format!("send dropped: target '{dest_id}' is dead"),
@@ -817,14 +785,9 @@ impl<H: WorkHost> Routing<'_, H> {
         status: Status,
     ) -> Result<(), RunError> {
         match status {
-            Status::Ok => self.route_output(
-                topology,
-                id,
-                UNIT,
-                json!({"kind": UNIT, "from": id}),
-                None,
-                None,
-            ),
+            Status::Ok => {
+                self.route_output(topology, id, UNIT, json!({"kind": UNIT, "from": id}), None)
+            }
             Status::Failed {
                 failure: Some(failure),
                 value,
@@ -834,7 +797,7 @@ impl<H: WorkHost> Routing<'_, H> {
                     if let (Some(value), Some(fields)) = (value, message.as_object_mut()) {
                         fields.insert("value".into(), value);
                     }
-                    return self.route_output(topology, id, &failure, message, None, None);
+                    return self.route_output(topology, id, &failure, message, None);
                 }
                 let error = value
                     .as_ref()

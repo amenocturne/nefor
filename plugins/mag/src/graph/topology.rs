@@ -1394,7 +1394,6 @@ impl Topology {
                     transformed.transport.private_feedback = Some(feedback.clone());
                 }
             }
-            transformed.transport.reject_deferred = arrival.transport.reject_deferred;
             transformed.edge_id = Some(route.id.clone());
             transformed.protocol_wire = route.to.wire.clone();
             transformed.declared_type = route.to.r#type.clone();
@@ -1521,7 +1520,7 @@ impl super::operations::TemplateTopology for Topology {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::value::{FeedbackToken, PrivateFeedback, RejectToken};
+    use crate::graph::value::{FeedbackToken, PrivateFeedback};
 
     fn string() -> Value {
         json!({"kind": "primitive", "name": "String"})
@@ -1886,7 +1885,6 @@ mod tests {
         };
         arrival.transport.discard_tool_batch = Some(DiscardToken(1));
         arrival.transport.private_feedback = Some(feedback.clone());
-        arrival.transport.reject_deferred = Some(RejectToken(3));
         topology.route(&mut host, "worker", "out", arrival).unwrap();
         assert!(host.discards.is_empty());
         let delivered = host.take("sink");
@@ -1895,7 +1893,6 @@ mod tests {
             Some(DiscardToken(1))
         );
         assert_eq!(delivered.transport.private_feedback, Some(feedback));
-        assert_eq!(delivered.transport.reject_deferred, Some(RejectToken(3)));
         assert_eq!(delivered.edge_id.as_deref(), Some("r"));
     }
 

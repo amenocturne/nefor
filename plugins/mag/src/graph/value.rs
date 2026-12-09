@@ -11,10 +11,6 @@ use serde_json::{Map, Value};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct DiscardToken(pub(crate) u64);
 
-/// Lets the host reject a deferred reply the arrival is waiting on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct RejectToken(pub(crate) u64);
-
 /// Identifies a private-feedback claim the host holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct FeedbackToken(pub(crate) u64);
@@ -33,7 +29,6 @@ pub(crate) struct PrivateFeedback {
 pub(crate) struct Transport {
     pub(crate) discard_tool_batch: Option<DiscardToken>,
     pub(crate) private_feedback: Option<PrivateFeedback>,
-    pub(crate) reject_deferred: Option<RejectToken>,
 }
 
 /// A factory's status projection of an output (`{kind, value, ...}`),

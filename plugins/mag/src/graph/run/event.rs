@@ -9,7 +9,7 @@ use super::super::firing::Activation;
 use super::super::inventory::{ActorRecord, LogLevel};
 use super::super::topology::Topology;
 use super::super::value::{
-    DiscardToken, FeedbackToken, Observation, PrivateFeedback, RejectToken, TypedArrival,
+    DiscardToken, FeedbackToken, Observation, PrivateFeedback, TypedArrival,
 };
 
 /// One assembled activation on its way to a node: the input port that
@@ -66,7 +66,6 @@ pub(crate) struct Output {
     pub(crate) message: Value,
     pub(crate) observation: Option<Observation>,
     pub(crate) discard_tool_batch: Option<DiscardToken>,
-    pub(crate) reject_deferred: Option<RejectToken>,
 }
 
 impl Output {
@@ -75,7 +74,6 @@ impl Output {
             message,
             observation: None,
             discard_tool_batch: None,
-            reject_deferred: None,
         }
     }
 }
@@ -271,8 +269,6 @@ impl RunEvent {
 pub(crate) enum Dropped {
     /// The tool batch the value answered, with the reason.
     ToolBatch(DiscardToken, &'static str),
-    /// The deferred reply the value was waiting on.
-    Deferred(RejectToken),
 }
 
 /// What output observation decided.
