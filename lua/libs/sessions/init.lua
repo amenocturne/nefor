@@ -588,6 +588,12 @@ local function new(options, test_hooks)
 
   local final_flush
   local function finish_after_flush(done)
+    -- No session was opened (for example a resume that failed): there is
+    -- nothing to save, so there is nothing to wait for on the bus.
+    if state.current_session_id == nil then
+      state.shutting_down = true
+      return done(true)
+    end
     local id = uuid_v4()
     final_flush = { id = id, done = done }
     local sent, err = require("core.envelope").checked_emit_as("sessions", "sessions",

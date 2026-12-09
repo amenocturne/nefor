@@ -178,7 +178,10 @@ fn run_owner(
     let exit = client.clone();
     engine.set(
         "exit",
-        lua.create_function(move |_, code: i32| exit.exit(code))?,
+        lua.create_function(move |lua, code: i32| {
+            lua.set_app_data(ExitRequested);
+            exit.exit(code)
+        })?,
     )?;
     let close = client.clone();
     engine.set(
@@ -218,6 +221,11 @@ fn run_owner(
     lua.globals().set("nefor", nefor.clone())?;
     install_runtime_options(&lua, &nefor, &runtime_argv)?;
     load_init_chunk(&lua, &init).map_err(mlua::Error::external)?;
+    // A config that exits during init (help, package preparation, a
+    // startup error) has nothing more to run, and may define no dispatch.
+    if lua.app_data_ref::<ExitRequested>().is_some() {
+        return Ok(());
+    }
     let dispatch = config_dispatch(&lua).map_err(mlua::Error::external)?;
     let globals = lua.globals();
     let ingress = PluginHooks {
@@ -327,6 +335,8 @@ fn run_owner(
     }
     Ok(())
 }
+
+struct ExitRequested;
 
 enum OwnerInput {
     Wire(BusFrame),
