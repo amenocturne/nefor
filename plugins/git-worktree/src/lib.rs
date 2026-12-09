@@ -3,6 +3,10 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+mod jobs;
+
+pub use jobs::quit;
+
 use serde::{Deserialize, Serialize};
 
 pub const CREATE_CAPABILITY: &str = "git_worktree_create";
@@ -392,12 +396,15 @@ fn git_command<const N: usize>(repository: &Path, args: [&str; N]) -> Command {
 }
 
 fn run_git(operation: &'static str, command: &mut Command) -> Result<Output, WorktreeError> {
-    command.output().map_err(|error| {
-        WorktreeError::new(
+    jobs::run(command).map_err(|error| match error {
+        jobs::JobError::Quitting => {
+            WorktreeError::new(operation, "git-failed", "git-worktree is quitting")
+        }
+        jobs::JobError::Io(error) => WorktreeError::new(
             operation,
             "git-failed",
             format!("failed to execute git: {error}"),
-        )
+        ),
     })
 }
 

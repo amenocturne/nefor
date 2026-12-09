@@ -78,8 +78,9 @@ async fn run(_args: Args) -> Result<(), TransportError> {
             }
         }
     };
-    // spawn_blocking Git operations cannot be canceled by dropping their waiter.
-    // Retain ownership until they finish; never delete effects during teardown.
+    // Kill the process groups of running Git commands so their blocking tasks
+    // end now, then reap them. Effects already made are not rolled back.
+    git_worktree_plugin::quit();
     let mut result = result;
     while let Some(completed) = tasks.join_next().await {
         if let Err(error) = task_result(completed) {
