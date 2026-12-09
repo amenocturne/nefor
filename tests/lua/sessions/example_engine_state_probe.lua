@@ -212,8 +212,17 @@ if compact_live then
   -- The normal CLI exits after its answer. Keep its readiness gate but leave
   -- the process open for a real manual compaction and correlated flush.
   require('libs.cli').start = function(opts)
+    local live_session_id
+    nefor.bus.on_event(sessions.session_start.kind, function(entry, before_attachment)
+      local incoming = not before_attachment and event.decode(entry)
+      if not incoming or frames.bus_control(entry, incoming.decoded) ~= sessions.session_start.kind then return end
+      local body = incoming.body
+      if not body.from_resume and type(body.session_id) == 'string' then
+        live_session_id = body.session_id
+      end
+    end)
     local readiness = opts.readiness
-    readiness.is_ready = opts.is_ready
+    readiness.is_ready = function() return live_session_id ~= nil and opts.is_ready() end
     readiness.on_ready = function()
       emit('cli', nil, chat.submitted { text = opts.prompt, submission_id = seed_id })
     end
