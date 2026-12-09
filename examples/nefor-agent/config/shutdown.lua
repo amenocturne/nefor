@@ -15,9 +15,19 @@ function M.new(options)
     end)
   end
 
+  -- A peer that already exited refuses close_input; it is gone either way,
+  -- and its exit observation, if one still comes, finds nothing to wait for.
+  local function close(peer)
+    if pcall(options.close_input, peer) then return true end
+    peers[peer] = nil
+    return false
+  end
+
   local function stop_dependencies()
-    if not next(peers) then return finish() end
-    for peer in pairs(peers) do options.close_input(peer) end
+    local open = {}
+    for peer in pairs(peers) do open[#open + 1] = peer end
+    for _, peer in ipairs(open) do close(peer) end
+    if not next(peers) then finish() end
   end
 
   return {
@@ -35,8 +45,9 @@ function M.new(options)
       code = status
       options.stop_actors(function()
         closing = true
-        if peers[options.graph_host] then options.close_input(options.graph_host)
-        else stop_dependencies() end
+        if not (peers[options.graph_host] and close(options.graph_host)) then
+          stop_dependencies()
+        end
       end)
     end,
   }

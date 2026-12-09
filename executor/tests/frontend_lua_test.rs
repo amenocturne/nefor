@@ -55,6 +55,7 @@ frontend_lua_tests! {
     private_switch => "private_switch_test.lua",
     recorded_notices => "recorded_notices_test.lua",
     retry_notice => "retry_notice_test.lua",
+    shutdown => "shutdown_test.lua",
     switch => "switch_test.lua",
     terminal_ready => "terminal_ready_test.lua",
 }
@@ -80,6 +81,7 @@ fn every_frontend_lua_file_has_a_test() {
             "private_switch_test.lua",
             "recorded_notices_test.lua",
             "retry_notice_test.lua",
+            "shutdown_test.lua",
             "switch_test.lua",
             "terminal_ready_test.lua",
         ],
