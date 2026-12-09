@@ -91,7 +91,7 @@ def main(wrapper, tui, driver, work):
             cwd=str(root), cols=120, rows=28))))
         artifacts = root / 'artifacts'
         env = dict(HOME=str(root), TERM='xterm-256color', TMPDIR='s', PATH='/usr/bin:/bin',
-                   NEFOR_DEV_DIR=str(REPO), NEFOR_RUNTIME_ROOT=str(REPO))
+                   NEFOR_DEV_DIR=str(REPO))
         subprocess.run([driver, 'run-script', scenario, '--artifacts-dir', artifacts], env=env,
                        check=True, timeout=50)
         starts = [json.loads(row) for row in (root / 'starts').read_text().splitlines()]

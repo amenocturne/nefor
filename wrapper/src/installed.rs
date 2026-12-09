@@ -144,6 +144,11 @@ pub fn launch_installed() -> Result<ExitCode> {
         !revision.is_empty(),
         "this nefor build has no exact commit; rebuild it from a Git checkout"
     );
+    let dev_dir = env::var_os("NEFOR_DEV_DIR")
+        .filter(|value| !value.is_empty())
+        .map(|value| absolute(value.into()))
+        .transpose()?;
+    let runtime = selected_runtime(dev_dir.as_deref(), &data, revision);
     let artifacts = MatchedArtifacts {
         broker: &broker,
         executor: &executor,
@@ -151,18 +156,17 @@ pub fn launch_installed() -> Result<ExitCode> {
         revision,
         config: &config,
         data: &data,
+        dev_dir: dev_dir.as_deref(),
     };
     if !wants_terminal(&cli.argv) {
         return supervise_headless(artifacts, &cli.argv);
     }
-    let runtime = selected_runtime(&data, revision);
     let mut frontend = Command::new(executable(TUI)?);
     frontend
         .arg("--script")
         .arg(config.join("chat/init.lua"))
         .arg("--lua-root")
         .arg(runtime.join("lua"))
-        .env("NEFOR_RUNTIME_ROOT", &runtime)
         .env("NEFOR_CONFIG_DIR", &config)
         .env("NEFOR_DATA_DIR", &data);
     let argv: Vec<OsString> = cli.argv.into_iter().map(OsString::from).collect();
@@ -180,12 +184,9 @@ fn wants_terminal(argv: &[String]) -> bool {
         .is_none_or(|pair| pair[1] == "tui")
 }
 
-// The TUI reads the same runtime as the config: an explicit runtime root,
-// otherwise the installed package of this build's commit.
-fn selected_runtime(data: &Path, revision: &str) -> PathBuf {
-    env::var_os("NEFOR_RUNTIME_ROOT")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+fn selected_runtime(dev_dir: Option<&Path>, data: &Path, revision: &str) -> PathBuf {
+    dev_dir
+        .map(Path::to_path_buf)
         .unwrap_or_else(|| data.join(format!("packages/nefor/commit-{revision}")))
 }
 
@@ -216,6 +217,17 @@ fn absolute(path: PathBuf) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frontend_uses_the_selected_checkout_or_the_pinned_install() {
+        let data = Path::new("/data/nefor");
+        let checkout = Path::new("/source/nefor");
+        assert_eq!(selected_runtime(Some(checkout), data, "revision"), checkout);
+        assert_eq!(
+            selected_runtime(None, data, "revision"),
+            data.join("packages/nefor/commit-revision")
+        );
+    }
 
     fn launch(args: &[&str]) -> Cli {
         match parse(args.iter().map(OsString::from).collect()).unwrap() {

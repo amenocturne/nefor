@@ -55,7 +55,7 @@ def main(root, driver, classifier):
     env = {'HOME': str(home), 'PATH': os.environ['PATH'], 'TERM': 'xterm-256color',
            'XDG_CONFIG_HOME': str(home / 'config'), 'XDG_DATA_HOME': str(home / 'data'),
            'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_ALLOW_PROTOCOL': 'file',
-           'NEFOR_DEV_DIR': str(REPO), 'NEFOR_RUNTIME_ROOT': str(REPO), 'NEFOR_CONFIG_DIR': str(config), 'NEFOR_DATA_DIR': str(data),
+           'NEFOR_DEV_DIR': str(REPO), 'NEFOR_CONFIG_DIR': str(config), 'NEFOR_DATA_DIR': str(data),
            'NEFOR_SESSIONS_DIR': str(sessions), 'NEFOR_LUA_DIR': str(REPO / 'lua'),
            'NEFOR_TEST_FAST_MOCK': '1', 'NEFOR_DEFAULT_PROVIDER': 'mock-plugin',
            'NEFOR_DEFAULT_MODEL': 'mock-model', 'NEFOR_ENABLE_OPENROUTER': '0',

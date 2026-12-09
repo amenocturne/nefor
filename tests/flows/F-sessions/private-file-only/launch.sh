@@ -9,7 +9,7 @@ workspace=$NEFOR_FLOW_WORKSPACE
 tty_path=$(tty)
 local_tmp=$(mktemp -d /tmp/nefor-file.XXXXXX)
 trap 'rm -rf "$local_tmp"' EXIT
-export TMPDIR=$local_tmp NEFOR_RUNTIME_ROOT=$NEFOR_DEV_DIR
+export TMPDIR=$local_tmp
 export NEFOR_MOCK_PROVIDER_SCRIPT=$NEFOR_FLOW_DIR/provider.lua
 python3 - "$fixture/chat/init.lua" <<'PY'
 from pathlib import Path

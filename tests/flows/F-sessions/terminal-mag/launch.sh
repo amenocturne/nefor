@@ -7,7 +7,7 @@ tty_path=$(tty)
 # The private Unix-domain socket needs a short directory on macOS.
 socket_tmp=$(mktemp -d /tmp/nefor-mag.XXXXXX)
 trap 'rm -rf "$socket_tmp"' EXIT
-export TMPDIR=$socket_tmp NEFOR_RUNTIME_ROOT=$NEFOR_DEV_DIR
+export TMPDIR=$socket_tmp
 
 chat=$fixture/chat/init.lua
 [[ $(grep -c '^tui.start {$' "$chat") == 1 ]]

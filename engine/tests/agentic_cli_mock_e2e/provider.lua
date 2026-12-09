@@ -77,7 +77,7 @@ local function contains(haystack, needle)
   return type(haystack) == "string" and string.find(haystack, needle, 1, true) ~= nil
 end
 
-local root = assert(os.getenv("NEFOR_RUNTIME_ROOT"))
+local root = assert(os.getenv("NEFOR_DEV_DIR"))
 local config_root = assert(os.getenv("NEFOR_TEST_PROMPT_CONFIG_ROOT"))
 local function source(path)
   local file = assert(io.open(path, "r"))

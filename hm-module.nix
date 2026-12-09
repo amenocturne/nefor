@@ -36,7 +36,6 @@ in
     home.packages = [ cfg.package ];
 
     home.sessionVariables = {
-      NEFOR_RUNTIME_ROOT = "${neforPkgs.nefor-engine}";
       NEFOR_EXECUTABLE_ROOT = "${cfg.package}/share/nefor/plugins";
     };
 

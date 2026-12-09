@@ -41,24 +41,18 @@ do
   -- `fallbacks.n` and skip nils explicitly. This is the bug that hid
   -- the bootstrap-clone fallback when NEFOR_DEV_DIR was unset.
   local function pick_dir(env_var, sentinel, fallbacks)
-    local candidates = {}
     local explicit = os.getenv(env_var)
     if explicit and explicit ~= "" then
-      candidates[#candidates + 1] = explicit
+      return path_exists(explicit .. sentinel) and explicit or nil
     end
     for i = 1, fallbacks.n do
-      local f = fallbacks[i]
-      if f and f ~= "" then candidates[#candidates + 1] = f end
-    end
-    for _, c in ipairs(candidates) do
-      if path_exists(c .. sentinel) then return c end
+      local candidate = fallbacks[i]
+      if candidate and path_exists(candidate .. sentinel) then return candidate end
     end
     return nil
   end
 
   local config_dir = os.getenv("NEFOR_CONFIG_DIR")
-  local dev_dir     = os.getenv("NEFOR_DEV_DIR")
-  local runtime_dir = os.getenv("NEFOR_RUNTIME_ROOT")
   local data_dir    = os.getenv("NEFOR_DATA_DIR")
   -- Bootstrap clone path (team consumers); mirrors how
   -- nefor.fs.data_root resolves $XDG_DATA_HOME/nefor or
@@ -76,8 +70,6 @@ do
 
 
   local tui_lua_dir = pick_dir("NEFOR_TUI_LUA_DIR", "/init.lua", table.pack(
-    dev_dir    and (dev_dir    .. "/plugins/nefor-tui/lua") or nil,
-    runtime_dir and (runtime_dir .. "/plugins/nefor-tui/lua") or nil,
     pm_root    and (pm_root    .. "/plugins/nefor-tui/lua") or nil,
     config_dir and (config_dir .. "/../plugins/nefor-tui/lua") or nil,
     "./plugins/nefor-tui/lua",
@@ -91,8 +83,6 @@ do
   -- directory supplies settings, not replacements for the example agent's chat
   -- modules. nefor-tui exports the --script parent as NEFOR_EXAMPLE_CHAT_DIR.
   local chat_dir = pick_dir("NEFOR_EXAMPLE_CHAT_DIR", "/commands.lua", table.pack(
-    dev_dir    and (dev_dir    .. "/examples/nefor-agent/chat") or nil,
-    runtime_dir and (runtime_dir .. "/examples/nefor-agent/chat") or nil,
     pm_root    and (pm_root    .. "/examples/nefor-agent/chat") or nil,
     "./examples/nefor-agent/chat",
     "../examples/nefor-agent/chat"
@@ -104,8 +94,6 @@ do
   local chat_parent = chat_dir:match("^(.*)/chat$")
   local config_lua_dir = pick_dir("NEFOR_EXAMPLE_CONFIG_DIR", "/config/defaults.lua", table.pack(
     config_dir,
-    dev_dir    and (dev_dir    .. "/examples/nefor-agent") or nil,
-    runtime_dir and (runtime_dir .. "/examples/nefor-agent") or nil,
     chat_parent,
     pm_root    and (pm_root    .. "/examples/nefor-agent") or nil,
     "./examples/nefor-agent",
@@ -129,9 +117,7 @@ do
   -- the tui/chat dir resolution above.
   local tui_root = tui_lua_dir:match("^(.*)/plugins/nefor%-tui/lua$")
   local lua_dir = pick_dir("NEFOR_LUA_DIR", "/core/ncp.lua", table.pack(
-    dev_dir      and (dev_dir      .. "/lua") or nil,
     tui_root     and (tui_root     .. "/lua") or nil,
-    runtime_dir  and (runtime_dir  .. "/lua") or nil,
     pm_root      and (pm_root      .. "/lua") or nil,
     "./lua",
     "../lua"

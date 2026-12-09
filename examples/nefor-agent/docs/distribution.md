@@ -13,13 +13,7 @@ The first two preserve example agent assumptions. Replacing `init.lua` is intent
 
 ## Runtime source selection
 
-The current example agent selects shared Lua source in this order:
-
-1. a valid mutable checkout named by `NEFOR_DEV_DIR`;
-2. a valid immutable generation named by `NEFOR_RUNTIME_ROOT`;
-3. a version-derived managed checkout under the data root.
-
-Use `NEFOR_DEV_DIR` only for live source development. Installed distributions should set `NEFOR_RUNTIME_ROOT` to immutable source matching their binaries and record an installation identity. The Home Manager module currently uses `NEFOR_DEV_DIR` for immutable Nix source; that is current packaging behavior, not the preferred external-distribution contract.
+The wrapper takes the local Git checkout from `NEFOR_DEV_DIR` and uses it for the TUI and the example config. Without that override, the TUI reads the installed package at the build's pinned path and the example config installs it if missing. Package preparation can install it before the first TUI launch.
 
 Config-local modules precede shared runtime modules on `package.path`. The example agent then registers already-materialized module directories with `nefor-pm`; immutable distributions should do the same rather than creating mutable lock state.
 

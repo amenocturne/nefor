@@ -167,7 +167,6 @@ end
         .env("XDG_DATA_HOME", dir.join("data"))
         .env("XDG_CACHE_HOME", dir.join("cache"))
         .env("NEFOR_DEV_DIR", root())
-        .env("NEFOR_RUNTIME_ROOT", root())
         .env("NEFOR_TEST_PROMPT_CONFIG_ROOT", &fixture_config)
         .env("CARGO_TARGET_DIR", binaries().parent().unwrap())
         .env("GIT_ALLOW_PROTOCOL", "file")

@@ -155,6 +155,7 @@ pub(crate) struct MatchedArtifacts<'a> {
     pub(crate) revision: &'a str,
     pub(crate) config: &'a Path,
     pub(crate) data: &'a Path,
+    pub(crate) dev_dir: Option<&'a Path>,
 }
 
 pub(crate) fn supervise_matched(
@@ -200,6 +201,10 @@ fn broker_command(artifacts: &MatchedArtifacts<'_>) -> Command {
         .env_remove(PLUGIN_EXIT_REPORT_ENV)
         .env_remove(SESSION_REQUEST_ENV)
         .kill_on_drop(true);
+    match artifacts.dev_dir {
+        Some(checkout) => command.env("NEFOR_DEV_DIR", checkout),
+        None => command.env_remove("NEFOR_DEV_DIR"),
+    };
     command
 }
 

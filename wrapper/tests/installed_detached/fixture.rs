@@ -19,6 +19,7 @@ fn main() -> anyhow::Result<()> {
     let data = path("FIXTURE_DATA")?;
     let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/installed_detached");
     let stock_config = env::var_os("FIXTURE_STOCK_CONFIG").map(PathBuf::from);
+    let dev_dir = env::var_os("NEFOR_DEV_DIR").map(PathBuf::from);
     let artifacts = MatchedArtifacts {
         broker: &broker,
         executor: &executor,
@@ -26,6 +27,7 @@ fn main() -> anyhow::Result<()> {
         revision: &revision,
         config: stock_config.as_deref().unwrap_or(&config),
         data: &data,
+        dev_dir: dev_dir.as_deref(),
     };
     if let Some(config) = &stock_config {
         let mut frontend = std::process::Command::new(path("FIXTURE_TUI")?);
@@ -34,7 +36,6 @@ fn main() -> anyhow::Result<()> {
             .arg(config.join("chat/init.lua"))
             .arg("--lua-root")
             .arg(path("FIXTURE_RUNTIME")?.join("lua"))
-            .env("NEFOR_RUNTIME_ROOT", path("FIXTURE_RUNTIME")?)
             .env("NEFOR_CONFIG_DIR", config)
             .env("NEFOR_DATA_DIR", &data);
         assert_eq!(

@@ -136,8 +136,7 @@ nefor --config /path/to/config --data-dir /path/to/data \
 nefor checkout to install nefor from instead of the pinned commit, which is
 how `just run` develops against this repository. Other packages stay pinned.
 Once the engine commit matches checkout HEAD, the example agent loads
-`package-loader/load.lua` from that checkout without cloning Nefor. Installed distributions may set
-`NEFOR_RUNTIME_ROOT` to their immutable runtime checkout.
+`package-loader/load.lua` from that checkout without cloning Nefor. Leave `NEFOR_DEV_DIR` unset to use the installed distribution's pin. The wrapper selects the same runtime for the TUI.
 
 The engine writes aggregate logs to `<data-dir>/logs/nefor.log` by default.
 Provider data, including ChatGPT OAuth state when that provider is used, belongs

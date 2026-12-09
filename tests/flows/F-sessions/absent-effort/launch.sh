@@ -9,7 +9,6 @@ TMPDIR=$(mktemp -d /tmp/nefor-effort.XXXXXX)
 export TMPDIR
 trap 'rm -rf "$TMPDIR"' EXIT
 
-export NEFOR_RUNTIME_ROOT=$NEFOR_DEV_DIR
 # Use the same local preferences and additional-provider list as a user.
 cat > "$fixture/config/local.lua" <<'LUA'
 return {

@@ -94,25 +94,14 @@ fn parse_flags() -> Result<(Option<PathBuf>, Option<PathBuf>), String> {
     Ok((script, lua_root))
 }
 
-/// Export `--lua-root` to the script via the env vars the composition
-/// already honors (`pick_dir` in examples/nefor-agent/chat/init.lua). Spawn specs carry
-/// no env map, so a composition resolving its lua tree from a non-env
-/// source (e.g. nefor-team reading NEFOR_DEV_DIR from .env.local) has no
-/// other way to thread the tree into this process. Pre-set env wins —
-/// the operator's explicit environment outranks the composition's argv.
-/// Both vars are candidates, not mandates: the script validates each with
-/// a sentinel file and falls back down its candidate list when absent.
+// The launcher has already selected the runtime; ambient paths must not
+// make the TUI load a different tree than the config.
 fn export_lua_root(lua_root: &std::path::Path) {
-    // SAFETY: called from the synchronous main before the tokio runtime
-    // (and any other thread) starts.
+    // SAFETY: called before the runtime or other threads start.
     unsafe {
-        if std::env::var_os("NEFOR_LUA_DIR").is_none_or(|v| v.is_empty()) {
-            std::env::set_var("NEFOR_LUA_DIR", lua_root);
-        }
-        if std::env::var_os("NEFOR_TUI_LUA_DIR").is_none_or(|v| v.is_empty()) {
-            if let Some(root) = lua_root.parent() {
-                std::env::set_var("NEFOR_TUI_LUA_DIR", root.join("plugins/nefor-tui/lua"));
-            }
+        std::env::set_var("NEFOR_LUA_DIR", lua_root);
+        if let Some(root) = lua_root.parent() {
+            std::env::set_var("NEFOR_TUI_LUA_DIR", root.join("plugins/nefor-tui/lua"));
         }
     }
 }

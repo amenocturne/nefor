@@ -11,7 +11,7 @@ if [[ ${1:-} == --supervised ]]; then
   # Darwin limits the address length; use a short path relative to the launched cwd.
   socket_dir=$(mktemp -d .nefor-pty.XXXXXX) || exit 1
   trap 'rmdir "$socket_dir"' EXIT
-  TMPDIR="$socket_dir" NEFOR_RUNTIME_ROOT="$repo" "$target/debug/nefor" run "$@"
+  TMPDIR="$socket_dir" NEFOR_DEV_DIR="$repo" "$target/debug/nefor" run "$@"
 else
   "$target/debug/nefor" "$@"
 fi
