@@ -40,7 +40,7 @@ use crate::kernel::{ApplyOutcome, BeginRunOutcome, RunCompletion, RunMetadata, T
 use apply::{event, validate_logical_nodes};
 pub(crate) use services::{Clock, OutputSink, Persistence, RunServices};
 
-use services::{Outbox, RunState};
+pub(crate) use services::{Outbox, RunState};
 use settle::{settle_quiescent, settle_result, synthetic};
 
 /// The run's work host, shared with routing's hooks. Routing never holds it
@@ -98,11 +98,14 @@ impl<'r, W: WorkRun + 'static> RunContext<'r, W> {
                 break;
             }
             for answer in pending {
-                self.run.on_done(&answer.id, answer.done)?;
+                self.run.on_done(&answer.node, answer.done)?;
             }
         }
-        match self.services.state.borrow_mut().hook_error.take() {
-            Some(error) => Err(error),
+        if let Some(error) = self.services.state.borrow_mut().hook_error.take() {
+            return Err(error);
+        }
+        match self.host.borrow_mut().take_failure() {
+            Some(failure) => Err(RunError::Host(failure)),
             None => Ok(()),
         }
     }
@@ -110,7 +113,7 @@ impl<'r, W: WorkRun + 'static> RunContext<'r, W> {
     /// Applies the answers of one host call.
     fn answer(&mut self, answers: Vec<Answer>) -> Result<(), RunError> {
         for answer in answers {
-            self.run.on_done(&answer.id, answer.done)?;
+            self.run.on_done(&answer.node, answer.done)?;
             self.settle_pending()?;
         }
         self.settle_pending()
@@ -121,12 +124,10 @@ impl<'r, W: WorkRun + 'static> RunContext<'r, W> {
         self.answer(settled.answers)?;
         for admission in settled.admissions {
             let accepted = self.admit(&admission.actor, &admission.value)?;
-            if let Some(reply) = admission.reply_id {
-                self.services.bus(event(
-                    "mag.deferred_reply_received",
-                    json!({"id": reply, "accepted": accepted}),
-                ));
-            }
+            self.services.bus(event(
+                "mag.deferred_reply_received",
+                json!({"id": admission.reply_id, "accepted": accepted}),
+            ));
         }
         Ok(())
     }
@@ -301,7 +302,7 @@ where
         self.registry.approvals()
     }
 
-    fn open_context(&mut self, mut meta: RunMeta) -> RunContext<'r, F::Run> {
+    fn open_context(&mut self, mut meta: RunMeta) -> Result<RunContext<'r, F::Run>, String> {
         self.run_seq += 1;
         meta.scope = format!("r{}", self.run_seq);
         let services = RunServices {
@@ -313,9 +314,9 @@ where
             outbox: self.outbox.clone(),
             persistence: self.persistence.clone(),
         };
-        let host = Rc::new(RefCell::new(self.hosts.open(&meta, services.clone())));
+        let host = Rc::new(RefCell::new(self.hosts.open(&meta, services.clone())?));
         let hooks = settle::hooks(&services, &host, &meta.scope);
-        RunContext {
+        Ok(RunContext {
             run: Run::new(
                 Inventory::new(Some(self.registry)),
                 self.registry,
@@ -328,7 +329,7 @@ where
             logical_paths: HashSet::new(),
             logical_actors: HashMap::new(),
             output_failed: false,
-        }
+        })
     }
 
     fn reap_run(&mut self, run_id: &str, reason: &str) -> bool {
@@ -365,7 +366,10 @@ where
         for run_id in &stale {
             self.reap_run(run_id, "reaped");
         }
-        let context = self.open_context(meta);
+        let context = match self.open_context(meta) {
+            Ok(context) => context,
+            Err(error) => return refuse(error),
+        };
         let mut started = Map::new();
         started.insert("kind".into(), json!("mag.run_started"));
         for (key, value) in [
@@ -849,7 +853,9 @@ where
                 .map(|context| context.host.borrow_mut())
                 .collect();
             let mut runs: Vec<&mut F::Run> = hosts.iter_mut().map(|host| &mut **host).collect();
-            self.hosts.session_boundary(from, body, &mut runs)
+            self.hosts
+                .session_boundary(from, body, &mut runs)
+                .map_err(RunError::Host)?
         };
         if boundary {
             return Ok(Vec::new());

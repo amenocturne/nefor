@@ -101,8 +101,8 @@ impl ActorRecord {
         Value::Object(spec)
     }
 
-    /// The private operation collection sequence a builtin node is opened
-    /// with.
+    /// The private operation collection sequence a structural node is
+    /// constructed with, until it is taken or the actor dies.
     pub(crate) fn operation_collection_seq(&self) -> Option<u64> {
         self.operation_collection_seq
     }

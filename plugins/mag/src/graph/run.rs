@@ -51,6 +51,9 @@ pub(crate) enum RunError {
     Topology(#[from] TopologyError),
     #[error("actor '{actor}' has no descriptor for semantic id '{type_id}'")]
     NoDescriptor { actor: String, type_id: String },
+    /// The work host raised an error inside a call that could not return it.
+    #[error("work host failed: {0}")]
+    Host(String),
 }
 
 /// The DynamicList stream one output wire is in.

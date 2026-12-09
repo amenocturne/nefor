@@ -204,7 +204,8 @@ pub(crate) struct RunCompletion {
 /// (per the actor model), so dropping it would tear the kernel down.
 pub(crate) struct LuaHost {
     kernel: Table,
-    lua: Lua,
+    /// The kernel's Lua state, where its node code runs.
+    pub(crate) lua: Lua,
 }
 
 impl LuaHost {
@@ -225,30 +226,7 @@ impl LuaHost {
         data_root: String,
         sessions_root: Option<String>,
     ) -> Result<Self, MagError> {
-        let source = std::fs::read_to_string(path).map_err(|source| MagError::KernelRead {
-            path: path.display().to_string(),
-            source,
-        })?;
-
-        let lua = Lua::new();
-        install_nefor(&lua, data_root, sessions_root)?;
-        if let Some(dir) = path.parent() {
-            set_kernel_path(&lua, dir, lua_trees)?;
-        }
-
-        let chunk_name = format!("@{}", path.display());
-        let value: Value = lua.load(&source).set_name(chunk_name.as_str()).eval()?;
-
-        let kernel = match value {
-            Value::Table(t) => t,
-            other => {
-                return Err(MagError::KernelNotTable {
-                    path: path.display().to_string(),
-                    got: other.type_name().to_string(),
-                });
-            }
-        };
-
+        let (lua, kernel) = load_entry(path, lua_trees, data_root, sessions_root)?;
         let name = kernel_name(&kernel);
         tracing::info!(kernel = %name.as_deref().unwrap_or("<unnamed>"), "mag kernel loaded");
 
@@ -664,6 +642,37 @@ impl LuaHost {
             .globals()
             .set(EMIT_QUEUE, self.lua.create_table()?)?;
         Ok(out)
+    }
+}
+
+/// Creates a VM with the `nefor` surface, points `package.path` at the entry's
+/// directory and `lua_trees`, and evaluates the entry file, which must return
+/// a table. Shared by the kernel (init.lua) and the work host (work-host.lua).
+pub(crate) fn load_entry(
+    path: &Path,
+    lua_trees: &[PathBuf],
+    data_root: String,
+    sessions_root: Option<String>,
+) -> Result<(Lua, Table), MagError> {
+    let source = std::fs::read_to_string(path).map_err(|source| MagError::KernelRead {
+        path: path.display().to_string(),
+        source,
+    })?;
+
+    let lua = Lua::new();
+    install_nefor(&lua, data_root, sessions_root)?;
+    if let Some(dir) = path.parent() {
+        set_kernel_path(&lua, dir, lua_trees)?;
+    }
+
+    let chunk_name = format!("@{}", path.display());
+    let value: Value = lua.load(&source).set_name(chunk_name.as_str()).eval()?;
+    match value {
+        Value::Table(entry) => Ok((lua, entry)),
+        other => Err(MagError::KernelNotTable {
+            path: path.display().to_string(),
+            got: other.type_name().to_string(),
+        }),
     }
 }
 

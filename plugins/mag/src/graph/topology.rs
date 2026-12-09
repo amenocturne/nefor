@@ -1414,15 +1414,18 @@ impl Topology {
     /// source, else a result leaf. Kernel-synthesized status outputs take
     /// their reachability and semantic evidence from here too.
     pub(crate) fn output_port(&self, actor_id: &str, wire: &str) -> Option<&Port> {
-        self.routes
-            .iter()
-            .map(|route| &route.from)
-            .chain(
-                self.result
-                    .iter()
-                    .flat_map(|result| result.leaves.iter().map(|leaf| &leaf.port)),
-            )
+        self.consuming_ports()
             .find(|port| port.actor == actor_id && port.wire == wire)
+    }
+
+    /// Every output port something in the topology consumes: route sources,
+    /// then result leaves.
+    pub(crate) fn consuming_ports(&self) -> impl Iterator<Item = &Port> {
+        self.routes.iter().map(|route| &route.from).chain(
+            self.result
+                .iter()
+                .flat_map(|result| result.leaves.iter().map(|leaf| &leaf.port)),
+        )
     }
 
     pub(crate) fn has_result_leaf(&self, actor_id: &str, wire: &str) -> bool {

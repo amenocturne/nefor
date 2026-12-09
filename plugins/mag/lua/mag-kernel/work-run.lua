@@ -1,24 +1,25 @@
 -- The work host's side of one run: everything a node's work needs beyond the
 -- node itself. Conversation identities and model profiles for model nodes,
--- the compaction broker, deferred tool-feedback persistence, and capability
--- provenance. The graph runtime (Lua today, Rust next) creates one per run and
--- talks to it through `view` and the host (work.lua).
+-- the compaction broker, deferred tool-feedback persistence, capability
+-- provenance, and the structural nodes' collection numbering. The graph
+-- runtime (init.lua, or Rust through work-host.lua) creates one per run and
+-- talks to it through `view`, the functions below and the hosts (work.lua).
 --
 -- view (supplied by the runtime):
 --   done(id, done)                 a node's outputs and status
 --   observe(event)                 publish a run-stamped observation event
---   record(id)                     the node's inventory record
---   output_routed(id, wire)        whether anything consumes that output
---   operations()                   the run's program operations
---   topology()                     { routes, result } as plain data
+--   bus(envelope)                  put a run-stamped envelope on the bus
+--                                  (defaults to nefor.emit)
 --   capture(id, output, ordinal)   capture an arrival file without writing it
 --   persist_captured(captured, ordinal, atomic)
---   next_collection_seq()          the run's next DynamicList collection number
+--
+-- Facts about the graph come in as arguments, never through callbacks: the
+-- record goes into open, the stock feedback destination into claim_arrival,
+-- and which outputs something consumes into consumed_outputs.
 
 local graph_protocol = require("nefor.graph_protocol")
 local compaction_broker = require("compaction-broker")
 local compaction_policy = require("nefor.compaction_policy")
-local feedback_persistence = require("feedback-persistence")
 local feedback_acceptance = require("feedback-acceptance")
 local new_writer_cohort = require("feedback-writer-cohort")
 local plain_data = require("plain-data")
@@ -36,6 +37,25 @@ local feedback_bank = require("feedback-slots").new(
 -- writer opening and exclusive stock route there is no deferred snapshot.
 local sidecar_setting = os.getenv("NEFOR_DEFER_STOCK_TOOL_FEEDBACK")
 local defer_stock_feedback = sidecar_setting == nil or sidecar_setting == "1"
+
+-- The structural nodes: they carry the run's collection numbering and
+-- constants, and do no work of their own.
+local builtin_factories = {}
+for _, name in ipairs({ "source", "host-port", "workflow-results", "dynamic-each", "dynamic-index", "dynamic-output" }) do
+  builtin_factories[name] = true
+  builtin_factories["nefor.factory." .. name] = true
+end
+
+-- A leveled sink over the host's single `nefor.log(msg)`. Level and run scope
+-- travel as a prefix, so interleaved concurrent-run logs stay attributable.
+function M.logger(scope)
+  local function at(level)
+    return function(msg)
+      nefor.log(string.format("[%s] [%s] %s", level, scope, msg))
+    end
+  end
+  return { info = at("info"), warn = at("warn"), error = at("error") }
+end
 
 local function has_model_context(factory)
   return factory == "nefor.factory.llm" or factory == "llm"
@@ -124,13 +144,24 @@ function M.new(meta, view)
     conversation_peers = {},
   }
   local sessions_root = nefor.fs and nefor.fs.sessions_root and nefor.fs.sessions_root()
+  local bus_sink = view.bus or nefor.emit
   local function bus(envelope)
     if type(envelope) == "table" then
       envelope.run_id = run.run_id
-      nefor.emit(envelope)
+      bus_sink(envelope)
     end
   end
   local cap_seq = 0
+  local collection_seq = 0
+  local function next_collection_seq()
+    collection_seq = collection_seq + 1
+    return collection_seq
+  end
+  -- id -> wire -> true for every output a route, the result or an operation
+  -- consumes, as of the run's latest modification.
+  local consumed = {}
+  -- id -> the host that opened the node.
+  local hosts = {}
 
   local feedback_arrivals, feedback_writes = {}, {}
   local cohort_by_event = {}
@@ -174,11 +205,10 @@ function M.new(meta, view)
     if failures and #failures > 0 then log.warn("some original feedback artifacts could not be written") end
   end
 
-  local function defer_feedback(sender, wire, output, arrival_source, ordinal)
+  local function defer_feedback(sender, wire, output, arrival_source, ordinal, destination)
     if not defer_stock_feedback or wire ~= "generic-tool.ToolHandle" then return end
     local opening = current_writer_opening
     if not opening or opening.session_id ~= run.session_id then return end
-    local destination = feedback_persistence.stock_right_destination(view.topology(), view.record, view.operations(), sender, arrival_source.type_id)
     local results = output.value and output.value.results
     if not destination or type(results) ~= "table" or #results == 0 then return end
     local raw = {}
@@ -284,10 +314,7 @@ function M.new(meta, view)
           and run.session_id == row.session_id then run.writer_receipt(row) end
     end,
     emit = bus,
-    live = function(id)
-      local record = view.record(id)
-      return record ~= nil and record.state ~= "dead"
-    end,
+    live = function(id) return run.host.live(id) end,
     complete = function(id, completion) run.host:complete(id, completion) end,
   })
   local function construct(record, emit)
@@ -359,7 +386,7 @@ function M.new(meta, view)
     for _, endpoint in ipairs(record.outputs or {}) do outputs[endpoint.wire] = true end
     local deps = {
       outputs = outputs,
-      next_collection_seq = view.next_collection_seq,
+      next_collection_seq = next_collection_seq,
       compaction = run.compaction.facet(record.id),
       conversation = {
         id = actor_conversation_id,
@@ -398,13 +425,8 @@ function M.new(meta, view)
     end
     if record.factory == "run-tool" or record.factory == "nefor.factory.run-tool" then
       deps.unused_tool_handle = function()
-        local wire = "generic-tool.ToolHandle"
-        if view.output_routed(record.id, wire) then return false end
-        for _, operation in ipairs(view.operations()) do
-          local on = operation.on
-          if on.endpoint.value.id == record.id and on.wire == wire then return false end
-        end
-        return true
+        local wires = consumed[record.id]
+        return not (wires and wires["generic-tool.ToolHandle"])
       end
       deps.persist_tool_slot = function(firing_id, index, output)
         -- The embedded kernel can run without a filesystem-backed session.
@@ -420,12 +442,7 @@ function M.new(meta, view)
     done = view.done,
     bus = bus,
     observe = view.observe,
-    live = function(id)
-      local record = view.record(id)
-      return record ~= nil and record.state == "alive"
-    end,
     invocation_provenance = invocation_provenance,
-    admit = view.admit,
     gen_id = function()
       cap_seq = cap_seq + 1
       return run.scope .. "/cap-" .. tostring(cap_seq)
@@ -434,15 +451,65 @@ function M.new(meta, view)
   })
 
 
+  run.builtins = Work.new({
+    construct = function(record, emit)
+      local outputs = {}
+      for _, endpoint in ipairs(record.outputs or {}) do outputs[endpoint.wire] = true end
+      return meta.registry:construct(record.factory, record.id, record.params or {}, emit, {
+        outputs = outputs,
+        next_collection_seq = next_collection_seq,
+        operation_collection_seq = record.operation_collection_seq,
+      })
+    end,
+    done = view.done,
+    observe = view.observe,
+    log = log,
+  })
+
+  -- The host that runs a node: the structural nodes are the runtime's own.
+  function run.host_for(record)
+    return builtin_factories[record.factory] and run.builtins or run.host
+  end
+
+  function run.open(record)
+    local host = run.host_for(record)
+    local opened, err = host:open(record)
+    if opened then hosts[record.id] = host end
+    return opened, err
+  end
+
+  function run.fire(id, activation)
+    local host = hosts[id]
+    if not host then
+      log.warn(string.format("actor '%s' was never opened", tostring(id)))
+      return false
+    end
+    return host:fire(id, activation)
+  end
+
   -- A ToolHandle arrival the runtime is about to persist: an exclusive stock
-  -- feedback edge may defer its file until the conversation saved it.
-  function run.claim_arrival(sender, wire, output, arrival, ordinal)
-    local handoff = defer_feedback(sender, wire, output, arrival, ordinal)
+  -- feedback edge into `destination` (computed by the runtime) may defer its
+  -- file until the conversation saved it.
+  function run.claim_arrival(sender, wire, output, arrival, ordinal, destination)
+    local handoff = defer_feedback(sender, wire, output, arrival, ordinal, destination)
     return handoff and run.host:token(handoff) or nil
   end
 
+  -- `outputs`: a list of `{ id, wire }`, everything consumed after the run's
+  -- latest modification.
+  function run.consumed_outputs(outputs)
+    consumed = {}
+    for _, output in ipairs(outputs or {}) do
+      local wires = consumed[output.id] or {}
+      wires[output.wire] = true
+      consumed[output.id] = wires
+    end
+  end
+
   function run.kill(id)
-    run.host:kill(id)
+    local host = hosts[id]
+    hosts[id] = nil
+    if host then host:kill(id) end
     run.compaction.detach_owner(id)
   end
 

@@ -6,7 +6,7 @@
 //! stands in for work.lua: each factory's behavior answers a firing.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use serde_json::{json, Map, Value};
@@ -49,12 +49,15 @@ impl FakeState {
 
 type Behavior = Box<dyn FnMut(&mut FakeState, &str, &str, &Fire) -> Vec<Done>>;
 
+/// One `consumed_outputs` call.
+type Consumed = BTreeSet<(String, String)>;
+
 #[derive(Clone, Default)]
 struct World {
     calls: Rc<RefCell<Vec<String>>>,
     behaviors: Rc<RefCell<HashMap<String, Behavior>>>,
     bindings: Rc<RefCell<Value>>,
-    routed_handles: Rc<RefCell<Vec<BTreeMap<String, bool>>>>,
+    consumed: Rc<RefCell<Vec<Consumed>>>,
 }
 
 impl World {
@@ -148,8 +151,8 @@ impl WorkRun for FakeWork {
         })
     }
 
-    fn tool_handles_routed(&mut self, routed: &BTreeMap<String, bool>) {
-        self.world.routed_handles.borrow_mut().push(routed.clone());
+    fn consumed_outputs(&mut self, consumed: &BTreeSet<(String, String)>) {
+        self.world.consumed.borrow_mut().push(consumed.clone());
     }
 
     fn steer(&mut self, id: &str, message: &Value, _: &mut Vec<Answer>) -> bool {
@@ -164,7 +167,7 @@ impl WorkRun for FakeWork {
                 .services
                 .bus(event("tool.cancel", json!({"id": id})));
             answers.push(Answer {
-                id: actor.clone(),
+                node: actor.clone(),
                 done: Done {
                     firing_id: Some(firing_id.clone()),
                     status: Some(Status::Failed {
@@ -202,7 +205,7 @@ impl WorkRun for FakeWork {
         Settled {
             claimed: true,
             answers: vec![Answer {
-                id: actor,
+                node: actor,
                 done: Done {
                     firing_id: Some(firing_id),
                     status: Some(Status::Ok),
@@ -222,9 +225,9 @@ impl WorkRun for FakeWork {
             claimed: true,
             answers: Vec::new(),
             admissions: vec![Admission {
+                reply_id: id.to_owned(),
                 actor,
                 value: reply.get("value").cloned().unwrap_or(Value::Null),
-                reply_id: Some(id.to_owned()),
             }],
         }
     }
@@ -255,6 +258,10 @@ impl WorkRun for FakeWork {
         self.world.bindings.borrow().clone()
     }
 
+    fn take_failure(&mut self) -> Option<String> {
+        None
+    }
+
     fn close(&mut self) {
         self.record("close");
     }
@@ -265,8 +272,8 @@ struct FakeRuns(World);
 impl WorkRuns for FakeRuns {
     type Run = FakeWork;
 
-    fn open(&mut self, meta: &RunMeta, services: RunServices) -> FakeWork {
-        FakeWork {
+    fn open(&mut self, meta: &RunMeta, services: RunServices) -> Result<FakeWork, String> {
+        Ok(FakeWork {
             world: self.0.clone(),
             state: FakeState {
                 run_id: meta.run_id.clone(),
@@ -277,7 +284,7 @@ impl WorkRuns for FakeRuns {
                 next_request: 0,
             },
             factories: HashMap::new(),
-        }
+        })
     }
 
     fn session_boundary(
@@ -285,12 +292,12 @@ impl WorkRuns for FakeRuns {
         from: &str,
         body: &Map<String, Value>,
         runs: &mut [&mut FakeWork],
-    ) -> bool {
+    ) -> Result<bool, String> {
         if body.get("kind").and_then(Value::as_str) != Some("sessions.session_start") {
-            return false;
+            return Ok(false);
         }
         self.0.record(format!("boundary:{from}:{}", runs.len()));
-        true
+        Ok(true)
     }
 }
 
@@ -1460,7 +1467,7 @@ fn a_construct_failure_fails_the_run() {
 }
 
 #[test]
-fn every_applied_modification_reports_whether_run_tool_handles_are_routed() {
+fn every_applied_modification_reports_the_consumed_outputs() {
     let mut h = harness();
     answering(&h.world);
     let mut program = program();
@@ -1473,10 +1480,9 @@ fn every_applied_modification_reports_whether_run_tool_handles_are_routed() {
         .unwrap()
         .push(json!({"path": ["tool"], "members": ["tool"]}));
     h.launch("run-T", "s1", &program);
-    assert_eq!(
-        h.world.routed_handles.borrow().last().cloned(),
-        Some(BTreeMap::from([("tool".to_owned(), false)]))
-    );
+    let consumed = h.world.consumed.borrow().last().cloned().unwrap();
+    assert!(!consumed.contains(&("tool".to_owned(), "generic-tool.ToolHandle".to_owned())));
+    assert!(!consumed.is_empty());
 }
 
 // ---- feedback_persistence_predicate_test.lua ----------------------------------

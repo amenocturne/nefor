@@ -175,6 +175,27 @@ impl RunServices {
         self.outbox.queue.borrow_mut().push(event);
     }
 
+    /// An observation event the work host emitted. A written arrival
+    /// artifact of deferred feedback becomes the run's output evidence when
+    /// it is the newest one, as an eagerly persisted arrival does.
+    pub(crate) fn host_event(&self, event: Map<String, Value>) {
+        if event.get("kind").and_then(Value::as_str) == Some("mag.arrival_artifact")
+            && event.get("status").and_then(Value::as_str) == Some("written")
+        {
+            if let (Some(path), Some(ordinal)) = (
+                event.get("output_path").and_then(Value::as_str),
+                event.get("ordinal").and_then(Value::as_u64),
+            ) {
+                let mut state = self.state.borrow_mut();
+                if ordinal >= state.last_output_ordinal {
+                    state.last_output_ordinal = ordinal;
+                    state.last_output_path = Some(path.to_owned());
+                }
+            }
+        }
+        self.observe(event);
+    }
+
     /// Puts an envelope on the bus with the run id and no stamp.
     pub(crate) fn bus(&self, mut envelope: Map<String, Value>) {
         let run_id = self.state.borrow().run_id.clone();

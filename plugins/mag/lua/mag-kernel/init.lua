@@ -20,24 +20,13 @@ local run_result = require("libs.mag-run-result")
 -- so sibling modules resolve by bare name (`require("inventory")`).
 
 local inventory = require("inventory")
-local Registry = require("registry")
 local routing = require("routing")
-local Work = require("work")
 local WorkRun = require("work-run")
 local observer = require("observer")
 local plain_data = require("plain-data")
 local operations = require("operations")
 local Topology = require("topology")
-local stub = require("factories.stub")
-local source = require("factories.source")
-local llm = require("factories.llm")
-local structured_output = require("factories.structured-output")
-local dynamic_each = require("factories.dynamic-each")
-local dynamic_index = require("factories.dynamic-index")
-local dynamic_output = require("factories.dynamic-output")
-local dynamic_all = require("factories.dynamic-all")
-local retry_gate = require("factories.retry-gate")
-local nudges = require("factories.nudges")
+local feedback_persistence = require("feedback-persistence")
 
 -- Shared per-node output persistence (lua/libs/output-persistence). The mag
 -- plugin host currently exposes only nefor.log (plugins/mag/src/kernel.rs,
@@ -51,75 +40,12 @@ if not ok_persist then
     .. tostring(persistence))
   persistence = nil
 end
-local run_tool = require("factories.run-tool")
-local tool_result = require("factories.tool-result")
-local adapter = require("factories.adapter")
-local process = require("factories.process")
-local worktree_create = require("factories.worktree-create")
-local worktree_open = require("factories.worktree-open")
 
--- Adapt the host's single `nefor.log(msg)` function into the leveled sink
--- the kernel modules expect. Level travels as a prefix (plus the run scope,
--- so interleaved concurrent-run logs stay attributable) — the one host
--- binding covers info/warn/error without a wider native surface.
-local function make_logger(scope)
-  local function at(level)
-    return function(msg)
-      nefor.log(string.format("[%s] [%s] %s", level, scope, msg))
-    end
-  end
-  return { info = at("info"), warn = at("warn"), error = at("error") }
-end
-
--- Build the registry and seed the factories shipped with the kernel. The
--- registry is read-only after seeding and shared by every run context.
 local host_ports = require("host-ports")
-
-local function build_registry()
-  local reg = Registry.new()
-  local function seed(mod)
-    local _, err = reg:register({ declaration = mod.declaration, construct = mod.construct })
-    if err then
-      error("mag-kernel: failed to register factory '" .. tostring(mod.declaration and mod.declaration.name) .. "': " .. err)
-    end
-  end
-  seed(stub)
-  seed(source)
-  seed(require("factories.host-port"))
-  seed(llm)
-  seed(llm.full_turn)
-  seed(llm.prompt_only)
-  seed(structured_output)
-  seed(structured_output.full_turn)
-  seed(structured_output.prompt_only)
-  seed(dynamic_each)
-  seed(dynamic_index)
-  seed(dynamic_output)
-  seed(dynamic_all)
-  seed(retry_gate)
-  seed(require("factories.workflow-results"))
-  seed(nudges)
-  seed(nudges.until_completion)
-  seed(require("factories.options"))
-  seed(run_tool)
-  seed(tool_result)
-  seed(adapter)
-  seed(process.exec)
-  seed(process.script)
-  seed(worktree_create)
-  seed(worktree_open)
-  return reg
-end
 
 nefor.log("mag-kernel loading")
 
-local registry = build_registry()
-
-local builtin_factories = {}
-for _, name in ipairs({ "source", "host-port", "workflow-results", "dynamic-each", "dynamic-index", "dynamic-output" }) do
-  builtin_factories[name] = true
-  builtin_factories["nefor.factory." .. name] = true
-end
+local registry = require("shipped-registry")
 
 -- ── run contexts ────────────────────────────────────────────────────────────
 --
@@ -153,7 +79,7 @@ local apply_typed_delta
 local function new_run_context(meta)
   run_seq = run_seq + 1
   local scope = "r" .. tostring(run_seq)
-  local log = make_logger(scope)
+  local log = WorkRun.logger(scope)
 
   local ctx = {
     scope = scope,
@@ -346,11 +272,6 @@ local function new_run_context(meta)
   -- modification instead of warn-dropping at delivery.
   local inv = inventory.new({ log = log, registry = registry })
 
-  local collection_seq = 0
-  local function next_collection_seq()
-    collection_seq = collection_seq + 1
-    return collection_seq
-  end
   local topo
   local router
   local function publish_synthetic_result(actor, result, wire, descriptor, type_id, constructor_id, payload, observation)
@@ -375,7 +296,11 @@ local function new_run_context(meta)
     dropped = function(token, ...) ctx.work:dropped(token, ...) end,
     arrival_routed = function(token) ctx.work:arrival_routed(token) end,
     persist_output = persist_output,
-    defer_feedback = function(...) return ctx.work_run.claim_arrival(...) end,
+    defer_feedback = function(sender, wire, output, arrival, ordinal)
+      local destination = feedback_persistence.stock_right_destination(
+        topo, inv.get, ctx.operations, sender, arrival.type_id)
+      return ctx.work_run.claim_arrival(sender, wire, output, arrival, ordinal, destination)
+    end,
     observe_output = function(actor, wire, output, arrival, persist_occurrence)
       if not host_ports.observe(ctx, actor, output, bus_emit) then return false end
       local accepted = observe_typed_output({constructor="ActorEndpoint",value={id=actor}}, wire, output, arrival.collection_seq)
@@ -408,9 +333,7 @@ local function new_run_context(meta)
     -- nil-safe: routing falls back to a zero clock where the host surface
     -- lacks now_ms (the bare-VM test stub).
     now_ms = nefor.now_ms,
-    host_for = function(record)
-      return builtin_factories[record.factory] and ctx.builtins or ctx.work
-    end,
+    host_for = function(record) return ctx.work_run.host_for(record) end,
   })
 
   topo = Topology.new({
@@ -444,55 +367,45 @@ local function new_run_context(meta)
   }, {
     done = function(id, done) router:on_done(id, done) end,
     observe = emit_event,
-    record = inv.get,
-    output_routed = function(id, wire)
-      if topo:output_port(id, wire) then return true end
-      for _, operation in ipairs(ctx.operations) do
-        local on = operation.on
-        if on.endpoint.value.id == id and on.wire == wire then return true end
-      end
-      return false
-    end,
-    operations = function() return ctx.operations end,
-    topology = function() return topo end,
     capture = capture_output,
     persist_captured = persist_captured_output,
-    next_collection_seq = next_collection_seq,
-    -- A value from outside the graph enters through an input node that the
-    -- graph never feeds (a deferred workflow reply, say).
-    admit = function(id, value)
-      local record = inv.get(id)
-      if not record or record.state == "dead" or type(record.input) ~= "table" then return false end
-      local input = record.input
-      local checked, validation = pcall(nefor.semantic_type.validate_value, input.type, value)
-      if not checked or not validation.ok then return false end
-      topo:initial({ to = input, semantic_type = input.type, semantic_type_id = input.type_id,
-        content = { kind = input.wire, value = value } })
-      return true
-    end,
   })
   ctx.work = ctx.work_run.host
 
-  -- The structural nodes are the runtime's own: they carry its collection
-  -- numbering and constants, and do no work of their own.
-  ctx.builtins = Work.new({
-    construct = function(record, emit)
-      local outputs = {}
-      for _, endpoint in ipairs(record.outputs or {}) do outputs[endpoint.wire] = true end
-      return registry:construct(record.factory, record.id, record.params or {}, emit, {
-        outputs = outputs,
-        next_collection_seq = next_collection_seq,
-        operation_collection_seq = inv.take_operation_collection_seq(record.id),
-      })
-    end,
-    done = function(id, done) router:on_done(id, done) end,
-    observe = emit_event,
-    live = function(id)
-      local record = inv.get(id)
-      return record ~= nil and record.state == "alive"
-    end,
-    log = log,
-  })
+  -- A value from outside the graph enters through an input node that the
+  -- graph never feeds (a deferred workflow reply, say). The work host hands
+  -- each such reply back as an admission; the receipt reports whether the
+  -- input node took it.
+  local function admit(id, value)
+    local record = inv.get(id)
+    if not record or record.state == "dead" or type(record.input) ~= "table" then return false end
+    local input = record.input
+    local checked, validation = pcall(nefor.semantic_type.validate_value, input.type, value)
+    if not checked or not validation.ok then return false end
+    topo:initial({ to = input, semantic_type = input.type, semantic_type_id = input.type_id,
+      content = { kind = input.wire, value = value } })
+    return true
+  end
+  ctx.admit_deferred = function()
+    for _, admission in ipairs(ctx.work:take_admissions()) do
+      local accepted = admit(admission.actor, admission.value)
+      bus_emit(graph_protocol.deferred_reply_received { id = admission.id, accepted = accepted })
+    end
+  end
+
+  -- Which outputs a route, the result or an operation consumes; the work
+  -- host reads it when a node asks whether its output is unused.
+  ctx.refresh_consumed = function()
+    local consumed = {}
+    local function add(port)
+      consumed[#consumed + 1] = { id = port.endpoint.value.id, wire = port.wire }
+    end
+    for _, route in ipairs(topo.routes) do add(route.from) end
+    for _, leaf in ipairs((topo.result and topo.result.leaves) or {}) do add(leaf.port) end
+    for _, operation in ipairs(ctx.operations) do add(operation.on) end
+    ctx.work_run.consumed_outputs(consumed)
+  end
+
   -- Observability: the observer wraps apply, deriving lifecycle events from the
   -- fold boundary (observer.lua). The inventory itself stays pure; this is the
   -- composition layer.
@@ -693,6 +606,7 @@ apply_with_logical_nodes = function(ctx, modification, opts)
   end
   local result = ctx.observer:apply(actor_modification, apply_opts)
   if not result.ok then ctx.topology:restore(snapshot); return result end
+  ctx.refresh_consumed()
   for _, message in ipairs(topology_modification.messages or {}) do ctx.topology:initial(message) end
   for _, node in ipairs(modification.nodes or {}) do
     ctx.logical_paths[logical_path_key(node.path)] = true
@@ -1048,6 +962,7 @@ return {
   bus_response = function(response)
     for run_id, ctx in pairs(runs) do
       if ctx.work:bus_response(response) then
+        ctx.admit_deferred()
         ctx.drain_topology(); ctx.drain_operations(); ctx.drain_topology()
         return run_id
       end
@@ -1066,6 +981,7 @@ return {
   bus_deferred_reply = function(reply)
     for run_id, ctx in pairs(runs) do
       if ctx.work:bus_deferred_reply(reply) then
+        ctx.admit_deferred()
         ctx.drain_topology(); ctx.drain_operations(); ctx.drain_topology()
         return run_id
       end

@@ -18,9 +18,14 @@
 
 -- Values that travel through the graph sometimes carry a way back to the node
 -- that produced them (a tool batch that is discarded, feedback someone
--- claims). The runtime carries those as opaque
+-- claims). The runtime carries those as opaque integer
 -- tokens; the host turns them back into callbacks when it hands an input to a
 -- node, and runs them when the runtime reports the value was dropped.
+--
+-- A node is live from the moment the host starts constructing it until the
+-- runtime kills it. A deferred workflow reply that may enter the graph is
+-- returned to the runtime as an admission (`take_admissions`); the runtime
+-- admits it through the named input node and reports the receipt.
 --
 -- Capability requests (`capability.invoke`) are the host's: it mints the
 -- request id, puts `tool.invoke` on the bus, and hands the correlated reply
@@ -58,20 +63,18 @@ local TOKEN_FIELDS = { "discard_tool_batch", "private_feedback" }
 --   done(id, done)          runtime entry for a node's outputs and status
 --   bus(envelope)           put an envelope on the bus, stamped with the run
 --   observe(event)          publish a run-stamped observation event
---   live(id) -> bool        whether the runtime still routes to the node
+--   live(id) -> bool        whether the runtime still routes to the node;
+--                           defaults to the host's own open..kill window
 --   invocation_provenance(id, request_id, request) -> table | nil
 --   gen_id() -> string      a run-scoped capability request id
 --   log                     { info, warn, error }
 function M.new(opts)
   local log = opts.log or {}
-  return setmetatable({
+  local host = setmetatable({
     construct_instance = assert(opts.construct, "work host needs construct"),
     runtime_done = assert(opts.done, "work host needs done"),
     bus_emit = opts.bus or noop,
     observe = opts.observe or noop,
-    live = opts.live or function() return true end,
-    -- admit(actor_id, value) -> bool: feeds an outside-fed input node.
-    admit = opts.admit or function() return false end,
     invocation_provenance = opts.invocation_provenance,
     log = { info = log.info or noop, warn = log.warn or noop, error = log.error or noop },
     correlation = correlation.new(opts.gen_id),
@@ -85,17 +88,22 @@ function M.new(opts)
     image_bindings = {},
     tokens = {},
     token_seq = 0,
+    alive = {},
+    admissions = {},
   }, M)
+  host.live = opts.live or function(id) return host.alive[id] == true end
+  return host
 end
 
 -- ---- tokens ----------------------------------------------------------------
 
--- A callback becomes a string token. A feedback hand-off becomes
--- `{ id, destination }`: routing gives it only to the node it names.
+-- A callback becomes an integer token. A feedback hand-off becomes
+-- `{ id, destination }`: routing gives it only to the node it names. A token
+-- that is already one passes through.
 function M:token(target)
-  if target == nil or type(target) == "string" then return target end
+  if type(target) ~= "function" and type(target) ~= "table" then return target end
   self.token_seq = self.token_seq + 1
-  local id = "token:" .. tostring(self.token_seq)
+  local id = self.token_seq
   self.tokens[id] = target
   if type(target) == "table" then return { id = id, destination = target.destination } end
   return id
@@ -280,10 +288,14 @@ function M:open(record)
   if self.instances[record.id] then return true end
   local emit = self:emitter(record.id)
   local instance, err
+  self.alive[record.id] = true
   self:collect(record.id, nil, function()
     instance, err = self.construct_instance(record, emit)
   end)
-  if err or not instance then return nil, err end
+  if err or not instance then
+    self.alive[record.id] = nil
+    return nil, err
+  end
   self.instances[record.id] = instance
   self.records[record.id] = record
   return true
@@ -335,6 +347,7 @@ end
 -- Cancel every open capability owned by a dying node, then let its instance
 -- clear local state, then forget it.
 function M:kill(id)
+  self.alive[id] = nil
   local requests = self.correlation:take_requester(id)
   for _, request in ipairs(requests) do
     self.bus_emit(tool_protocol.cancel { id = request.id })
@@ -485,11 +498,24 @@ function M:bus_deferred_reply(reply)
   end
   self.deferred_replies[reply.id] = nil
   if reply.disposition == "discard" then return true end
-  -- The reply enters the graph through the input node the requester named.
-  local accepted = self.live(entry.requester) and reply.disposition == "deliver"
-    and self.admit(entry.deferred_input, reply.value) == true
-  self:deferred_receipt(reply, accepted)
+  -- The reply enters the graph through the input node the requester named;
+  -- the runtime admits it and reports the receipt.
+  if self.live(entry.requester) and reply.disposition == "deliver" then
+    self.admissions[#self.admissions + 1] = {
+      id = reply.id, actor = entry.deferred_input, value = reply.value,
+    }
+  else
+    self:deferred_receipt(reply, false)
+  end
   return true
+end
+
+-- The deferred replies that may enter the graph since the last take, in
+-- order: `{ id, actor, value }`.
+function M:take_admissions()
+  local admissions = self.admissions
+  self.admissions = {}
+  return admissions
 end
 
 -- Cancellation is requested by a node, never inferred from an input.

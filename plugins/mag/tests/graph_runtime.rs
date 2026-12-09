@@ -1,25 +1,29 @@
 #[path = "../src/graph/mod.rs"]
 mod graph;
 
-// The Lua kernel, loaded only to compare the Rust registry's exports with it.
-#[allow(dead_code)]
 mod error {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/error.rs"));
 }
 
-#[allow(dead_code)]
 mod bridge {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bridge.rs"));
 }
 
-#[allow(dead_code)]
 mod kernel {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/kernel.rs"));
 }
 
-use std::path::PathBuf;
+#[path = "../src/work_bridge.rs"]
+mod work_bridge;
 
-use serde_json::Value;
+#[path = "support/canonical_conversation.rs"]
+mod canonical_conversation;
+
+#[path = "graph_runtime/parity.rs"]
+mod parity;
+
+// The runtime, for the artifact decoding the parity case shares with it.
+include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime.rs"));
 
 /// Identities the Lua kernel still registers but the shipped declarations
 /// deliberately leave out.

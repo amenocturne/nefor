@@ -2,7 +2,7 @@
 //! preflight and install, the actor fold with its lifecycle events, and the
 //! modification's initial messages.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
@@ -13,7 +13,6 @@ use super::super::run::RunError;
 use super::super::semantic;
 use super::super::topology::{ActorPorts, InitialMessage, Port};
 use super::super::work::WorkRun;
-use super::feedback::TOOL_HANDLE;
 use super::services::RunServices;
 use super::settle::log;
 use super::RunContext;
@@ -320,35 +319,25 @@ impl<W: WorkRun + 'static> RunContext<'_, W> {
         }
     }
 
-    /// Whether each live run-tool's ToolHandle output is consumed, by a route,
-    /// the result boundary or an operation.
-    fn tool_handles(&self) -> BTreeMap<String, bool> {
-        let operations = self.services.state.borrow().operations.clone();
-        self.run
-            .inventory()
-            .records()
-            .filter(|record| {
-                record.state() == Lifecycle::Alive
-                    && matches!(
-                        record.factory.as_str(),
-                        "run-tool" | "nefor.factory.run-tool"
-                    )
-            })
-            .map(|record| {
-                let routed = self
-                    .run
-                    .topology()
-                    .output_port(&record.id, TOOL_HANDLE)
-                    .is_some()
-                    || operations.iter().any(|operation| {
-                        let on = &operation["on"];
-                        on.pointer("/endpoint/value/id").and_then(Value::as_str)
-                            == Some(record.id.as_str())
-                            && on.get("wire").and_then(Value::as_str) == Some(TOOL_HANDLE)
-                    });
-                (record.id.clone(), routed)
-            })
-            .collect()
+    /// Every `(node, wire)` output a route, the result boundary or an
+    /// operation consumes.
+    fn consumed_outputs(&self) -> BTreeSet<(String, String)> {
+        let mut consumed: BTreeSet<(String, String)> = self
+            .run
+            .topology()
+            .consuming_ports()
+            .map(|port| (port.actor.clone(), port.wire.clone()))
+            .collect();
+        for operation in &self.services.state.borrow().operations {
+            let on = &operation["on"];
+            if let (Some(id), Some(wire)) = (
+                on.pointer("/endpoint/value/id").and_then(Value::as_str),
+                on.get("wire").and_then(Value::as_str),
+            ) {
+                consumed.insert((id.to_owned(), wire.to_owned()));
+            }
+        }
+        consumed
     }
 
     /// Validates logical nodes and topology, installs the routes, folds the
@@ -395,10 +384,8 @@ impl<W: WorkRun + 'static> RunContext<'_, W> {
         if let Some(types) = types {
             self.run.register_type_declarations(types);
         }
-        let handles = self.tool_handles();
-        if !handles.is_empty() {
-            self.host.borrow_mut().tool_handles_routed(&handles);
-        }
+        let consumed = self.consumed_outputs();
+        self.host.borrow_mut().consumed_outputs(&consumed);
         for message in &prospective.messages {
             self.run.initial(message)?;
             self.settle_pending()?;
