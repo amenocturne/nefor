@@ -194,9 +194,11 @@ fn template_factory_contract_is_closed_to_single_result_workers() {
         assert(structured.parameter_equals.dynamic == false)
 
         local relocations = require("factories.run-tool").declaration.template.relocations
-        assert(#relocations == 1)
+        assert(#relocations == 2)
         assert(relocations[1].shape == "actor_id")
         assert(#relocations[1].path == 1 and relocations[1].path[1] == "conversation_peer")
+        assert(relocations[2].shape == "actor_id")
+        assert(#relocations[2].path == 1 and relocations[2].path[1] == "workflow_results")
         "#,
     )
     .exec()
