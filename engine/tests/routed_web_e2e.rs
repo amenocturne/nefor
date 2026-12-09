@@ -62,6 +62,7 @@ package.path = table.concat({{
 }}, ";")
 
 local ncp = require("core.ncp")
+ncp.set_protocol_name("fixture-config")
 local actor = require("core.actor")
 function dispatch(current_log) ncp.dispatch(current_log) end
 function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payload) end

@@ -24,7 +24,7 @@ Current Lua accepts a plugin-supplied from field on event lines; if absent, it u
 
 ## Ready handshake
 
-A plugin normally sends a system ready body with protocol_version 0.1. Lua replies directly to that plugin with ready_ok, from engine, a timestamp, and engine_version 0.1.0.
+A plugin normally sends a system ready body with protocol_version 0.1. The composition replies directly with a timestamped ready_ok from its declared protocol name. The reply does not carry an engine version or enter the bus.
 
 Current checks are intentionally small: protocol_version must be the string 0.1, and duplicate ready messages are rejected. Extra ready-body fields are not rejected by the shipped Lua framework. There is no shipped ready timeout.
 
@@ -109,15 +109,11 @@ The example agent switches sessions only through its supervised frontend.
 Its private handoff retires the old engine before booting the replacement;
 there is no live session-switch request on NCP.
 
-NCP reserves the `from: "sessions"` lifecycle control shapes at plugin
-ingress: it returns a direct `reserved_session_control` error instead of
-republishing such a line. Ordinary `from` handling is unchanged; Lua
-compositions still own what their callbacks publish. Seeded originals retain
-their exact payloads and do not enter live dispatch.
+Plugin ingress attributes events to the sending peer. It does not reserve application kinds or police claimed sender names; the composition owns translation and actors own application correlation. Seeded originals retain their exact payloads and do not enter live dispatch.
 
 ## Errors and shutdown
 
-Malformed JSON, invalid envelope type, event body that is not an object, unknown system kind, duplicate ready, and protocol-version mismatch produce direct error messages from Lua to the source plugin.
+Malformed JSON, invalid envelope type, event body that is not an object, unknown system kind, duplicate ready, and protocol-version mismatch produce direct error messages from the named composition to the source plugin. They do not enter the bus. A raising config hook is logged and its affected input dropped; it does not send an error reply.
 
 Exceeding the ordinary live writer-queue cap fails the affected transport instead of evicting old lines and continuing. Queued deliveries to that peer may not reach it. No application correlation is inferred from undelivered payloads; accepted effects may be unknown at the affected capability scope. Finite replay batches do not count toward the live cap and preserve FIFO order on a healthy transport. The upstream writer channel and bus log remain unbounded: the internal live queue cap is not a global memory bound. Frame admission likewise does not bound serialization or value-construction allocations.
 

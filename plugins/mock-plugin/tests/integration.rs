@@ -67,11 +67,9 @@ async fn parse_outgoing(line: &str) -> Result<PluginOutgoing, ParseError> {
 
 async fn send_ready_ok(stdin: &mut tokio::process::ChildStdin) {
     let env = Envelope::system(
-        PluginName::engine(),
+        PluginName::new("test-composition").unwrap(),
         Timestamp::now(),
-        SystemBody::ReadyOk {
-            engine_version: "fake-0.1.0".into(),
-        },
+        SystemBody::ReadyOk,
     );
     stdin.write_all(env.to_line().as_bytes()).await.expect("w");
     stdin.write_all(b"\n").await.expect("nl");

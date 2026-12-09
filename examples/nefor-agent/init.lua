@@ -441,6 +441,7 @@ local engine_protocol = require("nefor.engine_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
 local ncp            = require("core.ncp")
+ncp.set_protocol_name("nefor-agent")
 local actor          = require("core.actor")
 -- A repository fixture can observe how the composition builds its actors,
 -- at the named phases below. Stock startup has no fixture.

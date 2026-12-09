@@ -112,11 +112,9 @@ async fn handshake<R: AsyncBufReadExt + Unpin>(reader: &mut R, stdin: &mut Child
     write_envelope(
         stdin,
         Envelope::system(
-            PluginName::engine(),
+            PluginName::new("test-composition").unwrap(),
             Timestamp::now(),
-            SystemBody::ReadyOk {
-                engine_version: "test".into(),
-            },
+            SystemBody::ReadyOk,
         ),
     )
     .await;

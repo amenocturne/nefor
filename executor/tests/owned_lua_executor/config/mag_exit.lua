@@ -5,6 +5,7 @@ local function mark(name)
     assert(assert(io.open(dir .. '/' .. name, 'w')):close())
 end
 local ncp = require('core.ncp')
+ncp.set_protocol_name("fixture-config")
 local actor = require('core.actor')
 local route = require('config.file-approval-route').new('gate', 'basic-tools')
 local losses = 0

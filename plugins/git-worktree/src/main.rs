@@ -47,11 +47,11 @@ async fn run(_args: Args) -> Result<(), TransportError> {
     let _reader = spawn_stdin_reader(in_tx);
 
     send_ready(&out_tx).await?;
-    let engine_version = tokio::select! {
+    tokio::select! {
         result = await_ready_ok(&mut in_rx) => result?,
         _ = out_tx.closed() => return Err(TransportError::WriterClosed),
     };
-    tracing::info!(%engine_version, "ready");
+    tracing::info!("ready");
     send_event(&out_tx, hello_body()).await?;
 
     let mut tasks = tokio::task::JoinSet::new();

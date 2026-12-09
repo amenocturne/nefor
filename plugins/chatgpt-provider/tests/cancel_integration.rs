@@ -1943,11 +1943,9 @@ async fn physical_stdout_loss_cancels_http_and_reaps_with_stdin_open() {
         Body::System(SystemBody::Ready { .. })
     ));
     let ready = Envelope::system(
-        PluginName::engine(),
+        PluginName::new("test-composition").unwrap(),
         Timestamp::now(),
-        SystemBody::ReadyOk {
-            engine_version: "offline-test".into(),
-        },
+        SystemBody::ReadyOk,
     );
     stdin
         .write_all(format!("{}\n", ready.to_line()).as_bytes())

@@ -216,8 +216,9 @@ mod tests {
         let env = Envelope::system(
             PluginName::engine(),
             ts(),
-            SystemBody::ReadyOk {
-                engine_version: "0.1.0".into(),
+            SystemBody::Shutdown {
+                reason: None,
+                grace_ms: None,
             },
         );
         let line = env.to_line();

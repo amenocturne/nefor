@@ -2165,11 +2165,9 @@ async fn mag_data_root_precedence() {
                 let ready = PluginOutgoing::parse_line(&line).unwrap();
                 assert!(matches!(ready.body, Body::System(SystemBody::Ready { .. })));
                 let ready_ok = Envelope::system(
-                    PluginName::engine(),
+                    PluginName::new("test-composition").unwrap(),
                     Timestamp::now(),
-                    SystemBody::ReadyOk {
-                        engine_version: "test".into(),
-                    },
+                    SystemBody::ReadyOk,
                 );
                 child
                     .stdin

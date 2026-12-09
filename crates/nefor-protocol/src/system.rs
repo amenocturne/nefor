@@ -25,12 +25,8 @@ pub enum SystemBody {
         /// `MAJOR.MINOR` shorthand).
         protocol_version: String,
     },
-    /// §5.2 — engine → plugin. Accepts the ready handshake.
-    ReadyOk {
-        /// Engine implementation version (SemVer 2.0.0, not validated
-        /// here — the plugin receiver decides what to do with it).
-        engine_version: String,
-    },
+    /// §5.2 — composition → plugin. Accepts the ready handshake.
+    ReadyOk,
     /// §5.3 — engine → all. The engine is shutting down.
     Shutdown {
         /// Free-form explanation of why the engine is shutting down.
@@ -68,10 +64,6 @@ pub enum ErrorCode {
     BodyNotObject,
     /// System-typed message has an unrecognized `kind`.
     UnknownKind,
-    /// Plugin's receive queue was full; engine dropped a message.
-    QueueOverflow,
-    /// Plugin exceeded per-connection rate limits.
-    RateLimited,
 }
 
 /// Delivery-fact pair identifying the message that caused an [`ErrorCode`].
@@ -103,11 +95,9 @@ mod tests {
 
     #[test]
     fn ready_ok_serializes() {
-        let body = SystemBody::ReadyOk {
-            engine_version: "0.1.0".into(),
-        };
+        let body = SystemBody::ReadyOk;
         let json = serde_json::to_string(&body).expect("serialize");
-        assert_eq!(json, r#"{"kind":"ready_ok","engine_version":"0.1.0"}"#);
+        assert_eq!(json, r#"{"kind":"ready_ok"}"#);
     }
 
     #[test]
@@ -128,8 +118,6 @@ mod tests {
             ErrorCode::MalformedEnvelope,
             ErrorCode::BodyNotObject,
             ErrorCode::UnknownKind,
-            ErrorCode::QueueOverflow,
-            ErrorCode::RateLimited,
         ] {
             let json = serde_json::to_string(&code).expect("serialize");
             let back: ErrorCode = serde_json::from_str(&json).expect("parse");

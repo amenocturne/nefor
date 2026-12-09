@@ -12,6 +12,7 @@ end))
 local emit = require("core.envelope").emit_as
 local event = require("core.event")
 local ncp = require("core.ncp")
+ncp.set_protocol_name("fixture-config")
 function dispatch(log) ncp.dispatch(log) end
 function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payload) end
 

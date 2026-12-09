@@ -1030,10 +1030,15 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
         let _ = exit_tx.send(child.wait());
     });
     let send = |stdin: &mut std::process::ChildStdin, kind: &str, body: Value| {
+        let from = if body["kind"] == "ready_ok" {
+            "test-composition"
+        } else {
+            "engine"
+        };
         writeln!(
             stdin,
             "{}",
-            json!({"type":kind,"from":"engine","ts":"2026-04-21T00:00:00.000Z","body":body})
+            json!({"type":kind,"from":from,"ts":"2026-04-21T00:00:00.000Z","body":body})
         )
         .map_err(|e| e.to_string())
     };
@@ -1053,11 +1058,7 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
         Ok(body.clone())
     };
     let exit = (|| {
-        send(
-            &mut stdin,
-            "system",
-            json!({"kind":"ready_ok","engine_version":"test"}),
-        )?;
+        send(&mut stdin, "system", json!({"kind":"ready_ok"}))?;
         send(
             &mut stdin,
             "event",

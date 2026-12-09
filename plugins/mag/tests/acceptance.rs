@@ -480,11 +480,9 @@ async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
     write_env(
         &mut stdin,
         Envelope::system(
-            PluginName::engine(),
+            PluginName::new("test-composition").unwrap(),
             Timestamp::now(),
-            SystemBody::ReadyOk {
-                engine_version: "test".into(),
-            },
+            SystemBody::ReadyOk,
         ),
     )
     .await;
@@ -624,11 +622,9 @@ async fn actor_free_result_has_an_output_arrival() {
     write_env(
         &mut stdin,
         Envelope::system(
-            PluginName::engine(),
+            PluginName::new("test-composition").unwrap(),
             Timestamp::now(),
-            SystemBody::ReadyOk {
-                engine_version: "test".into(),
-            },
+            SystemBody::ReadyOk,
         ),
     )
     .await;
@@ -701,11 +697,9 @@ async fn sink_completion_names_the_published_output_arrival() {
     write_env(
         &mut stdin,
         Envelope::system(
-            PluginName::engine(),
+            PluginName::new("test-composition").unwrap(),
             Timestamp::now(),
-            SystemBody::ReadyOk {
-                engine_version: "test".into(),
-            },
+            SystemBody::ReadyOk,
         ),
     )
     .await;
@@ -834,11 +828,9 @@ async fn assert_persisted_survivor(explicit_root: bool, shape: ResultShape) {
     write_env(
         &mut stdin,
         Envelope::system(
-            PluginName::engine(),
+            PluginName::new("test-composition").unwrap(),
             Timestamp::now(),
-            SystemBody::ReadyOk {
-                engine_version: "test".into(),
-            },
+            SystemBody::ReadyOk,
         ),
     )
     .await;
@@ -1562,11 +1554,9 @@ async fn worktree_create_persists_opens_and_rejects_implicit_reuse() {
     write_env(
         &mut stdin,
         Envelope::system(
-            PluginName::engine(),
+            PluginName::new("test-composition").unwrap(),
             Timestamp::now(),
-            SystemBody::ReadyOk {
-                engine_version: "test".into(),
-            },
+            SystemBody::ReadyOk,
         ),
     )
     .await;
@@ -1690,11 +1680,9 @@ async fn project_build_process_restart_hit_and_cold_load_equivalence() {
         write_env(
             &mut stdin,
             Envelope::system(
-                PluginName::engine(),
+                PluginName::new("test-composition").unwrap(),
                 Timestamp::now(),
-                SystemBody::ReadyOk {
-                    engine_version: "test".into(),
-                },
+                SystemBody::ReadyOk,
             ),
         )
         .await;
@@ -1835,11 +1823,9 @@ async fn run_authored_tools(
     write_env(
         &mut stdin,
         Envelope::system(
-            PluginName::engine(),
+            PluginName::new("test-composition").unwrap(),
             Timestamp::now(),
-            SystemBody::ReadyOk {
-                engine_version: "test".into(),
-            },
+            SystemBody::ReadyOk,
         ),
     )
     .await;
@@ -2672,11 +2658,9 @@ async fn check_authored_model(case: ModelCase) {
     write_env(
         &mut stdin,
         Envelope::system(
-            PluginName::engine(),
+            PluginName::new("test-composition").unwrap(),
             Timestamp::now(),
-            SystemBody::ReadyOk {
-                engine_version: "test".into(),
-            },
+            SystemBody::ReadyOk,
         ),
     )
     .await;

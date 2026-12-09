@@ -2,6 +2,7 @@ local mode, dir, fixture = table.unpack(nefor.runtime.argv)
 local lua_root = NEFOR_CONFIG_DIR .. '/../../../../lua/'
 package.path = lua_root .. '?.lua;' .. lua_root .. '?/init.lua;' .. package.path
 local ncp, actor = require('core.ncp'), require('core.actor')
+ncp.set_protocol_name("fixture-config")
 local envelope = require('core.envelope')
 local registered = {}
 local interleaved = mode == 'drain-action-interleaved'

@@ -191,15 +191,14 @@ where
     w.flush().await
 }
 
-/// Block until the engine replies to our `ready` with `ready_ok`.
+/// Block until the composition replies to our `ready` with `ready_ok`.
 ///
-/// On success returns the engine version string. On `error` system
-/// message returns [`TransportError::ReadyFailed`]. Anything else
+/// An `error` system message returns [`TransportError::ReadyFailed`]. Anything else
 /// (stray events, other system kinds) is logged at `warn` and the
 /// wait continues.
 pub async fn await_ready_ok(
     rx: &mut mpsc::Receiver<Result<Envelope, TransportError>>,
-) -> Result<String, TransportError> {
+) -> Result<(), TransportError> {
     loop {
         let env = match rx.recv().await {
             Some(Ok(env)) => env,
@@ -211,9 +210,7 @@ pub async fn await_ready_ok(
             None => return Err(TransportError::ReadyClosed),
         };
         match env.body {
-            Body::System(SystemBody::ReadyOk { engine_version }) => {
-                return Ok(engine_version);
-            }
+            Body::System(SystemBody::ReadyOk) => return Ok(()),
             Body::System(SystemBody::Error { code, message, .. }) => {
                 return Err(TransportError::ReadyFailed(format!("{code:?}: {message}")));
             }
@@ -303,16 +300,13 @@ mod tests {
     async fn await_ready_ok_accepts_ready_ok() {
         let (tx, mut rx) = mpsc::channel::<Result<Envelope, TransportError>>(4);
         let env = Envelope::system(
-            PluginName::engine(),
+            PluginName::new("test-composition").unwrap(),
             Timestamp::parse("2026-04-21T00:00:00.000Z").expect("valid"),
-            SystemBody::ReadyOk {
-                engine_version: "0.1.0".into(),
-            },
+            SystemBody::ReadyOk,
         );
         tx.send(Ok(env)).await.expect("send");
         drop(tx);
-        let v = await_ready_ok(&mut rx).await.expect("ready ok");
-        assert_eq!(v, "0.1.0");
+        await_ready_ok(&mut rx).await.expect("ready ok");
     }
 
     #[tokio::test]
@@ -350,16 +344,13 @@ mod tests {
             serde_json::Map::new(),
         );
         let ok = Envelope::system(
-            PluginName::engine(),
+            PluginName::new("test-composition").unwrap(),
             Timestamp::parse("2026-04-21T00:00:00.001Z").expect("valid"),
-            SystemBody::ReadyOk {
-                engine_version: "0.1.0".into(),
-            },
+            SystemBody::ReadyOk,
         );
         tx.send(Ok(stray)).await.expect("send");
         tx.send(Ok(ok)).await.expect("send");
         drop(tx);
-        let v = await_ready_ok(&mut rx).await.expect("ready ok after stray");
-        assert_eq!(v, "0.1.0");
+        await_ready_ok(&mut rx).await.expect("ready ok after stray");
     }
 }

@@ -82,9 +82,8 @@ async fn run_serve(args: ServeArgs) -> Result<(), ChatgptError> {
     let reader_handle = spawn_stdin_reader(in_tx);
 
     send_ready(&out_tx).await?;
-    let engine_version = await_ready_ok(&mut in_rx).await?;
+    await_ready_ok(&mut in_rx).await?;
     tracing::info!(
-        engine_version = %engine_version,
         provider = %args.provider_name,
         base_url = %args.base_url,
         "ready"

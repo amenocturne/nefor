@@ -52,6 +52,7 @@ local data = assert(os.getenv("NEFOR_DATA_DIR"))
 local sessions = assert(require("libs.sessions").new { root = data .. "/sessions" })
 
 local ncp = require("core.ncp")
+ncp.set_protocol_name("fixture-config")
 dispatch = ncp.dispatch
 invoke_from_plugin = ncp.invoke_from_plugin
 

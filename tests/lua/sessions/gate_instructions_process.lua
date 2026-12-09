@@ -4,6 +4,7 @@ package.path = lua_root .. '/?.lua;' .. lua_root .. '/?/init.lua;' .. gate_root 
 local phase = assert(os.getenv('FIXTURE_PHASE'))
 local restored = os.getenv('FIXTURE_SESSION_ID')
 local actor, ncp = require('core.actor'), require('core.ncp')
+ncp.set_protocol_name("fixture-config")
 local emit = require('core.envelope').emit_as
 local event = require('core.event')
 local session_protocol = require('nefor.session_protocol')

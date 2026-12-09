@@ -7,6 +7,7 @@ local data = nefor.fs.data_root()
 -- Sessions authors its own end row at the shutdown cutoff, as the example config does.
 local sessions = assert(require("libs.sessions").new { root = data .. "/sessions", finalize_on_private_shutdown = true })
 local ncp = require("core.ncp")
+ncp.set_protocol_name("fixture-config")
 local opened_id
 function dispatch(log) ncp.dispatch(log) end
 
@@ -55,9 +56,8 @@ runtime.spawn {
   receive_msg = function(entry)
     local event = require("core.event").decode(entry)
     if not event then return end
-    if event.body.id == "wire-reserved" then error("reserved frame reached canonical bus") end
     if event.body.id == "wire-nonframe" then
-      assert(event.decoded.from == "sessions")
+      assert(event.decoded.from == "publisher")
       publisher_checked = true
     elseif event.body.submission_id == "first-input" then
       submitted = true
@@ -92,19 +92,12 @@ nefor.engine.send([[ { "body" : { "kind": "chat.error.append", "non_terminal": t
 emit("fixture-provider", nil, { kind = "conversation.provider.request", request_id = "provider-1" })
 emit("fixture", "tool-gate", { kind = "tool-gate.set_mode", mode = "yolo", id = "mode-1" })
 nefor.engine.send("opaque before submit")
--- A native publisher uses the default NCP publication path. It emits the
--- non-frame row only after seeing the direct error for its reserved one.
+-- A native publisher may submit the shape; the journal keeps its actual source.
 ncp.spawn {
   name = "publisher",
   command = { "/bin/sh", "-c", [=[
 printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}' \
-  '{"type":"event","from":"sessions","body":{"kind":"sessions.resume_done","session_id":"s","producer_id":"p","resume_id":"r","id":"wire-reserved"}}'
-while IFS= read -r line; do
-  case "$line" in
-    *reserved_session_control*)
-      printf '%s\n' '{"type":"event","from":"sessions","body":{"kind":"sessions.resume_done","session_id":"s","producer_id":"p","id":"wire-nonframe"}}'
-      exec /bin/cat >/dev/null ;;
-  esac
-done
+  '{"type":"event","from":"sessions","body":{"kind":"sessions.resume_done","session_id":"s","producer_id":"p","id":"wire-nonframe"}}'
+exec /bin/cat >/dev/null
 ]=] },
 }

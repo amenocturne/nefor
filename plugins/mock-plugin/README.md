@@ -44,7 +44,7 @@ All handlers are optional — a script with no handlers loads fine and does noth
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `nefor.on(kind, fn)`    | Register a handler for a specific event `kind`. The callback is called with `(body_table, envelope_table)` where `envelope_table` has `type`, `from`, and `ts`. `kind` is matched literally (e.g. `"mock-plugin.delta"`). |
 | `nefor.on_any(fn)`      | Register a catch-all handler, called for every event after any specific `on` handler fires.                                                                                                                               |
-| `nefor.on_ready_ok(fn)` | Called once, immediately after the engine's `ready_ok` arrives. Takes no args.                                                                                                                                            |
+| `nefor.on_ready_ok(fn)` | Called once, immediately after the composition's `ready_ok` arrives. Takes no args.                                                                                                                                            |
 | `nefor.on_shutdown(fn)` | Called once when the engine asks us to shut down (or stdin closes, or a signal arrives). Takes no args. The plugin exits after the handler returns.                                                                       |
 
 ### Emitting events

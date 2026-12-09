@@ -1029,6 +1029,7 @@ fn routed_provider_egress_failure_settles_completion_compaction_and_model_locall
         log[#log + 1] = {origin="step", payload=payload}
       end
       local actor, ncp = require("core.actor"), require("core.ncp")
+      ncp.set_protocol_name("fixture-config")
       actor.install()
       local spec = require("libs.compositors.provider").spawn_spec("owner", {"/bin/true"}, {
         selected_provider = function() return "owner" end,

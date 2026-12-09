@@ -1,6 +1,7 @@
 local mode, dir, lua, fixture = table.unpack(nefor.runtime.argv)
 package.path = lua .. '/?.lua;' .. lua .. '/?/init.lua;' .. package.path
 local ncp, actor, envelope = require('core.ncp'), require('core.actor'), require('core.envelope')
+ncp.set_protocol_name("fixture-config")
 local function mark(name)
   assert(assert(io.open(dir .. '/' .. name, 'w')):close())
 end

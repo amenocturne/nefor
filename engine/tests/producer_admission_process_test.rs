@@ -12,7 +12,12 @@ mod producer_admission {
         } else {
             "event"
         };
-        json!({"type": kind, "from": "engine", "ts": "2026-04-21T00:00:00.000Z", "body": body})
+        let from = if body["kind"] == "ready_ok" {
+            "test-composition"
+        } else {
+            "engine"
+        };
+        json!({"type": kind, "from": from, "ts": "2026-04-21T00:00:00.000Z", "body": body})
     }
 
     struct Plugin {
@@ -54,7 +59,7 @@ mod producer_admission {
                 output,
             };
             assert_eq!(plugin.recv()["body"]["kind"], "ready");
-            plugin.send(json!({"kind": "ready_ok", "engine_version": "test"}));
+            plugin.send(json!({"kind": "ready_ok"}));
             plugin.recv(); // hello
             if name == "tool-gate" {
                 plugin.recv();

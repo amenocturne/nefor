@@ -54,9 +54,7 @@ fn summarize_system(sys: &SystemBody) -> String {
         SystemBody::Ready { protocol_version } => {
             format!("ready protocol={protocol_version}")
         }
-        SystemBody::ReadyOk { engine_version } => {
-            format!("ready_ok engine_version={engine_version}")
-        }
+        SystemBody::ReadyOk => "ready_ok".into(),
         SystemBody::Shutdown { reason, grace_ms } => {
             let r = reason.as_deref().unwrap_or("");
             let g = grace_ms.map(|m| m.to_string()).unwrap_or_default();

@@ -3115,6 +3115,7 @@ end
 for _, wrapped in ipairs({ true, false }) do
   fresh()
   local ncp = require("core.ncp")
+  ncp.set_protocol_name("fixture-config")
   ncp._reset()
   ncp._test_set_ready("mag", true)
   if wrapped then

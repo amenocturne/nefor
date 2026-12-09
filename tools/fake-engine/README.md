@@ -6,7 +6,7 @@ Developer harness that impersonates enough of a nefor engine over NCP stdio to d
 
 1. Spawns a plugin binary with stdin and stdout piped.
 2. Reads the plugin's first line and validates it as a [`ready` system message][spec]. Malformed ready → print parse error and exit 1.
-3. Sends a `ready_ok` (with `engine_version: "fake-0.1.0"`) back on the
+3. Sends a `ready_ok` from `fake-composition` back on the
    plugin's stdin.
 4. Then either:
    - **Passive mode** (no `--script`): stays connected and logs every

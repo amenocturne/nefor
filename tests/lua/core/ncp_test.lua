@@ -26,6 +26,7 @@ local ncp = require("core.ncp")
 
 local function reset()
   ncp._reset()
+  ncp.set_protocol_name("fixture-config")
   _test.calls_clear()
   _test.bus_log_clear()
   _test.set_plugins({})
@@ -96,8 +97,9 @@ local function test_ready_triggers_ready_ok_reply()
   local decoded = json.decode(calls[1].payload)
   assert_eq(decoded.type, "system", "system message")
   assert_eq(decoded.body.kind, "ready_ok", "kind=ready_ok")
-  assert_true(type(decoded.body.engine_version) == "string",
-    "engine_version present and a string")
+  assert_eq(decoded.from, "fixture-config")
+  assert_eq(decoded.body.engine_version, nil, "ready_ok carries no engine metadata")
+  assert_eq(#_test.bus_log(), 0, "handshake is a direct reply")
 end
 
 local function test_ready_with_wrong_version_triggers_error()
@@ -109,6 +111,8 @@ local function test_ready_with_wrong_version_triggers_error()
   assert_eq(#calls, 1, "one call for error")
   assert_eq(calls[1].target, "p", "error targeted at sender")
   local decoded = json.decode(calls[1].payload)
+  assert_eq(decoded.from, "fixture-config")
+  assert_eq(#_test.bus_log(), 0, "protocol errors are direct replies")
   assert_eq(decoded.body.kind, "error", "error kind")
   assert_eq(decoded.body.code, "protocol_version_mismatch", "correct code")
 end
@@ -1078,42 +1082,22 @@ local function test_typed_admission_failures_are_not_enqueue_failures()
   end
 end
 
-local function test_transport_sender_cannot_be_impersonated()
+local function test_ingress_uses_the_peer_without_reserving_kinds()
   reset()
-  _test.set_plugins({ "mag", "tool-gate", "other" })
-  ready_each({ "mag", "tool-gate", "other" })
+  _test.set_plugins({ "publisher", "lead-workflow" })
+  ready_each({ "publisher", "lead-workflow" })
   _test.calls_clear()
-  for _, name in ipairs({ "mag", "tool-gate" }) do
-    ncp.invoke_from_plugin("other", json.encode {
-      type = "event", from = name, body = { kind = "test.event" },
-    })
-  end
-  local calls = _test.calls()
-  assert_eq(#calls, 2)
-  for _, call in ipairs(calls) do
-    assert_eq(call.target, "other")
-    assert_eq(json.decode(call.payload).body.code, "invalid_sender")
-  end
-end
-
-local function test_workflow_control_is_local_to_composition()
-  reset()
-  _test.set_plugins({ "publisher" })
-  ready_each({ "publisher" })
   for _, kind in ipairs({ "mag.execute", "mag.apply", "tool.prepared", "tool.result", "ordinary" }) do
-    _test.calls_clear()
     ncp.invoke_from_plugin("publisher", json.encode {
       type = "event", from = "lead-workflow", body = { kind = kind },
     })
-    local calls = _test.calls()
-    assert_eq(#calls, 1)
-    local env = json.decode(calls[1].payload)
-    if kind == "ordinary" then
-      assert_eq(env.from, "lead-workflow")
-      assert_eq(env.body.kind, kind)
-    else
-      assert_eq(env.body.code, "reserved_workflow_control")
-    end
+  end
+  local log = _test.bus_log()
+  assert_eq(#log, 5)
+  for i, kind in ipairs({ "mag.execute", "mag.apply", "tool.prepared", "tool.result", "ordinary" }) do
+    local env = json.decode(log[i].payload)
+    assert_eq(env.from, "publisher")
+    assert_eq(env.body.kind, kind)
   end
 end
 
@@ -1132,46 +1116,6 @@ local function test_gate_invocation_is_bound_to_call_and_session()
   assert_eq(emitter.validate_gate_invocation(body, "stale"), nil)
   body.caller_id = "scope/cap-2"
   assert_eq(emitter.validate_gate_invocation(body, "session"), nil)
-end
-
-local function test_reserves_flush_completion_before_plugin_republish()
-  local protocol = require("nefor.session_protocol")
-  for _, peer in ipairs({ "native" }) do
-    reset()
-    _test.set_plugins({ peer })
-    ready(peer)
-    _test.calls_clear()
-    local completion = protocol.flush_done { session_id = "s", producer_id = "p", request_id = "q" }
-    local function wire(from, body)
-      return json.encode { type = "event", from = from, body = body }
-    end
-    ncp.invoke_from_plugin_batch(peer, {
-      wire("sessions", completion),
-      wire(false, completion),
-      wire(nil, completion),
-      wire("unrelated", completion),
-      wire("sessions", protocol.flush_done {}),
-    })
-    local calls = _test.calls()
-    assert_eq(#calls, 5)
-    for _, call in ipairs(calls) do
-      local err = json.decode(call.payload)
-      assert_eq(call.target, peer)
-      assert_eq(err.type, "system")
-      assert_eq(err.body.code, "reserved_session_control")
-    end
-    assert_eq(#_test.bus_log(), 0, "no plugin completion may become a bus step")
-
-    ncp.invoke_from_plugin_batch(peer, {
-      wire(nil, protocol.flush_requested { request_id = "q" }),
-    })
-    local log = _test.bus_log()
-    assert_eq(#log, 1, "normal flush requests still republish")
-    local request = json.decode(log[1].payload)
-    assert_eq(request.from, peer)
-    assert_eq(request.body.kind, protocol.flush_requested.kind)
-    assert_eq(request.body.request_id, "q")
-  end
 end
 
 local function test_route_sees_original_rows_but_not_seeded_ones()
@@ -1360,10 +1304,8 @@ local tests = {
   { name = "rejected_spawn_leaves_original_peer_and_cursor", fn = test_rejected_spawn_leaves_original_peer_and_cursor },
   { name = "fold_at_each_original_egress_position", fn = test_fold_at_each_original_egress_position },
   { name = "route_sees_original_rows_but_not_seeded_ones", fn = test_route_sees_original_rows_but_not_seeded_ones },
-  { name = "workflow_control_is_local_to_composition", fn = test_workflow_control_is_local_to_composition },
+  { name = "ingress_uses_the_peer_without_reserving_kinds", fn = test_ingress_uses_the_peer_without_reserving_kinds },
   { name = "gate_invocation_is_bound_to_call_and_session", fn = test_gate_invocation_is_bound_to_call_and_session },
-  { name = "transport_sender_cannot_be_impersonated", fn = test_transport_sender_cannot_be_impersonated },
-  { name = "reserves_flush_completion_before_plugin_republish", fn = test_reserves_flush_completion_before_plugin_republish },
   { name = "providerless_effort_follows_current_provider_without_mutating_broadcast", fn = test_providerless_effort_follows_current_provider_without_mutating_broadcast },
   { name = "typed_admission_failures_are_not_enqueue_failures", fn = test_typed_admission_failures_are_not_enqueue_failures },
   { name = "delivery_failures_are_bounded_local_and_not_replayed", fn = test_delivery_failures_are_bounded_local_and_not_replayed },

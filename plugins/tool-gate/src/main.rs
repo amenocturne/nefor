@@ -140,11 +140,11 @@ async fn run(policy: Denied, file_source: Option<String>) -> Result<(), Transpor
     let _reader_handle = spawn_stdin_reader(in_tx);
 
     send_ready(&out_tx).await?;
-    let engine_version = tokio::select! {
+    tokio::select! {
         result = await_ready_ok(&mut in_rx) => result?,
         _ = out_tx.closed() => return Err(TransportError::WriterClosed),
     };
-    tracing::info!(engine_version = %engine_version, "ready");
+    tracing::info!("ready");
 
     send_event(&out_tx, hello_body()).await?;
 

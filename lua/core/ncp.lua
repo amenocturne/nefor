@@ -101,8 +101,13 @@ function M.step_event(env)
 end
 
 -- Protocol constants.
-local NCP_VERSION    = "0.1"
-local ENGINE_VERSION = "0.1.0"
+local NCP_VERSION = "0.1"
+local protocol_name
+
+function M.set_protocol_name(name)
+  assert(type(name) == "string" and name ~= "", "NCP protocol name must be nonempty")
+  protocol_name = name
+end
 
 -- Each ready peer retains its own reader across attachment and live delivery.
 local ready_plugins = {}
@@ -178,21 +183,18 @@ end
 -- Targeted error reply via `deliver` — no log entry, no bus traffic for
 -- a peer's protocol fault. The peer sees the error on its stdin; the
 -- rest of the bus is unaffected.
-local function deliver_error(target, code, message)
-  local payload = encode(engine_envelope({
-    kind    = "error",
-    code    = code,
-    message = message,
-  }, "system"))
+local function deliver_system(target, body)
+  local payload = encode({
+    type = "system",
+    from = assert(protocol_name, "set the composition protocol name before replying to peers"),
+    ts = nefor.engine.now(),
+    body = body,
+  })
   pcall(nefor.engine.deliver, target, payload)
 end
 
-local function deliver_ready_ok(target)
-  local payload = encode(engine_envelope({
-    kind           = "ready_ok",
-    engine_version = ENGINE_VERSION,
-  }, "system"))
-  pcall(nefor.engine.deliver, target, payload)
+local function deliver_error(target, code, message)
+  deliver_system(target, { kind = "error", code = code, message = message })
 end
 
 -- ------------------------------------------------------------------
@@ -209,7 +211,7 @@ local function handle_ready(origin, body, current_log)
   end
   if body.protocol_version ~= NCP_VERSION then
     deliver_error(origin, "protocol_version_mismatch",
-      "engine speaks NCP " .. NCP_VERSION ..
+      "composition speaks NCP " .. NCP_VERSION ..
       "; plugin declared '" .. body.protocol_version .. "'")
     return
   end
@@ -220,7 +222,7 @@ local function handle_ready(origin, body, current_log)
   end
 
   ready_plugins[origin] = true
-  deliver_ready_ok(origin)
+  deliver_system(origin, { kind = "ready_ok" })
   replay_prior_events(origin, current_log)
 
   -- Flush any popups buffered while nefor-tui was still booting.
@@ -561,48 +563,11 @@ local function classify_inbound_payload(source, raw_payload)
       return { kind = "drop" }
     end
 
-    local from = (type(decoded.from) == "string") and decoded.from or source
-    -- Run creation and mutation in the shipped workflow are published by
-    -- trusted Lua, not received on a plugin pipe. Match before a wrapper
-    -- republishes anything: its virtual label is not transport provenance.
-    local kind = decoded.body.kind
-    if kind == private_action_marker or kind == private_tool_marker then
-      deliver_error(source, "reserved_action_control", "private action markers belong to local composition")
-      return { kind = "drop" }
-    end
-    if kind == instruction_memory then
-      deliver_error(source, "reserved_instruction_memory", "instruction observation records belong to local composition")
-      return { kind = "drop" }
-    end
-    if kind == "mag.execute" or kind == "mag.apply"
-        or (from == "cli" and kind == "tool.permission_response")
-        or (from == "lead-workflow" and (kind == "tool.prepared" or kind == "tool.result")) then
-      deliver_error(source, "reserved_workflow_control", "workflow control belongs to local composition")
-      return { kind = "drop" }
-    end
-    -- Virtual senders may label events, but a registered transport identity
-    -- can only be used by the process connected under that identity.
-    if from ~= source and (plugin_transforms[from] or ready_plugins[from] or from == "engine" or from == "nefor-tui") then
-      deliver_error(source, "invalid_sender", "event claims another transport identity")
-      return { kind = "drop" }
-    end
-    if kind == "conversation.tool_settlement.pending"
-        or kind == "conversation.inspection.request_pending" or kind == "conversation.inspection.reply_pending"
-        or kind == "conversation.tool_result.reply"
-        or (kind == "conversation.tool_result.request" and (source ~= "nefor-tui" or from ~= source))
-        or (from == "conversation-manager" and (kind == "conversation.fact.recorded" or kind == "conversation.fact.rejected")) then
-      deliver_error(source, "reserved_conversation_control", "settlement control belongs to local composition")
-      return { kind = "drop" }
-    end
-    if replay.frame_control(from, decoded.body) or replay.supplementary_control(from, decoded.body) then
-      deliver_error(source, "reserved_session_control", "session lifecycle controls are published by the Lua session actor")
-      return { kind = "drop" }
-    end
     return {
       kind = "event",
       env = {
         type = decoded.type,
-        from = from,
+        from = source,
         body = decoded.body,
       },
     }

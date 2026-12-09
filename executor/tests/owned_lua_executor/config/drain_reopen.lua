@@ -2,6 +2,7 @@ local _, dir, fixture = table.unpack(nefor.runtime.argv)
 local lua_root = NEFOR_CONFIG_DIR .. '/../../../../lua/'
 package.path = lua_root .. '?.lua;' .. lua_root .. '?/init.lua;' .. package.path
 local ncp, actor = require('core.ncp'), require('core.actor')
+ncp.set_protocol_name("fixture-config")
 local protocol = require('nefor.session_protocol')
 local sessions = require('libs.sessions').new {root = dir .. '/journal', record_action_drain = true}
 local actions = require('libs.actions.actor').new {name = 'actions', on_loss = function() end}

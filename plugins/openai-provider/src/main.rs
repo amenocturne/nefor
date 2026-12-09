@@ -117,12 +117,11 @@ async fn run() -> Result<(), LlmError> {
     let reader_handle = spawn_stdin_reader(in_tx);
 
     send_ready(&out_tx).await?;
-    let engine_version = tokio::select! {
+    tokio::select! {
         result = await_ready_ok(&mut in_rx) => result?,
         _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
     };
     tracing::info!(
-        engine_version = %engine_version,
         provider = %config.provider_name,
         model = ?config.model,
         base_url = %config.base_url,

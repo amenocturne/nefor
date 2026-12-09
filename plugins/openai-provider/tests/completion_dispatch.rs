@@ -72,11 +72,9 @@ async fn spawn_provider_with_policy(
     write_envelope(
         &mut stdin,
         Envelope::system(
-            PluginName::engine(),
+            PluginName::new("test-composition").unwrap(),
             Timestamp::now(),
-            SystemBody::ReadyOk {
-                engine_version: "test".into(),
-            },
+            SystemBody::ReadyOk,
         ),
     )
     .await;

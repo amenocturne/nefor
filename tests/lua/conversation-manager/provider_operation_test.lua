@@ -151,6 +151,7 @@ assert(sent[#sent].event == "failed" and spec._internals.pending_requests().nati
 -- Drive the wrapper through ordered NCP live dispatch and a real ready
 -- handshake (which dispatches the same Step rows to a late attacher).
 local ncp = require("core.ncp")
+ncp.set_protocol_name("fixture-config")
 nefor.engine.plugins = function() return {"p"} end
 nefor.engine.deliver = function() end
 local function row(origin, from, body, target, historical)

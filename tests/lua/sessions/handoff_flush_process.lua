@@ -2,6 +2,7 @@ local lua_root = assert(os.getenv("FIXTURE_LUA_ROOT"))
 package.path = lua_root .. "/?.lua;" .. lua_root .. "/?/init.lua;" .. package.path
 local actor = require("core.actor")
 local ncp = require("core.ncp")
+ncp.set_protocol_name("fixture-config")
 local envelope = require("core.envelope")
 local event = require("core.event")
 local protocol = require("nefor.session_protocol")

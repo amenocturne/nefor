@@ -2,6 +2,7 @@
 package.path = ROOT .. "/lua/?.lua;" .. ROOT .. "/lua/?/init.lua;" .. package.path
 local actor = require("core.actor")
 local ncp = require("core.ncp")
+ncp.set_protocol_name("fixture-config")
 function dispatch(log) ncp.dispatch(log) end
 function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payload) end
 actor.install()

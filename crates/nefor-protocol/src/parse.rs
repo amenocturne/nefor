@@ -419,11 +419,9 @@ fn parse_ready(mut obj: Map<String, Value>) -> Result<SystemBody, InvalidReadyRe
     Ok(SystemBody::Ready { protocol_version })
 }
 
-fn parse_ready_ok(mut obj: Map<String, Value>) -> Result<SystemBody, InvalidBodyReason> {
-    let engine_version = take_string(&mut obj, "engine_version")?
-        .ok_or(InvalidBodyReason::MissingField("engine_version"))?;
+fn parse_ready_ok(obj: Map<String, Value>) -> Result<SystemBody, InvalidBodyReason> {
     reject_extras(obj)?;
-    Ok(SystemBody::ReadyOk { engine_version })
+    Ok(SystemBody::ReadyOk)
 }
 
 fn parse_shutdown(mut obj: Map<String, Value>) -> Result<SystemBody, InvalidBodyReason> {
@@ -459,8 +457,6 @@ fn parse_error_body(mut obj: Map<String, Value>) -> Result<SystemBody, InvalidBo
         "malformed_envelope" => ErrorCode::MalformedEnvelope,
         "body_not_object" => ErrorCode::BodyNotObject,
         "unknown_kind" => ErrorCode::UnknownKind,
-        "queue_overflow" => ErrorCode::QueueOverflow,
-        "rate_limited" => ErrorCode::RateLimited,
         _ => {
             return Err(InvalidBodyReason::InvalidEnumValue {
                 field: "code",
@@ -589,11 +585,9 @@ mod tests {
     #[test]
     fn round_trip_ready_ok() {
         let env = Envelope::system(
-            PluginName::engine(),
+            PluginName::new("test-composition").unwrap(),
             ts(),
-            SystemBody::ReadyOk {
-                engine_version: "0.1.0".into(),
-            },
+            SystemBody::ReadyOk,
         );
         let line = env.to_line();
         let parsed = Envelope::parse_line(&line).expect("round-trip");
@@ -623,8 +617,8 @@ mod tests {
             }),
         });
         roundtrip(SystemBody::Error {
-            code: ErrorCode::RateLimited,
-            message: "slow down".into(),
+            code: ErrorCode::UnknownKind,
+            message: "unknown system kind".into(),
             offending: None,
         });
     }
@@ -856,8 +850,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_ready_ok_extra_field() {
-        let line = r#"{"type":"system","from":"engine","ts":"2026-04-21T12:34:56.789Z","body":{"kind":"ready_ok","engine_version":"0.1.0","bonus":1}}"#;
+    fn rejects_versioned_ready_ok() {
+        let line = r#"{"type":"system","from":"test-composition","ts":"2026-04-21T12:34:56.789Z","body":{"kind":"ready_ok","engine_version":"0.1.0"}}"#;
         let err = Envelope::parse_line(line).unwrap_err();
         assert!(
             matches!(
@@ -865,7 +859,7 @@ mod tests {
                 ParseError::InvalidSystemBody {
                     kind: SystemBodyKind::ReadyOk,
                     reason: InvalidBodyReason::ExtraField(ref f),
-                } if f == "bonus"
+                } if f == "engine_version"
             ),
             "got {err:?}"
         );
@@ -887,6 +881,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn rejects_removed_error_codes() {
+        for code in ["rate_limited", "queue_overflow", "host_error"] {
+            let line = format!(
+                r#"{{"type":"system","from":"test-composition","ts":"2026-04-21T12:34:56.789Z","body":{{"kind":"error","code":"{code}","message":"boom"}}}}"#
+            );
+            let err = Envelope::parse_line(&line).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    ParseError::InvalidSystemBody {
+                        kind: SystemBodyKind::Error,
+                        reason: InvalidBodyReason::InvalidEnumValue { field: "code", ref value, .. },
+                    } if value == code
+                ),
+                "got {err:?}"
+            );
+            assert!(serde_json::from_value::<ErrorCode>(json!(code)).is_err());
+        }
+    }
+
     // ---- Display golden strings --------------------------------------------
     //
     // Pin the Display output of each new reason arm so accidental message
@@ -906,12 +921,12 @@ mod tests {
     #[test]
     fn display_invalid_system_body_missing_field() {
         let err = ParseError::InvalidSystemBody {
-            kind: SystemBodyKind::ReadyOk,
-            reason: InvalidBodyReason::MissingField("engine_version"),
+            kind: SystemBodyKind::Error,
+            reason: InvalidBodyReason::MissingField("code"),
         };
         assert_eq!(
             err.to_string(),
-            "invalid system body for kind `ready_ok`: missing required field `engine_version`"
+            "invalid system body for kind `error`: missing required field `code`"
         );
     }
 
@@ -1049,15 +1064,13 @@ mod tests {
     #[test]
     fn golden_ready_ok() {
         let env = Envelope::system(
-            PluginName::engine(),
+            PluginName::new("test-composition").unwrap(),
             ts(),
-            SystemBody::ReadyOk {
-                engine_version: "0.1.0".into(),
-            },
+            SystemBody::ReadyOk,
         );
         assert_eq!(
             env.to_line(),
-            r#"{"type":"system","from":"engine","ts":"2026-04-21T12:34:56.789Z","body":{"kind":"ready_ok","engine_version":"0.1.0"}}"#
+            r#"{"type":"system","from":"test-composition","ts":"2026-04-21T12:34:56.789Z","body":{"kind":"ready_ok"}}"#
         );
     }
 

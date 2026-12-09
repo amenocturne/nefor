@@ -232,11 +232,9 @@ async fn handshake(reader: &mut ProcessReader, stdin: &mut ChildStdin) {
     write_env(
         stdin,
         Envelope::system(
-            PluginName::engine(),
+            PluginName::new("test-composition").unwrap(),
             Timestamp::now(),
-            SystemBody::ReadyOk {
-                engine_version: "test".into(),
-            },
+            SystemBody::ReadyOk,
         ),
     )
     .await;

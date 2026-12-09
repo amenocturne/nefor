@@ -21,8 +21,6 @@ use tokio::sync::{mpsc, Mutex};
 use crate::log;
 use crate::script::ScriptStep;
 
-/// Version string reported in `ready_ok.engine_version`.
-pub(crate) const ENGINE_VERSION: &str = "fake-0.1.0";
 /// Grace window for the ctrl-c triggered shutdown.
 const CTRL_C_GRACE: Duration = Duration::from_millis(2000);
 
@@ -202,11 +200,9 @@ async fn handle_ready(line: &str, stdin: &mut ChildStdin) -> Result<()> {
     };
 
     let ok = Envelope::system(
-        PluginName::engine(),
+        PluginName::new("fake-composition")?,
         Timestamp::now(),
-        SystemBody::ReadyOk {
-            engine_version: ENGINE_VERSION.into(),
-        },
+        SystemBody::ReadyOk,
     );
     write_line(stdin, &ok.to_line()).await?;
     Ok(())

@@ -100,11 +100,11 @@ async fn run() -> Result<(), MockError> {
 
     // Handshake.
     send_ready(&out_tx).await?;
-    let engine_version = tokio::select! {
+    tokio::select! {
         result = await_ready_ok(&mut in_rx) => result?,
         _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
     };
-    tracing::info!(engine_version = %engine_version, "ready");
+    tracing::info!("ready");
     tokio::select! {
         result = host.on_ready_ok() => result?,
         _ = &mut reader_handle => return Err(MockError::InputEnded),
