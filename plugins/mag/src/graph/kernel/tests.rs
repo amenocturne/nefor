@@ -1627,4 +1627,14 @@ fn image_references_name_bound_occurrences_by_path() {
         Some(json!([{"path": ["value", "items", 1], "occurrence": "o1",
             "capability_id": "cap", "tool_call_id": "call"}]))
     );
+    // Object keys in sorted order, whatever order the result was built in.
+    let result = json!({"zeta": image("o2"), "alpha": image("o1")});
+    let bindings = json!({"o1": {"capability_id": "c1"}, "o2": {"capability_id": "c2"}});
+    assert_eq!(
+        image_references(&result, &bindings),
+        Some(
+            json!([{"path": ["alpha"], "occurrence": "o1", "capability_id": "c1"},
+            {"path": ["zeta"], "occurrence": "o2", "capability_id": "c2"}])
+        )
+    );
 }

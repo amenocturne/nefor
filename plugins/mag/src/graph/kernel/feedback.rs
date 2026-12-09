@@ -125,9 +125,13 @@ fn walk(
             }
         }
         Value::Object(fields) => {
-            for (key, child) in fields {
+            // Keys in sorted order, as the Lua kernel walks them, so the
+            // references come out in the same order.
+            let mut keys: Vec<&String> = fields.keys().collect();
+            keys.sort();
+            for key in keys {
                 path.push(json!(key));
-                walk(child, path, bindings, refs);
+                walk(&fields[key], path, bindings, refs);
                 path.pop();
             }
         }
