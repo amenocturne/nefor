@@ -60,6 +60,9 @@ pub struct Broker {
     writer_errors: mpsc::Receiver<ConnectionId>,
     writer_errors_tx: mpsc::Sender<ConnectionId>,
     writes: FuturesUnordered<BusWrite>,
+    // The engine lives as long as its initial command: once that process is
+    // gone nothing can send Exit, so its final exit ends the engine.
+    initial: Option<ConnectionId>,
 }
 
 impl Default for Broker {
@@ -83,6 +86,7 @@ impl Broker {
             writer_errors,
             writer_errors_tx,
             writes: FuturesUnordered::new(),
+            initial: None,
         }
     }
 
@@ -94,7 +98,7 @@ impl Broker {
             terminal: TerminalMode::Detached,
         };
         let transport = runner::spawn(&spec, ChildIo::BusSocket)?;
-        self.attach_command_transport(transport, spec.name);
+        self.initial = Some(self.attach_command_transport(transport, spec.name));
         Ok(())
     }
 
@@ -158,8 +162,9 @@ impl Broker {
         id
     }
 
-    /// Run until an explicit exit command; the caller drops the runtime to
-    /// close the pipes. Direct children are not killed in place of EOF.
+    /// Run until an explicit exit command, or until the initial command exits
+    /// without one; the caller drops the runtime to close the pipes. Direct
+    /// children are not killed in place of EOF.
     pub async fn run(mut self) -> i32 {
         loop {
             self.pump();
@@ -171,7 +176,9 @@ impl Broker {
                 }
                 Some((id, outcome)) = self.exits.recv() => {
                     if let Some(peer) = self.peers.get_mut(&id) { peer.outcome = Some(outcome); }
-                    self.finish_exit(id);
+                    if let Some(code) = self.finish_exit(id) {
+                        return self.close(code);
+                    }
                 }
                 Some(id) = self.writer_errors.recv() => {
                     // Fold stdout already accepted by the reader before the
@@ -256,7 +263,9 @@ impl Broker {
                     }
                 }
                 if has_wait {
-                    self.finish_exit(id);
+                    if let Some(code) = self.finish_exit(id) {
+                        return Some(code);
+                    }
                 } else {
                     self.peers.remove(&id);
                 }
@@ -294,24 +303,21 @@ impl Broker {
         );
     }
 
-    fn finish_exit(&mut self, id: ConnectionId) {
-        let Some(peer) = self.peers.get(&id) else {
-            return;
-        };
+    /// Returns the engine's exit code when the exited peer was the initial
+    /// command.
+    fn finish_exit(&mut self, id: ConnectionId) -> Option<i32> {
+        let peer = self.peers.get(&id)?;
         if !peer.reader_closed {
-            return;
+            return None;
         }
-        let Some(outcome) = peer.outcome.clone() else {
-            return;
-        };
+        let outcome = peer.outcome.clone()?;
         if outcome != ExitOutcome::CleanExit {
             tracing::warn!(peer = %peer.name, ?outcome, "process exited abnormally");
         }
         peer.writer.abort();
         self.writer_failed(id);
-        let Some(peer) = self.peers.get(&id) else {
-            return;
-        };
+        let peer = self.peers.get(&id)?;
+        let code = (self.initial == Some(id)).then(|| exit_code(&outcome));
         self.observe(
             id,
             ProcessObservation::Exit {
@@ -320,6 +326,7 @@ impl Broker {
             },
         );
         self.peers.remove(&id);
+        code
     }
 
     fn observe(&mut self, id: ConnectionId, observation: ProcessObservation) {
@@ -515,6 +522,16 @@ fn encode(frame: &BusFrame) -> String {
 fn send(input: &mpsc::UnboundedSender<ConnectionOutbound>, frame: &BusFrame) {
     let _ = input.send(ConnectionOutbound::Send(encode(frame)));
 }
+// The status a shell would report for the initial command.
+fn exit_code(outcome: &ExitOutcome) -> i32 {
+    match outcome {
+        ExitOutcome::CleanExit => 0,
+        ExitOutcome::ExitCode(code) => *code,
+        ExitOutcome::Signal(signal) => 128 + signal,
+        _ => 1,
+    }
+}
+
 fn process_outcome_body(outcome: ExitOutcome) -> serde_json::Value {
     match outcome {
         ExitOutcome::CleanExit => serde_json::json!({ "kind": "clean_exit" }),
