@@ -681,7 +681,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                 "broker stopped during the peer flood: {end:?}; executor end: {:?}",
                 std::fs::read_to_string(dir.path().join("executor-end"))
             ),
-            () = async {
+            count = async {
                 loop {
                     match std::fs::read_to_string(&complete) {
                         Ok(count) if !count.is_empty() => break count,
@@ -691,7 +691,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                     }
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
-            } => {}
+            } => count,
         };
         assert_eq!(count, "400");
         let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
