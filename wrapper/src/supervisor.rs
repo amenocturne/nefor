@@ -36,11 +36,13 @@ pub(crate) fn supervise(
     // Do this before starting the runtime. Only stdio should cross exec;
     // otherwise a caller's open pipe can be kept alive by the engine tree.
     seal_inherited_fds()?;
-    let status = tokio::runtime::Builder::new_current_thread()
+    let (status, terminal) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(run(&artifacts, frontend, initial_args))?;
-    if !status.success() {
+    // A running terminal frontend hid the config's own diagnostics. Otherwise
+    // the config has already said what failed on stderr.
+    if terminal && !status.success() {
         let destination =
             nefor_launch::log::resolve(None, artifacts.data, |name| env::var(name).ok());
         eprintln!("nefor: engine exited with {status}; see {destination} for details");
@@ -165,7 +167,7 @@ async fn run(
     artifacts: &MatchedArtifacts<'_>,
     frontend: Option<std::process::Command>,
     initial_args: &[OsString],
-) -> Result<ExitStatus> {
+) -> Result<(ExitStatus, bool)> {
     // Subscribe before spawning so an interrupt during startup is not lost.
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -189,6 +191,7 @@ async fn run(
         &mut interrupt,
     )
     .await;
+    let terminal = matches!(frontend, Frontend::Running(..));
     if let Frontend::Running(mut tui, mut input, output, _) = frontend {
         // EOF lets the TUI unwind its terminal guard. Read stdout so it
         // can finish a write on the way out.
@@ -201,7 +204,7 @@ async fn run(
             drain.context("reading final terminal stdout")?;
         }
     }
-    result
+    result.map(|status| (status, terminal))
 }
 
 async fn run_engines(

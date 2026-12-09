@@ -149,13 +149,6 @@ async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         let stderr = std::str::from_utf8(&output.stderr).expect("UTF-8 diagnostic");
-        // The wrapper reports a nonzero exit after the config's diagnostic.
-        let (stderr, report) = stderr
-            .split_once("\nnefor: engine exited with exit status: 2; see ")
-            .map_or((stderr.to_owned(), false), |(diagnostic, _)| {
-                (format!("{diagnostic}\n"), true)
-            });
-        assert!(report, "missing exit report: {stderr:?}");
         let location = stderr
             .strip_prefix("nefor: ")
             .and_then(|s| s.strip_suffix(message))
