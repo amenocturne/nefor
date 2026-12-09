@@ -16,16 +16,19 @@ use std::os::fd::AsRawFd as _;
 
 /// Spawn the subprocess explicitly declared by `spec`.
 pub fn spawn_plugin(spec: &PluginSpec) -> Result<Transport, BrokerError> {
-    spawn(spec, ExecutorIo::ProtocolStdio)
+    spawn(spec, ChildIo::Pipes)
 }
 
-pub(crate) enum ExecutorIo {
-    ProtocolStdio,
+pub(crate) enum ChildIo {
+    /// Stdin, stdout and stderr are pipes the engine reads and writes.
+    Pipes,
+    /// The initial command: its stdin is a socket carrying bus commands and
+    /// frames, and it writes directly to the engine's stdout and stderr.
     #[cfg(unix)]
-    InheritOutput,
+    BusSocket,
 }
 
-pub(crate) fn spawn(spec: &PluginSpec, io: ExecutorIo) -> Result<Transport, BrokerError> {
+pub(crate) fn spawn(spec: &PluginSpec, io: ChildIo) -> Result<Transport, BrokerError> {
     let command = &spec.command;
     let (binary, args) = command.split_first().ok_or_else(|| BrokerError::Spawn {
         name: spec.name.as_str().to_owned(),
@@ -42,21 +45,21 @@ pub(crate) fn spawn(spec: &PluginSpec, io: ExecutorIo) -> Result<Transport, Brok
     cmd.args(args);
     #[cfg(unix)]
     let endpoint = match io {
-        ExecutorIo::ProtocolStdio => None,
-        ExecutorIo::InheritOutput => {
-            // Bootstrap NCP via fd 0 without publishing FD numbers or
-            // routing application bytes through the broker.
+        ChildIo::Pipes => None,
+        ChildIo::BusSocket => {
+            // Hand over the bus socket as fd 0 without publishing FD numbers
+            // or routing the command's own output through the engine.
             use std::{os::fd::OwnedFd, os::unix::net::UnixStream};
-            let (broker, executor) = UnixStream::pair().map_err(spawn_error)?;
+            let (broker, client) = UnixStream::pair().map_err(spawn_error)?;
             broker.set_nonblocking(true).map_err(spawn_error)?;
             let broker = tokio::net::UnixStream::from_std(broker).map_err(spawn_error)?;
-            cmd.stdin(Stdio::from(OwnedFd::from(executor)))
+            cmd.stdin(Stdio::from(OwnedFd::from(client)))
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::inherit());
             Some(broker)
         }
     };
-    if matches!(io, ExecutorIo::ProtocolStdio) {
+    if matches!(io, ChildIo::Pipes) {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

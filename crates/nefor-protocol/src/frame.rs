@@ -1,4 +1,4 @@
-//! NCP line framing shared by the engine and the executor: the wire size
+//! NCP line framing shared by the engine and its clients: the wire size
 //! bound and the admission check applied before a frame is published.
 
 /// Maximum line length in bytes (§2: 16 MiB default).
@@ -16,8 +16,6 @@ pub enum AdmissionError {
     Unavailable(String),
     #[error("writer_closed: target plugin '{0}' disconnected during delivery")]
     WriterClosed(String),
-    #[error("action_registration_refused: stale native id or too many outstanding actions")]
-    ActionRegistrationRefused,
 }
 
 impl AdmissionError {
@@ -27,7 +25,6 @@ impl AdmissionError {
             Self::InvalidFraming => "invalid_framing",
             Self::Unavailable(_) => "unavailable",
             Self::WriterClosed(_) => "writer_closed",
-            Self::ActionRegistrationRefused => "action_registration_refused",
         }
     }
 }
@@ -54,7 +51,7 @@ pub fn admit_frame(mut payload: String) -> Result<String, AdmissionError> {
 pub use io::*;
 
 /// Framed line reading over async byte streams, shared by the engine's peer
-/// connections and the executor's stdio connection.
+/// connections and a bus client's connection.
 #[cfg(feature = "io")]
 mod io {
     use std::pin::Pin;

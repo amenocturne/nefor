@@ -2,9 +2,9 @@
 
 use mlua::{Function, Lua, LuaSerdeExt, Table};
 use nefor_protocol::{
-    bus::{BusCommand, BusFrame, ProcessObservation},
+    bus::{BusCommand, BusFrame, ProcessError, ProcessObservation},
     event_log::{LogEntry, Origin},
-    frame::{admit_frame, BoxedReader, BoxedWriter},
+    frame::{admit_frame, AdmissionError, BoxedReader, BoxedWriter},
     PluginName, Timestamp,
 };
 use std::{
@@ -83,7 +83,16 @@ fn process_result(frame: BusFrame) -> mlua::Result<()> {
         BusFrame::ProcessResult { error: None, .. } => Ok(()),
         BusFrame::ProcessResult {
             error: Some(error), ..
-        } => Err(mlua::Error::runtime(error)),
+        } => Err(match error {
+            // Typed so `nefor.engine.error_kind` can classify a refused delivery.
+            ProcessError::Unavailable { peer } => {
+                mlua::Error::external(AdmissionError::Unavailable(peer.to_string()))
+            }
+            ProcessError::WriterClosed { peer } => {
+                mlua::Error::external(AdmissionError::WriterClosed(peer.to_string()))
+            }
+            ProcessError::Failed { message } => mlua::Error::runtime(message),
+        }),
         _ => Err(mlua::Error::runtime("unexpected process operation result")),
     }
 }
@@ -187,7 +196,12 @@ fn run_owner(
         }
     })?;
     let delivery = client.clone();
-    let deliver = move |peer, lines| {
+    let deliver = move |peer, lines: Vec<String>| {
+        let lines = lines
+            .into_iter()
+            .map(admit_frame)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(mlua::Error::external)?;
         process_result(delivery.request(|request_id| BusCommand::Deliver {
             request_id,
             peer,

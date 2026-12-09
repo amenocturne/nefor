@@ -73,7 +73,7 @@ pub enum BusFrame {
         /// Correlation ID for this operation.
         request_id: NonZeroU64,
         /// Error when the operation could not be completed.
-        error: Option<String>,
+        error: Option<ProcessError>,
     },
     /// Names of currently connected processes.
     Peers {
@@ -109,6 +109,30 @@ pub enum BusFrame {
         position: NonZeroUsize,
         /// Recorded row, without delivery metadata.
         row: LogEntry,
+    },
+}
+
+/// Why a process operation could not be completed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProcessError {
+    /// No running process has this name, or its input is already closed.
+    #[error("unavailable: process '{peer}' is not running or its input is closed")]
+    Unavailable {
+        /// Name of the process.
+        peer: PluginName,
+    },
+    /// The process stopped reading its input.
+    #[error("writer_closed: process '{peer}' stopped reading its input")]
+    WriterClosed {
+        /// Name of the process.
+        peer: PluginName,
+    },
+    /// Anything else, such as a command that could not be started.
+    #[error("{message}")]
+    Failed {
+        /// What went wrong.
+        message: String,
     },
 }
 

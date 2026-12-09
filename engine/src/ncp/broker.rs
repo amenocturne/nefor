@@ -8,7 +8,7 @@ use std::{
 
 use futures::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use nefor_protocol::{
-    bus::{BusCommand, BusFrame, ProcessObservation},
+    bus::{BusCommand, BusFrame, ProcessError, ProcessObservation},
     event_log::LogEntry,
     frame::{admit_frame, ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd},
     PluginName,
@@ -23,7 +23,7 @@ use super::{
         run_exit_watcher, run_framed_reader, run_reader, run_stderr_pump, run_writer_observed,
         ConnectionOutbound,
     },
-    runner::{self, ExecutorIo},
+    runner::{self, ChildIo},
     transport::{ExitOutcome, Transport},
     BrokerError, PluginSpec, TerminalMode,
 };
@@ -93,7 +93,7 @@ impl Broker {
             command,
             terminal: TerminalMode::Detached,
         };
-        let transport = runner::spawn(&spec, ExecutorIo::InheritOutput)?;
+        let transport = runner::spawn(&spec, ChildIo::BusSocket)?;
         self.attach_command_transport(transport, spec.name);
         Ok(())
     }
@@ -232,14 +232,18 @@ impl Broker {
             ConnectionInbound::Closed { reason } => {
                 let peer = self.peers.get_mut(&id)?;
                 peer.reader_closed = true;
-                peer.input_closed = true;
-                // Stop a pending write, but collect any fault published before
-                // it stopped. The reader's preceding output already arrived.
-                if !peer.writer.is_finished() {
-                    peer.writer.abort();
-                    let _ = (&mut peer.writer).await;
-                }
                 let has_wait = peer.has_wait;
+                // A process that closed its stdout may still read its stdin;
+                // only its exit or the config's close_input ends that.
+                if !has_wait {
+                    peer.input_closed = true;
+                    // Stop a pending write, but collect any fault published
+                    // before it stopped. The preceding output already arrived.
+                    if !peer.writer.is_finished() {
+                        peer.writer.abort();
+                        let _ = (&mut peer.writer).await;
+                    }
+                }
                 if !self.writer_failed(id) {
                     let kind = match reason {
                         ReaderEnd::Eof => None,
@@ -303,6 +307,11 @@ impl Broker {
         if outcome != ExitOutcome::CleanExit {
             tracing::warn!(peer = %peer.name, ?outcome, "process exited abnormally");
         }
+        peer.writer.abort();
+        self.writer_failed(id);
+        let Some(peer) = self.peers.get(&id) else {
+            return;
+        };
         self.observe(
             id,
             ProcessObservation::Exit {
@@ -392,13 +401,9 @@ impl Broker {
                 request_id,
                 position,
             } => {
-                self.peers
-                    .get_mut(&owner)
-                    .unwrap()
-                    .bus
-                    .as_mut()
-                    .unwrap()
-                    .next = Some(position);
+                if let Some(bus) = self.peers.get_mut(&owner).and_then(|p| p.bus.as_mut()) {
+                    bus.next = Some(position);
+                }
                 BusFrame::Reading {
                     request_id,
                     through: self.log.len(),
@@ -411,7 +416,9 @@ impl Broker {
                 foreground,
             } => {
                 let result = if self.peers.values().any(|p| p.name == peer) {
-                    Err(format!("process already exists: {peer}"))
+                    Err(ProcessError::Failed {
+                        message: format!("process already exists: {peer}"),
+                    })
                 } else {
                     let terminal = if foreground {
                         TerminalMode::Foreground
@@ -427,7 +434,9 @@ impl Broker {
                         .map(|transport| {
                             self.attach(transport, peer, false, Some(owner));
                         })
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| ProcessError::Failed {
+                            message: error.to_string(),
+                        })
                 };
                 BusFrame::ProcessResult {
                     request_id,
@@ -443,7 +452,9 @@ impl Broker {
                     .into_iter()
                     .map(admit_frame)
                     .collect::<Result<Vec<_>, _>>()
-                    .map_err(|err| err.to_string())
+                    .map_err(|err| ProcessError::Failed {
+                        message: err.to_string(),
+                    })
                     .and_then(|lines| {
                         let target = self.input_peer(&peer)?;
                         for mut line in lines {
@@ -451,7 +462,7 @@ impl Broker {
                             target
                                 .input
                                 .send(ConnectionOutbound::Send(line))
-                                .map_err(|_| format!("writer closed: {peer}"))?;
+                                .map_err(|_| ProcessError::WriterClosed { peer: peer.clone() })?;
                         }
                         Ok(())
                     });
@@ -466,7 +477,7 @@ impl Broker {
                     target
                         .input
                         .send(ConnectionOutbound::Close)
-                        .map_err(|_| format!("writer closed: {peer}"))
+                        .map_err(|_| ProcessError::WriterClosed { peer: peer.clone() })
                 });
                 BusFrame::ProcessResult {
                     request_id,
@@ -487,11 +498,11 @@ impl Broker {
         }
     }
 
-    fn input_peer(&mut self, name: &PluginName) -> Result<&mut Peer, String> {
+    fn input_peer(&mut self, name: &PluginName) -> Result<&mut Peer, ProcessError> {
         self.peers
             .values_mut()
             .find(|p| &p.name == name && p.bus.is_none() && !p.input_closed)
-            .ok_or_else(|| format!("unavailable peer: {name}"))
+            .ok_or_else(|| ProcessError::Unavailable { peer: name.clone() })
     }
 }
 
