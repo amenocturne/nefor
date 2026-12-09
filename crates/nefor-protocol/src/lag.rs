@@ -1,11 +1,11 @@
-//! When the Lua executor falls behind, the broker and the executor report it.
-//! They never drop a frame or end the executor because of it: the queues
-//! toward the executor have no cap, and running out of memory is the
-//! acceptable failure, losing a message is not.
+//! When a process falls behind reading what the engine writes to it, the
+//! engine reports it. It never drops a frame or ends the process because of
+//! it: the queues toward a process have no cap, and running out of memory is
+//! the acceptable failure, losing a message is not.
 //!
-//! Each side measures its own lag as the age of the oldest frame it holds
-//! for the executor and feeds it to a [`LagWatch`], which decides when a
-//! report is due. These constants decide only when a log line is written.
+//! The writer measures the lag as the age of the oldest frame it holds for
+//! the process and feeds it to a [`LagWatch`], which decides when a report
+//! is due. These constants decide only when a log line is written.
 use std::time::{Duration, Instant};
 
 /// The oldest waiting frame must be this old before the lag is reported.

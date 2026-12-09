@@ -119,7 +119,7 @@ def finalize(stage):
     plugins = (stage / "share/nefor/plugins.manifest").read_text().splitlines()
     if plugins != run(str(source / "tools/plugin-binaries.sh")).splitlines():
         raise ValueError("source plugin manifest differs")
-    launch = ["nefor", "nefor-engine", "nefor-private-broker", "nefor-lua-executor"]
+    launch = ["nefor", "nefor-engine", "nefor-lua-executor"]
     if os.readlink(stage / "bin/nefor") != LAUNCHER_LINK:
         raise ValueError("bin/nefor must link to the launcher beside its executor")
     for binary in [stage / "bin/nefor", stage / "bin/mag",

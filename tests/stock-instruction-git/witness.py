@@ -1,4 +1,4 @@
-# Exercise the stock composition on the split private broker/executor.
+# Exercise the stock composition on the engine and the Lua executor.
 import concurrent.futures
 import json
 import os
@@ -28,7 +28,7 @@ assert subprocess.check_output([classifier, '--version'], text=True).strip() == 
 prefix = area / 'prefix'
 bin_dir = prefix / 'bin'
 bin_dir.mkdir(parents=True)
-for name in ('nefor', 'nefor-private-broker', 'nefor-lua-executor'):
+for name in ('nefor', 'nefor-engine', 'nefor-lua-executor'):
     shutil.copy2(bins / name, bin_dir)
 example = prefix / 'share/nefor/examples/nefor-agent'
 shutil.copytree(root / 'examples/nefor-agent', example)
@@ -101,21 +101,21 @@ def run(case, cwd, expected_root=None, extra=None, failure=None, live=False):
     shutil.copytree(packages, data / 'packages')
     shutil.copytree(area / 'material/package-loader', data / 'package-loader')
     trace = folder / 'wire'
-    environment = dict(env, FIXTURE_TRACE=str(trace), NEFOR_LOG_FILE=str(folder / 'nefor.log'))
+    environment = dict(env, FIXTURE_TRACE=str(trace), NEFOR_LOG_FILE=str(folder / 'nefor.log'),
+                       NEFOR_CONFIG_DIR=str(example), NEFOR_DATA_DIR=str(data))
     if live:
         environment.update(NEFOR_MOCK_PROVIDER_SCRIPT=str(fixture / 'provider.lua'),
                            FIXTURE_LINKED_FILE=str(linked / 'sub/payload.txt'), FIXTURE_LINKED_DIR=str(linked / 'sub'))
     environment.update(extra or {})
-    with (folder / 'report').open('wb') as report, (folder / 'stderr').open('wb') as err, (folder / 'stdout').open('wb') as out:
-        proc = subprocess.run([*run_local, bin_dir / 'nefor-private-broker', bin_dir / 'nefor-lua-executor',
+    with (folder / 'stderr').open('wb') as err, (folder / 'stdout').open('wb') as out:
+        proc = subprocess.run([*run_local, bin_dir / 'nefor-engine', bin_dir / 'nefor-lua-executor',
                                '--private-executor-child-v1', revision, bin_dir / 'nefor', example, data,
                                '--', '--frontend', 'cli', '--format', 'json', '--prompt', 'translate hello to japanese'],
-                              stdin=report, stdout=out, stderr=err, cwd=cwd, env=environment, timeout=35)
+                              stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=cwd, env=environment, timeout=35)
     raw_out = (folder / 'stdout').read_text()
     stderr = (folder / 'stderr').read_text()
     assert proc.returncode == (1 if failure else 0), (case, raw_out, stderr)
     result = json.loads(raw_out)
-    assert json.loads((folder / 'report').read_text())['host_finished'], (case, stderr)
     inbound = bodies(trace.with_suffix('.in'))
     outbound = bodies(trace.with_suffix('.out'))
     roots = [body for body in inbound if body.get('capability') == 'git_worktree_root']

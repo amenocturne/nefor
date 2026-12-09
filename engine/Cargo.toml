@@ -64,5 +64,9 @@ name = "native_lua_module_test"
 path = "tests/native_lua_module_test.rs"
 
 [[test]]
+name = "engine_kill_cleanup_test"
+path = "tests/engine_kill_cleanup_test.rs"
+
+[[test]]
 name = "capability_tools_test"
 path = "tests/capability_tools_test.rs"

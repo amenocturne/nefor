@@ -37,25 +37,15 @@ pub use newtypes::{PluginName, PluginNameError, Timestamp, TimestampParseError};
 pub use parse::{InvalidBodyReason, InvalidReadyReason, ParseError, SystemBodyKind};
 pub use system::{ErrorCode, Offending, SystemBody};
 
-#[doc(hidden)]
-pub mod private_executor;
-
 pub mod bus;
 
-// Shared by the engine and the Lua executor: line framing, the log entries
-// exchanged between them, and the private executor stdio codec.
+// Shared by the engine and its bus clients: line framing, log entries, lag
+// reporting and plugin spawn specs.
 #[doc(hidden)]
 pub mod event_log;
 #[doc(hidden)]
-#[doc(hidden)]
-#[doc(hidden)]
-#[doc(hidden)]
-#[doc(hidden)]
-pub mod executor_lag;
-#[doc(hidden)]
-#[doc(hidden)]
-#[doc(hidden)]
-#[doc(hidden)]
 pub mod frame;
+#[doc(hidden)]
+pub mod lag;
 #[doc(hidden)]
 pub mod spawn;

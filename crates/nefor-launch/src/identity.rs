@@ -39,13 +39,10 @@ pub fn executable(path: &Path) -> Result<Metadata> {
     Ok(metadata)
 }
 
-pub fn distinct(left: &Metadata, right: &Metadata) -> bool {
-    (left.dev(), left.ino()) != (right.dev(), right.ino())
-}
-
 pub fn not_self(metadata: &Metadata) -> Result<()> {
+    let current = env::current_exe()?.metadata()?;
     ensure!(
-        distinct(metadata, &env::current_exe()?.metadata()?),
+        (metadata.dev(), metadata.ino()) != (current.dev(), current.ino()),
         "private executable must not be the current process executable"
     );
     Ok(())

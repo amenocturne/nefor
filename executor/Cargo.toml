@@ -37,10 +37,7 @@ nefor = { path = "../engine" }
 mag = { workspace = true }
 
 [features]
-default = ["private-broker"]
 full-tests = []
-private-executor = []
-private-broker = []
 
 [[test]]
 name = "nefor_pm_test"

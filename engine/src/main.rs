@@ -1,32 +1,23 @@
 //! Private engine launch: run one initial bus command with inherited output.
-
-#[cfg(unix)]
-use nefor_launch::{identity, launch, log};
+//!
+//! The arguments are that command and its own arguments, run unchanged.
+//! Every process the engine starts inherits its environment, including
+//! `NEFOR_CONFIG_DIR` and `NEFOR_DATA_DIR`; the log goes where
+//! `NEFOR_LOG_STDERR`, `NEFOR_LOG_FILE` or `NEFOR_DATA_DIR` selects.
 
 #[cfg(unix)]
 fn run() -> anyhow::Result<i32> {
-    use anyhow::ensure;
-    use std::{env, path::Path};
+    use anyhow::Context;
+    use nefor_launch::{launch, log};
+    use std::{env, path::PathBuf};
 
     let command = launch::utf8_args(launch::private_args())?;
-    let [executor, role, revision, engine, inputs @ ..] = command.as_slice() else {
-        anyhow::bail!("expected absolute executor, child role, revision, engine identity, config, data and --");
-    };
-    ensure!(role == launch::CHILD, "expected private child role");
-    identity::require_revision(revision)?;
-    let child = identity::executable(Path::new(executor))?;
-    let identity = identity::executable(Path::new(engine))?;
-    identity::not_self(&child)?;
-    ensure!(
-        identity::distinct(&child, &identity),
-        "private executor and engine identity must be distinct"
-    );
-    let (inputs, _argv) = launch::Inputs::parse(inputs)?;
-
-    // SAFETY: no runtime or threads have been started.
-    unsafe { launch::export_paths(inputs.config, inputs.data) };
-    let log_destination = log::resolve(None, inputs.data, |key| env::var(key).ok());
-    log::init(&log_destination)?;
+    anyhow::ensure!(!command.is_empty(), "expected an initial command");
+    let data = env::var_os("NEFOR_DATA_DIR")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .context("NEFOR_DATA_DIR must name the data directory")?;
+    log::init(&log::resolve(None, &data, |key| env::var(key).ok()))?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

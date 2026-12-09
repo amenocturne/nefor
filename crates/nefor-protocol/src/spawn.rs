@@ -1,8 +1,6 @@
 //! Plugin spawn configuration and registry.
 //!
 //! [`PluginSpec`] names a plugin and describes how to start its subprocess.
-//! The Lua executor collects boot registrations and sends them to the broker
-//! before the broker starts the registered peers.
 //!
 //! The runner spawns subprocesses with direct `Command::new(binary)` —
 //! no shell, no env map, no cwd override, and no installation-layout

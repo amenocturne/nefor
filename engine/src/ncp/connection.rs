@@ -17,10 +17,10 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use nefor_protocol::executor_lag::{LagStep, LagWatch, REPORT_AFTER};
 use nefor_protocol::frame::{
     read_frames, BoxedReader, ConnectionId, ConnectionInbound, WriterEnd, MAX_LINE_BYTES,
 };
+use nefor_protocol::lag::{LagStep, LagWatch, REPORT_AFTER};
 
 use crate::ncp::transport::{ExitOutcome, ExitWatcher};
 

@@ -49,7 +49,7 @@ fn composition_loads_independent_native_module_through_standard_lua_loaders() {
             local missing, reason = package.loadlib(root .. "/absent.so", "luaopen_absent")
             assert(missing == nil and type(reason) == "string")
             print("native module contract passed")
-            os.exit(0)
+            nefor.engine.exit(0)
         "#,
     )
     .unwrap();
@@ -73,26 +73,14 @@ fn composition_loads_independent_native_module_through_standard_lua_loaders() {
     assert!(String::from_utf8_lossy(&output.stdout).contains("native module contract passed"));
 }
 
-#[cfg(feature = "private-executor")]
-#[tokio::test]
-async fn standalone_sync_process_refusal_is_opt_in_and_pre_effect() {
-    use nefor::ncp::{private_broker, BrokerShared};
-    use nefor_protocol::{
-        private_executor::{Drain, ExecutorWait},
-        PluginName,
-    };
-    use std::{
-        sync::{Arc, Mutex},
-        time::Duration,
-    };
+#[test]
+fn sync_process_refusal_is_opt_in_and_pre_effect() {
+    use std::time::{Duration, Instant};
 
-    let executor = Path::new(env!("CARGO_BIN_EXE_nefor-engine"))
-        .with_file_name("nefor-lua-executor")
-        .canonicalize()
-        .unwrap();
     let engine = Path::new(env!("CARGO_BIN_EXE_nefor-engine"))
         .canonicalize()
         .unwrap();
+    let executor = engine.with_file_name("nefor-lua-executor");
     for mode in ["guarded", "compatibility"] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
@@ -104,34 +92,32 @@ async fn standalone_sync_process_refusal_is_opt_in_and_pre_effect() {
             include_str!("fixtures/sync_process_refusal.lua"),
         )
         .unwrap();
-        let command = vec![
-            executor.to_str().unwrap().into(),
-            "--private-executor-child-v1".into(),
-            nefor_launch::version::PRIVATE_REVISION.into(),
-            engine.to_str().unwrap().into(),
-            root.to_str().unwrap().into(),
-            root.to_str().unwrap().into(),
-            "--".into(),
-            mode.into(),
-            root.to_str().unwrap().into(),
-        ];
-        let report = tokio::time::timeout(
-            Duration::from_secs(8),
-            private_broker::run(
-                Arc::new(Mutex::new(BrokerShared::new())),
-                PluginName::new("config-lua").unwrap(),
-                command,
-            ),
-        )
-        .await
-        .unwrap();
-        let status = report.status();
-        assert_eq!(status.confirmed_shutdown(), Some(0), "{mode}: {report:?}");
-        assert_eq!(status.wait, ExecutorWait::Exit(0));
-        if mode == "guarded" {
-            assert_eq!(status.drain, Drain::Completed);
-            assert!(status.allows_replacement());
-        }
+        let mut child = Command::new(&engine)
+            .arg(&executor)
+            .arg("--private-executor-child-v1")
+            .arg(nefor_launch::version::PRIVATE_REVISION)
+            .arg(&engine)
+            .arg(&root)
+            .arg(&root)
+            .arg("--")
+            .arg(mode)
+            .arg(&root)
+            .env("NEFOR_DATA_DIR", &root)
+            .env("NEFOR_LOG_STDERR", "1")
+            .spawn()
+            .expect("run the engine with the executor");
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() > deadline {
+                child.kill().unwrap();
+                panic!("{mode}: the config did not exit");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(status.success(), "{mode}: {status}");
         let refused = if mode == "guarded" {
             ["boot", "live"]
         } else {

@@ -83,6 +83,8 @@ fn engine_command(artifacts: &MatchedArtifacts<'_>, path: &Path) -> Command {
         .arg("--")
         .arg("--channel")
         .arg(path)
+        .env("NEFOR_CONFIG_DIR", artifacts.config)
+        .env("NEFOR_DATA_DIR", artifacts.data)
         .env_remove(SESSION_REQUEST_ENV)
         // Keep terminal signals out of the engine, not jobs inside it.
         .process_group(0)
