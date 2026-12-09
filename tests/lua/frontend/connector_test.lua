@@ -41,6 +41,6 @@ assert(failure:find('peer closed', 1, true))
 local lost
 failure = nil
 require('frontend.connector').open('/socket', function() end,
-  function(err) failure = err end, function(reason) lost = reason end)
+  function(message) failure = message end, function(reason) lost = reason end)
 closed('peer closed')
 assert(lost:find('peer closed', 1, true) and failure == nil)
