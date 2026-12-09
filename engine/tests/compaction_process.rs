@@ -1107,15 +1107,11 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
         } else {
             Some(writer)
         };
-        send(
-            &mut stdin,
-            "system",
-            json!({"kind":"shutdown","reason":"test"}),
-        )?;
-        // On the shutdown path both stdin and the manifest writer stay open.
+        // MAG quits at EOF on its stdin while the manifest writer stays open.
+        drop(stdin);
         let status = exit_rx
             .recv_timeout(Duration::from_secs(5))
-            .map_err(|e| format!("MAG exit after shutdown: {e}"));
+            .map_err(|e| format!("MAG exit after EOF: {e}"));
         drop(held_writer);
         status?.map_err(|e| e.to_string())
     })();
@@ -1127,7 +1123,7 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
     let stderr = fs::read_to_string(stderr).unwrap();
     let status = exit.unwrap_or_else(|error| panic!("MAG queue witness: {error}\n{stderr}"));
     assert!(status.success(), "{stderr}");
-    assert!(stderr.contains("shutdown received"), "{stderr}");
+    assert!(stderr.contains("stdin closed; exiting"), "{stderr}");
     reader.join().unwrap();
     assert!(
         rx.try_recv().is_err(),

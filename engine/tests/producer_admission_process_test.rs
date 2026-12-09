@@ -7,7 +7,7 @@ mod producer_admission {
     use std::time::Duration;
 
     fn wire(body: Value) -> Value {
-        let kind = if matches!(body["kind"].as_str(), Some("ready_ok" | "shutdown")) {
+        let kind = if matches!(body["kind"].as_str(), Some("ready_ok")) {
             "system"
         } else {
             "event"
@@ -22,7 +22,7 @@ mod producer_admission {
 
     struct Plugin {
         child: Child,
-        input: ChildStdin,
+        input: Option<ChildStdin>,
         output: Receiver<Value>,
     }
 
@@ -55,7 +55,7 @@ mod producer_admission {
             });
             let mut plugin = Self {
                 child,
-                input,
+                input: Some(input),
                 output,
             };
             assert_eq!(plugin.recv()["body"]["kind"], "ready");
@@ -68,8 +68,9 @@ mod producer_admission {
         }
 
         fn send(&mut self, body: Value) {
-            writeln!(self.input, "{}", wire(body)).unwrap();
-            self.input.flush().unwrap();
+            let input = self.input.as_mut().unwrap();
+            writeln!(input, "{}", wire(body)).unwrap();
+            input.flush().unwrap();
         }
 
         fn recv(&self) -> Value {
@@ -77,7 +78,8 @@ mod producer_admission {
         }
 
         fn finish(&mut self, goodbye: &str) {
-            self.send(json!({"kind": "shutdown", "reason": "test"}));
+            // The plugin says goodbye and exits at EOF on its stdin.
+            drop(self.input.take());
             assert_eq!(self.recv()["body"]["kind"], goodbye);
             assert!(self.child.wait().unwrap().success());
         }
