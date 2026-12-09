@@ -46,6 +46,7 @@ local function verify()
     assert(a.missing ~= 'unknown' and b.missing == 'unknown' and b.missing_body == nil)
     assert(a.losses == 0 and b.losses == 1 and losses == 1)
     mark('mag-exit-folded')
+    fixture_finish()
 end
 
 local function snapshot(fields)

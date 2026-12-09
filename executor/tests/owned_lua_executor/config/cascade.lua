@@ -32,6 +32,7 @@ function dispatch(log)
             assert(#seen == 20, 'delivered ' .. #seen .. ' of 20 cascade entries')
             for i = 1, 20 do assert(seen[i] == i) end
             mark('cascade-done')
+            fixture_finish()
         end
     end)
     assert(nefor.engine.try_send_indexed('{"body":{"kind":"test.start"}}'))

@@ -37,3 +37,9 @@ ncp.spawn({
         end
     end,
 })
+
+function on_process_observation(observation)
+    assert(observation.kind == 'exit' and observation.peer == 'flood-peer')
+    assert(next_seq > LINES, 'flood peer exited before every line was folded')
+    fixture_finish()
+end

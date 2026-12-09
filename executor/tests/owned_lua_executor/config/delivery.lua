@@ -1,17 +1,13 @@
-local mode, dir, fixture = table.unpack(nefor.runtime.argv)
-local function mark(name)
-    assert(assert(io.open(dir .. '/' .. name, 'w')):close())
-end
+local _, dir, fixture = table.unpack(nefor.runtime.argv)
 local function fails(call, needle, ...)
     local ok, err = pcall(call, ...)
     assert(not ok and tostring(err):find(needle, 1, true), tostring(err))
     return err
 end
 local send, batch = nefor.engine.deliver, nefor.engine.deliver_batch
-fails(send, 'not submitted', 'delivery-peer', 'boot')
-if mode == 'delivery-real' then
-    nefor.plugins.spawn({name = 'delivery-peer', command = {fixture, 'owned-delivery-peer', dir}})
-end
+-- Delivery names a running process; before the spawn there is none.
+fails(send, 'unavailable', 'delivery-peer', 'boot')
+nefor.plugins.spawn({name = 'delivery-peer', command = {fixture, 'owned-delivery-peer', dir}})
 local cursor, active = 0, false
 function dispatch(log)
     assert(not active)
@@ -20,28 +16,17 @@ function dispatch(log)
         if payload == 'route' then
             assert(i == 1)
             active = true
-            if mode == 'delivery-real' then
-                local missing = fails(send, 'unavailable', 'missing', 'undelivered')
-                assert(nefor.engine.error_kind(missing) == 'unavailable')
-                fails(send, 'unavailable', 'config-lua', 'undelivered')
-                fails(batch, 'invalid_framing', 'delivery-peer', {'not even the first', 'bad\nline'})
-                fails(send, 'frame_too_large', 'delivery-peer', string.rep('x', 16 * 1024 * 1024))
-                assert(select('#', send('delivery-peer', ' Ж\0raw \n')) == 0)
-                assert(select('#', batch('delivery-peer', {'first', 'second\n'})) == 0)
-                assert(nefor.engine.try_send_indexed('delivery-done') >= 2)
-            elseif mode == 'delivery-controlled' then
-                assert(select('#', send('delivery-peer', 'one')) == 0)
-                mark('settled')
-            else
-                local reason = mode == 'delivery-eof' and 'disconnected' or 'deadline'
-                fails(send, 'delivery admission unknown: ' .. reason, 'delivery-peer', 'one')
-                mark('unknown')
-            end
+            local missing = fails(send, 'unavailable', 'missing', 'undelivered')
+            assert(nefor.engine.error_kind(missing) == 'unavailable', tostring(nefor.engine.error_kind(missing)))
+            fails(batch, 'invalid_framing', 'delivery-peer', {'not even the first', 'bad\nline'})
+            fails(send, 'frame_too_large', 'delivery-peer', string.rep('x', 16 * 1024 * 1024))
+            assert(select('#', send('delivery-peer', ' Ж\0raw \n')) == 0)
+            assert(select('#', batch('delivery-peer', {'first', 'second\n'})) == 0)
+            -- EOF follows the queued lines, so the peer reads exactly them.
+            nefor.engine.close_input('delivery-peer')
+            fails(send, 'unavailable', 'delivery-peer', 'after close')
+            assert(nefor.engine.try_send_indexed('delivery-done') == 2)
             active = false
-        elseif payload == 'queued' then
-            assert(i == 2)
-            assert(io.open(dir .. '/settled', 'r')):close()
-            mark('ordered')
         end
     end
     cursor = #log
@@ -51,4 +36,10 @@ function invoke_from_plugin(source, line)
     assert(source == 'delivery-peer')
     assert(line == 'route')
     nefor.engine.send(line)
+end
+
+function on_process_observation(observation)
+    assert(observation.kind == 'exit' and observation.peer == 'delivery-peer')
+    assert(observation.outcome.kind == 'clean_exit', 'delivery peer saw other bytes')
+    fixture_finish()
 end

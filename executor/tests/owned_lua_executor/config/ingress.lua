@@ -5,6 +5,9 @@ local ncp = require('core.ncp')
 ncp.set_protocol_name("fixture-config")
 invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
 
+-- A saved row from this peer comes first; positions after it are live.
+nefor.engine.publish({{ts = '2026-04-23T12:00:00.000Z', origin = 'step',
+    payload = nefor.json.encode({type = 'event', from = 'ingress-peer', body = {kind = 'fixture.input', seq = 0}})}})
 nefor.bus.set_resumed_predicate(function(position) return position == 1 end)
 
 local next_seq, historic, in_callback = 1, false, false
@@ -50,4 +53,5 @@ function on_process_observation(observation)
     assert(observation.kind == 'exit' and observation.peer == 'ingress-peer')
     assert(observation.outcome.kind == 'exit_code' and observation.outcome.code == 19)
     assert(assert(io.open(dir .. '/peer-exited', 'w')):close())
+    fixture_finish()
 end

@@ -1,4 +1,9 @@
-//! Explicit child activation exists only in this test executable.
+//! The Lua executor as the engine's initial command: real processes, one bus.
+//!
+//! Each case runs the bus in a subprocess of this executable (`engine` mode),
+//! the way `nefor-engine` does, with the real `nefor-lua-executor` binary as
+//! its initial command. The Lua fixture reports what it saw into the case
+//! directory and selects the engine exit code.
 
 #[cfg(not(unix))]
 fn main() {}
@@ -11,1710 +16,368 @@ fn main() {
 #[cfg(unix)]
 mod unix {
     use std::{
-        io::{self, Write},
-        os::fd::AsFd,
-        sync::{Arc, Mutex},
+        io::{self, Read, Write},
+        path::{Path, PathBuf},
+        process::{ExitStatus, Stdio},
         time::Duration,
     };
 
-    use nefor::ncp::{
-        broker::{BrokerStopReason, ConfigBootFailure, ConfigBootRunError, ExecutorRunOutcome},
-        runner::spawn_plugin,
-        transport::{BoxedReader, BoxedWriter, ExitOutcome},
-        Broker, BrokerShared, PluginSpec, TerminalMode,
-    };
-    use nefor_lua_executor::{
-        executor_stdio::StdioEnd,
-        lua::executor::{self, ExecutorConfig, LuaExecutorEnd},
-        paths::DataDir,
-    };
-    use nefor_protocol::{
-        event_log::{LogEntry, Origin},
-        frame::ReaderEnd,
-        Envelope, PluginName, Timestamp,
-    };
+    use serde::Deserialize;
     use serde_json::{json, Value};
-    use tokio::{
-        io::{duplex, split, AsyncBufReadExt, AsyncWriteExt, BufReader},
-        net::{unix::pipe, UnixStream},
-        time::timeout,
-    };
-
-    mod example_agent {
-        include!("owned_lua_executor/example_agent.rs");
-    }
-    use example_agent::{example_agent, example_agent_child};
+    use tokio::{process::Command, time::timeout};
 
     const TEST_LIMIT: Duration = Duration::from_secs(10);
-
-    const DRAIN_EXECUTOR_LOSS: &str = "drain-action-executor-loss";
-    const DRAIN_INTERLEAVED: &str = "drain-action-interleaved";
-    const DRAIN_RECEIPT_LOSS: &str = "drain-action-receipt-loss";
-
-    const RAW_API: &str = include_str!("owned_lua_executor/raw_api.lua");
+    const FIXTURE_DIR: &str = "OWNED_FIXTURE_DIR";
 
     pub(crate) fn run() {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-            match std::env::args().nth(1).as_deref() {
-                Some("owned-child-committed") => {
-                    assert!(matches!(child(include_str!("owned_lua_executor/committed.lua")).await, LuaExecutorEnd::CallbackStopped));
-                    // Fixture status only; exercise a real nonzero OS wait fact.
-                    std::process::exit(23);
-                }
-Some("owned-child-stalled") => std::future::pending::<()>().await,
-                Some("owned-child-eof") => {
-                    assert!(matches!(child(include_str!("owned_lua_executor/unconfirmed.lua")).await, LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof))));
-                }
-                Some(mode @ ("owned-child-blocked" | "owned-child-blocked-eof")) => {
-                    let directory = std::env::args().nth(2).unwrap();
-                    let source = format!("gate_dir = {}\n{}", json!(directory), include_str!("owned_lua_executor/blocked.lua"));
-                    let end = child(&source).await;
-                    if mode == "owned-child-blocked-eof" {
-                        assert!(matches!(end, LuaExecutorEnd::OwnerUnresponsive(StdioEnd::Read(ReaderEnd::Eof))));
-                        std::process::exit(24);
-                    }
-                    assert!(matches!(end, LuaExecutorEnd::CallbackStopped));
-                }
-                Some("owned-child-raw") => {
-                    let source = format!("{RAW_API}\n{}", include_str!("owned_lua_executor/raw_child.lua"));
-                    assert!(matches!(child(&source).await, LuaExecutorEnd::CallbackStopped));
-                }
-                Some("owned-child-raw-eof") => {
-                    let source = format!("local expected_reason = \"disconnected\"\n{}", include_str!("owned_lua_executor/raw_unknown.lua"));
-                    assert!(matches!(child(&source).await, LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof))));
-                }
-                Some("owned-delivery-peer") => {
-                    let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
-                    println!("route");
-                    io::stdout().flush().unwrap();
-                    let mut bytes = Vec::new();
-                    io::Read::read_to_end(&mut io::stdin(), &mut bytes).unwrap();
-                    assert_eq!(bytes, " Ж\0raw \nfirst\nsecond\n".as_bytes());
-                    std::fs::write(dir.join("received"), bytes).unwrap();
-                }
-                Some("owned-subscription-peer") => {
-                    println!("begin");
-                    io::stdout().flush().unwrap();
-                    assert_eq!(io::stdin().read_line(&mut String::new()).unwrap(), 0);
-                }
-                Some("owned-native-term-child") => {
-                    use tokio::signal::unix::{signal, SignalKind};
-                    let mut term = signal(SignalKind::terminate()).unwrap();
-                    let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
-                    println!("{}", std::process::id());
-                    io::stdout().flush().unwrap();
-                    // Self-expire if the parent fails the test without signaling us.
-                    assert_eq!(timeout(TEST_LIMIT, term.recv()).await.unwrap(), Some(()));
-                    std::fs::write(dir.join("native-received-term"), []).unwrap();
-                    std::process::exit(42);
-                }
-                #[cfg(feature = "private-executor")]
-                Some("private-session-finalization") => private_session_finalization().await,
-                Some("drain-action-witness") => action_drain_witness(None).await,
-                Some(mode @ (DRAIN_RECEIPT_LOSS | DRAIN_INTERLEAVED | DRAIN_EXECUTOR_LOSS)) => action_drain_witness(Some(mode)).await,
-                Some("owned-drain-action-peer") => action_drain_peer().await,
-                Some("owned-shutdown-peer") => {
-                    let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
-                    std::fs::write(dir.join("peer-started"), []).unwrap();
-                    wait_for_marker(&dir, "request-close").await;
-                    println!("request-close");
-                    io::stdout().flush().unwrap();
-                    assert_eq!(io::stdin().read_line(&mut String::new()).unwrap(), 0);
-                    println!("post-cutoff");
-                    io::stdout().flush().unwrap();
-                    std::fs::write(dir.join("peer-eof"), []).unwrap();
-                    wait_for_marker(&dir, "peer-exit").await;
-                    std::process::exit(19);
-                }
-                Some("owned-turn-peer") => {
-                    println!(r#"{{"type":"system","body":{{"kind":"ready","protocol_version":"0.1"}}}}"#);
-                    io::stdout().flush().unwrap();
-                    let mut line = String::new();
-                    let stdin = io::stdin();
-                    stdin.read_line(&mut line).unwrap();
-                    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["body"]["kind"], "ready_ok");
-                    println!(r#"{{"type":"event","body":{{"kind":"fixture.start","token":"turn-token"}}}}"#);
-                    io::stdout().flush().unwrap();
-                    line.clear();
-                    stdin.read_line(&mut line).unwrap();
-                    assert_eq!(line, "turn-token\n");
-                    std::process::exit(19);
-                }
-                Some("owned-ingress-peer") => {
-                    println!(r#"{{"type":"system","body":{{"kind":"ready","protocol_version":"0.1"}}}}"#);
-                    io::stdout().flush().unwrap();
-                    let mut line = String::new();
-                    let stdin = io::stdin();
-                    stdin.read_line(&mut line).unwrap();
-                    let ready: Value = serde_json::from_str(&line).unwrap();
-                    assert_eq!(ready["body"]["kind"], "ready_ok");
-                    let mut out = io::stdout().lock();
-                    for seq in [1, 2] {
-                        writeln!(out, "{}", json!({"type":"event", "body":{"kind":"fixture.input", "seq":seq}})).unwrap();
-                    }
-                    out.flush().unwrap();
-                    line.clear();
-                    stdin.read_line(&mut line).unwrap();
-                    assert_eq!(line.trim_end(), "finish");
-                    // A lone line must still reach Lua as a one-element batch.
-                    println!("{}", json!({"type":"event", "body":{"kind":"fixture.input", "seq":3}}));
-                    io::stdout().flush().unwrap();
-                    line.clear();
-                    stdin.read_line(&mut line).unwrap();
-                    assert_eq!(line.trim_end(), "done");
-                    std::process::exit(19);
-                }
-                Some("owned-flood-peer") => {
-                    let lines: u32 = std::env::args().nth(2).unwrap().parse().unwrap();
-                    println!(r#"{{"type":"system","body":{{"kind":"ready","protocol_version":"0.1"}}}}"#);
-                    io::stdout().flush().unwrap();
-                    let mut line = String::new();
-                    let stdin = io::stdin();
-                    stdin.read_line(&mut line).unwrap();
-                    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["body"]["kind"], "ready_ok");
-                    // One flushed line at a time, so the broker sees many batches.
-                    for seq in 1..=lines {
-                        println!("{}", json!({"type":"event", "body":{"kind":"fixture.input", "seq":seq}}));
-                        io::stdout().flush().unwrap();
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
-                    line.clear();
-                    stdin.read_line(&mut line).unwrap();
-                    assert_eq!(line.trim_end(), "done");
-                    std::process::exit(19);
-                }
-                Some("owned-mag-exit-peer") => {
-                    println!(r#"{{"type":"system","body":{{"kind":"ready","protocol_version":"0.1"}}}}"#);
-                    io::stdout().flush().unwrap();
-                    let mut line = String::new();
-                    io::stdin().read_line(&mut line).unwrap();
-                    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["body"]["kind"], "ready_ok");
-                    println!(r#"{{"type":"event","from":"mag","body":{{"kind":"mag.run_result","run_id":"mag-run-finished","status":"completed","duration_ms":1,"result":{{"text":"usable result"}}}}}}"#);
-                    io::stdout().flush().unwrap();
-                }
-                Some("owned-membership-peer") => {
-                    let mut line = String::new();
-                    io::stdin().read_line(&mut line).unwrap();
-                    assert_eq!(line, "finish\n");
-                    std::process::exit(19);
-                }
-                Some("output-fixture") => example_agent::output_fixture().await,
-                Some("example-agent-child") => example_agent_child().await,
-                Some("example-agent") => example_agent(false).await,
-                Some("example-agent-tui") => example_agent(true).await,
-                Some("wrapper-status-fixture") => example_agent::wrapper_status_fixture().await,
-                Some("bus-client") => {
-                    tracing_subscriber::fmt().with_writer(std::io::stderr).without_time().with_ansi(false).init();
-                    for mode in ["fresh", "seeded", "attachment", "seed-error", "register-refused", "error", "missing", "wrong-phase"] {
-                        timeout(TEST_LIMIT, config_boot(mode)).await.unwrap_or_else(|_| panic!("config boot ({mode}) did not settle"));
-                        println!("ok: owned config boot ({mode})");
-                    }
-                    timeout(TEST_LIMIT, real_live_subscription()).await.unwrap();
-                    timeout(TEST_LIMIT, unconfirmed_live_subscription("subscription-eof")).await.unwrap();
-                    timeout(TEST_LIMIT, missing_tail_receipt("tail-eof")).await.unwrap();
-                    println!("ok: late subscriber reads the existing positions");
-                    timeout(TEST_LIMIT, real_peer_ingress()).await.unwrap();
-                    timeout(TEST_LIMIT, peer_flood_while_lua_is_slow()).await.unwrap();
-                    timeout(TEST_LIMIT, real_mag_exit()).await.unwrap();
-                    println!("ok: peer stdout and process facts retain their order");
-                    timeout(TEST_LIMIT, raw_send_contract()).await.unwrap();
-                    timeout(TEST_LIMIT, real_shutdown()).await.unwrap();
-                    timeout(TEST_LIMIT, raw_unknown()).await.unwrap();
-                    timeout(TEST_LIMIT, blocked_callback(false)).await.unwrap();
-                    timeout(TEST_LIMIT, real_broker()).await.unwrap();
-                    timeout(TEST_LIMIT, controlled_endpoint("owned-child-eof", "disconnected")).await.unwrap();
-                    println!("ok: publish positions, writer progress and uncertain publish");
-                }
-                Some("process-observation") => timeout(TEST_LIMIT, real_process_observation()).await.unwrap(),
-                Some("membership") => timeout(TEST_LIMIT, real_membership()).await.unwrap(),
-                Some("actor-turn") => timeout(TEST_LIMIT, actor_turn()).await.unwrap(),
-                Some("peer-ingress") => timeout(TEST_LIMIT, real_peer_ingress()).await.unwrap(),
-                Some("large-seed") => large_seed_witness().await,
-                Some("owned-config-child") => config_child().await,
-                Some("owned-config-peer") => {
-                    let dir = std::path::PathBuf::from(std::env::args().nth(2).unwrap());
-                    let marker = std::env::args().nth(3).unwrap();
-                    let mut evidence = std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(&marker)).unwrap();
-                    std::io::Write::write_all(&mut evidence, b"yes").unwrap();
-                    assert_eq!(std::fs::read_to_string(dir.join("configured")).unwrap(), "configured\n");
-                    if marker == "launched" {
-                        println!("live-input");
-                        io::stdout().flush().unwrap();
-                    }
-                    std::io::copy(&mut io::stdin(), &mut io::sink()).unwrap();
-                }
-                Some("owned-config-wrong-phase") => {
-                    println!("{}", nefor_protocol::PluginOutgoing::event(
-                        json!({"kind": "engine.executor.deliver", "request_id": 1,
-                               "target": "peer", "delivery": {"mode": "single", "payload": "too soon"}}).as_object().unwrap().clone()
-                    ).to_line());
-                    io::stdout().flush().unwrap();
-                    std::future::pending::<()>().await;
-                }
-                _ => {
-                    let output = timeout(TEST_LIMIT, tokio::process::Command::new(std::env::current_exe().unwrap())
-                        .arg("output-fixture").kill_on_drop(true).output()).await.unwrap().unwrap();
-                    assert_eq!(output.status.code(), Some(17), "{output:?}");
-                    assert_eq!(output.stdout, b"{\"type\":\"event\",\"body\":{\"kind\":\"engine.executor.boot_ready\"}}\n lua\0\xffnative-tail");
-                    assert_eq!(output.stderr, b"lua diagnostic\r\nnative diagnostic\0");
-                    println!("ok: protocol-shaped Lua stdout and raw native output stayed byte-exact and outside NCP");
-                    example_agent::private_status_cases().await;
-                    for mode in ["fresh", "seeded", "attachment", "seed-error", "register-refused", "error", "missing", "stall", "wrong-phase"] {
-                        timeout(TEST_LIMIT, config_boot(mode)).await.unwrap_or_else(|_| panic!("config boot ({mode}) did not settle"));
-                        println!("ok: owned config boot ({mode})");
-                    }
-                    large_seed_witness().await;
-                    for mode in ["tail-eof"] {
-                        timeout(TEST_LIMIT, missing_tail_receipt(mode)).await.expect("attachment did not settle");
-                        println!("ok: {mode} leaves attachment unknown, with no retry or readiness");
-                    }
-                    timeout(TEST_LIMIT, real_live_subscription()).await.expect("live subscription did not settle");
-                    timeout(TEST_LIMIT, real_cascade()).await.expect("handler cascade did not settle");
-                    println!("ok: a handler cascade, including a late subscriber, runs to the end without more peer traffic");
-                    timeout(TEST_LIMIT, timer_during_flood()).await.expect("timer flood did not settle");
-                    println!("ok: a pending timer fires during a flood of the composition's own appends");
-                    timeout(TEST_LIMIT, peer_flood_while_lua_is_slow()).await.expect("peer flood did not settle");
-                    println!("ok: a peer that outruns a slow composition loses no line and no session");
-                    timeout(TEST_LIMIT, real_mag_exit()).await.expect("MAG exit fold did not settle");
-                    println!("ok: lead-workflow folds a MAG terminal before that peer's clean exit and loses authority once");
-                    println!("ok: live attachment catches up identical occurrences at their canonical cutoffs");
-                    for mode in ["subscription-eof"] {
-                        timeout(TEST_LIMIT, unconfirmed_live_subscription(mode)).await.expect("live attachment outcome did not settle");
-                        println!("ok: {mode} did not install a handler or retry");
-                    }
-                    action_drain_witness(None).await;
-                    timeout(TEST_LIMIT, real_shutdown()).await.expect("detached shutdown did not settle");
-                    println!("ok: owned Lua requested shutdown and reaped its native child; receipt, OS waits and drain are separate");
-                    timeout(TEST_LIMIT, native_cleanup_after_eof()).await.expect("detached native cleanup on EOF did not settle");
-                    println!("ok: detached Lua cooperatively stops and reaps its owned native child on EOF");
-                    for mode in ["shutdown-eof"] {
-                        timeout(TEST_LIMIT, missing_shutdown_reply(mode)).await.expect("unconfirmed shutdown did not settle");
-                        println!("ok: {mode} leaves shutdown unknown, with no retry");
-                    }
-                    timeout(TEST_LIMIT, actor_turn()).await.expect("actor turn did not settle");
-                    println!("ok: one admitted peer input drives the actor, defer and native callbacks in the executor");
-                    timeout(TEST_LIMIT, real_peer_ingress()).await.expect("detached ingress did not settle");
-                    println!("ok: owned peer stdout reaches the original NCP wrapper in detached Lua");
-                    timeout(TEST_LIMIT, real_membership()).await.expect("detached membership did not settle");
-                    println!("ok: real detached Lua sees live membership and OS exit without an embedded host");
-                    timeout(TEST_LIMIT, real_directed_delivery()).await.expect("directed admission did not settle");
-                    println!("ok: real Lua directed single/batch, typed refusals, exact peer bytes and no delivery rows");
-                    for mode in ["delivery-controlled", "delivery-eof"] {
-                        timeout(TEST_LIMIT, controlled_directed_delivery(mode)).await.expect("controlled delivery did not settle");
-                        println!("ok: {mode} correlates only actual outcomes, without retry or callback reentry");
-                    }
-                    timeout(TEST_LIMIT, raw_send_contract()).await.expect("raw send contract did not finish");
-                    println!("ok: executor Lua send contract, ordered rows and no implicit delivery");
-                    timeout(TEST_LIMIT, raw_unknown()).await.expect("unconfirmed raw send did not finish");
-                    println!("ok: missing raw receipt raises unknown after one submission");
-                    timeout(TEST_LIMIT, blocked_callback(false)).await.expect("blocked Lua prevented pipe progress");
-                    println!("ok: real stdio advanced while synchronous Lua exec was blocked; callbacks ran in order after settlement");
-                    timeout(TEST_LIMIT, blocked_callback(true)).await.expect("blocked Lua prevented EOF shutdown");
-                    println!("ok: EOF while native Lua call is blocked exhausts owner grace and child exits");
-                    timeout(TEST_LIMIT, real_broker()).await.expect("broker and Lua child did not finish");
-                    println!("ok: owned Lua child, authoritative row, ordered history/live, OS status and drain");
-                    timeout(TEST_LIMIT, stalled_pipe()).await.expect("stalled child was not reaped");
-                    println!("ok: blocked replay pipe is waited for, shutdown still ends it and actual wait reports signal");
-                    for (mode, reason) in [("owned-child-eof", "disconnected")] {
-                        timeout(TEST_LIMIT, controlled_endpoint(mode, reason)).await.expect("endpoint and Lua child did not finish");
-                        println!("ok: {reason} is unknown with one submission");
-                    }
-                }
-            }
-        });
-    }
-
-    fn protocol_pipes() -> (pipe::Receiver, pipe::Sender) {
-        let input = io::stdin().as_fd().try_clone_to_owned().unwrap();
-        let output = io::stdout().as_fd().try_clone_to_owned().unwrap();
-        let null = std::fs::File::open("/dev/null").unwrap();
-        use std::os::fd::AsRawFd;
-        // SAFETY: the explicit child is still single-threaded; retain the
-        // private pipe handles and reserve ordinary stdio for Lua diagnostics.
-        unsafe {
-            assert_eq!(
-                libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO),
-                libc::STDIN_FILENO
-            );
-            assert_eq!(
-                libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO),
-                libc::STDOUT_FILENO
-            );
-        }
-        let reader = pipe::Receiver::from_owned_fd(input).unwrap();
-        let writer = pipe::Sender::from_owned_fd(output).unwrap();
-        (reader, writer)
-    }
-
-    async fn lose_drain_receipt(
-        reader: pipe::Receiver,
-        mut writer: pipe::Sender,
-        proxy: UnixStream,
-    ) -> Value {
-        let (from_host, mut to_host) = proxy.into_split();
-        let inbound = async {
-            let mut reader = BufReader::new(reader);
-            let mut line = Vec::new();
-            loop {
-                line.clear();
-                assert_ne!(
-                    reader.read_until(b'\n', &mut line).await.unwrap(),
-                    0,
-                    "broker EOF before settlement receipt"
-                );
-                assert_eq!(line.last(), Some(&b'\n'));
-                let env: Value = serde_json::from_slice(&line).unwrap();
-                if env["body"]["kind"] == "engine.executor.append_outcome"
-                    && env["body"]["outcome"]["kind"] == "action_recorded"
-                {
-                    assert_eq!(env["from"], "engine");
-                    // Do not deliver any bytes of the receipt. Give the real
-                    // reader socket EOF while keeping the other half observable.
-                    to_host.shutdown().await.unwrap();
-                    return env;
-                }
-                to_host.write_all(&line).await.unwrap();
-            }
-        };
-        let outbound = async {
-            let mut reader = BufReader::new(from_host);
-            let mut line = Vec::new();
-            let mut settlement = None;
-            loop {
-                line.clear();
-                if reader.read_until(b'\n', &mut line).await.unwrap() == 0 {
-                    return settlement.expect("one settlement request");
-                }
-                assert_eq!(line.last(), Some(&b'\n'));
-                let env: Value = serde_json::from_slice(&line).unwrap();
-                match env["body"]["kind"].as_str() {
-                    Some("engine.executor.action_settle") => {
-                        assert!(
-                            settlement.replace(env["body"].clone()).is_none(),
-                            "settlement retry"
-                        );
-                    }
-                    Some("engine.executor.shutdown_finished") => {
-                        panic!("sent a clean finish without a settlement receipt")
-                    }
-                    _ => {}
-                }
-                writer.write_all(&line).await.unwrap();
-            }
-        };
-        let (receipt, settlement) = tokio::join!(inbound, outbound);
-        assert_eq!(receipt["body"]["request_id"], settlement["request_id"]);
-        assert_eq!(settlement["settlement"]["record"], true);
-        json!({"receipt": receipt["body"], "native_id": settlement["settlement"]["subject"]["settlement"]})
-    }
-
-    async fn config_child() {
-        let mut args = std::env::args().skip(2);
-        let dir = std::path::PathBuf::from(args.next().unwrap());
-        let mode = args.next().unwrap();
-        let expected_cwd = args.next().unwrap();
-        assert_eq!(
-            std::env::current_dir()
+        let args: Vec<String> = std::env::args().collect();
+        match args.get(1).map(String::as_str) {
+            Some("engine") => engine(&args[2..]),
+            Some(mode) if mode.starts_with("owned-") => peer(mode, &args[2..]),
+            _ => tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
                 .unwrap()
-                .canonicalize()
-                .unwrap()
-                .display()
-                .to_string(),
-            expected_cwd
-        );
-        let init = if mode == "process-observation" {
-            dir.join("init.lua")
-        } else {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("tests/owned_lua_executor/config")
-                .join(if mode.starts_with("delivery-") {
-                    "delivery.lua"
-                } else if mode.starts_with("subscription-") {
-                    "live_subscription.lua"
-                } else if mode.starts_with("shutdown-") {
-                    "shutdown.lua"
-                } else if mode == "drain-action-reopen" {
-                    "drain_reopen.lua"
-                } else if mode.starts_with("drain-action-") {
-                    "drain_action.lua"
-                } else if mode == "actor-turn" {
-                    "actor_turn.lua"
-                } else if mode == "ingress" {
-                    "ingress.lua"
-                } else if mode == "membership" {
-                    "membership.lua"
-                } else if mode == "cascade" {
-                    "cascade.lua"
-                } else if mode == "timer-flood" {
-                    "timer_flood.lua"
-                } else if mode == "peer-flood" {
-                    "peer_flood.lua"
-                } else if mode == "mag-exit" {
-                    "mag_exit.lua"
-                } else {
-                    "init.lua"
-                })
-        };
-        let (reader, writer) = protocol_pipes();
-        let run = |reader: BoxedReader, writer: BoxedWriter| {
-            executor::run_config(
-                reader,
-                writer,
-                init.clone(),
-                vec![
-                    mode.clone(),
-                    dir.display().to_string(),
-                    std::env::current_exe()
-                        .unwrap()
-                        .into_os_string()
-                        .into_string()
-                        .unwrap(),
-                    init.parent()
-                        .unwrap()
-                        .canonicalize()
-                        .unwrap()
-                        .display()
-                        .to_string(),
-                ],
-                ExecutorConfig {
-                    data_dir: DataDir::new(dir.clone()),
-                    engine_executable: "/bin/sh".into(),
-                    shutdown_grace: Duration::from_millis(250),
-                },
-            )
-        };
-        let end = if mode == DRAIN_RECEIPT_LOSS {
-            let (host, proxy) = UnixStream::pair().unwrap();
-            let (host_read, host_write) = host.into_split();
-            let (end, evidence) = tokio::join!(
-                run(Box::pin(host_read), Box::pin(host_write)),
-                lose_drain_receipt(reader, writer, proxy),
-            );
-            std::fs::write(dir.join("lost-receipt"), evidence.to_string()).unwrap();
-            assert!(
-                matches!(&end, Err(error) if error.to_string().contains("action settlement not confirmed")),
-                "{end:?}"
-            );
-            end
-        } else {
-            run(Box::pin(reader), Box::pin(writer)).await
-        };
-        match end {
-            Ok(LuaExecutorEnd::ShutdownFinished)
-                if mode == "shutdown-real" || mode.starts_with("drain-action-") => {}
-            Ok(LuaExecutorEnd::Transport(StdioEnd::Read(ReaderEnd::Eof)))
-                if mode != "shutdown-real" => {}
-            Err(error) => {
-                if mode == "drain-action-reopen" {
-                    std::fs::write(dir.join("reopen-error"), error.to_string()).unwrap();
-                }
-                eprintln!("{error}");
-                std::process::exit(25);
-            }
-            other => {
-                // The parent cannot see this process's stderr; leave the end for it.
-                std::fs::write(dir.join("executor-end"), format!("{other:?}")).unwrap();
-                panic!("unexpected config executor end: {other:?}")
-            }
-        }
-        if matches!(mode.as_str(), "shutdown-real" | "shutdown-native-eof") {
-            assert!(dir.join("native-received-term").exists());
-            assert!(!dir.join("native-exit-callback").exists());
-            let pid: libc::pid_t = std::fs::read_to_string(dir.join("native-pid"))
-                .unwrap()
-                .parse()
-                .unwrap();
-            assert!(pid > 0);
-            let mut status = 0;
-            // We are the parent. A live child returns 0; a zombie returns
-            // its PID and is reaped here, which would also fail the assertion.
-            assert_eq!(
-                unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) },
-                -1
-            );
-            assert_eq!(
-                io::Error::last_os_error().raw_os_error(),
-                Some(libc::ECHILD)
-            );
+                .block_on(cases()),
         }
     }
 
-    fn delivery_config(dir: &std::path::Path, mode: &str) -> Vec<String> {
-        let mut command = argv("owned-config-child");
-        command.extend([
-            dir.display().to_string(),
-            mode.into(),
-            std::env::current_dir()
-                .unwrap()
-                .canonicalize()
-                .unwrap()
-                .display()
-                .to_string(),
-        ]);
-        command
-    }
-
-    async fn wait_for_marker(dir: &std::path::Path, marker: &str) {
-        timeout(Duration::from_secs(3), async {
-            while !dir.join(marker).exists() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("missing marker {marker}"));
-    }
-
-    async fn real_live_subscription() {
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let broker = Broker::new_detached(Arc::clone(&shared));
-        let shutdown = broker.shutdown_handle();
-        let dir = tempfile::tempdir().unwrap();
-        let run = broker.run_with_config_boot(
-            name("config-lua"),
-            delivery_config(dir.path(), "subscription-real"),
-            vec![],
-        );
-        tokio::pin!(run);
-        tokio::select! {
-            end = &mut run => panic!("broker stopped before catch-up: {end:?}"),
-            () = wait_for_marker(dir.path(), "caught-up-without-append") => {}
-        }
-        assert!(dir.path().join("snapshot-observed").exists());
-        assert!(!dir.path().join("unexpected-handler").exists());
-        {
-            let state = shared.lock().unwrap();
-            let rows = &state.event_log;
-            assert_eq!(rows.len(), 4, "attachment appends no row");
-            assert_eq!(rows[0].payload, rows[1].payload);
-            assert_eq!(rows[1].payload, rows[3].payload);
-            assert_eq!(rows[2].payload, "fence");
-        }
-        let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
-        assert!(matches!(
-            end.unwrap(),
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                outcome: Some(ExitOutcome::CleanExit),
-                forced: false,
-                ..
-            })
-        ));
-    }
-
-    async fn real_process_observation() {
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let broker = Broker::new_detached(Arc::clone(&shared));
-        let shutdown = broker.shutdown_handle();
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("init.lua"), r#"
-local _, dir = table.unpack(nefor.runtime.argv)
-local dispatched, subscribed
-function dispatch(log)
-    dispatched = log[#log].payload
-end
-nefor.bus.on_entry(function(row) subscribed = row.payload end)
-function invoke_from_plugin(peer, line)
-    assert(peer == 'witness' and line == 'last result')
-    nefor.engine.send(line)
-end
-function on_process_observation(observation)
-    assert(observation.kind == 'exit' and observation.peer == 'witness')
-    assert(observation.outcome.kind == 'exit_code' and observation.outcome.code == 19)
-    assert(dispatched == 'last result', 'dispatch did not see the result before exit')
-    assert(subscribed == 'last result', 'subscriber did not fold the result before exit')
-    assert(assert(io.open(dir .. '/observation-done', 'w')):close())
-end
-nefor.plugins.spawn({name = 'witness', command = {'/bin/sh', '-c', [[echo 'last result'; exit 19]]}})
-"#).unwrap();
-        let run = broker.run_with_config_boot(
-            name("config-lua"),
-            delivery_config(dir.path(), "process-observation"),
-            vec![],
-        );
-        tokio::pin!(run);
-        tokio::select! {
-            end = &mut run => panic!("broker stopped before the exit callback: {end:?}"),
-            () = wait_for_marker(dir.path(), "observation-done") => {}
-        }
-        {
-            let state = shared.lock().unwrap();
-            assert_eq!(state.event_log.len(), 1);
-            assert_eq!(state.event_log[0].payload, "last result");
-        }
-        let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
-        assert!(matches!(
-            end.unwrap(),
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                outcome: Some(ExitOutcome::CleanExit),
-                forced: false,
-                ..
-            })
-        ));
+    async fn cases() {
+        output().await;
+        println!("ok: protocol-shaped Lua stdout and raw native output stayed byte-exact and outside the bus; Lua chose exit 17");
+        process_observation().await;
         println!(
             "ok: real final stdout published and dispatched before observed exit; no live fact row"
         );
+        live_subscription().await;
+        println!("ok: saved prefix, late subscribers catch up from position 1, live attachment without an append");
+        cascade().await;
+        println!("ok: a handler cascade, including a late subscriber, runs to the end without more peer traffic");
+        timer_flood().await;
+        println!("ok: a pending timer fires during a flood of the composition's own appends");
+        peer_flood().await;
+        println!("ok: a peer that outruns a slow composition loses no line");
+        mag_exit().await;
+        println!("ok: lead-workflow folds a MAG terminal before that peer's clean exit and loses authority once");
+        actor_turn().await;
+        println!("ok: one peer input drives the actor, defer and native callbacks in the executor");
+        ingress().await;
+        println!("ok: peer stdout batches and a lone line reach the NCP wrapper in order");
+        membership().await;
+        println!("ok: live membership follows spawn and OS exit");
+        raw_send().await;
+        println!("ok: executor Lua send contract and ordered rows");
+        blocked().await;
+        println!("ok: peer output written while Lua was blocked arrives afterwards, in order");
+        native_job_on_eof().await;
+        println!(
+            "ok: engine SIGKILL closes the executor's pipe; it kills its owned job group and exits"
+        );
+        eof_while_blocked().await;
+        println!("ok: EOF while Lua is blocked in a native call still ends the executor");
+        config_crash().await;
+        println!(
+            "ok: a crashed config is a child exit; the engine stays up and starts nothing again"
+        );
+        delivery().await;
+        println!("ok: directed single/batch delivery, typed refusals, exact peer bytes, EOF on request and no delivery rows");
     }
 
-    async fn real_mag_exit() {
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let broker = Broker::new_detached(Arc::clone(&shared));
-        let shutdown = broker.shutdown_handle();
-        let dir = tempfile::tempdir().unwrap();
-        let run = broker.run_with_config_boot(
-            name("config-lua"),
-            delivery_config(dir.path(), "mag-exit"),
-            vec![],
-        );
-        tokio::pin!(run);
-        tokio::select! {
-            end = &mut run => panic!("broker stopped before the MAG exit was folded: {end:?}"),
-            () = wait_for_marker(dir.path(), "mag-exit-folded") => {}
-        }
-        let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
-        assert!(matches!(
-            end.unwrap(),
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                outcome: Some(ExitOutcome::CleanExit),
-                forced: false,
-                ..
-            })
-        ));
+    // === Harness ===
+
+    /// The bus process: the same entry `nefor-engine` has, minus its launch checks.
+    fn engine(args: &[String]) {
+        let [config, data, argv @ ..] = args else {
+            panic!("engine mode needs config and data directories");
+        };
+        let identity = std::fs::canonicalize("/bin/sh").unwrap();
+        let mut command = vec![
+            env!("CARGO_BIN_EXE_nefor-lua-executor").to_owned(),
+            "--private-executor-child-v1".to_owned(),
+            nefor_launch::version::PRIVATE_REVISION.to_owned(),
+            identity.display().to_string(),
+            config.clone(),
+            data.clone(),
+            "--".to_owned(),
+        ];
+        command.extend(argv.iter().cloned());
+        let code = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut broker = nefor::ncp::Broker::new();
+                broker.start(command).unwrap();
+                broker.run().await
+            });
+        std::process::exit(code);
     }
 
-    async fn real_cascade() {
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let broker = Broker::new_detached(Arc::clone(&shared));
-        let shutdown = broker.shutdown_handle();
-        let dir = tempfile::tempdir().unwrap();
-        let run = broker.run_with_config_boot(
-            name("config-lua"),
-            delivery_config(dir.path(), "cascade"),
-            vec![],
-        );
-        tokio::pin!(run);
-        tokio::select! {
-            end = &mut run => panic!("broker stopped before the cascade ended: {end:?}"),
-            () = wait_for_marker(dir.path(), "cascade-done") => {}
-        }
-        {
-            let state = shared.lock().unwrap();
-            let cascade = state
-                .event_log
-                .iter()
-                .filter(|row| row.payload.contains("test.cascade"))
-                .count();
-            // Seq 7 comes only from the late subscriber catching up on test.start.
-            assert_eq!(cascade, 20);
-        }
-        let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
-        assert!(matches!(
-            end.unwrap(),
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                outcome: Some(ExitOutcome::CleanExit),
-                forced: false,
-                ..
-            })
-        ));
+    struct Case {
+        dir: tempfile::TempDir,
     }
 
-    // A native timer must get a turn while the composition keeps appending and
-    // folding its own rows; otherwise every grace timer and timeout starves.
-    async fn timer_during_flood() {
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let broker = Broker::new_detached(Arc::clone(&shared));
-        let shutdown = broker.shutdown_handle();
-        let dir = tempfile::tempdir().unwrap();
-        let run = broker.run_with_config_boot(
-            name("config-lua"),
-            delivery_config(dir.path(), "timer-flood"),
-            vec![],
-        );
-        tokio::pin!(run);
-        let fired = dir.path().join("timer-fired");
-        let ended = dir.path().join("flood-ended");
-        tokio::select! {
-            end = &mut run => panic!("broker stopped during the flood: {end:?}"),
-            () = async {
-                while !fired.exists() && !ended.exists() {
+    #[derive(Debug, Deserialize)]
+    struct Row {
+        payload: String,
+        origin: String,
+        target: Option<String>,
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/owned_lua_executor/config")
+            .join(name)
+    }
+
+    fn lua_string(value: &str) -> String {
+        json!(value).to_string()
+    }
+
+    impl Case {
+        fn new() -> Self {
+            Self {
+                dir: tempfile::tempdir().unwrap(),
+            }
+        }
+
+        fn path(&self) -> &Path {
+            self.dir.path()
+        }
+
+        fn marker(&self, name: &str) -> PathBuf {
+            self.path().join(name)
+        }
+
+        fn has(&self, name: &str) -> bool {
+            self.marker(name).exists()
+        }
+
+        fn read(&self, name: &str) -> String {
+            std::fs::read_to_string(self.marker(name))
+                .unwrap_or_else(|error| panic!("reading {name}: {error}"))
+        }
+
+        fn rows(&self) -> Vec<Row> {
+            serde_json::from_str(&self.read("rows.json")).unwrap()
+        }
+
+        /// The conventional fixture argv: mode, case directory, this
+        /// executable for peers, and the fixture directory.
+        fn argv(&self, mode: &str) -> Vec<String> {
+            vec![
+                mode.into(),
+                self.path().display().to_string(),
+                std::env::current_exe().unwrap().display().to_string(),
+                fixture("").canonicalize().unwrap().display().to_string(),
+            ]
+        }
+
+        /// Write `init.lua`. A wrapped fixture runs under the harness prelude,
+        /// which turns an error in init or in a top-level hook into exit 1.
+        fn configure(&self, name: &str, wrapped: bool) -> (PathBuf, PathBuf) {
+            let config = self.path().join("config");
+            let data = self.path().join("data");
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::create_dir_all(&data).unwrap();
+            let path = lua_string(&fixture(name).display().to_string());
+            let init = if wrapped {
+                format!(
+                    "local fixture_path = {path}\n{}",
+                    include_str!("owned_lua_executor/harness.lua")
+                )
+            } else {
+                format!("dofile({path})\n")
+            };
+            std::fs::write(config.join("init.lua"), init).unwrap();
+            (config, data)
+        }
+
+        fn command(&self, name: &str, wrapped: bool, argv: &[String]) -> Command {
+            let (config, data) = self.configure(name, wrapped);
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .arg("engine")
+                .arg(config)
+                .arg(data)
+                .args(argv)
+                .env(FIXTURE_DIR, self.path())
+                .env_remove("NEFOR_LOG_STDERR")
+                .env_remove("NEFOR_LOG_FILE")
+                .env_remove("NEFOR_DEV_DIR")
+                .stdin(Stdio::null())
+                .kill_on_drop(true);
+            command
+        }
+
+        /// Run a wrapped fixture until Lua selects the engine exit.
+        async fn exit_status(&self, name: &str, mode: &str) -> ExitStatus {
+            let mut child = self.command(name, true, &self.argv(mode)).spawn().unwrap();
+            match timeout(TEST_LIMIT, child.wait()).await {
+                Ok(status) => status.unwrap(),
+                Err(_) => {
+                    let _ = child.start_kill();
+                    panic!(
+                        "{name} did not select an engine exit\n{}",
+                        self.diagnostics()
+                    );
+                }
+            }
+        }
+
+        async fn succeeds(&self, name: &str, mode: &str) {
+            let status = self.exit_status(name, mode).await;
+            assert_eq!(
+                status.code(),
+                Some(0),
+                "{name}: {status}\n{}",
+                self.diagnostics()
+            );
+        }
+
+        fn diagnostics(&self) -> String {
+            let failure = std::fs::read_to_string(self.marker("failure")).unwrap_or_default();
+            let log = std::fs::read_to_string(self.path().join("data/logs/nefor.log"))
+                .unwrap_or_default();
+            let tail: Vec<_> = log.lines().rev().take(40).collect();
+            format!(
+                "fixture failure: {failure}\nexecutor log tail:\n{}",
+                tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+            )
+        }
+
+        async fn wait_for(&self, name: &str) {
+            let path = self.marker(name);
+            if timeout(TEST_LIMIT, async {
+                while !path.exists() {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
-            } => {}
+            })
+            .await
+            .is_err()
+            {
+                panic!("missing marker {name}\n{}", self.diagnostics());
+            }
         }
+
+        async fn wait_for_pid(&self, name: &str) -> libc::pid_t {
+            self.wait_for(name).await;
+            loop {
+                if let Ok(pid) = self.read(name).trim().parse() {
+                    return pid;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+
+    fn alive(pid: libc::pid_t) -> bool {
+        // SAFETY: signal 0 only checks that the process or group exists.
+        let found = unsafe { libc::kill(pid, 0) } == 0;
+        found || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+    }
+
+    async fn gone(pid: libc::pid_t, what: &str) {
+        let waited = timeout(Duration::from_secs(3), async {
+            while alive(pid) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(waited.is_ok(), "{what} ({pid}) is still running");
+    }
+
+    // === Cases ===
+
+    async fn output() {
+        let case = Case::new();
+        let argv = [
+            "".to_owned(),
+            "--literal=空 白".to_owned(),
+            "line\nnext".to_owned(),
+        ];
+        let output = timeout(
+            TEST_LIMIT,
+            case.command("output.lua", false, &argv)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output(),
+        )
+        .await
+        .expect("output fixture did not exit")
+        .unwrap();
+        assert_eq!(output.status.code(), Some(17), "{output:?}");
+        assert_eq!(
+            output.stdout,
+            b"{\"type\":\"event\",\"body\":{\"kind\":\"engine.executor.boot_ready\"}}\n lua\0\xffnative-tail"
+        );
+        assert_eq!(output.stderr, b"lua diagnostic\r\nnative diagnostic\0");
+    }
+
+    async fn process_observation() {
+        let case = Case::new();
+        case.succeeds("process_observation.lua", "process-observation")
+            .await;
+        assert!(case.has("observation-done"));
+        let rows = case.rows();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].payload, "last result");
+    }
+
+    async fn live_subscription() {
+        let case = Case::new();
+        case.succeeds("live_subscription.lua", "subscription-real")
+            .await;
+        assert!(case.has("snapshot-observed"));
+        assert!(case.has("caught-up-without-append"));
+        assert!(!case.has("unexpected-handler"));
+        let rows = case.rows();
+        assert_eq!(rows.len(), 4, "attachment appends no row: {rows:?}");
+        assert_eq!(rows[0].payload, rows[1].payload);
+        assert_eq!(rows[1].payload, rows[3].payload);
+        assert_eq!(rows[2].payload, "fence");
+    }
+
+    async fn cascade() {
+        let case = Case::new();
+        case.succeeds("cascade.lua", "cascade").await;
+        assert!(case.has("cascade-done"));
+        let cascade = case
+            .rows()
+            .iter()
+            .filter(|row| row.payload.contains("test.cascade"))
+            .count();
+        // Seq 7 comes only from the late subscriber catching up on test.start.
+        assert_eq!(cascade, 20);
+    }
+
+    async fn timer_flood() {
+        let case = Case::new();
+        case.succeeds("timer_flood.lua", "timer-flood").await;
         assert!(
-            !ended.exists() && fired.exists(),
+            !case.has("flood-ended") && case.has("timer-fired"),
             "the 20 ms timer waited for the whole 3000-row flood"
         );
-        let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
-        end.unwrap();
     }
 
-    async fn peer_flood_while_lua_is_slow() {
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let broker = Broker::new_detached(Arc::clone(&shared));
-        let shutdown = broker.shutdown_handle();
-        let dir = tempfile::tempdir().unwrap();
-        let run = broker.run_with_config_boot(
-            name("config-lua"),
-            delivery_config(dir.path(), "peer-flood"),
-            vec![],
-        );
-        tokio::pin!(run);
-        let complete = dir.path().join("flood-complete");
-        let count = tokio::select! {
-            end = &mut run => panic!(
-                "broker stopped during the peer flood: {end:?}; executor end: {:?}",
-                std::fs::read_to_string(dir.path().join("executor-end"))
-            ),
-            count = async {
-                loop {
-                    match std::fs::read_to_string(&complete) {
-                        Ok(count) if !count.is_empty() => break count,
-                        Ok(_) => {},
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {},
-                        Err(error) => panic!("reading flood marker: {error}"),
-                    }
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-            } => count,
-        };
-        assert_eq!(count, "400");
-        let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
-        assert!(
-            matches!(
-                end.unwrap(),
-                BrokerStopReason::ExecutorEnded(ExecutorRunOutcome { forced: false, .. })
-            ),
-            "the executor did not end cleanly after the flood"
-        );
+    async fn peer_flood() {
+        let case = Case::new();
+        case.succeeds("peer_flood.lua", "peer-flood").await;
+        assert_eq!(case.read("flood-complete"), "400");
     }
 
-    async fn unconfirmed_live_subscription(mode: &str) {
-        let dir = tempfile::tempdir().unwrap();
-        let transport = spawn_plugin(&PluginSpec {
-            name: name("controlled-subscription"),
-            terminal: TerminalMode::Detached,
-            command: delivery_config(dir.path(), mode),
-        })
-        .unwrap();
-        let _terminate = transport.terminate;
-        let mut reads = BufReader::new(transport.reader).lines();
-        let mut writer = transport.writer;
-        answer_read(&mut reads, &mut writer, 0).await;
-        let ready: Value =
-            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(ready["body"], json!({"kind": "engine.executor.boot_ready"}));
-        let acceptance = envelope(
-            PluginName::engine(),
-            json!({"kind": "engine.executor.boot_accepted"}),
-        );
-        let live = |position, payload| {
-            log_delivery(json!({"op": "entry", "position": position,
-            "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": payload}}))
-        };
-        let trigger = live(1, "register");
-        writer
-            .write_all(format!("{acceptance}\n{trigger}\n").as_bytes())
-            .await
-            .unwrap();
-        let request: Value =
-            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(
-            request,
-            json!({"op": "publish", "request_id": 1, "batch": []})
-        );
-        let wrong_id = json!({"op":"published", "request_id": 2, "through":1});
-        let wrong_kind = json!({"op":"reading", "request_id": 1, "through":1});
-        writer
-            .write_all(format!("{wrong_id}\n{wrong_kind}\n").as_bytes())
-            .await
-            .unwrap();
-        drop(writer);
-        assert_eq!(
-            reads.next_line().await.unwrap(),
-            None,
-            "no retry or fallback append"
-        );
-        assert_eq!(transport.exit.unwrap().await, ExitOutcome::CleanExit);
-        assert!(dir.path().join("settled").exists());
-        assert!(!dir.path().join("unexpected-handler").exists());
-    }
-
-    async fn action_drain_peer() {
-        let mut args = std::env::args().skip(2);
-        let dir = std::path::PathBuf::from(args.next().unwrap());
-        let mode = args.next().unwrap();
-        let stdin = io::stdin();
-        let read = || {
-            let mut line = String::new();
-            stdin.read_line(&mut line).unwrap();
-            line
-        };
-        let send = |body: Value| {
-            println!("{}", json!({"type":"event", "body":body}));
-            io::stdout().flush().unwrap();
-        };
-        println!(r#"{{"type":"system","body":{{"kind":"ready","protocol_version":"0.1"}}}}"#);
-        io::stdout().flush().unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&read()).unwrap()["body"]["kind"],
-            "ready_ok"
-        );
-        if mode == "exit-between" {
-            wait_for_marker(&dir, "release-exit-between").await;
-            return;
-        }
-        send(json!({"kind":"basic-tools.hello"}));
-        if mode == "drain-action-reopen" {
-            // Read through actual shutdown EOF; an invocation is evidence even
-            // if it would fail before producing a second effect.
-            let mut trace = String::new();
-            loop {
-                let line = read();
-                if line.is_empty() {
-                    break;
-                }
-                trace.push_str(&line);
-            }
-            std::fs::write(dir.join("reopen-peer-trace"), trace).unwrap();
-            return;
-        }
-        let request: Value = serde_json::from_str(&read()).unwrap();
-        let body = &request["body"];
-        assert_eq!(body["kind"], "basic-tools.capability.invoke");
-        assert_eq!(body["capability"], "write_file");
-        let id = body["id"].as_str().filter(|id| !id.is_empty()).unwrap();
-        std::fs::write(dir.join("peer-invocation"), request.to_string()).unwrap();
-        let path = dir.join("effect");
-        assert_eq!(body["args"]["path"], path.to_str().unwrap());
-        assert_eq!(body["args"]["new_string"], "written");
-        let second = if mode == DRAIN_INTERLEAVED {
-            let request: Value = serde_json::from_str(&read()).unwrap();
-            let body = &request["body"];
-            assert_eq!(body["kind"], "basic-tools.capability.invoke");
-            assert_eq!(body["capability"], "write_file");
-            assert_eq!(
-                body["args"]["path"],
-                dir.join("effect-second").to_str().unwrap()
-            );
-            assert_eq!(body["args"]["new_string"], "written");
-            Some(body["id"].as_str().unwrap().to_owned())
-        } else {
-            None
-        };
-        if !matches!(mode.as_str(), "drain-action-live" | DRAIN_EXECUTOR_LOSS) {
-            send(json!({"kind":"fixture.action_received"}));
-            assert!(read().is_empty(), "another dispatch before shutdown EOF");
-        }
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .unwrap()
-            .write_all(b"written")
-            .unwrap();
-        if mode == DRAIN_EXECUTOR_LOSS {
-            // The real executor exits only after the accepted effect. Withhold
-            // the terminal permanently, but allow the peer to drain normally.
-            send(json!({"kind":"fixture.action_received"}));
-            assert!(read().is_empty(), "another dispatch after executor loss");
-            std::process::exit(19);
-        }
-        // The first reply matching the registration settles, as on the live
-        // path; the engine does not validate its shape.
-        if mode == "drain-action-invalid" {
-            send(json!({"kind":"capability.result", "id":id, "output":"bad", "error":"also bad"}));
-            send(
-                json!({"kind":"capability.result", "id":id, "caller":"fixture-caller", "output":"bad"}),
-            );
-            send(
-                json!({"kind":"capability.result", "id":"native-action-99999", "output":"unregistered"}),
-            );
-            send(json!({"kind":"capability.stream", "id":id, "stream":"stdout", "text":"stray"}));
-        }
-        if mode == "drain-action-deadline" {
-            std::fs::write(dir.join("reply-written"), id).unwrap();
-            std::future::pending::<()>().await;
-        }
-        if mode != "drain-action-invalid" {
-            send(json!({"kind":"capability.result", "id":id, "output":"written"}));
-        }
-        if mode == "drain-action-claim" {
-            send(json!({"kind":"capability.result", "id":id, "error":"duplicate"}));
-        }
-        if mode == "drain-action-live" {
-            assert!(read().is_empty(), "another dispatch before shutdown EOF");
-        }
-        std::fs::write(dir.join("reply-written"), id).unwrap();
-        if let Some(second) = second {
-            wait_for_marker(&dir, "release-second").await;
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(dir.join("effect-second"))
-                .unwrap()
-                .write_all(b"written")
-                .unwrap();
-            send(json!({"kind":"capability.result", "id":second, "output":"written"}));
-        }
-        // Exit is deliberately separate from final stdout.
-        wait_for_marker(&dir, "peer-exit").await;
-        std::process::exit(19);
-    }
-
-    #[cfg(feature = "private-executor")]
-    async fn private_session_finalization() {
-        use nefor::ncp::private_broker;
-        use nefor_protocol::private_executor::{Drain, ExecutorWait, Persistence};
-        use std::path::Path;
-
-        for mode in [
-            "no-work",
-            "empty",
-            "never-open",
-            "pending",
-            "deadline",
-            "receipt-stall",
-            "unconfirmed",
-            "invalid-body",
-        ] {
-            let root = tempfile::tempdir().unwrap();
-            let root_path = root.path().canonicalize().unwrap();
-            std::fs::write(
-                root_path.join("init.lua"),
-                include_str!("owned_lua_executor/private_session_finalize.lua"),
-            )
-            .unwrap();
-            let path = |value: &Path| value.to_str().unwrap().to_owned();
-            let command = vec![
-                path(
-                    &Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor"))
-                        .canonicalize()
-                        .unwrap(),
-                ),
-                "--private-executor-child-v1".into(),
-                nefor_launch::version::PRIVATE_REVISION.into(),
-                path(
-                    &Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor"))
-                        .with_file_name("nefor-engine")
-                        .canonicalize()
-                        .unwrap(),
-                ),
-                path(&root_path),
-                path(&root_path),
-                "--".into(),
-                mode.into(),
-                path(&root_path),
-                path(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../lua")),
-                path(&std::env::current_exe().unwrap()),
-            ];
-            let shared = Arc::new(Mutex::new(BrokerShared::new()));
-            let running = private_broker::run(Arc::clone(&shared), name("config-lua"), command);
-            tokio::pin!(running);
-            let report = timeout(TEST_LIMIT, async {
-                if mode == "pending" {
-                    tokio::select! {
-                        report = &mut running => panic!("broker stopped before terminal: {report:?}"),
-                        () = wait_for_marker(&root_path, "reply-written") => {},
-                    }
-                                        tokio::select! {
-                        report = &mut running => panic!("broker stopped before held peer exited: {report:?}"),
-                        () = async {
-                            wait_for_marker(&root_path, "settled").await;
-                            loop {
-                                if shared.lock().unwrap().event_log.iter().any(|entry| entry.payload.contains("sessions.session_end")) {
-                                    break;
-                                }
-                                tokio::time::sleep(Duration::from_millis(5)).await;
-                            }
-                        } => {},
-                    }
-                    std::fs::write(root_path.join("peer-exit"), []).unwrap();
-                }
-                running.await
-            }).await.unwrap();
-            let status = report.status();
-            let no_journal = matches!(mode, "empty" | "never-open");
-            let expected_clean = matches!(mode, "no-work" | "pending") || no_journal;
-            let has_end = matches!(mode, "no-work" | "pending" | "unconfirmed");
-            let persistence = match mode {
-                "no-work" | "pending" => Persistence::ConfirmedSynced,
-                "empty" | "never-open" => Persistence::ConfirmedNoJournal,
-                _ => Persistence::RequestedUnconfirmed,
-            };
-            assert_eq!(status.persistence, persistence, "{mode}: {report:?}");
-            assert_eq!(status.selected_status, Some(0), "{mode}: {report:?}");
-            assert_eq!(status.host_finished, expected_clean, "{mode}: {report:?}");
-            assert_eq!(
-                status.confirmed_shutdown(),
-                expected_clean.then_some(0),
-                "{mode}: {report:?}"
-            );
-            if expected_clean {
-                assert_eq!(status.wait, ExecutorWait::Exit(0));
-                assert_eq!(status.drain, Drain::Completed);
-            }
-            let journal: Vec<_> = std::fs::read_dir(&root_path)
-                .unwrap()
-                .map(Result::unwrap)
-                .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl"))
-                .collect();
-            assert_eq!(journal.len(), usize::from(!no_journal), "{mode}");
-            if no_journal {
-                assert!(
-                    !shared
-                        .lock()
-                        .unwrap()
-                        .event_log
-                        .iter()
-                        .any(|entry| { entry.payload.contains("sessions.session_end") }),
-                    "{mode}"
-                );
-                println!("private session finalization: {mode} passed");
-                continue;
-            }
-            let text = std::fs::read_to_string(journal[0].path()).unwrap();
-            let persisted: Vec<Value> = text
-                .lines()
-                .skip(1)
-                .map(|row| {
-                    let value: Value = serde_json::from_str(row).unwrap();
-                    serde_json::from_str(value["payload"].as_str().unwrap()).unwrap()
-                })
-                .collect();
-            let rows = shared.lock().unwrap();
-            let live = rows
-                .event_log
-                .iter()
-                .filter_map(|row| serde_json::from_str::<Value>(&row.payload).ok());
-            let start = persisted
-                .iter()
-                .find(|env| env["body"]["kind"] == "sessions.session_start")
-                .unwrap();
-            for observed in [persisted.to_vec(), live.collect()] {
-                let ends: Vec<_> = observed
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, env)| env["body"]["kind"] == "sessions.session_end")
-                    .collect();
-                let result: Vec<_> = observed
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, env)| env["body"]["kind"] == "action.result")
-                    .collect();
-                assert_eq!(ends.len(), usize::from(has_end), "{mode}");
-                assert_eq!(
-                    result.len(),
-                    usize::from(matches!(mode, "pending" | "receipt-stall")),
-                    "{mode}"
-                );
-                if let Some((index, end)) = ends.first() {
-                    assert_eq!(end["from"], "sessions", "{mode}");
-                    let end = serde_json::to_value(end).unwrap();
-                    let start = serde_json::to_value(start).unwrap();
-                    assert_eq!(end["body"]["session_id"], start["body"]["session_id"]);
-                    assert_eq!(end["body"]["producer_id"], start["body"]["producer_id"]);
-                    if let Some((settled, _)) = result.first() {
-                        assert!(settled < index, "{mode}");
-                    }
-                }
-            }
-            if mode == "pending" {
-                assert_eq!(
-                    std::fs::read_to_string(root_path.join("effect")).unwrap(),
-                    "written"
-                );
-            }
-            if mode == "receipt-stall" {
-                assert!(root_path.join("settled").exists());
-            }
-            if mode == "unconfirmed" {
-                assert!(root_path.join("sync-withheld").exists());
-            }
-            assert!(!root_path.join("ordinary-after-cutoff").exists(), "{mode}");
-            println!("private session finalization: {mode} passed");
-        }
-    }
-
-    async fn action_drain_witness(selected: Option<&str>) {
-        for mode in [
-            DRAIN_EXECUTOR_LOSS,
-            "drain-action-live",
-            "drain-action-cutoff",
-            "drain-action-claim",
-            "drain-action-post-sync-error",
-            DRAIN_RECEIPT_LOSS,
-            DRAIN_INTERLEAVED,
-            "drain-action-invalid",
-            "drain-action-gap",
-            "drain-action-callback-error",
-            "drain-action-deadline",
-        ]
-        .into_iter()
-        .filter(|mode| selected.is_none_or(|selected| selected == *mode))
-        {
-            timeout(TEST_LIMIT, async {
-                let shared = Arc::new(Mutex::new(BrokerShared::new()));
-                let broker = Broker::new_detached(Arc::clone(&shared));
-                let dir = tempfile::tempdir().unwrap();
-                let run = broker.run_with_config_boot(
-                    name("config-lua"),
-                    delivery_config(dir.path(), mode),
-                    vec![],
-                );
-                tokio::pin!(run);
-                let claim = dir.path().join("terminal-claims");
-                if mode != DRAIN_EXECUTOR_LOSS {
-                    tokio::select! {
-                        result = &mut run => panic!("run stopped before mock peer release: {result:?}"),
-                        () = wait_for_marker(dir.path(), "reply-written") => {}
-                    }
-                    assert_eq!(
-                        std::fs::read_to_string(dir.path().join("effect")).unwrap(),
-                        "written"
-                    );
-                    if mode == "drain-action-claim" {
-                        tokio::select! {
-                            result = &mut run => panic!("run stopped before private Actions claim: {result:?}"),
-                            () = wait_for_marker(dir.path(), "terminal-receipt") => {}
-                        }
-                    }
-                    if mode == "drain-action-claim" {
-                        let journal = std::fs::read_dir(dir.path()).unwrap()
-                            .map(|entry| entry.unwrap().path())
-                            .find(|path| path.extension().is_some_and(|ext| ext == "jsonl")).unwrap();
-                        let text = std::fs::read_to_string(journal).unwrap();
-                        assert_eq!(text.matches("action.result").count(), 1, "receipt callback follows the Sessions sync, before peer release");
-                    }
-                    if mode == "drain-action-gap" {
-                        tokio::select! {
-                            result = &mut run => panic!("run stopped before gap was installed: {result:?}"),
-                            () = wait_for_marker(dir.path(), "terminal-claims") => {}
-                        }
-                        shared.lock().unwrap().event_log.push(LogEntry {
-
-                            origin: Origin::Step,
-                            target: None,
-                            ts: Timestamp::now().to_iso8601(),
-                            payload: r#"{"type":"event","from":"fixture","body":{"kind":"fixture.missed"}}"#.into(),
-                        });
-                        std::fs::write(dir.path().join("gap-installed"), []).unwrap();
-                    }
-                    if mode == DRAIN_INTERLEAVED {
-                        tokio::select! {
-                            result = &mut run => panic!("run stopped before first receipt: {result:?}"),
-                            () = wait_for_marker(dir.path(), "terminal-receipt") => {}
-                        }
-                        std::fs::write(dir.path().join("release-exit-between"), []).unwrap();
-                        tokio::select! {
-                            result = &mut run => panic!("run stopped before interstitial exit: {result:?}"),
-                            () = async {
-                                loop {
-                                    if shared.lock().unwrap().event_log.iter().any(|row| {
-                                        let env: Value = serde_json::from_str(&row.payload).unwrap();
-                                        env["body"]["kind"] == "engine.plugin_process_terminated"
-                                            && env["body"]["plugin"] == "exit-between"
-                                    }) { break; }
-                                    tokio::task::yield_now().await;
-                                }
-                            } => {}
-                        }
-                        std::fs::write(dir.path().join("release-second"), []).unwrap();
-                        tokio::select! {
-                            result = &mut run => panic!("run stopped before second receipt: {result:?}"),
-                            () = async {
-                                while std::fs::read_to_string(dir.path().join("terminal-receipt")).unwrap().lines().count() != 2 {
-                                    tokio::task::yield_now().await;
-                                }
-                            } => {}
-                        }
-                    }
-                    std::fs::write(dir.path().join("peer-exit"), []).unwrap();
-                }
-                let stop = run.await.unwrap();
-                let BrokerStopReason::ExecutorEnded(outcome) = stop else { panic!("{stop:?}"); };
-                let should_finish = !matches!(mode, DRAIN_EXECUTOR_LOSS | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | "drain-action-gap" | "drain-action-callback-error" | "drain-action-deadline");
-                assert_eq!(outcome.host_finished, should_finish, "{mode}: {outcome:?}");
-                if mode == DRAIN_EXECUTOR_LOSS {
-                    use nefor::ncp::private_broker::RunReport;
-                    use nefor_protocol::private_executor::{Drain, ExecutorWait, Persistence, Settlement};
-                    assert!(!dir.path().join("reply-written").exists());
-                    let report = RunReport {
-                        requested_status: None,
-                        stop: Ok(BrokerStopReason::ExecutorEnded(outcome.clone())),
-                    }.status();
-                    assert_eq!(report.wait, ExecutorWait::Exit(29));
-                    assert_eq!(report.drain, Drain::Completed);
-                    assert_eq!(report.settlement, Settlement::Unresolved);
-                    assert_eq!(report.persistence, Persistence::NotRequested);
-                    assert_eq!(report.confirmed_shutdown(), None);
-                    assert!(report.allows_replacement());
-                }
-                if mode == "drain-action-deadline" {
-                    assert!(outcome.forced);
-                }
-                if should_finish {
-                    assert_eq!(outcome.outcome, Some(ExitOutcome::CleanExit));
-                    assert!(!outcome.forced);
-                }
-                if matches!(mode, "drain-action-claim" | "drain-action-invalid" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS) {
-                    let native = std::fs::read_to_string(dir.path().join("reply-written")).unwrap();
-                    assert_eq!(std::fs::read_to_string(claim).unwrap(), format!("{native}\n"));
-                } else if mode != DRAIN_INTERLEAVED {
-                    assert_eq!(claim.exists(), matches!(mode, "drain-action-gap" | "drain-action-callback-error"));
-                }
-                // Snapshot the log so no guard is held across the reopen below.
-                let event_log = shared.lock().unwrap().event_log.clone();
-                let events: Vec<Value> = event_log
-                    .iter()
-                    .map(|row| serde_json::from_str(&row.payload).unwrap())
-                    .collect();
-                let results: Vec<_> = events
-                    .iter()
-                    .filter(|env| env["body"]["kind"] == "action.result")
-                    .collect();
-                let journal = std::fs::read_dir(dir.path())
-                    .unwrap()
-                    .map(|entry| entry.unwrap().path())
-                    .find(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
-                    .expect("a real session journal was opened");
-                let journal_path = journal.clone();
-                let journal_text = std::fs::read_to_string(&journal).unwrap();
-                let mut lines = journal_text.lines();
-                let header: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
-                assert_eq!(header["_session"], true);
-                let journal: Vec<Value> = lines
-                    .map(|line| {
-                        let row: Value = serde_json::from_str(line).unwrap();
-                        serde_json::from_str(row["payload"].as_str().unwrap()).unwrap()
-                    })
-                    .collect();
-                assert!(journal
-                    .iter()
-                    .any(|env| env["body"]["kind"] == "action.request"));
-                let saved: Vec<_> = journal
-                    .iter()
-                    .filter(|env| env["body"]["kind"] == "action.result")
-                    .collect();
-                if mode == "drain-action-claim" {
-                    let position: usize = std::fs::read_to_string(dir.path().join("terminal-receipt"))
-                        .unwrap().trim().parse().unwrap();
-                    assert_eq!(results.len(), 1);
-                    assert_eq!(results[0], &events[position - 1]);
-                    assert_eq!(*results[0], json!({"type":"event", "from":"actions",
-                        "ts":results[0]["ts"], "body":{"kind":"action.result", "caller":"fixture-caller",
-                       "id":"write-once", "output":"written"}}));
-                    assert_eq!(saved, results);
-                    assert!(!dir.path().join("ordinary-result").exists());
-                } else if mode == "drain-action-invalid" {
-                    // Recorded exactly as the live Actions path would settle it.
-                    assert_eq!(results.len(), 1);
-                    assert_eq!(*results[0], json!({"type":"event", "from":"actions",
-                        "ts":results[0]["ts"], "body":{"kind":"action.result", "caller":"fixture-caller",
-                       "id":"write-once", "output":"bad", "error":"also bad"}}));
-                    assert_eq!(saved, results);
-                } else if mode == DRAIN_INTERLEAVED {
-                    let positions: Vec<usize> = std::fs::read_to_string(dir.path().join("terminal-receipt"))
-                        .unwrap().lines().map(|line| line.parse().unwrap()).collect();
-                    let [first, second] = positions[..] else { panic!("two receipts expected") };
-                    assert_eq!(second, first + 2);
-                    let expected = &events[first - 1..second];
-                    assert_eq!(expected[1]["body"]["kind"], "engine.plugin_process_terminated");
-                    assert_eq!(expected[1]["body"]["plugin"], "exit-between");
-                    for (result, id) in [(&expected[0], "write-once"), (&expected[2], "write-second")] {
-                        assert_eq!(*result, json!({"type":"event", "from":"actions", "ts":result["ts"],
-                            "body":{"kind":"action.result", "caller":"fixture-caller", "id":id, "output":"written"}}));
-                    }
-                    assert_eq!(results, [&expected[0], &expected[2]]);
-                    assert_eq!(saved, results);
-                    let journal_rows: Vec<Value> = journal_text.lines().skip(1)
-                        .map(|line| serde_json::from_str(line).unwrap()).collect();
-                    let expected_rows: Vec<Value> = event_log[first - 1..second].iter()
-                        .map(|row| serde_json::to_value(row).unwrap()).collect();
-                    assert!(journal_rows.ends_with(&expected_rows));
-                    assert!(!dir.path().join("ordinary-result").exists());
-                    assert!(!dir.path().join("ordinary-exit").exists());
-                    assert_eq!(std::fs::read(dir.path().join("effect-second")).unwrap(), b"written");
-                } else if mode == "drain-action-post-sync-error" {
-                    assert_eq!(outcome.outcome, Some(ExitOutcome::ExitCode(25)));
-                    assert!(!outcome.forced);
-                    assert_eq!(results.len(), 1);
-                    assert_eq!(saved, results);
-                    assert!(!dir.path().join("terminal-receipt").exists());
-                    assert!(!dir.path().join("ordinary-result").exists());
-                } else if mode == DRAIN_RECEIPT_LOSS {
-                    assert_eq!(outcome.outcome, Some(ExitOutcome::ExitCode(25)));
-                    assert!(!outcome.forced);
-                    let lost: Value = serde_json::from_slice(&std::fs::read(dir.path().join("lost-receipt")).unwrap()).unwrap();
-                    assert_eq!(lost["native_id"], std::fs::read_to_string(dir.path().join("reply-written")).unwrap());
-                    let recorded = &lost["receipt"]["outcome"];
-                    let range = &recorded["range"];
-                    let position = usize::try_from(range["through"].as_u64().unwrap()).unwrap();
-                    assert_eq!(range["rows"].as_array().unwrap().last().unwrap()["entry"], serde_json::to_value(&event_log[position - 1]).unwrap());
-                    assert_eq!(results, [&events[position - 1]]);
-                    assert_eq!(*results[0], json!({"type":"event", "from":"actions",
-                        "ts":results[0]["ts"], "body":{"kind":"action.result", "caller":"fixture-caller",
-                       "id":"write-once", "output":"written"}}));
-                    assert!(saved.is_empty());
-                    assert!(!dir.path().join("terminal-receipt").exists());
-                    assert!(!dir.path().join("ordinary-result").exists());
-                    println!("ok: socket EOF withheld settlement receipt at broker position {position}: {}", results[0]);
-                } else if mode == "drain-action-gap" {
-                    assert_eq!(results.len(), 1, "the broker receipt precedes journal gap detection");
-                    assert!(saved.is_empty());
-                    assert!(!dir.path().join("terminal-receipt").exists());
-                } else {
-                    assert_eq!(saved, results);
-                }
-                if mode == "drain-action-live" {
-                    assert_eq!(results.len(), 1);
-                    assert_eq!(results[0]["body"]["output"], "written");
-                } else if !matches!(mode, "drain-action-claim" | "drain-action-invalid" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | DRAIN_INTERLEAVED | "drain-action-gap") {
-                    assert!(
-                        results.is_empty(),
-                        "an unconfirmed action must not acquire a result from shutdown or OS wait"
-                    );
-                }
-                assert!(mode == "drain-action-deadline" || events.iter().any(|env| {
-                    env["body"]["kind"] == "engine.plugin_process_terminated"
-                        && env["body"]["plugin"] == "basic-tools"
-                        && env["body"]["outcome"] == json!({"kind":"exit_code", "code":19})
-                }));
-                println!(
-                    "ok: {mode}: {} broker results, {} session results; {outcome:?}",
-                    results.len(), saved.len()
-                );
-                let result_payloads = if matches!(mode, "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_INTERLEAVED) {
-                    event_log.iter().filter(|row| {
-                        serde_json::from_str::<Value>(&row.payload).unwrap()["body"]["kind"] == "action.result"
-                    }).map(|row| row.payload.clone()).collect()
-                } else {
-                    Vec::new()
-                };
-                if matches!(mode, DRAIN_EXECUTOR_LOSS | "drain-action-claim" | "drain-action-post-sync-error" | DRAIN_RECEIPT_LOSS | DRAIN_INTERLEAVED | "drain-action-gap" | "drain-action-deadline") {
-                    reopen_action_journal(dir.path(), &journal_path, &journal_text, result_payloads).await;
-                }
-
-            })
-            .await
-            .unwrap();
-        }
-    }
-
-    async fn reopen_action_journal(
-        dir: &std::path::Path,
-        journal: &std::path::Path,
-        text: &str,
-        results: Vec<String>,
-    ) {
-        let reopen = dir.join("reopen");
-        let root = reopen.join("journal");
-        std::fs::create_dir_all(&root).unwrap();
-        let copied = root.join(journal.file_name().unwrap());
-        std::fs::copy(journal, &copied).unwrap();
-        assert_eq!(std::fs::read(&copied).unwrap(), text.as_bytes());
-        // Selection supplies only the ordinary session ID; no result, broker
-        // snapshot, effect file or receipt is copied into the session root.
-        std::fs::write(
-            reopen.join("selection"),
-            journal.file_stem().unwrap().as_encoded_bytes(),
-        )
-        .unwrap();
-        let original_effect = dir.join("effect");
-        let invocation = std::fs::read(dir.join("peer-invocation")).unwrap();
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let broker = Broker::new_detached(Arc::clone(&shared));
-        let stop = broker
-            .run_with_config_boot(
-                name("config-lua"),
-                delivery_config(&reopen, "drain-action-reopen"),
-                vec![],
-            )
-            .await
-            .unwrap_or_else(|error| {
-                panic!(
-                    "strict reopen: {error:?}; child: {:?}",
-                    std::fs::read_to_string(reopen.join("reopen-error"))
-                )
-            });
-        let BrokerStopReason::ExecutorEnded(outcome) = stop else {
-            panic!("{stop:?}");
-        };
-        assert!(
-            outcome.host_finished
-                && !outcome.forced
-                && outcome.outcome == Some(ExitOutcome::CleanExit),
-            "strict reopen: {outcome:?}"
-        );
-        let saved: Vec<Value> = text
-            .lines()
-            .skip(1)
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        let expected_requests: Vec<_> = saved
-            .iter()
-            .map(|row| row["payload"].as_str().unwrap())
-            .filter(|payload| {
-                serde_json::from_str::<Value>(payload).unwrap()["body"]["kind"] == "action.request"
-            })
-            .map(|payload| json!({"payload":payload,"historical":true}))
-            .collect();
-        let evidence: Value =
-            serde_json::from_slice(&std::fs::read(reopen.join("reopened")).unwrap()).unwrap();
-        assert_eq!(evidence["replayed"], saved.len());
-        assert_eq!(evidence["requests"], json!(expected_requests));
-        let expected_results: Vec<_> = results
-            .iter()
-            .map(|payload| json!({"payload":payload,"historical":true}))
-            .collect();
-        if !results.is_empty() {
-            assert_eq!(evidence["results"], json!(expected_results));
-        } else {
-            assert!(evidence.get("results").is_none());
-        }
-        let state = shared.lock().unwrap();
-        assert!(state.event_log.len() >= saved.len());
-        for (row, saved) in state.event_log.iter().zip(&saved) {
-            let row = serde_json::to_value(row).unwrap();
-            for field in ["ts", "origin", "target", "payload"] {
-                assert_eq!(row[field], saved[field], "import changed {field}");
-            }
-        }
-        for row in state.event_log.iter().skip(saved.len()) {
-            let env: Value = serde_json::from_str(&row.payload).unwrap();
-            assert!(
-                !matches!(
-                    env["body"]["kind"].as_str(),
-                    Some("action.request" | "action.result" | "engine.actor_handler_failed")
-                ),
-                "unexpected live row  {env}"
-            );
-        }
-        assert_eq!(
-            std::fs::read(reopen.join("reopen-peer-trace")).unwrap(),
-            b""
-        );
-        assert_eq!(
-            std::fs::read(dir.join("peer-invocation")).unwrap(),
-            invocation
-        );
-        assert_eq!(std::fs::read(original_effect).unwrap(), b"written");
-        assert!(!reopen.join("effect").exists());
-        assert_eq!(std::fs::read(journal).unwrap(), text.as_bytes());
-        let reopened_bytes = std::fs::read(copied).unwrap();
-        assert!(
-            reopened_bytes.starts_with(text.as_bytes()),
-            "reopen changed saved bytes"
-        );
-        println!("ok: strict journal-only reopen: {} historical rows, {} action results, zero new peer invocations; saved bytes unchanged", saved.len(), expected_results.len());
-    }
-
-    async fn real_shutdown() {
-        use std::sync::atomic::Ordering;
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let broker = Broker::new_detached(Arc::clone(&shared));
-        let (code, accepted) = broker.requested_exit_code_handle();
-        let dir = tempfile::tempdir().unwrap();
-        let run = broker.run_with_config_boot(
-            name("config-lua"),
-            delivery_config(dir.path(), "shutdown-real"),
-            vec![],
-        );
-        tokio::pin!(run);
-        let while_peer_is_alive = async {
-            wait_for_marker(dir.path(), "peer-started").await;
-            wait_for_marker(dir.path(), "native-pid").await;
-            assert!(!accepted.load(Ordering::SeqCst));
-            assert!(shared.lock().unwrap().event_log.is_empty());
-            std::fs::write(dir.path().join("request-close"), []).unwrap();
-            wait_for_marker(dir.path(), "accepted").await;
-            wait_for_marker(dir.path(), "peer-eof").await;
-            wait_for_marker(dir.path(), "shutdown-hook").await;
-            wait_for_marker(dir.path(), "native-received-term").await;
-            assert!(accepted.load(Ordering::SeqCst));
-            assert_eq!(code.load(Ordering::SeqCst), 37);
-            let state = shared.lock().unwrap();
-            assert_eq!(state.event_log[0].payload, "fixture.before_shutdown");
-            assert!(state.event_log.iter().skip(1).all(|row| {
-                let env: Value = serde_json::from_str(&row.payload).unwrap();
-                env["body"]["kind"] == "engine.plugin_process_terminated"
-                    && env["body"]["plugin"] == "config-lua"
-            }));
-        };
-        tokio::select! {
-            end = &mut run => panic!("broker finished before the peer was released: {end:?}"),
-            () = while_peer_is_alive => {}
-        }
-        std::fs::write(dir.path().join("peer-exit"), []).unwrap();
-        assert!(matches!(
-            run.await.unwrap(),
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                outcome: Some(ExitOutcome::CleanExit),
-                host_finished: true,
-                forced: false,
-                ..
-            })
-        ));
-        assert!(!dir.path().join("unexpected-deferred").exists());
-        assert!(!dir.path().join("unexpected-ingress").exists());
-        let state = shared.lock().unwrap();
-        assert_eq!(
-            state.event_log.len(),
-            3,
-            "only the confirmed effect and two OS waits"
-        );
-        let peer = state.event_log[1..]
-            .iter()
-            .map(|row| serde_json::from_str::<Value>(&row.payload).unwrap())
-            .find(|env| env["body"]["plugin"] == "shutdown-peer")
-            .unwrap();
-        assert_eq!(
-            peer["body"]["outcome"],
-            json!({"kind": "exit_code", "code": 19})
-        );
-    }
-
-    async fn native_cleanup_after_eof() {
-        let dir = tempfile::tempdir().unwrap();
-        let transport = spawn_plugin(&PluginSpec {
-            name: name("controlled-native-cleanup"),
-            terminal: TerminalMode::Detached,
-            command: delivery_config(dir.path(), "shutdown-native-eof"),
-        })
-        .unwrap();
-        let _terminate = transport.terminate;
-        let mut reads = BufReader::new(transport.reader).lines();
-        let mut writer = transport.writer;
-        let registration: Value =
-            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(
-            registration["body"],
-            json!({
-                "kind": "engine.executor.local_spawn", "request_id": 1,
-            })
-        );
-        assert!(!dir.path().join("native-pid").exists());
-        let ack = envelope(
-            PluginName::engine(),
-            json!({
-                "kind": "engine.executor.local_spawn_ack", "request_id": 1,
-            }),
-        );
-        writer
-            .write_all(format!("{ack}\n").as_bytes())
-            .await
-            .unwrap();
-        answer_read(&mut reads, &mut writer, 0).await;
-        let ready: Value =
-            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(ready["body"], json!({"kind": "engine.executor.boot_ready"}));
-        let acceptance = envelope(
-            PluginName::engine(),
-            json!({"kind": "engine.executor.boot_accepted"}),
-        );
-        writer
-            .write_all(format!("{acceptance}\n").as_bytes())
-            .await
-            .unwrap();
-        // Lua only writes the PID after the exact child has installed its
-        // SIGTERM handler and emitted readiness through its own stdout.
-        wait_for_marker(dir.path(), "native-pid").await;
-        assert!(!dir.path().join("native-received-term").exists());
-        drop(writer);
-        assert_eq!(reads.next_line().await.unwrap(), None);
-        assert_eq!(transport.exit.unwrap().await, ExitOutcome::CleanExit);
-    }
-
-    async fn missing_shutdown_reply(mode: &str) {
-        let dir = tempfile::tempdir().unwrap();
-        let transport = spawn_plugin(&PluginSpec {
-            name: name("controlled-shutdown"),
-            terminal: TerminalMode::Detached,
-            command: delivery_config(dir.path(), mode),
-        })
-        .unwrap();
-        let _terminate = transport.terminate;
-        let mut reads = BufReader::new(transport.reader).lines();
-        let mut writer = transport.writer;
-        answer_read(&mut reads, &mut writer, 0).await;
-        let ready: Value =
-            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(ready["body"], json!({"kind": "engine.executor.boot_ready"}));
-        let acceptance = envelope(
-            PluginName::engine(),
-            json!({"kind": "engine.executor.boot_accepted"}),
-        );
-        let trigger = log_delivery(json!({"op": "entry", "position": 1,
-            "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": "request-close"}}));
-        writer
-            .write_all(format!("{acceptance}\n{trigger}\n").as_bytes())
-            .await
-            .unwrap();
-        let request: Value =
-            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(
-            request["body"],
-            json!({"kind": "engine.executor.shutdown", "request_id": 1,
-            "code": 37, "reason": "fixture requested close", "grace_ms": 1800})
-        );
-        for (origin, request_id) in [(PluginName::engine(), 2), (name("ordinary-peer"), 1)] {
-            let unrelated = envelope(
-                origin,
-                json!({"kind": "engine.executor.shutdown_outcome",
-                "request_id": request_id, "admission": "accepted"}),
-            );
-            writer
-                .write_all(format!("{unrelated}\n").as_bytes())
-                .await
-                .unwrap();
-        }
-        drop(writer);
-        assert_eq!(
-            reads.next_line().await.unwrap(),
-            None,
-            "no retry or fallback append"
-        );
-        assert_eq!(transport.exit.unwrap().await, ExitOutcome::CleanExit);
-        assert!(
-            dir.path().join("unknown").exists(),
-            "Lua saw unknown rather than acceptance"
-        );
+    async fn mag_exit() {
+        let case = Case::new();
+        case.succeeds("mag_exit.lua", "mag-exit").await;
+        assert!(case.has("mag-exit-folded"));
     }
 
     async fn actor_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let stop = {
-            let broker = Broker::new_detached(Arc::clone(&shared));
-            let shutdown = broker.shutdown_handle();
-            let until_peer_exit = async {
-                wait_for_marker(dir.path(), "peer-exited").await;
-                shutdown.shutdown(1000).await;
-            };
-            let run = broker.run_with_config_boot(
-                name("config-lua"),
-                delivery_config(dir.path(), "actor-turn"),
-                vec![],
-            );
-            tokio::pin!(run);
-            tokio::select! {
-                end = &mut run => panic!("actor turn stopped before peer exit: {end:?}"),
-                () = until_peer_exit => {}
-            }
-            run.await.unwrap()
-        };
-        assert!(
-            matches!(
-                stop,
-                BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                    outcome: Some(ExitOutcome::CleanExit),
-                    forced: false,
-                    ..
-                })
-            ),
-            "{stop:?}"
-        );
-        let state = shared.lock().unwrap();
-        let rows = &state.event_log;
-        assert_eq!(rows.len(), 6, "{rows:?}");
+        let case = Case::new();
+        case.succeeds("actor_turn.lua", "actor-turn").await;
+        assert!(case.has("peer-exited"));
+        let rows = case.rows();
+        assert_eq!(rows.len(), 5, "{rows:?}");
         let kinds = [
             "fixture.admitted",
             "fixture.deferred",
@@ -1724,50 +387,20 @@ nefor.plugins.spawn({name = 'witness', command = {'/bin/sh', '-c', [[echo 'last 
         ];
         for (row, kind) in rows.iter().zip(kinds) {
             let env: Value = serde_json::from_str(&row.payload).unwrap();
-            assert_eq!(row.origin, Origin::Step);
+            assert_eq!(row.origin, "step");
             assert_eq!(row.target, None);
             assert_eq!(env["body"], json!({"kind":kind,"token":"turn-token"}));
         }
     }
 
-    async fn real_peer_ingress() {
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        shared.lock().unwrap().event_log.push(LogEntry {
-            origin: Origin::Step,
-            ts: Timestamp::now().to_iso8601(),
-            payload: json!({"type":"event", "from":"ingress-peer", "body":{"kind":"fixture.input", "seq":0}}).to_string(),
-            target: None,
-        });
-        let broker = Broker::new_detached(Arc::clone(&shared));
-        let dir = tempfile::tempdir().unwrap();
-        let shutdown = broker.shutdown_handle();
-        let run = broker.run_with_config_boot(
-            name("config-lua"),
-            delivery_config(dir.path(), "ingress"),
-            vec![],
-        );
-        tokio::pin!(run);
-        let peer_exit = async {
-            wait_for_marker(dir.path(), "peer-exited").await;
-            shutdown.shutdown(1000).await;
-        };
-        tokio::select! {
-            end = &mut run => panic!("broker stopped before witness: {end:?}"),
-            () = peer_exit => {}
-        }
-        assert!(matches!(
-            run.await.unwrap(),
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                outcome: Some(ExitOutcome::CleanExit),
-                forced: false,
-                ..
-            })
-        ));
-        let state = shared.lock().unwrap();
-        let rows = &state.event_log;
+    async fn ingress() {
+        let case = Case::new();
+        case.succeeds("ingress.lua", "ingress").await;
+        assert!(case.has("peer-exited"));
+        let rows = case.rows();
         assert_eq!(
             rows.len(),
-            5,
+            4,
             "raw ingress and directed replies are not logged: {rows:?}"
         );
         assert_eq!(
@@ -1779,918 +412,228 @@ nefor.plugins.spawn({name = 'witness', command = {'/bin/sh', '-c', [[echo 'last 
         );
     }
 
-    fn publish_fixture_row(shared: &Mutex<BrokerShared>, payload: &str) -> usize {
-        let mut state = shared.lock().unwrap();
-        state.event_log.push(LogEntry {
-            ts: Timestamp::now().to_iso8601(),
-
-            origin: Origin::Step,
-            target: None,
-            payload: payload.into(),
-        });
-        state.event_log.len()
+    async fn membership() {
+        let case = Case::new();
+        case.succeeds("membership.lua", "membership").await;
+        let rows = case.rows();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.payload.as_str())
+                .collect::<Vec<_>>(),
+            ["membership-start", "membership-done"]
+        );
     }
 
-    async fn real_membership() {
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let broker = Broker::new_detached(Arc::clone(&shared));
-        publish_fixture_row(&shared, "membership-start");
-        let dir = tempfile::tempdir().unwrap();
-        let shutdown = broker.shutdown_handle();
-        let run = broker.run_with_config_boot(
-            name("config-lua"),
-            delivery_config(dir.path(), "membership"),
-            vec![],
-        );
-        tokio::pin!(run);
-        tokio::select! {
-            end = &mut run => panic!("broker stopped before witness: {end:?}"),
-            done = timeout(Duration::from_secs(5), async {
-                loop {
-                    if shared
-                        .lock()
-                        .unwrap()
-                        .event_log
-                        .iter()
-                        .any(|row| row.payload == "membership-done")
-                    {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-                shutdown.shutdown(1000).await;
-            }) => assert!(done.is_ok(), "membership stalled with {:?}", shared.lock().unwrap().event_log)
-        }
-        let end = run.await;
-        assert!(matches!(
-            end.unwrap(),
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                outcome: Some(ExitOutcome::CleanExit),
-                forced: false,
-                ..
-            })
-        ));
-        let state = shared.lock().unwrap();
-        let rows = &state.event_log;
-        assert_eq!(rows.len(), 3, "{rows:?}");
-        assert_eq!(rows[0].payload, "membership-start");
-        assert_eq!(rows[1].payload, "membership-done");
-        let shutdown_exit: Value = serde_json::from_str(&rows[2].payload).unwrap();
+    async fn delivery() {
+        let case = Case::new();
+        case.succeeds("delivery.lua", "delivery-real").await;
         assert_eq!(
-            shutdown_exit["body"]["kind"],
-            "engine.plugin_process_terminated"
-        );
-        assert_eq!(shutdown_exit["body"]["plugin"], "config-lua");
-    }
-
-    async fn real_directed_delivery() {
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let broker = Broker::new_detached(Arc::clone(&shared));
-        let dir = tempfile::tempdir().unwrap();
-        let shutdown = broker.shutdown_handle();
-        let (end, ()) = tokio::join!(
-            broker.run_with_config_boot(
-                name("config-lua"),
-                delivery_config(dir.path(), "delivery-real"),
-                vec![]
-            ),
-            async {
-                loop {
-                    if shared
-                        .lock()
-                        .unwrap()
-                        .event_log
-                        .iter()
-                        .any(|row| row.payload == "delivery-done")
-                    {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-                shutdown.shutdown(1000).await;
-            }
-        );
-        assert!(matches!(
-            end.unwrap(),
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                outcome: Some(ExitOutcome::CleanExit),
-                forced: false,
-                ..
-            })
-        ));
-        assert_eq!(
-            std::fs::read(dir.path().join("received")).unwrap(),
+            std::fs::read(case.marker("received")).unwrap(),
             " Ж\0raw \nfirst\nsecond\n".as_bytes()
         );
-        let state = shared.lock().unwrap();
-        let payloads: Vec<_> = state
-            .event_log
-            .iter()
-            .filter(|row| !row.payload.contains("engine.plugin_process_terminated"))
-            .map(|row| row.payload.as_str())
-            .collect();
-        assert_eq!(payloads, ["route", "delivery-done"]);
-    }
-
-    async fn controlled_directed_delivery(mode: &str) {
-        let dir = tempfile::tempdir().unwrap();
-        let transport = spawn_plugin(&PluginSpec {
-            name: name("controlled-delivery"),
-            terminal: TerminalMode::Detached,
-            command: delivery_config(dir.path(), mode),
-        })
-        .unwrap();
-        let _terminate = transport.terminate;
-        let mut reads = BufReader::new(transport.reader).lines();
-        let mut writer = transport.writer;
-        answer_read(&mut reads, &mut writer, 0).await;
-        let ready: Value =
-            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(ready["body"], json!({"kind": "engine.executor.boot_ready"}));
-        let acceptance = envelope(
-            PluginName::engine(),
-            json!({"kind": "engine.executor.boot_accepted"}),
-        );
-        let row = |position, payload| {
-            log_delivery(json!({"op": "entry", "position": position,
-            "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": payload}}))
-        };
-        writer
-            .write_all(format!("{acceptance}\n{}\n", row(1, "route")).as_bytes())
-            .await
-            .unwrap();
-        let request: Value =
-            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
+        let rows = case.rows();
         assert_eq!(
-            request["body"],
-            json!({"kind": "engine.executor.deliver", "request_id": 1,
-            "target": "delivery-peer", "delivery": {"mode": "single", "payload": "one"}})
-        );
-        if mode != "delivery-eof" {
-            let response = |from, request_id| {
-                envelope(
-                    from,
-                    json!({"kind": "engine.executor.delivery_outcome",
-                "request_id": request_id, "admission": {"status": "delivered"}}),
-                )
-            };
-            let wrong_id = response(PluginName::engine(), 2);
-            let wrong_origin = response(name("ordinary-peer"), 1);
-            writer
-                .write_all(format!("{wrong_id}\n{wrong_origin}\n").as_bytes())
-                .await
-                .unwrap();
-            if mode == "delivery-controlled" {
-                writer
-                    .write_all(
-                        format!(
-                            "{}\n{}\n",
-                            row(2, "queued"),
-                            response(PluginName::engine(), 1)
-                        )
-                        .as_bytes(),
-                    )
-                    .await
-                    .unwrap();
-            }
-            let expected = if mode == "delivery-controlled" {
-                "ordered"
-            } else {
-                "unknown"
-            };
-            while !dir.path().join(expected).exists() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        }
-        drop(writer);
-        assert_eq!(
-            reads.next_line().await.unwrap(),
-            None,
-            "no second submission"
-        );
-        assert_eq!(transport.exit.unwrap().await, ExitOutcome::CleanExit);
-        assert!(dir
-            .path()
-            .join(if mode == "delivery-controlled" {
-                "ordered"
-            } else {
-                "unknown"
-            })
-            .exists());
-    }
-
-    async fn missing_tail_receipt(mode: &str) {
-        let dir = tempfile::tempdir().unwrap();
-        let mut command = argv("owned-config-child");
-        command.extend([
-            dir.path().display().to_string(),
-            mode.into(),
-            std::env::current_dir()
-                .unwrap()
-                .canonicalize()
-                .unwrap()
-                .display()
-                .to_string(),
-        ]);
-        let transport = spawn_plugin(&PluginSpec {
-            name: name("controlled-config"),
-            terminal: TerminalMode::Detached,
-            command,
-        })
-        .unwrap();
-        let _terminate = transport.terminate;
-        let mut reads = BufReader::new(transport.reader).lines();
-        let mut writer = Some(transport.writer);
-        let request: Value =
-            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(
-            request,
-            json!({"op": "publish", "request_id": 1, "batch": []})
-        );
-        if mode == "tail-eof" {
-            drop(writer.take());
-        }
-        assert_eq!(reads.next_line().await.unwrap(), None, "no retry or ready");
-        assert_eq!(transport.exit.unwrap().await, ExitOutcome::ExitCode(25));
-        assert!(dir.path().join("tail-unknown").exists());
-        assert!(!dir.path().join("unexpected-handler").exists());
-    }
-
-    const BEFORE: &str = r#"{"body":{"kind":"fixture.before"}}"#;
-    const AFTER: &str = r#"{"body":{"kind":"fixture.after"}}"#;
-
-    async fn large_seed_witness() {
-        timeout(TEST_LIMIT, large_seed())
-            .await
-            .expect("large seed did not settle");
-        println!("ok: a large seed lands whole");
-    }
-
-    async fn large_seed() {
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let broker = Broker::new_detached(Arc::clone(&shared));
-        let dir = tempfile::tempdir().unwrap();
-        let mut executor = argv("owned-config-child");
-        executor.extend([
-            dir.path().display().to_string(),
-            "large-seed".into(),
-            std::env::current_dir()
-                .unwrap()
-                .canonicalize()
-                .unwrap()
-                .display()
-                .to_string(),
-        ]);
-        let shutdown = broker.shutdown_handle();
-        let run = broker.run_with_config_boot(name("config-lua"), executor, vec![]);
-        let witness = async {
-            while !dir.path().join("large-seed").exists() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            shutdown.shutdown(1000).await;
-        };
-        let (end, ()) = tokio::try_join!(run, async {
-            witness.await;
-            Ok(())
-        })
-        .unwrap();
-        assert!(matches!(
-            end,
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                outcome: Some(ExitOutcome::CleanExit),
-                ..
-            })
-        ));
-        let state = shared.lock().unwrap();
-        let seeded: Vec<_> = state.event_log.iter().take(7).collect();
-        assert_eq!(
-            seeded
-                .iter()
-                .map(|row| row.payload.as_bytes()[0])
+            rows.iter()
+                .map(|row| row.payload.as_str())
                 .collect::<Vec<_>>(),
-            b"1234567"
+            ["route", "delivery-done"]
         );
-        for row in seeded {
-            assert_eq!(row.payload.len(), 15 * 1024 * 1024 + 1);
-        }
     }
 
-    async fn config_boot(mode: &str) {
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let broker = Broker::new_detached(Arc::clone(&shared));
-        let dir = tempfile::tempdir().unwrap();
-        let directory = dir.path().display().to_string();
-        let mut executor = argv(if mode == "wrong-phase" {
-            "owned-config-wrong-phase"
-        } else {
-            "owned-config-child"
-        });
-        executor.extend([
-            directory.clone(),
-            mode.into(),
-            std::env::current_dir()
-                .unwrap()
-                .canonicalize()
-                .unwrap()
-                .display()
-                .to_string(),
-        ]);
-        let peers = vec![PluginSpec {
-            name: name("caller-peer"),
-            terminal: TerminalMode::Detached,
-            command: {
-                let mut command = argv("owned-config-peer");
-                command.extend([directory, "caller-launched".into()]);
-                command
-            },
-        }];
-        let shutdown = broker.shutdown_handle();
-        let run = broker.run_with_config_boot(name("config-lua"), executor, peers);
-        if matches!(mode, "fresh" | "seeded" | "attachment") {
-            let witness = async {
-                if mode == "attachment" {
-                    for (marker, release, payload, position) in [
-                        ("seeded", "published-before", BEFORE, 2),
-                        ("attached", "published-after", AFTER, 3),
-                    ] {
-                        while !dir.path().join(marker).exists() {
-                            tokio::time::sleep(Duration::from_millis(5)).await;
-                        }
-                        for marker in ["launched", "caller-launched", "second-launched"] {
-                            assert!(!dir.path().join(marker).exists());
-                        }
-                        assert_eq!(publish_fixture_row(&shared, payload), position);
-                        std::fs::write(dir.path().join(release), "").unwrap();
-                    }
-                }
-                loop {
-                    if shared
-                        .lock()
-                        .unwrap()
-                        .event_log
-                        .iter()
-                        .any(|r| r.payload == "live-effect")
-                        && dir.path().join("caller-launched").exists()
-                        && dir.path().join("second-launched").exists()
-                        && (mode != "attachment" || dir.path().join("attachment-order").exists())
-                    {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
-                shutdown.shutdown(1000).await;
-            };
-            let (end, ()) = tokio::try_join!(run, async {
-                witness.await;
-                Ok(())
-            })
-            .unwrap();
-            assert!(matches!(
-                end,
-                BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                    outcome: Some(ExitOutcome::CleanExit),
-                    forced: false,
-                    ..
-                })
-            ));
-            assert!(dir.path().join("launched").exists());
-            let state = shared.lock().unwrap();
-            let payloads: Vec<_> = state
-                .event_log
-                .iter()
-                .take_while(|r| !r.payload.contains("engine.plugin_process_terminated"))
-                .map(|r| r.payload.as_str())
-                .collect();
-            let expected = if mode == "attachment" {
-                assert_eq!(
-                    std::fs::read_to_string(dir.path().join("attachment-order")).unwrap(),
-                    format!(
-                        concat!(
-                            "fold:1:true:true\n",
-                            "fold:2:true:false\nevent:fixture.before:true\nentry:{}:true\n",
-                            "fold:3:false:false\nevent:fixture.after:false\nentry:{}:true\n",
-                            "dispatch:live-input\nfold:4:false:false\nentry:live-input:false\n",
-                            "dispatch:live-effect\nfold:5:false:false\nentry:live-effect:false\n",
-                        ),
-                        BEFORE, AFTER
-                    )
-                );
-                assert!(!dir.path().join("unexpected-handler").exists());
-                vec![
-                    r#"{"body":{"kind":"fixture.saved"}}"#,
-                    BEFORE,
-                    AFTER,
-                    "live-input",
-                    "live-effect",
-                ]
-            } else if mode == "seeded" {
-                vec!["saved", "live-input", "live-effect"]
-            } else {
-                vec!["boot-effect", "live-input", "live-effect"]
-            };
-            assert_eq!(payloads, expected);
-        } else {
-            let run = async {
-                if mode != "stall" {
-                    return run.await;
-                }
-                // A long boot is reported, never cut off: it is still running
-                // well past any former budget and ends only on shutdown.
-                tokio::pin!(run);
-                assert!(
-                    timeout(Duration::from_secs(4), &mut run).await.is_err(),
-                    "a stalled boot must not end by itself"
-                );
-                let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
-                end
-            };
-            let Err(ConfigBootRunError::Boot(error)) = run.await else {
-                panic!("expected boot failure");
-            };
-            match mode {
-                "stall" => {
-                    assert_eq!(error.reason, ConfigBootFailure::Shutdown);
-                    assert_eq!(error.outcome, Some(ExitOutcome::Signal(libc::SIGKILL)));
-                }
-                "wrong-phase" => {
-                    assert_eq!(error.reason, ConfigBootFailure::WrongFrame);
-                    assert_eq!(error.outcome, Some(ExitOutcome::Signal(libc::SIGKILL)));
-                }
-                _ => {
-                    assert_eq!(error.reason, ConfigBootFailure::Disconnected);
-                    assert_eq!(error.outcome, Some(ExitOutcome::ExitCode(25)));
-                }
-            }
-            for marker in ["launched", "caller-launched", "second-launched"] {
-                assert!(!dir.path().join(marker).exists());
-            }
-            let state = shared.lock().unwrap();
-            if mode == "seed-error" {
-                // The seed result confirms a real operation, not a transaction
-                // deferred until boot acceptance. Failed init admits no peers.
-                let [row] = state.event_log.as_slice() else {
-                    panic!("expected one seed row");
-                };
-                assert_eq!(row.payload, "saved");
-            } else if mode == "error" {
-                let [row] = state.event_log.as_slice() else {
-                    panic!("expected one confirmed boot append");
-                };
-                assert_eq!(row.payload, "boot-effect");
-                assert_eq!(row.target.as_ref().unwrap().as_str(), "fixture-target");
-            } else {
-                assert!(state.event_log.is_empty());
-            }
-        }
-        if mode != "wrong-phase" {
-            assert_eq!(
-                std::fs::read_to_string(dir.path().join("configured")).unwrap(),
-                "configured\n"
-            );
-        }
-    }
-
-    async fn child(source: &str) -> LuaExecutorEnd {
-        // Unlike Tokio's blocking stdio adapters, a quiet pipe here is
-        // pollable and cannot keep the child runtime alive on teardown.
-        let reader =
-            pipe::Receiver::from_owned_fd(io::stdin().as_fd().try_clone_to_owned().unwrap())
-                .unwrap();
-        let writer =
-            pipe::Sender::from_owned_fd(io::stdout().as_fd().try_clone_to_owned().unwrap())
-                .unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let source = format!("{}\n{source}", include_str!("fixtures/local_surface.lua"));
-        executor::run(
-            Box::pin(reader),
-            Box::pin(writer),
-            "owned-executor.lua",
-            &source,
-            ExecutorConfig {
-                data_dir: DataDir::new(dir.path().into()),
-                // A fixture identity deliberately distinct from the Lua child's executable.
-                engine_executable: "/bin/sh".into(),
-                shutdown_grace: Duration::from_secs(1),
-            },
-        )
-        .await
-        .unwrap()
-    }
-
-    fn name(value: &str) -> PluginName {
-        PluginName::new(value).unwrap()
-    }
-
-    fn argv(mode: &str) -> Vec<String> {
-        vec![
-            std::env::current_exe()
-                .unwrap()
-                .into_os_string()
-                .into_string()
-                .unwrap(),
-            mode.into(),
-        ]
-    }
-
-    fn envelope(from: PluginName, event: Value) -> String {
-        Envelope::event(from, Timestamp::now(), event.as_object().unwrap().clone()).to_line()
-    }
-
-    async fn raw_send_contract() {
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        shared.lock().unwrap().event_log.push(LogEntry {
-            ts: Timestamp::now().to_iso8601(),
-            origin: Origin::Step,
-            target: None,
-            payload: "replay".into(),
-        });
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (peer, engine) = duplex(4096);
-        let (reader, writer) = split(engine);
-        broker.attach_transport(
-            nefor::ncp::transport::Transport {
-                reader: Box::pin(reader),
-                writer: Box::pin(writer),
-                stderr: None,
-                exit: None,
-                terminate: None,
-            },
-            name("peer"),
-        );
-        let connection = broker
-            .declare_lua_executor_with_bus(name("raw-worker"), argv("owned-child-raw"))
-            .unwrap();
-        let (reader, mut writer) = split(peer);
-        let witness = async {
-            let mut reader = BufReader::new(reader).lines();
-            assert_eq!(
-                reader.next_line().await.unwrap(),
-                None,
-                "a targeted append does not implicitly deliver to the peer"
-            );
-            writer.shutdown().await.unwrap();
-        };
-        let (end, ()) = tokio::join!(broker.run(), witness);
+    async fn raw_send() {
+        let case = Case::new();
+        case.succeeds("raw_send.lua", "raw-send").await;
+        let rows = case.rows();
+        assert_eq!(rows.len(), 5, "{rows:?}");
+        assert_eq!(rows[0].payload, "replay");
         assert_eq!(
-            end,
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                local_spawn_unproven: false,
-                connection,
-                host_finished: false,
-                persistence: nefor_protocol::private_executor::Persistence::NotRequested,
-                settlement: nefor_protocol::private_executor::Settlement::NoOutstanding,
-                outcome: Some(ExitOutcome::CleanExit),
-                forced: false,
-                #[cfg(feature = "private-broker")]
-                classifier_wait_unconfirmed: false,
-            })
+            (rows[1].payload.as_str(), rows[1].target.as_deref()),
+            ("plain", None)
         );
-        let state = shared.lock().unwrap();
-        let appends: Vec<_> = state
-            .event_log
-            .iter()
-            .filter(|row| row.origin == Origin::Step)
-            .collect();
         assert_eq!(
-            appends.len(),
-            5,
-            "no rejected, historical or receipt duplicates"
+            (rows[2].payload.as_str(), rows[2].target.as_deref()),
+            ("truthy", None)
         );
-        let expected = [
-            ("replay".into(), None),
-            ("plain".into(), None),
-            ("truthy".into(), None),
-            ("  {\"raw\": \"ø\"}  \0tail".into(), Some(name("peer"))),
-            ("\0".repeat(3 * 1024 * 1024), None),
-        ];
-        for (row, (payload, target)) in appends.into_iter().zip(expected) {
-            assert_eq!(row.payload, payload);
-            assert_eq!(row.target, target);
-        }
+        assert_eq!(
+            (rows[3].payload.as_str(), rows[3].target.as_deref()),
+            ("  {\"raw\": \"ø\"}  \0tail", Some("peer"))
+        );
+        assert_eq!(rows[4].payload, "\0".repeat(3 * 1024 * 1024));
+        assert!(rows.iter().all(|row| row.origin == "step"));
     }
 
-    async fn raw_unknown() {
-        let spec = PluginSpec {
-            name: name("controlled-raw"),
-            terminal: TerminalMode::Detached,
-            command: argv("owned-child-raw-eof"),
-        };
-        let transport = spawn_plugin(&spec).unwrap();
-        let _terminate = transport.terminate;
-        let mut reads = BufReader::new(transport.reader).lines();
-        let mut writer = transport.writer;
-        answer_read(&mut reads, &mut writer, 1).await;
-        let entry = json!({"op":"entry", "position":1,"row":{"ts":"fixture", "origin":"step","payload":"start"}});
-        writer
-            .write_all(format!("{entry}\n").as_bytes())
-            .await
+    async fn blocked() {
+        let case = Case::new();
+        case.succeeds("blocked.lua", "blocked").await;
+        assert!(case.has("released"));
+    }
+
+    async fn native_job_on_eof() {
+        let case = Case::new();
+        let mut engine = case
+            .command("native_eof.lua", true, &case.argv("native-eof"))
+            .spawn()
             .unwrap();
-        let request: Value =
-            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(request["op"], "publish");
-        assert_eq!(request["request_id"], 2);
-        assert_eq!(request["batch"][0]["payload"], "exact  bytes");
-        assert_eq!(request["batch"][0]["target"], "peer");
-        drop(writer);
-        assert_eq!(reads.next_line().await.unwrap(), None, "no retry");
-        assert_eq!(transport.exit.unwrap().await, ExitOutcome::CleanExit);
+        let executor = case.wait_for_pid("executor-pid").await;
+        let group = case.wait_for_pid("job-group").await;
+        assert!(alive(-group), "job group missing before EOF");
+        engine.start_kill().unwrap();
+        engine.wait().await.unwrap();
+        gone(-group, "owned job group").await;
+        gone(executor, "executor").await;
+        assert!(
+            !case.has("job-exit-callback"),
+            "EOF cleanup ran a Lua callback"
+        );
     }
 
-    async fn real_broker() {
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let executor = name("lua-worker");
-        let prior = LogEntry {
-            ts: Timestamp::now().to_iso8601(),
-            origin: Origin::Plugin(name("mock-input")),
-            target: Some(name("saved-target")),
-            payload: envelope(
-                PluginName::engine(),
-                json!({"kind": "fixture.input", "delta": 5}),
-            ),
-        };
-        shared.lock().unwrap().event_log.push(prior);
-        let (peer, engine) = duplex(4096);
-        let (reader, writer) = split(engine);
-        broker.attach_transport(
-            nefor::ncp::transport::Transport {
-                reader: Box::pin(reader),
-                writer: Box::pin(writer),
-                stderr: None,
-                exit: None,
-                terminate: None,
-            },
-            name("mock-input"),
-        );
-        let connection = broker
-            .declare_lua_executor_with_bus(executor.clone(), argv("owned-child-committed"))
+    async fn eof_while_blocked() {
+        let case = Case::new();
+        let gate = case.marker("gate");
+        let path = std::ffi::CString::new(gate.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: path is a live NUL-terminated string.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let mut engine = case
+            .command("blocked_eof.lua", true, &case.argv("blocked-eof"))
+            .spawn()
             .unwrap();
-        let (peer_reader, mut peer_writer) = split(peer);
-        let mock = async {
-            let live = envelope(
-                PluginName::engine(),
-                json!({"kind": "fixture.input", "delta": 7}),
-            );
-            publish_fixture_row(&shared, &live);
-            let mut reader = BufReader::new(peer_reader).lines();
-            assert_eq!(reader.next_line().await.unwrap(), None);
-            peer_writer.shutdown().await.unwrap();
-        };
-        let (end, ()) = tokio::join!(broker.run(), mock);
-
-        assert_eq!(
-            end,
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                local_spawn_unproven: false,
-                connection,
-                host_finished: false,
-                persistence: nefor_protocol::private_executor::Persistence::NotRequested,
-                settlement: nefor_protocol::private_executor::Settlement::NoOutstanding,
-                outcome: Some(ExitOutcome::ExitCode(23)),
-                forced: false,
-                #[cfg(feature = "private-broker")]
-                classifier_wait_unconfirmed: false,
-            })
-        );
-        let state = shared.lock().unwrap();
-        assert_eq!(
-            state
-                .event_log
-                .iter()
-                .take_while(|row| !row.payload.contains("engine.plugin_process_terminated"))
-                .count(),
-            3,
-            "append or replay recorded more than once"
-        );
-        let result: Value = serde_json::from_str(&state.event_log[2].payload).unwrap();
-        assert_eq!(result["from"], executor.as_str());
-        assert_eq!(
-            result["body"],
-            json!({"kind": "fixture.total", "total": 12})
-        );
-    }
-
-    async fn stalled_pipe() {
-        let shared = Arc::new(Mutex::new(BrokerShared::new()));
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let shutdown = broker.shutdown_handle();
-        shared.lock().unwrap().event_log.push(LogEntry {
-            ts: Timestamp::now().to_iso8601(),
-            origin: Origin::Step,
-            target: None,
-            payload: "x".repeat(1024 * 1024),
-        });
-        let connection = broker
-            .declare_lua_executor_with_bus(name("stalling-lua"), argv("owned-child-stalled"))
-            .unwrap();
-        let mock = async {
-            // Publish directly at the broker log: the stalled executor cannot route peer ingress.
-            publish_fixture_row(&shared, "fixture.admitted");
-            // Past the old 2 s write deadline the stalled executor is still
-            // attached: a slow reader is reported, never cut off.
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            assert!(!shared
-                .lock()
-                .unwrap()
-                .event_log
-                .iter()
-                .any(|row| row.payload.contains("engine.plugin_transport_failed")));
-            // Shutdown keeps its own deadline and still ends the child.
-            shutdown.shutdown(200).await;
-        };
-        let (end, ()) = tokio::join!(broker.run(), mock);
-        assert_eq!(
-            end,
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                local_spawn_unproven: false,
-                connection,
-                host_finished: false,
-                persistence: nefor_protocol::private_executor::Persistence::NotRequested,
-                settlement: nefor_protocol::private_executor::Settlement::NoOutstanding,
-                outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
-                forced: true,
-                #[cfg(feature = "private-broker")]
-                classifier_wait_unconfirmed: false,
-            })
-        );
-        let state = shared.lock().unwrap();
-        assert_eq!(state.event_log[1].payload, "fixture.admitted");
-        assert!(!state
-            .event_log
-            .iter()
-            .any(|row| row.payload.contains("write_deadline")));
-    }
-
-    fn log_delivery(delivery: Value) -> String {
-        delivery.to_string()
-    }
-
-    async fn answer_read<R: tokio::io::AsyncBufRead + Unpin>(
-        reads: &mut tokio::io::Lines<R>,
-        writer: &mut nefor_protocol::frame::BoxedWriter,
-        through: usize,
-    ) {
-        let read: Value = serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(read["op"], "read_from");
-        assert_eq!(read["position"], 1);
-        let frame = json!({"op":"reading", "request_id":read["request_id"], "through":through});
-        writer
-            .write_all(format!("{frame}\n").as_bytes())
-            .await
-            .unwrap();
-    }
-
-    async fn blocked_callback(disconnect: bool) {
-        let dir = tempfile::tempdir().unwrap();
-        let fifo = dir.path().join("gate");
-        assert!(std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success());
-        // Hold both ends so opening the FIFO does not itself need coordination.
-        let mut gate = std::fs::OpenOptions::new()
-            .read(true)
+        let executor = case.wait_for_pid("executor-pid").await;
+        case.wait_for("entered").await;
+        engine.start_kill().unwrap();
+        engine.wait().await.unwrap();
+        gone(executor, "executor blocked in a native call").await;
+        // Release the orphaned blocking command.
+        std::fs::OpenOptions::new()
             .write(true)
-            .open(fifo)
+            .open(&gate)
+            .unwrap()
+            .write_all(b"release\n")
             .unwrap();
-        let mode = if disconnect {
-            "owned-child-blocked-eof"
-        } else {
-            "owned-child-blocked"
-        };
-        let mut command = argv(mode);
-        command.push(dir.path().to_str().unwrap().into());
-        let spec = PluginSpec {
-            name: name("blocked-lua"),
-            terminal: TerminalMode::Detached,
-            command,
-        };
-        let transport = spawn_plugin(&spec).unwrap();
-        let _terminate = transport.terminate;
-        let mut reads = BufReader::new(transport.reader).lines();
-        let mut writes = transport.writer;
-        answer_read(&mut reads, &mut writes, 1).await;
-        let start = json!({"op":"entry", "position":1, "row":{"ts":"fixture", "origin":"step","payload":"start"}});
-        writes
-            .write_all(format!("{start}\n").as_bytes())
-            .await
-            .unwrap();
-        while !dir.path().join("entered").exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        if !disconnect {
-            let row = |position, payload| {
-                log_delivery(json!({"op": "entry", "position": position,
-                "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": payload}}))
-            };
-            // Neither write fits in the OS pipe. Finish both before releasing
-            // the shell: a driver co-polled with Lua would deadlock here.
-            for i in 1..=2 {
-                writes
-                    .write_all(
-                        format!("{}\n", row(i + 1, i.to_string().repeat(256 * 1024))).as_bytes(),
-                    )
-                    .await
-                    .unwrap();
-            }
-            gate.write_all(b"release\n").unwrap();
-            let request: Value =
-                serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
-            assert_eq!(request["op"], "publish");
-            assert_eq!(request["request_id"], 2);
-            assert_eq!(request["batch"][0]["payload"], "fixture.after_block");
-            assert_eq!(request["batch"][0]["target"], Value::Null);
-            let receipt = json!({"op":"published","request_id":2,"through":4});
-            writes
-                .write_all(format!("{}\n{receipt}\n", row(4, "confirmed".into())).as_bytes())
-                .await
-                .unwrap();
-        } else {
-            drop(writes);
-        }
-        assert_eq!(reads.next_line().await.unwrap(), None, "unexpected append");
-        let outcome = transport.exit.unwrap().await;
-        let expected = if disconnect {
-            ExitOutcome::ExitCode(24)
-        } else {
-            ExitOutcome::CleanExit
-        };
-        if outcome != expected {
-            let mut diagnostic = String::new();
-            tokio::io::AsyncReadExt::read_to_string(
-                &mut transport.stderr.unwrap(),
-                &mut diagnostic,
-            )
-            .await
-            .unwrap();
-            panic!("Lua child ended with {outcome:?}, expected {expected:?}: {diagnostic}");
-        }
     }
 
-    async fn controlled_endpoint(mode: &str, reason: &str) {
-        let spec = PluginSpec {
-            name: name("controlled-lua"),
-            terminal: TerminalMode::Detached,
-            command: argv(mode),
-        };
-        let transport = spawn_plugin(&spec).unwrap();
-        let _terminate = transport.terminate;
-        let mut reads = BufReader::new(transport.reader).lines();
-        let mut writes = transport.writer;
-        let through = 1;
-        answer_read(&mut reads, &mut writes, through).await;
-        {
-            // Make the last valid snapshot position depend on what was read,
-            // not on the marker itself.
-            let history = log_delivery(json!({"op": "entry", "position": 1,
-        "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": "seed"}}));
-            writes
-                .write_all(format!("{history}\n").as_bytes())
-                .await
-                .unwrap();
-        }
-
-        let request: Value =
-            serde_json::from_str(&reads.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(request["op"], "publish");
-        let delivery = |position| {
-            log_delivery(json!({"op": "entry", "position": position,
-    "row": {"ts": Timestamp::now().to_iso8601(), "origin": "step", "payload": reason}}))
-        };
-        writes
-            .write_all(format!("{}\n", delivery(through + 1)).as_bytes())
-            .await
+    async fn config_crash() {
+        let case = Case::new();
+        let mut engine = case
+            .command("crash.lua", false, &case.argv("crash"))
+            .spawn()
             .unwrap();
-        if reason == "disconnected" {
-            let wrong_id = json!({"op":"published", "request_id": 1, "through":99});
-            let wrong_origin = json!({"op":"reading", "request_id": 2, "through":99});
-            let same_body = log_delivery(json!({
-                "op": "entry", "position": through + 2,
-                "row": {"ts": Timestamp::now().to_iso8601(), "origin": "controlled-lua",
-                    "payload": request["batch"][0]["payload"].clone()},
-            }));
-            writes
-                .write_all(format!("{wrong_id}\n{wrong_origin}\n{same_body}\n").as_bytes())
-                .await
-                .unwrap();
-            drop(writes);
-        }
-        assert_eq!(
-            reads.next_line().await.unwrap(),
-            None,
-            "more than one submission"
+        let executor = case.wait_for_pid("executor-pid").await;
+        gone(executor, "crashed executor").await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            engine.try_wait().unwrap().is_none(),
+            "the engine exited because its config crashed"
         );
-        let outcome = transport.exit.unwrap().await;
-        if outcome != ExitOutcome::CleanExit {
-            let mut diagnostic = String::new();
-            tokio::io::AsyncReadExt::read_to_string(
-                &mut transport.stderr.unwrap(),
-                &mut diagnostic,
-            )
-            .await
-            .unwrap();
-            panic!("Lua child ended with {outcome:?}: {diagnostic}");
+        assert_eq!(
+            case.read("starts"),
+            "start\n",
+            "the config was started again"
+        );
+        engine.start_kill().unwrap();
+        engine.wait().await.unwrap();
+    }
+
+    // === Peers ===
+
+    fn send(line: &str) {
+        let mut out = io::stdout().lock();
+        writeln!(out, "{line}").unwrap();
+        out.flush().unwrap();
+    }
+
+    fn read_line() -> String {
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).unwrap();
+        line
+    }
+
+    fn handshake() {
+        send(r#"{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}"#);
+        assert_eq!(
+            serde_json::from_str::<Value>(&read_line()).unwrap()["body"]["kind"],
+            "ready_ok"
+        );
+    }
+
+    fn peer(mode: &str, args: &[String]) {
+        match mode {
+            "owned-delivery-peer" => {
+                let dir = PathBuf::from(&args[0]);
+                send("route");
+                let mut bytes = Vec::new();
+                io::stdin().read_to_end(&mut bytes).unwrap();
+                assert_eq!(bytes, " Ж\0raw \nfirst\nsecond\n".as_bytes());
+                std::fs::write(dir.join("received"), bytes).unwrap();
+            }
+            "owned-subscription-peer" => {
+                send("begin");
+                assert_eq!(io::stdin().read_line(&mut String::new()).unwrap(), 0);
+            }
+            "owned-blocked-peer" => {
+                let dir = PathBuf::from(&args[0]);
+                while !dir.join("entered").exists() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                // Each line exceeds a pipe buffer, so the writes finish only
+                // while the engine keeps reading.
+                for turn in 0..3 {
+                    send(&turn.to_string().repeat(256 * 1024));
+                }
+                std::fs::write(dir.join("wrote"), []).unwrap();
+                assert_eq!(io::stdin().read_line(&mut String::new()).unwrap(), 0);
+            }
+            "owned-turn-peer" => {
+                handshake();
+                send(r#"{"type":"event","body":{"kind":"fixture.start","token":"turn-token"}}"#);
+                assert_eq!(read_line(), "turn-token\n");
+                std::process::exit(19);
+            }
+            "owned-ingress-peer" => {
+                handshake();
+                let mut out = io::stdout().lock();
+                for seq in [1, 2] {
+                    writeln!(
+                        out,
+                        "{}",
+                        json!({"type":"event", "body":{"kind":"fixture.input", "seq":seq}})
+                    )
+                    .unwrap();
+                }
+                out.flush().unwrap();
+                drop(out);
+                assert_eq!(read_line().trim_end(), "finish");
+                // A lone line must still reach Lua as a one-element batch.
+                send(
+                    &json!({"type":"event", "body":{"kind":"fixture.input", "seq":3}}).to_string(),
+                );
+                assert_eq!(read_line().trim_end(), "done");
+                std::process::exit(19);
+            }
+            "owned-flood-peer" => {
+                let lines: u32 = args[0].parse().unwrap();
+                handshake();
+                // One flushed line at a time, so the engine sees many batches.
+                for seq in 1..=lines {
+                    send(
+                        &json!({"type":"event", "body":{"kind":"fixture.input", "seq":seq}})
+                            .to_string(),
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert_eq!(read_line().trim_end(), "done");
+                std::process::exit(19);
+            }
+            "owned-mag-exit-peer" => {
+                handshake();
+                send(
+                    r#"{"type":"event","from":"mag","body":{"kind":"mag.run_result","run_id":"mag-run-finished","status":"completed","duration_ms":1,"result":{"text":"usable result"}}}"#,
+                );
+            }
+            "owned-membership-peer" => {
+                assert_eq!(read_line(), "finish\n");
+                std::process::exit(19);
+            }
+            other => panic!("unknown peer mode {other}"),
         }
     }
 }

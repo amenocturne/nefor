@@ -22,6 +22,7 @@ function dispatch(log)
     nefor.process.after(20, function()
         fired = true
         mark('timer-fired', tostring(rows))
+        fixture_finish()
     end)
     nefor.bus.on_event('test.flood', function()
         rows = rows + 1
@@ -30,6 +31,7 @@ function dispatch(log)
             assert(nefor.engine.try_send_indexed('{"body":{"kind":"test.flood"}}'))
         else
             mark('flood-ended')
+            fixture_finish()
         end
     end)
     assert(nefor.engine.try_send_indexed('{"body":{"kind":"test.flood"}}'))

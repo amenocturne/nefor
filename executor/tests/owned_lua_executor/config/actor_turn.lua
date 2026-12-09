@@ -1,5 +1,5 @@
-local _, dir, fixture = table.unpack(nefor.runtime.argv)
-local lua_root = NEFOR_CONFIG_DIR .. '/../../../../lua/'
+local _, dir, fixture, config_dir = table.unpack(nefor.runtime.argv)
+local lua_root = config_dir .. '/../../../../lua/'
 package.path = lua_root .. '?.lua;' .. lua_root .. '?/init.lua;' .. package.path
 local ncp, actor = require('core.ncp'), require('core.actor')
 ncp.set_protocol_name("fixture-config")
@@ -103,4 +103,5 @@ function on_process_observation(observation)
     assert(observation.outcome.kind == 'exit_code' and observation.outcome.code == 19)
     assert(assert(io.open(dir .. '/peer-exited', 'w')):close())
     active = nil
+    fixture_finish()
 end

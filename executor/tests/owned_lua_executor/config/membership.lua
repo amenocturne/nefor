@@ -8,7 +8,9 @@ assert(names() == '')
 for _, name in ipairs({'z-first', 'a-second'}) do
     nefor.plugins.spawn({name = name, command = {fixture, 'owned-membership-peer'}})
 end
-assert(names() == '')
+-- A spawn is an engine operation, not a registration for after init.
+assert(names() == 'a-second,z-first')
+assert(nefor.engine.publish({{ts = nefor.engine.now(), origin = 'step', payload = 'membership-start'}}) == 1)
 
 local cursor = 0
 function dispatch(log)
@@ -32,6 +34,7 @@ function on_process_observation(observation)
     else
         assert(names() == '')
         expected_exit = nil
+        fixture_finish_on('membership-done')
         assert(nefor.engine.try_send_indexed('membership-done') == 2)
     end
 end

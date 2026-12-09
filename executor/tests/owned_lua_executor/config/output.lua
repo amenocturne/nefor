@@ -10,5 +10,5 @@ function dispatch() end
 nefor.plugins.spawn { name = 'output-peer', command = { '/bin/sh', '-c', [[printf 'begin\n'; cat >/dev/null]] } }
 function invoke_from_plugin_batch(source, lines)
   assert(source == 'output-peer' and #lines == 1 and lines[1] == 'begin')
-  nefor.engine.shutdown { code = 17, reason = 'output fixture complete', grace_ms = 1000 }
+  nefor.engine.exit(17)
 end

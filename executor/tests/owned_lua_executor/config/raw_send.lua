@@ -6,8 +6,6 @@ local function raised(fn, message, ...)
     assert(tostring(result[2]):find(message, 1, true), tostring(result[2]))
     return result[2]
 end
--- The Rust harness appends the call after this prefix.
--- selene: allow(unused_variable)
 local function sends()
     -- Publication preflight must check native framing without appending or delivering.
     local checked = table.pack(engine.check_frame(payload .. '\n', 'peer'))
@@ -46,4 +44,14 @@ local function sends()
     assert(indexed.n == 2 and math.type(indexed[1]) == 'integer' and indexed[1] == 4 and indexed[2] == nil)
     -- Valid native bytes whose JSON wrapper exceeds the ordinary wire limit.
     assert(engine.try_send_indexed(string.rep(string.char(0), 3 * 1024 * 1024)) == 5)
+end
+
+-- A saved row first, then the calls from its dispatch append rows 2 to 5.
+assert(engine.publish({{ts = engine.now(), origin = 'step', payload = 'replay'}}) == 1)
+fixture_finish_on(string.rep(string.char(0), 3 * 1024 * 1024))
+local sent = false
+function dispatch(log)
+    if sent or log[1].payload ~= 'replay' then return end
+    sent = true
+    sends()
 end

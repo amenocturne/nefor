@@ -1,25 +1,6 @@
-local mode, dir, fixture = table.unpack(nefor.runtime.argv)
+local _, dir, fixture = table.unpack(nefor.runtime.argv)
 local function mark(name)
     assert(assert(io.open(dir .. '/' .. name, 'w')):close())
-end
-local function fails(register, expected)
-    local ok, err = pcall(register, function() mark('unexpected-handler') end)
-    assert(not ok and tostring(err):find(expected, 1, true), tostring(err))
-end
-
-if mode ~= 'subscription-real' then
-    function dispatch(log)
-        if log[#log].payload == 'register' then
-            local expected = ({
-                ['subscription-eof'] = 'bus outcome unknown: disconnected',
-            })[mode]
-            fails(nefor.bus.on_entry, expected)
-            mark('settled')
-        elseif log[#log].payload == 'later' then
-            mark('later-dispatched')
-        end
-    end
-    return
 end
 
 local repeated = '{"body":{"kind":"fixture.same"}}'
@@ -75,6 +56,7 @@ function dispatch(log)
                         assert(table.concat(nested, ',') == 'true,true')
                         assert(#raised == 2, 'raising handler saw ' .. #raised .. ' rows')
                         mark('caught-up-without-append')
+                        fixture_finish()
                     end
                 end)) == 0)
                 assert(#nested == 0)
