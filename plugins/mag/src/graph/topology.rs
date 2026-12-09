@@ -1508,6 +1508,16 @@ impl Topology {
     }
 }
 
+/// A template is checked as if applied to an empty program: its own routes
+/// and messages must cover the inputs they reach.
+impl super::operations::TemplateTopology for Topology {
+    fn preflight(&self, modification: &Value) -> Result<(), String> {
+        Topology::preflight(&Topology::new(), modification, &[])
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

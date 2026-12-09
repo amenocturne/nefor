@@ -337,6 +337,22 @@ fn dynamic_operations_current_behavior_item_delta() {
 }
 
 #[test]
+fn shipped_dynamic_template_passes_the_real_topology_check() {
+    let registry = Registry::shipped().unwrap();
+    let artifact = compile_dynamic_tasks(&registry);
+    let program = &artifact["program"];
+    let topology = super::super::topology::Topology::new();
+    let checked = preflight(
+        &program["initial"],
+        &program["operations"],
+        &registry,
+        &topology,
+    )
+    .unwrap();
+    assert_eq!(checked.len(), 1);
+}
+
+#[test]
 fn preflight_rejects_a_trigger_outside_the_initial_outputs() {
     let registry = Registry::shipped().unwrap();
     let artifact = compile_dynamic_tasks(&registry);
