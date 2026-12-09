@@ -149,20 +149,15 @@ do
   topo = Topology.new({ inventory = inv, semantic = nefor.semantic_type,
     dispatch = function(_, id, _, arrival) router:deliver(id, arrival) end,
     settle_result = function() end })
-  inv.set_on_kill(function(id) router:forget(id) end)
+  inv.set_on_kill(function(id) router:kill(id) end)
   local obs = observer.new({ inventory = inv, emit_event = emit_event })
 
-  -- Scripted run: start, spawn two, one becomes ready, kill.
+  -- Scripted run: start, spawn two, kill.
   obs:run_started({ run_id = "run-1", run_name = "demo" })
   local actor_a = actor_spec("A", "worker")
   local actor_b = actor_spec("B", "worker", nil, nil, "stub.Out")
   install_topology(topo, { actor_a, actor_b }, { typed_route("A-B", actor_a, actor_b) })
   obs:apply({ actors = { actor_a, actor_b } })
-
-  -- The factory confirms A ready through its id-signed emitter (as it does
-  -- when lazy construction builds it at first activation).
-  local emit_a = router:emitter("A")
-  emit_a({ kind = "mag.ready", from = "A" })
 
   obs:apply({ kills = { "B" } })
 
@@ -175,7 +170,6 @@ do
     "mag.actor_spawned",
     "mag.actor_spawned",
     "mag.modification_applied",
-    "mag.actor_ready",
     "mag.actor_killed",
     "mag.modification_applied",
   }
@@ -187,9 +181,8 @@ do
   -- Field-level checks on the payloads.
   assert_eq(events[2].id, "A", "first spawn is A (mod.actors order)")
   assert_eq(events[3].id, "B", "second spawn is B")
-  assert_eq(events[5].id, "A", "ready event names the confirmed id")
-  assert_eq(events[6].id, "B", "kill event names the killed id")
-  assert_eq(events[6].reason, "modification",
+  assert_eq(events[5].id, "B", "kill event names the killed id")
+  assert_eq(events[5].reason, "modification",
     "an in-run kill entry carries the default reason")
 end
 
@@ -226,7 +219,19 @@ do
   local worker = actor_spec("W", "worker")
   install_topology(topo, { worker }, {})
   inv.apply({ actors = { worker } })
-  local emit_w = router:emitter("W")
+  local work = require("work").new({
+    construct = function() return nil end,
+    done = function(id, done) router:on_done(id, done) end,
+    bus = function() end,
+    observe = function() end,
+    live = function(id)
+      local record = inv.get(id)
+      return record ~= nil and record.state == "alive"
+    end,
+    gen_id = nil,
+  })
+  router:set_host_for(function() return work end)
+  local emit_w = work:emitter("W")
   emit_w({ kind = "stub.Out", from = "W", payload = "the-output" })
 
   emit_w({ kind = "stub.Out", from = "W", payload = "the-next-output" })
@@ -274,10 +279,19 @@ do
   topo = Topology.new({ inventory = inv, semantic = nefor.semantic_type,
     dispatch = function(_, id, _, arrival) router:deliver(id, arrival) end,
     settle_result = function() end })
-  inv.set_on_kill(function(id) router:forget(id) end)
-  router:set_construct(function(record)
-    return reg:construct(record.factory, record.id, record.params, router:emitter(record.id), {})
-  end)
+  local work = require("work").new({
+    construct = function(record, emit) return reg:construct(record.factory, record.id, record.params, emit, {}) end,
+    done = function(id, done) router:on_done(id, done) end,
+    bus = function() end,
+    observe = function() end,
+    live = function(id)
+      local record = inv.get(id)
+      return record ~= nil and record.state == "alive"
+    end,
+    gen_id = nil,
+  })
+  router:set_host_for(function() return work end)
+  inv.set_on_kill(function(id) router:kill(id) end)
 
   local applied = {}
   local obs = observer.new({ inventory = inv, emit_event = function(event)
@@ -353,9 +367,18 @@ do
   topo = Topology.new({ inventory = inv, semantic = nefor.semantic_type,
     dispatch = function(_, id, _, arrival) router:deliver(id, arrival) end,
     settle_result = function() end })
-  router:set_construct(function(record)
-    return reg:construct(record.factory, record.id, record.params, router:emitter(record.id), {})
-  end)
+  local work = require("work").new({
+    construct = function(record, emit) return reg:construct(record.factory, record.id, record.params, emit, {}) end,
+    done = function(id, done) router:on_done(id, done) end,
+    bus = function() end,
+    observe = function() end,
+    live = function(id)
+      local record = inv.get(id)
+      return record ~= nil and record.state == "alive"
+    end,
+    gen_id = nil,
+  })
+  router:set_host_for(function() return work end)
   local actor_e = actor_spec("E", "endpoint-observed")
   local actor_d1 = actor_spec("D1", "observed-sink", nil, nil, "stub.Out", false)
   local actor_d2 = actor_spec("D2", "observed-sink", nil, nil, "stub.Out", false)

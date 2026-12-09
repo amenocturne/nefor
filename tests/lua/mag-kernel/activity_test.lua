@@ -71,26 +71,30 @@ local function harness(factories)
     inventory = inv,
     registry = reg,
     log = log,
-    bus_emit = function(e) bus[#bus + 1] = e end,
     events = function(e) events[#events + 1] = e end,
     transform_route = function(actor, wire, arrival) topo:route(actor, wire, arrival) end,
     output_port = function(actor, wire) return topo:output_port(actor, wire) end,
     now_ms = function() return now.ms end,
+  })
+  topo = Topology.new({ inventory = inv, semantic = nefor.semantic_type,
+    dispatch = function(_, id, _, arrival) router:deliver(id, arrival) end,
+    settle_result = function() end })
+  local work = require("work").new({
+    construct = function(record, emit) return reg:construct(record.factory, record.id, record.params, emit, {}) end,
+    done = function(id, done) router:on_done(id, done) end,
+    bus = function(e) bus[#bus + 1] = e end,
+    observe = function(e) events[#events + 1] = e end,
+    live = function(id)
+      local record = inv.get(id)
+      return record ~= nil and record.state == "alive"
+    end,
     gen_id = function()
       cap_seq = cap_seq + 1
       return "cap-" .. tostring(cap_seq)
     end,
   })
-  topo = Topology.new({ inventory = inv, semantic = nefor.semantic_type,
-    dispatch = function(_, id, _, arrival) router:deliver(id, arrival) end,
-    settle_result = function() end })
-  inv.set_on_kill(function(id)
-    router:dispatch_kill(id)
-    router:forget(id)
-  end)
-  router:set_construct(function(record)
-    return reg:construct(record.factory, record.id, record.params, router:emitter(record.id), {})
-  end)
+  router:set_host_for(function() return work end)
+  inv.set_on_kill(function(id) router:kill(id) end)
   local base_observer = observer.new({ inventory = inv, emit_event = function(e) events[#events + 1] = e end })
   local actors = {}
   local function descriptor(wire)
@@ -153,7 +157,7 @@ local function harness(factories)
     return result
   end
   return {
-    inv = inv, router = router, obs = obs, topo = topo,
+    inv = inv, router = router, work = work, obs = obs, topo = topo,
     events = events, bus = bus,
     clock = { advance = function(ms) now.ms = now.ms + ms end },
   }
@@ -272,7 +276,7 @@ do
   -- The capability round-trip resolves the pending completion.
   h.clock.advance(250)
   assert_eq(h.bus[1].kind, "tool.invoke", "the capability request reached the bus")
-  local claimed = h.router:bus_response({ id = h.bus[1].id, result = { hits = 3 } })
+  local claimed = h.work:bus_response({ id = h.bus[1].id, result = { hits = 3 } })
   assert_true(claimed, "the reply correlates to our request")
 
   local c = events_for(h, "c")
@@ -305,7 +309,7 @@ do
   assert_eq(dk[#dk], "mag.actor_busy", "deferred actor is busy while pending")
 
   h.clock.advance(70)
-  h.router.instances["d"].finish()
+  h.work.instances["d"].finish()
   local d = events_for(h, "d")
   assert_eq(d[#d].kind, "mag.actor_idle", "the mag.complete ack settles the window")
   assert_eq(d[#d].busy_ms, 70, "busy_ms spans the deferred window")

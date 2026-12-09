@@ -140,12 +140,7 @@ do
   local router = routing.new({
     inventory = { get = function(target) if target == id then return actor end end },
     registry = registry,
-    gen_id = function() sequence = sequence + 1; return "overlap-" .. sequence end,
-    bus_emit = emit_bus,
     events = emit_event,
-    invocation_provenance = function(actor_id, capability)
-      return { actor_id = actor_id, capability_id = capability }
-    end,
     output_port = function(_, wire)
       if wire == handle_wire then return { type = handle_type, type_id = nefor.semantic_type.id(handle_type) } end
     end,
@@ -153,9 +148,20 @@ do
       if wire == handle_wire then emit_handle(message) end
     end,
   })
-  router:set_construct(function()
-    return run_tool.construct(id, { tools = nefor.json.mark_array({}), tool_approval_policy = { constructor = "ReadOnly" } }, router:emitter(id))
-  end)
+  local work = require("work").new({
+    construct = function(_, emit)
+      return run_tool.construct(id, { tools = nefor.json.mark_array({}), tool_approval_policy = { constructor = "ReadOnly" } }, emit)
+    end,
+    done = function(done_id, done) router:on_done(done_id, done) end,
+    bus = emit_bus,
+    observe = emit_event,
+    live = function(target) return target == id end,
+    invocation_provenance = function(actor_id, capability)
+      return { actor_id = actor_id, capability_id = capability }
+    end,
+    gen_id = function() sequence = sequence + 1; return "overlap-" .. sequence end,
+  })
+  router:set_host_for(function() return work end)
   for _, label in ipairs({ "first", "second" }) do
     router:deliver(id, require("typed-value").initial({ arrival_id = "arrival:" .. label, from = "model",
       type_id = actor.input.type_id, type = actor.input.type, constructor_id = actor.input.type_id,
@@ -178,7 +184,7 @@ do
     assert_eq(arrival.control_metadata, nil, "no conversation lookup for standalone calls")
   end
   for index, label in ipairs({ "second", "first" }) do
-    assert_true(router:bus_response({ id = requests[3 - index].id, result = { output = label } }))
+    assert_true(work:bus_response({ id = requests[3 - index].id, result = { output = label } }))
     assert_eq(#handles, index, "each reply completes only its own batch")
     assert_eq(#handles[index].results, 1, "one result in each batch")
     assert_eq(handles[index].results[1].id, "same-id")

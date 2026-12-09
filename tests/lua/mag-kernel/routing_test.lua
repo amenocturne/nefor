@@ -1,5 +1,5 @@
 -- tests/lua/mag-kernel/routing_test.lua — unit tests for the mag-kernel
--- routing layer (plugins/mag/lua/mag-kernel/routing.lua, firing.lua, correlation.lua).
+-- routing layer (plugins/mag/lua/mag-kernel/routing.lua, firing.lua) and the work host (work.lua).
 -- Driven from executor/tests/example_mag_kernel_test.rs.
 --
 -- Covers: two stub actors exchange by id; a delivery to a registered-but-
@@ -70,11 +70,9 @@ local function harness(factories)
     inventory = inv,
     registry = reg,
     log = log,
-    bus_emit = function(env) bus[#bus + 1] = env end,
     events = function(e) events[#events + 1] = e end,
     transform_route = function(actor, wire, arrival) topo:route(actor, wire, arrival) end,
     output_port = function(actor, wire) return topo:output_port(actor, wire) end,
-    gen_id = function() seq = seq + 1; return "req-" .. seq end,
   })
   topo = Topology.new({
     inventory = inv,
@@ -82,14 +80,39 @@ local function harness(factories)
     dispatch = function(_, id, _, arrival) router:deliver(id, arrival) end,
     settle_result = function() end,
   })
-  -- Mirror init.lua: hand the dying instance its final kill message
-  -- (dispatch_kill) BEFORE dropping routing state (forget) — emit-before-forget.
-  inv.set_on_kill(function(id)
-    router:dispatch_kill(id)
-    router:forget(id)
-  end)
-  return { inv = inv, reg = reg, router = router, topo = topo,
+  local h = { inv = inv, reg = reg, router = router, topo = topo,
     log = rec, bus = bus, events = events, actors = {} }
+  function h.construct(record, emit)
+    return reg:construct(record.factory, record.id, record.params, emit, {})
+  end
+  function h.set_construct(fn) h.construct = fn end
+  local work = require("work").new({
+    construct = function(record, emit) return h.construct(record, emit) end,
+    done = function(id, done) router:on_done(id, done) end,
+    bus = function(env) bus[#bus + 1] = env end,
+    observe = function(e) events[#events + 1] = e end,
+    live = function(id)
+      local record = inv.get(id)
+      return record ~= nil and record.state == "alive"
+    end,
+    gen_id = function() seq = seq + 1; return "req-" .. seq end,
+  })
+  router:set_host_for(function() return work end)
+  h.work = work
+  -- An instance built by the test itself, opened as if it had fired.
+  function h.bind(id, instance)
+    work.instances[id], work.records[id] = instance, inv.get(id)
+    h.mark_ready(id)
+  end
+  function h.mark_ready(id)
+    if router.ready[id] then return end
+    router.ready[id] = true
+    router.events({ kind = "mag.actor_ready", id = id })
+  end
+  -- Mirror init.lua: the work host settles the dying node before routing
+  -- drops its state.
+  inv.set_on_kill(function(id) router:kill(id) end)
+  return h
 end
 
 local function array(values)
@@ -178,9 +201,9 @@ local function spawn_actor(h, id, factory, routes, deliver_fn)
   end
   install(h, { actor }, typed_routes)
 
-  local inst = { id = id, emit = h.router:emitter(id), received = {} }
+  local inst = { id = id, emit = h.work:emitter(id), received = {} }
   inst.deliver = function(activation) return deliver_fn(inst, activation) end
-  h.router:bind(id, inst)
+  h.bind(id, inst)
   return inst
 end
 
@@ -328,7 +351,7 @@ do
   end)
 
   a.emit({ kind = "mag.ready", from = "a" })
-  h.router:on_ready("b")
+  h.mark_ready("b")
 
   -- Activate a with a graph input; a emits hop.Ping; router routes to b by id.
   deliver(h, "a", "seed", { kind = "start.Kick", task = "go" })
@@ -359,9 +382,9 @@ do
       input = answer, output = descriptor("mag.Unit") },
     input = port("b", "q.Item", answer),
     outputs = { port("b", "mag.Unit", descriptor("mag.Unit")) } } }, {})
-  h.router:set_construct(function(record)
+  h.set_construct(function(record, emit)
     order[#order + 1] = "construct:" .. record.id
-    local inst = { id = record.id, emit = h.router:emitter(record.id) }
+    local inst = { id = record.id, emit = emit }
     inst.deliver = function(activation)
       order[#order + 1] = "deliver:" .. tostring(activation.messages[1].message.n)
       return "ok"
@@ -402,7 +425,7 @@ do
     return "ok"
   end)
   a.emit({ kind = "mag.ready", from = "a" })
-  h.router:on_ready("b")
+  h.mark_ready("b")
 
   h.inv.apply({ kills = { "b" } }) -- b dies; router:forget runs via on_kill
   deliver(h, "a", "seed", { kind = "start.Kick" })
@@ -441,7 +464,7 @@ do
     return nil -- pending; completion arrives with the reply
   end)
   w.emit({ kind = "mag.ready", from = "w" })
-  h.router:on_ready("out")
+  h.mark_ready("out")
 
   deliver(h, "w", "seed", { kind = "job.Start", x = 41 })
 
@@ -455,14 +478,14 @@ do
   assert_eq(#final, 0, "no final output before the reply arrives")
 
   -- Host delivers the correlated response; router routes it back to w.
-  h.router:bus_response({ id = env.id, result = { value = 42 } })
+  h.work:bus_response({ id = env.id, result = { value = 42 } })
 
   assert_eq(#final, 1, "final output produced after the reply routes back")
   assert_eq(final[1].answer, 42, "worker's final output carries the capability result")
-  assert_eq(count(h.router.correlation.pending), 0, "correlation entry cleared after the reply")
+  assert_eq(count(h.work.correlation.pending), 0, "correlation entry cleared after the reply")
 
   -- A stray reply for an unknown id is ignored (not ours).
-  h.router:bus_response({ id = "no-such", result = {} })
+  h.work:bus_response({ id = "no-such", result = {} })
   assert_eq(#final, 1, "an unknown-id reply changes nothing")
 end
 
@@ -486,7 +509,7 @@ do
   -- Two distinct upstreams, each routing mag.Unit into the same product input.
   local u1 = spawn_actor(h, "u1", "upstream", { ["mag.Unit"] = { { actor = "j", wire = "mag.Unit" } } }, function() return "ok" end)
   local u2 = spawn_actor(h, "u2", "upstream", { ["mag.Unit"] = { { actor = "j", wire = "mag.Unit" } } }, function() return "ok" end)
-  h.router:on_ready("j")
+  h.mark_ready("j")
   u1.emit({ kind = "mag.ready", from = "u1" })
   u2.emit({ kind = "mag.ready", from = "u2" })
 
@@ -534,7 +557,7 @@ do
     return "ok"
   end)
   t.emit({ kind = "mag.ready", from = "t" })
-  h.router:on_ready("d")
+  h.mark_ready("d")
 
   deliver(h, "t", "seed", { kind = "do.Work" })
 
@@ -565,15 +588,15 @@ do
   deliver(h, "w", "seed", { kind = "job.Start" })
   other.emit({ kind = "capability.invoke", capability = "unrelated", request = {}, ref = "other@r1" })
 
-  assert_eq(h.router.correlation:request_id("w", "actor@r1"), "req-1",
+  assert_eq(h.work.correlation:request_id("w", "actor@r1"), "req-1",
     "requester plus opaque ref resolves the generated id")
-  assert_eq(h.router.correlation:request_id("other", "actor@r1"), nil,
+  assert_eq(h.work.correlation:request_id("other", "actor@r1"), nil,
     "opaque refs are requester-scoped")
 
   local observed = {}
   function w.handle_kill()
-    observed.bound = h.router.instances.w ~= nil
-    observed.owned = h.router.correlation:request_id("w", "actor@r1")
+    observed.bound = h.work.instances.w ~= nil
+    observed.owned = h.work.correlation:request_id("w", "actor@r1")
   end
   h.inv.apply({ kills = { "w" } })
 
@@ -584,12 +607,12 @@ do
   assert_eq(h.bus[5].id, "req-2", "second generated request id is cancelled")
   assert_true(observed.bound, "cancellation precedes local actor removal")
   assert_eq(observed.owned, nil, "ownership is consumed before local kill cleanup")
-  assert_eq(count(h.router.correlation.pending), 1, "unrelated requester correlation remains open")
-  assert_eq(h.router.instances.w, nil, "the dying instance is removed after cancellation")
+  assert_eq(count(h.work.correlation.pending), 1, "unrelated requester correlation remains open")
+  assert_eq(h.work.instances.w, nil, "the dying instance is removed after cancellation")
   assert_eq(h.router.machines.w, nil, "kill drops firing slots")
   assert_eq(h.router.ready.w, nil, "kill drops readiness")
 
-  assert_eq(h.router:bus_response({ id = "req-1", result = { value = "late" } }), false,
+  assert_eq(h.work:bus_response({ id = "req-1", result = { value = "late" } }), false,
     "a late response cannot claim consumed ownership")
   assert_eq(replies, 0, "a late response cannot re-fire the dead requester")
   h.inv.apply({ kills = { "w" } })
@@ -698,12 +721,12 @@ do
     outputs = {},
   }
   install(h, { consumer_actor }, {})
-  local consumer = { id = "provider-consumer", emit = h.router:emitter("provider-consumer") }
+  local consumer = { id = "provider-consumer", emit = h.work:emitter("provider-consumer") }
   consumer.deliver = function(activation)
     received[#received + 1] = activation.messages[1].message
     return "ok"
   end
-  h.router:bind("provider-consumer", consumer)
+  h.bind("provider-consumer", consumer)
   ready(h, consumer)
 
   local producer_actor = {
@@ -716,9 +739,9 @@ do
     route(producer_actor, producer_actor.outputs[1], consumer_actor,
       "generic-provider.ProviderOut", -1),
   })
-  local producer = { id = "provider-producer", emit = h.router:emitter("provider-producer") }
+  local producer = { id = "provider-producer", emit = h.work:emitter("provider-producer") }
   producer.deliver = function() return "ok" end
-  h.router:bind("provider-producer", producer)
+  h.bind("provider-producer", producer)
   ready(h, producer)
 
   local turn_messages = { {
@@ -802,12 +825,12 @@ do
       input = port(sink_id, "nefor.retry.Result", decision), outputs = {},
     }
     install(h, { sink_actor }, {})
-    local sink = { id = sink_id, emit = h.router:emitter(sink_id) }
+    local sink = { id = sink_id, emit = h.work:emitter(sink_id) }
     sink.deliver = function(activation)
       received[#received + 1] = activation.messages[1]
       return "ok"
     end
-    h.router:bind(sink_id, sink)
+    h.bind(sink_id, sink)
     ready(h, sink)
 
     local gate_actor = {
@@ -822,9 +845,9 @@ do
     install(h, { gate_actor }, {
       route(gate_actor, gate_actor.outputs[1], sink_actor, "nefor.retry.Result", -1),
     })
-    h.router:set_construct(function(record)
+    h.set_construct(function(record, emit)
       return h.reg:construct(record.factory, record.id, record.params,
-        h.router:emitter(record.id), {
+        emit, {
           diagnostic = function(value) diagnostics[#diagnostics + 1] = value end,
         })
     end)

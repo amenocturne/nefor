@@ -54,7 +54,7 @@ end
 
 -- A run-scoped router with the REAL factories, wired the way init.lua wires a
 -- run context: registry:construct as the lazy-construction hook, kill through
--- the fold (dispatch_kill → forget), and capturing bus/events sinks. `sink` is
+-- the fold (router:kill), and capturing bus/events sinks. `sink` is
 -- a tiny capture factory standing in for the terminal node so ProviderInput is
 -- observable.
 local function harness()
@@ -93,9 +93,7 @@ local function harness()
     inventory = inv,
     registry = reg,
     log = log,
-    bus_emit = function(env) bus[#bus + 1] = env end,
     events = function(e) events[#events + 1] = e end,
-    gen_id = function() seq = seq + 1; return "r1/cap-" .. seq end,
     transform_route = function(actor, wire, arrival) topo:route(actor, wire, arrival) end,
     output_port = function(actor, wire) return topo:output_port(actor, wire) end,
   })
@@ -105,13 +103,19 @@ local function harness()
     dispatch = function(_, id, _, arrival) router:deliver(id, arrival) end,
     settle_result = function() return true end,
   })
-  inv.set_on_kill(function(id)
-    router:dispatch_kill(id)
-    router:forget(id)
-  end)
-  router:set_construct(function(record)
-    return reg:construct(record.factory, record.id, record.params, router:emitter(record.id), {})
-  end)
+  local work = require("work").new({
+    construct = function(record, emit) return reg:construct(record.factory, record.id, record.params, emit, {}) end,
+    done = function(id, done) router:on_done(id, done) end,
+    bus = function(env) bus[#bus + 1] = env end,
+    observe = function(e) events[#events + 1] = e end,
+    live = function(id)
+      local record = inv.get(id)
+      return record ~= nil and record.state == "alive"
+    end,
+    gen_id = function() seq = seq + 1; return "r1/cap-" .. seq end,
+  })
+  router:set_host_for(function() return work end)
+  inv.set_on_kill(function(id) router:kill(id) end)
 
   -- run-tool --ToolHandle--> tool-result --ProviderInput--> the explicit
   -- fixture consumer. Routes are v4 top-level typed edges, not actor.routes.
@@ -144,7 +148,7 @@ local function harness()
   assert_true(res.ok, "constellation applies: " .. tostring(res.error))
 
   return {
-    inv = inv, router = router, bus = bus, events = events,
+    inv = inv, router = router, work = work, bus = bus, events = events,
     provider_input = captured_provider_input,
   }
 end
@@ -172,7 +176,7 @@ do
   assert_eq(req_id, "r1/cap-1", "the correlation id is the minted, scoped request id")
 
   -- Interrupt the run.
-  local settled = h.router:interrupt("interrupted by user")
+  local settled = h.work:interrupt("interrupted by user")
   assert_eq(settled, 1, "exactly the one in-flight correlation was settled")
 
   -- 1. real termination: a tool.cancel for the open correlation went on the bus.
@@ -195,7 +199,7 @@ do
   assert_eq(h.inv.state_of("tr"), "alive", "tool-result is not killed by the interrupt")
 
   -- 4. the correlation is now closed: a second interrupt settles nothing.
-  assert_eq(h.router:interrupt("interrupted by user"), 0,
+  assert_eq(h.work:interrupt("interrupted by user"), 0,
     "the settled correlation is closed; a re-interrupt is a clean no-op")
 end
 
@@ -205,7 +209,7 @@ end
 
 do
   local h = harness()
-  local settled = h.router:interrupt("interrupted by user")
+  local settled = h.work:interrupt("interrupted by user")
   assert_eq(settled, 0, "no open correlations → nothing to settle")
   assert_true(find_kind(h.bus, "tool.cancel") == nil, "no tool.cancel when nothing is in flight")
   assert_eq(#h.provider_input, 0, "no tool result routed when nothing was interrupted")

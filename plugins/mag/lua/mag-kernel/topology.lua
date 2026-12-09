@@ -453,7 +453,7 @@ function M:route(sender_id, wire, arrival)
     end
   end
   if self:has_result_leaf(sender_id, wire) or #routes > 1 then discard = nil end
-  if discard and #routes == 0 then discard("feedback_without_route") end
+  if discard and #routes == 0 then self.dropped(discard, "feedback_without_route") end
   for _, route in ipairs(routes) do
     local steps = route.transforms or {}
     local transformed = self:transform(address(route.to), arrival, steps)
@@ -552,7 +552,8 @@ end
 
 function M.new(opts)
   return setmetatable({inventory=assert(opts.inventory),semantic=assert(opts.semantic),
-    dispatch=assert(opts.dispatch),settle_result=assert(opts.settle_result),routes={},assemblies={},initial_seq=0}, {__index=M})
+    dispatch=assert(opts.dispatch),settle_result=assert(opts.settle_result),
+    dropped=opts.dropped or function() end,routes={},assemblies={},initial_seq=0}, {__index=M})
 end
 
 M.endpoint = endpoint

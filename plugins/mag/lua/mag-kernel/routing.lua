@@ -1,91 +1,39 @@
--- plugins/mag/lua/mag-kernel/routing.lua — everything between an actor's output and
--- its destination (task: routing, correlation, lazy construction).
+-- plugins/mag/lua/mag-kernel/routing.lua — everything between a node's output
+-- and its destination.
 --
--- Actors are bus-unaware (actor-model.md): the kernel is their entire world.
--- This module is that world's delivery layer. It composes three primitives —
--- the inventory (lifecycle + routes), the firing machine (firing.lua, input
--- contracts), and correlation (correlation.lua, capability request/response)
--- — into the id-signed message flow:
+-- Nodes never see the bus or each other: this module is the delivery layer of
+-- one run. It composes the inventory (lifecycle), the firing machines
+-- (firing.lua, input contracts) and topology (routes and transforms) into the
+-- id-signed value flow:
 --
---   * Id-signed delivery. Every outbound message an instance emits carries its
---     actor id; the kernel routes it by looking up the *sender's*
---     installed top-level typed routes and anonymous transformations.
---   * Firing by input contract. A delivered message feeds the destination's
---     firing machine; single fires per message, union on any, product on a
---     complete sender-bound set (per-slot FIFO). Partial product inputs buffer
---     in the machine's slots — a registered spec accepts messages whether or
---     not its instance exists yet. One assembled activation per complete set
---     reaches the instance.
---   * Lazy construction. The instance is built at the actor's FIRST assembled
---     activation (actor-model.md, Lifecycle): activate calls the injected
---     construct hook, the factory confirms with its `mag.ready` emit (surfaced
---     as `mag.actor_ready` — "began work"), and the activation is delivered
---     immediately after. An actor whose contract is never satisfied never
---     constructs.
---   * Kernel-emitted status types. On an activation's successful completion the
---     kernel emits `mag.Unit` along that actor's `mag.Unit` routes; on a
---     suffered failure, the failure-typed output. A factory never returns
---     these and need not know a dependency edge exists (docs/ir.md, Firing).
---   * Capability correlation. A `capability.invoke` emit goes out on the
---     injected bus with a kernel-minted request id; the matching `tool.result`
---     routes back to the requesting actor as a reply activation.
---   * Kill drops the instance, the firing slots, and any correlations. A kill
---     before construction just drops the spec — no instance exists, so no
---     final kill message is delivered.
+--   * Firing by input contract. A delivered value feeds the destination's
+--     firing machine; one assembled activation per complete input.
+--   * Lazy opening. A node's instance is opened in its work host at the
+--     node's FIRST assembled activation (`mag.actor_ready`, "began work"); an
+--     actor whose contract is never satisfied never opens.
+--   * Kernel-emitted status types. When a node reports success the runtime
+--     emits `mag.Unit` along that node's `mag.Unit` routes; on a failure, the
+--     failure-typed output, or a run failure when nothing routes it.
 --
--- ── the kernel ⇄ factory-instance contract (flagged; primitive tasks build on
---    this) ──────────────────────────────────────────────────────────────────
+-- What a node does happens in its work host (work.lua). Routing hands the host
+-- one activation per firing (`fire`) and gets back `done` messages carrying
+-- the node's outputs, in order, and the status it reported (`on_done`).
 --
--- Kernel → actor: the instance exposes `deliver(activation) -> completion`.
---   activation is one of
---     graph  : { shape = "single"|"union"|"product",
---                messages = { { from, tag, message }, ... } }
---     reply  : { kind = "reply", ref = <opaque>, result = <r>, error = <e> }
---   completion is
---     "ok" | { status = "ok" }              → kernel emits mag.Unit
---     { status = "failed", failure = <tag>, value = <v> } → kernel emits <tag>
---     nil | { status = "pending" }          → deferred (async capability path);
---                                              completion arrives later as a
---                                              mag.complete / mag.failed emit
---
--- Actor → kernel: the instance emits id-signed messages through the emitter
---   this module hands the factory (M:emitter). Reserved kinds are intercepted;
---   everything else is a declared output routed by type:
---     { kind = "mag.ready", from }                          — readiness confirm
---     { kind = "capability.invoke", from, capability, request, ref } — request
---     { kind = "mag.busy", from }                           — start activity
---     { kind = "mag.complete", from }                       — async success
---     { kind = "mag.failed", from, failure, value }         — async failure
---     { kind = "<declared output tag>", from, ... }         — routed output
---
--- The host bus surface does not exist yet: `bus_emit` is dependency-injected
--- (init.lua passes a documented stub; tests pass a capturing sink), so these
--- modules stay pure and unit-testable in a bare Lua VM.
+-- Values may carry opaque tokens from the work host (a discardable tool batch,
+-- a rejectable deferred reply, a feedback hand-off). Routing never interprets
+-- them; it reports a dropped value through `dropped(token, reason)` and a
+-- routed feedback hand-off through `arrival_routed(token)`.
 
 local firing = require("firing")
-local correlation = require("correlation")
 local kinds = require("kinds")
-local tool_protocol = require("nefor.tool_protocol")
-local approval = require("nefor.tool_approval")
 local graph_protocol = require("nefor.graph_protocol")
 local typed_value = require("typed-value")
 local plain_data = require("plain-data")
 
-local model_context = require("libs.model-context")
-
 local M = {}
 M.__index = M
 
--- Reserved emit kinds (namespaced, so they never collide with a factory's
--- fully-qualified declared output tags). The canonical spellings live in
--- kinds.lua; only capability.invoke stays local (a bus-bound request kind, not
--- part of the reserved actor lifecycle vocabulary).
-local READY = kinds.ready
 local UNIT = kinds.Unit
-local CAP_INVOKE = "capability.invoke"
-local BUSY = kinds.busy
-local COMPLETE = kinds.complete
-local FAILED = kinds.failed
 
 local DYNAMIC_LIST = "nefor.dynamic.DynamicList"
 
@@ -106,14 +54,8 @@ function M.new(opts)
   local self = setmetatable({
     inventory = assert(opts.inventory, "routing needs an inventory"),
     registry = assert(opts.registry, "routing needs a registry"),
-    -- Injected host bus seam. Kept pure by injection: init.lua wires a stub
-    -- until the host bus lands; tests pass a capturing sink.
-    bus_emit = opts.bus_emit or noop,
-    -- Authoritative run-context provenance for capability invocations. The
-    -- context owns run/session/scope identity; routing contributes actor and
-    -- the freshly minted capability id without parsing either opaque value.
-    invocation_provenance = opts.invocation_provenance,
-    deferred_replies = {},
+    -- The work host that runs a node: fn(record) -> host (work.lua).
+    host_for = opts.host_for,
     -- Injected lifecycle-event sink (observer.lua's EVENTS set) and per-node
     -- output persistence sink. Both default to no-ops so routing stays pure and
     -- unit-testable; init.lua wires the real emitter and an output-persistence-
@@ -121,10 +63,11 @@ function M.new(opts)
     events = opts.events or noop,
     persist_output = opts.persist_output or noop,
     defer_feedback = opts.defer_feedback,
+    arrival_routed = opts.arrival_routed or noop,
+    dropped = opts.dropped or noop,
     observe_output = opts.observe_output or noop,
     transform_route = opts.transform_route,
     output_port = opts.output_port,
-    record_image_binding = opts.record_image_binding,
     -- Injected clock for the busy-window stamps (mag.actor_idle's busy_ms).
     -- init.lua wires the host's nefor.now_ms; pure unit tests pass a fake or
     -- take the zero default.
@@ -136,17 +79,10 @@ function M.new(opts)
       warn = (log.warn) or noop,
       error = (log.error) or noop,
     },
-    correlation = correlation.new(opts.gen_id),
-    -- Lazy-construction hook: fn(record) -> instance | nil, err. init.lua
-    -- wires registry:construct with the kernel-injected deps; activate calls
-    -- it at an actor's first assembled activation (set_construct).
-    construct = opts.construct,
-    instances = {}, -- id -> instance handle (with :deliver)
     machines = {}, -- id -> { port -> firing machine }
-    ready = {}, -- id -> true once the factory confirmed ready
-    busy = {}, -- id -> busy-since stamp while an activation window is open
-    signaling = {}, -- id -> true while the kill handler is running
-    generations = {}, -- id -> emitter generation currently authorized to speak
+    ready = {}, -- id -> true once the node's instance opened
+    busy = {}, -- id -> busy-since stamp while the node has an open firing
+    open_firings = {}, -- id -> set of firing ids the node has not answered
     dynamic_streams = {}, -- actor -> wire -> ordered DynamicList protocol state
     published_arrivals = {}, -- arrival id -> true once its payload became a bus fact
     type_declarations = {}, -- stable id -> immutable artifact descriptor
@@ -156,33 +92,13 @@ function M.new(opts)
   return self
 end
 
+function M:set_host_for(fn)
+  self.host_for = fn
+end
 
 function M:register_type_declarations(declarations)
   for id, descriptor in pairs(declarations or {}) do
     self.type_declarations[id] = descriptor
-  end
-end
-
--- Register the constructed instance for an id. activate binds through here
--- after the construct hook returns; tests bind stub instances directly.
-function M:bind(id, instance)
-  self.instances[id] = instance
-end
-
--- Register (or replace) the lazy-construction hook after wiring, breaking the
--- construction-order cycle (the hook needs the router's emitter; the router
--- needs the hook).
-function M:set_construct(fn)
-  self.construct = fn
-end
-
--- The outbound sink for one actor id — its entire world for emitting
--- (actor-model.md). Hand this to a factory's construct as `emit`.
-function M:emitter(id)
-  local generation = (self.generations[id] or 0) + 1
-  self.generations[id] = generation
-  return function(message, observation, discard_tool_batch)
-    self:on_emit(id, message, generation, observation, discard_tool_batch)
   end
 end
 
@@ -230,51 +146,22 @@ function M:publish_firing(id, activation)
   })
 end
 
--- Dispatch one emitted, id-signed message. Reserved kinds are intercepted;
--- any other kind is a declared output routed by the sender's routes.
-function M:on_emit(id, message, generation, observation, discard_tool_batch, reject_deferred)
-  message = message or {}
-  local kind = message.kind
+-- A node's `done`: route its outputs in order, then apply its status. A done
+-- from a node the runtime no longer routes is ignored, each part reported.
+function M:on_done(id, done)
   local actor = self.inventory.get(id)
-  local current_generation = self.generations[id]
-  local dead = not actor or actor.state ~= "alive"
-  local signal_bus_envelope = self.signaling[id] and kind ~= READY
-    and kind ~= CAP_INVOKE and kind ~= BUSY and kind ~= COMPLETE and kind ~= FAILED
-  if generation ~= nil
-      and (generation ~= current_generation or (dead and not signal_bus_envelope)) then
-    self.events(graph_protocol.emission_ignored {
-      from = id,
-      message_kind = kind,
-      reason = generation ~= current_generation and "stale_generation" or "actor_dead",
-      generation = generation,
-      current_generation = current_generation,
-    })
+  if not actor or actor.state ~= "alive" then
+    for _, output in ipairs(done.outputs or {}) do
+      self.events(graph_protocol.emission_ignored {
+        from = id, message_kind = output.message and output.message.kind, reason = "actor_dead",
+      })
+      self:drop_tokens(output, "feedback_target_dead")
+    end
     return false
   end
-  if kind == READY then
-    self:on_ready(id)
-  elseif kind == CAP_INVOKE then
-    self:on_capability_invoke(id, message)
-  elseif kind == "capability.cancel" then
-    self:cancel_capabilities(id, message)
-  elseif kind == "mag.idle" then
-    self:apply_completion(id, { status = "idle" })
-  elseif kind == BUSY then
-    self:mark_busy(id)
-  elseif kind == COMPLETE then
-    self:apply_completion(id, { status = "ok" })
-  elseif kind == FAILED then
-    self:apply_completion(id, { status = "failed", failure = message.failure, value = message.value })
-  elseif self.signaling[id] == "kill" then
-    -- Final non-reserved envelopes from the kill handler are capability-bus
-    -- traffic, not declared graph outputs. Bypass route_output while the
-    -- instance remains bound; dispatch_kill removes it only afterward.
-    self.bus_emit(message)
-  else
-    -- A declared output: persist it to the sender's per-node file (the control
-    -- plane reads outputs by path) before routing it downstream. Kernel-
-    -- synthesized status types (mag.Unit / failures) go out via apply_completion,
-    -- not here, so only real actor outputs are persisted.
+  for _, output in ipairs(done.outputs or {}) do
+    local message = output.message or {}
+    local kind = message.kind
     local fields, arrival_error = self:factory_output_fields(id, kind, message)
     if not fields then
       self.log.error(arrival_error)
@@ -285,10 +172,19 @@ function M:on_emit(id, message, generation, observation, discard_tool_batch, rej
       })
       return
     end
-    fields.observation = observation
-    fields.discard_tool_batch = discard_tool_batch
-    self:route_output(id, kind, message, fields, reject_deferred)
+    fields.observation = output.observation
+    fields.discard_tool_batch = output.discard_tool_batch
+    self:route_output(id, kind, message, fields, output.reject_deferred)
   end
+  if done.firing_id ~= nil then self:close_firing(id, done.firing_id) end
+  if done.status ~= nil then
+    self:apply_completion(id, { status = done.status, failure = done.failure, value = done.value })
+  end
+end
+
+function M:drop_tokens(arrival, reason)
+  if arrival.reject_deferred then self.dropped(arrival.reject_deferred) end
+  if arrival.discard_tool_batch then self.dropped(arrival.discard_tool_batch, reason) end
 end
 
 function M:next_arrival_id()
@@ -547,7 +443,7 @@ function M:route_output(sender_id, tag, message, fields, reject_deferred)
   source.reject_deferred = reject_deferred
   source.private_feedback = feedback
   if self.transform_route then self.transform_route(sender_id, tag, source) end
-  if feedback and not feedback.claimed then feedback.fallback() end
+  if feedback then self.arrival_routed(feedback) end
 end
 
 function M:descriptor_for_id(actor_id, type_id)
@@ -571,8 +467,7 @@ function M:deliver(dest_id, arrival)
   assert(typed_value.is_trusted(arrival), "deliver needs a typed arrival")
   local dest = self.inventory.get(dest_id)
   if not dest or dest.state == "dead" then
-    if arrival.reject_deferred then arrival.reject_deferred() end
-    if arrival.discard_tool_batch then arrival.discard_tool_batch("feedback_target_dead") end
+    self:drop_tokens(arrival, "feedback_target_dead")
     self.log.info(string.format("send dropped: target '%s' is dead", tostring(dest_id)))
     return
   end
@@ -650,27 +545,54 @@ function M:activate(id, activation)
   return self:deliver_activation(id, activation)
 end
 
--- Hand one assembled activation to the instance — constructing it first when
--- this is the actor's first activation — and apply its completion. The
--- instance emits its declared outputs synchronously through its emitter (so
--- they are already routed by the time deliver returns); the kernel then emits
--- the reserved status type for the completion (docs/ir.md, Firing).
+-- Hand one assembled activation to the node's work host — opening the node
+-- first when this is its first activation. The host answers with `done`
+-- messages (on_done), synchronously or later.
 function M:deliver_activation(id, activation)
-  local instance = self.instances[id] or self:construct_instance(id)
-  if not instance or type(instance.deliver) ~= "function" then
-    self.log.warn(string.format("actor '%s' has no deliver entry point", tostring(id)))
-    return
+  local record = self.inventory.get(id)
+  if not record or record.state ~= "alive" then return end
+  local host = self.host_for(record)
+  if not self.ready[id] then
+    local opened, err = host:open(record)
+    if not opened then
+      local detail = string.format("construct failed for '%s' (factory '%s'): %s",
+        tostring(id), tostring(record.factory), tostring(err))
+      self.log.error(detail)
+      self.events(graph_protocol.run_failed { from = id, failure = "construct", error = detail })
+      return
+    end
+    self.ready[id] = true
+    self.events(graph_protocol.actor_ready { id = id })
   end
   self:publish_firing(id, activation)
-  self:mark_busy(id)
-  local completion = instance.deliver(activation)
-  self:apply_completion(id, completion)
+  self:open_firing(id, activation.firing_id)
+  host:fire(id, activation)
   return true
 end
 
--- Open the actor's busy window (mag.actor_busy — see the activity-event
--- comment at the top). Activation delivery and actor-reported activity reuse
--- the open window, keeping busy/idle alternation strict per actor.
+-- A node is busy while it has a firing it has not answered. The first open
+-- firing opens the busy window (mag.actor_busy); answering the last one
+-- closes it (mag.actor_idle, carrying the window's busy_ms).
+function M:open_firing(id, firing_id)
+  local open = self.open_firings[id]
+  if open == nil then
+    open = {}
+    self.open_firings[id] = open
+  end
+  open[firing_id] = true
+  self:mark_busy(id)
+end
+
+function M:close_firing(id, firing_id)
+  local open = self.open_firings[id]
+  if not open or not open[firing_id] then return end
+  open[firing_id] = nil
+  if next(open) == nil then
+    self.open_firings[id] = nil
+    self:mark_idle(id)
+  end
+end
+
 function M:mark_busy(id)
   if self.busy[id] then
     return
@@ -679,9 +601,6 @@ function M:mark_busy(id)
   self.events(graph_protocol.actor_busy { id = id })
 end
 
--- Settle the actor's busy window (mag.actor_idle, carrying the window's
--- busy_ms). A settle with no open window — e.g. a port-bypass delivery that
--- never went through activate — is a no-op, keeping the alternation strict.
 function M:mark_idle(id)
   local since = self.busy[id]
   if since == nil then
@@ -689,33 +608,6 @@ function M:mark_idle(id)
   end
   self.busy[id] = nil
   self.events(graph_protocol.actor_idle { id = id, busy_ms = self.now_ms() - since })
-end
-
--- Construct the instance for a registered spec via the injected hook — the
--- lazy-construction point, reached exactly at the actor's first satisfied
--- input contract. The factory confirms with its `mag.ready` emit DURING the
--- hook (on_emit → on_ready → the `mag.actor_ready` event), so ready precedes
--- the first delivery. A construct failure must not strand the run — with no
--- readiness deadline, nothing else would ever surface it — so it escalates to
--- the control plane as `mag.run_failed` and the host fails the run.
-function M:construct_instance(id)
-  if not self.construct then
-    return nil
-  end
-  local record = self.inventory.get(id)
-  if not record or record.state ~= "alive" then
-    return nil
-  end
-  local instance, err = self.construct(record)
-  if err or not instance then
-    local detail = string.format("construct failed for '%s' (factory '%s'): %s",
-      tostring(id), tostring(record.factory), tostring(err))
-    self.log.error(detail)
-    self.events(graph_protocol.run_failed { from = id, failure = "construct", error = detail })
-    return nil
-  end
-  self:bind(id, instance)
-  return instance
 end
 
 -- Emit the kernel-synthesized status type for a completion. Successful
@@ -735,17 +627,11 @@ function M:apply_completion(id, completion)
   if completion == "ok" then
     completion = { status = "ok" }
   end
-  -- Any real settle — ok or failed, routed or escalated — closes the busy
-  -- window BEFORE the status type routes downstream, so the wire reads
-  -- idle(this actor) → busy(dependent) in delivery order.
-  if completion.status == "idle" then
-    -- A synchronous control input acknowledged without completing a turn.
-    self:mark_idle(id)
-  elseif completion.status == "ok" then
-    self:mark_idle(id)
+  -- The answered firing already closed its busy window (on_done), so the wire
+  -- reads idle(this actor) → busy(dependent) in delivery order.
+  if completion.status == "ok" then
     self:route_output(id, UNIT, { kind = UNIT, from = id })
   elseif completion.status == "failed" and completion.failure then
-    self:mark_idle(id)
     local routed = self.output_port and self.output_port(id, completion.failure)
     if routed then
       self:route_output(id, completion.failure, { kind = completion.failure, from = id, value = completion.value })
@@ -768,282 +654,27 @@ function M:apply_completion(id, completion)
   end
 end
 
--- An actor's request to a capability plugin. Mint a tracked request id, record
--- the requester (+ its opaque ref), and put a tool.invoke-shaped envelope on
--- the injected bus — request/response correlation as one kernel concern
--- (correlation.lua). `from` stamps the
--- emitting actor's plain address onto the outbound envelope (observability:
--- consumers see WHICH actor is invoking without parsing the scoped
--- correlation id; the run is already identifiable via that id / the run
--- context).
-function M:on_capability_invoke(id, message)
-  local request_id = self.correlation:open(id, message.ref)
-  local tracked = self.correlation:peek(request_id)
-  tracked.cancel_group = message.cancel_group
-  local actor = self.inventory.get(id)
-  if actor and (actor.factory == "nefor.factory.run-tool" or actor.factory == "run-tool")
-      and message.capability == "write_file" and message.tool_slot then
-    tracked.prepared_write_slot = true
-  end
-  local invocation = nil
-  if type(self.invocation_provenance) == "function" then
-    invocation = self.invocation_provenance(id, request_id, message)
-    -- Use the emitting instance's installed declaration, not a policy or
-    -- actor name carried in the message or its tool arguments.
-    if invocation and actor and (actor.factory == "nefor.factory.run-tool" or actor.factory == "run-tool") and actor.params then
-      invocation.creator_policy = approval.from_mag(actor.params.tool_approval_policy)
-    end
-  end
-  -- Bind the image occurrence to the provider call before any reply or fact append.
-  if invocation and message.capability == "read_image" and type(tracked.ref) == "table"
-      and type(tracked.ref.call_id) == "string" and tracked.ref.call_id ~= "" then
-    invocation.tool_call_id = tracked.ref.call_id
-    tracked.image_binding = { capability_id = request_id, tool_call_id = tracked.ref.call_id }
-  end
-  if invocation and message.deferred_output then
-    local record = self.inventory.get(id)
-    for _, endpoint in ipairs(record.outputs) do
-      if endpoint.wire == message.deferred_output then
-        local entry = self.correlation:peek(request_id)
-        entry.deferred_output = endpoint
-        entry.deferred_metadata = plain_data.copy(message.control_metadata)
-        invocation.deferred_reply = true
-        break
-      end
-    end
-    assert(invocation.deferred_reply, "deferred reply requires a declared output")
-  end
-  if invocation and message.tool_slot then
-    invocation.tool_slot = plain_data.copy(message.tool_slot)
-  end
-  self.bus_emit(tool_protocol.invoke {
-    class = message.class,
-    id = request_id,
-    from = id,
-    name = message.capability,
-    args = message.request,
-    invocation = invocation,
-  })
-end
-
--- The host calls this when a correlated bus response (tool.result-shaped:
--- { id, result | error }) arrives. The reply routes back to the requesting
--- actor as a reply activation. Returns true when the correlation was OURS
--- (open in this router) — even when the reply then drops on a dead requester
--- — so a multi-run host can dispatch a response across run contexts and stop
--- at the owner. An unknown id is not ours: returns false, ignored.
-function M:bus_observation(response)
-  response = response or {}
-  local entry = self.correlation:peek(response.id)
-  if not entry then return false end
-  local instance = self.instances[entry.requester]
-  if instance and type(instance.handle_observation) == "function" then
-    instance.handle_observation(response)
-  end
-  return true
-end
-
--- Trusted host call only. Do not deliver a reply, settle the firing, or
--- run queued graph operations. The returned event is the ordinary MAG
--- diagnostic, not a new stream or a conversation continuation fact.
-function M:record_prepared_write(id, output)
-  local entry = self.correlation:peek(id)
-  if not entry or not entry.prepared_write_slot or entry.deferred_output then return nil end
-  local dest = self.inventory.get(entry.requester)
-  local instance = self.instances[entry.requester]
-  if not dest or dest.state ~= "alive" or not instance or not instance.record_prepared_write then return nil end
-  self.correlation:close(id)
-  return instance.record_prepared_write(entry.ref, output)
-end
-
-function M:bus_response(response)
-
-  response = response or {}
-  local entry = self.correlation:close(response.id)
-  if not entry then
-    return false
-  end
-  local dest = self.inventory.get(entry.requester)
-  if not dest or dest.state == "dead" then
-    if entry.early_reply then self:deferred_receipt(entry.early_reply, false) end
-    self.log.info(string.format("capability reply dropped: requester '%s' is dead", tostring(entry.requester)))
-    return true
-  end
-  local instance = self.instances[entry.requester]
-  if not instance or type(instance.deliver) ~= "function" then
-    return true
-  end
-  if self.record_image_binding and entry.image_binding and not response.error
-      and model_context.is_image_reference(response.result) then
-    self.record_image_binding(response.result.occurrence, entry.image_binding)
-  end
-  local completion = instance.deliver({
-    kind = "reply",
-    ref = entry.ref,
-    result = response.result,
-    output_path = response.output_path,
-    full_tool_output_path = response.full_tool_output_path,
-    error = response.error,
-    completion_delivery = response.completion_delivery,
-    synthetic_interrupt = response.synthetic_interrupt,
-  })
-  self:apply_completion(entry.requester, completion)
-  if entry.deferred_output and response.completion_delivery == "async" and not response.error then
-    self.deferred_replies[response.id] = entry
-    if entry.early_reply then self:bus_deferred_reply(entry.early_reply) end
-  elseif entry.early_reply then
-    self:deferred_receipt(entry.early_reply, false)
-  end
-  return true
-end
-
--- A deferred reply is a separate occurrence, never a second firing settlement.
--- Its output and descriptor were chosen when the original invocation left.
-function M:deferred_receipt(reply, accepted)
-  if reply.disposition == "deliver" then
-    self.bus_emit(graph_protocol.deferred_reply_received { id = reply.id, accepted = accepted })
-  end
-end
-
-function M:bus_deferred_reply(reply)
-  local entry = self.deferred_replies[reply.id]
-  if not entry then
-    -- The normal reply travels through the gate, so the terminal notice can
-    -- overtake it. Nothing is released until the gate returns an async ack.
-    local pending = self.correlation:peek(reply.id)
-    if not pending or not pending.deferred_output then return false end
-    if not pending.early_reply then pending.early_reply = reply end
-    return true
-  end
-  self.deferred_replies[reply.id] = nil
-  if reply.disposition == "discard" then return true end
-  local dest = self.inventory.get(entry.requester)
-  local endpoint = entry.deferred_output
-  local accepted = dest ~= nil and dest.state == "alive" and reply.disposition == "deliver"
-    and nefor.semantic_type.validate_value(endpoint.type, reply.value).ok == true
-  if accepted then
-    -- The routed inbox can reject an occurrence even while its actor is alive.
-    self:on_emit(entry.requester, {kind=endpoint.wire, from=entry.requester, value=reply.value,
-      control_metadata=entry.deferred_metadata}, nil, nil, nil, function() accepted = false end)
-  end
-  self:deferred_receipt(reply, accepted)
-  return true
-end
-
--- Cancellation is requested by an actor, never inferred from an input.
--- An opaque group links a tool batch to just the correlations it opened.
-function M:cancel_capabilities(id, message)
-  if message.ref then
-    local request_id = self.correlation:request_id(id, message.ref)
-        if request_id then
-      self.bus_emit(tool_protocol.cancel { id = request_id })
-      self:bus_response({ id = request_id, error = message.reason, synthetic_interrupt = true })
-    end
-    return
-  end
-  if not message.group then return end
-  local ids = {}
-  for _, request_id in ipairs(self.correlation:pending_ids()) do
-    if self.correlation:peek(request_id).cancel_group == message.group then
-      ids[#ids + 1] = request_id
-    end
-  end
-  for _, request_id in ipairs(ids) do self.bus_emit(tool_protocol.cancel { id = request_id }) end
-  for _, request_id in ipairs(ids) do
-    self:bus_response({ id = request_id, error = message.reason, synthetic_interrupt = true })
-  end
-end
-
--- GRACEFUL interrupt of this run's in-flight work (NOT a kill). For every OPEN
--- capability correlation in this run:
---   1. emit a `tool.cancel` per correlation. Real termination first.
---   2. settle the correlation by delivering a synthesized FAILED reply
---      ("interrupted by user") through the EXISTING reply path (bus_response —
---      close + reply activation). The failure lands on the emitting actor's
---      pending completion in THIS run. The receiving actor decides how to
---      settle its own work; an authored model records interrupted feedback
---      without opening another provider round. The run context stays alive.
--- Ids are snapshotted before settling so work opened by a reply handler is
--- not part of this interrupt. Returns the number of correlations settled.
-function M:interrupt(failure)
-  self.deferred_replies = {}
-  failure = failure or "interrupted by user"
-  local ids = self.correlation:pending_ids()
-  -- Phase 1: real termination requests for every open correlation.
-  for _, request_id in ipairs(ids) do
-    self.bus_emit(tool_protocol.cancel { id = request_id })
-  end
-  -- Phase 2: synthetic failed settle, reusing the reply-delivery path.
-  local settled = 0
-  for _, request_id in ipairs(ids) do
-    if self:bus_response({ id = request_id, error = failure, synthetic_interrupt = true }) then
-      settled = settled + 1
-    end
-  end
-  return settled
-end
-
--- The factory confirmed the id is ready (actor-model.md, Lifecycle). With
--- lazy construction this fires inside construct_instance, at the actor's
--- first activation — ready now MEANS "began work". Surface it as a lifecycle
--- event ahead of the first delivery.
-function M:on_ready(id)
-  if self.ready[id] then
-    return
-  end
-  self.ready[id] = true
-  self.events(graph_protocol.actor_ready { id = id })
-end
-
--- Read-only readiness probe: has this id constructed and confirmed? True only
--- for actors that began work (fired at least once).
+-- Read-only readiness probe: has this id opened? True only for actors that
+-- began work (fired at least once).
 function M:is_ready(id)
   return self.ready[id] == true
 end
 
--- Cancel every open capability owned by a dying actor, then let its instance
--- clear local state. Correlation owns generated request ids; factories retain
--- only opaque refs and never emit provider/tool cancellation wires.
-function M:dispatch_kill(id)
-  local requests = self.correlation:take_requester(id)
-  for _, request in ipairs(requests) do
-    self.bus_emit(tool_protocol.cancel { id = request.id })
-    if request.entry.early_reply then self:deferred_receipt(request.entry.early_reply, false) end
-  end
-
-  local instance = self.instances[id]
-  if not instance or type(instance.handle_kill) ~= "function" then
-    return #requests > 0
-  end
-  self.signaling[id] = "kill"
-  instance.handle_kill()
-  self.signaling[id] = nil
-  return true
+-- The node left the graph: its work host settles and forgets it, then routing
+-- drops its firing state.
+function M:kill(id)
+  local record = self.inventory.get(id)
+  if record and self.ready[id] then self.host_for(record):kill(id) end
+  self:forget(id)
 end
 
--- Queue a user message at an LLM actor's transcript boundary. The factory
--- owns when it is safe to append it: after the current provider exchange and
--- any tool results, immediately before the next provider request.
-function M:steer(id, message)
-  local instance = self.instances[id]
-  if not instance or type(instance.handle_steer) ~= "function" then
-    return false
-  end
-  return instance.handle_steer(message) == true
-end
-
--- Drop all local routing state for a killed id. Capability ownership is
--- consumed and cancelled by dispatch_kill before this removal step.
+-- Drop all local routing state for a killed id.
 function M:forget(id)
-  for request_id, entry in pairs(self.deferred_replies) do
-    if entry.requester == id then self.deferred_replies[request_id] = nil end
-  end
   self.machines[id] = nil
   self.dynamic_streams[id] = nil
   self.ready[id] = nil
   self.busy[id] = nil
-  self.instances[id] = nil
-  self.signaling[id] = nil
+  self.open_firings[id] = nil
 end
 
 return M

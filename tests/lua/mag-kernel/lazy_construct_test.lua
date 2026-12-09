@@ -69,7 +69,7 @@ local function harness(factories)
 
   local topo
   local router = routing.new({
-    inventory=inv,registry=reg,log=log,bus_emit=function() end,
+    inventory=inv,registry=reg,log=log,
     events=function(e) events[#events + 1] = e end,
     transform_route=function(sender, wire, arrival) topo:route(sender, wire, arrival) end,
     output_port=function(id, wire) return topo:output_port(id, wire) end,
@@ -79,10 +79,19 @@ local function harness(factories)
     dispatch=function(_, id, _, arrival) router:deliver(id, arrival) end,
     settle_result=function() return true end,
   })
-  inv.set_on_kill(function(id) router:dispatch_kill(id); router:forget(id) end)
-  router:set_construct(function(record)
-    return reg:construct(record.factory, record.id, record.params, router:emitter(record.id), {})
-  end)
+  local work = require("work").new({
+    construct = function(record, emit) return reg:construct(record.factory, record.id, record.params, emit, {}) end,
+    done = function(id, done) router:on_done(id, done) end,
+    bus = function() end,
+    observe = function(e) events[#events + 1] = e end,
+    live = function(id)
+      local record = inv.get(id)
+      return record ~= nil and record.state == "alive"
+    end,
+    gen_id = nil,
+  })
+  router:set_host_for(function() return work end)
+  inv.set_on_kill(function(id) router:kill(id) end)
   local obs = observer.new({inventory=inv,emit_event=function(e) events[#events + 1] = e end})
 
   local function apply(mod)

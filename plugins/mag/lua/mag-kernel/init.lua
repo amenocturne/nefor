@@ -34,6 +34,7 @@ local compaction_policy = require("nefor.compaction_policy")
 local inventory = require("inventory")
 local Registry = require("registry")
 local routing = require("routing")
+local Work = require("work")
 local observer = require("observer")
 local plain_data = require("plain-data")
 local operations = require("operations")
@@ -368,7 +369,6 @@ local function new_run_context(meta)
   end
   -- The sole terminal linearization point. Persistence and completion become
   -- visible together, and the accepted value remains latched after host take.
-  local image_bindings = {}
   local function publish_completion(settlement)
     local artifact = settlement.artifact()
     local path = artifact and artifact.output_path or nil
@@ -376,7 +376,7 @@ local function new_run_context(meta)
       output_path = path,
       persisted = path ~= nil,
       result = settlement.result,
-      image_references = run_result.references(settlement.result, image_bindings),
+      image_references = run_result.references(settlement.result, ctx.work.image_bindings),
     }
     settlement.completion = completion
     ctx.terminal_settlement = settlement
@@ -565,41 +565,45 @@ local function new_run_context(meta)
     end, transformed.observation)
   end
 
+  local function invocation_provenance(actor_id, capability_id, request)
+    local provenance = {
+      session_id = ctx.session_id,
+      run_id = ctx.run_id,
+      run_scope = ctx.scope,
+      actor_id = actor_id,
+      model_actor_id = ctx.conversation_peers[actor_id] or actor_id,
+      capability_id = capability_id,
+      principal = ctx.principal,
+      conversation_id = ctx.actor_conversations[actor_id],
+      root_conversation_id = ctx.conversation_id,
+    }
+    if type(request) == "table" then
+      provenance.turn_id = request.turn_id
+      if type(request.conversation_id) == "string" and request.conversation_id ~= "" then
+        provenance.conversation_id = request.conversation_id
+      end
+      if type(request.provider) == "string" and request.provider ~= "" then
+        provenance.provider = request.provider
+      end
+      if type(request.model) == "string" and request.model ~= "" then
+        provenance.model = request.model
+      end
+    end
+    return provenance
+  end
+
   router = routing.new({
     inventory = inv,
     registry = registry,
     log = log,
-    bus_emit = bus_emit,
-    invocation_provenance = function(actor_id, capability_id, request)
-      local provenance = {
-        session_id = ctx.session_id,
-        run_id = ctx.run_id,
-        run_scope = ctx.scope,
-        actor_id = actor_id,
-        model_actor_id = ctx.conversation_peers[actor_id] or actor_id,
-        capability_id = capability_id,
-        principal = ctx.principal,
-        conversation_id = ctx.actor_conversations[actor_id],
-        root_conversation_id = ctx.conversation_id,
-      }
-      if type(request) == "table" then
-        provenance.turn_id = request.turn_id
-        if type(request.conversation_id) == "string" and request.conversation_id ~= "" then
-          provenance.conversation_id = request.conversation_id
-        end
-        if type(request.provider) == "string" and request.provider ~= "" then
-          provenance.provider = request.provider
-        end
-        if type(request.model) == "string" and request.model ~= "" then
-          provenance.model = request.model
-        end
-      end
-      return provenance
-    end,
-    record_image_binding = function(occurrence, binding) image_bindings[occurrence] = binding end,
     events = emit_event,
+    dropped = function(token, ...) ctx.work:dropped(token, ...) end,
+    arrival_routed = function(token) ctx.work:arrival_routed(token) end,
     persist_output = persist_output,
-    defer_feedback = defer_feedback,
+    defer_feedback = function(...)
+      local handoff = defer_feedback(...)
+      return handoff and ctx.work:token(handoff) or nil
+    end,
     settle_result = function(actor, result, persisted_result)
       local record = inv.get(actor)
       local input = record and record.input
@@ -642,10 +646,7 @@ local function new_run_context(meta)
     -- nil-safe: routing falls back to a zero clock where the host surface
     -- lacks now_ms (the bare-VM test stub).
     now_ms = nefor.now_ms,
-    gen_id = function()
-      cap_seq = cap_seq + 1
-      return scope .. "/cap-" .. tostring(cap_seq)
-    end,
+    host_for = function() return ctx.work end,
   })
 
   topo = Topology.new({
@@ -653,29 +654,25 @@ local function new_run_context(meta)
     semantic = assert(nefor.semantic_type),
     dispatch = function(_, id, _, arrival) router:deliver(id, arrival) end,
     settle_result = settle_result,
+    dropped = function(token, ...) ctx.work:dropped(token, ...) end,
   })
 
   ctx.bootstrap_result = function() topo:bootstrap_result(settle_synthetic_result) end
 
   -- Break the construction-order cycle (the hooks need the router, which needs
-  -- the inventory): the kill hook first hands the dying instance its final kill
-  -- message (dispatch_kill runs handle_kill; its abort envelopes take the
-  -- raw-emit path to the bus) and THEN drops the router's firing slots +
-  -- correlations (forget). The order is load-bearing — emit-before-forget — so
-  -- a dying actor's provider-cancel reaches the bus while it is still bound. A
-  -- kill before construction finds no instance: the spec drops, no courtesy
-  -- delivery. The deliver hook routes live-target sends into routing's firing
-  -- machines.
+  -- the inventory): a kill first lets the work host settle the dying node (its
+  -- capability cancellations and kill-handler envelopes reach the bus while it
+  -- is still known) and then drops the router's firing slots. A kill before the
+  -- node opened has nothing to settle: the spec just drops.
   inv.set_on_kill(function(id)
-    router:dispatch_kill(id)
+    router:kill(id)
     if ctx.compaction then ctx.compaction.detach_owner(id) end
-    router:forget(id)
   end)
 
-  -- Lazy-construction hook (routing.lua construct_instance): builds the
-  -- instance via the registry at the actor's FIRST satisfied input contract —
-  -- never at apply. `deps` carries kernel-injected capabilities
-  -- (actor-model.md). A failure return escalates inside routing (mag.run_failed).
+  -- Construction (work.lua open): builds the instance via the registry at the
+  -- actor's FIRST satisfied input contract — never at apply. `deps` carries
+  -- kernel-injected capabilities (actor-model.md). A failure return escalates
+  -- inside routing (mag.run_failed).
   ctx.compaction = compaction_broker.new({
     scope = ctx.scope,
     observer_failed = function() log.warn("private feedback receipt observer failed") end,
@@ -692,10 +689,9 @@ local function new_run_context(meta)
       local record = inv.get(id)
       return record ~= nil and record.state ~= "dead"
     end,
-    complete = function(id, completion) router:apply_completion(id, completion) end,
+    complete = function(id, completion) ctx.work:complete(id, completion) end,
   })
-  router:set_construct(function(record)
-    local emit = router:emitter(record.id)
+  local function construct(record, emit)
     local actor_params = record.params or {}
     if has_model_context(record.factory) then
       local effective = {}
@@ -820,7 +816,23 @@ local function new_run_context(meta)
       end
     end
     return registry:construct(record.factory, record.id, actor_params, emit, deps)
-  end)
+  end
+  ctx.work = Work.new({
+    construct = construct,
+    done = function(id, done) router:on_done(id, done) end,
+    bus = bus_emit,
+    observe = emit_event,
+    live = function(id)
+      local record = inv.get(id)
+      return record ~= nil and record.state == "alive"
+    end,
+    invocation_provenance = invocation_provenance,
+    gen_id = function()
+      cap_seq = cap_seq + 1
+      return scope .. "/cap-" .. tostring(cap_seq)
+    end,
+    log = log,
+  })
 
   -- Observability: the observer wraps apply, deriving lifecycle events from the
   -- fold boundary (observer.lua). The inventory itself stays pure; this is the
@@ -1223,7 +1235,7 @@ return {
   steer_run = function(run_id, id, message)
     local ctx = runs[run_id]
     if not ctx then return false end
-    return ctx.router:steer(id, message)
+    return ctx.work:signal(id, "steer", message)
   end,
 
   resume_actor = function(run_id, id, message)
@@ -1256,7 +1268,7 @@ return {
       return { ok = false, error = err }
     end
     ctx.compaction.interrupt(failure)
-    local settled = ctx.router:interrupt(failure)
+    local settled = ctx.work:interrupt(failure)
     ctx.drain_topology(); ctx.drain_operations(); ctx.drain_topology()
     -- Observable interrupt marker for the panel/transcript (run_id-stamped by
     -- the sink). Not a kill: no actor_killed, the run continues.
@@ -1374,7 +1386,7 @@ return {
 
   bus_observation = function(observation)
     for run_id, ctx in pairs(runs) do
-      if ctx.router:bus_observation(observation) then return run_id end
+      if ctx.work:bus_observation(observation) then return run_id end
     end
     return nil
   end,
@@ -1387,7 +1399,7 @@ return {
   -- to settle exactly the run the response advanced.
   bus_response = function(response)
     for run_id, ctx in pairs(runs) do
-      if ctx.router:bus_response(response) then
+      if ctx.work:bus_response(response) then
         ctx.drain_topology(); ctx.drain_operations(); ctx.drain_topology()
         return run_id
       end
@@ -1397,7 +1409,7 @@ return {
 
   record_prepared_write = function(id, output)
     for _, ctx in pairs(runs) do
-      local event = ctx.router:record_prepared_write(id, output)
+      local event = ctx.work:record_prepared_write(id, output)
       if event then return ctx.stamp_event(event) end
     end
     return nil
@@ -1405,7 +1417,7 @@ return {
 
   bus_deferred_reply = function(reply)
     for run_id, ctx in pairs(runs) do
-      if ctx.router:bus_deferred_reply(reply) then
+      if ctx.work:bus_deferred_reply(reply) then
         ctx.drain_topology(); ctx.drain_operations(); ctx.drain_topology()
         return run_id
       end
