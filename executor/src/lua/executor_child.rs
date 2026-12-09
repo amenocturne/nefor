@@ -1,4 +1,4 @@
-//! Take the private protocol endpoint before running an owned Lua config.
+//! Take the private bus endpoint before running the Lua config.
 
 use std::{
     fs::File,
@@ -8,43 +8,13 @@ use std::{
     path::PathBuf,
 };
 
-use super::executor::{self, ExecutorConfig, LuaExecutorEnd};
+use super::executor::{self, ExecutorConfig};
 
-#[derive(Debug, thiserror::Error)]
-pub enum ChildError {
-    #[error("taking owned executor protocol: {0}")]
-    Protocol(#[from] io::Error),
-    #[error("running executor config: {0}")]
-    Lua(#[from] mlua::Error),
-}
-
-/// One-shot child entry, called before reading stdin or launching any native
-/// process. The caller must exit the child after observing this result. EOF
-/// here is a transport observation, not proof the broker selected shutdown.
-pub async fn run(
-    init: PathBuf,
-    argv: Vec<String>,
-    config: ExecutorConfig,
-) -> Result<LuaExecutorEnd, ChildError> {
-    run_with_lua(init, argv, config, mlua::Lua::new, false).await
-}
-
-/// Standalone composition entry with the same standard libraries as the public host.
 pub async fn run_composition(
     init: PathBuf,
     argv: Vec<String>,
     config: ExecutorConfig,
-) -> Result<LuaExecutorEnd, ChildError> {
-    run_with_lua(init, argv, config, super::vm::new_composition_lua, true).await
-}
-
-async fn run_with_lua(
-    init: PathBuf,
-    argv: Vec<String>,
-    config: ExecutorConfig,
-    new_lua: fn() -> mlua::Lua,
-    private_sessions_role: bool,
-) -> Result<LuaExecutorEnd, ChildError> {
+) -> anyhow::Result<()> {
     let stdin = io::stdin();
     let endpoint = UnixStream::from(stdin.as_fd().try_clone_to_owned()?);
     if !endpoint.peer_addr()?.is_unnamed() || !endpoint.local_addr()?.is_unnamed() {
@@ -80,14 +50,5 @@ async fn run_with_lua(
     if unsafe { libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO) } == -1 {
         return Err(io::Error::last_os_error().into());
     }
-    Ok(executor::run_config_with_lua(
-        Box::pin(reader),
-        Box::pin(writer),
-        init,
-        argv,
-        config,
-        new_lua,
-        private_sessions_role,
-    )
-    .await?)
+    executor::run_config(Box::pin(reader), Box::pin(writer), init, argv, config).await
 }

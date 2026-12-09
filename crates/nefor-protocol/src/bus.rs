@@ -10,6 +10,43 @@ use crate::{event_log::LogEntry, PluginName};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum BusCommand {
+    /// Exit the engine with this status, without a receipt.
+    Exit {
+        /// Engine process exit code.
+        code: i32,
+    },
+    /// Start a command and observe its stdout, wait and transport faults.
+    Spawn {
+        /// Correlation ID for this operation.
+        request_id: NonZeroU64,
+        /// Name of the process.
+        peer: PluginName,
+        /// Executable followed by its arguments.
+        command: Vec<String>,
+        /// Whether to assign terminal foreground authority.
+        foreground: bool,
+    },
+    /// Queue opaque lines on a peer's stdin.
+    Deliver {
+        /// Correlation ID for this operation.
+        request_id: NonZeroU64,
+        /// Name of the process.
+        peer: PluginName,
+        /// Lines, without newline delimiters.
+        lines: Vec<String>,
+    },
+    /// Queue EOF after already-queued lines.
+    CloseInput {
+        /// Correlation ID for this operation.
+        request_id: NonZeroU64,
+        /// Name of the process.
+        peer: PluginName,
+    },
+    /// List current process names.
+    Peers {
+        /// Correlation ID echoed by the broker.
+        request_id: NonZeroU64,
+    },
     /// Append the entire batch at consecutive positions.
     Publish {
         /// Correlation ID echoed by the broker.
@@ -31,6 +68,20 @@ pub enum BusCommand {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum BusFrame {
+    /// Result of a process operation, not a delivery or persistence guarantee.
+    ProcessResult {
+        /// Correlation ID for this operation.
+        request_id: NonZeroU64,
+        /// Error when the operation could not be completed.
+        error: Option<String>,
+    },
+    /// Names of currently connected processes.
+    Peers {
+        /// Correlation ID for this operation.
+        request_id: NonZeroU64,
+        /// Names of processes with open input.
+        peers: Vec<PluginName>,
+    },
     /// An owner-only notification interleaved with entries of the same read.
     Observation {
         /// Log tail at observation admission, not a row position.

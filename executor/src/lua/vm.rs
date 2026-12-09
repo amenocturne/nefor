@@ -108,7 +108,7 @@ impl LuaHost {
         let subscriptions: SharedSubscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));
         let cooperative_tasks = Arc::new(Mutex::new(VecDeque::new()));
         let (runtime_callback_tx, runtime_callback_rx) = tokio::sync::mpsc::unbounded_channel();
-        let runtime_processes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let runtime_processes = bindings::process::RuntimeProcessRegistry::default();
         let install = || {
             let nefor = install_nefor_surface(
                 &lua,

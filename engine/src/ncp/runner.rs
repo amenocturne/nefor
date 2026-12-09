@@ -7,7 +7,6 @@
 use std::process::Stdio;
 
 use tokio::process::Command;
-use tokio::sync::oneshot;
 
 use crate::ncp::error::BrokerError;
 use crate::ncp::transport::{BoxedReader, BoxedStderr, BoxedWriter, ExitOutcome, Transport};
@@ -20,13 +19,13 @@ pub fn spawn_plugin(spec: &PluginSpec) -> Result<Transport, BrokerError> {
     spawn(spec, ExecutorIo::ProtocolStdio)
 }
 
-pub(super) enum ExecutorIo {
+pub(crate) enum ExecutorIo {
     ProtocolStdio,
     #[cfg(unix)]
     InheritOutput,
 }
 
-pub(super) fn spawn(spec: &PluginSpec, io: ExecutorIo) -> Result<Transport, BrokerError> {
+pub(crate) fn spawn(spec: &PluginSpec, io: ExecutorIo) -> Result<Transport, BrokerError> {
     let command = &spec.command;
     let (binary, args) = command.split_first().ok_or_else(|| BrokerError::Spawn {
         name: spec.name.as_str().to_owned(),
@@ -40,7 +39,7 @@ pub(super) fn spawn(spec: &PluginSpec, io: ExecutorIo) -> Result<Transport, Brok
         command: command.to_vec(),
         source,
     };
-    cmd.args(args).kill_on_drop(true);
+    cmd.args(args);
     #[cfg(unix)]
     let endpoint = match io {
         ExecutorIo::ProtocolStdio => None,
@@ -92,18 +91,9 @@ pub(super) fn spawn(spec: &PluginSpec, io: ExecutorIo) -> Result<Transport, Brok
     #[cfg(not(unix))]
     let (reader, writer, stderr) = stdio(&mut child)?;
 
-    let process_group = child.id();
     let plugin_name = spec.name.clone();
-    let (terminate, terminate_rx) = oneshot::channel();
     let exit = Box::pin(async move {
-        let waited = tokio::select! {
-            status = child.wait() => status,
-            _ = terminate_rx => {
-                terminate_process_tree(&mut child, process_group);
-                child.wait().await
-            }
-        };
-        terminate_descendants(process_group);
+        let waited = child.wait().await;
         restore_terminal_foreground(&mut foreground_terminal, &plugin_name);
         match waited {
             Ok(status) if status.success() => ExitOutcome::CleanExit,
@@ -118,7 +108,6 @@ pub(super) fn spawn(spec: &PluginSpec, io: ExecutorIo) -> Result<Transport, Brok
         reader,
         writer,
         stderr,
-        terminate: Some(terminate),
         exit: Some(exit),
     })
 }
@@ -248,28 +237,6 @@ fn set_terminal_foreground(fd: std::os::fd::RawFd, group: libc::pid_t) -> std::i
     }
 }
 
-fn terminate_process_tree(child: &mut tokio::process::Child, process_group: Option<u32>) {
-    if terminate_descendants(process_group) {
-        return;
-    }
-    let _ = child.start_kill();
-}
-
-fn terminate_descendants(process_group: Option<u32>) -> bool {
-    #[cfg(unix)]
-    if let Some(process_group) = process_group {
-        // Each engine-owned plugin is the leader of its own group, so this
-        // includes helper descendants the plugin did not reap itself.
-        unsafe {
-            libc::killpg(process_group as libc::pid_t, libc::SIGKILL);
-        }
-        return true;
-    }
-    #[cfg(not(unix))]
-    let _ = process_group;
-    false
-}
-
 fn exit_outcome(status: std::process::ExitStatus) -> ExitOutcome {
     if let Some(code) = status.code() {
         return ExitOutcome::ExitCode(code);
@@ -308,7 +275,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn foreground_terminal_is_restored_after_process_completion_and_spawn_failure() {
-        for case in ["natural", "forced", "spawn-failure"] {
+        for case in ["natural", "spawn-failure"] {
             run_terminal_process_case(case);
         }
     }
@@ -400,8 +367,6 @@ mod tests {
     #[test]
     fn terminal_process_helper() {
         use std::os::fd::AsRawFd as _;
-        use std::time::{Duration, Instant};
-
         let Ok(case) = std::env::var("NEFOR_TERMINAL_TEST_CASE") else {
             return;
         };
@@ -425,14 +390,6 @@ mod tests {
                     pid_path, release_path
                 ),
             ],
-            "forced" => vec![
-                "sh".into(),
-                "-c".into(),
-                format!(
-                    "printf '%s' \"$$\" > '{}'; while :; do sleep 0.01; done",
-                    pid_path
-                ),
-            ],
             other => panic!("unknown terminal test case: {other}"),
         };
         let spec = PluginSpec {
@@ -453,22 +410,9 @@ mod tests {
             ));
         } else {
             let mut transport = spawn_plugin(&spec).expect("spawn foreground plugin");
-            if case == "forced" {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                while !std::path::Path::new(&release_path).exists() && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                transport
-                    .terminate
-                    .take()
-                    .expect("termination handle")
-                    .send(())
-                    .expect("request forced teardown");
-            }
             let outcome = runtime.block_on(transport.exit.take().expect("exit watcher"));
             match case.as_str() {
                 "natural" => assert_eq!(outcome, ExitOutcome::CleanExit),
-                "forced" => assert_eq!(outcome, ExitOutcome::Signal(libc::SIGKILL)),
                 other => panic!("unknown terminal test case: {other}"),
             }
         }

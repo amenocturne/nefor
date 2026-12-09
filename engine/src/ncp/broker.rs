@@ -1,3140 +1,509 @@
-//! Broker — central state + event loop.
-//!
-//! Owns peer transports, process accounting, and the canonical in-memory log.
-//! Ordinary ingress stays raw until composition publishes it. Directed delivery only
-//! enqueues a frame. Session persistence and policy are composition concerns.
+//! The in-memory bus and the pipes it serves. Process exit is a notification,
+//! not a decision about when the engine should exit.
 
-use std::collections::{HashMap, VecDeque};
-use std::num::{NonZeroU64, NonZeroUsize};
-use std::sync::{Arc, Mutex};
-#[cfg(test)]
-use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::{
+    collections::{HashMap, VecDeque},
+    num::NonZeroUsize,
+};
 
 use futures::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
-use nefor_protocol::bus::{BusCommand, BusFrame, ProcessObservation};
-use nefor_protocol::private_executor::{Persistence, Settlement};
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
-use serde_json::{json, Map, Value};
-use tokio::sync::{mpsc, oneshot};
-
-#[cfg(all(unix, feature = "private-broker"))]
-use super::classifier;
-use super::connection::run_framed_reader;
-use crate::ncp::connection::{
-    run_exit_watcher, run_reader, run_stderr_pump, run_writer_observed, ConnectionOutbound,
+use nefor_protocol::{
+    bus::{BusCommand, BusFrame, ProcessObservation},
+    event_log::LogEntry,
+    frame::{admit_frame, ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd},
+    PluginName,
+};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
 };
 
-use crate::ncp::runner::{self, ExecutorIo};
-use crate::ncp::transport::{ExitOutcome, Transport};
-use crate::ncp::{spawn_plugin, BrokerError, PluginSpec, TerminalMode};
-use nefor_protocol::event_log::{LogEntry, Origin};
-use nefor_protocol::executor_append::EXECUTOR_APPEND_OUTCOME;
-use nefor_protocol::executor_boot::{self, RegisterOutcome, RegisterReceipt, RegisterRequest};
-use nefor_protocol::executor_delivery::{
-    peer_event_body, ActionDrainFrame, ActionSettlement, DeliveryAdmission, DeliveryRequest,
-    DeliveryResponse, DirectedDelivery, DrainSubject, SettlementId, SettlementScope, ACTION_SETTLE,
-    DELIVER,
-};
-use nefor_protocol::executor_lag::{LagStep, LagWatch};
-use nefor_protocol::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS};
-use nefor_protocol::executor_shutdown::{self, ShutdownAdmission, ShutdownResponse};
-use nefor_protocol::frame::{admit_frame, AdmissionError};
-use nefor_protocol::frame::{ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd};
-
-/// State the broker and the [`BrokerOps`] share: the engine's single source
-/// of truth for the bus-wide event log and the outbound-writer handle for
-/// every connected plugin.
-pub struct BrokerShared {
-    /// In-memory log of every message the engine has seen this run, inbound
-    /// (`Origin::Plugin`) and outbound (`Origin::Step`), in routing order.
-    /// The detached executor reads ordered ranges to drive Lua dispatch.
-    pub event_log: Vec<LogEntry>,
-    /// Unbounded sender onto each connected plugin's writer queue, keyed by
-    /// plugin name. Populated by [`Broker::attach_transport`] and cleared
-    /// when the connection tears down.
-    conns: HashMap<PluginName, ConnectedWriter>,
-    /// `nefor.engine.shutdown` sink. Set by the broker once it knows its
-    /// shutdown handle + exit-code slot. None before the broker starts (in
-    /// which case the binding still records a value for the next caller).
-    pub shutdown_request: Option<ShutdownRequestSink>,
-}
-
-struct ConnectedWriter {
-    connection: ConnectionId,
-    sender: mpsc::UnboundedSender<ConnectionOutbound>,
-}
-
-impl BrokerShared {
-    fn remove_writer(
-        &mut self,
-        peer: &PluginName,
-        connection: ConnectionId,
-    ) -> Option<ConnectedWriter> {
-        if self.conns.get(peer)?.connection != connection {
-            return None;
-        }
-        self.conns.remove(peer)
-    }
-}
-
-/// Routing sink for `nefor.engine.shutdown`. Holds a clone of the shutdown
-/// handle and a shared exit-code slot. The broker installs one of these
-/// on its `BrokerShared` before entering the run loop; the binding fires
-/// it whenever Lua calls `nefor.engine.shutdown { code, reason, grace_ms }`.
-#[derive(Clone)]
-pub struct ShutdownRequestSink {
-    pub shutdown: ShutdownHandle,
-    pub code: Arc<std::sync::atomic::AtomicI32>,
-    pub fired: Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl ShutdownRequestSink {
-    /// Idempotent: first call wins, subsequent calls log + ignore so a
-    /// faulty cli that calls exit twice with different codes doesn't
-    /// produce surprising behaviour.
-    ///
-    /// Uses `try_send` directly on the shutdown channel rather than
-    /// `tokio::spawn(shutdown.shutdown(...).await)`. The async-spawn
-    /// path required a tokio runtime context (failing in unit tests
-    /// outside `#[tokio::main]`) and risked the spawned future never
-    /// running if the runtime was already winding down. The shutdown
-    /// channel has capacity 4 with a single sender, so `try_send`
-    /// always succeeds for the first call (the only one that matters
-    /// — subsequent calls are gated by the `fired` latch above).
-    pub fn request(&self, request: ShutdownRequest) {
-        use std::sync::atomic::Ordering;
-        if self
-            .fired
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-        {
-            self.code.store(request.code, Ordering::SeqCst);
-            if let Err(error) = self
-                .shutdown
-                .0
-                .try_send(ShutdownSignal::Local(request.clone()))
-            {
-                tracing::warn!(?request, %error, "engine shutdown channel rejected request");
-            }
-        } else {
-            tracing::warn!(
-                ?request,
-                "engine shutdown requested more than once; first request wins"
-            );
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShutdownRequest {
-    pub code: i32,
-    pub reason: String,
-    pub grace_ms: u64,
-}
-
-#[derive(Debug)]
-enum ShutdownSignal {
-    Local(ShutdownRequest),
-    Executor {
-        connection: ConnectionId,
-        request_id: NonZeroU64,
-        request: ShutdownRequest,
-        finalize_session: bool,
+use super::{
+    connection::{
+        run_exit_watcher, run_framed_reader, run_reader, run_stderr_pump, run_writer_observed,
+        ConnectionOutbound,
     },
+    runner::{self, ExecutorIo},
+    transport::{ExitOutcome, Transport},
+    BrokerError, PluginSpec, TerminalMode,
+};
+
+type BusWrite = BoxFuture<'static, ConnectionId>;
+
+#[derive(Default)]
+struct BusRead {
+    next: Option<NonZeroUsize>,
+    writing: bool,
+    observations: VecDeque<(usize, ProcessObservation)>,
 }
 
-impl BrokerShared {
-    /// Build the shared state. The broker owns no on-disk persistence;
-    /// any session-log / replay concerns live in Lua.
-    #[allow(clippy::new_without_default)]
-    pub fn new() -> Self {
-        Self {
-            event_log: Vec::new(),
-            conns: HashMap::new(),
-            shutdown_request: None,
-        }
-    }
+struct Peer {
+    name: PluginName,
+    observer: Option<ConnectionId>,
+    bus: Option<BusRead>,
+    input: mpsc::UnboundedSender<ConnectionOutbound>,
+    input_closed: bool,
+    reader_closed: bool,
+    has_wait: bool,
+    outcome: Option<ExitOutcome>,
+    writer: JoinHandle<()>,
+    writer_failure: oneshot::Receiver<WriterEnd>,
 }
 
-impl Default for BrokerShared {
+pub struct Broker {
+    log: Vec<LogEntry>,
+    peers: HashMap<ConnectionId, Peer>,
+    inbound: mpsc::Receiver<(ConnectionId, ConnectionInbound)>,
+    inbound_tx: mpsc::Sender<(ConnectionId, ConnectionInbound)>,
+    exits: mpsc::Receiver<(ConnectionId, ExitOutcome)>,
+    exits_tx: mpsc::Sender<(ConnectionId, ExitOutcome)>,
+    writer_errors: mpsc::Receiver<ConnectionId>,
+    writer_errors_tx: mpsc::Sender<ConnectionId>,
+    writes: FuturesUnordered<BusWrite>,
+}
+
+impl Default for Broker {
     fn default() -> Self {
         Self::new()
     }
 }
 
-/// Publication and directed delivery against the broker's shared state.
-pub struct BrokerOps {
-    shared: Arc<Mutex<BrokerShared>>,
-}
-
-impl BrokerOps {
-    /// Wrap a shared-state handle as an engine-ops sink.
-    pub fn new(shared: Arc<Mutex<BrokerShared>>) -> Self {
-        Self { shared }
-    }
-}
-
-fn register_boot_peer(
-    registry: &mut super::PluginRegistry,
-    executor_name: &PluginName,
-    request: RegisterRequest,
-    allow_foreground: bool,
-) -> Result<(), String> {
-    let name = PluginName::new(request.name).map_err(|error| error.to_string())?;
-    if &name == executor_name {
-        return Err("plugin name is the owned executor identity".into());
-    }
-    if request.command.iter().any(String::is_empty) {
-        return Err("nefor.plugins.spawn: 'command' entries must be non-empty strings".into());
-    }
-    let terminal = if request.foreground {
-        if !allow_foreground {
-            return Err("config boot accepts only detached command peers on this transport".into());
-        }
-        TerminalMode::Foreground
-    } else {
-        TerminalMode::Detached
-    };
-    registry
-        .register(PluginSpec {
-            name,
-            terminal,
-            command: request.command,
-        })
-        .map_err(|error| {
-            let reason = error.to_string();
-            // A rejected name can be nearly as large as the framed request.
-            if reason.len() <= 1024 {
-                reason
-            } else {
-                "plugin registration refused".into()
-            }
-        })
-}
-
-impl BrokerOps {
-    pub(super) fn plugins(&self) -> Vec<PluginName> {
-        // Snapshot the connected set under the lock, then drop it. Callers
-        // (Lua `nefor.engine.plugins()`) iterate the snapshot without holding
-        // the lock — a plugin joining or leaving mid-iteration is fine since
-        // any subsequent `send` re-checks the live map.
-        let guard = match self.shared.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.conns.keys().cloned().collect()
-    }
-
-    pub(super) fn deliver(
-        &self,
-        target: PluginName,
-        payload: String,
-    ) -> Result<(), AdmissionError> {
-        let payload = admit_frame(payload)?;
-        // Per-peer delivery — write the line to one peer's stdin without
-        // appending a LogEntry. The original emission already produced its
-        // canonical Plugin/Step entry at ingress; delivery is a routing
-        // action, not a bus event. See the engine binding's module
-        // docstring for the broader rationale.
-        let guard = match self.shared.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let conn = match guard.conns.get(&target) {
-            Some(c) => c,
-            None => {
-                // Surface upward as a typed error so the Lua caller can
-                // log + drop without crashing dispatch. Symmetric with
-                // `send`'s warn-and-drop on the Targeted branch, except
-                // here the caller asked for a guarantee — they enumerated
-                // `nefor.engine.plugins()` to pick this peer — so the
-                // explicit error gives them the chance to react to a
-                // TOCTOU disconnect.
-                return Err(AdmissionError::Unavailable(target.to_string()));
-            }
-        };
-        let line = with_trailing_newline(payload);
-        conn.sender
-            .send(ConnectionOutbound::Send(line))
-            .map_err(|_| AdmissionError::WriterClosed(target.to_string()))
-    }
-
-    pub(super) fn deliver_batch(
-        &self,
-        target: PluginName,
-        payloads: Vec<String>,
-    ) -> Result<(), AdmissionError> {
-        let payloads = payloads
-            .into_iter()
-            .map(admit_frame)
-            .collect::<Result<Vec<_>, _>>()?;
-        let guard = match self.shared.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let conn = guard
-            .conns
-            .get(&target)
-            .ok_or_else(|| AdmissionError::Unavailable(target.to_string()))?;
-        // Held under the shared lock, so the batch reaches the writer whole
-        // and in order; the writer queue has no cap.
-        for line in payloads.into_iter().map(with_trailing_newline) {
-            conn.sender
-                .send(ConnectionOutbound::Send(line))
-                .map_err(|_| AdmissionError::WriterClosed(target.to_string()))?;
-        }
-        Ok(())
-    }
-}
-
-fn append_step(
-    shared: &Mutex<BrokerShared>,
-    target: Option<PluginName>,
-    payload: String,
-    ts: &Timestamp,
-) -> Result<usize, AdmissionError> {
-    let payload = admit_frame(payload)?;
-    let mut guard = lock_shared(shared);
-    guard.event_log.push(LogEntry {
-        ts: ts.to_iso8601(),
-        origin: Origin::Step,
-        target,
-        payload,
-    });
-    Ok(guard.event_log.len())
-}
-
-fn encode_bus_frame(frame: &BusFrame) -> Option<String> {
-    match serde_json::to_string(frame) {
-        Ok(line) => Some(with_trailing_newline(line)),
-        Err(error) => {
-            tracing::error!(%error, "failed to serialize bus frame");
-            None
-        }
-    }
-}
-
-fn with_trailing_newline(mut s: String) -> String {
-    if !s.ends_with('\n') {
-        s.push('\n');
-    }
-    s
-}
-
-type BusWrite = BoxFuture<'static, (ConnectionId, bool)>;
-
-struct BusPeer {
-    writer: mpsc::UnboundedSender<ConnectionOutbound>,
-    next: Option<NonZeroUsize>,
-    writing: Option<Instant>,
-}
-
-impl BusPeer {
-    fn send_tracked(
-        &mut self,
-        id: ConnectionId,
-        line: String,
-        writes: &mut FuturesUnordered<BusWrite>,
-    ) -> bool {
-        let (credit, flushed) = oneshot::channel();
-        if self
-            .writer
-            .send(ConnectionOutbound::SendTracked(line, credit))
-            .is_err()
-        {
-            self.next = None;
-            return false;
-        }
-        self.writing = Some(Instant::now());
-        writes.push(Box::pin(async move { (id, flushed.await.is_ok()) }));
-        true
-    }
-
-    fn pump_entry(
-        &mut self,
-        id: ConnectionId,
-        log: &[LogEntry],
-        writes: &mut FuturesUnordered<BusWrite>,
-    ) {
-        if self.writing.is_some() {
-            return;
-        }
-        let Some(position) = self.next else {
-            return;
-        };
-        let Some(row) = log.get(position.get() - 1) else {
-            return;
-        };
-        if let Some(line) = encode_bus_frame(&BusFrame::Entry {
-            position,
-            row: row.clone(),
-        }) {
-            if self.send_tracked(id, line, writes) {
-                self.next = position.get().checked_add(1).and_then(NonZeroUsize::new);
-            }
-        } else {
-            self.next = None;
-        }
-    }
-}
-
-/// Per-connection bookkeeping the broker keeps outside the shared state
-/// (the shared `conns` map is the routing index; this tracks lifecycle).
-struct ConnectionRecord {
-    bus: Option<BusPeer>,
-    name: PluginName,
-    closing: bool,
-    transport_failure: Option<Instant>,
-    close_deadline: Option<Instant>,
-    has_watcher: bool,
-    pending_exit: Option<ExitOutcome>,
-    reader: tokio::task::JoinHandle<()>,
-    writer: tokio::task::JoinHandle<()>,
-    writer_failure: oneshot::Receiver<WriterEnd>,
-    stderr: Option<tokio::task::JoinHandle<()>>,
-    terminate: Option<tokio::sync::oneshot::Sender<()>>,
-}
-
-/// The broker's single event loop.
-pub struct Broker {
-    shared: Arc<Mutex<BrokerShared>>,
-    conns_by_id: HashMap<ConnectionId, ConnectionRecord>,
-    executor: Option<OwnedExecutor>,
-    bus_writes: FuturesUnordered<BusWrite>,
-    #[cfg(all(unix, feature = "private-broker"))]
-    classifier: Option<classifier::Service>,
-    // Once loss is observed, only this fixed FIFO prefix may reach dispatch.
-    accepted_ingress_remaining: Option<usize>,
-    /// Shared channel all per-connection readers drop messages onto.
-    inbound_tx: mpsc::Sender<(ConnectionId, ConnectionInbound)>,
-    inbound_rx: mpsc::Receiver<(ConnectionId, ConnectionInbound)>,
-    /// Shared channel all per-connection exit watchers drop outcomes onto.
-    exit_tx: mpsc::Sender<(ConnectionId, ExitOutcome)>,
-    exit_rx: mpsc::Receiver<(ConnectionId, ExitOutcome)>,
-    writer_tx: mpsc::Sender<ConnectionId>,
-    writer_rx: mpsc::Receiver<ConnectionId>,
-    /// Triggered only after Lua composition has completed its shutdown policy.
-    shutdown_rx: mpsc::Receiver<ShutdownSignal>,
-    shutdown_tx: mpsc::Sender<ShutdownSignal>,
-    /// External interrupt observations are facts, not teardown authority. The
-    /// broker reports them to Lua while every surviving plugin remains live.
-    interrupt_rx: mpsc::Receiver<()>,
-    interrupt_tx: mpsc::Sender<()>,
-    /// Engine-originated process lifecycle facts
-    /// queued by callers outside the inbound path. Drained into the event
-    /// log + dispatch pipeline before the main `select!` on each tick so
-    /// they route alongside real plugin lines. See
-    /// [`Broker::queue_engine_envelope`].
-    pending_engine_envelopes: Vec<LogEntry>,
-    /// Exit-code slot updated by `nefor.engine.shutdown { code, reason, grace_ms }` via
-    /// [`ShutdownRequestSink`]. Shared through [`Broker::requested_exit_code_handle`]
-    /// so the dispatch path can propagate the code after `run()` returns.
-    exit_code_slot: Arc<std::sync::atomic::AtomicI32>,
-    /// Latch: true once `nefor.engine.shutdown` fired at least once.
-    exit_fired: Arc<std::sync::atomic::AtomicBool>,
-    /// Plugins that exited abnormally (crash / unobservable exit), in exit
-    /// order. Shared out via [`Broker::abnormal_exits_handle`] so the CLI
-    /// can print a terminal-visible summary after `run()` consumes the
-    /// broker — ERROR log lines emitted during the run may be erased by a
-    /// TUI plugin's alternate-screen teardown.
-    abnormal_exits: Arc<std::sync::Mutex<Vec<(String, &'static str)>>>,
-}
-
-fn append_receipt(id: NonZeroU64, ts: Timestamp, outcome: Value) -> String {
-    Envelope::event(
-        PluginName::engine(),
-        ts,
-        serde_json::Map::from_iter([
-            ("kind".into(), EXECUTOR_APPEND_OUTCOME.into()),
-            ("request_id".into(), id.get().into()),
-            ("outcome".into(), outcome),
-        ]),
-    )
-    .to_line()
-}
-
-fn decode_action_settlement(line: &str) -> Option<(NonZeroU64, ActionSettlement)> {
-    let Body::Event(mut body) = PluginOutgoing::parse_line(line).ok()?.body else {
-        return None;
-    };
-    if body.len() != 3 || body.remove("kind")?.as_str()? != ACTION_SETTLE {
-        return None;
-    }
-    Some((
-        serde_json::from_value(body.remove("request_id")?).ok()?,
-        serde_json::from_value(body.remove("settlement")?).ok()?,
-    ))
-}
-
-#[derive(Default)]
-enum VoluntaryShutdown {
-    #[default]
-    Unrequested,
-    Awaiting {
-        request_id: NonZeroU64,
-        through: usize,
-        deadline: Instant,
-        actions: ActionDrain,
-        finalize_session: bool,
-    },
-    Finished(Persistence),
-}
-
-impl VoluntaryShutdown {
-    fn persistence(&self) -> Persistence {
-        match self {
-            Self::Unrequested
-            | Self::Awaiting {
-                finalize_session: false,
-                ..
-            } => Persistence::NotRequested,
-            Self::Awaiting {
-                finalize_session: true,
-                ..
-            } => Persistence::RequestedUnconfirmed,
-            Self::Finished(persistence) => *persistence,
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum ActionDrain {
-    None,
-    Waiting { receipt_through: usize },
-    AwaitingReceiptConsumption(NonZeroU64),
-    EndSent,
-    FinalizeOffered { after: usize },
-    FinalizeUnconfirmed,
-    AwaitingSessionSync(executor_shutdown::SessionEndSynced),
-}
-
-struct OwnedExecutor {
-    local_spawn_unproven: bool,
-    shutdown: VoluntaryShutdown,
-
-    connection: ConnectionId,
-    outcome: Option<ExitOutcome>,
-    // Strictly rising positive IDs on this connection only. No receipt cache
-    // and no re-execution for a repeated ID, including after a lost reply.
-    last_append_id: Option<NonZeroU64>,
-    config_runtime: Option<ConfigRuntime>,
-    writer: mpsc::UnboundedSender<ConnectionOutbound>,
-    replay: Option<ExecutorInput>,
-}
-
-#[derive(Default)]
-struct ConfigRuntime {
-    last_id: Option<NonZeroU64>,
-    actions: ActionRegistrations,
-    settlement_incomplete: bool,
-    settlement_unresolved_on_stop: bool,
-}
-
-impl ConfigRuntime {
-    fn has_unresolved_settlement(&self, shutdown: &VoluntaryShutdown) -> bool {
-        self.settlement_unresolved_on_stop
-            || self.drain_incomplete()
-            // Every accepted registration still waiting is unsettled work.
-            || !self.actions.pending.is_empty()
-            || !self.actions.ready.is_empty()
-            || self.actions.offered.is_some()
-            || matches!(
-                shutdown,
-                VoluntaryShutdown::Awaiting {
-                    actions: ActionDrain::AwaitingReceiptConsumption(_),
-                    ..
-                }
-            )
-    }
-
-    fn drain_incomplete(&self) -> bool {
-        self.settlement_incomplete || self.actions.incomplete
-    }
-}
-
-/// Lua-declared reply registrations. The broker binds each to the connection
-/// it was delivered on and compares replies only by the declared predicates.
-#[derive(Default)]
-struct ActionRegistrations {
-    /// A registration that was outstanding at cutoff ended without a settled
-    /// reply. Work settled or abandoned before cutoff is Lua's own concern.
-    incomplete: bool,
-    cut_off: bool,
-    pending: Vec<RegisteredAction>,
-    ready: VecDeque<(SettlementId, String, Captured)>,
-    offered: Option<Captured>,
-    ready_bytes: usize,
-}
-
-struct RegisteredAction {
-    scope: SettlementScope,
-    peer: ConnectionId,
-    name: PluginName,
-    captured: bool,
-    /// Registered without a payload: the connection's writer stays open during
-    /// the drain until Lua forwards one payload to it.
-    awaiting_forward: bool,
-}
-
-/// A reply captured verbatim on its registered connection.
-struct Captured {
-    id: SettlementId,
-    peer: PluginName,
-    body: Map<String, Value>,
-}
-
-impl ActionRegistrations {
-    fn deliver(
-        &mut self,
-        shared: &Mutex<BrokerShared>,
-        target: PluginName,
-        scope: SettlementScope,
-        payload: Option<String>,
-    ) -> DeliveryAdmission {
-        let payload = match payload.map(admit_frame).transpose() {
-            Ok(payload) => payload,
-            Err(error) => return DeliveryAdmission::NotAdmitted { error },
-        };
-        // A watch only exists to receive a forwarded payload during the drain.
-        if !scope.valid() || (payload.is_none() && !scope.drain) {
-            return DeliveryAdmission::InvalidRequest;
-        }
-        if self.cut_off || self.pending.iter().any(|entry| entry.scope.id == scope.id) {
-            return DeliveryAdmission::NotAdmitted {
-                error: AdmissionError::ActionRegistrationRefused,
-            };
-        }
-        let guard = lock_shared(shared);
-        let Some(writer) = guard.conns.get(&target) else {
-            return DeliveryAdmission::NotAdmitted {
-                error: AdmissionError::Unavailable(target.to_string()),
-            };
-        };
-        // Same route supplies the identity and the writer. Install the slot
-        // before publication, and roll it back if the writer refuses enqueue.
-        let id = scope.id.clone();
-        self.pending.push(RegisteredAction {
-            scope,
-            peer: writer.connection,
-            name: target.clone(),
-            captured: false,
-            awaiting_forward: payload.is_none(),
-        });
-        let Some(payload) = payload else {
-            return DeliveryAdmission::Delivered;
-        };
-        if writer
-            .sender
-            .send(ConnectionOutbound::Send(with_trailing_newline(payload)))
-            .is_err()
-        {
-            self.pending.retain(|entry| entry.scope.id != id);
-            return DeliveryAdmission::NotAdmitted {
-                error: AdmissionError::WriterClosed(target.to_string()),
-            };
-        }
-        DeliveryAdmission::Delivered
-    }
-
-    fn retire(&mut self, target: &PluginName, id: &SettlementId) {
-        let Some(index) = self
-            .pending
-            .iter()
-            .position(|entry| &entry.scope.id == id && &entry.name == target)
-        else {
-            return;
-        };
-        let entry = self.pending.remove(index);
-        self.incomplete |= self.cut_off && entry.scope.drain && !entry.captured;
-        if let Some(index) = self.ready.iter().position(|(ready, _, _)| ready == id) {
-            if let Some((_, line, _)) = self.ready.remove(index) {
-                self.ready_bytes -= line.len();
-            }
-        }
-    }
-
-    /// At cutoff only drain registrations can still settle. Any other accepted
-    /// registration stays unsettled, which the caller reports as unresolved.
-    fn begin_drain(&mut self) -> bool {
-        self.cut_off = true;
-        let before = self.pending.len();
-        self.pending.retain(|entry| entry.scope.drain);
-        before != self.pending.len()
-    }
-
-    fn forget_peer(&mut self, connection: ConnectionId) {
-        // Closing a peer cannot prove an accepted operation finished. Leave
-        // captured results available, and retain only the fact of any loss.
-        let cut_off = self.cut_off;
-        let incomplete = &mut self.incomplete;
-        self.pending.retain(|entry| {
-            let keep = entry.peer != connection || entry.captured;
-            *incomplete |= !keep && cut_off && entry.scope.drain;
-            keep
-        });
-    }
-
-    fn observe(&mut self, connection: ConnectionId, line: &str) {
-        if !self
-            .pending
-            .iter()
-            .any(|entry| entry.peer == connection && entry.scope.drain && !entry.captured)
-        {
-            return;
-        }
-        let Some(body) = peer_event_body(line) else {
-            return;
-        };
-        let value = Value::Object(body);
-        let Some(entry) = self.pending.iter_mut().find(|entry| {
-            entry.peer == connection
-                && entry.scope.drain
-                && !entry.captured
-                && entry.scope.matches(&value)
-        }) else {
-            return;
-        };
-        let Value::Object(body) = value else {
-            unreachable!("built from an object")
-        };
-        let frame = ActionDrainFrame::Captured {
-            owner: entry.scope.owner.clone(),
-            id: entry.scope.id.clone(),
-            peer: entry.name.clone(),
-            line: line.to_owned(),
-        };
-        let id = entry.scope.id.clone();
-        let frame = frame.encode();
-        if self.ready_bytes.saturating_add(frame.len()) > nefor_protocol::frame::MAX_LINE_BYTES {
-            // The first matching reply exhausted our bounded buffer. It
-            // stays unknown; a smaller later duplicate cannot replace it.
-            self.incomplete = true;
-            self.pending.retain(|entry| entry.scope.id != id);
-            return;
-        }
-        entry.captured = true;
-        let peer = entry.name.clone();
-        self.ready_bytes += frame.len();
-        self.ready
-            .push_back((id.clone(), frame, Captured { id, peer, body }));
-    }
-
-    /// Writers the drain still needs: a watch waiting for its forwarded payload.
-    fn holds(&self, connection: ConnectionId) -> bool {
-        self.pending
-            .iter()
-            .any(|entry| entry.peer == connection && entry.awaiting_forward)
-    }
-
-    /// The one post-cutoff delivery: a payload Lua forwards, while settling a
-    /// captured reply, to the connection a watch registration bound earlier.
-    fn forward(
-        &mut self,
-        shared: &Mutex<BrokerShared>,
-        watch: &SettlementId,
-        payload: String,
-    ) -> Result<(), AdmissionError> {
-        let payload = admit_frame(payload)?;
-        let entry = self
-            .pending
-            .iter_mut()
-            .find(|entry| &entry.scope.id == watch && entry.awaiting_forward)
-            .ok_or(AdmissionError::ActionRegistrationRefused)?;
-        let guard = lock_shared(shared);
-        let writer = guard
-            .conns
-            .get(&entry.name)
-            .filter(|writer| writer.connection == entry.peer)
-            .ok_or_else(|| AdmissionError::Unavailable(entry.name.to_string()))?;
-        writer
-            .sender
-            .send(ConnectionOutbound::Send(with_trailing_newline(payload)))
-            .map_err(|_| AdmissionError::WriterClosed(entry.name.to_string()))?;
-        entry.awaiting_forward = false;
-        Ok(())
-    }
-
-    fn take_terminal(&mut self) -> Option<String> {
-        let (id, line, captured) = self.ready.pop_front()?;
-        self.offered = Some(captured);
-        self.ready_bytes -= line.len();
-        self.pending.retain(|entry| entry.scope.id != id);
-        Some(line)
-    }
-}
-
-/// The longest the broker sleeps while it holds anything for the executor,
-/// so lag is still reported when nothing else wakes it.
-const LAG_CHECK: Duration = Duration::from_millis(500);
-
-/// The private ordered stream to the Lua executor. Nothing here has a cap:
-/// peer input waits in `input` for as long as the executor takes, and a write
-/// the pipe does not accept is waited for, not timed out. When the executor
-/// falls behind, [`Broker::report_executor_lag`] says how far and how long.
-struct ExecutorInput {
-    /// Observations with admission time, stdout bytes, and preceding log tail.
-    input: VecDeque<(Instant, usize, usize, ProcessObservation)>,
-    input_bytes: usize,
-    /// When log rows were last seen waiting, and the log length then. Those
-    /// rows are at least that old until `sent` passes the length.
-    rows_mark: Option<(Instant, usize)>,
-    lag: nefor_protocol::executor_lag::LagWatch,
-}
-
-impl ExecutorInput {
-    fn new() -> Self {
-        Self {
-            input: VecDeque::new(),
-            input_bytes: 0,
-            rows_mark: None,
-            lag: Default::default(),
-        }
-    }
-
-    fn report_abandoned_observations(&self, reason: &str) {
-        if !self.input.is_empty() {
-            tracing::warn!(
-                reason,
-                observations = self.input.len(),
-                peer_bytes = self.input_bytes,
-                "broker will not send queued process observations to the Lua executor"
-            );
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum ConfigBootFailure {
-    WrongFrame,
-    Disconnected,
-    AcceptanceWrite,
-    Shutdown,
-}
-
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("executor {connection:?} config boot failed: {reason:?} (OS wait: {outcome:?})")]
-pub struct ConfigBootError {
-    pub connection: ConnectionId,
-    pub reason: ConfigBootFailure,
-    pub outcome: Option<ExitOutcome>,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum ConfigBootRunError {
-    #[error("config boot requires an unattached broker and distinct detached command peers")]
-    InvalidPlan,
-    #[error(transparent)]
-    Spawn(#[from] BrokerError),
-    #[error(transparent)]
-    Boot(#[from] ConfigBootError),
-}
-
-/// The executor wait observation and the independent result of draining peers.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExecutorRunOutcome {
-    /// A local spawn was authorized without descendant teardown proof.
-    pub local_spawn_unproven: bool,
-    #[cfg(all(unix, feature = "private-broker"))]
-    pub classifier_wait_unconfirmed: bool,
-    /// A matching completion report from the owned host before the deadline.
-    /// Neither a zero exit nor EOF supplies this evidence.
-    pub host_finished: bool,
-    pub persistence: Persistence,
-    pub settlement: Settlement,
-
-    /// Identity of this launch's stdio connection, assigned by the broker.
-    pub connection: ConnectionId,
-    /// From the owned child's watcher only. `None` means no wait observation
-    /// arrived before the broker stopped; it is not an exit code or signal.
-    pub outcome: Option<ExitOutcome>,
-    /// Whether teardown required deadline escalation.
-    pub forced: bool,
-}
-
-/// Outcome of the broker's run loop.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BrokerStopReason {
-    /// Shutdown completed without deadline escalation.
-    Shutdown,
-    /// A shutdown deadline required forced teardown. Process exit facts
-    /// still report the wait outcome separately.
-    ForcedShutdown,
-    /// All connections exited and no shutdown was requested.
-    AllPluginsGone,
-    /// The broker ended an explicitly declared executor run.
-    ExecutorEnded(ExecutorRunOutcome),
-}
-
 impl Broker {
-    /// Broker-only construction for the explicitly declared config executor.
-    /// Use `run_with_config_boot` to launch it.
-    pub fn new_detached(shared: Arc<Mutex<BrokerShared>>) -> Self {
-        // Shared inbound/exit channels sized to tolerate brief bursts from
-        // many plugins. 1024 each matches §6's per-connection default.
-        let (inbound_tx, inbound_rx) = mpsc::channel(1024);
-        let (exit_tx, exit_rx) = mpsc::channel(64);
-        let (writer_tx, writer_rx) = mpsc::channel(64);
-        let (shutdown_tx, shutdown_rx) = mpsc::channel::<ShutdownSignal>(4);
-        let (interrupt_tx, interrupt_rx) = mpsc::channel::<()>(4);
-
-        // Install the shutdown-request sink so `nefor.engine.shutdown { code, reason, grace_ms }` can
-        // signal cooperative shutdown. The shutdown handle is the same
-        // mpsc the broker's run loop watches.
-        let exit_code_slot = Arc::new(std::sync::atomic::AtomicI32::new(0));
-        let exit_fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        {
-            let mut guard = lock_shared(&shared);
-            guard.shutdown_request = Some(ShutdownRequestSink {
-                shutdown: ShutdownHandle(shutdown_tx.clone()),
-                code: Arc::clone(&exit_code_slot),
-                fired: Arc::clone(&exit_fired),
-            });
-        }
-
+    pub fn new() -> Self {
+        let (inbound_tx, inbound) = mpsc::channel(256);
+        let (exits_tx, exits) = mpsc::channel(256);
+        let (writer_errors_tx, writer_errors) = mpsc::channel(256);
         Self {
-            shared,
-            conns_by_id: HashMap::new(),
-            executor: None,
-            bus_writes: FuturesUnordered::new(),
-            #[cfg(all(unix, feature = "private-broker"))]
-            classifier: None,
-            accepted_ingress_remaining: None,
+            log: Vec::new(),
+            peers: HashMap::new(),
+            inbound,
             inbound_tx,
-            inbound_rx,
-            exit_tx,
-            exit_rx,
-            writer_tx,
-            writer_rx,
-            shutdown_rx,
-            shutdown_tx,
-            interrupt_rx,
-            interrupt_tx,
-            pending_engine_envelopes: Vec::new(),
-            exit_code_slot,
-            exit_fired,
-            abnormal_exits: Arc::new(std::sync::Mutex::new(Vec::new())),
+            exits,
+            exits_tx,
+            writer_errors,
+            writer_errors_tx,
+            writes: FuturesUnordered::new(),
         }
     }
 
-    /// Handle to the abnormal-exit record. Clone before `run()` — the run
-    /// loop consumes the broker — and read after it returns.
-    pub fn abnormal_exits_handle(&self) -> Arc<std::sync::Mutex<Vec<(String, &'static str)>>> {
-        Arc::clone(&self.abnormal_exits)
-    }
-
-    pub fn requested_exit_code_handle(
-        &self,
-    ) -> (
-        Arc<std::sync::atomic::AtomicI32>,
-        Arc<std::sync::atomic::AtomicBool>,
-    ) {
-        (
-            Arc::clone(&self.exit_code_slot),
-            Arc::clone(&self.exit_fired),
-        )
-    }
-
-    /// Enqueue an engine-originated synthetic envelope for routing through
-    /// the `dispatch` hook. The envelope is built as
-    /// `{"type":"event","from":"engine","ts":<now>,"body":<body>}` and stamped
-    /// with `Origin::Plugin(PluginName::engine())` so the hook sees it as a
-    /// normal log entry. Drained on the next tick of [`Broker::run`] (or
-    /// synchronously by callers that need ordering with shutdown — see
-    /// [`Broker::handle_exit`]).
-    ///
-    /// Used for SIGINT and the remaining drain-only exit rows.
-    pub fn queue_engine_envelope(&mut self, body: serde_json::Value) {
-        let ts = Timestamp::now();
-        let envelope = serde_json::json!({
-            "type": "event",
-            "from": "engine",
-            "ts": ts.to_iso8601(),
-            "body": body,
-        });
-        let payload = match serde_json::to_string(&envelope) {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::error!(error = %e, "failed to serialize engine envelope; dropping");
-                return;
-            }
+    #[cfg(unix)]
+    pub fn start(&mut self, command: Vec<String>) -> Result<(), BrokerError> {
+        let spec = PluginSpec {
+            name: PluginName::new("initial").expect("valid name"),
+            command,
+            terminal: TerminalMode::Detached,
         };
-        let entry = LogEntry {
-            ts: ts.to_iso8601(),
-            origin: Origin::Plugin(PluginName::engine()),
-            target: None,
-            payload,
-        };
-        self.pending_engine_envelopes.push(entry);
+        let transport = runner::spawn(&spec, ExecutorIo::InheritOutput)?;
+        self.attach_command_transport(transport, spec.name);
+        Ok(())
     }
 
-    /// Append queued engine facts to the shared log for the executor to read.
-    fn drain_engine_envelopes(&mut self) {
-        if self.pending_engine_envelopes.is_empty() {
-            return;
-        }
-        let drained = std::mem::take(&mut self.pending_engine_envelopes);
-
-        {
-            let mut guard = lock_shared(&self.shared);
-            for entry in &drained {
-                guard.event_log.push(entry.clone());
-            }
-        }
-    }
-
-    /// Clone a handle the caller can hold to request shutdown from outside
-    /// the broker loop (e.g. a `ctrl_c` watcher).
-    pub fn shutdown_handle(&self) -> ShutdownHandle {
-        ShutdownHandle(self.shutdown_tx.clone())
-    }
-
-    /// Clone a handle that reports an external interrupt to the composition.
-    /// Unlike shutdown, this keeps the broker and surviving plugins live so
-    /// accepted work can reach its authoritative terminal result.
-    pub fn interrupt_handle(&self) -> InterruptHandle {
-        InterruptHandle(self.interrupt_tx.clone())
-    }
-
-    /// Attach an arbitrary transport to the broker under a pre-assigned
-    /// plugin name. Returns the assigned [`ConnectionId`]. The broker
-    /// does not wait for a ready handshake — the first inbound line flows
-    /// directly into the `dispatch` hook. Attach ordinary peers before
-    /// declaring the Lua executor.
-    pub fn attach_transport(&mut self, transport: Transport, name: PluginName) -> ConnectionId {
-        assert!(
-            self.executor.is_none(),
-            "attach ordinary peers before declaring the executor"
-        );
-        self.attach_managed_transport(transport, name, false).0
-    }
-
-    /// Attach an ordinary peer whose stdout carries bus commands, not NCP payloads.
     pub fn attach_command_transport(
         &mut self,
         transport: Transport,
         name: PluginName,
     ) -> ConnectionId {
-        let (id, writer) = self.attach_managed_transport(transport, name.clone(), true);
-        // A raw name-addressed delivery cannot share the command result stream.
-        lock_shared(&self.shared).remove_writer(&name, id);
-        if let Some(record) = self.conns_by_id.get_mut(&id) {
-            record.bus = Some(BusPeer {
-                writer,
-                next: None,
-                writing: None,
-            });
-        }
-        id
+        self.attach(transport, name, true, None)
     }
 
-    fn attach_managed_transport(
+    fn attach(
         &mut self,
         transport: Transport,
         name: PluginName,
-        typed_stdio: bool,
-    ) -> (ConnectionId, mpsc::UnboundedSender<ConnectionOutbound>) {
+        command: bool,
+        observer: Option<ConnectionId>,
+    ) -> ConnectionId {
         let id = ConnectionId::next();
-        let log_label = name.as_str().to_owned();
-        let (send_tx, send_rx) = mpsc::unbounded_channel::<ConnectionOutbound>();
+        let (input, rx) = mpsc::unbounded_channel();
         let (failure_tx, writer_failure) = oneshot::channel();
         let writer = tokio::spawn(run_writer_observed(
             id,
-            log_label.clone(),
+            name.to_string(),
             transport.writer,
-            send_rx,
+            rx,
             failure_tx,
-            self.writer_tx.clone(),
+            self.writer_errors_tx.clone(),
         ));
-        let reader = if typed_stdio {
+        if command {
             tokio::spawn(run_framed_reader(
                 id,
                 transport.reader,
                 self.inbound_tx.clone(),
-            ))
+            ));
         } else {
-            tokio::spawn(run_reader(id, transport.reader, self.inbound_tx.clone()))
-        };
-        let stderr = transport
-            .stderr
-            .map(|stderr| tokio::spawn(run_stderr_pump(log_label, stderr)));
-        let has_watcher = transport.exit.is_some();
-        tokio::spawn(run_exit_watcher(id, transport.exit, self.exit_tx.clone()));
-
-        {
-            let mut guard = lock_shared(&self.shared);
-            guard.conns.insert(
-                name.clone(),
-                ConnectedWriter {
-                    connection: id,
-                    sender: send_tx.clone(),
-                },
-            );
+            tokio::spawn(run_reader(id, transport.reader, self.inbound_tx.clone()));
         }
-        self.conns_by_id.insert(
+        if let Some(stderr) = transport.stderr {
+            tokio::spawn(run_stderr_pump(name.to_string(), stderr));
+        }
+        let has_wait = transport.exit.is_some();
+        if has_wait {
+            tokio::spawn(run_exit_watcher(id, transport.exit, self.exits_tx.clone()));
+        }
+        self.peers.insert(
             id,
-            ConnectionRecord {
-                bus: None,
+            Peer {
                 name,
-                closing: false,
-                transport_failure: None,
-                close_deadline: None,
-                has_watcher,
-                pending_exit: None,
-                reader,
+                observer,
+                bus: command.then(BusRead::default),
+                input,
+                input_closed: false,
+                reader_closed: false,
+                has_wait,
+                outcome: None,
                 writer,
                 writer_failure,
-                stderr,
-                terminate: transport.terminate,
             },
         );
-        (id, send_tx)
+        id
     }
 
-    #[cfg(test)]
-    pub(super) fn request_local_shutdown_if_unset(&self, request: ShutdownRequest) {
-        if !self.exit_fired.load(std::sync::atomic::Ordering::SeqCst) {
-            if let Some(sink) = lock_shared(&self.shared).shutdown_request.clone() {
-                sink.request(request);
-            }
-        }
-    }
-
-    #[cfg(all(unix, feature = "private-broker"))]
-    pub(super) fn with_classifier(mut self) -> Self {
-        self.classifier = Some(classifier::Service::new());
-        self
-    }
-
-    /// Drive the broker until either all connections have left or a
-    /// shutdown completes.
-    pub async fn run(mut self) -> BrokerStopReason {
-        let stop = self.run_loop().await;
-        if let Some(VoluntaryShutdown::Awaiting {
-            finalize_session: true,
-            actions,
-            ..
-        }) = self.executor.as_ref().map(|executor| &executor.shutdown)
-        {
-            tracing::warn!(
-                ?actions,
-                "scoped Sessions shutdown incomplete: finalization not confirmed"
-            );
-        }
-        #[cfg(all(unix, feature = "private-broker"))]
-        let classifier_wait_unconfirmed = match &mut self.classifier {
-            Some(service) => !service.finish().await,
-            None => false,
-        };
-        match self.executor.take() {
-            Some(executor) => BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                connection: executor.connection,
-                local_spawn_unproven: executor.local_spawn_unproven,
-                #[cfg(all(unix, feature = "private-broker"))]
-                classifier_wait_unconfirmed,
-                outcome: executor.outcome,
-                host_finished: matches!(executor.shutdown, VoluntaryShutdown::Finished(_)),
-                persistence: executor.shutdown.persistence(),
-                settlement: match executor.config_runtime {
-                    Some(state) if state.has_unresolved_settlement(&executor.shutdown) => {
-                        Settlement::Unresolved
-                    }
-                    Some(_) => Settlement::NoOutstanding,
-                    // The standalone executor test/ownership path has no scoped broker registrations.
-                    None => Settlement::NoOutstanding,
-                },
-                forced: stop == BrokerStopReason::ForcedShutdown,
-            }),
-            None => stop,
-        }
-    }
-
-    /// One-shot private config boot. Init may publish before readiness;
-    /// It may also register detached command peers in launch order and read
-    /// the broker's append frontier for subscriptions.
-    /// Nothing runs the normal broker loop until the boot exchange completes.
-    pub async fn run_with_config_boot(
-        self,
-        name: PluginName,
-        argv: Vec<String>,
-        peers: Vec<PluginSpec>,
-    ) -> Result<BrokerStopReason, ConfigBootRunError> {
-        self.run_config_boot(name, argv, peers, ExecutorIo::ProtocolStdio)
-            .await
-    }
-
-    /// Private launch. The child takes NCP from the socket at
-    /// fd 0 before giving Lua an empty stdin. Stdout and stderr are inherited;
-    /// the broker does not read, forward, or drain application output.
-    #[cfg(unix)]
-    #[doc(hidden)]
-    pub async fn run_with_config_boot_inheriting_output(
-        self,
-        name: PluginName,
-        argv: Vec<String>,
-        peers: Vec<PluginSpec>,
-    ) -> Result<BrokerStopReason, ConfigBootRunError> {
-        self.run_config_boot(name, argv, peers, ExecutorIo::InheritOutput)
-            .await
-    }
-
-    async fn run_config_boot(
-        mut self,
-        name: PluginName,
-        argv: Vec<String>,
-        peers: Vec<PluginSpec>,
-        io: ExecutorIo,
-    ) -> Result<BrokerStopReason, ConfigBootRunError> {
-        let mut registry = super::PluginRegistry::new();
-        if self.executor.is_some() || !self.conns_by_id.is_empty() {
-            return Err(ConfigBootRunError::InvalidPlan);
-        }
-        for spec in peers {
-            if spec.terminal != TerminalMode::Detached
-                || spec.name == name
-                || registry.register(spec).is_err()
-            {
-                return Err(ConfigBootRunError::InvalidPlan);
-            }
-        }
-        let allow_foreground = match io {
-            ExecutorIo::ProtocolStdio => false,
-            #[cfg(unix)]
-            ExecutorIo::InheritOutput => true,
-        };
-        let connection = self.declare_executor(name.clone(), argv, true, io)?;
-        // Config boot has no deadline of its own: it ends when the config
-        // finishes or fails, or when the executor exits. A long boot (for
-        // example installing packages) is reported, never cut off.
-        let ready = self
-            .config_boot_exchange(connection, &name, &mut registry, allow_foreground)
-            .await;
-        if let Err(reason) = ready {
-            // EOF can precede a natural nonzero wait. Give that status a
-            // bounded chance to arrive before asking the runner to kill.
-            let mut outcome = if reason == ConfigBootFailure::Disconnected {
-                self.wait_for_boot_exit(connection, Duration::from_millis(250))
-                    .await
-            } else {
-                None
-            };
-            if outcome.is_none() {
-                self.force_terminate_all().await;
-                outcome = self
-                    .wait_for_boot_exit(connection, Duration::from_secs(2))
-                    .await;
-            }
-            return Err(ConfigBootError {
-                connection,
-                reason,
-                outcome,
-            }
-            .into());
-        }
-        if let Some(executor) = &mut self.executor {
-            executor.config_runtime = Some(ConfigRuntime::default());
-        }
-        for spec in registry.drain() {
-            // A participating spawn failure is logged,
-            // and does not undo a successful boot or retry the command.
-            match spawn_plugin(&spec) {
-                Ok(transport) => {
-                    self.attach_managed_transport(transport, spec.name, false);
-                }
-                Err(error) => {
-                    tracing::error!(plugin = %spec.name, %error, "failed to spawn plugin")
-                }
-            }
-        }
-        Ok(self.run().await)
-    }
-
-    async fn config_boot_exchange(
-        &mut self,
-        connection: ConnectionId,
-        executor_name: &PluginName,
-        registry: &mut super::PluginRegistry,
-        allow_foreground: bool,
-    ) -> Result<(), ConfigBootFailure> {
-        let mut last_request = None;
-        let started = Instant::now();
-        let mut lag = LagWatch::default();
-        let mut ticks = tokio::time::interval(Duration::from_secs(1));
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    /// Run until an explicit exit command; the caller drops the runtime to
+    /// close the pipes. Direct children are not killed in place of EOF.
+    pub async fn run(mut self) -> i32 {
         loop {
-            let line = tokio::select! {
-                biased;
-                _ = self.shutdown_rx.recv() => return Err(ConfigBootFailure::Shutdown),
-                _ = ticks.tick() => {
-                    if let LagStep::Behind { oldest } = lag.observe(Instant::now(), Some(started.elapsed())) {
-                        tracing::warn!(
-                            executor = %executor_name,
-                            elapsed_ms = oldest.as_millis() as u64,
-                            "config boot is still running"
-                        );
-                    }
-                    continue;
-                }
-                frame = self.inbound_rx.recv() => match frame {
-                    Some((id, ConnectionInbound::Line(line))) if id == connection => line,
-                    Some((id, ConnectionInbound::Closed { reason: ReaderEnd::Eof })) if id == connection => return Err(ConfigBootFailure::Disconnected),
-                    None => return Err(ConfigBootFailure::Disconnected),
-                    _ => return Err(ConfigBootFailure::WrongFrame),
-                },
-            };
-            if executor_boot::is_ready(&line) {
-                break;
-            }
-            let receipt = if let Ok(command) = serde_json::from_str::<BusCommand>(&line) {
-                self.execute_bus_command(connection, command)
-                    .and_then(|frame| encode_bus_frame(&frame))
-                    .ok_or(ConfigBootFailure::WrongFrame)?
-            } else {
-                let local_spawn = executor_boot::decode_local_spawn(&line);
-                let registration = RegisterRequest::decode(&line);
-                let id = local_spawn
-                    .or_else(|| registration.as_ref().map(|request| request.request_id))
-                    .ok_or(ConfigBootFailure::WrongFrame)?;
-                if last_request.is_some_and(|last| id <= last) {
-                    return Err(ConfigBootFailure::WrongFrame);
-                }
-                last_request = Some(id);
-                if let Some(request) = registration {
-                    let outcome = match register_boot_peer(
-                        registry,
-                        executor_name,
-                        request,
-                        allow_foreground,
-                    ) {
-                        Ok(()) => RegisterOutcome::Registered,
-                        Err(reason) => RegisterOutcome::Refused { reason },
-                    };
-                    RegisterReceipt {
-                        request_id: id,
-                        outcome,
-                    }
-                    .encode()
-                } else {
-                    self.executor
-                        .as_mut()
-                        .expect("boot executor")
-                        .local_spawn_unproven = true;
-                    executor_boot::local_spawn_ack(id)
-                }
-            };
-            let flushed = self.write_boot_frame(connection, receipt)?;
+            self.pump();
             tokio::select! {
-                biased;
-                _ = self.shutdown_rx.recv() => return Err(ConfigBootFailure::Shutdown),
-                result = flushed => result.map_err(|_| ConfigBootFailure::AcceptanceWrite)?,
-            }
-        }
-        if let LagStep::CaughtUp { after } = lag.observe(Instant::now(), None) {
-            tracing::info!(
-                executor = %executor_name,
-                elapsed_ms = after.as_millis() as u64,
-                "config boot finished"
-            );
-        }
-        let flushed = self.write_boot_frame(connection, executor_boot::accepted_line())?;
-        tokio::select! {
-            biased;
-            _ = self.shutdown_rx.recv() => Err(ConfigBootFailure::Shutdown),
-            frame = self.inbound_rx.recv() => match frame {
-                Some((_, ConnectionInbound::Closed { reason: ReaderEnd::Eof })) | None => Err(ConfigBootFailure::Disconnected),
-                _ => Err(ConfigBootFailure::WrongFrame),
-            },
-            result = flushed => result.map_err(|_| ConfigBootFailure::AcceptanceWrite),
-        }
-    }
-
-    fn write_boot_frame(
-        &self,
-        connection: ConnectionId,
-        line: String,
-    ) -> Result<oneshot::Receiver<()>, ConfigBootFailure> {
-        let executor = self
-            .executor
-            .as_ref()
-            .filter(|exec| exec.connection == connection)
-            .ok_or(ConfigBootFailure::Disconnected)?;
-        let (credit, flushed) = oneshot::channel();
-        executor
-            .writer
-            .send(ConnectionOutbound::SendTracked(
-                with_trailing_newline(line),
-                credit,
-            ))
-            .map_err(|_| ConfigBootFailure::AcceptanceWrite)?;
-        Ok(flushed)
-    }
-
-    async fn wait_for_boot_exit(
-        &mut self,
-        connection: ConnectionId,
-        budget: Duration,
-    ) -> Option<ExitOutcome> {
-        tokio::time::timeout(budget, async {
-            while let Some((id, outcome)) = self.exit_rx.recv().await {
-                if id == connection {
-                    return Some(outcome);
-                }
-            }
-            None
-        })
-        .await
-        .ok()
-        .flatten()
-    }
-
-    /// Launch one explicitly declared, detached Lua executor on managed NCP
-    /// stdio. Declare it after the other peers, then call [`Self::run`].
-    /// Its role is assigned here, never inferred from a name or a frame.
-    /// A failed spawn does not change the broker or declare an executor.
-    pub fn declare_lua_executor(
-        &mut self,
-        name: PluginName,
-        argv: Vec<String>,
-    ) -> Result<ConnectionId, BrokerError> {
-        self.declare_executor(name, argv, false, ExecutorIo::ProtocolStdio)
-    }
-
-    /// Declare an executor on the command-framed bus.
-    pub fn declare_lua_executor_with_bus(
-        &mut self,
-        name: PluginName,
-        argv: Vec<String>,
-    ) -> Result<ConnectionId, BrokerError> {
-        self.declare_executor(name, argv, true, ExecutorIo::ProtocolStdio)
-    }
-
-    fn declare_executor(
-        &mut self,
-        name: PluginName,
-        argv: Vec<String>,
-        with_bus: bool,
-        io: ExecutorIo,
-    ) -> Result<ConnectionId, BrokerError> {
-        if self.executor.is_some() || self.conns_by_id.values().any(|record| record.name == name) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                format!("executor already declared or endpoint {name} already attached"),
-            )
-            .into());
-        }
-        let spec = PluginSpec {
-            name,
-            terminal: TerminalMode::Detached,
-            command: argv,
-        };
-        let transport = runner::spawn(&spec, io)?;
-        let (connection, writer) =
-            self.attach_managed_transport(transport, spec.name.clone(), with_bus);
-        let replay = with_bus.then(|| {
-            let mut guard = lock_shared(&self.shared);
-            // Legacy name-addressed deliveries cannot impersonate log control
-            // frames or duplicate the canonical stream on this connection.
-            guard.remove_writer(&spec.name, connection);
-            self.conns_by_id
-                .get_mut(&connection)
-                .expect("attached executor")
-                .bus = Some(BusPeer {
-                writer: writer.clone(),
-                next: None,
-                writing: None,
-            });
-            ExecutorInput::new()
-        });
-        self.executor = Some(OwnedExecutor {
-            local_spawn_unproven: false,
-            shutdown: VoluntaryShutdown::Unrequested,
-            connection,
-            outcome: None,
-            last_append_id: None,
-            config_runtime: None,
-            writer,
-            replay,
-        });
-        Ok(connection)
-    }
-
-    fn stop_executor_stream(&mut self, kind: &str) {
-        tracing::error!(reason = kind, "stopping the Lua executor's log stream");
-        if let Some(executor) = &mut self.executor {
-            let id = executor.connection;
-            if let Some(record) = self.conns_by_id.get(&id) {
-                record.writer.abort();
-            }
-            self.transport_failed(id, "executor_log", kind);
-        }
-    }
-
-    fn pump_executor_stream(&mut self) {
-        let Some(executor) = &mut self.executor else {
-            return;
-        };
-        let cutoff = match executor.shutdown {
-            VoluntaryShutdown::Awaiting { through, .. } => Some(through),
-            VoluntaryShutdown::Unrequested if self.accepted_ingress_remaining.is_none() => None,
-            _ => return,
-        };
-        let Some(replay) = &mut executor.replay else {
-            return;
-        };
-        let id = executor.connection;
-        let Some(bus) = self
-            .conns_by_id
-            .get_mut(&id)
-            .filter(|record| !record.closing)
-            .and_then(|record| record.bus.as_mut())
-            .filter(|bus| bus.writing.is_none())
-        else {
-            return;
-        };
-        let Some(next) = bus.next else { return };
-        let sent = next.get() - 1;
-        let input = cutoff.is_none()
-            && replay
-                .input
-                .front()
-                .is_some_and(|(_, _, through, _)| *through == sent);
-        let line = if input {
-            let (_, bytes, through, observation) = replay.input.pop_front().expect("checked front");
-            replay.input_bytes -= bytes;
-            with_trailing_newline(
-                serde_json::to_string(&BusFrame::Observation {
-                    through,
-                    observation,
-                })
-                .expect("observation serializes"),
-            )
-        } else if cutoff.is_some_and(|through| sent >= through) {
-            let VoluntaryShutdown::Awaiting {
-                request_id,
-                through,
-                deadline,
-                ref mut actions,
-                finalize_session,
-            } = executor.shutdown
-            else {
-                return;
-            };
-            let ActionDrain::Waiting { receipt_through } = *actions else {
-                return;
-            };
-            if Instant::now() >= deadline {
-                return;
-            }
-            let Some(state) = executor.config_runtime.as_mut() else {
-                return;
-            };
-            if state.actions.offered.is_some() {
-                return;
-            }
-            match state.actions.take_terminal() {
-                Some(line) => line,
-                None if !state.drain_incomplete() && state.actions.pending.is_empty() => {
-                    if finalize_session {
-                        *actions = ActionDrain::FinalizeOffered {
-                            after: receipt_through,
-                        };
-                        ActionDrainFrame::FinalizeSession {
-                            request_id,
-                            through,
-                            after: receipt_through,
-                        }
-                        .encode()
-                    } else {
-                        *actions = ActionDrain::EndSent;
-                        ActionDrainFrame::End {
-                            request_id,
-                            through,
-                        }
-                        .encode()
+                Some((id, message)) = self.inbound.recv() => {
+                    if let Some(code) = self.handle_inbound(id, message).await {
+                        return self.close(code);
                     }
                 }
-                None => return,
+                Some((id, outcome)) = self.exits.recv() => {
+                    if let Some(peer) = self.peers.get_mut(&id) { peer.outcome = Some(outcome); }
+                    self.finish_exit(id);
+                }
+                Some(id) = self.writer_errors.recv() => {
+                    // Fold stdout already accepted by the reader before the
+                    // writer fault reaches the observer.
+                    for _ in 0..self.inbound.len() {
+                        if let Ok((id, message)) = self.inbound.try_recv() {
+                            if let Some(code) = self.handle_inbound(id, message).await {
+                                return self.close(code);
+                            }
+                        }
+                    }
+                    self.writer_failed(id);
+                }
+                Some(id) = self.writes.next(), if !self.writes.is_empty() => {
+                    if let Some(bus) = self.peers.get_mut(&id).and_then(|p| p.bus.as_mut()) {
+                        bus.writing = false;
+                    }
+                }
             }
-        } else {
-            bus.pump_entry(
-                id,
-                &lock_shared(&self.shared).event_log,
-                &mut self.bus_writes,
-            );
-            return;
-        };
-        if !bus.send_tracked(id, line, &mut self.bus_writes) {
-            self.stop_executor_stream("writer_closed");
         }
     }
 
-    /// Report an executor that falls behind: log rows not yet written to it,
-    /// peer batches and bytes waiting for it, how long it has been behind,
-    /// and whether its pipe still accepts writes (busy) or has accepted
-    /// nothing for a while (its process is not reading).
-    fn report_executor_lag(&mut self) {
-        use nefor_protocol::executor_lag::REPORT_AFTER;
-        let Some(bus) = self
-            .executor
-            .as_ref()
-            .and_then(|executor| self.conns_by_id.get(&executor.connection))
-            .and_then(|record| record.bus.as_ref())
-        else {
-            return;
-        };
-        let sent = bus.next.map_or(0, |next| next.get() - 1);
-        let log_len = lock_shared(&self.shared).event_log.len();
-        let Some(replay) = self
-            .executor
-            .as_mut()
-            .and_then(|executor| executor.replay.as_mut())
-        else {
-            return;
-        };
-        let now = Instant::now();
-        let rows = log_len.saturating_sub(sent);
-        replay.rows_mark = match replay.rows_mark {
-            _ if rows == 0 => None,
-            Some((_, upto)) if sent >= upto => Some((now, log_len)),
-            None => Some((now, log_len)),
-            mark => mark,
-        };
-        let rows_age = replay
-            .rows_mark
-            .map(|(at, _)| now.saturating_duration_since(at));
-        let input_age = replay
-            .input
-            .front()
-            .map(|(queued, ..)| now.saturating_duration_since(*queued));
-        let behind = rows_age.max(input_age);
-        match replay.lag.observe(now, behind) {
-            LagStep::Quiet => {}
-            LagStep::Behind { oldest } => {
-                let write_waiting = bus
-                    .writing
-                    .map(|since| now.saturating_duration_since(since));
-                let behind_ms = oldest.as_millis() as u64;
-                let write_waiting_ms = write_waiting.map(|wait| wait.as_millis() as u64);
-                let (peer_batches, peer_bytes) = (replay.input.len(), replay.input_bytes);
-                if write_waiting.is_some_and(|wait| wait >= REPORT_AFTER) {
-                    tracing::error!(
-                        rows, peer_batches, peer_bytes, behind_ms, ?write_waiting_ms,
-                        "the Lua executor is behind and is not reading its input: its process may be stopped"
-                    );
-                } else {
-                    tracing::warn!(
-                        rows,
-                        peer_batches,
-                        peer_bytes,
-                        behind_ms,
-                        ?write_waiting_ms,
-                        "the Lua executor is behind but still reading its input"
-                    );
+    fn close(&self, code: i32) -> i32 {
+        for peer in self.peers.values() {
+            peer.writer.abort();
+        }
+        code
+    }
+
+    async fn handle_inbound(
+        &mut self,
+        id: ConnectionId,
+        message: ConnectionInbound,
+    ) -> Option<i32> {
+        let peer = self.peers.get(&id)?;
+        match message {
+            ConnectionInbound::Line(line) if peer.bus.is_some() => {
+                match serde_json::from_str::<BusCommand>(&line) {
+                    Ok(BusCommand::Exit { code }) => return Some(code),
+                    Ok(command) => {
+                        let frame = self.command(id, command);
+                        if let Some(peer) = self.peers.get(&id) {
+                            send(&peer.input, &frame);
+                        }
+                    }
+                    Err(error) => tracing::warn!(peer = %peer.name, %error, "invalid bus command"),
                 }
             }
-            LagStep::CaughtUp { after } => {
-                tracing::warn!(
-                    after_ms = after.as_millis() as u64,
-                    "the Lua executor caught up"
+            ConnectionInbound::Line(line) => {
+                self.observe(
+                    id,
+                    ProcessObservation::Stdout {
+                        peer: peer.name.clone(),
+                        lines: vec![line],
+                    },
                 );
             }
-        }
-    }
-
-    fn observe_executor_loss(&mut self, id: ConnectionId) -> Option<&mut OwnedExecutor> {
-        let executor = self
-            .executor
-            .as_mut()
-            .filter(|executor| executor.connection == id)?;
-        #[cfg(all(unix, feature = "private-broker"))]
-        if let Some(service) = &mut self.classifier {
-            service.close();
-        }
-        self.accepted_ingress_remaining.get_or_insert_with(|| {
-            if let Some(replay) = &executor.replay {
-                replay.report_abandoned_observations("executor_loss");
-            }
-            self.inbound_rx.len()
-        });
-        Some(executor)
-    }
-
-    async fn run_loop(&mut self) -> BrokerStopReason {
-        let mut shutdown_grace: Option<u64> = None;
-        let mut shutdown_deadline: Option<Instant> = None;
-        let mut forced_exit_deadline: Option<Instant> = None;
-        let mut escalated = false;
-        let mut executor_drain_started = false;
-
-        loop {
-            if let Some(accepted) = self
-                .accepted_ingress_remaining
-                .filter(|_| !executor_drain_started)
-            {
-                // The queue prefix is the transport's accepted input at the
-                // point of loss observation. Finish this prefix, then keep
-                // pumping the pipes for teardown without dispatching new work.
-                let closed = self.dispatch_inbound_batch(None, accepted);
-                executor_drain_started = true;
-                self.handle_reader_closes(closed).await;
-                if shutdown_grace.is_none() {
-                    let grace = nefor_protocol::private_executor::LOSS_TEARDOWN_GRACE;
-                    shutdown_grace = Some(grace.as_millis() as u64);
-                    shutdown_deadline = Some(Instant::now() + grace);
-                    self.begin_shutdown();
+            ConnectionInbound::Closed { reason } => {
+                let peer = self.peers.get_mut(&id)?;
+                peer.reader_closed = true;
+                peer.input_closed = true;
+                // Stop a pending write, but collect any fault published before
+                // it stopped. The reader's preceding output already arrived.
+                if !peer.writer.is_finished() {
+                    peer.writer.abort();
+                    let _ = (&mut peer.writer).await;
                 }
-            }
-            // Synthetic engine envelopes (queued via `queue_engine_envelope`)
-            // are flushed at the top of every tick so they route alongside
-            // real inbound lines. Doing this before the `tokio::select!`
-            // guarantees they reach dispatch before any pending shutdown
-            // arm fires this iteration.
-            let finished_exits = self.finished_exits();
-            // A task can finish while notices are draining. Account only the exits
-            // already eligible before this drain, so their notices cannot be overtaken.
-            if self
-                .conns_by_id
-                .values()
-                .any(|record| record.pending_exit.is_some())
-            {
-                let closed = self.dispatch_inbound_batch(None, self.inbound_rx.len());
-                self.handle_reader_closes(closed).await;
-                while let Ok(id) = self.writer_rx.try_recv() {
-                    self.settle_writer_failure(id).await;
+                let has_wait = peer.has_wait;
+                if !self.writer_failed(id) {
+                    let kind = match reason {
+                        ReaderEnd::Eof => None,
+                        ReaderEnd::IoError => Some("read_io"),
+                        ReaderEnd::InvalidUtf8 => Some("invalid_utf8"),
+                        ReaderEnd::LineTooLong => Some("frame_too_large"),
+                    };
+                    if let Some(kind) = kind {
+                        self.transport_error(id, "read", kind);
+                    }
                 }
-            }
-            if self.observe_local_deadlines().await && shutdown_grace.is_some() {
-                escalated = true;
-            }
-            for id in finished_exits {
-                self.account_exit(id, shutdown_grace.is_some()).await;
-            }
-            self.drain_engine_envelopes();
-
-            // Cooperative close gets one grace window. After it expires,
-            // terminate every still-owned process tree and keep consuming exit
-            // watchers so teardown cannot turn children into unaccounted work.
-            if shutdown_deadline.is_some_and(|deadline| Instant::now() >= deadline)
-                && !self.conns_by_id.is_empty()
-            {
-                escalated = true;
-                self.force_terminate_all().await;
-                shutdown_deadline = None;
-                forced_exit_deadline =
-                    Some(Instant::now() + nefor_protocol::private_executor::FORCED_EXIT);
-            }
-            if forced_exit_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                while let Ok((id, outcome)) = self.exit_rx.try_recv() {
-                    self.handle_exit(id, outcome).await;
-                }
-                self.account_unreaped_processes().await;
-                return BrokerStopReason::ForcedShutdown;
-            }
-
-            if shutdown_grace.is_some() && self.accepted_ingress_remaining.is_some() {
-                self.close_unneeded_drain_writers();
-            }
-            self.pump_executor_stream();
-            self.pump_bus_reads();
-            self.report_executor_lag();
-
-            if shutdown_grace.is_some() && self.conns_by_id.is_empty() {
-                return if escalated {
-                    BrokerStopReason::ForcedShutdown
+                if has_wait {
+                    self.finish_exit(id);
                 } else {
-                    BrokerStopReason::Shutdown
-                };
-            }
-
-            // If no shutdown in flight and all connections have quietly
-            // left, return. This handles the "empty config" case (no
-            // plugins spawned) and the "last plugin exited" case.
-            if shutdown_grace.is_none() && self.conns_by_id.is_empty() {
-                return BrokerStopReason::AllPluginsGone;
-            }
-
-            let mut sleep_dur = if forced_exit_deadline.is_some() {
-                Duration::from_millis(10)
-            } else if let Some(deadline) = shutdown_deadline {
-                deadline.saturating_duration_since(Instant::now())
-            } else {
-                Duration::from_millis(500)
-            };
-
-            for record in self.conns_by_id.values() {
-                if let Some(deadline) = record.close_deadline {
-                    sleep_dur = sleep_dur.min(deadline.saturating_duration_since(Instant::now()));
-                }
-                if record.pending_exit.is_some() {
-                    sleep_dur = sleep_dur.min(Duration::from_millis(10));
+                    self.peers.remove(&id);
                 }
             }
-
-            // Lag is checked on every turn; this caps the sleep so a stalled
-            // executor is still reported when nothing else happens.
-            if self
-                .executor
-                .as_ref()
-                .and_then(|executor| executor.replay.as_ref())
-                .is_some_and(|replay| !replay.input.is_empty())
-            {
-                sleep_dur = sleep_dur.min(LAG_CHECK);
-            }
-            let classifier = async {
-                #[cfg(all(unix, feature = "private-broker"))]
-                if let Some(service) = &mut self.classifier {
-                    let (id, outcome) = service.next().await;
-                    return (id, json!(outcome));
-                }
-                std::future::pending::<(NonZeroU64, serde_json::Value)>().await
-            };
-            tokio::select! {
-            (request_id, outcome) = classifier => {
-                #[cfg(all(unix, feature = "private-broker"))]
-                self.reply_classifier(request_id, outcome);
-                #[cfg(not(all(unix, feature = "private-broker")))]
-                let _ = (request_id, outcome);
-            }
-                        Some((id, flushed)) = self.bus_writes.next(), if !self.bus_writes.is_empty() => {
-                            if let Some(bus) = self.conns_by_id.get_mut(&id).and_then(|record| record.bus.as_mut()) {
-                                bus.writing = None;
-                                if !flushed {
-                                    bus.next = None;
-                                }
-                            }
-                            if !flushed && self.executor.as_ref().is_some_and(|exec| exec.connection == id) {
-                                self.stop_executor_stream("writer_closed");
-                            }
-                        }
-                        Some((conn_id, msg)) = self.inbound_rx.recv() => {
-                            self.handle_inbound_tick(conn_id, msg).await;
-                        }
-                        Some(conn_id) = self.writer_rx.recv() => {
-                            self.settle_writer_failure(conn_id).await;
-                        }
-                        Some((conn_id, outcome)) = self.exit_rx.recv() => {
-                            self.handle_exit(conn_id, outcome).await;
-                        }
-                        Some(()) = self.interrupt_rx.recv(), if shutdown_grace.is_none() => {
-                            tracing::info!("external interrupt received; reporting to composition");
-                            self.queue_engine_envelope(serde_json::json!({
-                                "kind": "engine.interrupt_requested",
-                                "signal": "SIGINT",
-                            }));
-                            self.drain_engine_envelopes();
-                        }
-                        Some(signal) = self.shutdown_rx.recv(), if shutdown_grace.is_none() => {
-                            if let Some((request, deadline)) = self.accept_shutdown(signal) {
-                                tracing::info!(code = request.code, reason = %request.reason, grace_ms = request.grace_ms, "engine shutdown requested");
-                                shutdown_grace = Some(request.grace_ms);
-                                shutdown_deadline = Some(deadline);
-                                self.begin_shutdown();
-                            }
-                        }
-                        _ = tokio::time::sleep(sleep_dur) => {
-                            // Loop iteration to re-check shutdown or advance a deferred task.
-                        }
-                    }
         }
+        None
     }
 
-    // ---- inbound dispatch -------------------------------------------------
-
-    /// Drive one inbound dispatch tick. The first message comes in via the
-    /// `select!` arm; we drain any further immediately-available inbound
-    /// messages (across all peers) before flushing, group lines by peer,
-    /// and call `invoke_from_plugin_batch(peer, lines)` once per peer.
-    /// Empty batches skip the wrapper call entirely.
-    ///
-    /// The "tick" boundary mirrors Phase A's outbound `to_plugin(envs)`
-    /// shape: a single-line burst is a 1-element batch (identical to the
-    /// pre-batching behaviour); a multi-line burst from one peer reaches
-    /// the wrapper as one `from_plugin(envs)` invocation so wrappers can
-    /// amortise translation work the same way `to_plugin` already does.
-    ///
-    /// Closed-connection messages still fire one-by-one — at most one per
-    /// connection id, and the teardown path is order-sensitive so it stays
-    /// outside the batched line group.
-    async fn handle_inbound_tick(&mut self, first_id: ConnectionId, first_msg: ConnectionInbound) {
-        // Keep ordinary turns bounded so a busy producer cannot starve lifecycle work.
-        const MAX_INBOUND_PER_TURN: usize = 256;
-        let closed =
-            self.dispatch_inbound_batch(Some((first_id, first_msg)), MAX_INBOUND_PER_TURN - 1);
-        self.handle_reader_closes(closed).await;
-    }
-
-    fn dispatch_inbound_batch(
-        &mut self,
-        first: Option<(ConnectionId, ConnectionInbound)>,
-        queued: usize,
-    ) -> Vec<(ConnectionId, ReaderEnd)> {
-        // Per-peer accumulators for this tick. Lines stay in stdin order
-        // within a peer (we push in arrival order); cross-peer ordering
-        // does not affect correctness because each peer's wrapper fires
-        // independently.
-        let mut batched_lines: Vec<(ConnectionId, PluginName, Vec<String>)> = Vec::new();
-        // Closed messages dispatched after line batches flush. Each
-        // connection id appears at most once — it's a teardown notice.
-        let mut closed_msgs: Vec<(ConnectionId, ReaderEnd)> = Vec::new();
-
-        // Closing outbound delivery does not invalidate lines accepted from the reader.
-        let owned_connection = self.executor.as_ref().map(|executor| executor.connection);
-        let accepted = &mut self.accepted_ingress_remaining;
-        // Mirror only registered terminals before the cutoff: an ordinary
-        // peer batch already queued to Lua may be suppressed by shutdown.
-        let mut drain_input = self.executor.as_mut().and_then(|executor| {
-            if self
-                .conns_by_id
-                .get(&executor.connection)
-                .is_none_or(|record| record.closing)
-            {
-                return None;
-            }
-            let deadline = match executor.shutdown {
-                VoluntaryShutdown::Unrequested if accepted.is_none() => None,
-                VoluntaryShutdown::Awaiting { deadline, .. } => Some(deadline),
-                _ => return None,
-            };
-            Some((executor.config_runtime.as_mut()?, deadline))
-        });
-        let mut sort = |conns: &HashMap<ConnectionId, ConnectionRecord>,
-                        batched: &mut Vec<(ConnectionId, PluginName, Vec<String>)>,
-                        closed: &mut Vec<(ConnectionId, ReaderEnd)>,
-                        id: ConnectionId,
-                        msg: ConnectionInbound| {
-            let admit = match accepted {
-                None => true,
-                Some(0) => false,
-                Some(remaining) => {
-                    *remaining -= 1;
-                    true
-                }
-            };
-            let Some(record) = conns.get(&id) else {
-                return;
-            };
-            if let ConnectionInbound::Line(line) = &msg {
-                if owned_connection != Some(id) && record.bus.is_none() {
-                    if let Some((state, deadline)) = &mut drain_input {
-                        if deadline.is_none_or(|at| Instant::now() < at) {
-                            state.actions.observe(id, line);
-                        }
-                    }
-                }
-            }
-            match msg {
-                ConnectionInbound::Line(line)
-                    if admit
-                        || (owned_connection == Some(id)
-                            && (executor_shutdown::ShutdownFinished::decode(&line).is_some()
-                                || decode_action_settlement(&line).is_some())) =>
-                {
-                    let name = record.name.clone();
-                    // Keep commands in broker arrival order across peers, not in peer groups.
-                    if let Some((_, _, lines)) = batched
-                        .last_mut()
-                        .filter(|(peer, _, _)| record.bus.is_none() && *peer == id)
-                    {
-                        lines.push(line);
-                    } else {
-                        batched.push((id, name, vec![line]));
-                    }
-                }
-                ConnectionInbound::Line(_) => {}
-                ConnectionInbound::Closed { reason } => {
-                    closed.push((id, reason));
-                }
-            }
+    fn writer_failed(&mut self, id: ConnectionId) -> bool {
+        let Some(peer) = self.peers.get_mut(&id) else {
+            return false;
         };
-
-        if let Some((id, msg)) = first {
-            sort(
-                &self.conns_by_id,
-                &mut batched_lines,
-                &mut closed_msgs,
-                id,
-                msg,
-            );
-        }
-        for _ in 0..queued {
-            let Ok((id, msg)) = self.inbound_rx.try_recv() else {
-                break;
-            };
-            sort(
-                &self.conns_by_id,
-                &mut batched_lines,
-                &mut closed_msgs,
-                id,
-                msg,
-            );
-        }
-
-        // Inbound plugin lines are NOT auto-logged: the broker invokes
-        // Lua's `invoke_from_plugin_batch(source, lines)` hook; the
-        // wrapper's `from_plugin(envs)` callback (or the framework
-        // default) decides whether to publish onto the bus via
-        // `nefor.engine.send`. Only published emissions land in the
-        // event log — symmetric for plugin-emitted and Lua-emitted bus
-        // events.
-        for (id, name, lines) in batched_lines {
-            if owned_connection != Some(id)
-                && self
-                    .conns_by_id
-                    .get(&id)
-                    .is_some_and(|record| record.bus.is_some())
-            {
-                for line in lines {
-                    self.handle_bus_command(id, &line);
-                }
-                continue;
-            }
-            if self
-                .executor
-                .as_ref()
-                .is_none_or(|exec| exec.connection != id)
-            {
-                self.queue_observation(ProcessObservation::Stdout { peer: name, lines });
-                continue;
-            }
-            for line in lines {
-                if let Ok(command) = serde_json::from_str::<BusCommand>(&line) {
-                    self.reply_bus_command(id, command);
-                    continue;
-                }
-                let parsed = serde_json::from_str::<Value>(&line).ok();
-                let body = parsed.as_ref().and_then(|env| env.get("body"));
-                match body
-                    .and_then(|body| body.get("kind"))
-                    .and_then(Value::as_str)
-                {
-                    Some(executor_shutdown::SHUTDOWN_FINISHED) => {
-                        if let Some(finished) = executor_shutdown::ShutdownFinished::decode(&line) {
-                            if let Some(executor) =
-                                self.executor.as_mut().filter(|exec| exec.connection == id)
-                            {
-                                if let VoluntaryShutdown::Awaiting {
-                                    request_id,
-                                    deadline,
-                                    actions,
-                                    ..
-                                } = &executor.shutdown
-                                {
-                                    let persistence = match actions {
-                                        ActionDrain::None | ActionDrain::EndSent
-                                            if finished.session_end_synced.is_none()
-                                                && finished.no_session_journal_after.is_none() =>
-                                        {
-                                            Some(Persistence::NotRequested)
-                                        }
-                                        ActionDrain::FinalizeOffered { after }
-                                            if finished.no_session_journal_after
-                                                == Some(*after)
-                                                && finished.session_end_synced.is_none() =>
-                                        {
-                                            Some(Persistence::ConfirmedNoJournal)
-                                        }
-                                        ActionDrain::AwaitingSessionSync(expected)
-                                            if finished.session_end_synced.as_ref()
-                                                == Some(expected)
-                                                && finished.no_session_journal_after.is_none() =>
-                                        {
-                                            Some(Persistence::ConfirmedSynced)
-                                        }
-                                        _ => None,
-                                    };
-                                    if let Some(persistence) = persistence.filter(|_| {
-                                        *request_id == finished.request_id
-                                            && Instant::now() < *deadline
-                                    }) {
-                                        if let Some(synced) = &finished.session_end_synced {
-                                            tracing::debug!(?synced, "Sessions end sync confirmed");
-                                        } else if finished.no_session_journal_after.is_some() {
-                                            tracing::debug!("Sessions shutdown confirmed without a committed journal");
-                                        }
-                                        executor.shutdown =
-                                            VoluntaryShutdown::Finished(persistence);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Some(ACTION_SETTLE) => {
-                        if let Some((request_id, decision)) = decode_action_settlement(&line) {
-                            self.handle_action_settlement(id, request_id, decision);
-                        }
-                    }
-                    #[cfg(all(unix, feature = "private-broker"))]
-                    Some(kind @ (classifier::CLASSIFY | classifier::CANCEL)) => {
-                        if let Some(body) = body.filter(|_| {
-                            parsed
-                                .as_ref()
-                                .and_then(|frame| frame.get("type"))
-                                .and_then(Value::as_str)
-                                == Some("event")
-                        }) {
-                            self.handle_classifier(id, kind, body);
-                        }
-                    }
-                    Some(
-                        kind @ (DELIVER
-                        | PLUGINS
-                        | executor_shutdown::SHUTDOWN
-                        | executor_boot::LOCAL_SPAWN),
-                    ) if self
-                        .executor
-                        .as_ref()
-                        .is_some_and(|exec| exec.config_runtime.is_some()) =>
-                    {
-                        if let Some(request_id) = body
-                            .and_then(|b| b.get("request_id"))
-                            .and_then(Value::as_u64)
-                            .and_then(NonZeroU64::new)
-                        {
-                            self.handle_executor_runtime(id, request_id, &line, kind);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        closed_msgs
+        let Ok(reason) = peer.writer_failure.try_recv() else {
+            return false;
+        };
+        peer.input_closed = true;
+        self.transport_error(id, reason.phase(), reason.kind());
+        true
     }
 
-    fn handle_bus_command(&mut self, id: ConnectionId, line: &str) {
-        match serde_json::from_str::<BusCommand>(line) {
-            Ok(command) => self.reply_bus_command(id, command),
-            Err(error) => tracing::warn!(peer = ?id, %error, "invalid bus command"),
+    fn transport_error(&mut self, id: ConnectionId, phase: &str, kind: &str) {
+        let name = self.peers[&id].name.clone();
+        let mut reason = serde_json::json!({"kind": kind});
+        if kind == "frame_too_large" {
+            reason["limit_bytes"] = nefor_protocol::frame::MAX_LINE_BYTES.into();
         }
+        tracing::warn!(peer = %name, phase, %reason, "process transport failed");
+        self.observe(
+            id,
+            ProcessObservation::TransportError {
+                peer: name,
+                phase: phase.into(),
+                reason,
+            },
+        );
     }
 
-    fn reply_bus_command(&mut self, id: ConnectionId, command: BusCommand) {
-        if self.accepted_ingress_remaining.is_some() {
+    fn finish_exit(&mut self, id: ConnectionId) {
+        let Some(peer) = self.peers.get(&id) else {
+            return;
+        };
+        if !peer.reader_closed {
             return;
         }
-        if let Some(line) = self
-            .execute_bus_command(id, command)
-            .and_then(|frame| encode_bus_frame(&frame))
-        {
-            let bus = self.conns_by_id[&id]
-                .bus
-                .as_ref()
-                .expect("command connection");
-            let _ = bus.writer.send(ConnectionOutbound::Send(line));
+        let Some(outcome) = peer.outcome.clone() else {
+            return;
+        };
+        if outcome != ExitOutcome::CleanExit {
+            tracing::warn!(peer = %peer.name, ?outcome, "process exited abnormally");
+        }
+        self.observe(
+            id,
+            ProcessObservation::Exit {
+                peer: peer.name.clone(),
+                outcome: process_outcome_body(outcome),
+            },
+        );
+        self.peers.remove(&id);
+    }
+
+    fn observe(&mut self, id: ConnectionId, observation: ProcessObservation) {
+        if let Some(observer) = self.peers.get(&id).and_then(|p| p.observer) {
+            if let Some(bus) = self.peers.get_mut(&observer).and_then(|p| p.bus.as_mut()) {
+                let through = self.log.len();
+                // Batch adjacent stdout frames at the same bus position. A
+                // terminal observation remains a separate ordered callback.
+                if let ProcessObservation::Stdout { peer, lines } = &observation {
+                    if let Some((
+                        tail,
+                        ProcessObservation::Stdout {
+                            peer: previous,
+                            lines: queued,
+                        },
+                    )) = bus.observations.back_mut()
+                    {
+                        if *tail == through && previous == peer {
+                            queued.extend(lines.iter().cloned());
+                            return;
+                        }
+                    }
+                }
+                bus.observations.push_back((through, observation));
+            }
         }
     }
 
-    fn execute_bus_command(&mut self, id: ConnectionId, command: BusCommand) -> Option<BusFrame> {
-        let bus = self
-            .conns_by_id
-            .get_mut(&id)
-            .filter(|record| !record.closing)?
-            .bus
-            .as_mut()?;
-        let mut shared = lock_shared(&self.shared);
-        Some(match command {
+    fn pump(&mut self) {
+        for (&id, peer) in &mut self.peers {
+            let Some(bus) = peer.bus.as_mut() else {
+                continue;
+            };
+            if bus.writing || peer.input_closed {
+                continue;
+            }
+            let observation = bus.observations.front().map(|(through, _)| *through);
+            let frame = match bus.next {
+                Some(position) if position.get() <= observation.unwrap_or(self.log.len()) => {
+                    let row = self.log[position.get() - 1].clone();
+                    bus.next = position.get().checked_add(1).and_then(NonZeroUsize::new);
+                    BusFrame::Entry { position, row }
+                }
+                Some(_) => match bus.observations.pop_front() {
+                    Some((through, observation)) => BusFrame::Observation {
+                        through,
+                        observation,
+                    },
+                    None => continue,
+                },
+                None => continue,
+            };
+            let (credit, flushed) = oneshot::channel();
+            let line = encode(&frame);
+            if peer
+                .input
+                .send(ConnectionOutbound::SendTracked(line, credit))
+                .is_ok()
+            {
+                bus.writing = true;
+                self.writes.push(Box::pin(async move {
+                    let _ = flushed.await;
+                    id
+                }));
+            }
+        }
+    }
+
+    fn command(&mut self, owner: ConnectionId, command: BusCommand) -> BusFrame {
+        match command {
             BusCommand::Publish { request_id, batch } => {
-                shared.event_log.extend(batch);
+                self.log.extend(batch);
                 BusFrame::Published {
                     request_id,
-                    through: shared.event_log.len(),
+                    through: self.log.len(),
                 }
             }
             BusCommand::ReadFrom {
                 request_id,
                 position,
             } => {
-                bus.next = Some(position);
+                self.peers
+                    .get_mut(&owner)
+                    .unwrap()
+                    .bus
+                    .as_mut()
+                    .unwrap()
+                    .next = Some(position);
                 BusFrame::Reading {
                     request_id,
-                    through: shared.event_log.len(),
+                    through: self.log.len(),
                 }
             }
-        })
-    }
-
-    fn pump_bus_reads(&mut self) {
-        let shared = lock_shared(&self.shared);
-        for (&id, record) in &mut self.conns_by_id {
-            if !record.closing
-                && self
-                    .executor
-                    .as_ref()
-                    .is_none_or(|exec| exec.connection != id)
-            {
-                if let Some(bus) = record.bus.as_mut() {
-                    bus.pump_entry(id, &shared.event_log, &mut self.bus_writes);
-                }
-            }
-        }
-    }
-
-    fn queue_observation(&mut self, observation: ProcessObservation) {
-        if self.accepted_ingress_remaining.is_some() {
-            if let ProcessObservation::Stdout { peer, lines } = observation {
-                tracing::warn!(%peer, peer_lines = lines.len(), "broker skipped peer input from the accepted ingress prefix at cutoff");
-            }
-            return;
-        }
-        let Some(replay) = self
-            .executor
-            .as_mut()
-            .filter(|exec| exec.config_runtime.is_some())
-            .and_then(|exec| exec.replay.as_mut())
-        else {
-            return;
-        };
-        let bytes = match &observation {
-            ProcessObservation::Stdout { lines, .. } => lines.iter().map(String::len).sum(),
-            _ => 0,
-        };
-        let through = lock_shared(&self.shared).event_log.len();
-        replay.input_bytes += bytes;
-        replay
-            .input
-            .push_back((Instant::now(), bytes, through, observation));
-    }
-
-    #[cfg(all(unix, feature = "private-broker"))]
-    fn handle_classifier(&mut self, connection: ConnectionId, kind: &str, body: &Value) {
-        use classifier::Outcome;
-        let Some(id) = body
-            .get("request_id")
-            .and_then(Value::as_u64)
-            .and_then(NonZeroU64::new)
-        else {
-            return;
-        };
-        let Some(executor) = self
-            .executor
-            .as_mut()
-            .filter(|exec| exec.connection == connection)
-        else {
-            return;
-        };
-        let Some(state) = executor.config_runtime.as_mut() else {
-            return;
-        };
-        if Some(id) <= state.last_id
-            || self.accepted_ingress_remaining.is_some()
-            || self
-                .conns_by_id
-                .get(&connection)
-                .is_none_or(|record| record.closing)
-        {
-            return;
-        }
-        state.last_id = Some(id);
-        let live = self
-            .conns_by_id
-            .get(&executor.connection)
-            .and_then(|record| record.bus.as_ref())
-            .is_some_and(|bus| bus.next.is_some());
-        let result = match (live, &mut self.classifier) {
-            (false, _) | (_, None) => Err(Outcome::unavailable("classifier is not available")),
-            (true, Some(service)) if kind == classifier::CANCEL => {
-                if let Some(target) = classifier::cancellation(body) {
-                    service.cancel(target);
-                }
-                return;
-            }
-            (true, Some(service)) => {
-                classifier::Request::decode(id, body).and_then(|request| service.admit(request))
-            }
-        };
-        if let Err(outcome) = result {
-            self.reply_classifier(id, json!(outcome));
-        }
-    }
-
-    #[cfg(all(unix, feature = "private-broker"))]
-    fn reply_classifier(&self, id: NonZeroU64, outcome: Value) {
-        if self.accepted_ingress_remaining.is_some() {
-            return;
-        }
-        if let Some(executor) = self.executor.as_ref().filter(|exec| {
-            self.conns_by_id
-                .get(&exec.connection)
-                .is_some_and(|record| !record.closing)
-        }) {
-            let line = Envelope::event(
-                PluginName::engine(),
-                Timestamp::now(),
-                serde_json::Map::from_iter([
-                    ("kind".into(), classifier::OUTCOME.into()),
-                    ("request_id".into(), id.get().into()),
-                    ("outcome".into(), outcome),
-                ]),
-            )
-            .to_line();
-            let _ = executor
-                .writer
-                .send(ConnectionOutbound::Send(format!("{line}\n")));
-        }
-    }
-
-    fn handle_executor_runtime(
-        &mut self,
-        id: ConnectionId,
-        request_id: NonZeroU64,
-        line: &str,
-        kind: &str,
-    ) {
-        let Some(executor) = self.executor.as_mut().filter(|exec| exec.connection == id) else {
-            return;
-        };
-        if self.accepted_ingress_remaining.is_some()
-            || self
-                .conns_by_id
-                .get(&id)
-                .is_none_or(|record| record.closing)
-        {
-            return;
-        }
-        let Some(state) = executor.config_runtime.as_mut() else {
-            return;
-        };
-        if Some(request_id) <= state.last_id {
-            return;
-        }
-        state.last_id = Some(request_id);
-        let live = self
-            .conns_by_id
-            .get(&executor.connection)
-            .and_then(|record| record.bus.as_ref())
-            .is_some_and(|bus| bus.next.is_some());
-        if kind == executor_boot::LOCAL_SPAWN {
-            if live && executor_boot::decode_local_spawn(line) == Some(request_id) {
-                executor.local_spawn_unproven = true;
-                let _ = executor.writer.send(ConnectionOutbound::Send(format!(
-                    "{}\n",
-                    executor_boot::local_spawn_ack(request_id)
-                )));
-            }
-            return;
-        }
-        if kind == executor_shutdown::SHUTDOWN {
-            let admission = if !live {
-                ShutdownAdmission::ReplayIncomplete
-            } else if let Some(request) = executor_shutdown::ShutdownRequest::decode(line)
-                .filter(|request| !request.reason.is_empty())
-            {
-                let finalize_session = request.finalize_session;
-                let request = ShutdownRequest {
-                    code: request.code,
-                    reason: request.reason,
-                    grace_ms: request.grace_ms,
-                };
-                if self
-                    .shutdown_tx
-                    .try_send(ShutdownSignal::Executor {
-                        connection: id,
-                        request_id,
-                        request,
-                        finalize_session,
-                    })
-                    .is_ok()
-                {
-                    // Enqueue is not acceptance. The lifecycle loop arbitrates
-                    // first request vs. cutoff, and sends the reply if selected.
-                    return;
-                }
-                ShutdownAdmission::Unavailable
-            } else {
-                ShutdownAdmission::InvalidRequest
-            };
-            self.reply_executor_shutdown(id, request_id, admission);
-            return;
-        }
-        if kind == PLUGINS {
-            if live && PluginsRequest::decode(line).is_some() {
-                let names = BrokerOps::new(Arc::clone(&self.shared)).plugins();
-                let line = PluginsResponse { request_id, names }.encode();
-                let _ = executor.writer.send(ConnectionOutbound::Send(line));
-            }
-            return;
-        }
-        let admission = if !live {
-            DeliveryAdmission::ReplayIncomplete
-        } else if let Some((target, delivery)) = DeliveryRequest::decode(line)
-            .and_then(|request| Some((PluginName::new(request.target).ok()?, request.delivery)))
-        {
-            let ordinary = BrokerOps::new(Arc::clone(&self.shared));
-            let admission = |result| match result {
-                Ok(()) => DeliveryAdmission::Delivered,
-                Err(error) => DeliveryAdmission::NotAdmitted { error },
-            };
-            match delivery {
-                DirectedDelivery::Single { payload } => {
-                    admission(ordinary.deliver(target, payload))
-                }
-                DirectedDelivery::Batch { payloads } => {
-                    admission(ordinary.deliver_batch(target, payloads))
-                }
-
-                DirectedDelivery::Registered {
-                    settlement,
-                    payload,
-                } => state
-                    .actions
-                    .deliver(&self.shared, target, settlement, Some(payload)),
-                DirectedDelivery::Watch { settlement } => {
-                    state
-                        .actions
-                        .deliver(&self.shared, target, settlement, None)
-                }
-                DirectedDelivery::Retire { id } => {
-                    state.actions.retire(&target, &id);
-                    DeliveryAdmission::Delivered
-                }
-            }
-        } else {
-            DeliveryAdmission::InvalidRequest
-        };
-        Self::reply_executor_delivery(executor, request_id, admission);
-    }
-
-    fn reply_executor_delivery(
-        executor: &OwnedExecutor,
-        request_id: NonZeroU64,
-        admission: DeliveryAdmission,
-    ) {
-        let line = DeliveryResponse {
-            request_id,
-            admission,
-        }
-        .encode();
-        // This response reports local admission only. A lost response
-        // never retracts the enqueue or causes another delivery.
-        let _ = executor.writer.send(ConnectionOutbound::Send(line));
-    }
-
-    fn handle_action_settlement(
-        &mut self,
-        id: ConnectionId,
-        request_id: NonZeroU64,
-        decision: ActionSettlement,
-    ) {
-        let decision = match decision {
-            ActionSettlement {
-                shutdown_id,
-                subject: DrainSubject::SessionEnd { after },
-                record,
-                row,
-                ..
+            BusCommand::Spawn {
+                request_id,
+                peer,
+                command,
+                foreground,
             } => {
-                if let (true, Some(row)) = (record, row) {
-                    self.handle_session_end(id, request_id, shutdown_id, after, row);
-                }
-                return;
-            }
-            ActionSettlement {
-                shutdown_id,
-                subject: DrainSubject::ReceiptConsumed(through),
-                record,
-                ..
-            } => {
-                if record {
-                    self.confirm_drain_receipt_consumed(id, request_id, shutdown_id, through);
-                }
-                return;
-            }
-            other => other,
-        };
-        let Some(executor) = self.executor.as_mut().filter(|exec| exec.connection == id) else {
-            return;
-        };
-        if self
-            .conns_by_id
-            .get(&id)
-            .is_none_or(|record| record.closing)
-            || Some(request_id) <= executor.last_append_id
-        {
-            return;
-        }
-        let VoluntaryShutdown::Awaiting {
-            request_id: shutdown_id,
-            deadline,
-            ref mut actions,
-            finalize_session,
-            ..
-        } = executor.shutdown
-        else {
-            return;
-        };
-        let ActionDrain::Waiting { receipt_through } = *actions else {
-            return;
-        };
-        if shutdown_id != decision.shutdown_id || Instant::now() >= deadline {
-            return;
-        }
-        let Some(state) = executor.config_runtime.as_mut() else {
-            return;
-        };
-        let ts = Timestamp::now();
-        if let (DrainSubject::Settlement(id), Some(forward)) = (&decision.subject, decision.forward)
-        {
-            // The captured reply is not recorded; its payload goes to a watch.
-            if !state
-                .actions
-                .offered
-                .as_ref()
-                .is_some_and(|captured| captured.id == *id)
-            {
-                return;
-            }
-            state.actions.offered = None;
-            executor.last_append_id = Some(request_id);
-            let outcome = match state
-                .actions
-                .forward(&self.shared, &forward.watch, forward.payload)
-            {
-                Ok(()) => json!({"kind": "forwarded"}),
-                Err(_) => {
-                    state.settlement_incomplete = true;
-                    json!({"kind": "rejected", "reason": "forward_refused"})
-                }
-            };
-            if executor
-                .writer
-                .send(ConnectionOutbound::Send(
-                    append_receipt(request_id, ts, outcome) + "\n",
-                ))
-                .is_err()
-            {
-                state.settlement_incomplete = true;
-            }
-            return;
-        }
-        let payload = match &decision.subject {
-            DrainSubject::Settlement(id) => {
-                let offered = &mut state.actions.offered;
-                if !offered.as_ref().is_some_and(|captured| &captured.id == id) {
-                    return;
-                }
-                // Lua authors a row as its own actor; otherwise the captured
-                // peer reply is stored verbatim under that peer's stamp.
-                offered.take().map(|captured| match decision.row.clone() {
-                    Some(row) => row,
-                    None => Envelope::event(captured.peer, ts, captured.body).to_line(),
-                })
-            }
-            DrainSubject::SessionEnd { .. } | DrainSubject::ReceiptConsumed(_) => return,
-        };
-        let Some(payload) = payload else {
-            state.settlement_incomplete = true;
-            return;
-        };
-        if finalize_session && !decision.record {
-            // A missing waiter/writer is not confirmation that the known
-            // terminal was settled. Let other terminals use the same prefix.
-            state.settlement_incomplete = true;
-        }
-        executor.last_append_id = Some(request_id);
-        let outcome = if decision.record {
-            if Instant::now() >= deadline {
-                state.settlement_unresolved_on_stop = true;
-                return;
-            }
-            match append_step(&self.shared, None, payload, &ts) {
-                Ok(position) => {
-                    let guard = lock_shared(&self.shared);
-                    let Some(range) = nefor_protocol::executor_append::DrainRange::from_log(
-                        &guard.event_log,
-                        receipt_through,
-                        position,
-                    ) else {
-                        // Append already happened. Withhold confirmation; the owner must not retry.
-                        state.settlement_incomplete = true;
-                        return;
-                    };
-                    *actions = if finalize_session {
-                        ActionDrain::AwaitingReceiptConsumption(range.through)
+                let result = if self.peers.values().any(|p| p.name == peer) {
+                    Err(format!("process already exists: {peer}"))
+                } else {
+                    let terminal = if foreground {
+                        TerminalMode::Foreground
                     } else {
-                        ActionDrain::Waiting {
-                            receipt_through: position,
-                        }
+                        TerminalMode::Detached
                     };
-                    json!({"kind": "action_recorded", "range": range})
-                }
-                Err(_) => {
-                    state.settlement_incomplete = true;
-                    json!({"kind": "rejected", "reason": "invalid_frame"})
-                }
-            }
-        } else {
-            json!({"kind": "rejected", "reason": "declined"})
-        };
-        if executor
-            .writer
-            .send(ConnectionOutbound::Send(
-                append_receipt(request_id, ts, outcome) + "\n",
-            ))
-            .is_err()
-        {
-            state.settlement_incomplete = true;
-        }
-    }
-
-    fn confirm_drain_receipt_consumed(
-        &mut self,
-        id: ConnectionId,
-        request_id: NonZeroU64,
-        shutdown_id: NonZeroU64,
-        position: NonZeroU64,
-    ) {
-        let Some(executor) = self.executor.as_mut().filter(|exec| exec.connection == id) else {
-            return;
-        };
-        let VoluntaryShutdown::Awaiting {
-            request_id: expected,
-            deadline,
-            ref mut actions,
-            ..
-        } = executor.shutdown
-        else {
-            return;
-        };
-        if shutdown_id != expected
-            || *actions != ActionDrain::AwaitingReceiptConsumption(position)
-            || Some(request_id) <= executor.last_append_id
-            || Instant::now() >= deadline
-            || self
-                .conns_by_id
-                .get(&id)
-                .is_none_or(|record| record.closing)
-        {
-            return;
-        }
-        let Ok(receipt_through) = usize::try_from(position.get()) else {
-            return;
-        };
-        let receipt = append_receipt(
-            request_id,
-            Timestamp::now(),
-            json!({"kind": "drain_receipt_consumed"}),
-        ) + "\n";
-        executor.last_append_id = Some(request_id);
-        if executor
-            .writer
-            .send(ConnectionOutbound::Send(receipt))
-            .is_ok()
-        {
-            *actions = ActionDrain::Waiting { receipt_through };
-        }
-    }
-
-    fn handle_session_end(
-        &mut self,
-        id: ConnectionId,
-        request_id: NonZeroU64,
-        shutdown_id: NonZeroU64,
-        after: usize,
-        row: String,
-    ) {
-        let Some(executor) = self.executor.as_mut().filter(|exec| exec.connection == id) else {
-            return;
-        };
-        let VoluntaryShutdown::Awaiting {
-            request_id: expected,
-            through,
-            deadline,
-            ref mut actions,
-            ..
-        } = executor.shutdown
-        else {
-            return;
-        };
-        if shutdown_id != expected
-            || Some(request_id) <= executor.last_append_id
-            || *actions != (ActionDrain::FinalizeOffered { after })
-            || Instant::now() >= deadline
-            || self
-                .conns_by_id
-                .get(&id)
-                .is_none_or(|record| record.closing)
-        {
-            return;
-        }
-        // Consume the offer before attempting the append. Lost receipts never
-        // reopen it, even if the row reached the in-memory log or the disk.
-        *actions = ActionDrain::FinalizeUnconfirmed;
-        executor.last_append_id = Some(request_id);
-        // The offered prefix covers the shutdown prefix and any settlements
-        // recorded during the drain; only engine process facts may follow it.
-        // The row is Sessions' own, stored unchanged; the engine does not read it.
-        if after < through
-            || !lock_shared(&self.shared)
-                .event_log
-                .get(after..)
-                .is_some_and(|tail| {
-                    tail.iter()
-                        .all(nefor_protocol::executor_append::is_process_fact)
-                })
-            || Instant::now() >= deadline
-        {
-            return;
-        }
-        let ts = Timestamp::now();
-        let Ok(position) = append_step(&self.shared, None, row, &ts) else {
-            return;
-        };
-        let Some(range) = nefor_protocol::executor_append::DrainRange::from_log(
-            &lock_shared(&self.shared).event_log,
-            after,
-            position,
-        ) else {
-            return;
-        };
-        let receipt = append_receipt(
-            request_id,
-            ts,
-            json!({"kind": "action_recorded", "range": range}),
-        ) + "\n";
-        if Instant::now() >= deadline {
-            return;
-        }
-        *actions = ActionDrain::AwaitingSessionSync(executor_shutdown::SessionEndSynced {
-            position: range.through,
-        });
-        if executor
-            .writer
-            .send(ConnectionOutbound::Send(receipt))
-            .is_err()
-        {
-            tracing::warn!("session end receipt not delivered to the executor");
-        }
-    }
-
-    async fn handle_reader_closes(&mut self, closed_msgs: Vec<(ConnectionId, ReaderEnd)>) {
-        // Closed-connection notices teardown last so any in-flight
-        // batched lines from a peer that just closed still flushed above.
-        for (id, reason) in closed_msgs {
-            self.handle_reader_closed(id, reason).await;
-        }
-    }
-
-    fn forget_action_peer(&mut self, id: ConnectionId) {
-        if let Some(executor) = self.executor.as_mut() {
-            let Some(state) = executor.config_runtime.as_mut() else {
-                return;
-            };
-            if executor.connection == id {
-                // The admitted prefix has been handled. Preserve what is still
-                // outstanding before releasing peer-bound scopes; never deliver it again.
-                state.settlement_unresolved_on_stop |=
-                    state.has_unresolved_settlement(&executor.shutdown);
-            }
-            state.actions.forget_peer(id);
-        }
-    }
-
-    async fn handle_reader_closed(&mut self, id: ConnectionId, reason: ReaderEnd) {
-        self.observe_executor_loss(id);
-        self.forget_action_peer(id);
-        let kind = match reason {
-            ReaderEnd::Eof => {
-                self.force_close(id);
-                if self
-                    .conns_by_id
-                    .get(&id)
-                    .is_some_and(|record| !record.has_watcher)
-                {
-                    if let Some(reason) = self.take_writer_failure(id).await {
-                        self.transport_failed(id, reason.phase(), reason.kind());
-                    }
-                    if let Some(record) = self.conns_by_id.remove(&id) {
-                        record.reader.abort();
-                        if let Some(stderr) = record.stderr {
-                            stderr.abort();
-                        }
-                    }
-                }
-                return;
-            }
-            ReaderEnd::IoError => "read_io",
-            ReaderEnd::InvalidUtf8 => "invalid_utf8",
-            ReaderEnd::LineTooLong => "frame_too_large",
-        };
-        // Reader notices follow their lines in the same FIFO, so this path
-        // can report the fault without another inbound drain.
-        if let Some(reason) = self.take_writer_failure(id).await {
-            self.transport_failed(id, reason.phase(), reason.kind());
-        } else {
-            self.transport_failed(id, "read", kind);
-        }
-    }
-
-    async fn take_writer_failure(&mut self, id: ConnectionId) -> Option<WriterEnd> {
-        let record = self.conns_by_id.get_mut(&id)?;
-        // Abort cancels a pending write, not a poll already running on another
-        // thread. Let that poll publish its result before draining the one-shot.
-        if !record.writer.is_finished() {
-            record.writer.abort();
-            let _ = (&mut record.writer).await;
-        }
-        record.writer_failure.try_recv().ok()
-    }
-
-    async fn settle_writer_failure(&mut self, id: ConnectionId) -> bool {
-        let Some(reason) = self.take_writer_failure(id).await else {
-            return false;
-        };
-        self.observe_executor_loss(id);
-        if let Some(record) = self.conns_by_id.get_mut(&id) {
-            // Stop the reader before taking the snapshot: an in-progress poll
-            // can still enqueue a line after abort is requested.
-            if !record.reader.is_finished() {
-                record.reader.abort();
-                let _ = (&mut record.reader).await;
-            }
-        }
-        let closed = self.dispatch_inbound_batch(None, self.inbound_rx.len());
-        self.transport_failed(id, reason.phase(), reason.kind());
-        self.handle_reader_closes(closed).await;
-        true
-    }
-
-    fn transport_failed(&mut self, id: ConnectionId, phase: &str, kind: &str) {
-        self.observe_executor_loss(id);
-        self.forget_action_peer(id);
-        let Some(record) = self.conns_by_id.get_mut(&id) else {
-            return;
-        };
-        if record.transport_failure.is_some() {
-            return;
-        }
-        let now = Instant::now();
-        record.transport_failure = Some(now);
-        record.closing = true;
-        record.close_deadline = Some(now + Duration::from_millis(2000));
-        record.reader.abort();
-        if let Some(stderr) = &record.stderr {
-            stderr.abort();
-        }
-        let name = record.name.clone();
-        let has_watcher = record.has_watcher;
-        lock_shared(&self.shared).remove_writer(&name, id);
-        let mut reason = serde_json::json!({ "kind": kind });
-        if kind == "frame_too_large" {
-            reason["limit_bytes"] = nefor_protocol::frame::MAX_LINE_BYTES.into();
-        }
-        tracing::warn!(peer = %name, phase, %reason, "process transport failed");
-        self.queue_observation(ProcessObservation::TransportError {
-            peer: name,
-            phase: phase.to_owned(),
-            reason,
-        });
-        if !has_watcher {
-            self.conns_by_id.remove(&id);
-        }
-    }
-
-    async fn observe_local_deadlines(&mut self) -> bool {
-        let mut escalated = false;
-        let now = Instant::now();
-        let expired: Vec<_> = self
-            .conns_by_id
-            .iter()
-            .filter_map(|(id, record)| {
-                record
-                    .close_deadline
-                    .filter(|deadline| now >= *deadline)
-                    .map(|_| *id)
-            })
-            .collect();
-        for id in expired {
-            self.settle_writer_failure(id).await;
-            let Some(record) = self.conns_by_id.get_mut(&id) else {
-                continue;
-            };
-            record.close_deadline = None;
-            record.reader.abort();
-            if let Some(stderr) = &record.stderr {
-                stderr.abort();
-            }
-            if let Some(terminate) = record.terminate.take() {
-                let requested = terminate.send(()).is_ok();
-                escalated |= record.pending_exit.is_none() && requested;
-            }
-            if !record.has_watcher {
-                self.conns_by_id.remove(&id);
-                escalated = true;
-            }
-        }
-        escalated
-    }
-
-    async fn handle_exit(&mut self, id: ConnectionId, outcome: ExitOutcome) {
-        if let Some(executor) = self.observe_executor_loss(id) {
-            executor.outcome = Some(outcome.clone());
-        }
-        let Some(record) = self.conns_by_id.get_mut(&id) else {
-            return;
-        };
-        record.pending_exit = Some(outcome);
-        self.force_close(id);
-    }
-
-    fn finished_exits(&self) -> Vec<ConnectionId> {
-        self.conns_by_id
-            .iter()
-            .filter_map(|(id, record)| {
-                (record.pending_exit.is_some()
-                    && record.reader.is_finished()
-                    && record.writer.is_finished())
-                .then_some(*id)
-            })
-            .collect()
-    }
-
-    async fn account_exit(&mut self, id: ConnectionId, draining: bool) {
-        self.settle_writer_failure(id).await;
-        let Some(record) = self.conns_by_id.remove(&id) else {
-            return;
-        };
-        let name = record.name.as_str().to_owned();
-        record.reader.abort();
-        if let Some(stderr) = record.stderr {
-            stderr.abort();
-        }
-        lock_shared(&self.shared).remove_writer(&record.name, id);
-        self.forget_action_peer(id);
-        let Some(reported_outcome) = record.pending_exit else {
-            return;
-        };
-        if let Some(code) = abnormal_exit_code(&reported_outcome) {
-            match self.abnormal_exits.lock() {
-                Ok(mut exits) => exits.push((name.clone(), code)),
-                Err(poisoned) => poisoned.into_inner().push((name.clone(), code)),
-            }
-        }
-
-        if draining || self.accepted_ingress_remaining.is_some() {
-            self.queue_engine_envelope(process_fact_body(name, reported_outcome));
-            self.drain_engine_envelopes();
-        } else {
-            self.queue_observation(ProcessObservation::Exit {
-                peer: record.name,
-                outcome: process_outcome_body(reported_outcome),
-            });
-        }
-    }
-
-    // ---- helpers ----------------------------------------------------------
-
-    fn reply_executor_shutdown(
-        &self,
-        id: ConnectionId,
-        request_id: NonZeroU64,
-        admission: ShutdownAdmission,
-    ) {
-        if let Some(executor) = self.executor.as_ref().filter(|exec| exec.connection == id) {
-            let line = ShutdownResponse {
-                request_id,
-                admission,
-            }
-            .encode();
-            // The response is private, not a journal row, and is queued ahead
-            // of Close. Losing it never replays or rolls back the request.
-            let _ = executor.writer.send(ConnectionOutbound::Send(line));
-        }
-    }
-
-    fn accept_shutdown(&mut self, signal: ShutdownSignal) -> Option<(ShutdownRequest, Instant)> {
-        match signal {
-            ShutdownSignal::Local(request) => {
-                let deadline = Instant::now() + Duration::from_millis(request.grace_ms);
-                Some((request, deadline))
-            }
-            ShutdownSignal::Executor {
-                connection,
-                request_id,
-                request,
-                finalize_session,
-            } => {
-                if self.accepted_ingress_remaining.is_some()
-                    || self
-                        .conns_by_id
-                        .get(&connection)
-                        .is_none_or(|record| record.closing)
-                {
-                    return None;
-                }
-                let grace = Duration::from_millis(request.grace_ms);
-                let Some(deadline) = Instant::now().checked_add(grace) else {
-                    self.reply_executor_shutdown(
-                        connection,
-                        request_id,
-                        ShutdownAdmission::InvalidRequest,
-                    );
-                    return None;
+                    let spec = PluginSpec {
+                        name: peer.clone(),
+                        command,
+                        terminal,
+                    };
+                    runner::spawn_plugin(&spec)
+                        .map(|transport| {
+                            self.attach(transport, peer, false, Some(owner));
+                        })
+                        .map_err(|error| error.to_string())
                 };
-                let through = lock_shared(&self.shared).event_log.len();
-                let executor = self
-                    .executor
-                    .as_mut()
-                    .filter(|exec| exec.connection == connection)?;
-                let draining_actions = executor.config_runtime.as_mut().is_some_and(|state| {
-                    state.settlement_unresolved_on_stop |= state.actions.begin_drain();
-                    state.drain_incomplete() || !state.actions.pending.is_empty()
+                BusFrame::ProcessResult {
+                    request_id,
+                    error: result.err(),
+                }
+            }
+            BusCommand::Deliver {
+                request_id,
+                peer,
+                lines,
+            } => {
+                let result = lines
+                    .into_iter()
+                    .map(admit_frame)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|err| err.to_string())
+                    .and_then(|lines| {
+                        let target = self.input_peer(&peer)?;
+                        for mut line in lines {
+                            line.push('\n');
+                            target
+                                .input
+                                .send(ConnectionOutbound::Send(line))
+                                .map_err(|_| format!("writer closed: {peer}"))?;
+                        }
+                        Ok(())
+                    });
+                BusFrame::ProcessResult {
+                    request_id,
+                    error: result.err(),
+                }
+            }
+            BusCommand::CloseInput { request_id, peer } => {
+                let result = self.input_peer(&peer).and_then(|target| {
+                    target.input_closed = true;
+                    target
+                        .input
+                        .send(ConnectionOutbound::Close)
+                        .map_err(|_| format!("writer closed: {peer}"))
                 });
-                let draining_actions = draining_actions || finalize_session;
-                executor.shutdown = VoluntaryShutdown::Awaiting {
+                BusFrame::ProcessResult {
                     request_id,
-                    through,
-                    deadline,
-                    finalize_session,
-                    actions: if draining_actions {
-                        ActionDrain::Waiting {
-                            receipt_through: through,
-                        }
-                    } else {
-                        ActionDrain::None
-                    },
-                };
-                if let Some(replay) = &executor.replay {
-                    replay.report_abandoned_observations("shutdown_cutoff");
+                    error: result.err(),
                 }
-                self.accepted_ingress_remaining = Some(0);
-                use std::sync::atomic::Ordering;
-                self.exit_code_slot.store(request.code, Ordering::SeqCst);
-                self.exit_fired.store(true, Ordering::SeqCst);
-                tracing::debug!(?connection, %request_id, "owned Lua shutdown accepted");
-                self.reply_executor_shutdown(
-                    connection,
-                    request_id,
-                    if draining_actions {
-                        ShutdownAdmission::AcceptedDrainingActions
-                    } else {
-                        ShutdownAdmission::Accepted
-                    },
-                );
-                Some((request, deadline))
             }
+            BusCommand::Peers { request_id } => {
+                let mut peers: Vec<_> = self
+                    .peers
+                    .values()
+                    .filter(|p| p.bus.is_none() && !p.input_closed)
+                    .map(|p| p.name.clone())
+                    .collect();
+                peers.sort_by(|l, r| l.as_str().cmp(r.as_str()));
+                BusFrame::Peers { request_id, peers }
+            }
+            BusCommand::Exit { .. } => unreachable!("exit needs no receipt"),
         }
     }
 
-    fn begin_shutdown(&mut self) {
-        #[cfg(all(unix, feature = "private-broker"))]
-        if let Some(service) = &mut self.classifier {
-            service.close();
-        }
-        self.close_unneeded_drain_writers();
-    }
-
-    fn close_unneeded_drain_writers(&mut self) {
-        // Close every connection's writer channel. Writer tasks drain their
-        // queues, flush, and exit. The shutdown-grace deadline in the run
-        // loop force-closes anything still alive.
-        let ids: Vec<ConnectionId> = self.conns_by_id.keys().copied().collect();
-        for id in ids {
-            // The owned host needs this endpoint for the bounded final log
-            // prefix and completion report. Ordinary peers still close now.
-            if !self.executor.as_ref().is_some_and(|exec| {
-                matches!(exec.shutdown, VoluntaryShutdown::Awaiting { .. })
-                    && (exec.connection == id
-                        || exec
-                            .config_runtime
-                            .as_ref()
-                            .is_some_and(|state| state.actions.holds(id)))
-            }) {
-                self.force_close(id);
-            }
-        }
-    }
-
-    async fn force_terminate_all(&mut self) {
-        let ids: Vec<_> = self.conns_by_id.keys().copied().collect();
-        for id in ids {
-            self.settle_writer_failure(id).await;
-            let Some(record) = self.conns_by_id.get_mut(&id) else {
-                continue;
-            };
-            if let Some(terminate) = record.terminate.take() {
-                let _ = terminate.send(());
-            }
-            record.reader.abort();
-            if let Some(stderr) = &record.stderr {
-                stderr.abort();
-            }
-            // In-memory transports have no process or exit watcher to reap.
-            if !record.has_watcher {
-                let name = record.name.clone();
-                self.conns_by_id.remove(&id);
-                lock_shared(&self.shared).remove_writer(&name, id);
-            }
-        }
-    }
-
-    async fn account_unreaped_processes(&mut self) {
-        let ids: Vec<ConnectionId> = self.conns_by_id.keys().copied().collect();
-        for id in ids {
-            if self
-                .conns_by_id
-                .get(&id)
-                .is_some_and(|record| record.pending_exit.is_some())
-            {
-                self.account_exit(id, true).await;
-                continue;
-            }
-            self.settle_writer_failure(id).await;
-            let Some(record) = self.conns_by_id.remove(&id) else {
-                continue;
-            };
-            let name = record.name.as_str().to_owned();
-            lock_shared(&self.shared).remove_writer(&record.name, id);
-            if let Ok(mut exits) = self.abnormal_exits.lock() {
-                exits.push((name.clone(), "unknown"));
-            }
-            self.queue_engine_envelope(process_fact_body(
-                name,
-                ExitOutcome::Unknown {
-                    reason: "process did not exit after forced teardown".to_owned(),
-                },
-            ));
-        }
-        self.drain_engine_envelopes();
-    }
-
-    fn force_close(&mut self, id: ConnectionId) {
-        let Some(record) = self.conns_by_id.get_mut(&id) else {
-            return;
-        };
-        if record.closing {
-            return;
-        }
-        record.closing = true;
-        record.close_deadline = Some(Instant::now() + Duration::from_millis(2000));
-        let name = record.name.clone();
-        let mut guard = lock_shared(&self.shared);
-        if let Some(sender) = guard
-            .remove_writer(&name, id)
-            .map(|writer| writer.sender)
-            .or_else(|| record.bus.take().map(|bus| bus.writer))
-            .or_else(|| {
-                self.executor
-                    .as_ref()
-                    .filter(|exec| exec.connection == id && exec.replay.is_some())
-                    .map(|exec| exec.writer.clone())
-            })
-        {
-            let _ = sender.send(ConnectionOutbound::Close);
-        }
+    fn input_peer(&mut self, name: &PluginName) -> Result<&mut Peer, String> {
+        self.peers
+            .values_mut()
+            .find(|p| &p.name == name && p.bus.is_none() && !p.input_closed)
+            .ok_or_else(|| format!("unavailable peer: {name}"))
     }
 }
 
-fn abnormal_exit_code(outcome: &ExitOutcome) -> Option<&'static str> {
-    match outcome {
-        ExitOutcome::CleanExit => None,
-        ExitOutcome::ExitCode(_) => Some("exit_code"),
-        ExitOutcome::Signal(_) => Some("signal"),
-        ExitOutcome::Crash => Some("crash"),
-        ExitOutcome::SpawnFailure { .. } => Some("spawn_failure"),
-        ExitOutcome::Unknown { .. } => Some("unknown"),
-    }
+fn encode(frame: &BusFrame) -> String {
+    let mut line = serde_json::to_string(frame).expect("bus frame is serializable");
+    line.push('\n');
+    line
 }
 
+fn send(input: &mpsc::UnboundedSender<ConnectionOutbound>, frame: &BusFrame) {
+    let _ = input.send(ConnectionOutbound::Send(encode(frame)));
+}
 fn process_outcome_body(outcome: ExitOutcome) -> serde_json::Value {
     match outcome {
         ExitOutcome::CleanExit => serde_json::json!({ "kind": "clean_exit" }),
@@ -3150,1895 +519,161 @@ fn process_outcome_body(outcome: ExitOutcome) -> serde_json::Value {
     }
 }
 
-fn process_fact_body(plugin: String, outcome: ExitOutcome) -> serde_json::Value {
-    serde_json::json!({
-        "kind": "engine.plugin_process_terminated",
-        "plugin": plugin,
-        "outcome": process_outcome_body(outcome),
-    })
-}
-
-fn lock_shared(m: &Mutex<BrokerShared>) -> std::sync::MutexGuard<'_, BrokerShared> {
-    match m.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
-/// Handle for reporting an external interrupt without beginning teardown.
-#[derive(Debug, Clone)]
-pub struct InterruptHandle(mpsc::Sender<()>);
-
-impl InterruptHandle {
-    pub async fn interrupt(&self) {
-        let _ = self.0.send(()).await;
-    }
-}
-
-/// Handle for requesting shutdown from outside the loop.
-#[derive(Debug, Clone)]
-pub struct ShutdownHandle(mpsc::Sender<ShutdownSignal>);
-
-impl ShutdownHandle {
-    /// Request shutdown with a grace window in milliseconds.
-    pub async fn shutdown(&self, grace_ms: u64) {
-        let _ = self
-            .0
-            .send(ShutdownSignal::Local(ShutdownRequest {
-                code: 0,
-                reason: "external shutdown".into(),
-                grace_ms,
-            }))
-            .await;
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    #[cfg(all(unix, feature = "private-broker"))]
-    include!("classifier_tests.rs");
     use super::*;
-    use crate::ncp::transport::Transport;
-    use crate::ncp::PluginRegistry;
+    use serde_json::{json, Value};
+    use tokio::{
+        io::{self, AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+        time::{timeout, Duration},
+    };
 
-    #[cfg(unix)]
+    struct Client(Lines<BufReader<io::DuplexStream>>, io::DuplexStream);
+
+    impl Client {
+        fn attach(broker: &mut Broker, name: &str) -> Self {
+            let (tx, r) = io::duplex(128);
+            let (w, rx) = io::duplex(128);
+            broker.attach_command_transport(
+                Transport {
+                    reader: Box::pin(r),
+                    writer: Box::pin(w),
+                    stderr: None,
+                    exit: None,
+                },
+                PluginName::new(name).unwrap(),
+            );
+            Self(BufReader::new(rx).lines(), tx)
+        }
+
+        async fn send(&mut self, value: Value) {
+            self.1
+                .write_all(format!("{value}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+
+        async fn frame(&mut self) -> Value {
+            let line = self.0.next_line().await.unwrap().expect("bus frame");
+            serde_json::from_str(&line).unwrap()
+        }
+    }
+
     #[tokio::test]
     async fn two_command_peers_read_the_same_order_across_catch_up_and_live() {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let abnormal = broker.abnormal_exits_handle();
-        let witness = r#"
-            set -eu
-            send() { printf '%s\n' "$1"; }
-            expect() {
-                IFS= read -r actual
-                case "$actual" in
-                    $1) ;;
-                    *) printf 'expected %s, got %s\n' "$1" "$actual" >&2; exit 1 ;;
-                esac
-            }
-        "#;
-        let left = r#"
-            send '{"op":"read_from","request_id":1,"position":1}'
-            expect '{"op":"reading","request_id":1,"through":0}'
-            send '{"op":"publish","request_id":2,"batch":[{"ts":"t","origin":"step","payload":"a"},{"ts":"t","origin":"step","payload":"b"}]}'
-            expect '{"op":"published","request_id":2,"through":2}'
-            expect '{"op":"entry","position":1,"row":{"ts":"t","origin":"step","payload":"a"}}'
-            expect '{"op":"entry","position":2,"row":{"ts":"t","origin":"step","payload":"b"}}'
-            expect '{"op":"entry","position":3,"row":{"ts":"t","origin":"right","payload":"c"}}'
-            expect '{"op":"entry","position":4,"row":{"ts":"t","origin":"right","payload":"d"}}'
-        "#;
-        let right = r#"
-            send '{"op":"read_from","request_id":1,"position":2}'
-            expect '{"op":"reading","request_id":1,"through":'[02]'}'
-            expect '{"op":"entry","position":2,"row":{"ts":"t","origin":"step","payload":"b"}}'
-            send '{"op":"read_from","request_id":1,"position":1}'
-            expect '{"op":"reading","request_id":1,"through":2}'
-            expect '{"op":"entry","position":1,"row":{"ts":"t","origin":"step","payload":"a"}}'
-            expect '{"op":"entry","position":2,"row":{"ts":"t","origin":"step","payload":"b"}}'
-            send '{"op":"publish","request_id":2,"batch":[]}'
-            expect '{"op":"published","request_id":2,"through":2}'
-            send '{"op":"publish","request_id":3,"batch":[{"ts":"t","origin":"right","payload":"c"},{"ts":"t","origin":"right","payload":"d"}]}'
-            expect '{"op":"published","request_id":3,"through":4}'
-            expect '{"op":"entry","position":3,"row":{"ts":"t","origin":"right","payload":"c"}}'
-            expect '{"op":"entry","position":4,"row":{"ts":"t","origin":"right","payload":"d"}}'
-        "#;
-        for (name, commands) in [("left", left), ("right", right)] {
-            let spec = PluginSpec {
-                name: pn(name),
-                terminal: TerminalMode::Detached,
-                command: shell_argv(&format!("{witness}{commands}")),
-            };
-            let transport = spawn_plugin(&spec).unwrap();
-            broker.attach_command_transport(transport, spec.name);
-        }
-        let outcome = tokio::time::timeout(Duration::from_secs(2), broker.run())
-            .await
-            .expect("both command peers should finish");
-        assert_eq!(outcome, BrokerStopReason::AllPluginsGone);
-        let abnormal = abnormal.lock().unwrap();
-        assert!(abnormal.is_empty(), "{abnormal:?}");
-        let shared = lock_shared(&shared);
-        let payloads = shared.event_log[..4]
-            .iter()
-            .map(|row| row.payload.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(payloads, ["a", "b", "c", "d"]);
-    }
-
-    #[test]
-    fn boot_registration_keeps_caller_then_acceptance_order() {
-        let mut registry = PluginRegistry::new();
-        let executor = pn("executor");
-        registry
-            .register(PluginSpec {
-                name: pn("caller"),
-                terminal: TerminalMode::Detached,
-                command: vec!["fixture".into()],
-            })
-            .unwrap();
-        let register = |registry: &mut PluginRegistry, name: &str, command: Vec<String>| {
-            register_boot_peer(
-                registry,
-                &executor,
-                RegisterRequest {
-                    request_id: NonZeroU64::MIN,
-                    name: name.into(),
-                    command,
-                    foreground: false,
-                },
-                false,
-            )
-        };
-        let command = || vec!["fixture".into()];
-        register(&mut registry, "z-first", command()).unwrap();
-        for name in ["caller", "executor", "z-first", "engine", "step"] {
-            assert!(register(&mut registry, name, command()).is_err());
-        }
-        assert!(register(&mut registry, "bad", vec![]).is_err());
-        assert!(register(&mut registry, "bad", vec![String::new()]).is_err());
-        register(&mut registry, "a-second", command()).unwrap();
-        let launch = registry.drain();
-        assert_eq!(
-            launch
-                .iter()
-                .map(|spec| spec.name.as_str())
-                .collect::<Vec<_>>(),
-            ["caller", "z-first", "a-second"]
-        );
-    }
-
-    use std::pin::Pin;
-    use std::sync::Mutex as StdMutex;
-    use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader};
-
-    /// A mock plugin transport pair. Returns the plugin half for tests to
-    /// drive, and the broker-side [`Transport`] for attachment.
-    struct MockPlugin {
-        writer: tokio::io::WriteHalf<tokio::io::DuplexStream>,
-        reader: BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
-    }
-
-    fn make_transport() -> (MockPlugin, Transport) {
-        make_transport_buf(64 * 1024)
-    }
-
-    fn make_transport_buf(buf: usize) -> (MockPlugin, Transport) {
-        let (plugin_side, broker_side) = duplex(buf);
-        let (broker_read, broker_write) = tokio::io::split(broker_side);
-        let (plugin_read, plugin_write) = tokio::io::split(plugin_side);
-        let transport = Transport {
-            reader: Box::pin(broker_read),
-            writer: Box::pin(broker_write),
-            stderr: None,
-            terminate: None,
-            exit: None,
-        };
-        (
-            MockPlugin {
-                writer: plugin_write,
-                reader: BufReader::new(plugin_read),
-            },
-            transport,
-        )
-    }
-
-    async fn send_line(p: &mut MockPlugin, line: &str) {
-        p.writer.write_all(line.as_bytes()).await.unwrap();
-        if !line.ends_with('\n') {
-            p.writer.write_all(b"\n").await.unwrap();
-        }
-    }
-
-    async fn recv_line(p: &mut MockPlugin) -> Option<String> {
-        let mut line = String::new();
-        let n = p.reader.read_line(&mut line).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        Some(line.trim_end_matches(['\n', '\r']).to_owned())
-    }
-
-    fn pn(s: &str) -> PluginName {
-        PluginName::new(s).expect("valid plugin name")
-    }
-
-    fn shared_state() -> Arc<StdMutex<BrokerShared>> {
-        Arc::new(StdMutex::new(BrokerShared::new()))
-    }
-
-    #[cfg(unix)]
-    fn shell_argv(script: &str) -> Vec<String> {
-        vec!["/bin/sh".into(), "-c".into(), script.into()]
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn owned_executor_publish_lost_reply_leaves_one_row_and_unknown() {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let connection = broker
-            .declare_lua_executor_with_bus(
-                pn("worker"),
-                shell_argv(
-                    r#"
-            # Lose the reader before submission so the reply cannot arrive.
-            exec 0</dev/null
-            printf '%s\n' '{"op":"publish","request_id":1,"batch":[{"ts":"fixture-time","origin":"step","payload":"fixture.effect"}]}'
-            IFS= read -r line && exit 97
-            # Stay alive until the managed writer failure leads to owned reap.
-            # Do not send a witness frame: writer failure can cut off later
-            # ingress before that frame is read.
-            exec /bin/sleep 30
-            "#,
-                ),
-            )
-            .unwrap();
-        let stop = tokio::time::timeout(Duration::from_secs(6), broker.run())
-            .await
-            .unwrap();
-        assert_eq!(
-            stop,
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                local_spawn_unproven: false,
-                #[cfg(all(unix, feature = "private-broker"))]
-                classifier_wait_unconfirmed: false,
-                connection,
-                host_finished: false,
-                persistence: Persistence::NotRequested,
-                settlement: Settlement::NoOutstanding,
-                outcome: Some(ExitOutcome::Signal(libc::SIGKILL)),
-                forced: true,
-            })
-        );
-        assert!(!engine_facts(&shared)
-            .iter()
-            .any(|fact| fact["kind"] == "engine.plugin_transport_failed"));
-        let state = lock_shared(&shared);
-        let rows: Vec<_> = state
-            .event_log
-            .iter()
-            .filter(|row| row.origin == Origin::Step)
-            .collect();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].payload, "fixture.effect");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn owned_executor_keeps_real_exit_code_when_survivor_needs_force() {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let spec = PluginSpec {
-            name: pn("survivor"),
-            terminal: TerminalMode::Detached,
-            command: shell_argv("kill -STOP $$"),
-        };
-        let transport = spawn_plugin(&spec).unwrap();
-        broker.attach_transport(transport, spec.name);
-        let connection = broker
-            .declare_lua_executor(pn("executor"), shell_argv("exit 23"))
-            .unwrap();
-        let stop = tokio::time::timeout(Duration::from_secs(5), broker.run())
-            .await
-            .unwrap();
-        assert_eq!(
-            stop,
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                local_spawn_unproven: false,
-                #[cfg(all(unix, feature = "private-broker"))]
-                classifier_wait_unconfirmed: false,
-                connection,
-                host_finished: false,
-                persistence: Persistence::NotRequested,
-                settlement: Settlement::NoOutstanding,
-                outcome: Some(ExitOutcome::ExitCode(23)),
-                forced: true,
-            })
-        );
-        let facts = engine_facts(&shared);
-        assert_eq!(facts.len(), 2);
-        for (name, outcome) in [
-            (
-                "executor",
-                serde_json::json!({"kind": "exit_code", "code": 23}),
-            ),
-            (
-                "survivor",
-                serde_json::json!({"kind": "signal", "signal": libc::SIGKILL}),
-            ),
-        ] {
-            let fact = facts.iter().find(|fact| fact["plugin"] == name).unwrap();
-            assert_eq!(fact["outcome"], outcome);
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn owned_executor_runner_cleans_up_its_own_group() {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(shared);
-        // The helper inherits stdout. The ordinary runner must close that
-        // pipe by cleaning up the owned group, not by broker grace expiry.
-        let connection = broker
-            .declare_lua_executor(pn("executor"), shell_argv("/bin/sleep 30 & exit 17"))
-            .unwrap();
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(1), broker.run())
-                .await
-                .unwrap(),
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                local_spawn_unproven: false,
-                #[cfg(all(unix, feature = "private-broker"))]
-                classifier_wait_unconfirmed: false,
-                connection,
-                host_finished: false,
-                persistence: Persistence::NotRequested,
-                settlement: Settlement::NoOutstanding,
-                outcome: Some(ExitOutcome::ExitCode(17)),
-                forced: false,
-            })
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn owned_executor_eof_is_not_an_exit_status() {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(shared);
-        let connection = broker
-            .declare_lua_executor(
-                pn("executor"),
-                shell_argv("exec 1>&-; while read -r line; do :; done; exit 31"),
-            )
-            .unwrap();
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(5), broker.run())
-                .await
-                .unwrap(),
-            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
-                local_spawn_unproven: false,
-                #[cfg(all(unix, feature = "private-broker"))]
-                classifier_wait_unconfirmed: false,
-                connection,
-                host_finished: false,
-                persistence: Persistence::NotRequested,
-                settlement: Settlement::NoOutstanding,
-                outcome: Some(ExitOutcome::ExitCode(31)),
-                forced: false,
-            })
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn owned_executor_declaration_rejects_reuse_and_failed_spawn_is_not_wait() {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(shared);
-        let (peer, transport) = make_transport();
-        broker.attach_transport(transport, pn("lua-executor"));
-        assert!(
-            matches!(broker.declare_lua_executor(pn("lua-executor"), shell_argv("exit 9")), Err(BrokerError::Io(error)) if error.kind() == std::io::ErrorKind::AlreadyExists)
-        );
-        assert!(matches!(
-            broker.declare_lua_executor(pn("other"), vec![]),
-            Err(BrokerError::Spawn { .. })
-        ));
-        // Merely using the executor-like name doesn't give a regular peer the role.
-        drop(peer);
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(5), broker.run())
-                .await
-                .unwrap(),
-            BrokerStopReason::AllPluginsGone
-        );
-    }
-
-    // --- tests ---------------------------------------------------------
-
-    #[test]
-    fn drain_forward_reaches_only_its_watch_writer_once() {
-        let shared = shared_state();
-        let writer = |name: &str| {
-            let (sender, receiver) = mpsc::unbounded_channel();
-            let connection = ConnectionId::next();
-            lock_shared(&shared)
-                .conns
-                .insert(pn(name), ConnectedWriter { connection, sender });
-            (connection, receiver)
-        };
-        let (backend, mut backend_rx) = writer("backend");
-        let (owner, mut owner_rx) = writer("owner");
-        let scope = |id: &str, kind: &str, drain: bool| -> SettlementScope {
-            serde_json::from_value(json!({
-                "owner": "writes", "id": id, "drain": drain,
-                "matches": [{"pointer": "/kind", "value": kind}, {"pointer": "/id", "value": id}],
-            }))
-            .unwrap()
-        };
-        let line = |kind: &str, id: &str| {
-            PluginOutgoing::event(json!({"kind": kind, "id": id}).as_object().unwrap().clone())
-                .to_line()
-        };
-        let mut regs = ActionRegistrations::default();
-        // A watch exists only to receive a forwarded payload during the drain.
-        assert!(matches!(
-            regs.deliver(&shared, pn("owner"), scope("w", "recorded", false), None),
-            DeliveryAdmission::InvalidRequest
-        ));
-        assert!(matches!(
-            regs.deliver(&shared, pn("owner"), scope("w", "recorded", true), None),
-            DeliveryAdmission::Delivered
-        ));
-        assert!(owner_rx.try_recv().is_err(), "a watch sends nothing");
-        assert!(regs.holds(owner) && !regs.holds(backend));
-        assert!(matches!(
-            regs.deliver(
-                &shared,
-                pn("backend"),
-                scope("x", "result", true),
-                Some(line("execute", "x"))
-            ),
-            DeliveryAdmission::Delivered
-        ));
-        assert!(backend_rx.try_recv().is_ok());
-        assert!(!regs.begin_drain(), "both registrations can still settle");
-
-        regs.observe(owner, &line("result", "x"));
-        assert!(regs.ready.is_empty(), "a reply binds to its own connection");
-        regs.observe(backend, &line("result", "x"));
-        assert!(regs.take_terminal().is_some());
-        assert!(regs
-            .forward(&shared, &scope("x", "", true).id, "p".into())
-            .is_err());
-        regs.forward(&shared, &scope("w", "", true).id, "payload".into())
-            .unwrap();
-        assert!(
-            matches!(owner_rx.try_recv(), Ok(ConnectionOutbound::Send(sent)) if sent == "payload\n")
-        );
-        assert!(
-            !regs.holds(owner),
-            "the writer is released after one forward"
-        );
-        assert!(regs
-            .forward(&shared, &scope("w", "", true).id, "again".into())
-            .is_err());
-        regs.observe(owner, &line("recorded", "w"));
-        let frame = regs.take_terminal().unwrap();
-        assert!(matches!(
-            ActionDrainFrame::decode(&frame),
-            Some(ActionDrainFrame::Captured { peer, .. }) if peer == pn("owner")
-        ));
-        assert!(regs.pending.is_empty() && !regs.incomplete);
-    }
-
-    #[test]
-    fn reply_handled_live_leaves_nothing_to_drain_or_forward() {
-        let shared = shared_state();
-        let writer = |name: &str| {
-            let (sender, receiver) = mpsc::unbounded_channel();
-            let connection = ConnectionId::next();
-            lock_shared(&shared)
-                .conns
-                .insert(pn(name), ConnectedWriter { connection, sender });
-            (connection, receiver)
-        };
-        let (backend, _backend_rx) = writer("backend");
-        let (owner, mut owner_rx) = writer("owner");
-        let scope = |id: &str, kind: &str| -> SettlementScope {
-            serde_json::from_value(json!({
-                "owner": "writes", "id": id, "drain": true,
-                "matches": [{"pointer": "/kind", "value": kind}, {"pointer": "/id", "value": id}],
-            }))
-            .unwrap()
-        };
-        let mut regs = ActionRegistrations::default();
-        regs.deliver(&shared, pn("owner"), scope("w", "recorded"), None);
-        regs.deliver(
-            &shared,
-            pn("backend"),
-            scope("x", "result"),
-            Some("run".into()),
-        );
-        // The live reply is captured on the way in, then Lua handles it and
-        // retires both registrations before cutoff.
-        regs.observe(
-            backend,
-            &PluginOutgoing::event(
-                json!({"kind": "result", "id": "x"})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            )
-            .to_line(),
-        );
-        regs.retire(&pn("backend"), &scope("x", "").id);
-        regs.retire(&pn("owner"), &scope("w", "").id);
-        assert!(!regs.begin_drain());
-        assert!(regs.pending.is_empty() && regs.ready.is_empty());
-        assert!(!regs.holds(owner) && !regs.incomplete);
-        assert!(regs.take_terminal().is_none());
-        assert!(regs
-            .forward(&shared, &scope("w", "").id, "late".into())
-            .is_err());
-        assert!(
-            owner_rx.try_recv().is_err(),
-            "nothing is forwarded after cutoff"
-        );
-    }
-
-    #[tokio::test]
-    async fn registered_action_dispatch_binds_the_writer_connection() {
-        registered_action_dispatch(false).await;
-    }
-
-    #[tokio::test]
-    async fn registered_action_dispatch_keeps_confirmed_results_when_another_is_lost() {
-        registered_action_dispatch(true).await;
-    }
-
-    async fn registered_action_dispatch(lose_third: bool) {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (mut owner, transport) = make_transport();
-        let (connection, writer) = broker.attach_managed_transport(transport, pn("config"), true);
-        lock_shared(&shared).remove_writer(&pn("config"), connection);
-        broker.conns_by_id.get_mut(&connection).unwrap().bus = Some(BusPeer {
-            writer: writer.clone(),
-            next: Some(NonZeroUsize::MIN),
-            writing: None,
-        });
-        broker.executor = Some(OwnedExecutor {
-            local_spawn_unproven: false,
-            connection,
-            writer,
-            outcome: None,
-            shutdown: VoluntaryShutdown::Unrequested,
-            last_append_id: None,
-            config_runtime: Some(ConfigRuntime::default()),
-            replay: Some(ExecutorInput::new()),
-        });
-        fn slots(broker: &Broker) -> &Vec<RegisteredAction> {
-            &broker
-                .executor
-                .as_ref()
-                .unwrap()
-                .config_runtime
-                .as_ref()
-                .unwrap()
-                .actions
-                .pending
-        }
-        // Lua's declared expectation; the broker never parses the payload.
-        let scope = |n| -> SettlementScope {
-            serde_json::from_value(serde_json::json!({
-                "owner": "actions", "id": format!("native-action-{n}"),
-                "matches": [
-                    {"pointer": "/kind", "value": "capability.result"},
-                    {"pointer": "/id", "value": format!("native-action-{n}")},
-                ],
-            }))
-            .unwrap()
-        };
-        fn slot(broker: &Broker, n: u64) -> &RegisteredAction {
-            let id = format!("native-action-{n}");
-            slots(broker)
-                .iter()
-                .find(|entry| serde_json::json!(entry.scope.id) == id)
-                .unwrap()
-        }
-        let request = |wire_id, native, body_id| DeliveryRequest {
-            request_id: NonZeroU64::new(wire_id).unwrap(),
-            target: "peer".into(),
-            delivery: DirectedDelivery::Registered {
-                settlement: scope(native),
-                payload: Envelope::event(
-                    pn("untrusted-payload-name"),
-                    Timestamp::now(),
-                    serde_json::Map::from_iter([
-                        ("kind".into(), "peer.capability.invoke".into()),
-                        ("id".into(), format!("native-action-{body_id}").into()),
-                    ]),
-                )
-                .to_line(),
-            },
-        };
-        let submit = |broker: &mut Broker, request: DeliveryRequest| {
-            broker.handle_executor_runtime(
-                connection,
-                request.request_id,
-                &request.encode(),
-                DELIVER,
-            );
-        };
-        async fn receipt(peer: &mut MockPlugin) -> DeliveryAdmission {
-            let line = tokio::time::timeout(Duration::from_secs(2), recv_line(peer))
-                .await
-                .unwrap()
-                .unwrap();
-            DeliveryResponse::decode(&line).unwrap().admission
-        }
-        submit(&mut broker, request(1, 1, 1));
-        assert!(matches!(
-            receipt(&mut owner).await,
-            DeliveryAdmission::NotAdmitted {
-                error: AdmissionError::Unavailable(_)
-            }
-        ));
-        assert!(slots(&broker).is_empty());
-
-        let (mut old, transport) = make_transport();
-        let (original, _) = broker.attach_managed_transport(transport, pn("peer"), false);
-        // A registration without predicates could match any reply.
-        let mut unmatched = request(2, 1, 1);
-        if let DirectedDelivery::Registered { settlement, .. } = &mut unmatched.delivery {
-            settlement.matches.clear();
-        }
-        submit(&mut broker, unmatched);
-        assert!(matches!(
-            receipt(&mut owner).await,
-            DeliveryAdmission::InvalidRequest
-        ));
-        assert!(slots(&broker).is_empty());
-        submit(&mut broker, request(3, 1, 1));
-        assert!(matches!(
-            receipt(&mut owner).await,
-            DeliveryAdmission::Delivered
-        ));
-        assert_eq!(slot(&broker, 1).peer, original);
-        assert!(slot(&broker, 1).scope == scope(1));
-        let line = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut old))
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(line.contains("native-action-1"));
-        submit(&mut broker, request(4, 1, 1));
-        assert!(matches!(
-            receipt(&mut owner).await,
-            DeliveryAdmission::NotAdmitted {
-                error: AdmissionError::ActionRegistrationRefused
-            }
-        ));
-        broker.handle_reader_closed(original, ReaderEnd::Eof).await;
-        assert!(slots(&broker).is_empty());
-        assert_eq!(
-            recv_line(&mut old).await,
-            None,
-            "no duplicate native invocation"
-        );
-
-        // A new registration binds the replacement connection, never the old one.
-        let (_new, transport) = make_transport();
-        let (replacement, _) = broker.attach_managed_transport(transport, pn("peer"), false);
-        submit(&mut broker, request(6, 2, 2));
-        assert!(matches!(
-            receipt(&mut owner).await,
-            DeliveryAdmission::Delivered
-        ));
-        assert_eq!(slot(&broker, 2).peer, replacement);
-        submit(
-            &mut broker,
-            DeliveryRequest {
-                request_id: NonZeroU64::new(7).unwrap(),
-                target: "peer".into(),
-                delivery: DirectedDelivery::Retire { id: scope(2).id },
-            },
-        );
-        assert!(matches!(
-            receipt(&mut owner).await,
-            DeliveryAdmission::Delivered
-        ));
-        assert!(slots(&broker).is_empty());
-
-        let (sender, receiver) = mpsc::unbounded_channel();
-        drop(receiver);
-        lock_shared(&shared).conns.insert(
-            pn("peer"),
-            ConnectedWriter {
-                connection: replacement,
-                sender,
-            },
-        );
-        submit(&mut broker, request(8, 3, 3));
-        assert!(matches!(
-            receipt(&mut owner).await,
-            DeliveryAdmission::NotAdmitted {
-                error: AdmissionError::WriterClosed(_)
-            }
-        ));
-        assert!(
-            slots(&broker).is_empty(),
-            "enqueue refusal must roll back registration"
-        );
-
-        let (mut original_peer, transport) = make_transport();
-        let (original, _) = broker.attach_managed_transport(transport, pn("peer"), false);
-        let mut opted_in = request(9, 4, 4);
-        if let DirectedDelivery::Registered { settlement, .. } = &mut opted_in.delivery {
-            settlement.drain = true;
-        }
-        submit(&mut broker, opted_in);
-        assert!(matches!(
-            receipt(&mut owner).await,
-            DeliveryAdmission::Delivered
-        ));
-        assert!(recv_line(&mut original_peer)
-            .await
-            .unwrap()
-            .contains("native-action-4"));
-        let mut second = request(10, 5, 5);
-        if let DirectedDelivery::Registered { settlement, .. } = &mut second.delivery {
-            settlement.drain = true;
-        }
-        submit(&mut broker, second);
-        assert!(matches!(
-            receipt(&mut owner).await,
-            DeliveryAdmission::Delivered
-        ));
-        assert!(recv_line(&mut original_peer)
-            .await
-            .unwrap()
-            .contains("native-action-5"));
-        if lose_third {
-            let mut third = request(11, 6, 6);
-            if let DirectedDelivery::Registered { settlement, .. } = &mut third.delivery {
-                settlement.drain = true;
-            }
-            submit(&mut broker, third);
-            assert!(matches!(
-                receipt(&mut owner).await,
-                DeliveryAdmission::Delivered
-            ));
-            assert!(recv_line(&mut original_peer)
-                .await
-                .unwrap()
-                .contains("native-action-6"));
-        }
-        let (_replacement_peer, transport) = make_transport();
-        let (replacement, _) = broker.attach_managed_transport(transport, pn("peer"), false);
-        assert_ne!(original, replacement);
-        assert!(broker
-            .accept_shutdown(ShutdownSignal::Executor {
-                finalize_session: true,
-                connection,
-                request_id: NonZeroU64::new(10).unwrap(),
-                request: ShutdownRequest {
-                    code: 0,
-                    reason: "test".into(),
-                    grace_ms: 2000
-                },
-            })
-            .is_some());
-        let admission = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(matches!(
-            ShutdownResponse::decode(&admission).unwrap().admission,
-            ShutdownAdmission::AcceptedDrainingActions
-        ));
-        submit(&mut broker, request(11, 6, 6));
-        assert_eq!(
-            slots(&broker).len(),
-            2 + usize::from(lose_third),
-            "cutoff must refuse fresh invocations"
-        );
-        let terminal_line = |id: &str, output: &str| {
-            PluginOutgoing::event(
-                json!({ "kind": "capability.result", "id": id, "output": output })
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            )
-            .to_line()
-        };
-        let terminal = |id: &str, output: &str| ConnectionInbound::Line(terminal_line(id, output));
-        broker.dispatch_inbound_batch(
-            Some((replacement, terminal("native-action-4", "wrong connection"))),
-            0,
-        );
-        broker.pump_executor_stream();
-        assert_eq!(slots(&broker).len(), 2 + usize::from(lose_third));
-        broker.dispatch_inbound_batch(Some((original, terminal("native-action-4", "actual"))), 0);
-        broker.pump_executor_stream();
-        let line = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
-            .await
-            .unwrap()
-            .unwrap();
-        match ActionDrainFrame::decode(&line).unwrap() {
-            ActionDrainFrame::Captured {
-                owner,
-                id,
-                peer,
-                line,
-            } => {
-                assert_eq!(owner, pn("actions"));
-                assert!(id == scope(4).id);
-                assert_eq!(peer, pn("peer"));
-                assert_eq!(line, terminal_line("native-action-4", "actual"));
-            }
-            _ => panic!("expected a captured reply"),
-        }
-        assert_eq!(slots(&broker).len(), 1 + usize::from(lose_third));
-        // This fixture drives the broker without its select loop. Retire the
-        // tracked write as that loop would before pumping the next terminal.
-        assert_eq!(broker.bus_writes.next().await, Some((connection, true)));
-        broker
-            .conns_by_id
-            .get_mut(&connection)
-            .unwrap()
-            .bus
-            .as_mut()
-            .unwrap()
-            .writing = None;
-        // Lua's own row for the first reply; the second is stored verbatim.
-        let lua_row = Envelope::event(
-            pn("actions"),
-            Timestamp::now(),
-            json!({"kind": "action.result", "id": "logical", "output": "actual"})
-                .as_object()
-                .unwrap()
-                .clone(),
-        )
-        .to_line();
-        let settle = |receipt, shutdown, native, extra: Value| {
-            let mut decision = json!({
-                "shutdown_id": shutdown, "subject": {"settlement": native}, "record": true,
-            });
-            if native == "native-action-4" {
-                decision["row"] = json!(lua_row);
-            }
-            if !extra.is_null() {
-                decision["outcome"] = extra;
-            }
-            ConnectionInbound::Line(
-                PluginOutgoing::event(
-                    json!({
-                        "kind": ACTION_SETTLE, "request_id": receipt, "settlement": decision,
-                    })
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-                )
-                .to_line(),
-            )
-        };
-        for (sender, frame) in [
-            (replacement, settle(1, 10, "native-action-4", Value::Null)),
-            (connection, settle(1, 9, "native-action-4", Value::Null)),
-            (connection, settle(1, 10, "native-action-3", Value::Null)),
-            (
-                connection,
-                settle(1, 10, "native-action-4", json!("invented")),
-            ),
-        ] {
-            broker.dispatch_inbound_batch(Some((sender, frame)), 0);
-        }
-        assert!(lock_shared(&shared).event_log.is_empty());
-        broker.dispatch_inbound_batch(
-            Some((connection, settle(1, 10, "native-action-4", Value::Null))),
-            0,
-        );
-        let receipt = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
-            .await
-            .unwrap()
-            .unwrap();
-        let receipt = serde_json::from_str::<Value>(&receipt).unwrap();
-        let range = &receipt["body"]["outcome"]["range"];
-        assert_eq!(range["after"], 0);
-        assert_eq!(range["through"], 1);
-        assert_eq!(range["rows"][0]["position"], 1);
-        let row = range["rows"][0]["entry"].clone();
-        let stored = serde_json::from_value::<LogEntry>(row).unwrap();
-        assert_eq!(stored, lock_shared(&shared).event_log[0]);
-        assert_eq!(stored.payload, lua_row, "Lua's row is stored as authored");
-        broker.dispatch_inbound_batch(
-            Some((connection, settle(2, 10, "native-action-4", Value::Null))),
-            0,
-        );
-        assert_eq!(lock_shared(&shared).event_log.len(), 1);
-
-        broker
-            .handle_exit(replacement, ExitOutcome::CleanExit)
-            .await;
-        broker.account_exit(replacement, false).await;
-        broker.handle_exit(original, ExitOutcome::CleanExit).await;
-        broker.dispatch_inbound_batch(Some((original, terminal("native-action-5", "second"))), 0);
-        broker.handle_reader_closed(original, ReaderEnd::Eof).await;
-        // A second authenticated result arrived while receipt 1 was waiting
-        // for its consumption proof. EOF must not erase the captured result.
-        assert_eq!(lock_shared(&shared).event_log.len(), 2);
-        assert!(matches!(
-            broker.executor.as_ref().unwrap().shutdown,
-            VoluntaryShutdown::Awaiting {
-                actions: ActionDrain::AwaitingReceiptConsumption(_),
-                ..
-            }
-        ));
-        broker.pump_executor_stream();
-        assert!(broker.conns_by_id[&connection]
-            .bus
-            .as_ref()
-            .unwrap()
-            .writing
-            .is_none());
-        broker.confirm_drain_receipt_consumed(
-            connection,
-            NonZeroU64::new(2).unwrap(),
-            NonZeroU64::new(10).unwrap(),
-            NonZeroU64::MIN,
-        );
-        let consumed: Value = serde_json::from_str(&recv_line(&mut owner).await.unwrap()).unwrap();
-        assert_eq!(
-            consumed["body"]["outcome"]["kind"],
-            "drain_receipt_consumed"
-        );
-        broker.pump_executor_stream();
-        assert!(matches!(
-            ActionDrainFrame::decode(
-                &tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
-                    .await
-                    .unwrap()
-                    .unwrap()
-            ),
-            Some(ActionDrainFrame::Captured { .. })
-        ));
-        broker.dispatch_inbound_batch(
-            Some((connection, settle(3, 10, "native-action-5", Value::Null))),
-            0,
-        );
-        let line = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
-            .await
-            .unwrap()
-            .unwrap();
-        let env: Value = serde_json::from_str(&line).unwrap();
-        let mut range: nefor_protocol::executor_append::DrainRange =
-            serde_json::from_value(env["body"]["outcome"]["range"].clone()).unwrap();
-        assert!(range.follows(1));
-        assert_eq!(range.through.get(), 3);
-        {
-            let guard = lock_shared(&shared);
-            assert_eq!(range.rows[0].entry, guard.event_log[1]);
-            assert!(range.rows[0]
-                .entry
-                .payload
-                .contains("engine.plugin_process_terminated"));
-            assert_eq!(range.rows[1].entry, guard.event_log[2]);
-            // Verbatim: the captured reply under the peer's own stamp.
-            let verbatim = Envelope::parse_line(&range.rows[1].entry.payload).unwrap();
-            assert_eq!(verbatim.from, pn("peer"));
-            let Body::Event(body) = verbatim.body else {
-                panic!("expected the captured event")
-            };
+        timeout(Duration::from_secs(2), async {
+            let mut broker = Broker::new();
+            let mut left = Client::attach(&mut broker, "left");
+            let mut right = Client::attach(&mut broker, "right");
+            let running = tokio::spawn(broker.run());
+            left.send(json!({"op":"read_from","request_id":1,"position":1}))
+                .await;
             assert_eq!(
-                Value::Object(body),
-                json!({"kind": "capability.result", "id": "native-action-5", "output": "second"})
+                left.frame().await,
+                json!({"op":"reading","request_id":1,"through":0})
             );
-            range.rows.remove(0);
-            assert!(!range.follows(1), "a receipt cannot skip the exit fact");
-        }
-        assert_eq!(broker.bus_writes.next().await, Some((connection, true)));
-        broker
-            .conns_by_id
-            .get_mut(&connection)
-            .unwrap()
-            .bus
-            .as_mut()
-            .unwrap()
-            .writing = None;
-        broker.confirm_drain_receipt_consumed(
-            connection,
-            NonZeroU64::new(4).unwrap(),
-            NonZeroU64::new(10).unwrap(),
-            range.through,
-        );
-        let consumed: Value = serde_json::from_str(&recv_line(&mut owner).await.unwrap()).unwrap();
-        assert_eq!(
-            consumed["body"]["outcome"]["kind"],
-            "drain_receipt_consumed"
-        );
-        broker.pump_executor_stream();
-        if lose_third {
-            let owned = broker.executor.as_ref().unwrap();
-            assert!(owned.config_runtime.as_ref().unwrap().drain_incomplete());
-            assert!(broker.conns_by_id[&connection]
-                .bus
-                .as_ref()
-                .unwrap()
-                .writing
-                .is_none());
-            assert!(matches!(
-                owned.shutdown,
-                VoluntaryShutdown::Awaiting {
-                    actions: ActionDrain::Waiting { receipt_through: 3 },
-                    ..
-                }
-            ));
-        } else {
-            let frame = tokio::time::timeout(Duration::from_secs(2), recv_line(&mut owner))
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(matches!(
-                ActionDrainFrame::decode(&frame),
-                Some(ActionDrainFrame::FinalizeSession { after: 3, .. })
-            ));
-        }
-        assert_eq!(lock_shared(&shared).event_log.len(), 3);
-    }
-
-    #[test]
-    fn admission_precedes_publication_and_batch_enqueue() {
-        use nefor_protocol::frame::MAX_LINE_BYTES;
-        let shared = shared_state();
-        let ops = BrokerOps::new(Arc::clone(&shared));
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        lock_shared(&shared).conns.insert(
-            pn("peer"),
-            ConnectedWriter {
-                connection: ConnectionId::next(),
-                sender: tx,
-            },
-        );
-        assert!(append_step(&shared, None, "first\nsecond".into(), &Timestamp::now()).is_err());
-        assert!(append_step(&shared, None, "x".repeat(MAX_LINE_BYTES), &Timestamp::now()).is_err());
-        assert!(lock_shared(&shared).event_log.is_empty());
-        append_step(&shared, None, "Ж\\n\n".into(), &Timestamp::now()).unwrap();
-        assert_eq!(lock_shared(&shared).event_log[0].payload, "Ж\\n");
-        for bad in ["bad\nmember".into(), "x".repeat(MAX_LINE_BYTES)] {
-            assert!(ops
-                .deliver_batch(pn("peer"), vec!["good".into(), bad])
-                .is_err());
+            let batch = |payloads: [&str; 2]| {
+                payloads.map(|payload| json!({"ts":"t","origin":"step","payload":payload}))
+            };
+            left.send(json!({"op":"publish","request_id":2,"batch":batch(["a","b"])}))
+                .await;
+            assert_eq!(
+                left.frame().await,
+                json!({"op":"published","request_id":2,"through":2})
+            );
+            let first = left.frame().await;
+            let second = left.frame().await;
+            assert_eq!(
+                first,
+                json!({"op":"entry","position":1,"row":batch(["a","b"])[0]})
+            );
+            assert_eq!(
+                second,
+                json!({"op":"entry","position":2,"row":batch(["a","b"])[1]})
+            );
+            right
+                .send(json!({"op":"read_from","request_id":1,"position":2}))
+                .await;
+            assert_eq!(
+                right.frame().await,
+                json!({"op":"reading","request_id":1,"through":2})
+            );
+            assert_eq!(right.frame().await, second);
+            right
+                .send(json!({"op":"read_from","request_id":2,"position":1}))
+                .await;
+            assert_eq!(
+                right.frame().await,
+                json!({"op":"reading","request_id":2,"through":2})
+            );
+            assert_eq!(right.frame().await, first);
+            assert_eq!(right.frame().await, second);
+            right
+                .send(json!({"op":"publish","request_id":3,"batch":[]}))
+                .await;
+            assert_eq!(
+                right.frame().await,
+                json!({"op":"published","request_id":3,"through":2})
+            );
+            right
+                .send(json!({"op":"publish","request_id":4,"batch":batch(["c","d"])}))
+                .await;
+            assert_eq!(
+                right.frame().await,
+                json!({"op":"published","request_id":4,"through":4})
+            );
+            for (position, row) in (3..=4).zip(batch(["c", "d"])) {
+                let expected = json!({"op":"entry","position":position,"row":row});
+                assert_eq!(left.frame().await, expected);
+                assert_eq!(right.frame().await, expected);
+            }
+            left.send(json!({"op":"exit","code":7})).await;
+            assert_eq!(running.await.unwrap(), 7);
             assert!(
-                rx.try_recv().is_err(),
-                "no member of a rejected batch may enqueue"
+                left.0.next_line().await.unwrap().is_none(),
+                "exit has no receipt"
             );
-        }
-        let exact = "x".repeat(MAX_LINE_BYTES - 1);
-        ops.deliver(pn("peer"), exact).unwrap();
-        assert!(
-            matches!(rx.try_recv().unwrap(), ConnectionOutbound::Send(line) if line.len() == MAX_LINE_BYTES)
-        );
-        drop(rx);
-        assert!(matches!(
-            ops.deliver(pn("peer"), "x".into()),
-            Err(AdmissionError::WriterClosed(_))
-        ));
-        assert!(matches!(
-            ops.deliver(pn("missing"), "x".into()),
-            Err(AdmissionError::Unavailable(_))
-        ));
-    }
-
-    /// A peer that reads slowly gets every line in order and stays
-    /// connected: the writer queue has no cap (principle 52).
-    #[tokio::test]
-    async fn a_slow_peer_loses_no_line_and_stays_connected() {
-        const LINES: usize = 3000;
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (mut slow, transport) = make_transport_buf(1);
-        broker.attach_transport(transport, pn("slow"));
-        let ops = BrokerOps::new(Arc::clone(&shared));
-        // Preload before the current-thread runtime can poll the writer.
-        for index in 0..LINES {
-            ops.deliver(pn("slow"), format!("payload {index}")).unwrap();
-        }
-        let shutdown = broker.shutdown_handle();
-        let run = tokio::spawn(broker.run());
-        for index in 0..LINES {
-            assert_eq!(
-                tokio::time::timeout(Duration::from_secs(3), recv_line(&mut slow))
-                    .await
-                    .unwrap(),
-                Some(format!("payload {index}"))
-            );
-        }
-        assert_eq!(engine_facts(&shared), Vec::<serde_json::Value>::new());
-        ops.deliver(pn("slow"), "still connected".into()).unwrap();
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(3), recv_line(&mut slow))
-                .await
-                .unwrap()
-                .as_deref(),
-            Some("still connected")
-        );
-        drop(slow);
-        shutdown.shutdown(0).await;
-        run.await.unwrap();
-    }
-
-    /// A writer whose every write fails, to drive a transport failure.
-    struct FailingWriter;
-    impl tokio::io::AsyncWrite for FailingWriter {
-        fn poll_write(
-            self: Pin<&mut Self>,
-            _: &mut Context<'_>,
-            _: &[u8],
-        ) -> Poll<std::io::Result<usize>> {
-            Poll::Ready(Err(std::io::Error::other("write failed")))
-        }
-        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-    }
-
-    #[tokio::test]
-    async fn accepted_lines_reach_the_executor_before_the_writer_failure_observation() {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (mut mag, mut transport) = make_transport();
-        transport.writer = Box::pin(FailingWriter);
-        let id = broker.attach_transport(transport, pn("mag"));
-        let (mut peer, transport) = make_transport();
-        broker.attach_transport(transport, pn("peer"));
-        let mut owner = install_live_executor(&mut broker, &shared);
-
-        let terminal = r#"{"type":"event","body":{"kind":"mag.run_result","run_id":"finished","status":"completed","duration_ms":1}}"#;
-        let normal = r#"{"type":"event","body":{"kind":"peer.final"}}"#;
-        send_line(&mut mag, terminal).await;
-        send_line(&mut peer, normal).await;
-        let ops = BrokerOps::new(Arc::clone(&shared));
-        ops.deliver(pn("mag"), "payload".into()).unwrap();
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while broker.inbound_rx.len() < 2 || broker.writer_rx.is_empty() {
-                tokio::task::yield_now().await;
-            }
         })
         .await
-        .expect("both reader lines and the writer fault must be queued");
-
-        // Take the writer arm first, without depending on select ordering.
-        assert_eq!(broker.writer_rx.try_recv().unwrap(), id);
-        assert!(broker.settle_writer_failure(id).await);
-
-        let mut inputs = executor_inputs(&mut broker, &mut owner).await;
-        assert_eq!(
-            inputs.pop(),
-            Some(ProcessObservation::TransportError {
-                peer: pn("mag"),
-                phase: "write".into(),
-                reason: serde_json::json!({"kind": "write_io"}),
-            })
-        );
-        inputs.sort_by_key(|input| match input {
-            ProcessObservation::Stdout { peer, .. } => peer.to_string(),
-            _ => panic!("expected stdout: {input:?}"),
-        });
-        assert_eq!(
-            inputs,
-            [
-                ProcessObservation::Stdout {
-                    peer: pn("mag"),
-                    lines: vec![terminal.into()]
-                },
-                ProcessObservation::Stdout {
-                    peer: pn("peer"),
-                    lines: vec![normal.into()]
-                },
-            ]
-        );
-        assert!(engine_facts(&shared).is_empty());
+        .unwrap();
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn eof_waits_for_a_write_failure_detected_before_publication() {
-        use std::io;
-        use std::sync::mpsc::{channel, Receiver, Sender};
-        use tokio::io::AsyncWrite;
-
-        struct PausedSink {
-            writing: Sender<()>,
-            resume_write: Receiver<()>,
-            dropping: Sender<()>,
-            resume_drop: Receiver<()>,
-        }
-        impl AsyncWrite for PausedSink {
-            fn poll_write(
-                self: Pin<&mut Self>,
-                _: &mut Context<'_>,
-                buf: &[u8],
-            ) -> Poll<io::Result<usize>> {
-                self.writing.send(()).unwrap();
-                self.resume_write
-                    .recv_timeout(Duration::from_secs(3))
-                    .unwrap();
-                let _ = buf;
-                Poll::Ready(Err(io::Error::other("write failed")))
-            }
-            fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-                Poll::Ready(Ok(()))
-            }
-            fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-                Poll::Ready(Ok(()))
-            }
-        }
-        impl Drop for PausedSink {
-            fn drop(&mut self) {
-                let _ = self.dropping.send(());
-                let _ = self.resume_drop.recv_timeout(Duration::from_secs(3));
-            }
-        }
-
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (_peer, mut transport) = make_transport();
-        let (writing, started) = channel();
-        let (finish_write, resume_write) = channel();
-        let (dropping, detected) = channel();
-        let (finish_drop, resume_drop) = channel();
-        transport.writer = Box::pin(PausedSink {
-            writing,
-            resume_write,
-            dropping,
-            resume_drop,
-        });
-        let id = broker.attach_transport(transport, pn("slow"));
-        let ops = BrokerOps::new(Arc::clone(&shared));
-        ops.deliver(pn("slow"), "first".into()).unwrap();
-        started.recv_timeout(Duration::from_secs(3)).unwrap();
-        finish_write.send(()).unwrap();
-        // The sink drops while run_writer returns the write fault, before
-        // its caller can send the reason on the one-shot.
-        detected.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert!(matches!(
-            broker
-                .conns_by_id
-                .get_mut(&id)
-                .unwrap()
-                .writer_failure
-                .try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
-        ));
-        let mut eof = std::pin::pin!(broker.handle_reader_closed(id, ReaderEnd::Eof));
-        assert!(futures::poll!(&mut eof).is_pending());
-        finish_drop.send(()).unwrap();
-        tokio::time::timeout(Duration::from_secs(3), eof)
-            .await
-            .unwrap();
-        assert!(engine_facts(&shared).is_empty());
-    }
-
+    #[cfg(unix)]
     #[tokio::test]
-    async fn write_failure_survives_eof_from_the_last_transport_without_a_watcher() {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (mut peer, mut transport) = make_transport_buf(1);
-        transport.writer = Box::pin(FailingWriter);
-        let id = broker.attach_transport(transport, pn("slow"));
-        let ops = BrokerOps::new(Arc::clone(&shared));
-        ops.deliver(pn("slow"), "payload".into()).unwrap();
-        peer.writer.shutdown().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while broker.writer_rx.is_empty() || broker.inbound_rx.is_empty() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("writer notice and reader EOF must both be pending");
-
-        // Exercise the inbound arm first without depending on select ordering.
-        let (closed_id, msg) = broker.inbound_rx.try_recv().unwrap();
-        assert_eq!(closed_id, id);
-        assert!(matches!(
-            msg,
-            ConnectionInbound::Closed {
-                reason: ReaderEnd::Eof
-            }
-        ));
-        broker.handle_inbound_tick(id, msg).await;
-        assert_eq!(broker.run().await, BrokerStopReason::AllPluginsGone);
-        assert!(engine_facts(&shared).is_empty());
-    }
-
-    #[tokio::test]
-    async fn write_failure_is_reported_before_forced_termination() {
-        for global_shutdown in [false, true] {
-            let shared = shared_state();
-            let mut broker = Broker::new_detached(Arc::clone(&shared));
-            let (_peer, mut transport, exit) = make_transport_with_exit();
-            let (terminate, mut termination) = oneshot::channel();
-            transport.terminate = Some(terminate);
-            transport.writer = Box::pin(FailingWriter);
-            let id = broker.attach_transport(transport, pn("slow"));
-            let ops = BrokerOps::new(Arc::clone(&shared));
-            ops.deliver(pn("slow"), "payload".into()).unwrap();
-            tokio::time::timeout(Duration::from_secs(3), async {
-                while broker.writer_rx.is_empty() {
-                    tokio::task::yield_now().await;
+    async fn close_input_keeps_final_output_before_real_exit() {
+        timeout(Duration::from_secs(2), async {
+            let mut broker = Broker::new();
+            let mut client = Client::attach(&mut broker, "owner");
+            let running = tokio::spawn(broker.run());
+            client.send(json!({"op":"read_from","request_id":1,"position":1})).await;
+            assert_eq!(client.frame().await["op"], "reading");
+            client.send(json!({"op":"spawn","request_id":2,"peer":"witness","command":["sh","-c","while IFS= read -r line; do printf '%s\\n' \"$line\"; done; printf 'eof\\n'; exit 9"],"foreground":false})).await;
+            assert_eq!(client.frame().await, json!({"op":"process_result","request_id":2,"error":null}));
+            client.send(json!({"op":"deliver","request_id":3,"peer":"witness","lines":["a","b"]})).await;
+            assert_eq!(client.frame().await, json!({"op":"process_result","request_id":3,"error":null}));
+            client.send(json!({"op":"close_input","request_id":4,"peer":"witness"})).await;
+            let mut lines = Vec::new();
+            let mut admitted = false;
+            loop {
+                let frame = client.frame().await;
+                if frame["op"] == "process_result" {
+                    assert_eq!(frame, json!({"op":"process_result","request_id":4,"error":null}));
+                    admitted = true;
+                    continue;
                 }
-            })
-            .await
-            .expect("writer notice must be pending");
-
-            // Take the deadline path while the broker has yet to handle the wakeup.
-            if global_shutdown {
-                broker.begin_shutdown();
-                broker.force_terminate_all().await;
-            } else {
-                broker.force_close(id);
-                broker.conns_by_id.get_mut(&id).unwrap().close_deadline = Some(Instant::now());
-                broker.observe_local_deadlines().await;
-            }
-            assert_eq!(termination.try_recv(), Ok(()));
-            assert!(broker.conns_by_id[&id].transport_failure.is_some());
-            assert!(engine_facts(&shared).is_empty());
-
-            exit.send(ExitOutcome::CleanExit).unwrap();
-            assert_eq!(
-                tokio::time::timeout(Duration::from_secs(3), broker.run())
-                    .await
-                    .unwrap(),
-                BrokerStopReason::AllPluginsGone
-            );
-            assert!(engine_facts(&shared).is_empty());
-        }
-    }
-
-    #[tokio::test]
-    async fn write_failure_is_reported_before_an_already_pending_process_exit() {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (peer, mut transport, _watcher) = make_transport_with_exit();
-        transport.writer = Box::pin(FailingWriter);
-        let id = broker.attach_transport(transport, pn("slow"));
-        let mut owner = install_live_executor(&mut broker, &shared);
-        let ops = BrokerOps::new(Arc::clone(&shared));
-        ops.deliver(pn("slow"), "payload".into()).unwrap();
-        // Receive the watcher notification before the writer can be polled.
-        broker.handle_exit(id, ExitOutcome::CleanExit).await;
-        drop(peer);
-        let shutdown = broker.shutdown_handle();
-        let run = tokio::spawn(broker.run());
-        let (fault, exit) = tokio::time::timeout(Duration::from_secs(3), async {
-            (
-                recv_observation(&mut owner).await,
-                recv_observation(&mut owner).await,
-            )
-        })
-        .await
-        .expect("broker did not account for the process exit");
-        assert_eq!(
-            fault,
-            ProcessObservation::TransportError {
-                peer: pn("slow"),
-                phase: "write".into(),
-                reason: serde_json::json!({"kind": "write_io"})
-            }
-        );
-        assert_eq!(
-            exit,
-            ProcessObservation::Exit {
-                peer: pn("slow"),
-                outcome: serde_json::json!({"kind": "clean_exit"})
-            }
-        );
-        assert!(engine_facts(&shared).is_empty());
-        drop(owner);
-        shutdown.shutdown(0).await;
-        run.await.unwrap();
-    }
-
-    fn engine_facts(shared: &Arc<StdMutex<BrokerShared>>) -> Vec<serde_json::Value> {
-        lock_shared(shared)
-            .event_log
-            .iter()
-            .filter_map(|entry| {
-                if entry.origin != Origin::Plugin(PluginName::engine()) {
-                    return None;
+                assert_eq!(frame["through"], 0, "process facts are not bus rows");
+                let obs = &frame["observation"];
+                match obs["kind"].as_str().unwrap() {
+                    "stdout" => lines.extend(obs["lines"].as_array().unwrap().iter().cloned()),
+                    "exit" => { assert_eq!(obs["outcome"], json!({"kind":"exit_code","code":9})); break; }
+                    _ => panic!("unexpected observation: {obs}"),
                 }
-                Some(
-                    serde_json::from_str::<serde_json::Value>(&entry.payload).unwrap()["body"]
-                        .clone(),
-                )
-            })
-            .collect()
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn stubborn_process_transport_failure_is_local_and_reaped_with_actual_os_fact() {
-        use nefor_protocol::spawn::{PluginSpec, TerminalMode};
-        for (mode, script, phase, kind) in [
-            (
-                "giant",
-                "head -c 16777217 /dev/zero; wait",
-                "read",
-                "frame_too_large",
-            ),
-            ("invalid", "printf '\\377\\n'; wait", "read", "invalid_utf8"),
-            ("closed-stdin", "exec 0<&-; wait", "write", "write_io"),
-            ("exit-invalid", "printf '\\377\\n'", "read", "invalid_utf8"),
-        ] {
-            let shared = shared_state();
-            let mut broker = Broker::new_detached(Arc::clone(&shared));
-            std::fs::create_dir_all("tmp").unwrap();
-            let dir = tempfile::tempdir_in("tmp").unwrap();
-            let pid_file = dir.path().join("pids");
-            let script = format!("sleep 30 & echo $$ $! > \"$1\"; {script}");
-            let spec = PluginSpec {
-                name: pn(mode),
-                terminal: TerminalMode::Detached,
-                command: vec![
-                    "/bin/sh".into(),
-                    "-c".into(),
-                    script,
-                    "fixture".into(),
-                    pid_file.to_string_lossy().into_owned(),
-                ],
-            };
-            let transport = crate::ncp::runner::spawn_plugin(&spec).unwrap();
-            broker.attach_transport(transport, pn(mode));
-            let healthy_spec = PluginSpec {
-                name: pn("healthy"),
-                terminal: TerminalMode::Detached,
-                command: vec![
-                    "/bin/sh".into(),
-                    "-c".into(),
-                    "while IFS= read -r line; do printf '%s\\n' \"$line\"; done".into(),
-                ],
-            };
-            let healthy_transport = crate::ncp::runner::spawn_plugin(&healthy_spec).unwrap();
-            broker.attach_transport(healthy_transport, pn("healthy"));
-            let mut owner = install_live_executor(&mut broker, &shared);
-            let ops = BrokerOps::new(Arc::clone(&shared));
-            let shutdown = broker.shutdown_handle();
-            let run = tokio::spawn(broker.run());
-            tokio::time::timeout(Duration::from_secs(2), async {
-                while !pid_file.exists() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .unwrap();
-            if mode == "closed-stdin" {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                ops.deliver(pn(mode), "probe".into()).unwrap();
-            } else if mode == "giant" {
-                // Stall stdin writer while stdout independently crosses the cap.
-                let _ = ops.deliver(pn(mode), "x".repeat(8 * 1024 * 1024));
             }
-            let (fault, exit) = tokio::time::timeout(Duration::from_secs(5), async {
-                (
-                    recv_observation(&mut owner).await,
-                    recv_observation(&mut owner).await,
-                )
-            })
-            .await
-            .unwrap();
-            let ProcessObservation::TransportError {
-                peer,
-                phase: actual_phase,
-                reason,
-            } = fault
-            else {
-                panic!("expected a transport error, got {fault:?}");
-            };
-            assert_eq!(peer, pn(mode));
-            assert_eq!(actual_phase, phase);
-            assert_eq!(reason["kind"], kind);
-            let ProcessObservation::Exit { peer, outcome } = exit else {
-                panic!("expected a separate observed exit, got {exit:?}");
-            };
-            assert_eq!(peer, pn(mode));
-            if mode == "exit-invalid" {
-                assert_eq!(outcome["kind"], "clean_exit");
-            } else {
-                assert_eq!(outcome["kind"], "signal");
-                assert_eq!(outcome["signal"], libc::SIGKILL);
-            }
-            assert!(engine_facts(&shared).is_empty());
-            assert!(matches!(
-                ops.deliver(pn(mode), "later".into()),
-                Err(AdmissionError::Unavailable(_))
-            ));
-            ops.deliver(pn("healthy"), "Ж heartbeat".into()).unwrap();
-            // The sibling still answers: its echo reaches the executor as peer input.
-            tokio::time::timeout(Duration::from_secs(1), async {
-                loop {
-                    let line = recv_line(&mut owner)
-                        .await
-                        .expect("executor connection open");
-                    if matches!(decode_observation(&line), Some(ProcessObservation::Stdout { peer, lines }) if peer == pn("healthy") && lines.iter().any(|line| line == "Ж heartbeat")) {
-                        break;
-                    }
-                }
-            })
-            .await
-            .unwrap();
-            assert!(
-                !run.is_finished(),
-                "sibling remains live under test continuation"
-            );
-            let pids = std::fs::read_to_string(&pid_file).unwrap();
-            for pid in pids.split_whitespace() {
-                let pid: i32 = pid.parse().unwrap();
-                tokio::time::timeout(Duration::from_secs(1), async {
-                    while unsafe { libc::kill(pid, 0) } == 0 {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                    }
-                })
-                .await
-                .expect("owned child must not survive teardown");
-            }
-            shutdown.shutdown(0).await;
-            run.await.unwrap();
-        }
-    }
-
-    #[tokio::test]
-    async fn broker_exits_when_no_plugins_configured() {
-        let shared = shared_state();
-        let broker = Broker::new_detached(shared);
-        let outcome = tokio::time::timeout(Duration::from_secs(2), broker.run())
-            .await
-            .expect("broker should exit quickly");
-        assert_eq!(outcome, BrokerStopReason::AllPluginsGone);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn shutdown_reports_cooperative_child_exit() {
-        let (stop, outcome) =
-            shutdown_real_peer("while read -r line; do :; done; exit 23", 1500).await;
-        assert_eq!(
-            outcome,
-            serde_json::json!({"kind": "exit_code", "code": 23})
-        );
-        assert_eq!(stop, BrokerStopReason::Shutdown);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn shutdown_reports_global_deadline_escalation() {
-        assert_forced_shutdown(50).await;
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn shutdown_reports_connection_deadline_escalation() {
-        assert_forced_shutdown(10_000).await;
-    }
-
-    #[cfg(unix)]
-    async fn assert_forced_shutdown(grace_ms: u64) {
-        let (stop, outcome) = shutdown_real_peer("kill -STOP $$", grace_ms).await;
-        assert_eq!(
-            outcome,
-            serde_json::json!({"kind": "signal", "signal": libc::SIGKILL})
-        );
-        assert_eq!(stop, BrokerStopReason::ForcedShutdown);
-    }
-
-    #[cfg(unix)]
-    async fn shutdown_real_peer(
-        script: &str,
-        grace_ms: u64,
-    ) -> (BrokerStopReason, serde_json::Value) {
-        use nefor_protocol::spawn::{PluginSpec, TerminalMode};
-
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let spec = PluginSpec {
-            name: pn("observed-child"),
-            terminal: TerminalMode::Detached,
-            command: vec!["/bin/sh".into(), "-c".into(), script.into()],
-        };
-        let transport = crate::ncp::runner::spawn_plugin(&spec).unwrap();
-        broker.attach_transport(transport, spec.name);
-        let handle = broker.shutdown_handle();
-        handle.shutdown(grace_ms).await;
-        let stop = tokio::time::timeout(Duration::from_secs(5), broker.run())
-            .await
-            .unwrap();
-        let facts = engine_facts(&shared);
-        assert_eq!(facts.len(), 1, "{facts:?}");
-        assert_eq!(facts[0]["kind"], "engine.plugin_process_terminated");
-        assert_eq!(facts[0]["plugin"], "observed-child");
-        (stop, facts[0]["outcome"].clone())
-    }
-
-    #[tokio::test]
-    async fn shutdown_closes_peer_connections() {
-        // An explicit shutdown request closes peer connections within the grace window.
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (_pa, ta) = make_transport();
-        let (pb, tb) = make_transport();
-        broker.attach_transport(ta, pn("a"));
-        broker.attach_transport(tb, pn("b"));
-        let handle = broker.shutdown_handle();
-        let run = tokio::spawn(broker.run());
-
-        handle.shutdown(50).await;
-        let outcome = tokio::time::timeout(Duration::from_secs(2), run)
-            .await
-            .expect("broker should stop within grace")
-            .expect("join ok");
-        assert_eq!(outcome, BrokerStopReason::ForcedShutdown);
-
-        // After shutdown the plugin-side reader should observe EOF.
-        let mut pb = pb;
-        let mut line = String::new();
-        let n = pb
-            .reader
-            .read_line(&mut line)
-            .await
-            .expect("read_line should return 0 at EOF");
-        assert_eq!(n, 0, "expected EOF after shutdown, got {line:?}");
-    }
-
-    /// Build a transport pair whose broker side has a caller-controllable
-    /// exit watcher. Returning the `oneshot::Sender` lets a test fire a
-    /// specific `ExitOutcome` to drive `handle_exit`.
-    fn make_transport_with_exit() -> (
-        MockPlugin,
-        Transport,
-        tokio::sync::oneshot::Sender<ExitOutcome>,
-    ) {
-        let (exit_tx, exit_rx) = tokio::sync::oneshot::channel::<ExitOutcome>();
-        let watcher: Pin<Box<dyn std::future::Future<Output = ExitOutcome> + Send>> =
-            Box::pin(async move {
-                exit_rx.await.unwrap_or(ExitOutcome::Unknown {
-                    reason: "watcher dropped".into(),
-                })
-            });
-        let (plugin_side, broker_side) = duplex(64 * 1024);
-        let (broker_read, broker_write) = tokio::io::split(broker_side);
-        let (plugin_read, plugin_write) = tokio::io::split(plugin_side);
-        let transport = Transport {
-            reader: Box::pin(broker_read),
-            writer: Box::pin(broker_write),
-            stderr: None,
-            terminate: None,
-            exit: Some(watcher),
-        };
-        (
-            MockPlugin {
-                writer: plugin_write,
-                reader: BufReader::new(plugin_read),
-            },
-            transport,
-            exit_tx,
-        )
-    }
-
-    #[tokio::test]
-    async fn first_shutdown_request_owns_exit_code_and_grace() {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (_plugin, transport) = make_transport();
-        broker.attach_transport(transport, pn("a"));
-        let (code, fired) = broker.requested_exit_code_handle();
-        let sink = lock_shared(&shared)
-            .shutdown_request
-            .clone()
-            .expect("shutdown sink");
-        sink.request(ShutdownRequest {
-            code: 7,
-            reason: "first".into(),
-            grace_ms: 50,
-        });
-        sink.request(ShutdownRequest {
-            code: 9,
-            reason: "second".into(),
-            grace_ms: 10_000,
-        });
-
-        let outcome = tokio::time::timeout(Duration::from_secs(1), broker.run())
-            .await
-            .expect("first grace must control the deadline");
-        assert_eq!(outcome, BrokerStopReason::ForcedShutdown);
-        assert!(fired.load(std::sync::atomic::Ordering::SeqCst));
-        assert_eq!(code.load(std::sync::atomic::Ordering::SeqCst), 7);
-    }
-
-    #[tokio::test]
-    async fn external_interrupt_reports_fact_without_initiating_shutdown() {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (_plugin, transport) = make_transport();
-        broker.attach_transport(transport, pn("a"));
-        let interrupt = broker.interrupt_handle();
-        let shutdown = broker.shutdown_handle();
-        let run = tokio::spawn(broker.run());
-
-        interrupt.interrupt().await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(!run.is_finished(), "interrupt fact must leave peers live");
-        let fact = engine_facts(&shared)[0].to_string();
-        assert!(fact.contains("engine.interrupt_requested"));
-        assert!(fact.contains("SIGINT"));
-
-        shutdown.shutdown(0).await;
-        tokio::time::timeout(Duration::from_secs(1), run)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn process_exit_reaches_observer_without_initiating_shutdown() {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (a, ta, exit_a) = make_transport_with_exit();
-        let (b, tb) = make_transport();
-        broker.attach_transport(ta, pn("a"));
-        broker.attach_transport(tb, pn("b"));
-        let mut owner = install_live_executor(&mut broker, &shared);
-        let shutdown = broker.shutdown_handle();
-        let run = tokio::spawn(broker.run());
-        drop(a);
-        exit_a.send(ExitOutcome::ExitCode(9)).unwrap();
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(1), recv_observation(&mut owner))
-                .await
-                .unwrap(),
-            ProcessObservation::Exit {
-                peer: pn("a"),
-                outcome: serde_json::json!({"kind": "exit_code", "code": 9})
-            }
-        );
-        assert!(engine_facts(&shared).is_empty());
-        assert!(
-            !run.is_finished(),
-            "observing an exit must not shut down siblings"
-        );
-        shutdown.shutdown(0).await;
-        drop((b, owner));
-        tokio::time::timeout(Duration::from_secs(1), run)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-
-    // ---- Phase B inbound batching (#44) -------------------------------
-
-    /// A detached broker with one ordinary peer and an owned executor whose
-    /// replay is live, so the peer's input is queued as observation frames.
-    fn executor_with_live_replay(peer: &str) -> (Broker, MockPlugin, MockPlugin, ConnectionId) {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (peer_side, transport) = make_transport();
-        let peer_id = broker.attach_transport(transport, pn(peer));
-        let owner = install_live_executor(&mut broker, &shared);
-        (broker, owner, peer_side, peer_id)
-    }
-
-    /// Declare a live-replay owned executor; ordinary peers must already be attached.
-    fn install_live_executor(
-        broker: &mut Broker,
-        shared: &Arc<StdMutex<BrokerShared>>,
-    ) -> MockPlugin {
-        let (owner, transport) = make_transport();
-        let (connection, writer) = broker.attach_managed_transport(transport, pn("config"), true);
-        lock_shared(shared).remove_writer(&pn("config"), connection);
-        broker.conns_by_id.get_mut(&connection).unwrap().bus = Some(BusPeer {
-            writer: writer.clone(),
-            next: Some(NonZeroUsize::MIN),
-            writing: None,
-        });
-        broker.executor = Some(OwnedExecutor {
-            local_spawn_unproven: false,
-            connection,
-            writer,
-            outcome: None,
-            shutdown: VoluntaryShutdown::Unrequested,
-            last_append_id: None,
-            config_runtime: Some(ConfigRuntime::default()),
-            replay: Some(ExecutorInput::new()),
-        });
-        owner
-    }
-
-    /// Feed `lines` from one peer, let them all queue on the inbound channel,
-    /// run one inbound tick, and return the observation frames the executor
-    /// would receive, in order.
-    async fn peer_inputs_after_one_tick(lines: &[&str]) -> Vec<ProcessObservation> {
-        let (mut broker, mut owner, mut peer, id) = executor_with_live_replay("burst");
-        for line in lines {
-            send_line(&mut peer, line).await;
-        }
-        tokio::time::timeout(Duration::from_secs(3), async {
-            while broker.inbound_rx.len() < lines.len() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("every line must be queued before the tick");
-        let (first_id, msg) = broker.inbound_rx.try_recv().unwrap();
-        assert_eq!(first_id, id);
-        broker.handle_inbound_tick(first_id, msg).await;
-        executor_inputs(&mut broker, &mut owner).await
-    }
-
-    fn decode_observation(line: &str) -> Option<ProcessObservation> {
-        match serde_json::from_str::<BusFrame>(line).ok()? {
-            BusFrame::Observation { observation, .. } => Some(observation),
-            _ => None,
-        }
-    }
-
-    async fn recv_observation(owner: &mut MockPlugin) -> ProcessObservation {
-        loop {
-            let line = recv_line(owner).await.expect("executor connection open");
-            if let Some(observation) = decode_observation(&line) {
-                return observation;
-            }
-        }
-    }
-
-    /// Peer input queued for the executor or already written to it, in order.
-    async fn executor_inputs(
-        broker: &mut Broker,
-        owner: &mut MockPlugin,
-    ) -> Vec<ProcessObservation> {
-        let replay = broker.executor.as_mut().unwrap().replay.as_mut().unwrap();
-        let mut written = Vec::new();
-        while let Ok(Some(line)) =
-            tokio::time::timeout(Duration::from_millis(50), recv_line(owner)).await
-        {
-            written.extend(decode_observation(&line));
-        }
-        written.extend(
-            replay
-                .input
-                .drain(..)
-                .map(|(_, _, _, observation)| observation),
-        );
-        written
-    }
-
-    /// A burst read in one tick reaches the executor as one observation
-    /// batch, in stdin order. The executor calls `invoke_from_plugin_batch`
-    /// once per frame; owned_lua_executor's ingress mode checks that side.
-    #[tokio::test]
-    async fn multi_line_burst_reaches_the_executor_as_one_batch() {
-        let lines = ["line-0", "line-1", "line-2", "line-3", "line-4"];
-        let inputs = peer_inputs_after_one_tick(&lines).await;
-        assert_eq!(inputs.len(), 1, "one tick, one batch");
-        assert_eq!(
-            inputs[0],
-            ProcessObservation::Stdout {
-                peer: pn("burst"),
-                lines: lines.map(str::to_owned).into()
-            }
-        );
-    }
-
-    #[tokio::test]
-    async fn single_line_reaches_the_executor_as_one_element_batch() {
-        let inputs = peer_inputs_after_one_tick(&["alone"]).await;
-        assert_eq!(inputs.len(), 1);
-        assert_eq!(
-            inputs[0],
-            ProcessObservation::Stdout {
-                peer: pn("burst"),
-                lines: vec!["alone".into()]
-            }
-        );
+            assert!(admitted);
+            assert_eq!(lines, ["a", "b", "eof"]);
+            assert!(!running.is_finished(), "a process exit must not end the engine");
+            client.send(json!({"op":"exit","code":0})).await;
+            assert_eq!(running.await.unwrap(), 0);
+        }).await.unwrap();
     }
 }

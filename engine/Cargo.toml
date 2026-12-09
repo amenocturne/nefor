@@ -23,21 +23,11 @@ serde_json = { workspace = true }
 libc = "0.2"
 
 [features]
-default = ["private-broker"]
-private-broker = []
-private-executor = []
 full-tests = []
 
-# Composition identity passed to the executor; not a launch command.
 [[bin]]
 name = "nefor-engine"
 path = "src/main.rs"
-
-[[bin]]
-name = "nefor-private-broker"
-path = "private/broker.rs"
-test = false
-bench = false
 
 [[test]]
 name = "routed_web_e2e"

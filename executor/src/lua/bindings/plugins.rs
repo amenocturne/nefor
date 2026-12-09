@@ -151,7 +151,7 @@ fn parse_spawn(opts: Table) -> mlua::Result<PluginSpec> {
     })
 }
 
-pub(crate) fn install_boot_plugins(
+pub(crate) fn install_remote_plugins(
     lua: &Lua,
     nefor: &Table,
     register: impl Fn(PluginName, Vec<String>, TerminalMode) -> mlua::Result<()> + Send + 'static,

@@ -47,20 +47,14 @@ pub mod bus;
 #[doc(hidden)]
 pub mod event_log;
 #[doc(hidden)]
-pub mod executor_append;
 #[doc(hidden)]
-pub mod executor_boot;
 #[doc(hidden)]
-pub mod executor_classifier;
 #[doc(hidden)]
-pub mod executor_delivery;
 #[doc(hidden)]
 pub mod executor_lag;
 #[doc(hidden)]
-pub mod executor_membership;
 #[doc(hidden)]
 #[doc(hidden)]
-pub mod executor_shutdown;
 #[doc(hidden)]
 pub mod frame;
 #[doc(hidden)]

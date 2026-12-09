@@ -38,9 +38,6 @@ use mlua::{Function, Lua, RegistryKey, Table, UserData, UserDataMethods};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::{timeout_at, Instant};
-
-use super::super::executor::ProcessCleanupFailure;
 
 /// Lua work produced by an asynchronous runtime source. The broker is the
 /// only consumer and therefore the only task which invokes these handlers.
@@ -62,9 +59,15 @@ pub enum RuntimeCallback {
 
 pub type RuntimeCallbackSender = mpsc::UnboundedSender<RuntimeCallback>;
 pub type RuntimeCallbackReceiver = mpsc::UnboundedReceiver<RuntimeCallback>;
-pub type RuntimeProcessRegistry = Arc<SyncMutex<Vec<RuntimeProcessControl>>>;
+pub type RuntimeProcessRegistry = Arc<SyncMutex<RuntimeProcesses>>;
 
-pub struct RuntimeProcessControl {
+#[derive(Default)]
+pub struct RuntimeProcesses {
+    stopped: bool,
+    controls: Vec<RuntimeProcessControl>,
+}
+
+struct RuntimeProcessControl {
     stop: watch::Sender<Option<ProcessStop>>,
     group: Arc<SyncMutex<Option<u32>>>,
     reaped: oneshot::Receiver<()>,
@@ -73,58 +76,41 @@ pub struct RuntimeProcessControl {
 #[derive(Clone, Copy)]
 enum ProcessStop {
     Kill,
+    Quit,
 }
 
-/// Called after the detached owner stops, so no more registrations can race
-/// this snapshot. Signal every child before waiting for any of them.
-pub(crate) async fn shutdown_runtime_processes(
-    registry: &RuntimeProcessRegistry,
-    deadline: Instant,
-) -> Result<(), ProcessCleanupFailure> {
-    let mut controls = std::mem::take(&mut *lock_runtime_processes(registry));
-    for control in &controls {
-        if control.stop.borrow().is_none() {
-            signal_group(*lock(&control.group), libc::SIGTERM);
+/// Serialize EOF with spawning and with the wait that can recycle the PGID.
+/// Signal every still-owned group before awaiting any leader. Lua is not part
+/// of this path and cannot register another job after stdin closes.
+pub(crate) async fn stop_and_reap(registry: &RuntimeProcessRegistry) {
+    let controls = {
+        let mut registry = lock(registry);
+        registry.stopped = true;
+        let controls = std::mem::take(&mut registry.controls);
+        for control in &controls {
+            let group = lock(&control.group);
+            signal_group(*group, libc::SIGKILL);
+            let _ = control.stop.send(Some(ProcessStop::Quit));
         }
-    }
-    let wait = async {
-        let mut all_reaped = true;
-        for control in &mut controls {
-            all_reaped &= (&mut control.reaped).await.is_ok();
-        }
-        all_reaped
+        controls
     };
-    match timeout_at(deadline, wait).await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(ProcessCleanupFailure::WaitUnconfirmed),
-        Err(_) => {
-            for control in &controls {
-                // Sending a watch update would not guarantee the child task
-                // runs again before the executor returns and drops Tokio.
-                if !signal_group(*lock(&control.group), libc::SIGKILL) {
-                    let _ = control.stop.send(Some(ProcessStop::Kill));
-                }
-            }
-            Err(ProcessCleanupFailure::Deadline)
-        }
+    for control in controls {
+        let _ = control.reaped.await;
     }
 }
 
 pub fn terminate_runtime_processes(registry: &RuntimeProcessRegistry) {
-    let mut controls = lock_runtime_processes(registry);
-    controls.retain(|control| control.stop.send(Some(ProcessStop::Kill)).is_ok());
+    lock(registry)
+        .controls
+        .retain(|control| control.stop.send(Some(ProcessStop::Kill)).is_ok());
 }
 
 pub fn active_runtime_processes(registry: &RuntimeProcessRegistry) -> usize {
-    let mut controls = lock_runtime_processes(registry);
-    controls.retain(|control| !control.stop.is_closed());
-    controls.len()
-}
-
-fn lock_runtime_processes(
-    registry: &RuntimeProcessRegistry,
-) -> std::sync::MutexGuard<'_, Vec<RuntimeProcessControl>> {
-    lock(registry)
+    let mut registry = lock(registry);
+    registry
+        .controls
+        .retain(|control| !control.stop.is_closed());
+    registry.controls.len()
 }
 
 fn lock<T>(mutex: &SyncMutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -139,18 +125,6 @@ pub fn install_process(
     nefor_tbl: &Table,
     runtime_callbacks: RuntimeCallbackSender,
     runtime_processes: RuntimeProcessRegistry,
-) -> mlua::Result<()> {
-    install_process_with_admission(lua, nefor_tbl, runtime_callbacks, runtime_processes, |_| {
-        Ok(())
-    })
-}
-
-pub(crate) fn install_process_with_admission(
-    lua: &Lua,
-    nefor_tbl: &Table,
-    runtime_callbacks: RuntimeCallbackSender,
-    runtime_processes: RuntimeProcessRegistry,
-    admit_spawn: impl Fn(&Lua) -> mlua::Result<()> + Send + 'static,
 ) -> mlua::Result<()> {
     let process = lua.create_table()?;
     super::unix_lines::install(lua, &process, runtime_callbacks.clone())?;
@@ -183,7 +157,7 @@ pub(crate) fn install_process_with_admission(
     )?;
 
     let spawn_lua = lua.clone();
-    let spawn_fn = lua.create_function(move |lua, opts: Table| {
+    let spawn_fn = lua.create_function(move |_, opts: Table| {
         let runtime_callbacks = runtime_callbacks.clone();
         let runtime_processes = Arc::clone(&runtime_processes);
         let cmd_name: String = opts.get("cmd").map_err(|e| {
@@ -244,18 +218,20 @@ pub(crate) fn install_process_with_admission(
             }
         }
 
-        admit_spawn(lua)?;
+        let on_stdout_key = stash_fn(&spawn_lua, on_stdout)?;
+        let on_stderr_key = stash_fn(&spawn_lua, on_stderr)?;
+        let on_exit_key = stash_fn(&spawn_lua, on_exit)?;
+
+        let mut registry = lock(&runtime_processes);
+        if registry.stopped {
+            return Err(mlua::Error::runtime("nefor.process.spawn: engine input closed"));
+        }
+        registry.controls.retain(|control| !control.stop.is_closed());
         let mut child = cmd.spawn().map_err(|e| {
             mlua::Error::runtime(format!(
                 "nefor.process.spawn: failed to spawn {cmd_name:?}: {e}"
             ))
         })?;
-
-        // Stash handlers in the registry so our serializer task can reach
-        // them without juggling `Function` handles across tokio tasks.
-        let on_stdout_key = stash_fn(&spawn_lua, on_stdout)?;
-        let on_stderr_key = stash_fn(&spawn_lua, on_stderr)?;
-        let on_exit_key = stash_fn(&spawn_lua, on_exit)?;
 
         // Readers enqueue output without waiting for the Lua callback.
         let (tx, mut rx) = mpsc::unbounded_channel::<DispatchMsg>();
@@ -332,11 +308,12 @@ pub(crate) fn install_process_with_admission(
         let (terminate_tx, mut terminate_rx) = watch::channel(None);
         let (reap_tx, reaped) = oneshot::channel();
         let group = Arc::new(SyncMutex::new(child.id()));
-        lock_runtime_processes(&runtime_processes).push(RuntimeProcessControl {
+        registry.controls.push(RuntimeProcessControl {
             stop: terminate_tx.clone(),
             group: Arc::clone(&group),
             reaped,
         });
+        drop(registry);
         let tx_exit = tx.clone();
         tokio::spawn(async move {
             let mut child = child;
@@ -344,34 +321,32 @@ pub(crate) fn install_process_with_admission(
             // Keep the leader unreaped while descendants can still hold the
             // output pipes. This keeps its group ID reserved and lets kill or
             // shutdown stop the group even after the leader itself exits.
-            let drain = async {
-                if let Some(reader) = stdout_reader {
-                    let _ = reader.await;
-                }
-                if let Some(reader) = stderr_reader {
-                    let _ = reader.await;
-                }
-            };
-            tokio::pin!(drain);
-            tokio::select! {
-                biased;
-                changed = terminate_rx.changed() => {
-                    if changed.is_ok() {
-                        match *terminate_rx.borrow_and_update() {
-                            Some(ProcessStop::Kill) => {
-                                terminate_process_tree(&mut child, *lock(&group.0));
-                                if let Some(writer) = &stdin_writer {
-                                    writer.abort();
+            let mut stdout_reader = stdout_reader;
+            let mut stderr_reader = stderr_reader;
+            loop {
+                tokio::select! {
+                    biased;
+                    changed = terminate_rx.changed() => {
+                        if changed.is_ok() {
+                            let stop = *terminate_rx.borrow_and_update();
+                            match stop {
+                                Some(ProcessStop::Quit) => {
+                                    if let Some(reader) = stdout_reader.take() { reader.abort(); }
+                                    if let Some(reader) = stderr_reader.take() { reader.abort(); }
+                                    #[cfg(not(unix))]
+                                    let _ = child.start_kill();
                                 }
+                                Some(ProcessStop::Kill) => terminate_process_tree(&mut child, *lock(&group.0)),
+                                None => {}
                             }
-                            None => {}
                         }
-                    } else if let Some(writer) = &stdin_writer {
-                        writer.abort();
+                        if let Some(writer) = &stdin_writer { writer.abort(); }
                     }
-                    drain.await;
+                    _ = async { stdout_reader.as_mut().unwrap().await }, if stdout_reader.is_some() => { stdout_reader = None; }
+                    _ = async { stderr_reader.as_mut().unwrap().await }, if stderr_reader.is_some() => { stderr_reader = None; }
+                    else => break,
                 }
-                () = &mut drain => {}
+                if stdout_reader.is_none() && stderr_reader.is_none() { break; }
             }
 
             // A wait can reap the leader in the same poll that reports exit.
@@ -379,8 +354,13 @@ pub(crate) fn install_process_with_admission(
             let status = tokio::select! {
                 biased;
                 changed = terminate_rx.changed() => {
-                    if changed.is_ok() && matches!(*terminate_rx.borrow_and_update(), Some(ProcessStop::Kill)) {
-                        terminate_process_tree(&mut child, *lock(&group.0));
+                    if changed.is_ok() {
+                        match *terminate_rx.borrow_and_update() {
+                            Some(ProcessStop::Kill) => terminate_process_tree(&mut child, *lock(&group.0)),
+                            #[cfg(not(unix))]
+                            Some(ProcessStop::Quit) => { let _ = child.start_kill(); }
+                            _ => {}
+                        }
                     }
                     wait_owned_child(&mut child, &group.0).await
                 }
@@ -615,13 +595,7 @@ mod tests {
         let lua = Lua::new();
         let nefor = lua.create_table().unwrap();
         let (callback_tx, callback_rx) = mpsc::unbounded_channel();
-        install_process(
-            &lua,
-            &nefor,
-            callback_tx,
-            Arc::new(SyncMutex::new(Vec::new())),
-        )
-        .unwrap();
+        install_process(&lua, &nefor, callback_tx, RuntimeProcessRegistry::default()).unwrap();
         lua.globals().set("nefor", nefor).unwrap();
         (lua, callback_rx)
     }
@@ -629,7 +603,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn runtime_shutdown_stops_descendants_even_after_leader_exits() {
-        for (command, escalates) in [
+        for (command, leader_exits) in [
             ("sleep 100 & echo $!; wait", false),
             (
                 "(trap '' TERM; echo ready; exec sleep 100) & echo $!; exit",
@@ -651,7 +625,7 @@ mod tests {
             )
             .exec()
             .unwrap();
-            let group = lock(&lock_runtime_processes(&processes)[0].group).unwrap();
+            let group = lock(&lock(&processes).controls[0].group).unwrap();
             struct KillFixture(u32);
             impl Drop for KillFixture {
                 fn drop(&mut self) {
@@ -661,7 +635,7 @@ mod tests {
             let _fixture = KillFixture(group);
             let pid = tokio::time::timeout(Duration::from_secs(2), async {
                 let mut pid = None;
-                let mut ready = !escalates;
+                let mut ready = !leader_exits;
                 loop {
                     let Some(RuntimeCallback::ProcessLine { line, .. }) = rx.recv().await else {
                         panic!("expected fixture stdout");
@@ -685,7 +659,7 @@ mod tests {
                     .unwrap();
                 String::from_utf8(out.stdout).unwrap().trim().to_owned()
             };
-            if escalates {
+            if leader_exits {
                 // Confirm the leader is gone before asking the executor to
                 // stop the still-running, TERM-resistant descendant.
                 tokio::time::timeout(Duration::from_secs(2), async {
@@ -696,17 +670,7 @@ mod tests {
                 .await
                 .unwrap();
             }
-            let result =
-                shutdown_runtime_processes(&processes, Instant::now() + Duration::from_millis(250))
-                    .await;
-            if escalates {
-                assert!(
-                    matches!(result, Err(ProcessCleanupFailure::Deadline)),
-                    "{result:?}"
-                );
-            } else {
-                assert!(result.is_ok(), "{result:?}");
-            }
+            stop_and_reap(&processes).await;
             tokio::time::timeout(Duration::from_secs(2), async {
                 loop {
                     let stat = state(pid);
@@ -952,7 +916,7 @@ mod tests {
         let lua = Lua::new();
         let nefor = lua.create_table().unwrap();
         let (callback_tx, _callback_rx) = mpsc::unbounded_channel();
-        let registry = Arc::new(SyncMutex::new(Vec::new()));
+        let registry = RuntimeProcessRegistry::default();
         install_process(&lua, &nefor, callback_tx, Arc::clone(&registry)).unwrap();
         lua.globals().set("nefor", nefor).unwrap();
         let dir = tempfile::tempdir().unwrap();

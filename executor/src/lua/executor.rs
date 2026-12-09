@@ -1,35 +1,28 @@
-//! Private Lua executor slice. Only an explicit child entry supplies the
-//! broker's owned stdio halves and the Lua source. No installed launch route.
+//! Lua owns composition. The pipe driver keeps running even when Lua blocks.
 
+use mlua::{Function, Lua, LuaSerdeExt, Table};
+use nefor_protocol::{
+    bus::{BusCommand, BusFrame, ProcessObservation},
+    event_log::{LogEntry, Origin},
+    frame::{admit_frame, BoxedReader, BoxedWriter},
+    PluginName, Timestamp,
+};
 use std::{
     collections::VecDeque,
-    num::{NonZeroU64, NonZeroUsize},
+    num::NonZeroUsize,
     path::PathBuf,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     sync::{Arc, Mutex},
-    thread,
-    time::Duration,
 };
-
-use mlua::{Function, Lua, LuaSerdeExt, RegistryKey, Table};
-use tokio::{
-    sync::{mpsc, oneshot},
-    time::{timeout_at, Instant},
-};
-
-use crate::{
-    events::{EventBus, EventName, EventPayload, SHUTDOWN},
-    paths::DataDir,
-};
+use tokio::sync::{mpsc, oneshot};
 
 use super::{
     bindings::{
         bus::{dispatch_subscriptions, install_bus_with_attachment, EventSubscriptions},
         engine::{
             install_check_frame, install_check_ncp_envelope, install_defer, install_delivery,
-            install_plugin_list, install_publish, install_send, install_shutdown,
+            install_plugin_list, install_publish, install_send,
         },
-        plugins::install_boot_plugins,
+        plugins::install_remote_plugins,
         process::{self, RuntimeProcessRegistry},
         CooperativeTasks, SendTarget,
     },
@@ -39,408 +32,117 @@ use super::{
         run_one_cooperative_task,
     },
 };
-
-use nefor_protocol::{
-    bus::{BusFrame, ProcessObservation},
-    event_log::{LogEntry, Origin},
-    executor_append::AppendOutcome,
-    executor_boot::{RegisterOutcome, RegisterRequest},
-    executor_classifier::{Outcome as ClassifierOutcome, MAX_INPUT},
-    executor_delivery::{
-        ActionDrainFrame, ActionSettlement, DeliveryAdmission, DeliveryOutcome, DirectedDelivery,
-        DrainSubject, Forward,
-    },
-    executor_shutdown::{SessionEndSynced, ShutdownAdmission, ShutdownFinished},
-    frame::admit_frame,
-    Timestamp,
+use crate::{
+    events::EventBus,
+    executor_stdio::{Client, Stdio},
+    paths::DataDir,
 };
-
-use crate::executor_stdio::{
-    AppendClient, BootReply, BootRequest, BusCommandBody, Deliveries, ExecutorStdio, StdioEnd,
-};
-use nefor_protocol::frame::{BoxedReader, BoxedWriter};
-
-#[derive(Debug)]
-pub enum LuaExecutorEnd {
-    ShutdownFinished,
-    ShutdownFinishDeadline,
-    CallbackStopped,
-    Transport(StdioEnd),
-    /// A native Lua binding need not be interruptible. The explicit child
-    /// entry must exit in this case; do not reuse the process or claim a join.
-    OwnerUnresponsive(StdioEnd),
-    /// Lua stopped, but not every registered native child was confirmed reaped.
-    ProcessCleanupIncomplete {
-        transport: Option<StdioEnd>,
-        reason: ProcessCleanupFailure,
-    },
-}
-
-#[derive(Debug)]
-pub enum ProcessCleanupFailure {
-    Deadline,
-    WaitUnconfirmed,
-}
 
 pub struct ExecutorConfig {
     pub data_dir: DataDir,
     pub engine_executable: PathBuf,
-    pub shutdown_grace: Duration,
 }
 
-/// One-shot child entry. Boot evaluates the chunk synchronously and obtains
-/// its callback before delivering any frames. Only the owner calls Lua, once
-/// per validated log frame; the callback returns true to stop. Appends open
-/// at snapshot-end, not at boot, and the pipe driver never enters Lua.
-///
-/// On transport loss a pending append can unwind with its outcome, but no
-/// more queued frames are admitted. The grace period bounds waiting for the
-/// owner and its registered native children, not native execution. The caller
-/// must own executor exit/reap (also on cancellation); this function reports
-/// neither the executor's OS wait nor broker drain.
-pub async fn run(
-    reader: BoxedReader,
-    writer: BoxedWriter,
-    name: &str,
-    source: &str,
-    config: ExecutorConfig,
-) -> mlua::Result<LuaExecutorEnd> {
-    run_source(
-        reader,
-        writer,
-        Source::Callback {
-            name: name.into(),
-            source: source.into(),
-        },
-        config,
-    )
-    .await
-}
-
-/// Private serve-mode entry for a real configuration file. The child entry
-/// owns argv, cwd and stdio setup; config-relative paths resolve in the child.
-/// The parent broker owns the startup deadline and the OS wait observation.
-/// The entry must reserve the passed pipe halves for NCP and separate them
-/// from the process's ordinary stdin/stdout before starting the VM.
-pub async fn run_config(
+pub(crate) async fn run_config(
     reader: BoxedReader,
     writer: BoxedWriter,
     init: PathBuf,
     runtime_argv: Vec<String>,
     config: ExecutorConfig,
-) -> mlua::Result<LuaExecutorEnd> {
-    run_config_with_lua(reader, writer, init, runtime_argv, config, Lua::new, false).await
-}
-
-pub(super) async fn run_config_with_lua(
-    reader: BoxedReader,
-    writer: BoxedWriter,
-    init: PathBuf,
-    runtime_argv: Vec<String>,
-    config: ExecutorConfig,
-    new_lua: fn() -> Lua,
-    private_sessions_role: bool,
-) -> mlua::Result<LuaExecutorEnd> {
-    run_source(
-        reader,
-        writer,
-        Source::Config {
-            init,
-            runtime_argv,
-            new_lua,
-            private_sessions_role,
-        },
-        config,
-    )
-    .await
-}
-
-enum Source {
-    Callback {
-        name: String,
-        source: String,
-    },
-    Config {
-        init: PathBuf,
-        runtime_argv: Vec<String>,
-        new_lua: fn() -> Lua,
-        private_sessions_role: bool,
-    },
-}
-
-async fn run_source(
-    reader: BoxedReader,
-    writer: BoxedWriter,
-    source: Source,
-    config: ExecutorConfig,
-) -> mlua::Result<LuaExecutorEnd> {
-    let (driver, append, mut deliveries) = ExecutorStdio::new(reader, writer);
-    let (done_tx, mut done_rx) = oneshot::channel();
-    let (boot_owner, boot_driver) = if matches!(source, Source::Config { .. }) {
-        let (ready, ready_rx) = oneshot::channel();
-        let (seed, seeds) = mpsc::channel(1);
-        (Some((ready, seed)), Some((ready_rx, seeds)))
-    } else {
-        (None, None)
-    };
-    let (finish_tx, finish_rx) = oneshot::channel();
-    let drive = async {
-        match boot_driver {
-            Some((ready, seeds)) => driver.run_config(ready, seeds, finish_rx).await,
-            None => driver.run().await,
-        }
-    };
-    let shutdown_grace = config.shutdown_grace;
+) -> anyhow::Result<()> {
+    let (stdio, client, deliveries) = Stdio::new();
+    let processes = RuntimeProcessRegistry::default();
+    let owned = processes.clone();
+    let (done, mut owner) = oneshot::channel();
     let runtime = tokio::runtime::Handle::current();
-    let owner = thread::Builder::new()
-        .name("lua-executor".into())
+    // Do not spawn_blocking: Tokio joins blocking tasks at runtime drop, but
+    // EOF must stop the child even if Lua is blocked in a native call.
+    std::thread::Builder::new()
+        .name("lua-owner".into())
         .spawn(move || {
-            // Enter for the same process binding's spawn and IO registration.
-            // Lua still runs on this thread, outside an async task.
             let _entered = runtime.enter();
-            let processes = Arc::default();
-            let result = run_owner(
-                source,
+            let _ = done.send(run_owner(
+                init,
+                runtime_argv,
                 config,
-                append,
-                &mut deliveries,
-                boot_owner,
-                &processes,
-            );
-            // Keep the receiver alive until the supervisor sees owner completion;
-            // normal callback stop is not a DeliveryClosed transport failure.
-            if let Err((_, _, processes)) = done_tx.send((result, deliveries, processes)) {
-                // The caller stopped waiting. Retain the existing best-effort
-                // stop request if the owner later manages to return.
-                process::terminate_runtime_processes(&processes);
-            }
-        })
-        .map_err(mlua::Error::external)?;
-
-    tokio::pin!(drive);
-    let (done, end, deadline) = tokio::select! {
-        biased;
-        end = &mut drive => {
-            let deadline = Instant::now() + shutdown_grace;
-            match timeout_at(deadline, &mut done_rx).await {
-                Ok(done) => (done, Some(end), deadline),
-                Err(_) => return Ok(LuaExecutorEnd::OwnerUnresponsive(end)),
-            }
-        },
-        done = &mut done_rx => (done, None, Instant::now() + shutdown_grace),
+                client,
+                deliveries,
+                &owned,
+            ));
+        })?;
+    let result = tokio::select! {
+        result = stdio.run(reader, writer) => result.map_err(anyhow::Error::from),
+        result = &mut owner => result.map_err(anyhow::Error::from).and_then(|result| result.map_err(|error| anyhow::anyhow!("{error}"))),
     };
-    owner
-        .join()
-        .map_err(|_| mlua::Error::runtime("Lua executor owner panicked"))?;
-    let (result, _deliveries, processes) = done.map_err(mlua::Error::external)?;
-    let cleanup = process::shutdown_runtime_processes(&processes, deadline);
-    tokio::pin!(cleanup);
-    let (cleanup, end) = if end.is_some() || !matches!(result, Ok(Some(_))) {
-        (cleanup.await, end)
-    } else {
-        tokio::select! {
-            biased;
-            end = &mut drive => (cleanup.await, Some(end)),
-            cleanup = &mut cleanup => (cleanup, None),
-        }
-    };
-    if let Err(reason) = cleanup {
-        tracing::warn!(?reason, transport = ?end, "Lua executor native child cleanup incomplete");
-        result?;
-        return Ok(LuaExecutorEnd::ProcessCleanupIncomplete {
-            transport: end,
-            reason,
-        });
-    }
-    let shutdown = result?;
-    if let Some(request_id) = shutdown.filter(|_| end.is_none()) {
-        if finish_tx.send(request_id).is_ok() {
-            return Ok(match timeout_at(deadline, &mut drive).await {
-                Ok(StdioEnd::ShutdownFinished) => LuaExecutorEnd::ShutdownFinished,
-                Ok(end) => LuaExecutorEnd::Transport(end),
-                Err(_) => LuaExecutorEnd::ShutdownFinishDeadline,
-            });
-        }
-        return Ok(LuaExecutorEnd::ShutdownFinishDeadline);
-    }
-    Ok(end.map_or(LuaExecutorEnd::CallbackStopped, LuaExecutorEnd::Transport))
+    process::stop_and_reap(&processes).await;
+    result
 }
 
-fn submit_boot(
-    requests: &mpsc::Sender<BootRequest>,
-    next: &AtomicU64,
-    operation: &str,
-    reply: BootReply,
-    encode: impl FnOnce(NonZeroU64) -> Result<String, nefor_protocol::frame::AdmissionError>,
-) -> mlua::Result<()> {
-    let id = next
-        .load(Ordering::Relaxed)
-        .checked_add(1)
-        .and_then(NonZeroU64::new)
-        .ok_or_else(|| {
-            mlua::Error::runtime(format!("{operation} not submitted: request IDs exhausted"))
-        })?;
-    let line = encode(id)
-        .map_err(|error| mlua::Error::runtime(format!("{operation} not submitted: {error}")))?;
-    requests
-        .try_send(BootRequest { id, line, reply })
-        .map_err(|_| {
-            mlua::Error::runtime(format!(
-                "{operation} not submitted: config boot is not open"
-            ))
-        })?;
-    next.store(id.get(), Ordering::Relaxed);
-    Ok(())
+fn process_result(frame: BusFrame) -> mlua::Result<()> {
+    match frame {
+        BusFrame::ProcessResult { error: None, .. } => Ok(()),
+        BusFrame::ProcessResult {
+            error: Some(error), ..
+        } => Err(mlua::Error::runtime(error)),
+        _ => Err(mlua::Error::runtime("unexpected process operation result")),
+    }
+}
+
+fn bus_tail(frame: BusFrame) -> mlua::Result<usize> {
+    match frame {
+        BusFrame::Published { through, .. } | BusFrame::Reading { through, .. } => Ok(through),
+        _ => Err(mlua::Error::runtime("unexpected bus operation result")),
+    }
 }
 
 fn run_owner(
-    source: Source,
+    init: PathBuf,
+    runtime_argv: Vec<String>,
     config: ExecutorConfig,
-    append: AppendClient,
-    deliveries: &mut Deliveries,
-    boot: Option<(oneshot::Sender<()>, mpsc::Sender<BootRequest>)>,
+    client: Client,
+    mut deliveries: mpsc::UnboundedReceiver<BusFrame>,
     processes: &RuntimeProcessRegistry,
-) -> mlua::Result<Option<ShutdownFinished>> {
-    let lua = match &source {
-        Source::Callback { .. } => Lua::new(),
-        Source::Config { new_lua, .. } => new_lua(),
-    };
-    let events = Arc::new(EventBus::new());
+) -> mlua::Result<()> {
+    let lua = super::vm::new_composition_lua();
     let nefor = install_nefor_surface(
         &lua,
         config.data_dir,
         move || config.engine_executable.canonicalize(),
-        Arc::clone(&events),
+        Arc::new(EventBus::new()),
     )?;
-
     lua.set_app_data(OwnAppendFrontier::default());
-    lua.set_app_data(VoluntaryShutdown::default());
     let engine = nefor.get::<Table>("engine")?;
     let subscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));
     let tasks = Arc::new(Mutex::new(VecDeque::new()));
     let (callback_tx, mut callbacks) = mpsc::unbounded_channel();
-    let (classification_tx, mut classifications) = mpsc::unbounded_channel();
-    if matches!(&source, Source::Config { .. }) {
-        install_defer(&lua, &engine, Arc::clone(&tasks))?;
-    }
-    let append = Arc::new(append);
-    let mut boot_append = None;
-    let ready = if let Some((ready, boot_requests)) = boot {
-        let next = Arc::new(AtomicU64::new(0));
-        boot_append = Some((boot_requests.clone(), Arc::clone(&next)));
-        install_boot_plugins(&lua, &nefor, move |name, command, terminal| {
-            let (reply, result) = oneshot::channel();
-            submit_boot(
-                &boot_requests,
-                &next,
-                "registration",
-                BootReply::Register(reply),
-                |id| {
-                    Ok(RegisterRequest {
-                        request_id: id,
-                        name: name.as_str().into(),
-                        command,
-                        foreground: terminal == nefor_protocol::spawn::TerminalMode::Foreground,
-                    }
-                    .encode())
-                },
-            )?;
-            match result.blocking_recv() {
-                Ok(RegisterOutcome::Registered) => Ok(()),
-                Ok(RegisterOutcome::Refused { reason }) => Err(mlua::Error::runtime(reason)),
-                Err(_) => Err(mlua::Error::runtime(
-                    "registration outcome unknown: no matching boot receipt",
-                )),
-            }
-        })?;
-        Some(ready)
-    } else {
-        None
-    };
-    let request = {
-        let boot = boot_append.clone();
-        let live = Arc::clone(&append);
-        move |lua: &Lua, body: BusCommandBody| {
-            if let Some((requests, next)) = boot
-                .as_ref()
-                .filter(|_| lua.app_data_ref::<SubscriptionPhase>().is_none())
-            {
-                let (reply, result) = oneshot::channel();
-                submit_boot(
-                    requests,
-                    next,
-                    "bus command",
-                    BootReply::Bus(body.operation(), reply),
-                    |id| Ok(body.encode(id)),
-                )?;
-                return result
-                    .blocking_recv()
-                    .map_err(|_| mlua::Error::runtime("bus outcome unknown: disconnected"));
-            }
-            match live.bus_blocking(body) {
-                Ok(Ok(through)) => Ok(through),
-                Ok(Err(reason)) => Err(mlua::Error::runtime(format!(
-                    "bus outcome unknown: {}",
-                    reason.as_str()
-                ))),
-                Err(error) => Err(mlua::Error::runtime(format!(
-                    "bus command not submitted: {error}"
-                ))),
-            }
-        }
-    };
-    if matches!(&source, Source::Config { .. }) {
-        let request = request.clone();
-        install_bus_with_attachment(&lua, &nefor, Arc::clone(&subscriptions), move |lua| {
-            request(lua, BusCommandBody::Publish(Vec::new()))
-        })?;
-    }
-    let publish = {
-        let request = request.clone();
-        move |lua: &Lua, rows| {
-            let through = request(lua, BusCommandBody::Publish(rows))?;
-            record_append(lua, through);
-            Ok(through)
-        }
+    install_defer(&lua, &engine, Arc::clone(&tasks))?;
+    process::install_process(&lua, &nefor, callback_tx, Arc::clone(processes))?;
+    install_sync_process_refusal(&lua, &engine)?;
+
+    let spawn = client.clone();
+    install_remote_plugins(&lua, &nefor, move |peer, command, terminal| {
+        process_result(spawn.request(|request_id| BusCommand::Spawn {
+            request_id,
+            peer,
+            command,
+            foreground: terminal == nefor_protocol::spawn::TerminalMode::Foreground,
+        })?)
+    })?;
+    let tail = client.clone();
+    install_bus_with_attachment(&lua, &nefor, Arc::clone(&subscriptions), move |_| {
+        bus_tail(tail.request(|request_id| BusCommand::Publish {
+            request_id,
+            batch: Vec::new(),
+        })?)
+    })?;
+    let publisher = client.clone();
+    let publish = move |lua: &Lua, batch| {
+        let through =
+            bus_tail(publisher.request(|request_id| BusCommand::Publish { request_id, batch })?)?;
+        record_append(lua, through);
+        Ok(through)
     };
     install_publish(&lua, &engine, publish.clone())?;
-    if matches!(&source, Source::Config { .. }) {
-        let boot = boot_append.clone();
-        let live = Arc::clone(&append);
-        process::install_process_with_admission(
-            &lua,
-            &nefor,
-            callback_tx,
-            Arc::clone(processes),
-            move |lua| {
-                let acknowledged = if log_is_live(lua) {
-                    live.local_spawn_blocking(None)
-                } else if let Some((requests, next)) = boot
-                    .as_ref()
-                    .filter(|_| lua.app_data_ref::<SubscriptionPhase>().is_none())
-                {
-                    let (reply, result) = oneshot::channel();
-                    submit_boot(
-                        requests,
-                        next,
-                        "local spawn",
-                        BootReply::LocalSpawn(reply),
-                        |id| Ok(nefor_protocol::executor_boot::encode_local_spawn(id)),
-                    )?;
-                    result.blocking_recv().is_ok()
-                } else {
-                    false
-                };
-                if acknowledged {
-                    Ok(())
-                } else {
-                    Err(mlua::Error::runtime(
-                        "nefor.process.spawn: no broker ownership acknowledgement",
-                    ))
-                }
-            },
-        )?;
-    }
     install_check_frame(&lua, &engine)?;
     install_check_ncp_envelope(&lua, &engine)?;
     let send = publish.clone();
@@ -464,249 +166,63 @@ fn run_owner(
         )
         .map(Ok)
     })?;
-    let private_sessions_role = matches!(
-        source,
-        Source::Config {
-            private_sessions_role: true,
-            ..
+    let exit = client.clone();
+    engine.set(
+        "exit",
+        lua.create_function(move |_, code: i32| exit.exit(code))?,
+    )?;
+    let close = client.clone();
+    engine.set(
+        "close_input",
+        lua.create_function(move |_, peer: String| {
+            let peer = PluginName::new(peer).map_err(mlua::Error::external)?;
+            process_result(close.request(|request_id| BusCommand::CloseInput { request_id, peer })?)
+        })?,
+    )?;
+    let membership = client.clone();
+    install_plugin_list(&lua, &engine, move |_| {
+        match membership.request(|request_id| BusCommand::Peers { request_id })? {
+            BusFrame::Peers { peers, .. } => Ok(peers),
+            _ => Err(mlua::Error::runtime("unexpected process list result")),
         }
-    );
-    let action_terminals = lua.create_table()?;
-    let action_recorder = lua.create_table()?;
-    if ready.is_some() {
-        let register = action_terminals.clone();
-        engine.set(
-            "on_action_drain_terminal",
-            lua.create_function(move |_, (actor, handler): (String, Function)| {
-                if register.contains_key(actor.as_str())? {
-                    return Err(mlua::Error::runtime(
-                        "action drain handler already registered",
-                    ));
-                }
-                register.raw_set(actor, handler)
-            })?,
-        )?;
-        let recorder = action_recorder.clone();
-        engine.set(
-            "on_recorded_action_drain",
-            lua.create_function(move |_, callback: Function| {
-                if recorder.contains_key(1)? {
-                    return Err(mlua::Error::runtime(
-                        "action drain recorder already registered",
-                    ));
-                }
-                recorder.raw_set(1, callback)
-            })?,
-        )?;
-        if private_sessions_role {
-            install_sync_process_refusal(&lua, &engine)?;
-            install_classifier(&lua, &engine, Arc::clone(&append), classification_tx)?;
-            let recorder = action_recorder.clone();
-            engine.set(
-                "on_private_session_finalize",
-                lua.create_function(move |lua, callback: Function| {
-                    if log_is_live(lua) || recorder.contains_key(1)? {
-                        return Err(mlua::Error::runtime(
-                            "Sessions owner must consent once during config boot",
-                        ));
-                    }
-                    recorder.raw_set(1, callback)?;
-                    recorder.raw_set(2, true)
-                })?,
-            )?;
-        }
-        let consent = action_recorder.clone();
-        let shutdown = Arc::clone(&append);
-        install_shutdown(&lua, &engine, move |lua, code, reason, grace_ms| {
-            if !log_is_live(lua) {
-                return Err(mlua::Error::runtime(
-                    "shutdown not submitted: ordered log is not live",
-                ));
-            }
-            // Success acknowledges the request only, not process exit or drain.
-            let started = Instant::now();
-            // A local upper bound must not grant more time than the broker
-            // acceptance-based grace. The broker still checks its own deadline.
-            let drain_deadline = started.checked_add(Duration::from_millis(grace_ms));
-            let message = match shutdown.shutdown_blocking(
-                code,
-                reason,
-                grace_ms,
-                drain_finalization_selected(&consent)?,
-                None,
-            ) {
-                Ok(Ok((request_id, ShutdownAdmission::Accepted))) => {
-                    lua.set_app_data(VoluntaryShutdown::Finish(request_id));
-                    return Ok(());
-                }
-                Ok(Ok((request_id, ShutdownAdmission::AcceptedDrainingActions))) => {
-                    let deadline = drain_deadline
-                        .ok_or_else(|| mlua::Error::runtime("invalid action drain deadline"))?;
-                    lua.set_app_data(VoluntaryShutdown::WaitingForActions(request_id, deadline));
-                    return Ok(());
-                }
-                Ok(Ok((_, ShutdownAdmission::InvalidRequest))) => {
-                    "shutdown not admitted: invalid request".into()
-                }
-                Ok(Ok((_, ShutdownAdmission::ReplayIncomplete))) => {
-                    "shutdown not admitted: replay incomplete".into()
-                }
-                Ok(Ok((_, ShutdownAdmission::Unavailable))) => {
-                    "shutdown not admitted: lifecycle unavailable".into()
-                }
-                Ok(Err(reason)) => format!("shutdown admission unknown: {}", reason.as_str()),
-                Err(error) => format!("shutdown not submitted: {error}"),
-            };
-            Err(mlua::Error::runtime(message))
-        })?;
-        let membership = Arc::clone(&append);
-        install_plugin_list(&lua, &engine, move |lua| {
-            if !log_is_live(lua) {
-                // The boot exchange runs before participating transports attach.
-                return Ok(Vec::new());
-            }
-            membership
-                .plugins_blocking(None)
-                .map_err(|error| {
-                    mlua::Error::runtime(format!("plugin list not submitted: {error}"))
-                })?
-                .map_err(|reason| {
-                    mlua::Error::runtime(format!(
-                        "plugin list outcome unknown: {}",
-                        reason.as_str()
-                    ))
-                })
-        })?;
-        let client = Arc::clone(&append);
-        let submit =
-            move |lua: &Lua, target: nefor_protocol::PluginName, mut delivery: DirectedDelivery| {
-                if !log_is_live(lua) {
-                    return Err(mlua::Error::runtime(
-                        "delivery not submitted: ordered log is not live",
-                    ));
-                }
-                delivery.normalize().map_err(mlua::Error::external)?;
-                match client.deliver_blocking(target.to_string(), delivery, None) {
-                    Ok(DeliveryOutcome::Admission(DeliveryAdmission::Delivered)) => Ok(()),
-                    Ok(DeliveryOutcome::Admission(DeliveryAdmission::NotAdmitted { error })) => {
-                        Err(mlua::Error::external(error))
-                    }
-                    Ok(DeliveryOutcome::Admission(DeliveryAdmission::InvalidRequest)) => Err(
-                        mlua::Error::runtime("delivery not admitted: invalid request"),
-                    ),
-                    Ok(DeliveryOutcome::Admission(DeliveryAdmission::ReplayIncomplete)) => Err(
-                        mlua::Error::runtime("delivery not admitted: replay incomplete"),
-                    ),
-                    Ok(DeliveryOutcome::Unknown(reason)) => Err(mlua::Error::runtime(format!(
-                        "delivery admission unknown: {}",
-                        reason.as_str()
-                    ))),
-                    Err(error) => Err(mlua::Error::runtime(format!(
-                        "delivery not submitted: {error}"
-                    ))),
-                }
-            };
-        let action = submit.clone();
-        engine.set(
-            "deliver_action",
-            lua.create_function(
-                move |lua, (target, scope, payload): (String, mlua::Value, String)| {
-                    let target =
-                        nefor_protocol::PluginName::new(target).map_err(mlua::Error::external)?;
-                    let settlement = lua.from_value(scope)?;
-                    action(
-                        lua,
-                        target,
-                        DirectedDelivery::Registered {
-                            settlement,
-                            payload,
-                        },
-                    )
-                },
-            )?,
-        )?;
-        let watch = submit.clone();
-        engine.set(
-            "watch_reply",
-            lua.create_function(move |lua, (target, scope): (String, mlua::Value)| {
-                let target =
-                    nefor_protocol::PluginName::new(target).map_err(mlua::Error::external)?;
-                watch(
-                    lua,
-                    target,
-                    DirectedDelivery::Watch {
-                        settlement: lua.from_value(scope)?,
-                    },
-                )
-            })?,
-        )?;
-        let retire = submit.clone();
-        engine.set(
-            "retire_action",
-            lua.create_function(move |lua, (target, id): (String, mlua::Value)| {
-                let target =
-                    nefor_protocol::PluginName::new(target).map_err(mlua::Error::external)?;
-                retire(
-                    lua,
-                    target,
-                    DirectedDelivery::Retire {
-                        id: lua.from_value(id)?,
-                    },
-                )
-            })?,
-        )?;
-        let single = submit.clone();
-        install_delivery(
-            &lua,
-            &engine,
-            move |lua, target, payload| single(lua, target, DirectedDelivery::Single { payload }),
-            move |lua, target, payloads| submit(lua, target, DirectedDelivery::Batch { payloads }),
-        )?;
-    }
-    lua.globals().set("nefor", nefor.clone())?;
-    let (callback, ingress) = match source {
-        Source::Callback { name, source } => (
-            Dispatch::Frame(lua.load(source).set_name(name).eval()?),
-            None,
-        ),
-        Source::Config {
-            init, runtime_argv, ..
-        } => {
-            install_runtime_options(&lua, &nefor, &runtime_argv)?;
-            load_init_chunk(&lua, &init).map_err(mlua::Error::external)?;
-            let callback = config_dispatch(&lua).map_err(mlua::Error::external)?;
-            let globals = lua.globals();
-            let ingress = PluginHooks {
-                batch: globals.get::<Function>("invoke_from_plugin_batch").ok(),
-                single: globals.get::<Function>("invoke_from_plugin").ok(),
-                observation: globals.get::<Function>("on_process_observation").ok(),
-            };
-            (
-                Dispatch::Log {
-                    callback,
-                    log: lua.create_table()?,
-                },
-                Some(ingress),
-            )
-        }
+    })?;
+    let delivery = client.clone();
+    let deliver = move |peer, lines| {
+        process_result(delivery.request(|request_id| BusCommand::Deliver {
+            request_id,
+            peer,
+            lines,
+        })?)
     };
-    let through = request(&lua, BusCommandBody::ReadFrom(NonZeroUsize::MIN))?;
+    let single = deliver.clone();
+    install_delivery(
+        &lua,
+        &engine,
+        move |_, peer, line| single(peer, vec![line]),
+        move |_, peer, lines| deliver(peer, lines),
+    )?;
+    lua.globals().set("nefor", nefor.clone())?;
+    install_runtime_options(&lua, &nefor, &runtime_argv)?;
+    load_init_chunk(&lua, &init).map_err(mlua::Error::external)?;
+    let dispatch = config_dispatch(&lua).map_err(mlua::Error::external)?;
+    let globals = lua.globals();
+    let ingress = PluginHooks {
+        batch: globals.get::<Function>("invoke_from_plugin_batch").ok(),
+        single: globals.get::<Function>("invoke_from_plugin").ok(),
+        observation: globals.get::<Function>("on_process_observation").ok(),
+    };
+    let log = lua.create_table()?;
+    let through = bus_tail(client.request(|request_id| BusCommand::ReadFrom {
+        request_id,
+        position: NonZeroUsize::MIN,
+    })?)?;
     lua.set_app_data(if through == 0 {
         SubscriptionPhase::Live
     } else {
         SubscriptionPhase::CatchingUp(through)
     });
-    if let Some(ready) = ready {
-        if ready.send(()).is_err() {
-            return Ok(None);
-        }
-    }
-    // Late ordinary subscribers catch up from the validated stream, not the
-    // mutable dispatch table. This mirror is local to this Lua owner; it never
-    // admits rows or determines attachment positions.
     let mut rows = Vec::<LogEntry>::new();
-    let mut drain_prefix: Option<DrainPrefix> = None;
-    let mut waiting: Option<(OwnerInput, usize)> = None;
+    let mut waiting = None;
     loop {
         let catch_up = log_is_live(&lua)
             && subscriptions
@@ -719,276 +235,46 @@ fn run_owner(
                 (&rows[range]).into()
             });
         }
-        let shutdown = VoluntaryShutdown::current(&lua);
-        // A receipt asserts admission, not that dispatch and the subscribers
-        // folded the row. Like the embedded host, fold our own append cascade
-        // before another deferred turn. Never pump Lua inside a send binding.
-        let (shutdown, ran_task) = if matches!(shutdown, VoluntaryShutdown::Idle)
-            && log_is_live(&lua)
-            && !fold_pending(&lua, &callback, rows.len())
-        {
-            run_deferred_turn(&lua, &tasks)?
-        } else {
-            (shutdown, false)
-        };
-        if let VoluntaryShutdown::Finish(request_id) = shutdown {
-            if !fold_pending(&lua, &callback, rows.len()) && !deliveries.is_closed() {
-                events.emit(&EventName::from(SHUTDOWN), EventPayload::None);
-                return Ok(Some(ShutdownFinished {
-                    request_id,
-                    session_end_synced: None,
-                    no_session_journal_after: None,
-                }));
-            }
-        }
-        let live_and_idle = matches!(shutdown, VoluntaryShutdown::Idle) && log_is_live(&lua);
-        let callbacks_ready = live_and_idle && !fold_pending(&lua, &callback, rows.len());
-        // Fairness rule for native callbacks and classifications. Handlers
-        // that append while folding their own rows can keep an own-append
-        // fold pending at every turn, so "no fold pending" alone starves
-        // timers. A callback noticed while a fold is pending is held with the
-        // own-append frontier of that moment. It runs once every row up to
-        // that frontier is folded, before any further wire input, even if
-        // handlers have appended more since. It still runs only with a live
-        // log, outside shutdown, and between turns, never inside a fold.
-        if live_and_idle && waiting.is_none() && !callbacks_ready {
-            let frontier = lua.app_data_ref::<OwnAppendFrontier>().map_or(0, |f| f.0);
+        // Fold our own append cascade before starting another Lua task.
+        let callbacks_ready = log_is_live(&lua) && !fold_pending(&lua, rows.len());
+        let ran_task = callbacks_ready
+            && run_one_cooperative_task(&lua, &tasks).map_err(mlua::Error::external)?;
+        let callbacks_ready = log_is_live(&lua) && !fold_pending(&lua, rows.len());
+        // If a Lua handler keeps appending, a native callback waits for the
+        // frontier at which we saw it, not for all future appends.
+        if log_is_live(&lua) && waiting.is_none() && !callbacks_ready {
             if let Ok(first) = callbacks.try_recv() {
-                waiting = Some((OwnerInput::Native(first), frontier));
-            } else if let Ok(classification) = classifications.try_recv() {
-                waiting = Some((OwnerInput::Classification(classification), frontier));
+                waiting = Some((
+                    first,
+                    lua.app_data_ref::<OwnAppendFrontier>().map_or(0, |f| f.0),
+                ));
             }
         }
-        if live_and_idle
-            && waiting
-                .as_ref()
-                .is_some_and(|(_, mark)| rows.len() >= *mark)
+        if waiting
+            .as_ref()
+            .is_some_and(|(_, mark)| rows.len() >= *mark)
         {
-            match waiting.take().map(|(input, _)| input) {
-                Some(OwnerInput::Native(first)) => {
-                    process::invoke_callback_turn(&lua, &mut callbacks, first);
-                }
-                Some(OwnerInput::Classification(classification)) => classification.invoke(&lua),
-                _ => {}
-            }
+            let (first, _) = waiting.take().expect("pending native callback");
+            process::invoke_callback_turn(&lua, &mut callbacks, first);
             continue;
         }
-        // Wait for either source without entering Lua from the pipe driver or
-        // a native process task. During replay, native callbacks stay queued.
         let input = tokio::runtime::Handle::current().block_on(async {
             tokio::select! {
                 wire = deliveries.recv() => wire.map(OwnerInput::Wire),
-                Some(classification) = classifications.recv(), if callbacks_ready => Some(OwnerInput::Classification(classification)),
                 Some(callback) = callbacks.recv(), if callbacks_ready => Some(OwnerInput::Native(callback)),
                 () = std::future::ready(()), if callbacks_ready && (ran_task || catch_up) => Some(OwnerInput::Continue),
             }
         });
-        let wire = match input {
-            Some(OwnerInput::Wire(wire)) => wire,
+        let frame = match input {
+            Some(OwnerInput::Wire(frame)) => frame,
             Some(OwnerInput::Native(first)) => {
                 process::invoke_callback_turn(&lua, &mut callbacks, first);
-                continue;
-            }
-            Some(OwnerInput::Classification(classification)) => {
-                classification.invoke(&lua);
                 continue;
             }
             Some(OwnerInput::Continue) => continue,
             None => break,
         };
-        if let Some(frame) = ActionDrainFrame::decode(&wire) {
-            let VoluntaryShutdown::WaitingForActions(expected, deadline) = shutdown else {
-                return Err(mlua::Error::runtime(
-                    "action drain frame outside voluntary drain",
-                ));
-            };
-            if !matches!(&frame, ActionDrainFrame::End { .. }) {
-                if Instant::now() >= deadline {
-                    return Err(mlua::Error::runtime("drain settlement deadline elapsed"));
-                }
-                if drain_prefix.is_none() {
-                    let bind = action_recorder.raw_get::<Option<Function>>(1)?;
-                    let (recorder, finalize) = match bind {
-                        Some(bind) => bind
-                            .call::<(Function, Option<Function>)>(rows.len())
-                            .map(|(r, f)| (Some(r), f))?,
-                        None => (None, None),
-                    };
-                    drain_prefix = Some(DrainPrefix {
-                        consumed_through: rows.len(),
-                        recorder,
-                        finalize,
-                    });
-                }
-            }
-            match frame {
-                ActionDrainFrame::Captured {
-                    owner,
-                    id,
-                    peer,
-                    line,
-                } => {
-                    if Instant::now() >= deadline {
-                        return Err(mlua::Error::runtime("action settlement deadline elapsed"));
-                    }
-                    let Some(DrainPrefix {
-                        consumed_through,
-                        recorder,
-                        ..
-                    }) = drain_prefix.as_mut()
-                    else {
-                        return Err(mlua::Error::runtime("missing action drain prefix"));
-                    };
-                    // The owner interprets the verbatim reply. A receipt callback
-                    // records it, as the owner's own row when one is returned.
-                    let handler = action_terminals.raw_get::<Function>(owner.as_str())?;
-                    // A third result forwards a payload to a watch instead of recording.
-                    let (receipt, row, forward) =
-                        handler.call::<(Option<Function>, Option<String>, mlua::Value)>((
-                            lua.to_value(&id)?,
-                            peer.as_str(),
-                            line,
-                        ))?;
-                    let forward: Option<Forward> = lua.from_value(forward)?;
-                    if let Some(forward) = forward {
-                        let decision = ActionSettlement {
-                            shutdown_id: expected,
-                            subject: DrainSubject::Settlement(id),
-                            record: false,
-                            row: None,
-                            forward: Some(forward),
-                        };
-                        match append.settle_action_blocking(decision, Some(deadline)) {
-                            Ok(AppendOutcome::Forwarded) => continue,
-                            _ => return Err(mlua::Error::runtime("drain forward not confirmed")),
-                        }
-                    }
-                    let decision = ActionSettlement {
-                        shutdown_id: expected,
-                        subject: DrainSubject::Settlement(id),
-                        record: receipt.is_some(),
-                        row: receipt.is_some().then_some(row).flatten(),
-                        forward: None,
-                    };
-                    let settled = append.settle_action_blocking(decision, Some(deadline));
-                    match (receipt, settled) {
-                        (Some(receipt), Ok(AppendOutcome::ActionRecorded(range))) => {
-                            persist_drain_range(
-                                &lua,
-                                consumed_through,
-                                recorder.as_ref(),
-                                &range,
-                                deadline,
-                            )?;
-                            receipt.call::<()>(range.through.get())?;
-                            if drain_finalization_selected(&action_recorder)? {
-                                confirm_drain_receipt(&append, expected, range.through, deadline)?;
-                            }
-                        }
-                        (None, Ok(AppendOutcome::Rejected(reason))) if reason == "declined" => {}
-                        (_, Ok(AppendOutcome::Rejected(reason))) => {
-                            return Err(mlua::Error::runtime(format!(
-                                "action settlement rejected: {reason}"
-                            )))
-                        }
-                        _ => return Err(mlua::Error::runtime("action settlement not confirmed")),
-                    }
-                }
-                ActionDrainFrame::FinalizeSession {
-                    request_id,
-                    through,
-                    after,
-                } => {
-                    let Some(DrainPrefix {
-                        mut consumed_through,
-                        finalize: Some(finalize),
-                        ..
-                    }) = drain_prefix.take()
-                    else {
-                        return Err(mlua::Error::runtime("missing consenting Sessions writer"));
-                    };
-                    if !private_sessions_role
-                        || request_id != expected
-                        || consumed_through != after
-                        || fold_pending(&lua, &callback, rows.len())
-                        || !(log_is_live(&lua) && rows.len() == through)
-                        || Instant::now() >= deadline
-                    {
-                        return Err(mlua::Error::runtime(
-                            "Sessions finalization outside the shutdown log prefix",
-                        ));
-                    }
-                    let (row, sync): (mlua::Value, Option<Function>) = finalize.call(())?;
-                    if row == mlua::Value::Boolean(false) && sync.is_none() {
-                        if Instant::now() >= deadline {
-                            return Err(mlua::Error::runtime(
-                                "Sessions finalization deadline elapsed",
-                            ));
-                        }
-                        return Ok(Some(ShutdownFinished {
-                            request_id,
-                            session_end_synced: None,
-                            no_session_journal_after: Some(after),
-                        }));
-                    }
-                    let sync =
-                        sync.ok_or_else(|| mlua::Error::runtime("missing Sessions sync callback"))?;
-                    let row: String = lua.from_value(row)?;
-                    let decision = ActionSettlement {
-                        shutdown_id: request_id,
-                        subject: DrainSubject::SessionEnd { after },
-                        record: true,
-                        row: Some(row.clone()),
-                        forward: None,
-                    };
-                    let Ok(AppendOutcome::ActionRecorded(range)) =
-                        append.settle_action_blocking(decision, Some(deadline))
-                    else {
-                        return Err(mlua::Error::runtime("session_end append not confirmed"));
-                    };
-                    // The engine appends the row verbatim; anything else is not ours.
-                    if !range.rows.last().is_some_and(|stored| {
-                        stored.entry.target.is_none() && stored.entry.payload == row
-                    }) {
-                        return Err(mlua::Error::runtime(
-                            "session_end receipt does not match the authored row",
-                        ));
-                    }
-                    persist_drain_range(
-                        &lua,
-                        &mut consumed_through,
-                        Some(&sync),
-                        &range,
-                        deadline,
-                    )?;
-                    return Ok(Some(ShutdownFinished {
-                        request_id,
-                        no_session_journal_after: None,
-                        session_end_synced: Some(SessionEndSynced {
-                            position: range.through,
-                        }),
-                    }));
-                }
-                ActionDrainFrame::End {
-                    request_id,
-                    through,
-                } => {
-                    if drain_finalization_selected(&action_recorder)?
-                        || request_id != expected
-                        || !(log_is_live(&lua) && rows.len() == through)
-                    {
-                        return Err(mlua::Error::runtime(
-                            "action drain ended outside the shutdown log prefix",
-                        ));
-                    }
-                    lua.set_app_data(VoluntaryShutdown::Finish(request_id));
-                }
-            }
-            continue;
-        }
-        let frame = serde_json::from_str::<BusFrame>(&wire)
-            .map_err(|_| mlua::Error::runtime("ordered executor log is invalid"))?;
-        let frame = match frame {
+        let (position, row) = match frame {
             BusFrame::Observation {
                 through,
                 observation,
@@ -998,258 +284,39 @@ fn run_owner(
                         "process observation does not match the ordered log tail",
                     ));
                 }
-                if let Some(hooks) = &ingress {
-                    if matches!(shutdown, VoluntaryShutdown::Idle) {
-                        hooks.schedule(&lua, &tasks, observation)?;
-                    } else {
-                        tracing::warn!(
-                            ?observation,
-                            through,
-                            "Lua executor skipped a process observation at shutdown cutoff"
-                        );
-                    }
-                }
+                ingress.schedule(&lua, &tasks, observation)?;
                 continue;
             }
-            frame => frame,
-        };
-        let BusFrame::Entry { position, row } = &frame else {
-            return Err(mlua::Error::runtime("expected an ordered bus entry"));
+            BusFrame::Entry { position, row } => (position, row),
+            _ => return Err(mlua::Error::runtime("expected an ordered bus entry")),
         };
         if position.get() != rows.len() + 1 {
             return Err(mlua::Error::runtime("ordered executor log has a gap"));
         }
-        match &callback {
-            Dispatch::Frame(callback) => {
-                rows.push(row.clone());
-                if callback.call::<bool>(lua.to_value(&frame)?)? {
-                    break;
-                }
-            }
-            Dispatch::Log { callback, log } => {
-                let view = log_entry_to_lua_table(&lua, row)?;
-                if super::bindings::bus::is_resumed(&lua, position.get())? {
-                    view.set("historical", true)?;
-                }
-                log.set(position.get(), view)?;
-                rows.push(row.clone());
-                let catching_up = match lua.app_data_ref::<SubscriptionPhase>().as_deref() {
-                    Some(SubscriptionPhase::CatchingUp(through)) => rows.len() < *through,
-                    _ => false,
-                };
-                if catching_up {
-                    continue;
-                }
-                lua.set_app_data(SubscriptionPhase::Live);
-                if let Err(error) = callback.call::<()>(log.clone()) {
-                    tracing::error!(%error, "detached dispatch invocation failed");
-                }
-                dispatch_subscriptions(&lua, &subscriptions, rows.len(), |range| {
-                    (&rows[range]).into()
-                });
-            }
+        let view = log_entry_to_lua_table(&lua, &row)?;
+        if super::bindings::bus::is_resumed(&lua, position.get())? {
+            view.set("historical", true)?;
         }
-    }
-    Ok(None)
-}
-
-struct DrainPrefix {
-    consumed_through: usize,
-    recorder: Option<Function>,
-    finalize: Option<Function>,
-}
-
-fn drain_finalization_selected(recorder: &Table) -> mlua::Result<bool> {
-    Ok(recorder.raw_get::<Option<bool>>(2)?.unwrap_or(false))
-}
-
-fn confirm_drain_receipt(
-    append: &AppendClient,
-    shutdown_id: NonZeroU64,
-    through: NonZeroU64,
-    deadline: Instant,
-) -> mlua::Result<()> {
-    let decision = ActionSettlement {
-        shutdown_id,
-        subject: DrainSubject::ReceiptConsumed(through),
-        record: true,
-        row: None,
-        forward: None,
-    };
-    if matches!(
-        append.settle_action_blocking(decision, Some(deadline)),
-        Ok(AppendOutcome::DrainReceiptConsumed)
-    ) {
-        Ok(())
-    } else {
-        Err(mlua::Error::runtime(
-            "drain receipt consumption not confirmed",
-        ))
-    }
-}
-
-fn persist_drain_range(
-    lua: &Lua,
-    consumed_through: &mut usize,
-    recorder: Option<&Function>,
-    range: &nefor_protocol::executor_append::DrainRange,
-    deadline: Instant,
-) -> mlua::Result<()> {
-    if !range.follows(*consumed_through) {
-        return Err(mlua::Error::runtime("drain receipt has a log gap"));
-    }
-    if let Some(recorder) = recorder {
-        let entries = lua.create_table_with_capacity(range.rows.len(), 0)?;
-        for (i, row) in range.rows.iter().enumerate() {
-            entries.raw_set(i + 1, log_entry_to_lua_table(lua, &row.entry)?)?;
+        log.set(position.get(), view)?;
+        rows.push(row);
+        if matches!(lua.app_data_ref::<SubscriptionPhase>().as_deref(), Some(SubscriptionPhase::CatchingUp(through)) if rows.len() < *through)
+        {
+            continue;
         }
-        if Instant::now() >= deadline {
-            return Err(mlua::Error::runtime("drain persistence deadline elapsed"));
+        lua.set_app_data(SubscriptionPhase::Live);
+        if let Err(error) = dispatch.call::<()>(log.clone()) {
+            tracing::error!(%error, "dispatch invocation failed");
         }
-        if !recorder.call::<bool>(entries)? {
-            return Err(mlua::Error::runtime("drain persistence not confirmed"));
-        }
+        dispatch_subscriptions(&lua, &subscriptions, rows.len(), |range| {
+            (&rows[range]).into()
+        });
     }
-    if Instant::now() >= deadline {
-        return Err(mlua::Error::runtime("drain settlement deadline elapsed"));
-    }
-    *consumed_through = usize::try_from(range.through.get()).map_err(mlua::Error::external)?;
     Ok(())
 }
 
-#[derive(Clone, Copy, Default)]
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
-enum VoluntaryShutdown {
-    #[default]
-    Idle,
-    WaitingForActions(NonZeroU64, Instant),
-    Finish(NonZeroU64),
-}
-
-impl VoluntaryShutdown {
-    fn current(lua: &Lua) -> Self {
-        lua.app_data_ref::<Self>()
-            .map_or(Self::Idle, |state| *state)
-    }
-}
-
-fn run_deferred_turn(
-    lua: &Lua,
-    tasks: &CooperativeTasks,
-) -> mlua::Result<(VoluntaryShutdown, bool)> {
-    let ran_task = run_one_cooperative_task(lua, tasks)?;
-    // The broker can already have queued drain frames when the callback returns.
-    let shutdown = if ran_task {
-        VoluntaryShutdown::current(lua)
-    } else {
-        VoluntaryShutdown::Idle
-    };
-    Ok((shutdown, ran_task))
-}
-
-struct ClassificationDelivery {
-    callback: RegistryKey,
-    canceled: Arc<AtomicBool>,
-    outcome: ClassifierOutcome,
-}
-
-impl ClassificationDelivery {
-    fn invoke(self, lua: &Lua) {
-        if self.canceled.load(Ordering::Relaxed) {
-            return;
-        }
-        let result = lua
-            .registry_value::<Function>(&self.callback)
-            .and_then(|f| {
-                let (status, detail) = match &self.outcome {
-                    ClassifierOutcome::Safe => ("safe", None),
-                    ClassifierOutcome::Unsure => ("unsure", None),
-                    ClassifierOutcome::Denied => ("denied", None),
-                    ClassifierOutcome::Unavailable { detail } => {
-                        ("unavailable", Some(detail.as_str()))
-                    }
-                };
-                f.call::<()>((status, detail))
-            });
-        if let Err(error) = result {
-            tracing::error!(%error, "classifier completion callback failed");
-        }
-    }
-}
-
-fn install_classifier(
-    lua: &Lua,
-    engine: &Table,
-    client: Arc<AppendClient>,
-    completions: mpsc::UnboundedSender<ClassificationDelivery>,
-) -> mlua::Result<()> {
-    engine.set(
-        "classify_private_command",
-        lua.create_function(
-            move |lua,
-                  (argv, input, budget_ms, callback): (
-                Vec<String>,
-                mlua::String,
-                u64,
-                Function,
-            )| {
-                if !log_is_live(lua)
-                    || !matches!(VoluntaryShutdown::current(lua), VoluntaryShutdown::Idle)
-                {
-                    return Err(mlua::Error::runtime("classifier is not available"));
-                }
-                if argv.first().is_none_or(String::is_empty) {
-                    return Err(mlua::Error::runtime("invalid classifier command"));
-                }
-                if budget_ms == 0 {
-                    return Err(mlua::Error::runtime("invalid classifier budget"));
-                }
-                let bytes = input.as_bytes();
-                if bytes.is_empty() || bytes.len() > MAX_INPUT {
-                    return Err(mlua::Error::runtime("invalid classifier stdin length"));
-                }
-                let callback = lua.create_registry_value(callback)?;
-                let canceled = Arc::new(AtomicBool::new(false));
-                let callback_canceled = Arc::clone(&canceled);
-                let stop = Arc::new(Mutex::new(None));
-                let control = stop.clone();
-                let cancel = lua.create_function_mut(move |_, ()| {
-                    canceled.store(true, Ordering::Relaxed);
-                    if let Some(tx) = control.lock().unwrap_or_else(|p| p.into_inner()).take() {
-                        let _ = oneshot::Sender::<()>::send(tx, ());
-                    }
-                    Ok(())
-                });
-                // Construct the Lua cancellation handle before admission can start work.
-                let cancel = cancel?;
-                let (signal, reply) = client
-                    .classify(argv, Duration::from_millis(budget_ms), bytes.to_vec())
-                    .map_err(|err| {
-                        mlua::Error::runtime(format!("classifier request not submitted: {err:?}"))
-                    })?;
-                let completions = completions.clone();
-                let flag = Arc::clone(&callback_canceled);
-                tokio::spawn(async move {
-                    let outcome = reply.await.unwrap_or_else(|_| {
-                        ClassifierOutcome::unavailable("classifier connection closed")
-                    });
-                    let _ = completions.send(ClassificationDelivery {
-                        callback,
-                        canceled: flag,
-                        outcome,
-                    });
-                });
-                *stop.lock().unwrap_or_else(|p| p.into_inner()) = Some(signal);
-                Ok(cancel)
-            },
-        )?,
-    )
-}
-
 enum OwnerInput {
-    Wire(String),
+    Wire(BusFrame),
     Native(process::RuntimeCallback),
-    Classification(ClassificationDelivery),
     Continue,
 }
 
@@ -1367,11 +434,6 @@ fn install_sync_process_refusal(lua: &Lua, engine: &Table) -> mlua::Result<()> {
     )
 }
 
-enum Dispatch {
-    Frame(Function),
-    Log { callback: Function, log: Table },
-}
-
 #[derive(Default)]
 struct OwnAppendFrontier(usize);
 
@@ -1381,11 +443,9 @@ fn record_append(lua: &Lua, position: usize) {
     }
 }
 
-fn fold_pending(lua: &Lua, dispatch: &Dispatch, folded: usize) -> bool {
-    matches!(dispatch, Dispatch::Log { .. })
-        && lua
-            .app_data_ref::<OwnAppendFrontier>()
-            .is_some_and(|frontier| frontier.0 > folded)
+fn fold_pending(lua: &Lua, folded: usize) -> bool {
+    lua.app_data_ref::<OwnAppendFrontier>()
+        .is_some_and(|frontier| frontier.0 > folded)
 }
 
 fn log_is_live(lua: &Lua) -> bool {
@@ -1393,33 +453,4 @@ fn log_is_live(lua: &Lua) -> bool {
         lua.app_data_ref::<SubscriptionPhase>().as_deref(),
         Some(SubscriptionPhase::Live)
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn deferred_turn_observes_shutdown_before_polling_input() -> mlua::Result<()> {
-        let request_id = NonZeroU64::MIN;
-        let deadline = Instant::now() + Duration::from_secs(1);
-        for accepted in [
-            VoluntaryShutdown::Idle,
-            VoluntaryShutdown::WaitingForActions(request_id, deadline),
-            VoluntaryShutdown::Finish(request_id),
-        ] {
-            let lua = Lua::new();
-            lua.set_app_data(VoluntaryShutdown::Idle);
-            let task = lua.create_function(move |lua, ()| {
-                lua.set_app_data(accepted);
-                Ok(())
-            })?;
-            let tasks = Arc::new(Mutex::new(VecDeque::from([
-                lua.create_registry_value(task)?
-            ])));
-
-            assert_eq!(run_deferred_turn(&lua, &tasks)?, (accepted, true));
-        }
-        Ok(())
-    }
 }

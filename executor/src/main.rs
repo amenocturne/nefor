@@ -1,10 +1,10 @@
-//! Child-only Lua host for the opt-in broker. The staged engine path is
+//! Child-only Lua host for the engine. The staged engine path is
 //! composition identity, not a command to invoke or the Lua ABI host.
 
 #[cfg(unix)]
 use nefor_launch::{identity, launch, log};
 #[cfg(unix)]
-use nefor_lua_executor::child;
+use nefor_lua_executor::lua::{executor::ExecutorConfig, executor_child};
 
 #[cfg(unix)]
 fn run() -> anyhow::Result<i32> {
@@ -30,14 +30,15 @@ fn run() -> anyhow::Result<i32> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    child::run(
-        nefor_lua_executor::lua::executor_child::run_composition,
-        &runtime,
-        engine.to_path_buf(),
-        inputs.config,
-        DataDir::new(inputs.data.to_path_buf()),
-        argv,
-    )
+    runtime.block_on(executor_child::run_composition(
+        inputs.config.join("init.lua"),
+        argv.to_vec(),
+        ExecutorConfig {
+            data_dir: DataDir::new(inputs.data.to_path_buf()),
+            engine_executable: engine.to_path_buf(),
+        },
+    ))?;
+    Ok(0)
 }
 
 #[cfg(unix)]
