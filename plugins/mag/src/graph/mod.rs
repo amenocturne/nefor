@@ -11,4 +11,6 @@ pub(crate) mod operations;
 pub(crate) mod plain;
 pub(crate) mod registry;
 pub(crate) mod semantic;
+pub(crate) mod shape;
 pub(crate) mod type_node;
+pub(crate) mod value;
