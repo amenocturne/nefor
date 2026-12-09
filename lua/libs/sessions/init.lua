@@ -34,10 +34,8 @@ local json = nefor.json
 local event = require("core.event")
 local replay = require("libs.sessions.replay")
 
-do
-  local addr_byte = string.byte(tostring({}):sub(-2, -2)) or 0
-  math.randomseed((os.time() * 1000) + math.floor((os.clock() or 0) * 1e6) + addr_byte)
-end
+-- Lua 5.4 seeds math.random randomly for each state; reseeding from the
+-- clock would only make ids minted in the same second collide.
 
 -- Pure-Lua UUID v4. RFC 4122 version + variant nibbles in the right slots.
 ---@return string
