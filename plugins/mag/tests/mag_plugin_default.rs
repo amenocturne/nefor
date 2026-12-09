@@ -2311,3 +2311,32 @@ async fn mag_data_root_invalid_value_is_reported_before_handshake() {
         assert!(stderr.contains(message), "{arg:?}: {stderr}");
     }
 }
+
+#[cfg(test)]
+mod contract_snapshot {
+    use super::*;
+
+    /// The compiler's cache identity includes the exported contract bytes, so
+    /// any change here turns every cached compile into a miss.
+    #[test]
+    fn exported_contracts_and_approvals_match_the_frozen_snapshot() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let host = LuaHost::load_kernel(
+            &root.join("lua/mag-kernel/init.lua"),
+            &[root.join("../../lua")],
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
+            None,
+        )
+        .unwrap();
+        let exported = serde_json::json!({
+            "contracts": host.registry_contracts().unwrap(),
+            "approvals": host.registry_approvals().unwrap(),
+        });
+        let actual = serde_json::to_string_pretty(&exported).unwrap() + "\n";
+        let frozen = std::fs::read_to_string(root.join("tests/fixtures/contracts.json")).unwrap();
+        assert!(
+            actual == frozen,
+            "exported contracts differ from tests/fixtures/contracts.json"
+        );
+    }
+}
