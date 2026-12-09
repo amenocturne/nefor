@@ -2,7 +2,7 @@
 --
 -- Owns session knowledge: id, on-disk jsonl path, persistence of bus
 -- traffic, and cold startup resume. A resume reads the journal once and
--- seeds it as the start of the log (`init_import`); actors fold those rows
+-- publishes it as the start of the log (`init_import`); actors fold those rows
 -- themselves, and nothing is sent again or written again.
 --
 -- The explicit test-only escape-hatch module (`require("sessions.test")`)
@@ -389,12 +389,16 @@ local function new(options, test_hooks)
         error("invalid session header", 0)
       end
       local rows, offset = {}, assert(reader:seek())
+      local json_null = json.decode("null")
       while offset < total do
         local index = #rows + 1
         local row = read_row(index + 1)
         local valid, err = pcall(nefor.engine.check_log_entry, row)
         if not valid then error(("invalid session row at line %d: %s"):format(index + 1, err), 0) end
-        rows[index], offset = row, assert(reader:seek())
+        local target = row.target
+        if target == json_null then target = nil end
+        rows[index] = { ts = row.ts, origin = row.origin, target = target, payload = row.payload }
+        offset = assert(reader:seek())
       end
       assert(offset == total, "session file changed during import")
       validate_import(rows)
@@ -479,11 +483,18 @@ local function new(options, test_hooks)
       reject(tostring(err))
       return nil
     end
-    local ok, seed_error = pcall(nefor.engine.seed_log, snapshot.rows)
-    if not ok then
-      fh:close()
-      reject("Session import failed: " .. tostring(seed_error))
-      return nil
+    local saved_count = #snapshot.rows
+    if saved_count > 0 then
+      local ok, position = pcall(nefor.engine.publish, snapshot.rows)
+      if not ok then
+        fh:close()
+        reject("Session import failed: " .. tostring(position))
+        return nil
+      end
+      if position ~= saved_count then
+        fh:close()
+        error("Session resume must publish to an empty bus", 0)
+      end
     end
     local function activate()
       state.current_session_id = target_session_id
@@ -506,13 +517,13 @@ local function new(options, test_hooks)
       nefor.engine.send(import_done)
     end
     if defer_activation then
-      -- The broker accepts seed only at boot, but the writer and opening
-      -- facts need not become live until composition prerequisites settle.
+      -- Keep the writer and opening facts inactive until the composition
+      -- has installed its readers and settled its startup prerequisites.
       defer_activation(activate, function() fh:close() end)
     else
       activate()
     end
-    return target_session_id
+    return target_session_id, saved_count
   end
 
   local function do_shutdown()
@@ -547,9 +558,9 @@ local function new(options, test_hooks)
     state.initialised = true
 
     if resuming then
-      local resumed = open_saved(target_session_id, request_id, resume_id, validate_import, prepare_import, defer_activation)
+      local resumed, saved_count = open_saved(target_session_id, request_id, resume_id, validate_import, prepare_import, defer_activation)
       if not resumed then state.initialised = false end
-      return resumed
+      return resumed, saved_count
     end
 
     local id = uuid_v4()
@@ -659,7 +670,7 @@ local function new(options, test_hooks)
   -- receive_msg — runtime-driven inbound handler.
   ---@param entry { ts: string?, origin: string?, target: string?, payload: string }
   local function receive_msg(entry, before_attachment, index)
-    -- Seeded rows are already in the journal; there is nothing to decode.
+    -- Saved rows are already in the journal; there is nothing to decode.
     if entry.historical then
       if index == ordinary_through + 1 then ordinary_through = index end
       return
@@ -708,6 +719,7 @@ local function new(options, test_hooks)
     -- public Lua API
     init             = do_init,
     check_import     = check_import,
+    -- On success return the session ID and the number of saved bus rows.
     init_import      = function(id, request_id, resume_id, validate_import, prepare_import, defer_activation)
       assert(type(validate_import) == "function", "init_import requires a session import validator")
       return do_init(id, request_id, resume_id, validate_import, prepare_import, defer_activation)

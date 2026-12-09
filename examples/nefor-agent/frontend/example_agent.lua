@@ -1,5 +1,5 @@
--- Engine-side private chat composition. Install before session activation and
--- supply the same startup identities to the loop, recorder and frontend.
+-- Engine-side private chat composition. Prepare the cold projection before
+-- connecting the TUI, using the same opening identity as the loop and recorder.
 local event = require("core.event")
 local envelope = require("core.envelope")
 local replay = require("libs.sessions.replay")
@@ -17,7 +17,7 @@ local outcomes = require("chat.switch_contract")
 local M = {}
 local screen = "nefor-tui"
 
-function M.install(options)
+function M.new(options)
   local api = assert(options.sessions)
   local validate_import = assert(options.validate_import)
   local shutdown = assert(options.shutdown)
@@ -114,7 +114,7 @@ function M.install(options)
     nefor.bus.on_fold(function(entry)
       if closed or retiring or flush then return end
       if entry.historical then
-        -- Only seed_log's prefix can participate in the first opening.
+        -- Only the saved prefix can participate in the first opening.
         if not stopped and not active and not opening then imported_count = imported_count + 1 end
         return
       end
@@ -234,7 +234,7 @@ function M.install(options)
     end
   end
 
-  frontend.install {
+  local frontend_options = {
     channel = assert(options.channel),
     fold = fold, display = projections, inputs = routes.inputs,
     new_id = envelope.uuid_lite,
@@ -313,12 +313,16 @@ function M.install(options)
       end
     end,
   }
-  return function(rows, opening_envelope, done_envelope, json_null)
+  local function prepare_import(rows, opening_envelope, done_envelope, json_null)
     assert(replay.same_opening(expected, opening_envelope.body), "unexpected private startup identity")
     local send, err = cold_open.prepare(rows, opening_envelope, done_envelope, json_null)
     if not send then error(err, 0) end
     prepared = { count = #rows, send = send }
   end
+  return {
+    prepare_import = prepare_import,
+    start = function() frontend.install(frontend_options) end,
+  }
 end
 
 return M

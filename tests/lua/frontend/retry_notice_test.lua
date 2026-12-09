@@ -72,11 +72,12 @@ local wrong_source = report('round'); wrong_source.from = 'another'
 
 -- Private delivery shares live admission, keeps deferred neighbor order, and
 -- never hands the retry report (or its diagnostics) to the connector.
-require('frontend.example_agent').install {
+local frontend = require('frontend.example_agent').new {
   channel = 'channel', provider_peers = providers, tool_gate = 'gate',
   validate_import = error, shutdown = error,
   sessions = { producer_id = function() return 'recorder' end, current_id = function() return 's' end },
 }
+frontend.start()
 local function feed(e, flags)
   local row = flags or {}; row.origin = 'step'; row.payload = encode(e); fold(row)
 end

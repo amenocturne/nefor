@@ -14,14 +14,13 @@
 -- resolve machine-local choices from config/local.lua without sharing startup.
 -- The lead graph is in agentic-loop/lead.mag; MAG authoring settings are below.
 --
--- Startup: resolve packages and binaries -> build actors -> start in
--- startup_actors order -> register frontend observers -> open or restore the
--- session -> admit the first prompt. The CLI submits once and exits after
+-- Startup: resolve packages and binaries -> build actors -> publish saved
+-- rows on resume -> start live peers -> activate the session -> admit the
+-- first prompt. The CLI submits once and exits after
 -- request completion and journal flush. The TUI is the nefor program's: it
 -- reaches this config over a private channel, and uses the same session and
--- lead actors as the CLI. A TUI resume seeds its replay during boot, but every
--- launch waits for the live Git instruction scope before activating the
--- session or admitting a prompt.
+-- lead actors as the CLI. Every launch waits for the live Git instruction
+-- scope before activating the session or admitting a prompt.
 
 local EXAMPLE_ROOT = NEFOR_CONFIG_DIR or "."
 local argv = nefor.runtime.argv
@@ -454,10 +453,8 @@ fixture("composition-start")
 local sessions_factory = require("libs.sessions")
 local conversation_manager = require("libs.conversation-manager.runtime")
 local provider_peers = {}
--- Every opening of the wrapper's TUI and every CLI resume reads the saved
--- rows as a seeded import: they start the log before any peer starts, and
--- actors fold them. A new CLI session opens live.
-local import_opening = private_channel ~= nil or (startup.frontend == "cli" and startup.session_id ~= nil)
+local resuming = startup.session_id ~= nil
+local import_opening = private_channel ~= nil or resuming
 local observe_mag_writer_row
 local sessions, sessions_err = sessions_factory.new {
   root = sessions_root,
@@ -984,14 +981,11 @@ local function declare_types()
   require("libs.generic-provider").declare()
   require("libs.generic-tool").declare()
 end
--- An imported resume must seed the empty bus before these live registrations.
-local import_before_declarations = import_opening and startup.session_id ~= nil
-
 -- Start the journal and conversation reader first. Preserve the declaration
 -- and install steps at their original positions; they register or emit events.
 local startup_actors = {
   { actors = { sessions, conversation_reader } },
-  { before = function() if not import_before_declarations then declare_types() end end },
+  { before = function() if not resuming then declare_types() end end },
   { before = agentic_loop.install, actors = { agentic_loop } },
   { actors = provider_specs },
   { actors = { mag } },
@@ -1006,13 +1000,17 @@ local startup_actors = {
 }
 
 fixture("actor-start", startup_actors)
-actor.install()
-for _, step in ipairs(startup_actors) do
-  if step.before then step.before() end
-  for _, spec in ipairs(step.actors or {}) do actor.spawn(spec) end
+local function start_actors()
+  actor.install()
+  for _, step in ipairs(startup_actors) do
+    if step.before then step.before() end
+    for _, spec in ipairs(step.actors or {}) do actor.spawn(spec) end
+  end
 end
+if not resuming then start_actors() end
 
--- Register the frontend before session activation.
+-- Register observers before activation, but don't connect the TUI until the
+-- saved prefix is published.
 local startup_request_id = replacement_request_id
 local git_startup, cli_startup_failure
 if prepare_project_skills then
@@ -1052,8 +1050,6 @@ if startup.frontend == "cli" then
   if cli_err then return stop_startup(cli_err) end
 end
 
--- Register all replay consumers and frontend observers before session activation:
--- resume may synchronously emit its first chunk during init.
 local boot_prompt = startup.frontend == "tui" and startup.prompt or nil
 if startup.frontend == "tui" and startup.session_id ~= nil then
   startup_request_id = startup_request_id or ("startup-resume-" .. require("core.envelope").uuid_lite())
@@ -1064,9 +1060,9 @@ if resume_id then
     resume_id = resume_id, request_id = startup_request_id,
   }
 end
-local prepare_import
+local frontend
 if private_channel then
-  prepare_import = require("frontend.example_agent").install {
+  frontend = require("frontend.example_agent").new {
     channel = private_channel, sessions = sessions,
     provider_peers = provider_peers, tool_gate = tool_settings.gate, inspector = inspector_transport,
     validate_import = conversation_manager.validate_import,
@@ -1090,7 +1086,7 @@ local function activate_startup(active_session)
     local envelope = require("core.envelope")
     agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() })
   end
-  if import_before_declarations then declare_types() end
+  if resuming then declare_types() end
   startup_args.apply_mode(startup, agentic_loop)
   if active_session ~= nil and startup.session_id == nil and boot_prompt ~= nil then
     local envelope = require("core.envelope")
@@ -1113,17 +1109,7 @@ local function activate_startup(active_session)
   end
 end
 
-local function open_session()
-  if import_opening then
-    return sessions.init_import(startup.session_id, startup_request_id, resume_id,
-      conversation_manager.validate_import, prepare_import)
-  end
-  return sessions.init(startup.session_id, startup_request_id, resume_id)
-end
-
-local function open_and_activate()
-  activate_startup(open_session())
-end
+if not resuming and frontend then frontend.start() end
 
 -- A repository fixture can observe the opening from its first row.
 fixture("session-opening", {
@@ -1132,20 +1118,31 @@ fixture("session-opening", {
   sessions_root = sessions_root, current_session_id = sessions.current_id,
   agentic_loop = agentic_loop, basic_tools = basic_tools.name,
 })
-if not git_startup then
-  open_and_activate()
-elseif import_before_declarations then
-  -- An import must seed before the broker starts peers. Publish the
-  -- opening only after the live Git query, not as part of the boot handshake.
+if resuming then
   local release, discard
-  local id = sessions.init_import(startup.session_id, startup_request_id, resume_id,
-    conversation_manager.validate_import, prepare_import, function(activate, abort)
+  local id, saved_count = sessions.init_import(startup.session_id, startup_request_id, resume_id,
+    conversation_manager.validate_import, frontend and frontend.prepare_import, function(activate, abort)
       release, discard = activate, abort
     end)
-  git_startup.then_activate(function()
+  if saved_count then
+    nefor.bus.set_resumed_predicate(function(position) return position <= saved_count end)
+  end
+  start_actors()
+  if frontend then frontend.start() end
+  local function activate_resume()
     if release then release() end
     activate_startup(id)
-  end, discard)
+  end
+  if git_startup then git_startup.then_activate(activate_resume, discard) else activate_resume() end
 else
-  git_startup.then_activate(open_and_activate)
+  local function open_and_activate()
+    local id
+    if frontend then
+      id = sessions.init_import(nil, startup_request_id, nil, conversation_manager.validate_import, frontend.prepare_import)
+    else
+      id = sessions.init(nil, startup_request_id)
+    end
+    activate_startup(id)
+  end
+  if git_startup then git_startup.then_activate(open_and_activate) else open_and_activate() end
 end

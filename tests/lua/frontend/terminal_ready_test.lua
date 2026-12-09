@@ -50,7 +50,7 @@ local function setup(empty)
     owner.observe(entry, decode(entry.payload))
   end
   local requests, notices, cancels = 0, 0, 0
-  local prepare = frontend.install {
+  local screen = frontend.new {
     channel = 'channel', tool_gate = 'gate', provider_peers = {},
     expected_opening = expected, validate_import = function() end,
     sessions = { producer_id = function() return expected.producer_id end,
@@ -90,7 +90,8 @@ local function setup(empty)
   local done = session.resume_ended(expected)
   done.replayed = #rows
   local done_entry, done_envelope = frame(done)
-  prepare(rows, envelope, done_envelope)
+  screen.prepare_import(rows, envelope, done_envelope)
+  screen.start()
   for _, entry in ipairs(rows) do fold(entry); adopt(entry) end
   fold(opening)
   adopt(opening)

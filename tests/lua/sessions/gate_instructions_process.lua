@@ -53,12 +53,13 @@ local function wrong_control(make)
 end
 
 if phase == 'cold' then
-  local seed_log = nefor.engine.seed_log
-  nefor.engine.seed_log = function(rows)
-    seed_log(rows)
-    -- This same-session, same-producer start did not seed the prefix.
+  local publish = nefor.engine.publish
+  nefor.engine.publish = function(rows)
+    local last = publish(rows)
+    -- This same-session, same-producer start is outside the saved prefix.
     wrong_control(session_protocol.session_start)
     wrong_control(session_protocol.resume_ended)
+    return last
   end
 end
 
@@ -145,7 +146,9 @@ actor.spawn { name = 'instruction-witness', receive_msg = function(entry)
 end }
 actor.install()
 if phase == 'cold' then
-  assert(sessions.init_import(restored, opening.request_id, opening.resume_id, manager.validate_import))
+  local imported, count = sessions.init_import(restored, opening.request_id, opening.resume_id, manager.validate_import)
+  assert(imported)
+  nefor.bus.set_resumed_predicate(function(position) return position <= count end)
 else
   assert(sessions.init(restored, opening.request_id, opening.resume_id))
 end

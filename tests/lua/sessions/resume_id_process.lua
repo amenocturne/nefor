@@ -10,7 +10,9 @@ local sessions = assert(factory.new { root = nefor.fs.data_root() .. "/sessions"
 local boot_id = factory.new_resume_id()
 local session_id = assert(os.getenv("FIXTURE_SESSION_ID"))
 -- The saved rows start the log; nothing else may reach it first.
-assert(sessions.init_import(session_id, "boot", boot_id, function() end))
+local imported, count = sessions.init_import(session_id, "boot", boot_id, function() end)
+assert(imported)
+nefor.bus.set_resumed_predicate(function(position) return position <= count end)
 
 function dispatch(log) ncp.dispatch(log) end
 runtime.install()

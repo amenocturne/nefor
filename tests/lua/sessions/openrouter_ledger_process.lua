@@ -130,7 +130,9 @@ actor.spawn { name = source, receive_msg = function(entry)
 end }
 actor.install()
 if phase == 'cold' then
-  assert(sessions.init_import(restored, opening.request_id, opening.resume_id, manager.validate_import))
+  local imported, count = sessions.init_import(restored, opening.request_id, opening.resume_id, manager.validate_import)
+  assert(imported)
+  nefor.bus.set_resumed_predicate(function(position) return position <= count end)
 else
   assert(sessions.init(restored, opening.request_id, opening.resume_id))
 end

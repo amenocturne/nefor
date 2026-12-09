@@ -42,7 +42,7 @@ local validate = function() end
 local function install(expected, replacement, current_id)
   on_timeout, write_error = nil, nil
   outputs, bus, shutdowns, errors, preflights = {}, {}, {}, {}, {}
-  return example.install {
+  local frontend = example.new {
     channel = 'channel', tool_gate = 'custom-gate', provider_peers = { ['mock-plugin'] = true },
     expected_opening = expected, replacement = replacement, validate_import = validate, startup_mode = 'auto',
     sessions = {
@@ -56,6 +56,8 @@ local function install(expected, replacement, current_id)
     },
     shutdown = function(fact) shutdowns[#shutdowns + 1] = fact end,
   }
+  frontend.start()
+  return frontend.prepare_import
 end
 local function row(body, from, flags)
   local entry = flags or {}
@@ -150,7 +152,7 @@ assert(#shutdowns == 1 and shutdowns[1].code == 0)
 
 install(expected)
 resume_start()
-event(done, 'sessions') -- advertised count is two, but seed_log supplied none
+event(done, 'sessions') -- advertised count is two, but no saved rows were read
 assert(#outputs == 0 and #bus == 0 and #shutdowns == 1 and shutdowns[1].code == 1)
 
 install()

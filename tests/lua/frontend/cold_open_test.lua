@@ -333,7 +333,7 @@ do
       return true
     end
   end }
-  local prepare_engine = require('frontend.example_agent').install {
+  local engine_frontend = require('frontend.example_agent').new {
     channel = 'fixture-channel',
     tool_gate = 'fixture-gate', provider_peers = {}, expected_opening = opening.body,
     validate_import = error, shutdown = error,
@@ -342,7 +342,10 @@ do
       current_id = function() return opening.body.session_id end,
     },
   }
-  local prepare_error = prepare_engine(rows, opening, done)
+  assert(not ingress, 'construction must not connect the frontend')
+  local prepare_error = engine_frontend.prepare_import(rows, opening, done)
+  assert(not ingress, 'preparing the saved projection must not connect the frontend')
+  engine_frontend.start()
   assert(prepare_error == nil, prepare_error)
   for _, row in ipairs(rows) do fold(row) end
   fold({ origin = 'step', payload = encode(opening) })

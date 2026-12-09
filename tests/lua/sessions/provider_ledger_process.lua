@@ -103,7 +103,9 @@ actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
 end }
 actor.install()
 if phase == 'cold' then
-  assert(sessions.init_import(restored, request_id, opening.resume_id, manager.validate_import))
+  local imported, count = sessions.init_import(restored, request_id, opening.resume_id, manager.validate_import)
+  assert(imported)
+  nefor.bus.set_resumed_predicate(function(position) return position <= count end)
 else
   assert(sessions.init(restored, request_id, opening.resume_id))
 end
