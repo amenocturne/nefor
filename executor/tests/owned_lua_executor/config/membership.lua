@@ -13,23 +13,25 @@ assert(names() == '')
 local cursor = 0
 function dispatch(log)
     for i = cursor + 1, #log do
-        local payload = log[i].payload
-        if payload == 'membership-start' then
+        if log[i].payload == 'membership-start' then
             assert(names() == 'a-second,z-first')
             nefor.engine.deliver('z-first', 'finish')
-        else
-            local fact = nefor.json.decode(payload).body
-            assert(fact.kind == 'engine.plugin_process_terminated')
-            assert(fact.outcome.kind == 'exit_code' and fact.outcome.code == 19)
-            if fact.plugin == 'z-first' then
-                assert(names() == 'a-second')
-                nefor.engine.deliver('a-second', 'finish')
-            else
-                assert(fact.plugin == 'a-second')
-                assert(names() == '')
-                assert(nefor.engine.try_send_indexed('membership-done') == i + 1)
-            end
         end
         cursor = i
+    end
+end
+
+local expected_exit = 'z-first'
+function on_process_observation(observation)
+    assert(observation.kind == 'exit' and observation.peer == expected_exit)
+    assert(observation.outcome.kind == 'exit_code' and observation.outcome.code == 19)
+    if observation.peer == 'z-first' then
+        assert(names() == 'a-second')
+        expected_exit = 'a-second'
+        nefor.engine.deliver('a-second', 'finish')
+    else
+        assert(names() == '')
+        expected_exit = nil
+        assert(nefor.engine.try_send_indexed('membership-done') == 2)
     end
 end

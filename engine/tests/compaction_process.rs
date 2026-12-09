@@ -933,7 +933,7 @@ fn provider_stream_and_settlement_progress_during_held_mag_build() {
     assert!(syntax["diagnostic"].is_object());
     assert!(pong < settled && settled < built);
     assert!(built < sibling_built && sibling_built < sibling_loaded && sibling_loaded < failed);
-    assert!(matching("engine.plugin_transport_failed").is_empty());
+    assert_eq!(&outcome["result"], syntax);
 
     let invokes = matching("conversation.provider.invoke.request");
     assert_eq!(invokes.len(), 1);

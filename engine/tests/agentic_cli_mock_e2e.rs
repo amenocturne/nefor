@@ -354,48 +354,40 @@ fn assert_canonical_settlement(dir: &Path, output: &Output, minimum_runs: usize)
 // not which asynchronous observation wins on a particular platform.
 fn assert_plugin_loss(dir: &Path, output: &Output, plugin: &str) {
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let session_id = result["session_id"].as_str().unwrap();
-    let persisted = std::fs::read_to_string(
-        dir.join("data/nefor/sessions")
-            .join(format!("{session_id}.jsonl")),
-    )
-    .unwrap();
+    let trace = fs::read_to_string(dir.join("plugin-loss-trace.jsonl")).unwrap();
     let mut process_terminated = false;
     let mut capability_unavailable = false;
-    for line in persisted.lines().skip(1) {
-        let row: serde_json::Value = serde_json::from_str(line).unwrap();
-        let Some(payload) = row["payload"].as_str() else {
-            continue;
-        };
-        let envelope: serde_json::Value = serde_json::from_str(payload).unwrap();
-        let body = &envelope["body"];
-        if body["kind"] == "agentic_loop.request_completed"
-            && body["request_id"] == result["request_id"]
+    let mut completed = false;
+    for line in trace.lines() {
+        let event: serde_json::Value = serde_json::from_str(line).unwrap();
+        if event["kind"] == "agentic_loop.request_completed"
+            && event["request_id"] == result["request_id"]
         {
+            completed = true;
             break;
         }
-        match body["kind"].as_str() {
-            Some("engine.plugin_process_terminated") if body["plugin"] == plugin => {
-                assert_eq!(body["outcome"]["kind"], "signal");
-                assert_eq!(body["outcome"]["signal"], 15);
+        if event["peer"] != plugin {
+            continue;
+        }
+        match event["kind"].as_str() {
+            Some("exit") => {
+                assert_eq!(event["outcome"]["kind"], "signal");
+                assert_eq!(event["outcome"]["signal"], 15);
                 process_terminated = true;
-            }
-            Some("engine.plugin_transport_failed" | "engine.plugin_delivery_lost")
-                if body["plugin"] == plugin =>
-            {
                 capability_unavailable = true;
             }
-            Some("ncp.delivery_failed") if body["peer"] == plugin => {
+            Some("transport_error" | "ncp.delivery_failed") => {
                 capability_unavailable = true;
             }
             _ => {}
         }
     }
+    assert!(completed, "the trace must reach this request's completion");
     match result["error"]["code"].as_str() {
         Some("plugin_terminated") => {
             assert!(
                 process_terminated,
-                "exit diagnostic requires the killed peer's OS fact"
+                "exit diagnostic requires the killed peer's OS exit before completion"
             );
             assert_eq!(
                 result["error"]["message"],
@@ -408,7 +400,7 @@ fn assert_plugin_loss(dir: &Path, output: &Output, plugin: &str) {
             assert_eq!(plugin, "tool-gate");
             assert!(
                 capability_unavailable,
-                "capability diagnostic requires a delivery fault before completion"
+                "capability diagnostic requires peer loss or a delivery fault before completion"
             );
             assert_eq!(result["error"]["authority"], plugin);
             assert_eq!(result["error"]["outcome"], "unknown");
@@ -1816,10 +1808,41 @@ fn headless_example_request_resume_tools_and_failures() {
     );
     assert_canonical_settlement(&dir, &interrupted, 2);
 
+    let mag_death = run_inner(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--format",
+            "json",
+            "--prompt",
+            "SLOW_STREAM_REGRESSION_MAG_AUTHORITY_DEATH",
+        ],
+        Intervention::KillPlugin {
+            executable: "mag-plugin",
+            require_descendant: false,
+        },
+        &[],
+    );
+    assert_eq!(mag_death.status.code(), Some(1));
+    assert_authority_loss(&dir, &mag_death);
+    println!("retained headless artifacts: {}", dir.display());
+}
+
+#[test]
+fn headless_plugin_loss_settles_before_exit() {
+    let dir = isolated_example("headless-plugin-loss-");
+    add_fixture_layer(
+        &dir,
+        "plugin-loss-probe",
+        include_str!("agentic_cli_mock_e2e/plugin_loss_probe.lua"),
+    );
     for (executable, marker, require_descendant) in [
         ("tool-gate", "TOOL_GATE_DEATH", false),
         ("mock-plugin", "SLOW_STREAM_REGRESSION_PROVIDER_DEATH", true),
     ] {
+        let trace = dir.join("plugin-loss-trace.jsonl");
+        fs::write(trace, "").unwrap();
         let prompt = format!("SLOW_STREAM_REGRESSION_{marker}");
         let plugin_death = run_inner(
             &dir,
@@ -1842,26 +1865,6 @@ fn headless_example_request_resume_tools_and_failures() {
         assert_eq!(plugin_death.status.code(), Some(1));
         assert_plugin_loss(&dir, &plugin_death, executable);
     }
-
-    let mag_death = run_inner(
-        &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--prompt",
-            "SLOW_STREAM_REGRESSION_MAG_AUTHORITY_DEATH",
-        ],
-        Intervention::KillPlugin {
-            executable: "mag-plugin",
-            require_descendant: false,
-        },
-        &[],
-    );
-    assert_eq!(mag_death.status.code(), Some(1));
-    assert_authority_loss(&dir, &mag_death);
-    println!("retained headless artifacts: {}", dir.display());
 }
 
 #[test]

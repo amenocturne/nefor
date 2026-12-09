@@ -226,6 +226,9 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                     println!("ok: publish positions, writer progress and uncertain publish");
                 }
                 Some("process-observation") => timeout(TEST_LIMIT, real_process_observation()).await.unwrap(),
+                Some("membership") => timeout(TEST_LIMIT, real_membership()).await.unwrap(),
+                Some("actor-turn") => timeout(TEST_LIMIT, actor_turn()).await.unwrap(),
+                Some("peer-ingress") => timeout(TEST_LIMIT, real_peer_ingress()).await.unwrap(),
                 Some("large-seed") => large_seed_witness().await,
                 Some("owned-config-child") => config_child().await,
                 Some("owned-config-peer") => {
@@ -1683,17 +1686,7 @@ nefor.plugins.spawn({name = 'witness', command = {'/bin/sh', '-c', [[echo 'last 
             let broker = Broker::new_detached(Arc::clone(&shared));
             let shutdown = broker.shutdown_handle();
             let until_peer_exit = async {
-                loop {
-                    if shared.lock().unwrap().event_log.iter().any(|row| {
-                        serde_json::from_str::<Value>(&row.payload).is_ok_and(|env| {
-                            env["body"]["kind"] == "engine.plugin_process_terminated"
-                                && env["body"]["plugin"] == "turn-peer"
-                        })
-                    }) {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(5)).await;
-                }
+                wait_for_marker(dir.path(), "peer-exited").await;
                 shutdown.shutdown(1000).await;
             };
             let run = broker.run_with_config_boot(
@@ -1721,7 +1714,7 @@ nefor.plugins.spawn({name = 'witness', command = {'/bin/sh', '-c', [[echo 'last 
         );
         let state = shared.lock().unwrap();
         let rows = &state.event_log;
-        assert_eq!(rows.len(), 7, "{rows:?}");
+        assert_eq!(rows.len(), 6, "{rows:?}");
         let kinds = [
             "fixture.admitted",
             "fixture.deferred",
@@ -1735,13 +1728,6 @@ nefor.plugins.spawn({name = 'witness', command = {'/bin/sh', '-c', [[echo 'last 
             assert_eq!(row.target, None);
             assert_eq!(env["body"], json!({"kind":kind,"token":"turn-token"}));
         }
-        let exit: Value = serde_json::from_str(&rows[kinds.len()].payload).unwrap();
-        assert_eq!(exit["body"]["kind"], "engine.plugin_process_terminated");
-        assert_eq!(exit["body"]["plugin"], "turn-peer");
-        assert_eq!(
-            exit["body"]["outcome"],
-            json!({"kind":"exit_code", "code":19})
-        );
     }
 
     async fn real_peer_ingress() {
@@ -1762,17 +1748,7 @@ nefor.plugins.spawn({name = 'witness', command = {'/bin/sh', '-c', [[echo 'last 
         );
         tokio::pin!(run);
         let peer_exit = async {
-            loop {
-                let observed = shared.lock().unwrap().event_log.iter().any(|row| {
-                    row.origin == Origin::Plugin(PluginName::engine())
-                        && serde_json::from_str::<Value>(&row.payload)
-                            .is_ok_and(|env| env["body"]["plugin"] == "ingress-peer")
-                });
-                if observed {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
+            wait_for_marker(dir.path(), "peer-exited").await;
             shutdown.shutdown(1000).await;
         };
         tokio::select! {
@@ -1791,7 +1767,7 @@ nefor.plugins.spawn({name = 'witness', command = {'/bin/sh', '-c', [[echo 'last 
         let rows = &state.event_log;
         assert_eq!(
             rows.len(),
-            6,
+            5,
             "raw ingress and directed replies are not logged: {rows:?}"
         );
         assert_eq!(
@@ -1800,13 +1776,6 @@ nefor.plugins.spawn({name = 'witness', command = {'/bin/sh', '-c', [[echo 'last 
                 .map(|row| row.payload.as_str())
                 .collect::<Vec<_>>(),
             ["effect-1", "effect-2", "deferred"]
-        );
-        let exit: Value = serde_json::from_str(&rows[4].payload).unwrap();
-        assert_eq!(exit["body"]["kind"], "engine.plugin_process_terminated");
-        assert_eq!(exit["body"]["plugin"], "ingress-peer");
-        assert_eq!(
-            exit["body"]["outcome"],
-            json!({"kind":"exit_code", "code":19})
         );
     }
 
@@ -1862,8 +1831,16 @@ nefor.plugins.spawn({name = 'witness', command = {'/bin/sh', '-c', [[echo 'last 
             })
         ));
         let state = shared.lock().unwrap();
-        assert_eq!(state.event_log.len(), 5);
-        assert_eq!(state.event_log[3].payload, "membership-done");
+        let rows = &state.event_log;
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows[0].payload, "membership-start");
+        assert_eq!(rows[1].payload, "membership-done");
+        let shutdown_exit: Value = serde_json::from_str(&rows[2].payload).unwrap();
+        assert_eq!(
+            shutdown_exit["body"]["kind"],
+            "engine.plugin_process_terminated"
+        );
+        assert_eq!(shutdown_exit["body"]["plugin"], "config-lua");
     }
 
     async fn real_directed_delivery() {

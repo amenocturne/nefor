@@ -1,4 +1,4 @@
-local _, _, fixture, config_dir = table.unpack(nefor.runtime.argv)
+local _, dir, fixture, config_dir = table.unpack(nefor.runtime.argv)
 local lua_root = config_dir .. '/../../../../lua/'
 package.path = lua_root .. '?.lua;' .. lua_root .. '?/init.lua;' .. package.path
 local ncp = require('core.ncp')
@@ -44,3 +44,10 @@ ncp.spawn({
         in_callback = false
     end,
 })
+
+function on_process_observation(observation)
+    assert(next_seq == 4 and not in_callback)
+    assert(observation.kind == 'exit' and observation.peer == 'ingress-peer')
+    assert(observation.outcome.kind == 'exit_code' and observation.outcome.code == 19)
+    assert(assert(io.open(dir .. '/peer-exited', 'w')):close())
+end

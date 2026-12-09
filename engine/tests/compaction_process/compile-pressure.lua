@@ -26,7 +26,7 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
     if b.event.message_id ~= assistant_id or b.event.chunk.kind ~= "text" then return end
     events[#events+1] = {from=env.from,body={kind=kind,event=b.event}}
   elseif kind == "mag.pong" or kind == "mag.error" or kind == "mag.loaded" or kind == "mag.run_result"
-      or kind == "conversation.provider.invoke.request" or kind == "engine.plugin_transport_failed" then
+      or kind == "conversation.provider.invoke.request" then
     events[#events+1] = {from=env.from,body=b}
   end
 
@@ -46,7 +46,9 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
     emit{kind="mag.load",id="broken-load",source_dir=DIR,entry="broken.mag",module_roots=roots}
   elseif kind == "mag.error" then
     finish(b, b.in_reply_to == "broken-load" and 0 or 1)
-  elseif kind == "engine.plugin_transport_failed" and b.plugin == "mag" then
-    finish(b, 1)
   end
 end}
+
+function on_process_observation(observation)
+  if observation.peer == "mag" then finish(observation, 1) end
+end

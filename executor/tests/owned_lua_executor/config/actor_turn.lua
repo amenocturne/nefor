@@ -96,3 +96,11 @@ actor.spawn {
     end,
 }
 actor.install()
+
+function on_process_observation(observation)
+    enter('peer-exit')
+    assert(observation.kind == 'exit' and observation.peer == 'turn-peer')
+    assert(observation.outcome.kind == 'exit_code' and observation.outcome.code == 19)
+    assert(assert(io.open(dir .. '/peer-exited', 'w')):close())
+    active = nil
+end
