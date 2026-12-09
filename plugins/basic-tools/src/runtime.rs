@@ -187,7 +187,7 @@ async fn dispatch(
                                     continue;
                                 }
                                 let invocation = tool_invocation(out_tx, &map, &cancels);
-                                if is_process_invocation(&map) {
+                                if finishes_at_quit(&map) {
                                     tasks.spawn(invocation);
                                 } else {
                                     let mut quitting = quitting.clone();
@@ -232,11 +232,21 @@ async fn dispatch(
             }
         }
     };
-    // Ending the service drops queued work and pins. A running syscall cannot
-    // be cancelled; main exits without joining it. Missing execute results
-    // are service loss, not a refusal or a reason to run the call again.
+    // Ending the service drops queued work and pins, but a write that already
+    // started finishes first. Missing results for dropped work are service
+    // loss, not a refusal or a reason to run the call again.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    drop(writes);
+    if let Some(mut writes) = writes {
+        match writes.finish_started_write().await {
+            Ok(Some(reply)) => {
+                if let Err(error) = send_write_event(out_tx, reply).await {
+                    tracing::warn!(%error, "prepared write result undeliverable during quit");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "prepared write worker failed during quit"),
+        }
+    }
     drop(service);
     let cleanup = quit_and_wait(&cancels, tasks).await;
     outcome.and(cleanup)
@@ -320,6 +330,13 @@ fn handle_cancel(cancels: &Cancels, body: &Map<String, Value>) {
             tracing::info!(id = %id, "capability.cancel: no in-flight cancellable invocation; no-op");
         }
     }
+}
+
+// Process jobs are killed by group and reaped; a started write runs to the
+// end so quitting never leaves a file half written. Reads are simply dropped.
+fn finishes_at_quit(body: &Map<String, Value>) -> bool {
+    is_process_invocation(body)
+        || body.get("capability").and_then(Value::as_str) == Some(crate::tools::write_file::NAME)
 }
 
 fn is_process_invocation(body: &Map<String, Value>) -> bool {

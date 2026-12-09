@@ -1209,6 +1209,46 @@ mod prepared_write_wire {
     }
 
     #[tokio::test]
+    async fn stdin_eof_lets_a_started_write_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path();
+        let leaf = cwd.join("leaf");
+        fs::write(&leaf, "start").unwrap();
+        let args = json!({"path":"leaf", "old_string":"start", "new_string":"done"});
+        // Skip the prepare; hold the execute once it has started.
+        let (writes, waiting, release) = pause_work("slow", 1);
+        let mut backend = Backend::with_writes(writes);
+        let prepared = backend.prepare(cwd, "slow", args.clone()).await;
+        backend.send(json!({"kind":"basic-tools.write.execute", "id":"slow", "handle":prepared["output"]["handle"], "args":args})).await;
+        tokio::time::timeout(TEST_WAIT, waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        let Backend {
+            input,
+            mut output,
+            task,
+        } = backend;
+        drop(input);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!task.is_finished(), "quit must wait for the started write");
+        release.send(()).unwrap();
+        let message = tokio::time::timeout(TEST_WAIT, output.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let reply: Value = serde_json::from_str(&message.to_line()).unwrap();
+        assert_eq!(reply["body"]["kind"], "basic-tools.write.result");
+        assert!(reply["body"]["output"].is_string(), "{reply}");
+        tokio::time::timeout(TEST_WAIT, task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(fs::read_to_string(&leaf).unwrap(), "done");
+    }
+
+    #[tokio::test]
     async fn private_prepare_edits_content_and_consumes_once_without_raw_fallback() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().canonicalize().unwrap();

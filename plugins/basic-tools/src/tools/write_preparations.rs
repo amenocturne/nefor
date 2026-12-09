@@ -183,6 +183,15 @@ impl WritePreparations {
         });
     }
 
+    /// At quit, let a write that already started finish so a file is never
+    /// left half written. Queued work that has not started is dropped.
+    pub(crate) async fn finish_started_write(&mut self) -> io::Result<Option<Map<String, Value>>> {
+        if !matches!(self.active, Some((_, Active::Executing))) {
+            return Ok(None);
+        }
+        self.next_reply().await
+    }
+
     pub(crate) async fn next_reply(&mut self) -> io::Result<Option<Map<String, Value>>> {
         if self.active.is_none() {
             return std::future::pending().await;
