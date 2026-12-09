@@ -17,8 +17,8 @@ Developer harness that impersonates enough of a nefor engine over NCP stdio to d
      logging everything the plugin emits.
 5. On plugin EOF / exit: prints a summary line and exits with the plugin's
    status code.
-6. On ctrl-c: sends a `shutdown` system message with `grace_ms: 2000`,
-   waits 2 s, then force-kills the plugin if it hasn't exited.
+6. On ctrl-c: closes the plugin's stdin, as the engine does to stop a
+   peer, and waits for it to exit.
 
 The harness's stderr is the main debugging affordance. Every received
 plugin message is one line:
@@ -65,10 +65,10 @@ cargo run -p fake-engine -- target/debug/mock-plugin --script path/to/script.jso
 Example:
 
 ```jsonl
-# Send a chat-style event, wait, then shut down.
+# Send a chat-style event, wait, then another.
 {"type":"event","body":{"kind":"chat.input.submit","text":"hello"}}
 # sleep 500ms
-{"type":"system","body":{"kind":"shutdown","grace_ms":1000}}
+{"type":"event","body":{"kind":"chat.input.submit","text":"again"}}
 ```
 
 For `nefor-tui`, current scripts should target the declarative Lua app loaded

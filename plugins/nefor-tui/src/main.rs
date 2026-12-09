@@ -13,7 +13,7 @@ use std::time::Duration;
 use crossterm::event::{Event, EventStream};
 use crossterm::terminal::size as term_size;
 use futures::StreamExt;
-use nefor_protocol::{Body, Envelope, PluginOutgoing, SystemBody};
+use nefor_protocol::{Body, Envelope, PluginOutgoing};
 use tokio::sync::mpsc;
 use tokio::time::interval;
 
@@ -295,9 +295,7 @@ async fn run_terminal(
             _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
             maybe_env = in_rx.recv() => match maybe_env {
                 Some(Ok(env)) => {
-                    let mut shutdown = false;
-                    process_envelope(&mut engine, env, &mut shutdown);
-                    if shutdown { break; }
+                    process_envelope(&mut engine, env);
                     // Drain any further pending envelopes in this tick
                     // before we paint. Post batch-protocol refactor the
                     // engine's per-peer dispatch hands the wrapper a
@@ -332,8 +330,7 @@ async fn run_terminal(
                     while drained < MAX_DRAIN_PER_TICK {
                         match in_rx.try_recv() {
                             Ok(Ok(e)) => {
-                                process_envelope(&mut engine, e, &mut shutdown);
-                                if shutdown { break; }
+                                process_envelope(&mut engine, e);
                                 drained += 1;
                             }
                             Ok(Err(TransportError::Parse(e))) => {
@@ -344,7 +341,6 @@ async fn run_terminal(
                             Err(_) => break, // channel empty for this tick
                         }
                     }
-                    if shutdown { break; }
                 }
                 Some(Err(TransportError::Parse(e))) => tracing::warn!(error = %e, "stdin parse error"),
                 Some(Err(error)) => return Err(error.into()),
@@ -484,13 +480,11 @@ fn paint(
     Ok(())
 }
 
-/// Dispatch one inbound envelope to the engine. System messages are
-/// either a shutdown signal (sets `shutdown = true`) or post-handshake
-/// noise; `Body::Event` envelopes flow into the Lua reducer via
+/// Dispatch one inbound envelope to the engine. System messages after the
+/// handshake are noise; `Body::Event` envelopes flow into the Lua reducer via
 /// `dispatch_envelope_body`.
-fn process_envelope(engine: &mut Engine, env: Envelope, shutdown: &mut bool) {
+fn process_envelope(engine: &mut Engine, env: Envelope) {
     match env.body {
-        Body::System(SystemBody::Shutdown { .. }) => *shutdown = true,
         Body::System(_) => tracing::debug!("post-handshake system message ignored"),
         Body::Event(map) => {
             let kind = map.get("kind").and_then(|v| v.as_str()).unwrap_or("?");

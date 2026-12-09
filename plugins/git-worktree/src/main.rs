@@ -65,7 +65,6 @@ async fn run(_args: Args) -> Result<(), TransportError> {
             }
             message = in_rx.recv() => match message {
                 Some(Ok(env)) => match env.body {
-                    Body::System(SystemBody::Shutdown { .. }) => break Ok(()),
                     Body::System(other) => tracing::warn!(?other, "unexpected system envelope"),
                     Body::Event(body) if is_invoke(&body) => {
                         tasks.spawn(invoke_task(out_tx.clone(), body));

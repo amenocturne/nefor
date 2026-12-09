@@ -148,19 +148,6 @@ async fn handshakes_loads_kernel_and_answers_ping() {
         );
     }
 
-    // 4. Teardown.
-    write_env(
-        &mut stdin,
-        Envelope::system(
-            PluginName::engine(),
-            Timestamp::now(),
-            SystemBody::Shutdown {
-                reason: None,
-                grace_ms: None,
-            },
-        ),
-    )
-    .await;
     drop(stdin);
     let _ = timeout(Duration::from_secs(10), child.wait()).await;
 }

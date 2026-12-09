@@ -153,19 +153,7 @@ async fn load<R: AsyncBufReadExt + Unpin>(
     }
 }
 
-async fn shutdown(mut stdin: ChildStdin, mut child: Child) {
-    write_envelope(
-        &mut stdin,
-        Envelope::system(
-            PluginName::engine(),
-            Timestamp::now(),
-            SystemBody::Shutdown {
-                reason: None,
-                grace_ms: None,
-            },
-        ),
-    )
-    .await;
+async fn shutdown(stdin: ChildStdin, mut child: Child) {
     drop(stdin);
     let _ = timeout(Duration::from_secs(10), child.wait()).await;
 }

@@ -240,19 +240,7 @@ async fn handshake(reader: &mut ProcessReader, stdin: &mut ChildStdin) {
     .await;
 }
 
-async fn shutdown(mut stdin: ChildStdin, mut child: Child) {
-    write_env(
-        &mut stdin,
-        Envelope::system(
-            PluginName::engine(),
-            Timestamp::now(),
-            SystemBody::Shutdown {
-                reason: None,
-                grace_ms: None,
-            },
-        ),
-    )
-    .await;
+async fn shutdown(stdin: ChildStdin, mut child: Child) {
     drop(stdin);
     let _ = timeout(Duration::from_secs(10), child.wait()).await;
 }

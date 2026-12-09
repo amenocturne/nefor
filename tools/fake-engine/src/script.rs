@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn parses_outgoing_system() {
-        let src = r#"{"type":"system","body":{"kind":"shutdown","grace_ms":1000}}"#;
+        let src = r#"{"type":"system","body":{"kind":"ready_ok"}}"#;
         let steps = parse_script(src).expect("ok");
         assert!(matches!(&steps[0], ScriptStep::SendStamped(_)));
     }
@@ -227,7 +227,7 @@ mod tests {
         let src = r#"# header
 {"type":"event","body":{"kind":"nefor-tui.grid.flush"}}
 # sleep 250ms
-{"type":"system","body":{"kind":"shutdown","grace_ms":1000}}
+{"type":"system","body":{"kind":"ready_ok"}}
 "#;
         let steps = parse_script(src).expect("ok");
         assert_eq!(steps.len(), 3);

@@ -10,5 +10,5 @@
 {"type":"event","body":{"kind":"nefor-tui.grid.clear","grid":1}}
 {"type":"event","body":{"kind":"nefor-tui.grid.flush"}}
 # From here on, no further engine-to-plugin traffic. The harness keeps the
-# connection open; use ctrl-c to end the session (which triggers a graceful
-# shutdown with a 2s grace window).
+# connection open; use ctrl-c to end the session (which closes the plugin's
+# stdin).

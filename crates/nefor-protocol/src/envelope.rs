@@ -213,14 +213,7 @@ mod tests {
 
     #[test]
     fn engine_sender_allowed() {
-        let env = Envelope::system(
-            PluginName::engine(),
-            ts(),
-            SystemBody::Shutdown {
-                reason: None,
-                grace_ms: None,
-            },
-        );
+        let env = Envelope::system(PluginName::engine(), ts(), SystemBody::ReadyOk);
         let line = env.to_line();
         assert!(line.contains(r#""from":"engine""#));
     }

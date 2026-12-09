@@ -151,10 +151,6 @@ async fn run_dispatch_loop(
                 match maybe {
                     Some(Ok(env)) => {
                         match &env.body {
-                            Body::System(SystemBody::Shutdown { .. }) => {
-                                tracing::info!("shutdown received; running on_shutdown");
-                                return Ok(());
-                            }
                             Body::System(_) => {
                                 // Unexpected system messages (ready_ok after
                                 // we already handshook, stray errors) —

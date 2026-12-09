@@ -1228,19 +1228,6 @@ async fn assert_persisted_survivor(explicit_root: bool, shape: ResultShape) {
         "legacy dag.*/graph.* kinds must not appear; saw {legacy_events:?}"
     );
 
-    // Teardown.
-    write_env(
-        &mut stdin,
-        Envelope::system(
-            PluginName::engine(),
-            Timestamp::now(),
-            SystemBody::Shutdown {
-                reason: None,
-                grace_ms: None,
-            },
-        ),
-    )
-    .await;
     drop(stdin);
     let _ = timeout(Duration::from_secs(10), child.wait()).await;
 }
@@ -1525,18 +1512,6 @@ async fn worktree_create_persists_opens_and_rejects_implicit_reuse() {
         "failed create does not remove the existing worktree"
     );
 
-    write_env(
-        &mut stdin,
-        Envelope::system(
-            PluginName::engine(),
-            Timestamp::now(),
-            SystemBody::Shutdown {
-                reason: None,
-                grace_ms: None,
-            },
-        ),
-    )
-    .await;
     drop(stdin);
     let _ = timeout(Duration::from_secs(10), child.wait()).await;
     std::fs::remove_dir_all(root).ok();

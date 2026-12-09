@@ -76,26 +76,12 @@ async fn send_ready_ok(stdin: &mut tokio::process::ChildStdin) {
     stdin.flush().await.expect("flush");
 }
 
-async fn send_shutdown(stdin: &mut tokio::process::ChildStdin) {
-    let env = Envelope::system(
-        PluginName::engine(),
-        Timestamp::now(),
-        SystemBody::Shutdown {
-            reason: Some("test done".into()),
-            grace_ms: Some(500),
-        },
-    );
-    stdin.write_all(env.to_line().as_bytes()).await.expect("w");
-    stdin.write_all(b"\n").await.expect("nl");
-    stdin.flush().await.expect("flush");
-}
-
 fn cleanup(path: &PathBuf) {
     let _ = std::fs::remove_file(path);
 }
 
 #[tokio::test]
-async fn minimal_script_sends_hello_and_exits_on_shutdown() {
+async fn minimal_script_sends_hello_and_exits_on_eof() {
     let script = temp_script(
         "minimal",
         r#"
@@ -133,8 +119,7 @@ async fn minimal_script_sends_hello_and_exits_on_shutdown() {
     );
     assert_eq!(body.get("greeting").and_then(|v| v.as_str()), Some("hi"));
 
-    // 4) Tell it to shut down and wait for exit.
-    send_shutdown(&mut stdin).await;
+    // 4) Close its stdin and wait for exit.
     drop(stdin);
     let status = timeout(Duration::from_secs(5), child.wait())
         .await
@@ -196,7 +181,6 @@ async fn echo_script_mirrors_events_back() {
     );
     assert_eq!(b.get("echoed_from").and_then(|v| v.as_str()), Some("peer"));
 
-    send_shutdown(&mut stdin).await;
     drop(stdin);
     let status = timeout(Duration::from_secs(5), child.wait())
         .await
@@ -321,7 +305,6 @@ async fn completion_cancel_breaks_streaming_loop_at_next_sleep_yield() {
         }
     }
 
-    send_shutdown(&mut stdin).await;
     drop(stdin);
     let status = timeout(Duration::from_secs(5), child.wait())
         .await
@@ -450,8 +433,7 @@ async fn next_completion_event<R: AsyncBufReadExt + Unpin>(
     }
 }
 
-async fn finish(mut child: Child, mut stdin: tokio::process::ChildStdin, script: PathBuf) {
-    send_shutdown(&mut stdin).await;
+async fn finish(mut child: Child, stdin: tokio::process::ChildStdin, script: PathBuf) {
     drop(stdin);
     let status = timeout(Duration::from_secs(5), child.wait())
         .await
@@ -660,7 +642,7 @@ async fn oversized_emits_are_script_owned_errors_and_later_request_works() {
         );
         assert!(line.len() < 256);
     }
-    send_shutdown(&mut stdin).await;
+    drop(stdin);
     assert!(timeout(Duration::from_secs(5), child.wait())
         .await
         .unwrap()

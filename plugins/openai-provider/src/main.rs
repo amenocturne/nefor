@@ -213,11 +213,6 @@ async fn run_dispatch_loop(
             maybe = in_rx.recv() => {
                 match maybe {
                     Some(Ok(env)) => match &env.body {
-                        Body::System(SystemBody::Shutdown { .. }) => {
-                            tracing::info!("shutdown received");
-                            chats.interrupt_all().await;
-                            return Ok(());
-                        }
                         Body::System(_) => {
                             tracing::warn!(?env, "unexpected system envelope after handshake");
                         }
@@ -242,6 +237,7 @@ async fn run_dispatch_loop(
                     Some(Err(e)) => return Err(e.into()),
                     None => {
                         tracing::info!("stdin closed; exiting");
+                        chats.interrupt_all().await;
                         return Ok(());
                     }
                 }

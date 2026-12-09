@@ -27,15 +27,6 @@ pub enum SystemBody {
     },
     /// §5.2 — composition → plugin. Accepts the ready handshake.
     ReadyOk,
-    /// §5.3 — engine → all. The engine is shutting down.
-    Shutdown {
-        /// Free-form explanation of why the engine is shutting down.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        reason: Option<String>,
-        /// Milliseconds between this broadcast and forced connection close.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        grace_ms: Option<u64>,
-    },
     /// §5.4 — engine → one plugin. Protocol-level error report.
     Error {
         /// Machine-readable error code drawn from §8.
@@ -98,16 +89,6 @@ mod tests {
         let body = SystemBody::ReadyOk;
         let json = serde_json::to_string(&body).expect("serialize");
         assert_eq!(json, r#"{"kind":"ready_ok"}"#);
-    }
-
-    #[test]
-    fn shutdown_omits_none_fields() {
-        let body = SystemBody::Shutdown {
-            reason: None,
-            grace_ms: None,
-        };
-        let json = serde_json::to_string(&body).expect("serialize");
-        assert_eq!(json, r#"{"kind":"shutdown"}"#);
     }
 
     #[test]

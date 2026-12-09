@@ -96,13 +96,13 @@ block its VM; this is not a script sandbox or preemptive execution limit.
 2. **Ready.** The binary sends `{type: "system", body: {kind: "ready", protocol_version: "0.1"}}` and waits for `ready_ok`.
 3. **Ready_ok.** `nefor.state` flips to `"ready"`. The `on_ready_ok` handler fires.
 4. **Runtime.** For each incoming event envelope, specific `on(kind)` handlers fire, then `on_any`. Scripts can emit events freely.
-5. **Shutdown.** When the engine sends `shutdown`, stdin closes, or a signal arrives, `nefor.state` flips to `"shutting_down"`, `on_shutdown` fires, and the process exits 0.
+5. **Shutdown.** When stdin closes or a signal arrives, `nefor.state` flips to `"shutting_down"`, `on_shutdown` fires, and the process exits 0.
 
 ## Bundled scenarios
 
 Live under `scenarios/`:
 
-- **`minimal.lua`** — The smallest useful scenario. On `ready_ok`, emits a single `mock-plugin.hello` event. On `shutdown`, logs and exits. Good smoke test that the binary and your engine handshake cleanly.
+- **`minimal.lua`** — The smallest useful scenario. On `ready_ok`, emits a single `mock-plugin.hello` event. When stdin closes, logs and exits. Good smoke test that the binary and your engine handshake cleanly.
 - **`echo.lua`** — Subscribes to everything via `on_any`. For each event, emits a `mock-plugin.echo` event naming the original's `kind` and `from`. Skips its own echoes as a self-loop guard. Good for round-trip-delivery tests.
 - **`cc-like.lua`** — Simulates a `mock-plugin`-style streaming response. On `ready_ok`, emits a sequence of `mock-plugin.delta` events (separated by `nefor.sleep`), then a terminal `mock-plugin.result`. Good for testing renderers or consumers of streamed output without needing to wire up the real LLM.
 

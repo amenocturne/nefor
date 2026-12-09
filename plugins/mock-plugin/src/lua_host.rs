@@ -9,7 +9,7 @@
 //! - `nefor.on(kind, fn)` — register a specific-kind event handler.
 //! - `nefor.on_any(fn)` — register a catch-all event handler.
 //! - `nefor.on_ready_ok(fn)` — fires once when `ready_ok` arrives.
-//! - `nefor.on_shutdown(fn)` — fires once when `shutdown` arrives.
+//! - `nefor.on_shutdown(fn)` — fires once when stdin closes.
 //! - `nefor.emit(sub_kind, body?)` — emit an event; host prefixes kind
 //!   with `<plugin-name>.`. Errors if `body.kind` is already set.
 //! - `nefor.emit_raw(full_kind, body?)` — emit with kind verbatim. Escape

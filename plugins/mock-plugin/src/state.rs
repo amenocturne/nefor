@@ -17,7 +17,7 @@ pub(crate) enum PluginState {
     /// Handshake complete. `nefor.emit` is live and bus events are
     /// dispatched to Lua handlers.
     Ready,
-    /// Engine has sent `shutdown`, or stdin has closed. The `on_shutdown`
+    /// Stdin has closed. The `on_shutdown`
     /// handler runs; then the process exits.
     ShuttingDown,
 }

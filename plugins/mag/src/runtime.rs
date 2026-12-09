@@ -368,10 +368,6 @@ async fn run_dispatch_loop(
             maybe = in_rx.recv() => {
                 match maybe {
                     Some(Ok(env)) => match &env.body {
-                        Body::System(SystemBody::Shutdown { .. }) => {
-                            tracing::info!("shutdown received");
-                            return Ok(());
-                        }
                         Body::System(_) => {
                             tracing::warn!(?env, "unexpected system envelope after handshake");
                         }

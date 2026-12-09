@@ -130,8 +130,6 @@ pub enum InvalidReadyReason {
 pub enum SystemBodyKind {
     /// `ready_ok` (§5.2).
     ReadyOk,
-    /// `shutdown` (§5.3).
-    Shutdown,
     /// `error` (§5.4).
     Error,
 }
@@ -141,7 +139,6 @@ impl SystemBodyKind {
     pub fn wire_name(self) -> &'static str {
         match self {
             Self::ReadyOk => "ready_ok",
-            Self::Shutdown => "shutdown",
             Self::Error => "error",
         }
     }
@@ -373,10 +370,6 @@ fn parse_system_body(mut obj: Map<String, Value>) -> Result<SystemBody, ParseErr
             kind: SystemBodyKind::ReadyOk,
             reason,
         }),
-        "shutdown" => parse_shutdown(obj).map_err(|reason| ParseError::InvalidSystemBody {
-            kind: SystemBodyKind::Shutdown,
-            reason,
-        }),
         "error" => parse_error_body(obj).map_err(|reason| ParseError::InvalidSystemBody {
             kind: SystemBodyKind::Error,
             reason,
@@ -422,31 +415,6 @@ fn parse_ready(mut obj: Map<String, Value>) -> Result<SystemBody, InvalidReadyRe
 fn parse_ready_ok(obj: Map<String, Value>) -> Result<SystemBody, InvalidBodyReason> {
     reject_extras(obj)?;
     Ok(SystemBody::ReadyOk)
-}
-
-fn parse_shutdown(mut obj: Map<String, Value>) -> Result<SystemBody, InvalidBodyReason> {
-    let reason = take_string(&mut obj, "reason")?;
-    let grace_ms = match obj.remove("grace_ms") {
-        None => None,
-        Some(Value::Null) => None,
-        Some(Value::Number(n)) => match n.as_u64() {
-            Some(v) => Some(v),
-            None => {
-                return Err(InvalidBodyReason::WrongFieldType {
-                    field: "grace_ms",
-                    expected: "non-negative integer",
-                })
-            }
-        },
-        Some(_) => {
-            return Err(InvalidBodyReason::WrongFieldType {
-                field: "grace_ms",
-                expected: "non-negative integer",
-            })
-        }
-    };
-    reject_extras(obj)?;
-    Ok(SystemBody::Shutdown { reason, grace_ms })
 }
 
 fn parse_error_body(mut obj: Map<String, Value>) -> Result<SystemBody, InvalidBodyReason> {
@@ -592,18 +560,6 @@ mod tests {
         let line = env.to_line();
         let parsed = Envelope::parse_line(&line).expect("round-trip");
         assert_eq!(parsed, env);
-    }
-
-    #[test]
-    fn round_trip_shutdown() {
-        roundtrip(SystemBody::Shutdown {
-            reason: Some("quit".into()),
-            grace_ms: Some(2000),
-        });
-        roundtrip(SystemBody::Shutdown {
-            reason: None,
-            grace_ms: None,
-        });
     }
 
     #[test]
@@ -831,25 +787,6 @@ mod tests {
     // ---- non-ready body: structural errors --------------------------------
 
     #[test]
-    fn rejects_shutdown_wrong_grace_type() {
-        let line = r#"{"type":"system","from":"engine","ts":"2026-04-21T12:34:56.789Z","body":{"kind":"shutdown","grace_ms":"soon"}}"#;
-        let err = Envelope::parse_line(line).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                ParseError::InvalidSystemBody {
-                    kind: SystemBodyKind::Shutdown,
-                    reason: InvalidBodyReason::WrongFieldType {
-                        field: "grace_ms",
-                        ..
-                    },
-                }
-            ),
-            "got {err:?}"
-        );
-    }
-
-    #[test]
     fn rejects_versioned_ready_ok() {
         let line = r#"{"type":"system","from":"test-composition","ts":"2026-04-21T12:34:56.789Z","body":{"kind":"ready_ok","engine_version":"0.1.0"}}"#;
         let err = Envelope::parse_line(line).unwrap_err();
@@ -933,15 +870,15 @@ mod tests {
     #[test]
     fn display_invalid_system_body_wrong_type() {
         let err = ParseError::InvalidSystemBody {
-            kind: SystemBodyKind::Shutdown,
+            kind: SystemBodyKind::Error,
             reason: InvalidBodyReason::WrongFieldType {
-                field: "grace_ms",
-                expected: "non-negative integer",
+                field: "message",
+                expected: "string",
             },
         };
         assert_eq!(
             err.to_string(),
-            "invalid system body for kind `shutdown`: field `grace_ms` has wrong JSON type (expected non-negative integer)"
+            "invalid system body for kind `error`: field `message` has wrong JSON type (expected string)"
         );
     }
 
@@ -1071,22 +1008,6 @@ mod tests {
         assert_eq!(
             env.to_line(),
             r#"{"type":"system","from":"test-composition","ts":"2026-04-21T12:34:56.789Z","body":{"kind":"ready_ok"}}"#
-        );
-    }
-
-    #[test]
-    fn golden_shutdown() {
-        let env = Envelope::system(
-            PluginName::engine(),
-            ts(),
-            SystemBody::Shutdown {
-                reason: Some("user quit".into()),
-                grace_ms: Some(2000),
-            },
-        );
-        assert_eq!(
-            env.to_line(),
-            r#"{"type":"system","from":"engine","ts":"2026-04-21T12:34:56.789Z","body":{"kind":"shutdown","reason":"user quit","grace_ms":2000}}"#
         );
     }
 
