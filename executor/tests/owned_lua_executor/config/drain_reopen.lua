@@ -52,4 +52,6 @@ nefor.bus.on_fold(function(row)
         done = nil
     end
 end)
-assert(sessions.init_import(id, nil, nil, require('libs.conversation-manager.runtime').validate_import) == id)
+local opened, saved_count = sessions.init_import(id, nil, nil, require('libs.conversation-manager.runtime').validate_import)
+assert(opened == id)
+nefor.bus.set_resumed_predicate(function(position) return position <= saved_count end)

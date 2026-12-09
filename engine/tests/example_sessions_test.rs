@@ -847,8 +847,12 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     engine_tbl.set("defer", defer_fn)?;
     let check_log_entry = lua.create_function(|_, _: Value| Ok(()))?;
     engine_tbl.set("check_log_entry", check_log_entry)?;
-    let seed_log = lua.create_function(|lua, rows: Table| lua.globals().set("_seeded", rows))?;
-    engine_tbl.set("seed_log", seed_log)?;
+    let publish = lua.create_function(|lua, rows: Table| {
+        let count = rows.raw_len();
+        lua.globals().set("_resumed_batch", rows)?;
+        Ok(count)
+    })?;
+    engine_tbl.set("publish", publish)?;
     nefor.set("engine", engine_tbl)?;
 
     lua.globals().set("nefor", nefor)?;
@@ -945,15 +949,15 @@ fn headless_persistence_preserves_advertisements_and_reports_flush_failure() {
         resumed.receive_msg { origin = "step", target = target, payload = payload }
       end
       assert(resumed.init_import(id, "open-request", "opening-1", function() end) == id)
-      -- The saved rows are seeded unchanged; only the opening is sent.
+      -- The saved rows are published in one unchanged batch before the live opening.
       for i, entry in ipairs(entries) do
-        local seeded = _seeded[i + 1]
+        local seeded = _resumed_batch[i + 1]
         assert(seeded.payload == entry.payload and seeded.target == entry.target)
       end
       assert(#replayed == 2)
       assert(replayed[1].body.kind == "sessions.session_start" and replayed[1].body.from_import)
       local done = replayed[2].body
-      assert(done.kind == "sessions.resume_done" and done.replayed == #_seeded)
+      assert(done.kind == "sessions.resume_done" and done.replayed == #_resumed_batch)
       assert(done.session_id == id and done.request_id == "open-request" and done.resume_id == "opening-1")
       local after = read_log()
       assert(after:sub(1, #stored) == stored, "resume modified the prefix")

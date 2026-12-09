@@ -13,8 +13,10 @@ if resume_phase then
   local saved = nefor.json.decode(f:read("*a")); f:close()
   resume_id = require("libs.sessions").new_resume_id()
   resume_sessions = assert(require("libs.sessions").new { root = DIR .. "/sessions" })
-  assert(resume_sessions.init_import(saved.session_id, nil, resume_id,
-    require("libs.conversation-manager.runtime").validate_import))
+  local opened, saved_count = resume_sessions.init_import(saved.session_id, nil, resume_id,
+    require("libs.conversation-manager.runtime").validate_import)
+  assert(opened)
+  nefor.bus.set_resumed_predicate(function(position) return position <= saved_count end)
 end
 require("libs.generic-provider").declare(); require("libs.generic-tool").declare()
 local compile_pressure = CASE == "compile-pressure"

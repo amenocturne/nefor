@@ -16,14 +16,14 @@ if target and request_id and argv[3] == "--resume" and argv[4] == target then
   local path = assert(os.getenv("NEFOR_SESSIONS_DIR")) .. "/" .. target .. ".jsonl"
   assert(os.rename(path, path .. ".moved"))
   record("renamed", target)
-  local verified_append, seed_log = nefor.fs.open_verified_append, nefor.engine.seed_log
+  local verified_append, publish = nefor.fs.open_verified_append, nefor.engine.publish
   nefor.fs.open_verified_append = function(...)
     record("verified_append")
     return verified_append(...)
   end
-  nefor.engine.seed_log = function(...)
-    record("seed_log")
-    return seed_log(...)
+  nefor.engine.publish = function(...)
+    record("publish")
+    return publish(...)
   end
 end
 

@@ -22,8 +22,10 @@ local resume_id = resumed and require("libs.sessions").new_resume_id() or nil
 if resumed then
   local file = assert(io.open(DIR .. "/result.json", "r"))
   witness = json.decode(file:read("*a")); file:close()
-  assert(sessions.init_import(witness.session_id, nil, resume_id, runtime.validate_import, nil,
-    function(activate) activate_opening = activate end))
+  local opened, saved_count = sessions.init_import(witness.session_id, nil, resume_id,
+    runtime.validate_import, nil, function(activate) activate_opening = activate end)
+  assert(opened)
+  nefor.bus.set_resumed_predicate(function(position) return position <= saved_count end)
 end
 actor.spawn(runtime.build { service = service, read_imported = resumed or nil, resume_id = resume_id })
 actor.spawn(sessions)
