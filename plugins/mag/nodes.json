@@ -25,9 +25,7 @@
       "greeting": "string?",
       "value": "data?"
     },
-    "signals": [
-      "drain"
-    ],
+    "signals": [],
     "template": {
       "relocations": {}
     }
@@ -233,7 +231,6 @@
     },
     "signals": [
       "kill",
-      "drain",
       "steer"
     ],
     "template": {
@@ -554,7 +551,6 @@
     },
     "signals": [
       "kill",
-      "drain",
       "steer"
     ],
     "template": {
@@ -818,7 +814,6 @@
     },
     "signals": [
       "kill",
-      "drain",
       "steer"
     ],
     "template": {
@@ -913,8 +908,7 @@
       ]
     },
     "signals": [
-      "kill",
-      "drain"
+      "kill"
     ],
     "template": {
       "parameter_equals": {
@@ -1239,8 +1233,7 @@
       ]
     },
     "signals": [
-      "kill",
-      "drain"
+      "kill"
     ],
     "template": {
       "parameter_equals": {
@@ -1508,8 +1501,7 @@
       ]
     },
     "signals": [
-      "kill",
-      "drain"
+      "kill"
     ],
     "template": {
       "parameter_equals": {
@@ -1599,8 +1591,7 @@
       ]
     },
     "signals": [
-      "kill",
-      "drain"
+      "kill"
     ],
     "type_variables": [
       "T"
@@ -1729,8 +1720,7 @@
       ]
     },
     "signals": [
-      "kill",
-      "drain"
+      "kill"
     ],
     "type_variables": [
       "T",
@@ -1803,8 +1793,7 @@
       ]
     },
     "signals": [
-      "kill",
-      "drain"
+      "kill"
     ],
     "type_variables": [
       "T"
