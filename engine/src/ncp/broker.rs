@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use futures::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
+use nefor_protocol::bus::{BusCommand, BusFrame};
 use nefor_protocol::private_executor::{Persistence, Settlement};
 use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
 use serde_json::{json, Map, Value};
@@ -321,6 +323,16 @@ fn append_step(
     Ok(guard.event_log.len())
 }
 
+fn encode_bus_frame(frame: &BusFrame) -> Option<String> {
+    match serde_json::to_string(frame) {
+        Ok(line) => Some(with_trailing_newline(line)),
+        Err(error) => {
+            tracing::error!(%error, "failed to serialize bus frame");
+            None
+        }
+    }
+}
+
 fn with_trailing_newline(mut s: String) -> String {
     if !s.ends_with('\n') {
         s.push('\n');
@@ -328,9 +340,18 @@ fn with_trailing_newline(mut s: String) -> String {
     s
 }
 
+type BusWrite = BoxFuture<'static, (ConnectionId, bool)>;
+
+struct BusPeer {
+    writer: mpsc::UnboundedSender<ConnectionOutbound>,
+    next: Option<NonZeroUsize>,
+    writing: bool,
+}
+
 /// Per-connection bookkeeping the broker keeps outside the shared state
 /// (the shared `conns` map is the routing index; this tracks lifecycle).
 struct ConnectionRecord {
+    bus: Option<BusPeer>,
     name: PluginName,
     closing: bool,
     transport_failure: Option<Instant>,
@@ -349,6 +370,7 @@ pub struct Broker {
     shared: Arc<Mutex<BrokerShared>>,
     conns_by_id: HashMap<ConnectionId, ConnectionRecord>,
     executor: Option<OwnedExecutor>,
+    bus_writes: FuturesUnordered<BusWrite>,
     #[cfg(all(unix, feature = "private-broker"))]
     classifier: Option<classifier::Service>,
     // Once loss is observed, only this fixed FIFO prefix may reach dispatch.
@@ -907,6 +929,7 @@ impl Broker {
             shared,
             conns_by_id: HashMap::new(),
             executor: None,
+            bus_writes: FuturesUnordered::new(),
             #[cfg(all(unix, feature = "private-broker"))]
             classifier: None,
             accepted_ingress_remaining: None,
@@ -1026,6 +1049,25 @@ impl Broker {
         self.attach_managed_transport(transport, name, false).0
     }
 
+    /// Attach an ordinary peer whose stdout carries bus commands, not NCP payloads.
+    pub fn attach_command_transport(
+        &mut self,
+        transport: Transport,
+        name: PluginName,
+    ) -> ConnectionId {
+        let (id, writer) = self.attach_managed_transport(transport, name.clone(), true);
+        // A raw name-addressed delivery cannot share the command result stream.
+        lock_shared(&self.shared).remove_writer(&name, id);
+        if let Some(record) = self.conns_by_id.get_mut(&id) {
+            record.bus = Some(BusPeer {
+                writer,
+                next: None,
+                writing: false,
+            });
+        }
+        id
+    }
+
     fn attach_managed_transport(
         &mut self,
         transport: Transport,
@@ -1072,6 +1114,7 @@ impl Broker {
         self.conns_by_id.insert(
             id,
             ConnectionRecord {
+                bus: None,
                 name,
                 closing: false,
                 transport_failure: None,
@@ -1810,6 +1853,7 @@ impl Broker {
                 self.close_unneeded_drain_writers();
             }
             self.pump_replay();
+            self.pump_bus_reads();
             self.report_executor_lag();
 
             if shutdown_grace.is_some() && self.conns_by_id.is_empty() {
@@ -1887,6 +1931,14 @@ impl Broker {
                 if result.is_err() { self.stop_replay("writer_closed"); }
                 else if let Some(replay) = self.executor.as_mut().and_then(|executor| executor.replay.as_mut()) { replay.in_flight = None; }
             }
+                        Some((id, flushed)) = self.bus_writes.next(), if !self.bus_writes.is_empty() => {
+                            if let Some(bus) = self.conns_by_id.get_mut(&id).and_then(|record| record.bus.as_mut()) {
+                                bus.writing = false;
+                                if !flushed {
+                                    bus.next = None;
+                                }
+                            }
+                        }
                         Some((conn_id, msg)) = self.inbound_rx.recv() => {
                             self.handle_inbound_tick(conn_id, msg).await;
                         }
@@ -1995,7 +2047,7 @@ impl Broker {
                 return;
             };
             if let ConnectionInbound::Line(line) = &msg {
-                if owned_connection != Some(id) {
+                if owned_connection != Some(id) && record.bus.is_none() {
                     if let Some((state, deadline)) = &mut drain_input {
                         if deadline.is_none_or(|at| Instant::now() < at) {
                             state.actions.observe(id, line);
@@ -2011,7 +2063,10 @@ impl Broker {
                                 || decode_action_settlement(&line).is_some())) =>
                 {
                     let name = record.name.clone();
-                    if let Some((_, _, lines)) = batched.iter_mut().find(|(peer, _, _)| *peer == id)
+                    // Keep commands in broker arrival order across peers, not in peer groups.
+                    if let Some((_, _, lines)) = batched
+                        .iter_mut()
+                        .find(|(peer, _, _)| record.bus.is_none() && *peer == id)
                     {
                         lines.push(line);
                     } else {
@@ -2055,6 +2110,16 @@ impl Broker {
         // event log — symmetric for plugin-emitted and Lua-emitted bus
         // events.
         for (id, name, lines) in batched_lines {
+            if self
+                .conns_by_id
+                .get(&id)
+                .is_some_and(|record| record.bus.is_some())
+            {
+                for line in lines {
+                    self.handle_bus_command(id, &line);
+                }
+                continue;
+            }
             if self
                 .executor
                 .as_ref()
@@ -2172,6 +2237,87 @@ impl Broker {
         }
 
         closed_msgs
+    }
+
+    fn handle_bus_command(&mut self, id: ConnectionId, line: &str) {
+        let Some(record) = self
+            .conns_by_id
+            .get_mut(&id)
+            .filter(|record| !record.closing)
+        else {
+            return;
+        };
+        let Some(bus) = &mut record.bus else {
+            return;
+        };
+        let command = match serde_json::from_str::<BusCommand>(line) {
+            Ok(command) => command,
+            Err(error) => {
+                tracing::warn!(peer = %record.name, %error, "invalid bus command");
+                return;
+            }
+        };
+        let mut shared = lock_shared(&self.shared);
+        let frame = match command {
+            BusCommand::Publish { request_id, batch } => {
+                shared.event_log.extend(batch);
+                BusFrame::Published {
+                    request_id,
+                    through: shared.event_log.len(),
+                }
+            }
+            BusCommand::ReadFrom {
+                request_id,
+                position,
+            } => {
+                bus.next = Some(position);
+                BusFrame::Reading {
+                    request_id,
+                    through: shared.event_log.len(),
+                }
+            }
+        };
+        if let Some(line) = encode_bus_frame(&frame) {
+            let _ = bus.writer.send(ConnectionOutbound::Send(line));
+        }
+    }
+
+    fn pump_bus_reads(&mut self) {
+        let shared = lock_shared(&self.shared);
+        for (&id, record) in &mut self.conns_by_id {
+            let Some(bus) = record
+                .bus
+                .as_mut()
+                .filter(|bus| !record.closing && !bus.writing)
+            else {
+                continue;
+            };
+            let Some(position) = bus.next else { continue };
+            let Some(row) = shared.event_log.get(position.get() - 1) else {
+                continue;
+            };
+            let Some(line) = encode_bus_frame(&BusFrame::Entry {
+                position,
+                row: row.clone(),
+            }) else {
+                bus.next = None;
+                continue;
+            };
+            let (credit, flushed) = oneshot::channel();
+            if bus
+                .writer
+                .send(ConnectionOutbound::SendTracked(line, credit))
+                .is_ok()
+            {
+                // Leave unread rows in the canonical log even if the pipe stops draining.
+                bus.next = position.get().checked_add(1).and_then(NonZeroUsize::new);
+                bus.writing = true;
+                self.bus_writes
+                    .push(Box::pin(async move { (id, flushed.await.is_ok()) }));
+            } else {
+                bus.next = None;
+            }
+        }
     }
 
     fn queue_executor_input(&mut self, source: PluginName, lines: Vec<String>) {
@@ -3182,6 +3328,7 @@ impl Broker {
         if let Some(sender) = guard
             .remove_writer(&name, id)
             .map(|writer| writer.sender)
+            .or_else(|| record.bus.take().map(|bus| bus.writer))
             .or_else(|| {
                 self.executor
                     .as_ref()
@@ -3267,6 +3414,71 @@ mod tests {
     use super::*;
     use crate::ncp::transport::Transport;
     use crate::ncp::PluginRegistry;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_command_peers_read_the_same_order_across_catch_up_and_live() {
+        let shared = shared_state();
+        let mut broker = Broker::new_detached(Arc::clone(&shared));
+        let abnormal = broker.abnormal_exits_handle();
+        let witness = r#"
+            set -eu
+            send() { printf '%s\n' "$1"; }
+            expect() {
+                IFS= read -r actual
+                case "$actual" in
+                    $1) ;;
+                    *) printf 'expected %s, got %s\n' "$1" "$actual" >&2; exit 1 ;;
+                esac
+            }
+        "#;
+        let left = r#"
+            send '{"op":"read_from","request_id":1,"position":1}'
+            expect '{"op":"reading","request_id":1,"through":0}'
+            send '{"op":"publish","request_id":2,"batch":[{"ts":"t","origin":"step","payload":"a"},{"ts":"t","origin":"step","payload":"b"}]}'
+            expect '{"op":"published","request_id":2,"through":2}'
+            expect '{"op":"entry","position":1,"row":{"ts":"t","origin":"step","payload":"a"}}'
+            expect '{"op":"entry","position":2,"row":{"ts":"t","origin":"step","payload":"b"}}'
+            expect '{"op":"entry","position":3,"row":{"ts":"t","origin":"right","payload":"c"}}'
+            expect '{"op":"entry","position":4,"row":{"ts":"t","origin":"right","payload":"d"}}'
+        "#;
+        let right = r#"
+            send '{"op":"read_from","request_id":1,"position":2}'
+            expect '{"op":"reading","request_id":1,"through":'[02]'}'
+            expect '{"op":"entry","position":2,"row":{"ts":"t","origin":"step","payload":"b"}}'
+            send '{"op":"read_from","request_id":1,"position":1}'
+            expect '{"op":"reading","request_id":1,"through":2}'
+            expect '{"op":"entry","position":1,"row":{"ts":"t","origin":"step","payload":"a"}}'
+            expect '{"op":"entry","position":2,"row":{"ts":"t","origin":"step","payload":"b"}}'
+            send '{"op":"publish","request_id":2,"batch":[]}'
+            expect '{"op":"published","request_id":2,"through":2}'
+            send '{"op":"publish","request_id":3,"batch":[{"ts":"t","origin":"right","payload":"c"},{"ts":"t","origin":"right","payload":"d"}]}'
+            expect '{"op":"published","request_id":3,"through":4}'
+            expect '{"op":"entry","position":3,"row":{"ts":"t","origin":"right","payload":"c"}}'
+            expect '{"op":"entry","position":4,"row":{"ts":"t","origin":"right","payload":"d"}}'
+        "#;
+        for (name, commands) in [("left", left), ("right", right)] {
+            let spec = PluginSpec {
+                name: pn(name),
+                terminal: TerminalMode::Detached,
+                command: shell_argv(&format!("{witness}{commands}")),
+            };
+            let transport = spawn_plugin(&spec).unwrap();
+            broker.attach_command_transport(transport, spec.name);
+        }
+        let outcome = tokio::time::timeout(Duration::from_secs(2), broker.run())
+            .await
+            .expect("both command peers should finish");
+        assert_eq!(outcome, BrokerStopReason::AllPluginsGone);
+        let abnormal = abnormal.lock().unwrap();
+        assert!(abnormal.is_empty(), "{abnormal:?}");
+        let shared = lock_shared(&shared);
+        let payloads = shared.event_log[..4]
+            .iter()
+            .map(|row| row.payload.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(payloads, ["a", "b", "c", "d"]);
+    }
 
     #[test]
     fn boot_registration_keeps_caller_then_acceptance_order() {

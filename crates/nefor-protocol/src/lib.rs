@@ -40,6 +40,8 @@ pub use system::{ErrorCode, Offending, SystemBody};
 #[doc(hidden)]
 pub mod private_executor;
 
+pub mod bus;
+
 // Shared by the engine and the Lua executor: line framing, the log entries
 // exchanged between them, and the private executor stdio codec.
 #[doc(hidden)]
