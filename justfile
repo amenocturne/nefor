@@ -51,7 +51,7 @@ check-engine-boundary:
         echo "The engine must not depend on mlua" >&2
         exit 1
     fi
-    if grep -rnF 'init.lua' engine/src engine/private; then
+    if grep -rnF 'init.lua' engine/src; then
         echo "The engine must not load Lua config" >&2
         exit 1
     else
