@@ -490,7 +490,9 @@ local function build_runtime_context()
 end
 
 mag_authoring.trailing_sections = { build_runtime_context() }
-local mag_docs, mag_docs_err = require("libs.mag-context").new(mag_authoring)
+-- A malformed toolsets manifest raises; it stops startup like any other error.
+local mag_ok, mag_docs, mag_docs_err = pcall(require("libs.mag-context").new, mag_authoring)
+if not mag_ok then return stop_startup { code = "invalid_mag_context", message = tostring(mag_docs) } end
 if mag_docs_err then return stop_startup(mag_docs_err) end
 
 local function compose_context(base, opts)
