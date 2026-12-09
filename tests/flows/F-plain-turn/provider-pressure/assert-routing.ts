@@ -17,7 +17,10 @@ assert.deepEqual(deltasFor("mag", validated).map(row => row.body.text),
 const bodiesOnBus = trace.filter(row => row.peer === "bus").map(row => row.body);
 const hosts = bodiesOnBus.filter(body => body.kind === "mag.run_started" && body.run_name === "lead");
 assert.equal(hosts.length, 1, "both turns must use one lead host");
-assert(!bodiesOnBus.some(body => body.kind === "mag.run_result" && body.run_id === hosts[0].run_id),
+// /quit stops the lead host after the turns; only results before that count.
+const lastCompletion = trace.findLastIndex(({ body }) => body.kind === "agentic_loop.request_completed");
+assert(!trace.slice(0, lastCompletion).some(({ peer, body }) => peer === "bus"
+  && body.kind === "mag.run_result" && body.run_id === hosts[0].run_id),
   "settling a turn must not end the lead host");
 const submissions = trace.filter(row => row.peer === "engine" && row.body.kind === "chat.input.submit")
   .map(row => row.body);
