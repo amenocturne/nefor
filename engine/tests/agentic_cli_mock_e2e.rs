@@ -33,6 +33,29 @@ enum Intervention<'a> {
         executable: &'a str,
         require_descendant: bool,
     },
+    KillWrapper {
+        started_runs: usize,
+    },
+}
+
+// Every live descendant of `root`, with its command line to tell reuse apart.
+fn descendants(root: u32) -> Vec<(u32, String)> {
+    let table = processes();
+    let mut found = std::collections::HashSet::from([root]);
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for (pid, ppid, _, _) in &table {
+            if found.contains(ppid) && found.insert(*pid) {
+                grew = true;
+            }
+        }
+    }
+    table
+        .into_iter()
+        .filter(|(pid, _, _, _)| *pid != root && found.contains(pid))
+        .map(|(pid, _, _, command)| (pid, command))
+        .collect()
 }
 
 fn run(dir: &Path, args: &[&str]) -> Output {
@@ -215,6 +238,7 @@ end
     let deadline = Instant::now() + Duration::from_secs(45);
     let mut intervened = false;
     let mut killed_process_groups = Vec::new();
+    let mut orphaned = Vec::new();
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
@@ -227,6 +251,12 @@ end
                 Intervention::Sigint {
                     started_runs: required,
                 } if started_runs >= required => Some((child.id(), "-INT")),
+                Intervention::KillWrapper {
+                    started_runs: required,
+                } if started_runs >= required => {
+                    orphaned = descendants(child.id());
+                    Some((child.id(), "-KILL"))
+                }
                 Intervention::KillPlugin {
                     executable,
                     require_descendant,
@@ -275,6 +305,34 @@ end
     };
     if !matches!(intervention, Intervention::None) {
         assert!(intervened, "the test must intervene after accepted work");
+    }
+    // The engine runs in its own process group, so a dead wrapper takes
+    // nothing down with it; the closed frontend channel must stop the rest.
+    if matches!(intervention, Intervention::KillWrapper { .. }) {
+        assert!(!orphaned.is_empty(), "the wrapper had no engine to orphan");
+        let alive = || {
+            let table = processes();
+            orphaned
+                .iter()
+                .filter(|(pid, command)| table.iter().any(|(p, _, _, c)| p == pid && c == command))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let cleanup_deadline = Instant::now() + Duration::from_secs(20);
+        while !alive().is_empty() && Instant::now() < cleanup_deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        let left = alive();
+        for (pid, _) in &left {
+            let _ = Command::new("/bin/kill")
+                .env_clear()
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+        assert!(
+            left.is_empty(),
+            "a killed wrapper left processes running: {left:?}"
+        );
     }
     for group in killed_process_groups {
         let cleanup_deadline = Instant::now() + Duration::from_secs(2);
@@ -1827,6 +1885,38 @@ fn headless_example_request_resume_tools_and_failures() {
     assert_eq!(mag_death.status.code(), Some(1));
     assert_authority_loss(&dir, &mag_death);
     println!("retained headless artifacts: {}", dir.display());
+}
+
+#[test]
+fn killed_wrapper_stops_the_engine_and_its_jobs() {
+    let dir = isolated_example("headless-killed-wrapper-");
+    // The same accepted parallel work the SIGINT case interrupts.
+    let killed = run_inner(
+        &dir,
+        &[
+            "--frontend",
+            "cli",
+            "--format",
+            "json",
+            "--prompt",
+            "summarise octopuses and lighthouses in parallel and combine into one paragraph INTERRUPTION_DESCENDANT",
+        ],
+        Intervention::KillWrapper { started_runs: 2 },
+        &[],
+    );
+    use std::os::unix::process::ExitStatusExt;
+    assert_eq!(killed.status.signal(), Some(9));
+    // The engine keeps the wrapper's stdout. Its answer shows it read the
+    // closed channel as an interrupt instead of finishing the work unasked.
+    let result: serde_json::Value = serde_json::from_slice(&killed.stdout).unwrap_or_else(|_| {
+        panic!(
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&killed.stdout),
+            String::from_utf8_lossy(&killed.stderr)
+        )
+    });
+    assert_eq!(result["status"], "interrupted", "{result}");
+    assert_canonical_settlement(&dir, &killed, 2);
 }
 
 #[test]

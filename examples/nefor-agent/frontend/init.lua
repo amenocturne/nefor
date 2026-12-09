@@ -32,7 +32,7 @@ function M.install(options)
     quit = options.quit,
     failed = options.failed,
     connect = function(receive)
-      connection = connector.open(options.channel, receive, options.failed)
+      connection = connector.open(options.channel, receive, options.failed, options.lost)
       return connection
     end,
   }

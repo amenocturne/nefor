@@ -35,3 +35,12 @@ local closed_ok, closed_err = connector.send({ event = 'display' })
 assert(not closed_ok and closed_err:find('closed', 1, true))
 closed('peer closed')
 assert(failure:find('peer closed', 1, true))
+
+-- With a `lost` callback the channel closing goes there, not to `failed`:
+-- the wrapper or the TUI is gone, which the frontend treats as a stop intent.
+local lost
+failure = nil
+require('frontend.connector').open('/socket', function() end,
+  function(err) failure = err end, function(reason) lost = reason end)
+closed('peer closed')
+assert(lost:find('peer closed', 1, true) and failure == nil)

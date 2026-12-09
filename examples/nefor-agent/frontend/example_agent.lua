@@ -281,6 +281,12 @@ function M.new(options)
       if terminal_failure then finish_failure()
       elseif (flush or rejected_startup) and not closed and not retiring then close(1, tostring(message)) end
     end,
+    -- The wrapper keeps the channel open until this engine exits, so a close
+    -- means the wrapper or the TUI is gone: stop instead of running headless.
+    lost = function(message)
+      failed(message)
+      close(1, tostring(message))
+    end,
     quit = function()
       if terminal_failure then
         finish_failure()

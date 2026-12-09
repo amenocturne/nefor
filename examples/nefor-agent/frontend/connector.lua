@@ -12,7 +12,8 @@ function M.prepare(frame, encode, admit)
   return line
 end
 
-function M.open(channel, receive, failed)
+-- `lost` hears the channel close: the wrapper or the TUI is gone.
+function M.open(channel, receive, failed, lost)
   local accept_handoff
   local enqueue = nefor.process.connect_unix_lines(channel, function(line)
     local frame = json.decode(line)
@@ -23,7 +24,7 @@ function M.open(channel, receive, failed)
     else
       receive(frame)
     end
-  end, function(reason) failed("TUI connection closed: " .. reason) end)
+  end, function(reason) (lost or failed)("TUI connection closed: " .. reason) end)
   local function send_prepared(line)
     local accepted, err = enqueue(line)
     if not accepted then return nil, "Cannot send to the TUI connector: " .. tostring(err) end
