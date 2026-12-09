@@ -45,6 +45,20 @@ fn declared_da_version_is_verified_before_classification() {
         .expect("da version verification contract");
 }
 
+#[test]
+fn each_judgment_is_an_executor_local_job_with_its_own_timeout_and_cancel() {
+    let lua = Lua::new();
+    install_stub_nefor(&lua).expect("install nefor stub");
+    set_package_path(&lua).expect("set package.path");
+    let test_path = repo_root().join("tests/lua/tool-validator/local_process_test.lua");
+    let src = std::fs::read_to_string(&test_path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", test_path.display()));
+    lua.load(&src)
+        .set_name(test_path.display().to_string())
+        .exec()
+        .expect("local classifier job contract");
+}
+
 /// `classify_command` and argument-vector quoting against the fake classifier
 /// executable beside the Lua test; `nefor.engine.exec` runs real processes.
 #[test]
