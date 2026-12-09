@@ -74,6 +74,37 @@ If no `init.lua` is found, the engine prints a friendly error pointing at the RE
 - Comments only for non-obvious _why_; code is self-documenting for _what_.
 - No `#[allow(dead_code)]` once a feature is implemented: delete the dead code instead. Unfinished work in progress may carry it temporarily, but it must be gone before the change lands.
 
+## Comments
+
+A comment says why, or what the code itself cannot say. Do not restate what the
+code already does.
+
+- **Invariants and contracts go into code first.** Prose stating an invariant or
+  contract is a signal to check whether the code can enforce it, not a keeper.
+  First try to express it as a unit test, a state machine, or a type-level
+  restriction; prose drifts and breaks as code changes.
+- **Library documentation stays.** Comments that read as real library
+  documentation (in the style of `tokio`'s docs) stay and may grow; that is the
+  place for nuances.
+- **No task, phase, decision, or spec-section IDs in code.** Work organization
+  is internal; never reference those IDs in code or comments (for example,
+  `Task 4` or `§3.2`).
+- **No change history.** Git has it; do not describe what the code used to do or
+  what a commit changed.
+- **Past incidents behind surprising behavior.** Decide case by case whether the
+  incident belongs in a comment or only in git.
+- **No numbers the code can change.** Do not put counts or limits in comments
+  that drift when the code changes (for example, `"the four handlers"`).
+- **Test comments.** Comment a test only when its intent is not clear from its
+  name; do not narrate test steps (for example, `// arrange`).
+- **Banners and dividers.** Use them (for example, `// === Helpers ===`) only
+  where code teaches how it works, such as `examples/`. Elsewhere, do not add
+  them; a file that needs banners to navigate probably needs splitting.
+- **The example config has its own standards.** `examples/nefor-agent/` reads
+  like a guide to how Nefor works, with as many comments as that takes.
+- **Wrong comments.** Delete or fix any wrong comment in the change that touches
+  the code.
+
 ## Commands
 
 - Verification breadth is part of this repository's workflow, not a generic completion ritual. During development, run only tests targeted at the code and behavior that changed.
