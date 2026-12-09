@@ -329,6 +329,10 @@ install-source expected_commit command engine_dir mag_dir plugin_root build_targ
     release_dir="{{build_target}}/release"
     mkdir -p "{{engine_dir}}" "{{mag_dir}}" "{{plugin_root}}"
     install -m 0755 "$release_dir/nefor" "{{engine_dir}}/{{command}}"
+    # The public nefor launches only the matched siblings next to it.
+    for name in nefor-engine nefor-private-broker nefor-lua-executor; do
+      install -m 0755 "$release_dir/$name" "{{engine_dir}}/$name"
+    done
     install -m 0755 "$release_dir/mag" "{{mag_dir}}/mag"
     plugins="$(tools/plugin-binaries.sh)"
     for name in $plugins; do

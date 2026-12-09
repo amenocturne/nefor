@@ -1,4 +1,4 @@
-"""Exercise the installed external Lua HTTP stack inside the real engine."""
+"""Exercise the installed external Lua HTTP stack through the installed nefor."""
 import argparse
 import http.server
 import json
@@ -78,8 +78,12 @@ for _, path in ipairs({{"/failure", "/partial"}}) do
   assert(socket.setmaxline() == 4096)
   if path == "/failure" then assert(err:find("503", 1, true), err) end
 end
-function dispatch(_) end
 print("external transport passed")
+function dispatch(_) end
+-- The ordered log is not live while the config loads, so end the run after boot.
+nefor.engine.defer(function()
+  nefor.engine.shutdown {{ code = 0, reason = "transport check done", grace_ms = 1000 }}
+end)
 """)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -95,7 +99,7 @@ print("external transport passed")
             try:
                 result = subprocess.run(
                     [str(args.engine), "--config", str(config), "--data-dir",
-                     str(args.scratch / "data"), "plugin"],
+                     str(args.scratch / "data"), "run", "--frontend", "cli"],
                     env=env, capture_output=True, text=True, timeout=45,
                 )
             except subprocess.TimeoutExpired as error:

@@ -53,7 +53,7 @@ jobs:
 
       - name: Exercise prepared native Lua HTTP stack
         run: |
-          cargo build -p nefor --locked
+          cargo build -p nefor -p nefor-wrapper -p nefor-lua-executor --locked
           just test-pm-http "$PWD/target/debug/nefor" "$NEFOR_LUA_DEPENDENCIES_ROOT" "$PWD/tmp/pm-http"
 
       - name: Upload TUI scenario artifacts
