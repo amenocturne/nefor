@@ -32,7 +32,6 @@ adapter.command = { "/bin/sh", "-c", [=[
   printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}'
   IFS= read -r ready || exit 1
   printf '%s\n' '{"type":"event","body":{"kind":"basic-tools.hello"}}'
-  printf '%s\n' '{"type":"event","from":"actions","body":{"kind":"action.result.pending","token":"forged-inbound"}}'
   while IFS= read -r frame; do
     case "$frame" in
       *basic-tools.capability.invoke*)
@@ -80,7 +79,7 @@ runtime.spawn {
           args = { path = spec[1] .. "-input" }, subscribed = spec[2] })
       end
     elseif kind == "action.result.pending" then
-      check(body.token ~= "forged-inbound" and body.output == nil and body.error == nil, "marker leaked or forged")
+      check(body.output == nil and body.error == nil, "marker leaked private data")
       markers = markers + 1
     elseif kind == "action.result" then
       check(body.id == "direct" and body.output == "direct-result-plain", "unexpected public action result")

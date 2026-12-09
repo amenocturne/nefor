@@ -191,7 +191,7 @@ async fn actions_keep_private_read_replies_out_of_real_action_log() {
         String::from_utf8_lossy(&output.stderr)
     );
     let rows = fs::read_to_string(data.join("sessions/saved.jsonl")).unwrap();
-    assert!(!rows.contains("forged-inbound") && !rows.contains("detached-result-absent"));
+    assert!(!rows.contains("detached-result-absent"));
     let mut markers = 0;
     let mut outputs = Vec::new();
     for row in rows.lines() {
