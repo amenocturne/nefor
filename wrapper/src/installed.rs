@@ -1,6 +1,6 @@
-//! The public `nefor`. Every launch runs the broker with the Lua executor;
+//! The public `nefor`. Every launch runs the engine with the Lua executor;
 //! there is no other route to a Lua host.
-use crate::supervisor::{supervise_headless, supervise_matched, MatchedArtifacts};
+use crate::supervisor::{supervise, MatchedArtifacts};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     env,
@@ -12,7 +12,6 @@ use std::{
 };
 
 const ENGINE: &str = "nefor-engine";
-const BROKER: &str = "nefor-private-broker";
 const EXECUTOR: &str = "nefor-lua-executor";
 const TUI: &str = "nefor-tui";
 
@@ -134,11 +133,8 @@ pub fn launch_installed() -> Result<ExitCode> {
         );
         Ok(path.canonicalize()?)
     };
-    let (broker, executor, engine) = (
-        executable(BROKER)?,
-        executable(EXECUTOR)?,
-        executable(ENGINE)?,
-    );
+    let executor = executable(EXECUTOR)?;
+    let engine = executable(ENGINE)?;
     let revision = nefor_launch::version::PRIVATE_REVISION;
     ensure!(
         !revision.is_empty(),
@@ -150,7 +146,6 @@ pub fn launch_installed() -> Result<ExitCode> {
         .transpose()?;
     let runtime = selected_runtime(dev_dir.as_deref(), &data, revision);
     let artifacts = MatchedArtifacts {
-        broker: &broker,
         executor: &executor,
         engine: &engine,
         revision,
@@ -158,8 +153,10 @@ pub fn launch_installed() -> Result<ExitCode> {
         data: &data,
         dev_dir: dev_dir.as_deref(),
     };
-    if !wants_terminal(&cli.argv) {
-        return supervise_headless(artifacts, &cli.argv);
+    let terminal = wants_terminal(&cli.argv);
+    let argv: Vec<OsString> = cli.argv.into_iter().map(OsString::from).collect();
+    if !terminal {
+        return supervise(artifacts, None, &argv);
     }
     let mut frontend = Command::new(executable(TUI)?);
     frontend
@@ -169,8 +166,7 @@ pub fn launch_installed() -> Result<ExitCode> {
         .arg(runtime.join("lua"))
         .env("NEFOR_CONFIG_DIR", &config)
         .env("NEFOR_DATA_DIR", &data);
-    let argv: Vec<OsString> = cli.argv.into_iter().map(OsString::from).collect();
-    supervise_matched(artifacts, frontend, &argv)
+    supervise(artifacts, Some(frontend), &argv)
 }
 
 // The terminal frontend is the wrapper's; the config parses and validates the

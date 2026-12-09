@@ -15,7 +15,7 @@ import subprocess
 import termios
 import time
 
-from test_installed_interrupt import descendants
+from process_helpers import descendants
 from test_stock_startup import (
     ANSWER, RECALLED, REPO, RESUME, START, WELCOME, completed, events,
     fresh_events, matched_flush,
@@ -108,7 +108,7 @@ def check(launcher, root, profile):
 
     def observe():
         children = descendants(pid)
-        (engine,) = [p for p, cmd in children.items() if 'nefor-engine' in cmd and 'run --channel' in cmd]
+        (engine,) = [p for p, cmd in children.items() if 'nefor-engine' in cmd and '--private-executor-child-v1' in cmd]
         (tui,) = [p for p, cmd in children.items() if 'nefor-tui --script' in cmd]
         assert any('mock-plugin --script' in cmd for cmd in children.values()), children
         (channel,) = sockets.glob('nefor-*/channel')

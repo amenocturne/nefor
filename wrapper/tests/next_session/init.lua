@@ -31,7 +31,7 @@ end
 -- At replacement init, signal 0 still sees a zombie. Checking here (not
 -- after the wrapper exits) distinguishes a reaped engine from an overlapping one.
 local probe, probe_error = nefor.engine.exec { "/bin/sh", "-c", [[
-    printf '%s\n' "$PPID"
+    ps -o ppid= -p "$PPID"
     if [ -n "$1" ] && kill -0 "$1" 2>/dev/null; then exit 1; fi
   ]], "probe", previous_pid }
 assert(probe, probe_error)
@@ -90,7 +90,8 @@ end
 
 local function fail(reason)
   nefor.log.error(reason)
-  nefor.engine.shutdown { code = 1, reason = reason, grace_ms = 500 }
+  record(phase .. ".shutdown", { pid = pid })
+  nefor.engine.exit(1)
 end
 
 local function request_next(session_id)
@@ -107,6 +108,8 @@ local function request_next(session_id)
         ack_error = "invalid or repeated wrapper ACK: " .. line
       else
         accepted = true
+        record("accepted", { session_id = session_id })
+        finish("after-ack")
       end
     end,
     on_stderr = function(line) nefor.log.error("fixture connector: " .. line) end,
@@ -119,9 +122,7 @@ local function request_next(session_id)
         fail("connector exited before acceptance, code " .. code)
       elseif code ~= 0 then
         fail("connector failed after acceptance, code " .. code)
-      else
-        record("accepted", { session_id = session_id })
-        finish("after-ack")
+
       end
     end,
   })
@@ -182,7 +183,8 @@ local effect_count, current_openings = 0, 0
 local flushed, peer_saw_live = false, not (resume and large)
 local function stop_when_done()
   if flushed and peer_saw_live then
-    nefor.engine.shutdown { code = 0, reason = "fixture " .. phase, grace_ms = 500 }
+    record(phase .. ".shutdown", { pid = pid })
+    nefor.engine.exit(0)
   end
 end
 actor.install()
@@ -196,9 +198,7 @@ actor.spawn {
     local event = decode(entry)
     if not event then return end
     local kind, body = event.kind, event.body
-    if kind == "engine.shutdown" then
-      record(phase .. ".shutdown", { pid = pid })
-    elseif kind == protocol.session_start.kind and not resume then
+    if kind == protocol.session_start.kind and not resume then
       submit("before-request")
       nefor.engine.send("  opaque payload \t", "fixture-idle")
       local original = service_lib.new()
@@ -255,8 +255,7 @@ actor.spawn {
   end,
 }
 
--- Serve mode ends when its last broker peer leaves. Keep one quiet peer
--- until the broker closes stdin, so the connector callbacks can drive shutdown.
+-- The quiet peer witnesses live dispatch after the resume prefix.
 nefor.plugins.spawn {
   name = "fixture-idle",
   command = resume and large and not corrupt and { "/bin/sh", "-c", [[

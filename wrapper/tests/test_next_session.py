@@ -34,7 +34,7 @@ def run_wrapper(wrapper, root, env, *extra_args, stderr_only=False, stderr_fd=No
     # Avoid pipes held open by descendants defeating the timeout.
     with (root / "output.log").open("wb") as output:
         process = subprocess.Popen(
-            [wrapper, "data", "config", *extra_args], cwd=root, env=env, start_new_session=True,
+            [wrapper, "--data-dir", "data", "--config", "config", *extra_args], cwd=root, env=env, start_new_session=True,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL if stderr_only else output,
             stderr=stderr_fd if stderr_fd is not None else (output if stderr_only else subprocess.STDOUT),
@@ -91,7 +91,7 @@ def verify_failure(root, status, case):
         raise AssertionError(f"engine PID {boot['pid']} still exists")
     assert not Path(boot["argv"][1]).exists(), "wrapper left a channel socket behind"
     output = (root / "output.log").read_text()
-    assert "private engine exited with exit status: 1" in output, output
+    assert "engine exited with exit status: 1" in output, output
     if case == "spawn-failure":
         assert "failed to spawn" in output, output
     else:
@@ -203,7 +203,7 @@ def print_diagnostics(root):
 def run_case(case):
     if not __debug__:
         raise SystemExit("Run the fixture without Python optimization (it uses assertions).")
-    names = {"nefor": "nefor-engine", "nefor-wrapper": "nefor", "nefor-connector": "nefor-connector"}
+    names = ("nefor", "nefor-engine", "nefor-lua-executor", "nefor-connector")
     for name in names:
         binary = DEBUG / name
         if not binary.is_file() or not os.access(binary, os.X_OK):
@@ -217,8 +217,11 @@ def run_case(case):
         root = Path(work)
         bin_dir = root / "data/bin"
         bin_dir.mkdir(parents=True)
-        for name, staged_name in names.items():
-            shutil.copy2(DEBUG / name, (root if name == "nefor-wrapper" else bin_dir) / staged_name)
+        for name in names:
+            shutil.copy2(DEBUG / name, bin_dir / name)
+        terminal = bin_dir / "nefor-tui"
+        terminal.write_text("#!/bin/sh\nexec cat >/dev/null\n")
+        terminal.chmod(0o755)
         stage_connector(bin_dir / "nefor-connector", case)
         (root / "config").mkdir()
         shutil.copyfile(TESTS / "next_session/init.lua", root / "config/init.lua")
@@ -241,7 +244,7 @@ def run_case(case):
             public = DEBUG / "nefor"
             original = version(public, root, env)
             assert original.startswith("nefor "), original
-            status = run_wrapper(root / "nefor", root, env)
+            status = run_wrapper(bin_dir / "nefor", root, env)
             if case in ("success", "large"):
                 assert status == 0, f"wrapper exited with status {status}"
                 verify_handoff(root, original, case == "large")
@@ -249,7 +252,6 @@ def run_case(case):
                 verify_invalid_tail(root, status)
             else:
                 verify_failure(root, status, case)
-            assert version(bin_dir / "nefor-engine", root, env) == original
             assert version(public, root, env) == original
         except Exception:
             print_diagnostics(root)

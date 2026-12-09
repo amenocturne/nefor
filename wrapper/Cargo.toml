@@ -3,7 +3,7 @@ name = "nefor-wrapper"
 version.workspace = true
 edition.workspace = true
 publish = false
-default-run = "nefor-wrapper"
+default-run = "nefor"
 
 [dependencies]
 anyhow.workspace = true
@@ -18,11 +18,6 @@ libc = "0.2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
-
-# Manual witness with a separately built, exact-revision release engine.
-[[example]]
-name = "installed-detached-supervisor-fixture"
-path = "tests/installed_detached/fixture.rs"
 
 [lints]
 workspace = true

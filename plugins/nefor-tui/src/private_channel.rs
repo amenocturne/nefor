@@ -1,8 +1,8 @@
-//! The wrapper forwards stamped display events and owns executor loss control.
+//! The wrapper forwards stamped display events.
 //! No plugin handshake is performed on this private channel.
-use super::{run_terminal, Ingress, CHANNEL_CAP};
+use super::{run_terminal, CHANNEL_CAP};
 use nefor_plugin_sdk::{TransportError, MAX_FRAME_BYTES};
-use nefor_protocol::{private_executor::TerminalControl, Body, Envelope, PluginOutgoing};
+use nefor_protocol::{Body, Envelope, PluginOutgoing};
 use nefor_tui::error::TuiError;
 use std::{
     io::{self, BufRead, Read},
@@ -10,17 +10,8 @@ use std::{
 };
 use tokio::{io::AsyncWriteExt, sync::mpsc};
 
-fn decode(line: &str) -> Result<super::Incoming, TransportError> {
-    if let Ok(TerminalControl::ExecutorLost(loss)) = serde_json::from_str(line) {
-        return Ok(super::Incoming::ExecutorLost(loss));
-    }
-    Ok(super::Incoming::Display(Envelope::parse_line(line)?))
-}
-
 pub(super) async fn run(script: Option<&PathBuf>) -> Result<(), TuiError> {
     let (to_terminal, terminal_input) = mpsc::channel(CHANNEL_CAP);
-    // A parked local quit must not wait for the wrapper to close stdin:
-    // the wrapper is itself waiting for this process to exit.
     std::thread::Builder::new()
         .name("private-stdin".into())
         .spawn(move || {
@@ -47,7 +38,7 @@ pub(super) async fn run(script: Option<&PathBuf>) -> Result<(), TuiError> {
                     }
                     Ok(_) => match std::str::from_utf8(&line) {
                         Ok(text) if text.trim().is_empty() => continue,
-                        Ok(text) => decode(text.trim()),
+                        Ok(text) => Envelope::parse_line(text.trim()).map_err(Into::into),
                         Err(_) => Err(TransportError::InvalidUtf8),
                     },
                     Err(error) => Err(error.into()),
@@ -60,47 +51,27 @@ pub(super) async fn run(script: Option<&PathBuf>) -> Result<(), TuiError> {
             }
         })?;
     let (terminal_output, mut from_terminal) = mpsc::channel::<PluginOutgoing>(CHANNEL_CAP);
-    let (recovery_out, mut recovery_in) = mpsc::channel::<super::recovery::Request>(1);
     let write = async {
         let mut stdout = tokio::io::stdout();
         loop {
-            let mut frame = tokio::select! {
-                // Finish old terminal egress before emitting the token-bound
-                // request. The parked wrapper drops that old prefix.
-                biased;
-                message = from_terminal.recv() => match message {
-                    Some(PluginOutgoing { body: Body::Event(mut body), .. }) => match body.remove("next_session") {
-                        Some(request) => serde_json::json!({"next_session": request}),
-                        None => serde_json::json!({"input": body}),
-                    },
-                    Some(_) => continue,
-                    None => break,
+            let mut frame = match from_terminal.recv().await {
+                Some(PluginOutgoing {
+                    body: Body::Event(mut body),
+                    ..
+                }) => match body.remove("next_session") {
+                    Some(request) => serde_json::json!({"next_session": request}),
+                    None => serde_json::json!({"input": body}),
                 },
-                Some(request) = recovery_in.recv() => serde_json::json!({
-                    "generation": request.generation,
-                    "recover_session": {
-                        "request_id": request.id,
-                        "resume": request.resume,
-                        "permission_mode": request.mode,
-                    },
-                }),
-            }.to_string();
+                Some(_) => continue,
+                None => break,
+            }
+            .to_string();
             frame.push('\n');
             stdout.write_all(frame.as_bytes()).await?;
             stdout.flush().await?;
         }
         Ok::<_, TuiError>(())
     };
-    tokio::try_join!(
-        run_terminal(
-            script,
-            terminal_output,
-            Ingress {
-                display: terminal_input,
-                recovery: recovery_out,
-            }
-        ),
-        write
-    )?;
+    tokio::try_join!(run_terminal(script, terminal_output, terminal_input), write)?;
     Ok(())
 }

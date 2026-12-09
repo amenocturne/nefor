@@ -1,72 +1,34 @@
 //! One engine connection. Display and input frames stay opaque to the wrapper.
 use crate::{Handoff, Session};
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use nefor_plugin_sdk::MAX_FRAME_BYTES;
-use std::{future::Future, io, time::Duration};
-use tokio::{
-    io::{
-        AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
-        BufReader,
-    },
-    time::{timeout_at, Instant},
+use std::{future::Future, io};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
 
-// Only active writes have this clock. Backpressure with no byte progress is
-// an explicit channel failure, even if neither peer has closed its stream.
-const WRITE_STALL: Duration = Duration::from_secs(5);
 const ACK: &[u8] = b"{\"accepted\":true}\n";
 const QUIT: &[u8] = b"{\"frontend_quit\":true}\n";
-
-pub(crate) enum End {
-    Closed,
-    Handoff(Session),
-    FrontendExitedDuringHandoff(Result<()>),
-}
 
 struct WriteProgress {
     bytes: Vec<u8>,
     offset: usize,
-    deadline: Instant,
 }
 
 impl WriteProgress {
     fn new(bytes: Vec<u8>) -> Self {
-        Self {
-            bytes,
-            offset: 0,
-            deadline: Instant::now() + WRITE_STALL,
-        }
+        Self { bytes, offset: 0 }
     }
 
-    // Each operation is cancellation safe: losing select does not forget a
-    // partial write or extend the stall clock. Zero here means flush completed.
-    async fn step(&self, out: &mut (impl AsyncWrite + Unpin), draining: bool) -> Result<usize> {
-        let bytes = &self.bytes;
-        let step = async {
-            if self.offset == bytes.len() {
-                out.flush().await?;
-                Ok::<_, io::Error>(0)
-            } else {
-                let size = out.write(&bytes[self.offset..]).await?;
-                if size == 0 {
-                    return Err(io::ErrorKind::WriteZero.into());
-                }
-                Ok(size)
-            }
-        };
-        if draining {
-            // EOF/handoff already armed the supervisor's fixed deadline.
-            Ok(step.await?)
-        } else {
-            Ok(timeout_at(self.deadline, step)
-                .await
-                .context("private channel write stalled")??)
+    // A canceled select keeps the frame and its written prefix.
+    async fn step(&self, out: &mut (impl AsyncWrite + Unpin)) -> Result<usize> {
+        if self.offset == self.bytes.len() {
+            out.flush().await?;
+            return Ok(0);
         }
-    }
-
-    fn advance(&mut self, size: usize) {
-        self.offset += size;
-        self.deadline = Instant::now() + WRITE_STALL;
+        let size = out.write(&self.bytes[self.offset..]).await?;
+        ensure!(size > 0, io::Error::from(io::ErrorKind::WriteZero));
+        Ok(size)
     }
 }
 
@@ -125,8 +87,8 @@ pub(crate) async fn relay<E, I, O>(
     frontend_line: &mut Vec<u8>,
     mut frontend_out: O,
     frontend_exited: impl Future<Output = Result<()>>,
-    start_teardown: impl Fn(),
-) -> Result<End>
+    accepted: &mut Option<Session>,
+) -> Result<()>
 where
     E: AsyncRead + AsyncWrite + Unpin,
     I: AsyncBufRead + Unpin,
@@ -147,16 +109,11 @@ where
     let mut pending = None;
     tokio::pin!(frontend_exited);
     let mut frontend_done = false;
-    let mut handoff_exit = None;
     let mut display_open = true;
     loop {
         if engine_eof && display.is_none() && outbound.is_none() && (!frontend_eof || frontend_done)
         {
-            return Ok(match (handoff_exit, pending) {
-                (Some(status), _) => End::FrontendExitedDuringHandoff(status),
-                (None, Some(session)) => End::Handoff(session),
-                (None, None) => End::Closed,
-            });
+            return Ok(());
         }
         let writing_display = display.is_some();
         // Do not process a handoff ahead of an earlier display flush or an
@@ -165,17 +122,21 @@ where
             && !writing_display
             && outbound.is_none()
             && (!frontend_eof || frontend_done);
-        let frontend_active = !engine_eof && !frontend_eof && !frontend_done && pending.is_none();
+        let frontend_active = !engine_eof
+            && !frontend_eof
+            && !frontend_done
+            && pending.is_none()
+            && accepted.is_none();
         let read_frontend = frontend_active && outbound.is_none();
-        let draining = engine_eof || frontend_eof || pending.is_some();
         tokio::select! {
             status = &mut frontend_exited, if !frontend_done &&
-                (pending.is_some() || (frontend_eof && outbound.is_none())) => {
+                (pending.is_some() || accepted.is_some() || (frontend_eof && outbound.is_none())) => {
                 frontend_done = true;
                 display_open = false;
                 display = None;
-                if pending.is_some() {
-                    handoff_exit = Some(status);
+                if pending.is_some() || accepted.is_some() {
+                    *accepted = None;
+                    return status;
                 } else {
                     status?;
                     outbound = Some((EngineWrite::Quit, WriteProgress::new(QUIT.to_vec())));
@@ -185,19 +146,17 @@ where
                 if !engine_eof && (read_engine || !engine_buffered) => match incoming? {
                 Read::Eof => {
                     engine_eof = true;
-                    start_teardown();
                 }
                 Read::Buffered => engine_buffered = true,
                 Read::Frame => {
                     engine_buffered = false;
                     ensure!(engine_line.last() == Some(&b'\n'), "incomplete engine frame");
                     let body: serde_json::Value = serde_json::from_slice(&engine_line)?;
-                    ensure!(body.get("executor_lost").is_none(), "reserved terminal control from connector");
                     if body.get("next_session").is_some() {
                         ensure!(!frontend_done, "handoff after terminal exit");
+                        ensure!(accepted.is_none(), "duplicate session handoff");
                         let handoff: Handoff = serde_json::from_value(body)?;
-                        start_teardown();
-                        pending = Some(handoff.next_session);
+                            pending = Some(handoff.next_session);
                         outbound = Some((EngineWrite::Ack, WriteProgress::new(ACK.to_vec())));
                     } else if display_open {
                         display = Some(WriteProgress::new(std::mem::take(&mut engine_line)));
@@ -209,7 +168,6 @@ where
                 if frontend_active && (read_frontend || !frontend_buffered) => match incoming? {
                 Read::Eof => {
                     frontend_eof = true;
-                    start_teardown();
                 }
                 Read::Buffered => frontend_buffered = true,
                 Read::Frame => {
@@ -218,13 +176,13 @@ where
                     outbound = Some((EngineWrite::Input, WriteProgress::new(std::mem::take(frontend_line))));
                 }
             },
-            step = async { display.as_ref().unwrap().step(&mut frontend_out, draining).await }, if writing_display => {
+            step = async { display.as_ref().unwrap().step(&mut frontend_out).await }, if writing_display => {
                 match step {
                     Ok(0) => {
                         engine_line = display.take().unwrap().bytes;
                         engine_line.clear();
                     }
-                    Ok(size) => display.as_mut().unwrap().advance(size),
+                    Ok(size) => display.as_mut().unwrap().offset += size,
                     // The TUI can close stdin before its last stdout frame.
                     Err(error) if broken_pipe(&error) => {
                         display_open = false;
@@ -234,18 +192,21 @@ where
                 }
             }
             step = async {
-                outbound.as_ref().unwrap().1.step(&mut write, draining).await
+                outbound.as_ref().unwrap().1.step(&mut write).await
             }, if outbound.is_some() => {
                 let (kind, progress) = outbound.as_mut().unwrap();
                 let closed = step.is_err();
                 match step {
-                    Ok(size) => progress.advance(size),
+                    Ok(size) => progress.offset += size,
                     // Only the synthetic quit can race an already closed engine reader.
                     Err(error) if matches!(kind, EngineWrite::Quit) && broken_pipe(&error) => {},
                     Err(error) => return Err(error.context("writing private engine")),
                 }
                 if closed || progress.offset == progress.bytes.len() {
                     let (kind, written) = outbound.take().unwrap();
+                    if matches!(kind, EngineWrite::Ack) {
+                        *accepted = pending.take();
+                    }
                     if matches!(kind, EngineWrite::Input) {
                         *frontend_line = written.bytes;
                         frontend_line.clear();
@@ -259,6 +220,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Context;
 
     #[tokio::test]
     async fn clean_terminal_eof_requests_quit_after_the_final_input() -> Result<()> {
@@ -280,18 +242,18 @@ mod tests {
             Ok::<_, anyhow::Error>(())
         };
         let mut partial = Vec::new();
-        let (request, ()) = tokio::try_join!(
+        let mut accepted = None;
+        tokio::try_join!(
             relay(
                 engine,
                 BufReader::new(frontend),
                 &mut partial,
                 tokio::io::sink(),
                 async { Ok(()) },
-                || {}
+                &mut accepted
             ),
             client,
         )?;
-        assert!(matches!(request, End::Closed));
         Ok(())
     }
 
@@ -303,9 +265,9 @@ mod tests {
         let (engine, mut peer) = tokio::io::duplex(1);
         let (frontend, mut tui) = tokio::io::duplex(64);
         tui.write_all(input).await?;
-        let started = Cell::new(false);
         let wait_polled = Cell::new(false);
         let mut partial = Vec::new();
+        let mut accepted = None;
         let relay = relay(
             engine,
             BufReader::new(frontend),
@@ -315,7 +277,7 @@ mod tests {
                 wait_polled.set(true);
                 Ok(())
             },
-            || started.set(true),
+            &mut accepted,
         );
         tokio::pin!(relay);
         poll_fn(|cx| {
@@ -323,7 +285,6 @@ mod tests {
             Poll::Ready(())
         })
         .await;
-        assert!(!started.get());
 
         tui.shutdown().await?;
         poll_fn(|cx| {
@@ -331,10 +292,6 @@ mod tests {
             Poll::Ready(())
         })
         .await;
-        assert!(
-            started.get(),
-            "blocked engine write hid frontend stdout EOF"
-        );
         assert!(!wait_polled.get(), "quit overtook an ordinary frame");
 
         let client = async {
@@ -346,7 +303,7 @@ mod tests {
         };
         let (end, result) = tokio::join!(relay, client);
         result?;
-        assert!(matches!(end?, End::Closed));
+        end?;
         assert!(wait_polled.get());
         Ok(())
     }
@@ -359,7 +316,8 @@ mod tests {
         engine.writable().await?;
         let final_input = b"{\"input\":{\"kind\":\"chat.interrupt_all\"}}\n";
         let mut partial = Vec::new();
-        let request = relay(
+        let mut accepted = None;
+        let relay = relay(
             engine,
             BufReader::new(&final_input[..]),
             &mut partial,
@@ -373,9 +331,9 @@ mod tests {
                 drop(peer);
                 Ok(())
             },
-            || {},
+            &mut accepted,
         );
-        assert!(matches!(request.await?, End::Closed));
+        relay.await?;
         Ok(())
     }
 
@@ -388,7 +346,7 @@ mod tests {
             &mut Vec::new(),
             tokio::io::sink(),
             async { anyhow::bail!("terminal failure") },
-            || {},
+            &mut None,
         )
         .await;
         assert!(matches!(result, Err(error) if error.to_string() == "terminal failure"));
@@ -409,6 +367,7 @@ mod tests {
         let exited = Cell::new(false);
         let observed = Cell::new(false);
         let mut partial = Vec::new();
+        let mut accepted = None;
         let relay = relay(
             engine,
             BufReader::new(frontend),
@@ -422,7 +381,7 @@ mod tests {
                     Poll::Pending
                 }
             }),
-            || {},
+            &mut accepted,
         );
         tokio::pin!(relay);
         peer.write_all(HANDOFF).await?;
@@ -432,14 +391,9 @@ mod tests {
         assert_eq!(ack, ACK);
 
         exited.set(true);
-        assert!(poll_fn(|cx| Poll::Ready(relay.as_mut().poll(cx).is_pending())).await);
+        let error = relay.await.unwrap_err();
+        assert_eq!(error.to_string(), "terminal failure");
         assert!(observed.get(), "handoff stopped polling the terminal child");
-        peer.write_all(b"{\"event\":{}}\n").await?;
-        peer.shutdown().await?;
-        assert!(
-            matches!(relay.await?, End::FrontendExitedDuringHandoff(Err(error))
-            if error.to_string() == "terminal failure")
-        );
         Ok(())
     }
 
@@ -454,7 +408,7 @@ mod tests {
             &mut Vec::new(),
             tokio::io::sink(),
             std::future::pending(),
-            || {},
+            &mut None,
         )
         .await;
         assert!(
@@ -479,7 +433,7 @@ mod tests {
                 &mut Vec::new(),
                 tokio::io::sink(),
                 std::future::pending(),
-                || {},
+                &mut None,
             ),
         )
         .await
@@ -521,20 +475,19 @@ mod tests {
             Ok::<_, anyhow::Error>(())
         };
         let mut partial = Vec::new();
-        let (request, ()) = tokio::try_join!(
+        let mut accepted = None;
+        tokio::try_join!(
             relay(
                 engine,
                 BufReader::new(input),
                 &mut partial,
                 output,
                 std::future::pending(),
-                || {},
+                &mut accepted,
             ),
             client
         )?;
-        let End::Handoff(request) = request else {
-            anyhow::bail!("session handoff was not received");
-        };
+        let request = accepted.context("session handoff was not received")?;
         assert_eq!(request.resume.as_deref(), Some("saved"));
         assert_eq!(request.permission_mode, "auto");
         assert_eq!(request.request_id.as_deref(), Some("resume-4"));

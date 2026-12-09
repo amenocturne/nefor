@@ -1,10 +1,8 @@
 mod channel;
 mod installed;
-mod recovery;
 mod supervisor;
 
 pub use installed::launch_installed;
-pub use supervisor::launch_staging;
 
 use serde::Deserialize;
 
