@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 
 pub(crate) mod inventory;
+pub(crate) mod operations;
 pub(crate) mod plain;
 pub(crate) mod registry;
 pub(crate) mod semantic;
