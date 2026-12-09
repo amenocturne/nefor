@@ -804,16 +804,6 @@ mod tests {
         assert!(!b.contains_key("output"));
     }
 
-    #[test]
-    fn goodbye_body_uses_plugin_prefix() {
-        let b = goodbye_body();
-        assert_eq!(
-            b.get("kind").and_then(Value::as_str),
-            Some("basic-tools.goodbye")
-        );
-        assert!(b.get("reason").and_then(Value::as_str).is_some());
-    }
-
     // End-to-end dispatch: feed a `basic-tools.capability.invoke` event into
     // `handle_invoke` and verify a matching `capability.result { output }`
     // emerges on the writer channel.
@@ -1199,7 +1189,7 @@ mod prepared_write_wire {
     }
 
     #[tokio::test]
-    async fn shutdown_does_not_wait_for_a_blocked_prepare() {
+    async fn stdin_eof_does_not_wait_for_a_blocked_prepare() {
         let dir = tempfile::tempdir().unwrap();
         let (writes, waiting, release) = pause_work("slow", 0);
         let backend = Backend::with_writes(writes);
@@ -1208,12 +1198,7 @@ mod prepared_write_wire {
             .await
             .unwrap()
             .unwrap();
-        let line = json!({"type":"system", "from":"engine", "ts":"2026-12-02T00:00:00Z", "body":{"kind":"shutdown", "reason":"test"}});
-        backend
-            .input
-            .send(Ok(Envelope::parse_line(&line.to_string()).unwrap()))
-            .await
-            .unwrap();
+        drop(backend.input);
         tokio::time::timeout(TEST_WAIT, backend.task)
             .await
             .unwrap()
@@ -1327,4 +1312,119 @@ mod prepared_write_wire {
         assert_eq!(fs::read(cwd.join("other")).unwrap(), b"second");
         backend.finish().await;
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn plugin_stdin_eof_reaps_shell_and_kills_its_child_without_sweeping_reaped_jobs() {
+    use serde_json::{json, Value};
+    use std::{process::Stdio, time::Duration};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::process::Command;
+
+    struct KillGroupOnFailure(i32);
+    impl Drop for KillGroupOnFailure {
+        fn drop(&mut self) {
+            // Process groups reported by the two fixture shells only.
+            unsafe { libc::killpg(self.0, libc::SIGKILL) };
+        }
+    }
+
+    let mut plugin = Command::new(env!("CARGO_BIN_EXE_basic-tools"))
+        .args(["--read-file-max-bytes", "4096"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = plugin.stdin.take().unwrap();
+    let mut output = BufReader::new(plugin.stdout.take().unwrap()).lines();
+    let dir = tempfile::tempdir().unwrap();
+    let ts = "2026-12-02T00:00:00Z";
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let ready: Value =
+            serde_json::from_str(&output.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(ready["body"]["kind"], "ready");
+        input
+            .write_all(
+                format!(
+                    "{}\n",
+                    json!({
+                        "type":"system", "from":"composition", "ts":ts, "body":{"kind":"ready_ok"}
+                    })
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+
+        let mut jobs = Vec::new();
+        for (id, script) in [
+            (
+                "background",
+                "sleep 30 </dev/null >/dev/null 2>&1 & printf '%s %s\n' \"$$\" \"$!\"",
+            ),
+            ("active", "sleep 30 & printf '%s %s\n' \"$$\" \"$!\"; wait"),
+        ] {
+            input.write_all(format!("{}\n", json!({
+                "type":"event", "from":"composition", "ts":ts, "body":{
+                    "kind":"basic-tools.capability.invoke", "id":id, "capability":"process.exec",
+                    "args":{"argv":["/bin/sh", "-c", script], "cwd":dir.path(),
+                        "timeout":{"present":false,"milliseconds":0}}
+                }
+            })).as_bytes()).await.unwrap();
+            loop {
+                let line: Value =
+                    serde_json::from_str(&output.next_line().await.unwrap().unwrap()).unwrap();
+                let body = &line["body"];
+                if body["id"] != id {
+                    continue;
+                }
+                let row = if id == "active" && body["kind"] == "capability.stream" {
+                    &body["text"]
+                } else if id == "background" && body["kind"] == "capability.result" {
+                    &body["output"]["stdout"]
+                } else {
+                    continue;
+                };
+                let pids: Vec<i32> = row
+                    .as_str()
+                    .unwrap()
+                    .split_whitespace()
+                    .map(|pid| pid.parse().unwrap())
+                    .collect();
+                assert_eq!(pids.len(), 2);
+                jobs.push((KillGroupOnFailure(pids[0]), pids[1]));
+                assert_eq!(unsafe { libc::getpgid(pids[1]) }, pids[0]);
+                break;
+            }
+        }
+        let [(background, background_child), (active, child)] = jobs.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(unsafe { libc::getpgid(active.0) }, active.0);
+        assert_ne!(active.0 as u32, plugin.id().unwrap());
+
+        drop(input);
+        assert!(plugin.wait().await.unwrap().success());
+        assert_eq!(
+            unsafe { libc::kill(active.0, 0) },
+            -1,
+            "leader must be reaped"
+        );
+        assert_eq!(unsafe { libc::getpgid(*background_child) }, background.0);
+        loop {
+            let status = Command::new("/bin/ps")
+                .args(["-o", "stat=", "-p", &child.to_string()])
+                .output()
+                .await
+                .unwrap();
+            if !status.status.success() || status.stdout.trim_ascii_start().starts_with(b"Z") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("EOF must exit the plugin and terminate the active group");
 }

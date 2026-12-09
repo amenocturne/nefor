@@ -22,7 +22,7 @@ use nefor_plugin_sdk::{
 };
 use nefor_protocol::{Body, Envelope, PluginOutgoing, SystemBody};
 use serde_json::{Map, Value};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::error::ToolError;
 use crate::tools::{process, process_exec, run_capability, shell_script, CAPABILITIES};
@@ -111,17 +111,7 @@ async fn run(prepared_writes_only: bool) -> Result<(), TransportError> {
 
     send_event(&out_tx, hello_body()).await?;
 
-    run_dispatch_loop(&out_tx, &mut in_rx, prepared_writes_only).await?;
-
-    let goodbye = if prepared_writes_only {
-        send_write_event(&out_tx, goodbye_body()).await
-    } else {
-        send_event(&out_tx, goodbye_body()).await
-    };
-    if let Err(error) = goodbye {
-        tracing::warn!(%error, "goodbye unavailable during teardown");
-    }
-    Ok(())
+    run_dispatch_loop(&out_tx, &mut in_rx, prepared_writes_only).await
 }
 
 async fn run_dispatch_loop(
@@ -149,6 +139,7 @@ async fn dispatch(
 ) -> Result<(), TransportError> {
     let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
     let mut tasks = tokio::task::JoinSet::new();
+    let (service, quitting) = watch::channel(());
     let termination = termination_signal();
     tokio::pin!(termination);
     let outcome = loop {
@@ -171,10 +162,6 @@ async fn dispatch(
             maybe = in_rx.recv() => {
                 match maybe {
                     Some(Ok(env)) => match env.body {
-                        Body::System(SystemBody::Shutdown { .. }) => {
-                            tracing::info!("shutdown received");
-                            break Ok(());
-                        }
                         Body::System(_) => {
                             tracing::warn!(?env, "unexpected system envelope after handshake");
                         }
@@ -195,7 +182,18 @@ async fn dispatch(
                                     }
                                     continue;
                                 }
-                                tasks.spawn(tool_invocation(out_tx, &map, &cancels));
+                                let invocation = tool_invocation(out_tx, &map, &cancels);
+                                if is_process_invocation(&map) {
+                                    tasks.spawn(invocation);
+                                } else {
+                                    let mut quitting = quitting.clone();
+                                    tasks.spawn(async move {
+                                        tokio::select! {
+                                            _ = quitting.changed() => Ok(()),
+                                            result = invocation => result,
+                                        }
+                                    });
+                                }
                             } else if is_kind(&map, CANCEL_SUFFIX) {
                                 handle_cancel(&cancels, &map);
                             }
@@ -235,7 +233,8 @@ async fn dispatch(
     // are service loss, not a refusal or a reason to run the call again.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     drop(writes);
-    let cleanup = cancel_and_wait(&cancels, tasks).await;
+    drop(service);
+    let cleanup = quit_and_wait(&cancels, tasks).await;
     outcome.and(cleanup)
 }
 
@@ -255,16 +254,19 @@ async fn termination_signal() {
     std::future::pending::<()>().await;
 }
 
-async fn cancel_and_wait(cancels: &Cancels, mut tasks: tokio::task::JoinSet<Result<(), TransportError>>) -> Result<(), TransportError> {
+async fn quit_and_wait(
+    cancels: &Cancels,
+    mut tasks: tokio::task::JoinSet<Result<(), TransportError>>,
+) -> Result<(), TransportError> {
     let pending = match cancels.lock() {
         Ok(mut registrations) => registrations.drain().map(|(_, tx)| tx).collect::<Vec<_>>(),
         Err(error) => {
             panic!("process cancellation registry poisoned during shutdown: {error}");
         }
     };
-    for cancel in pending { let _ = cancel.send(()); }
-    // Cancellation drives each process group through kill + reap. Joining the
-    // invocation owners keeps plugin exit from racing that accounting.
+    // Unlike a requested cancellation, quit has no result recipient.
+    drop(pending);
+    // Let each invocation reap its group leader before main exits.
     let mut failure = None;
     while let Some(result) = tasks.join_next().await {
         let result = result.unwrap_or_else(|error| Err(TransportError::Io(std::io::Error::other(error))));
@@ -316,6 +318,13 @@ fn handle_cancel(cancels: &Cancels, body: &Map<String, Value>) {
     }
 }
 
+fn is_process_invocation(body: &Map<String, Value>) -> bool {
+    matches!(
+        body.get("capability").and_then(Value::as_str),
+        Some(process_exec::NAME | shell_script::NAME)
+    )
+}
+
 fn tool_invocation(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     body: &Map<String, Value>,
@@ -325,13 +334,13 @@ fn tool_invocation(
     let body = body.clone();
     let cancels = Arc::clone(cancels);
     // Register cancellation for either capability backed by an OS process.
-    let id = body.get("id").and_then(Value::as_str).map(str::to_owned);
-    let is_process = body
-        .get("capability")
+    let id = body
+        .get("id")
         .and_then(Value::as_str)
-        .is_some_and(|name| name == process_exec::NAME || name == shell_script::NAME);
-    let cancel_rx = match (&id, is_process) {
-        (Some(id), true) => {
+        .filter(|_| is_process_invocation(&body))
+        .map(str::to_owned);
+    let cancel_rx = match &id {
+        Some(id) => {
             let (tx, rx) = oneshot::channel();
             match cancels.lock() {
                 Ok(mut registrations) => {
@@ -402,8 +411,8 @@ async fn handle_invoke(
 
     let cancelled = async {
         match cancel {
-            Some(receiver) => { let _ = receiver.await; }
-            None => std::future::pending::<()>().await,
+            Some(receiver) => receiver.await,
+            None => std::future::pending().await,
         }
     };
     tokio::pin!(cancelled);
@@ -429,22 +438,29 @@ async fn handle_invoke(
         tokio::pin!(execution);
         tokio::select! {
             result = &mut execution => {
-                if let Err(error) = join_publisher(&mut forward, &mut cancelled).await {
-                    return delivery_failure(out_tx, &id, error).await;
+                match join_publisher(&mut forward, &mut cancelled).await {
+                    Ok(Publication::Finished) => result,
+                    Ok(Publication::Quit) => return Ok(()),
+                    Err(error) => return delivery_failure(out_tx, &id, error).await,
                 }
-                result
             }
             published = &mut forward => {
                 match publisher_result(published) {
                     Ok(()) => execution.await,
                     Err(error) => {
-                        let _ = stop_tx.send(());
+                        drop(stop_tx);
                         let _ = execution.await;
                         return delivery_failure(out_tx, &id, error).await;
                     }
                 }
             }
-            _ = &mut cancelled => {
+            stop = &mut cancelled => {
+                if stop.is_err() {
+                    drop(stop_tx);
+                    forward.abort();
+                    let _ = execution.await;
+                    return Ok(());
+                }
                 cancellation_seen = true;
                 let _ = stop_tx.send(());
                 let result = execution.await;
@@ -454,9 +470,9 @@ async fn handle_invoke(
                 result
             }
             _ = out_tx.closed() => {
-                let _ = stop_tx.send(());
+                drop(stop_tx);
+                forward.abort();
                 let _ = execution.await;
-                publisher_result(forward.await)?;
                 return Err(TransportError::WriterClosed);
             }
         }
@@ -466,7 +482,9 @@ async fn handle_invoke(
     tokio::select! {
         biased;
         result = publish_outcome(out_tx, &id, outcome) => result,
-        _ = &mut cancelled, if !cancellation_seen => Err(blocked_cancellation()),
+        stop = &mut cancelled, if !cancellation_seen => {
+            stop.map_or(Ok(()), |()| Err(blocked_cancellation()))
+        },
     }
 }
 
@@ -475,18 +493,26 @@ fn blocked_cancellation() -> TransportError {
         "outbound delivery interrupted by cancellation; accepted work has unknown attribution"))
 }
 
-async fn join_publisher<F: std::future::Future<Output = ()>>(
+enum Publication {
+    Finished,
+    Quit,
+}
+
+async fn join_publisher<F: std::future::Future<Output = Result<(), oneshot::error::RecvError>>>(
     forward: &mut tokio::task::JoinHandle<Result<(), TransportError>>,
     cancelled: &mut std::pin::Pin<&mut F>,
-) -> Result<(), TransportError> {
+) -> Result<Publication, TransportError> {
     tokio::select! {
         biased;
-        result = &mut *forward => publisher_result(result),
-        _ = cancelled => {
+        result = &mut *forward => publisher_result(result).map(|()| Publication::Finished),
+        stop = cancelled => {
             forward.abort();
+            if stop.is_err() {
+                return Ok(Publication::Quit);
+            }
             match forward.await {
                 Err(error) if error.is_cancelled() => Err(blocked_cancellation()),
-                result => publisher_result(result),
+                result => publisher_result(result).map(|()| Publication::Finished),
             }
         }
     }
@@ -680,16 +706,6 @@ fn result_error_body(id: &str, message: &str) -> Map<String, Value> {
     m.insert("kind".into(), Value::String("capability.result".into()));
     m.insert("id".into(), Value::String(id.to_owned()));
     m.insert("error".into(), Value::String(message.to_owned()));
-    m
-}
-
-fn goodbye_body() -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{PLUGIN_NAME}.goodbye")),
-    );
-    m.insert("reason".into(), Value::String("stream closed".into()));
     m
 }
 

@@ -116,7 +116,7 @@ mod tools {
             }
 
             #[tokio::test]
-            async fn cancellation_retains_group_authority_after_leader_exits() {
+            async fn cancellation_retains_unreaped_leader_while_descendant_holds_pipes() {
                 let directory = tempfile::tempdir().unwrap();
                 let pid_file = directory.path().join("leader");
                 let script = format!(
@@ -134,10 +134,11 @@ mod tools {
                     loop {
                         if let Ok(pid) = std::fs::read_to_string(&pid_file) {
                             let pid = pid.trim().parse::<libc::pid_t>().unwrap();
-                            if unsafe { libc::kill(pid, 0) } == -1
-                                && std::io::Error::last_os_error().raw_os_error()
-                                    == Some(libc::ESRCH)
-                            {
+                            let status = std::process::Command::new("/bin/ps")
+                                .args(["-o", "stat=", "-p", &pid.to_string()])
+                                .output()
+                                .unwrap();
+                            if status.stdout.trim_ascii_start().starts_with(b"Z") {
                                 break;
                             }
                         }

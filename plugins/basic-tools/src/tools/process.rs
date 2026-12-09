@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::sync::oneshot;
 
 use crate::error::ToolError;
@@ -169,7 +169,7 @@ pub(crate) async fn execute(
         executable: executable.clone(),
         message: source.to_string(),
     })?;
-    let process_group = child.id();
+    let mut group = JobGroup(child.id());
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().ok_or_else(|| ToolError::ProcessIo {
         operation: "opening stdout".into(),
@@ -180,16 +180,13 @@ pub(crate) async fn execute(
         message: "spawned process did not provide its configured stderr pipe".into(),
     })?;
 
-    let stdout_task = tokio::spawn(read_pipe(stdout, preview.clone(), StreamKind::Stdout));
-    let stderr_task = tokio::spawn(read_pipe(stderr, preview, StreamKind::Stderr));
-    let stdin_task = tokio::spawn(feed_stdin(stdin, request.stdin));
-
     let cancelled = async move {
         match cancel {
-            Some(receiver) => {
-                let _ = receiver.await;
-            }
-            None => std::future::pending::<()>().await,
+            Some(receiver) => match receiver.await {
+                Ok(()) => Interruption::Cancelled,
+                Err(_) => Interruption::Quit,
+            },
+            None => std::future::pending().await,
         }
     };
     tokio::pin!(cancelled);
@@ -203,105 +200,87 @@ pub(crate) async fn execute(
         }
     };
     tokio::pin!(deadline);
-    let mut outcome = wait_for_outcome(&mut child, &mut deadline, &mut cancelled).await;
-    let reap = if !matches!(outcome, WaitOutcome::Exited(_)) {
-        kill_process_group(process_group);
-        child
-            .wait()
-            .await
-            .map(|_| ())
-            .map_err(|source| ToolError::ProcessIo {
-                operation: "reaping process after termination".into(),
-                message: source.to_string(),
-            })
-    } else {
-        Ok(())
-    };
-
-    // A leader may exit while descendants still hold the pipes. Cancellation
-    // must retain process-group authority until all pipe tasks are joined.
     let readers = async {
-        let stdout = join_reader(stdout_task, "reading stdout").await;
-        let stderr = join_reader(stderr_task, "reading stderr").await;
-        let stdin = join_writer(stdin_task).await;
-        Ok::<_, ToolError>((stdout?, stderr?, stdin?))
+        let (stdout, stderr, stdin) = tokio::join!(
+            read_pipe(stdout, preview.clone(), StreamKind::Stdout),
+            read_pipe(stderr, preview, StreamKind::Stderr),
+            feed_stdin(stdin, request.stdin),
+        );
+        let io = |operation: &str, source: std::io::Error| ToolError::ProcessIo {
+            operation: operation.into(),
+            message: source.to_string(),
+        };
+        Ok::<_, ToolError>((
+            stdout.map_err(|error| io("reading stdout", error))?,
+            stderr.map_err(|error| io("reading stderr", error))?,
+            stdin.map_err(|error| io("writing stdin", error))?,
+        ))
     };
     tokio::pin!(readers);
-    let (stdout, stderr, ()) = if matches!(outcome, WaitOutcome::Exited(_)) {
-        tokio::select! {
-            result = &mut readers => result?,
-            _ = &mut cancelled => {
-                kill_process_group(process_group);
-                outcome = WaitOutcome::Cancelled;
-                drain_terminated_group(process_group, &mut readers).await?
-            }
-            duration = &mut deadline => {
-                kill_process_group(process_group);
-                outcome = WaitOutcome::TimedOut(duration);
-                drain_terminated_group(process_group, &mut readers).await?
-            }
-        }
-    } else {
-        drain_terminated_group(process_group, &mut readers).await?
+    // Keep an exited leader unreaped while its descendants still use the pipes.
+    // Once wait reaps it, its PID can no longer authorize signaling the group.
+    let mut output = None;
+    let normal = async {
+        output = Some(readers.as_mut().await);
+        child.wait().await
     };
-
-    reap?;
+    let outcome = tokio::select! {
+        status = normal => {
+            let status = status.map_err(|source| ToolError::ProcessIo {
+                operation: "waiting for process".into(),
+                message: source.to_string(),
+            })?;
+            group.0 = None;
+            let Some(output) = output else { unreachable!("normal wait follows pipe completion") };
+            let (stdout, stderr, ()) = output?;
+            return Ok(result_value(stdout, stderr, termination(&status)));
+        }
+        stop = &mut cancelled => stop,
+        duration = &mut deadline => Interruption::TimedOut(duration),
+    };
+    group.kill();
+    #[cfg(not(unix))]
+    let _ = child.start_kill();
+    child.wait().await.map_err(|source| ToolError::ProcessIo {
+        operation: "reaping process after termination".into(),
+        message: source.to_string(),
+    })?;
+    let (stdout, stderr, ()) = match (outcome, output) {
+        (Interruption::Quit, _) => (Vec::new(), Vec::new(), ()),
+        (_, Some(output)) => output?,
+        (_, None) => readers.await?,
+    };
     match outcome {
-        WaitOutcome::Exited(status) => Ok(result_value(stdout, stderr, termination(&status))),
-        WaitOutcome::WaitFailed(source) => Err(ToolError::ProcessIo {
-            operation: "waiting for process".into(),
-            message: source.to_string(),
-        }),
-        WaitOutcome::TimedOut(duration) => Err(ToolError::ProcessTimeout {
+        Interruption::TimedOut(duration) => Err(ToolError::ProcessTimeout {
             timeout_ms: duration.as_millis() as u64,
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
         }),
-        WaitOutcome::Cancelled => Err(ToolError::ProcessCancelled {
+        Interruption::Cancelled | Interruption::Quit => Err(ToolError::ProcessCancelled {
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
         }),
     }
 }
 
-// A shell can fork concurrently with killpg: a descendant in the still-owned
-// group can survive the first signal and retain the pipes after leader reap.
-// Keep terminating that group until its pipe/stdin tasks finish; do not abort
-// the readers and discard their partial captures or detach surviving work.
-async fn drain_terminated_group<T>(
-    process_group: Option<u32>,
-    readers: &mut (impl std::future::Future<Output = T> + Unpin),
-) -> T {
-    let mut retry = tokio::time::interval(Duration::from_millis(10));
-    retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tokio::select! {
-            biased;
-            result = &mut *readers => return result,
-            _ = retry.tick() => kill_process_group(process_group),
-        }
-    }
-}
-
-enum WaitOutcome {
-    Exited(ExitStatus),
-    WaitFailed(std::io::Error),
+#[derive(Clone, Copy)]
+enum Interruption {
+    Quit,
     TimedOut(Duration),
     Cancelled,
 }
 
-async fn wait_for_outcome(
-    child: &mut Child,
-    deadline: &mut (impl std::future::Future<Output = Duration> + Unpin),
-    cancelled: &mut (impl std::future::Future<Output = ()> + Unpin),
-) -> WaitOutcome {
-    tokio::select! {
-        status = child.wait() => match status {
-            Ok(status) => WaitOutcome::Exited(status),
-            Err(source) => WaitOutcome::WaitFailed(source),
-        },
-        duration = deadline => WaitOutcome::TimedOut(duration),
-        _ = cancelled => WaitOutcome::Cancelled,
+struct JobGroup(Option<u32>);
+
+impl JobGroup {
+    fn kill(&mut self) {
+        kill_process_group(self.0.take());
+    }
+}
+
+impl Drop for JobGroup {
+    fn drop(&mut self) {
+        self.kill();
     }
 }
 
@@ -463,35 +442,6 @@ async fn feed_stdin(
         pipe.shutdown().await?;
     }
     Ok(())
-}
-
-async fn join_reader(
-    task: tokio::task::JoinHandle<Result<Vec<u8>, std::io::Error>>,
-    operation: &str,
-) -> Result<Vec<u8>, ToolError> {
-    task.await
-        .map_err(|source| ToolError::ProcessIo {
-            operation: operation.into(),
-            message: source.to_string(),
-        })?
-        .map_err(|source| ToolError::ProcessIo {
-            operation: operation.into(),
-            message: source.to_string(),
-        })
-}
-
-async fn join_writer(
-    task: tokio::task::JoinHandle<Result<(), std::io::Error>>,
-) -> Result<(), ToolError> {
-    task.await
-        .map_err(|source| ToolError::ProcessIo {
-            operation: "writing stdin".into(),
-            message: source.to_string(),
-        })?
-        .map_err(|source| ToolError::ProcessIo {
-            operation: "writing stdin".into(),
-            message: source.to_string(),
-        })
 }
 
 fn kill_process_group(process_group: Option<u32>) {
