@@ -4,7 +4,7 @@ use std::num::{NonZeroU64, NonZeroUsize};
 
 use serde::{Deserialize, Serialize};
 
-use crate::event_log::LogEntry;
+use crate::{event_log::LogEntry, PluginName};
 
 /// Commands sent to the broker over a command-framed connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,10 +27,17 @@ pub enum BusCommand {
     },
 }
 
-/// Results and positioned rows written by the broker.
+/// Results, positioned rows, and live observations written by the broker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum BusFrame {
+    /// An owner-only notification interleaved with entries of the same read.
+    Observation {
+        /// Log tail at observation admission, not a row position.
+        through: usize,
+        /// The observed output or terminal event.
+        observation: ProcessObservation,
+    },
     /// The batch was appended to the in-memory log, not necessarily persisted.
     Published {
         /// ID of the publish command.
@@ -51,5 +58,34 @@ pub enum BusFrame {
         position: NonZeroUsize,
         /// Recorded row, without delivery metadata.
         row: LogEntry,
+    },
+}
+
+/// Observations are delivered live on the owner's stdio connection, never replayed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProcessObservation {
+    /// Complete stdout lines in pipe order.
+    Stdout {
+        /// Broker-assigned peer name.
+        peer: PluginName,
+        /// One or more lines, without their newline delimiters.
+        lines: Vec<String>,
+    },
+    /// A wait outcome from the process watcher, not a pipe failure.
+    Exit {
+        /// Broker-assigned peer name.
+        peer: PluginName,
+        /// Tagged outcome, with code, signal, or reason when applicable.
+        outcome: serde_json::Value,
+    },
+    /// A failed pipe operation, independent of OS exit.
+    TransportError {
+        /// Broker-assigned peer name.
+        peer: PluginName,
+        /// Operation that encountered the fault.
+        phase: String,
+        /// Tagged transport failure, with detail when applicable.
+        reason: serde_json::Value,
     },
 }

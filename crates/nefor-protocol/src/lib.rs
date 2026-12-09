@@ -59,7 +59,6 @@ pub mod executor_lag;
 #[doc(hidden)]
 pub mod executor_membership;
 #[doc(hidden)]
-pub mod executor_replay;
 #[doc(hidden)]
 pub mod executor_shutdown;
 #[doc(hidden)]

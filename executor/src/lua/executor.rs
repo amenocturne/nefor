@@ -41,7 +41,7 @@ use super::{
 };
 
 use nefor_protocol::{
-    bus::BusFrame,
+    bus::{BusFrame, ProcessObservation},
     event_log::{LogEntry, Origin},
     executor_append::AppendOutcome,
     executor_boot::{RegisterOutcome, RegisterRequest},
@@ -50,7 +50,6 @@ use nefor_protocol::{
         ActionDrainFrame, ActionSettlement, DeliveryAdmission, DeliveryOutcome, DirectedDelivery,
         DrainSubject, Forward,
     },
-    executor_replay::PeerInput,
     executor_shutdown::{SessionEndSynced, ShutdownAdmission, ShutdownFinished},
     frame::admit_frame,
     Timestamp,
@@ -680,6 +679,7 @@ fn run_owner(
             let ingress = PluginHooks {
                 batch: globals.get::<Function>("invoke_from_plugin_batch").ok(),
                 single: globals.get::<Function>("invoke_from_plugin").ok(),
+                observation: globals.get::<Function>("on_process_observation").ok(),
             };
             (
                 Dispatch::Log {
@@ -986,29 +986,33 @@ fn run_owner(
             }
             continue;
         }
-        if let Some((hooks, input)) = ingress
-            .as_ref()
-            .and_then(|hooks| PeerInput::decode(&wire).map(|input| (hooks, input)))
-        {
-            if !(log_is_live(&lua) && rows.len() == input.through) {
-                return Err(mlua::Error::runtime(
-                    "peer input does not match the live log tail",
-                ));
-            }
-            if matches!(shutdown, VoluntaryShutdown::Idle) {
-                hooks.invoke(&lua, input)?;
-            } else {
-                tracing::warn!(
-                    source = %input.source,
-                    through = input.through,
-                    peer_lines = input.lines.len(),
-                    "Lua executor skipped received peer input at shutdown cutoff"
-                );
-            }
-            continue;
-        }
         let frame = serde_json::from_str::<BusFrame>(&wire)
             .map_err(|_| mlua::Error::runtime("ordered executor log is invalid"))?;
+        let frame = match frame {
+            BusFrame::Observation {
+                through,
+                observation,
+            } => {
+                if rows.len() != through {
+                    return Err(mlua::Error::runtime(
+                        "process observation does not match the ordered log tail",
+                    ));
+                }
+                if let Some(hooks) = &ingress {
+                    if matches!(shutdown, VoluntaryShutdown::Idle) {
+                        hooks.schedule(&lua, &tasks, observation)?;
+                    } else {
+                        tracing::warn!(
+                            ?observation,
+                            through,
+                            "Lua executor skipped a process observation at shutdown cutoff"
+                        );
+                    }
+                }
+                continue;
+            }
+            frame => frame,
+        };
         let BusFrame::Entry { position, row } = &frame else {
             return Err(mlua::Error::runtime("expected an ordered bus entry"));
         };
@@ -1249,24 +1253,61 @@ enum OwnerInput {
     Continue,
 }
 
+#[derive(Clone)]
 struct PluginHooks {
     batch: Option<Function>,
     single: Option<Function>,
+    observation: Option<Function>,
 }
 
 impl PluginHooks {
-    fn invoke(&self, lua: &Lua, input: PeerInput) -> mlua::Result<()> {
-        let source = input.source.as_str();
-        if let Some(batch) = &self.batch {
-            let lines = lua.create_sequence_from(input.lines)?;
-            if let Err(error) = batch.call::<()>((source, lines)) {
-                tracing::error!(%error, peer = source, "invoke_from_plugin_batch handler raised");
-            }
-        } else if let Some(single) = &self.single {
-            for line in input.lines {
-                if let Err(error) = single.call::<()>((source, line)) {
-                    tracing::error!(%error, peer = source, "invoke_from_plugin handler raised");
+    fn schedule(
+        &self,
+        lua: &Lua,
+        tasks: &CooperativeTasks,
+        observation: ProcessObservation,
+    ) -> mlua::Result<()> {
+        let installed = match observation {
+            ProcessObservation::Stdout { .. } => self.batch.is_some() || self.single.is_some(),
+            _ => self.observation.is_some(),
+        };
+        if !installed {
+            return Ok(());
+        }
+        // A terminal frame can already be in the pipe when stdout publishes.
+        // The next owner turn waits for those rows to be dispatched, while
+        // the same reader keeps taking them from the pipe.
+        let hooks = self.clone();
+        let mut observation = Some(observation);
+        let callback = lua.create_function_mut(move |lua, ()| {
+            hooks.invoke(lua, observation.take().expect("cooperative task runs once"))
+        })?;
+        let task = lua.create_registry_value(callback)?;
+        tasks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push_back(task);
+        Ok(())
+    }
+
+    fn invoke(&self, lua: &Lua, observation: ProcessObservation) -> mlua::Result<()> {
+        if let ProcessObservation::Stdout { peer, lines } = observation {
+            let source = peer.as_str();
+            if let Some(batch) = &self.batch {
+                let lines = lua.create_sequence_from(lines)?;
+                if let Err(error) = batch.call::<()>((source, lines)) {
+                    tracing::error!(%error, peer = source, "invoke_from_plugin_batch handler raised");
                 }
+            } else if let Some(single) = &self.single {
+                for line in lines {
+                    if let Err(error) = single.call::<()>((source, line)) {
+                        tracing::error!(%error, peer = source, "invoke_from_plugin handler raised");
+                    }
+                }
+            }
+        } else if let Some(callback) = &self.observation {
+            if let Err(error) = callback.call::<()>(lua.to_value(&observation)?) {
+                tracing::error!(%error, ?observation, "on_process_observation handler raised");
             }
         }
         Ok(())

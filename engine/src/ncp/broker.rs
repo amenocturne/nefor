@@ -12,7 +12,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use futures::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
-use nefor_protocol::bus::{BusCommand, BusFrame};
+use nefor_protocol::bus::{BusCommand, BusFrame, ProcessObservation};
 use nefor_protocol::private_executor::{Persistence, Settlement};
 use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
 use serde_json::{json, Map, Value};
@@ -38,7 +38,6 @@ use nefor_protocol::executor_delivery::{
 };
 use nefor_protocol::executor_lag::{LagStep, LagWatch};
 use nefor_protocol::executor_membership::{PluginsRequest, PluginsResponse, PLUGINS};
-use nefor_protocol::executor_replay::PeerInput;
 use nefor_protocol::executor_shutdown::{self, ShutdownAdmission, ShutdownResponse};
 use nefor_protocol::frame::{admit_frame, AdmissionError};
 use nefor_protocol::frame::{ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd};
@@ -774,8 +773,8 @@ const LAG_CHECK: Duration = Duration::from_millis(500);
 /// the pipe does not accept is waited for, not timed out. When the executor
 /// falls behind, [`Broker::report_executor_lag`] says how far and how long.
 struct ExecutorInput {
-    /// Peer batches for the executor, each with when it was queued and its size.
-    input: VecDeque<(Instant, usize, PeerInput)>,
+    /// Observations with admission time, stdout bytes, and preceding log tail.
+    input: VecDeque<(Instant, usize, usize, ProcessObservation)>,
     input_bytes: usize,
     /// When log rows were last seen waiting, and the log length then. Those
     /// rows are at least that old until `sent` passes the length.
@@ -793,18 +792,13 @@ impl ExecutorInput {
         }
     }
 
-    fn report_abandoned_peer_input(&self, reason: &str) {
+    fn report_abandoned_observations(&self, reason: &str) {
         if !self.input.is_empty() {
             tracing::warn!(
                 reason,
-                peer_batches = self.input.len(),
-                peer_lines = self
-                    .input
-                    .iter()
-                    .map(|(_, _, input)| input.lines.len())
-                    .sum::<usize>(),
+                observations = self.input.len(),
                 peer_bytes = self.input_bytes,
-                "broker will not send queued peer input to the Lua executor"
+                "broker will not send queued process observations to the Lua executor"
             );
         }
     }
@@ -941,10 +935,6 @@ impl Broker {
         )
     }
 
-    pub fn queue_process_fact(&mut self, plugin: PluginName, outcome: ExitOutcome) {
-        self.queue_engine_envelope(process_fact_body(plugin.as_str().to_owned(), outcome));
-    }
-
     /// Enqueue an engine-originated synthetic envelope for routing through
     /// the `dispatch` hook. The envelope is built as
     /// `{"type":"event","from":"engine","ts":<now>,"body":<body>}` and stamped
@@ -953,9 +943,7 @@ impl Broker {
     /// synchronously by callers that need ordering with shutdown — see
     /// [`Broker::handle_exit`]).
     ///
-    /// Used to surface engine-level events (spawn-time and runtime plugin
-    /// failures) to the Lua dispatch layer, which translates them into
-    /// plugin-targeted notifications (e.g. `chat.popup` to nefor-chat).
+    /// Used for SIGINT and the remaining drain-only exit rows.
     pub fn queue_engine_envelope(&mut self, body: serde_json::Value) {
         let ts = Timestamp::now();
         let envelope = serde_json::json!({
@@ -1509,11 +1497,17 @@ impl Broker {
             && replay
                 .input
                 .front()
-                .is_some_and(|(_, _, input)| input.through == sent);
+                .is_some_and(|(_, _, through, _)| *through == sent);
         let line = if input {
-            let (_, bytes, input) = replay.input.pop_front().expect("checked front");
+            let (_, bytes, through, observation) = replay.input.pop_front().expect("checked front");
             replay.input_bytes -= bytes;
-            input.encode()
+            with_trailing_newline(
+                serde_json::to_string(&BusFrame::Observation {
+                    through,
+                    observation,
+                })
+                .expect("observation serializes"),
+            )
         } else if cutoff.is_some_and(|through| sent >= through) {
             let VoluntaryShutdown::Awaiting {
                 request_id,
@@ -1658,7 +1652,7 @@ impl Broker {
         }
         self.accepted_ingress_remaining.get_or_insert_with(|| {
             if let Some(replay) = &executor.replay {
-                replay.report_abandoned_peer_input("executor_loss");
+                replay.report_abandoned_observations("executor_loss");
             }
             self.inbound_rx.len()
         });
@@ -1713,7 +1707,7 @@ impl Broker {
                 escalated = true;
             }
             for id in finished_exits {
-                self.account_exit(id).await;
+                self.account_exit(id, shutdown_grace.is_some()).await;
             }
             self.drain_engine_envelopes();
 
@@ -1999,7 +1993,7 @@ impl Broker {
                 .as_ref()
                 .is_none_or(|exec| exec.connection != id)
             {
-                self.queue_executor_input(name, lines);
+                self.queue_observation(ProcessObservation::Stdout { peer: name, lines });
                 continue;
             }
             for line in lines {
@@ -2175,13 +2169,11 @@ impl Broker {
         }
     }
 
-    fn queue_executor_input(&mut self, source: PluginName, lines: Vec<String>) {
+    fn queue_observation(&mut self, observation: ProcessObservation) {
         if self.accepted_ingress_remaining.is_some() {
-            tracing::warn!(
-                %source,
-                peer_lines = lines.len(),
-                "broker skipped peer input from the accepted ingress prefix at cutoff"
-            );
+            if let ProcessObservation::Stdout { peer, lines } = observation {
+                tracing::warn!(%peer, peer_lines = lines.len(), "broker skipped peer input from the accepted ingress prefix at cutoff");
+            }
             return;
         }
         let Some(replay) = self
@@ -2192,19 +2184,15 @@ impl Broker {
         else {
             return;
         };
-        // No cap: a slow executor is reported, never cut off (principle 52).
-        let bytes = lines.iter().map(String::len).sum::<usize>();
+        let bytes = match &observation {
+            ProcessObservation::Stdout { lines, .. } => lines.iter().map(String::len).sum(),
+            _ => 0,
+        };
         let through = lock_shared(&self.shared).event_log.len();
         replay.input_bytes += bytes;
-        replay.input.push_back((
-            Instant::now(),
-            bytes,
-            PeerInput {
-                source,
-                through,
-                lines,
-            },
-        ));
+        replay
+            .input
+            .push_back((Instant::now(), bytes, through, observation));
     }
 
     #[cfg(all(unix, feature = "private-broker"))]
@@ -2831,12 +2819,12 @@ impl Broker {
         if kind == "frame_too_large" {
             reason["limit_bytes"] = nefor_protocol::frame::MAX_LINE_BYTES.into();
         }
-        self.queue_engine_envelope(serde_json::json!({
-            "kind": "engine.plugin_transport_failed", "plugin": name.as_str(),
-            "phase": phase, "reason": reason,
-        }));
-        // Observation reaches composition before requesting process termination.
-        self.drain_engine_envelopes();
+        tracing::warn!(peer = %name, phase, %reason, "process transport failed");
+        self.queue_observation(ProcessObservation::TransportError {
+            peer: name,
+            phase: phase.to_owned(),
+            reason,
+        });
         if !has_watcher {
             self.conns_by_id.remove(&id);
         }
@@ -2900,7 +2888,7 @@ impl Broker {
             .collect()
     }
 
-    async fn account_exit(&mut self, id: ConnectionId) {
+    async fn account_exit(&mut self, id: ConnectionId, draining: bool) {
         self.settle_writer_failure(id).await;
         let Some(record) = self.conns_by_id.remove(&id) else {
             return;
@@ -2922,8 +2910,15 @@ impl Broker {
             }
         }
 
-        self.queue_engine_envelope(process_fact_body(name.clone(), reported_outcome));
-        self.drain_engine_envelopes();
+        if draining || self.accepted_ingress_remaining.is_some() {
+            self.queue_engine_envelope(process_fact_body(name, reported_outcome));
+            self.drain_engine_envelopes();
+        } else {
+            self.queue_observation(ProcessObservation::Exit {
+                peer: record.name,
+                outcome: process_outcome_body(reported_outcome),
+            });
+        }
     }
 
     // ---- helpers ----------------------------------------------------------
@@ -2999,7 +2994,7 @@ impl Broker {
                     },
                 };
                 if let Some(replay) = &executor.replay {
-                    replay.report_abandoned_peer_input("shutdown_cutoff");
+                    replay.report_abandoned_observations("shutdown_cutoff");
                 }
                 self.accepted_ingress_remaining = Some(0);
                 use std::sync::atomic::Ordering;
@@ -3080,7 +3075,7 @@ impl Broker {
                 .get(&id)
                 .is_some_and(|record| record.pending_exit.is_some())
             {
-                self.account_exit(id).await;
+                self.account_exit(id, true).await;
                 continue;
             }
             self.settle_writer_failure(id).await;
@@ -3140,8 +3135,8 @@ fn abnormal_exit_code(outcome: &ExitOutcome) -> Option<&'static str> {
     }
 }
 
-fn process_fact_body(plugin: String, outcome: ExitOutcome) -> serde_json::Value {
-    let outcome = match outcome {
+fn process_outcome_body(outcome: ExitOutcome) -> serde_json::Value {
+    match outcome {
         ExitOutcome::CleanExit => serde_json::json!({ "kind": "clean_exit" }),
         ExitOutcome::ExitCode(code) => serde_json::json!({ "kind": "exit_code", "code": code }),
         ExitOutcome::Signal(signal) => serde_json::json!({ "kind": "signal", "signal": signal }),
@@ -3152,11 +3147,14 @@ fn process_fact_body(plugin: String, outcome: ExitOutcome) -> serde_json::Value 
         ExitOutcome::Unknown { reason } => {
             serde_json::json!({ "kind": "unknown", "reason": reason })
         }
-    };
+    }
+}
+
+fn process_fact_body(plugin: String, outcome: ExitOutcome) -> serde_json::Value {
     serde_json::json!({
         "kind": "engine.plugin_process_terminated",
         "plugin": plugin,
-        "outcome": outcome,
+        "outcome": process_outcome_body(outcome),
     })
 }
 
@@ -3413,10 +3411,9 @@ mod tests {
                 forced: true,
             })
         );
-        let facts = engine_facts(&shared);
-        assert!(facts.iter().any(
-            |fact| fact["kind"] == "engine.plugin_transport_failed" && fact["phase"] == "write"
-        ));
+        assert!(!engine_facts(&shared)
+            .iter()
+            .any(|fact| fact["kind"] == "engine.plugin_transport_failed"));
         let state = lock_shared(&shared);
         let rows: Vec<_> = state
             .event_log
@@ -4064,7 +4061,7 @@ mod tests {
         broker
             .handle_exit(replacement, ExitOutcome::CleanExit)
             .await;
-        broker.account_exit(replacement).await;
+        broker.account_exit(replacement, false).await;
         broker.handle_exit(original, ExitOutcome::CleanExit).await;
         broker.dispatch_inbound_batch(Some((original, terminal("native-action-5", "second"))), 0);
         broker.handle_reader_closed(original, ReaderEnd::Eof).await;
@@ -4289,12 +4286,8 @@ mod tests {
         }
     }
 
-    /// Lines a reader accepted before its peer's writer failed reach the
-    /// executor at a log position before the failure fact. The executor
-    /// folds each `PeerInput` at its `through` position, so composition
-    /// sees them first.
     #[tokio::test]
-    async fn accepted_lines_reach_the_executor_before_the_writer_failure_fact() {
+    async fn accepted_lines_reach_the_executor_before_the_writer_failure_observation() {
         let shared = shared_state();
         let mut broker = Broker::new_detached(Arc::clone(&shared));
         let (mut mag, mut transport) = make_transport();
@@ -4322,33 +4315,33 @@ mod tests {
         assert_eq!(broker.writer_rx.try_recv().unwrap(), id);
         assert!(broker.settle_writer_failure(id).await);
 
-        let facts = engine_facts(&shared);
-        assert_eq!(facts.len(), 1, "{facts:?}");
-        assert_eq!(facts[0]["kind"], "engine.plugin_transport_failed");
-        assert_eq!(facts[0]["plugin"], "mag");
-        assert_eq!(facts[0]["reason"]["kind"], "write_io");
-        let fact_position = lock_shared(&shared)
-            .event_log
-            .iter()
-            .position(|entry| entry.origin == Origin::Plugin(PluginName::engine()))
-            .unwrap();
-        let inputs = executor_inputs(&mut broker, &mut owner).await;
-        let mut seen: Vec<_> = inputs
-            .iter()
-            .flat_map(|input| {
-                assert!(
-                    input.through <= fact_position,
-                    "input at {} folds after the failure fact at {fact_position}",
-                    input.through
-                );
-                input
-                    .lines
-                    .iter()
-                    .map(|line| (input.source.as_str(), line.as_str()))
+        let mut inputs = executor_inputs(&mut broker, &mut owner).await;
+        assert_eq!(
+            inputs.pop(),
+            Some(ProcessObservation::TransportError {
+                peer: pn("mag"),
+                phase: "write".into(),
+                reason: serde_json::json!({"kind": "write_io"}),
             })
-            .collect();
-        seen.sort_unstable();
-        assert_eq!(seen, [("mag", terminal), ("peer", normal)]);
+        );
+        inputs.sort_by_key(|input| match input {
+            ProcessObservation::Stdout { peer, .. } => peer.to_string(),
+            _ => panic!("expected stdout: {input:?}"),
+        });
+        assert_eq!(
+            inputs,
+            [
+                ProcessObservation::Stdout {
+                    peer: pn("mag"),
+                    lines: vec![terminal.into()]
+                },
+                ProcessObservation::Stdout {
+                    peer: pn("peer"),
+                    lines: vec![normal.into()]
+                },
+            ]
+        );
+        assert!(engine_facts(&shared).is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4426,13 +4419,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), eof)
             .await
             .unwrap();
-        assert_eq!(
-            engine_facts(&shared),
-            vec![serde_json::json!({
-                "kind": "engine.plugin_transport_failed", "plugin": "slow",
-                "phase": "write", "reason": {"kind": "write_io"}
-            })]
-        );
+        assert!(engine_facts(&shared).is_empty());
     }
 
     #[tokio::test]
@@ -4464,14 +4451,7 @@ mod tests {
         ));
         broker.handle_inbound_tick(id, msg).await;
         assert_eq!(broker.run().await, BrokerStopReason::AllPluginsGone);
-        let facts = engine_facts(&shared);
-        assert_eq!(
-            facts,
-            vec![serde_json::json!({
-                "kind": "engine.plugin_transport_failed",
-                "plugin": "slow", "phase": "write", "reason": {"kind": "write_io"}
-            })]
-        );
+        assert!(engine_facts(&shared).is_empty());
     }
 
     #[tokio::test]
@@ -4504,10 +4484,8 @@ mod tests {
                 broker.observe_local_deadlines().await;
             }
             assert_eq!(termination.try_recv(), Ok(()));
-            let facts = engine_facts(&shared);
-            assert_eq!(facts.len(), 1);
-            assert_eq!(facts[0]["kind"], "engine.plugin_transport_failed");
-            assert_eq!(facts[0]["reason"]["kind"], "write_io");
+            assert!(broker.conns_by_id[&id].transport_failure.is_some());
+            assert!(engine_facts(&shared).is_empty());
 
             exit.send(ExitOutcome::CleanExit).unwrap();
             assert_eq!(
@@ -4516,10 +4494,7 @@ mod tests {
                     .unwrap(),
                 BrokerStopReason::AllPluginsGone
             );
-            let after_exit = engine_facts(&shared);
-            assert_eq!(after_exit.len(), 2);
-            assert_eq!(after_exit[0], facts[0]);
-            assert_eq!(after_exit[1]["kind"], "engine.plugin_process_terminated");
+            assert!(engine_facts(&shared).is_empty());
         }
     }
 
@@ -4527,24 +4502,44 @@ mod tests {
     async fn write_failure_is_reported_before_an_already_pending_process_exit() {
         let shared = shared_state();
         let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (_peer, mut transport, _watcher) = make_transport_with_exit();
+        let (peer, mut transport, _watcher) = make_transport_with_exit();
         transport.writer = Box::pin(FailingWriter);
         let id = broker.attach_transport(transport, pn("slow"));
+        let mut owner = install_live_executor(&mut broker, &shared);
         let ops = BrokerOps::new(Arc::clone(&shared));
         ops.deliver(pn("slow"), "payload".into()).unwrap();
         // Receive the watcher notification before the writer can be polled.
         broker.handle_exit(id, ExitOutcome::CleanExit).await;
-        let stop = tokio::time::timeout(Duration::from_secs(3), broker.run())
-            .await
-            .expect("broker did not account for the process exit");
-        assert_eq!(stop, BrokerStopReason::AllPluginsGone);
-
-        let facts = engine_facts(&shared);
-        assert_eq!(facts.len(), 2);
-        assert_eq!(facts[0]["kind"], "engine.plugin_transport_failed");
-        assert_eq!(facts[0]["reason"]["kind"], "write_io");
-        assert_eq!(facts[1]["kind"], "engine.plugin_process_terminated");
-        assert_eq!(facts[1]["outcome"]["kind"], "clean_exit");
+        drop(peer);
+        let shutdown = broker.shutdown_handle();
+        let run = tokio::spawn(broker.run());
+        let (fault, exit) = tokio::time::timeout(Duration::from_secs(3), async {
+            (
+                recv_observation(&mut owner).await,
+                recv_observation(&mut owner).await,
+            )
+        })
+        .await
+        .expect("broker did not account for the process exit");
+        assert_eq!(
+            fault,
+            ProcessObservation::TransportError {
+                peer: pn("slow"),
+                phase: "write".into(),
+                reason: serde_json::json!({"kind": "write_io"})
+            }
+        );
+        assert_eq!(
+            exit,
+            ProcessObservation::Exit {
+                peer: pn("slow"),
+                outcome: serde_json::json!({"kind": "clean_exit"})
+            }
+        );
+        assert!(engine_facts(&shared).is_empty());
+        drop(owner);
+        shutdown.shutdown(0).await;
+        run.await.unwrap();
     }
 
     fn engine_facts(shared: &Arc<StdMutex<BrokerShared>>) -> Vec<serde_json::Value> {
@@ -4626,32 +4621,36 @@ mod tests {
                 // Stall stdin writer while stdout independently crosses the cap.
                 let _ = ops.deliver(pn(mode), "x".repeat(8 * 1024 * 1024));
             }
-            tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    if engine_facts(&shared)
-                        .iter()
-                        .any(|fact| fact["kind"] == "engine.plugin_process_terminated")
-                    {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
+            let (fault, exit) = tokio::time::timeout(Duration::from_secs(5), async {
+                (
+                    recv_observation(&mut owner).await,
+                    recv_observation(&mut owner).await,
+                )
             })
             .await
             .unwrap();
-            let facts = engine_facts(&shared);
-            assert_eq!(facts.len(), 2, "{mode}: {facts:?}");
-            assert_eq!(facts[0]["kind"], "engine.plugin_transport_failed");
-            assert_eq!(facts[0]["plugin"], mode);
-            assert_eq!(facts[0]["phase"], phase);
-            assert_eq!(facts[0]["reason"]["kind"], kind);
-            assert_eq!(facts[1]["kind"], "engine.plugin_process_terminated");
+            let ProcessObservation::TransportError {
+                peer,
+                phase: actual_phase,
+                reason,
+            } = fault
+            else {
+                panic!("expected a transport error, got {fault:?}");
+            };
+            assert_eq!(peer, pn(mode));
+            assert_eq!(actual_phase, phase);
+            assert_eq!(reason["kind"], kind);
+            let ProcessObservation::Exit { peer, outcome } = exit else {
+                panic!("expected a separate observed exit, got {exit:?}");
+            };
+            assert_eq!(peer, pn(mode));
             if mode == "exit-invalid" {
-                assert_eq!(facts[1]["outcome"]["kind"], "clean_exit");
+                assert_eq!(outcome["kind"], "clean_exit");
             } else {
-                assert_eq!(facts[1]["outcome"]["kind"], "signal");
-                assert_eq!(facts[1]["outcome"]["signal"], libc::SIGKILL);
+                assert_eq!(outcome["kind"], "signal");
+                assert_eq!(outcome["signal"], libc::SIGKILL);
             }
+            assert!(engine_facts(&shared).is_empty());
             assert!(matches!(
                 ops.deliver(pn(mode), "later".into()),
                 Err(AdmissionError::Unavailable(_))
@@ -4663,10 +4662,7 @@ mod tests {
                     let line = recv_line(&mut owner)
                         .await
                         .expect("executor connection open");
-                    if PeerInput::decode(&line).is_some_and(|input| {
-                        input.source == pn("healthy")
-                            && input.lines.iter().any(|line| line == "Ж heartbeat")
-                    }) {
+                    if matches!(decode_observation(&line), Some(ProcessObservation::Stdout { peer, lines }) if peer == pn("healthy") && lines.iter().any(|line| line == "Ж heartbeat")) {
                         break;
                     }
                 }
@@ -4885,50 +4881,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn process_exit_reports_fact_without_initiating_shutdown() {
+    async fn process_exit_reaches_observer_without_initiating_shutdown() {
         let shared = shared_state();
         let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (_a, ta, exit_a) = make_transport_with_exit();
-        let (_b, tb) = make_transport();
+        let (a, ta, exit_a) = make_transport_with_exit();
+        let (b, tb) = make_transport();
         broker.attach_transport(ta, pn("a"));
         broker.attach_transport(tb, pn("b"));
+        let mut owner = install_live_executor(&mut broker, &shared);
         let shutdown = broker.shutdown_handle();
         let run = tokio::spawn(broker.run());
-        drop(_a);
+        drop(a);
         exit_a.send(ExitOutcome::ExitCode(9)).unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), recv_observation(&mut owner))
+                .await
+                .unwrap(),
+            ProcessObservation::Exit {
+                peer: pn("a"),
+                outcome: serde_json::json!({"kind": "exit_code", "code": 9})
+            }
+        );
+        assert!(engine_facts(&shared).is_empty());
         assert!(
             !run.is_finished(),
-            "reporting a fact must not shut down siblings"
+            "observing an exit must not shut down siblings"
         );
-        let fact = engine_facts(&shared)[0].to_string();
-        assert!(fact.contains("engine.plugin_process_terminated"));
-        assert!(fact.contains("\"plugin\":\"a\""));
-        assert!(fact.contains("\"kind\":\"exit_code\""));
-        assert!(fact.contains("\"code\":9"));
         shutdown.shutdown(0).await;
-        tokio::time::timeout(Duration::from_secs(1), run)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-
-    #[tokio::test]
-    async fn clean_exit_reports_the_same_closed_fact_shape() {
-        let shared = shared_state();
-        let mut broker = Broker::new_detached(Arc::clone(&shared));
-        let (_a, ta, exit_a) = make_transport_with_exit();
-        let (_b, tb) = make_transport();
-        broker.attach_transport(ta, pn("a"));
-        broker.attach_transport(tb, pn("b"));
-        let shutdown = broker.shutdown_handle();
-        let run = tokio::spawn(broker.run());
-        drop(_a);
-        exit_a.send(ExitOutcome::CleanExit).unwrap();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let fact = engine_facts(&shared)[0].to_string();
-        assert!(fact.contains("\"kind\":\"clean_exit\""));
-        shutdown.shutdown(0).await;
+        drop((b, owner));
         tokio::time::timeout(Duration::from_secs(1), run)
             .await
             .unwrap()
@@ -4938,7 +4918,7 @@ mod tests {
     // ---- Phase B inbound batching (#44) -------------------------------
 
     /// A detached broker with one ordinary peer and an owned executor whose
-    /// replay is live, so the peer's input is queued as `PeerInput` frames.
+    /// replay is live, so the peer's input is queued as observation frames.
     fn executor_with_live_replay(peer: &str) -> (Broker, MockPlugin, MockPlugin, ConnectionId) {
         let shared = shared_state();
         let mut broker = Broker::new_detached(Arc::clone(&shared));
@@ -4975,9 +4955,9 @@ mod tests {
     }
 
     /// Feed `lines` from one peer, let them all queue on the inbound channel,
-    /// run one inbound tick, and return the `PeerInput` frames the executor
+    /// run one inbound tick, and return the observation frames the executor
     /// would receive, in order.
-    async fn peer_inputs_after_one_tick(lines: &[&str]) -> Vec<PeerInput> {
+    async fn peer_inputs_after_one_tick(lines: &[&str]) -> Vec<ProcessObservation> {
         let (mut broker, mut owner, mut peer, id) = executor_with_live_replay("burst");
         for line in lines {
             send_line(&mut peer, line).await;
@@ -4995,20 +4975,44 @@ mod tests {
         executor_inputs(&mut broker, &mut owner).await
     }
 
+    fn decode_observation(line: &str) -> Option<ProcessObservation> {
+        match serde_json::from_str::<BusFrame>(line).ok()? {
+            BusFrame::Observation { observation, .. } => Some(observation),
+            _ => None,
+        }
+    }
+
+    async fn recv_observation(owner: &mut MockPlugin) -> ProcessObservation {
+        loop {
+            let line = recv_line(owner).await.expect("executor connection open");
+            if let Some(observation) = decode_observation(&line) {
+                return observation;
+            }
+        }
+    }
+
     /// Peer input queued for the executor or already written to it, in order.
-    async fn executor_inputs(broker: &mut Broker, owner: &mut MockPlugin) -> Vec<PeerInput> {
+    async fn executor_inputs(
+        broker: &mut Broker,
+        owner: &mut MockPlugin,
+    ) -> Vec<ProcessObservation> {
         let replay = broker.executor.as_mut().unwrap().replay.as_mut().unwrap();
         let mut written = Vec::new();
         while let Ok(Some(line)) =
             tokio::time::timeout(Duration::from_millis(50), recv_line(owner)).await
         {
-            written.extend(PeerInput::decode(&line));
+            written.extend(decode_observation(&line));
         }
-        written.extend(replay.input.drain(..).map(|(_, _, input)| input));
+        written.extend(
+            replay
+                .input
+                .drain(..)
+                .map(|(_, _, _, observation)| observation),
+        );
         written
     }
 
-    /// A burst read in one tick reaches the executor as one `PeerInput`
+    /// A burst read in one tick reaches the executor as one observation
     /// batch, in stdin order. The executor calls `invoke_from_plugin_batch`
     /// once per frame; owned_lua_executor's ingress mode checks that side.
     #[tokio::test]
@@ -5016,14 +5020,25 @@ mod tests {
         let lines = ["line-0", "line-1", "line-2", "line-3", "line-4"];
         let inputs = peer_inputs_after_one_tick(&lines).await;
         assert_eq!(inputs.len(), 1, "one tick, one batch");
-        assert_eq!(inputs[0].source, pn("burst"));
-        assert_eq!(inputs[0].lines, lines);
+        assert_eq!(
+            inputs[0],
+            ProcessObservation::Stdout {
+                peer: pn("burst"),
+                lines: lines.map(str::to_owned).into()
+            }
+        );
     }
 
     #[tokio::test]
     async fn single_line_reaches_the_executor_as_one_element_batch() {
         let inputs = peer_inputs_after_one_tick(&["alone"]).await;
         assert_eq!(inputs.len(), 1);
-        assert_eq!(inputs[0].lines, ["alone"]);
+        assert_eq!(
+            inputs[0],
+            ProcessObservation::Stdout {
+                peer: pn("burst"),
+                lines: vec!["alone".into()]
+            }
+        );
     }
 }

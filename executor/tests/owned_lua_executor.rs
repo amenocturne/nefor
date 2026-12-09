@@ -225,6 +225,7 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                     timeout(TEST_LIMIT, controlled_endpoint("owned-child-eof", "disconnected")).await.unwrap();
                     println!("ok: publish positions, writer progress and uncertain publish");
                 }
+                Some("process-observation") => timeout(TEST_LIMIT, real_process_observation()).await.unwrap(),
                 Some("large-seed") => large_seed_witness().await,
                 Some("owned-config-child") => config_child().await,
                 Some("owned-config-peer") => {
@@ -418,35 +419,39 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                 .to_string(),
             expected_cwd
         );
-        let init = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/owned_lua_executor/config")
-            .join(if mode.starts_with("delivery-") {
-                "delivery.lua"
-            } else if mode.starts_with("subscription-") {
-                "live_subscription.lua"
-            } else if mode.starts_with("shutdown-") {
-                "shutdown.lua"
-            } else if mode == "drain-action-reopen" {
-                "drain_reopen.lua"
-            } else if mode.starts_with("drain-action-") {
-                "drain_action.lua"
-            } else if mode == "actor-turn" {
-                "actor_turn.lua"
-            } else if mode == "ingress" {
-                "ingress.lua"
-            } else if mode == "membership" {
-                "membership.lua"
-            } else if mode == "cascade" {
-                "cascade.lua"
-            } else if mode == "timer-flood" {
-                "timer_flood.lua"
-            } else if mode == "peer-flood" {
-                "peer_flood.lua"
-            } else if mode == "mag-exit" {
-                "mag_exit.lua"
-            } else {
-                "init.lua"
-            });
+        let init = if mode == "process-observation" {
+            dir.join("init.lua")
+        } else {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/owned_lua_executor/config")
+                .join(if mode.starts_with("delivery-") {
+                    "delivery.lua"
+                } else if mode.starts_with("subscription-") {
+                    "live_subscription.lua"
+                } else if mode.starts_with("shutdown-") {
+                    "shutdown.lua"
+                } else if mode == "drain-action-reopen" {
+                    "drain_reopen.lua"
+                } else if mode.starts_with("drain-action-") {
+                    "drain_action.lua"
+                } else if mode == "actor-turn" {
+                    "actor_turn.lua"
+                } else if mode == "ingress" {
+                    "ingress.lua"
+                } else if mode == "membership" {
+                    "membership.lua"
+                } else if mode == "cascade" {
+                    "cascade.lua"
+                } else if mode == "timer-flood" {
+                    "timer_flood.lua"
+                } else if mode == "peer-flood" {
+                    "peer_flood.lua"
+                } else if mode == "mag-exit" {
+                    "mag_exit.lua"
+                } else {
+                    "init.lua"
+                })
+        };
         let (reader, writer) = protocol_pipes();
         let run = |reader: BoxedReader, writer: BoxedWriter| {
             executor::run_config(
@@ -590,6 +595,60 @@ Some("owned-child-stalled") => std::future::pending::<()>().await,
                 ..
             })
         ));
+    }
+
+    async fn real_process_observation() {
+        let shared = Arc::new(Mutex::new(BrokerShared::new()));
+        let broker = Broker::new_detached(Arc::clone(&shared));
+        let shutdown = broker.shutdown_handle();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("init.lua"), r#"
+local _, dir = table.unpack(nefor.runtime.argv)
+local dispatched, subscribed
+function dispatch(log)
+    dispatched = log[#log].payload
+end
+nefor.bus.on_entry(function(row) subscribed = row.payload end)
+function invoke_from_plugin(peer, line)
+    assert(peer == 'witness' and line == 'last result')
+    nefor.engine.send(line)
+end
+function on_process_observation(observation)
+    assert(observation.kind == 'exit' and observation.peer == 'witness')
+    assert(observation.outcome.kind == 'exit_code' and observation.outcome.code == 19)
+    assert(dispatched == 'last result', 'dispatch did not see the result before exit')
+    assert(subscribed == 'last result', 'subscriber did not fold the result before exit')
+    assert(assert(io.open(dir .. '/observation-done', 'w')):close())
+end
+nefor.plugins.spawn({name = 'witness', command = {'/bin/sh', '-c', [[echo 'last result'; exit 19]]}})
+"#).unwrap();
+        let run = broker.run_with_config_boot(
+            name("config-lua"),
+            delivery_config(dir.path(), "process-observation"),
+            vec![],
+        );
+        tokio::pin!(run);
+        tokio::select! {
+            end = &mut run => panic!("broker stopped before the exit callback: {end:?}"),
+            () = wait_for_marker(dir.path(), "observation-done") => {}
+        }
+        {
+            let state = shared.lock().unwrap();
+            assert_eq!(state.event_log.len(), 1);
+            assert_eq!(state.event_log[0].payload, "last result");
+        }
+        let (end, ()) = tokio::join!(&mut run, shutdown.shutdown(1000));
+        assert!(matches!(
+            end.unwrap(),
+            BrokerStopReason::ExecutorEnded(ExecutorRunOutcome {
+                outcome: Some(ExitOutcome::CleanExit),
+                forced: false,
+                ..
+            })
+        ));
+        println!(
+            "ok: real final stdout published and dispatched before observed exit; no live fact row"
+        );
     }
 
     async fn real_mag_exit() {

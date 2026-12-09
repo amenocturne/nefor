@@ -951,7 +951,7 @@ async fn drive(
                     }
                     if let Ok(frame) = serde_json::from_str::<BusFrame>(&line) {
                         match frame {
-                            BusFrame::Entry { .. } => {
+                            BusFrame::Entry { .. } | BusFrame::Observation { .. } => {
                                 if deliveries.send(line).is_err() { break StdioEnd::DeliveryClosed; }
                             }
                             _ => {
