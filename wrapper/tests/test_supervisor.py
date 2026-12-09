@@ -54,6 +54,11 @@ def mock_engine(argv):
         pid_file.write_text(str(os.getpid()))
         pid_file.rename(data / 'engine.pid')
     case = (data / 'case').read_text()
+    if case == 'pending':
+        # A first-launch install: the engine has not opened the channel yet.
+        (data / 'socket-closed').touch()
+        signal.pause()
+        raise AssertionError('mock engine woke without a hard stop')
     if case == 'early':
         wait_file(data / 'attach')
     with socket.socket(socket.AF_UNIX) as peer:
@@ -147,6 +152,12 @@ def run_case(binary, root, case):
             proc.send_signal(signal.SIGINT)
             (data / 'check-one').touch()
             expected = 130
+        elif case == 'pending':
+            # Ctrl-C before the TUI is up reaches the wrapper, not a TUI in
+            # raw mode; it stops the engine instead of being swallowed.
+            wait_file(data / 'socket-closed')
+            proc.send_signal(signal.SIGINT)
+            expected = 143
         else:
             wait_file(data / 'socket-closed')
             assert proc.poll() is None
@@ -159,9 +170,11 @@ def run_case(binary, root, case):
         out, err = proc.communicate(timeout=WAIT)
         assert proc.returncode == expected, (case, proc.returncode, out, err)
         assert (data / 'replaced').exists() == (case == 'switch')
-        assert (data / 'terminal-closed').exists() == (not cli)
-        if expected in (17, 137, 143):
+        assert (data / 'terminal-closed').exists() == (not cli and case != 'pending')
+        if expected in (17, 137, 143) and case != 'pending':
             assert b'engine exited with' in err and b'nefor.log' in err, err
+        if case == 'pending':
+            assert b'engine exited with' not in err, err
     finally:
         if proc.poll() is None:
             pid_path = data / 'engine.pid'
@@ -185,5 +198,5 @@ if __name__ == '__main__':
         Path('tmp').mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir='tmp') as tmp:
             root = Path(tmp).resolve()
-            for case in ('early', 'attached', 'switch', 'failed', 'signal', 'eof'):
+            for case in ('early', 'attached', 'switch', 'failed', 'signal', 'eof', 'pending'):
                 run_case(binary, root / case, case)

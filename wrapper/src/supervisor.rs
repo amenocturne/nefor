@@ -233,20 +233,39 @@ async fn run_engines(
         let mut engine = command.spawn().context("launching private engine")?;
         let mut stopping = false;
         let (status, channel_result) = {
+            // The CLI hands SIGINT to its config as a stop intent. With a
+            // terminal frontend, a running TUI reads Ctrl-C as a key in raw
+            // mode, so a SIGINT here comes before the TUI is up (for example
+            // during a first-launch install) and stops the engine like SIGTERM.
+            let cli = matches!(frontend, Frontend::Cli);
+            let (cli_signal, terminal_signal) = if cli {
+                (Some(&mut *interrupt), None)
+            } else {
+                (None, Some(&mut *interrupt))
+            };
             let connection = async {
-                if matches!(frontend, Frontend::Cli) {
-                    cli_interrupt(&listener, interrupt).await
-                } else {
-                    relay_terminal(&listener, frontend, &mut next).await
+                match cli_signal {
+                    Some(signal) => cli_interrupt(&listener, signal).await,
+                    None => relay_terminal(&listener, frontend, &mut next).await,
                 }
             };
             tokio::pin!(connection);
             let mut channel_result = None;
+            let mut terminal_signal = terminal_signal;
             let status = loop {
                 tokio::select! {
                     biased;
                     status = engine.wait() => break status.context("waiting for private engine")?,
                     _ = terminate.recv(), if !stopping => {
+                        terminate_engine(&engine)?;
+                        stopping = true;
+                    },
+                    Some(_) = async {
+                        match terminal_signal.as_mut() {
+                            Some(signal) => signal.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    }, if !stopping => {
                         terminate_engine(&engine)?;
                         stopping = true;
                     },
