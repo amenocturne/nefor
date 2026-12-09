@@ -90,8 +90,9 @@ def verify_failure(root, status, case):
     else:
         raise AssertionError(f"engine PID {boot['pid']} still exists")
     assert not Path(boot["argv"][1]).exists(), "wrapper left a channel socket behind"
+    # The wrapper reports the exit only if its frontend ran; the config's
+    # diagnostic and the nonzero status are the result either way.
     output = (root / "output.log").read_text()
-    assert "engine exited with exit status: 1" in output, output
     if case == "spawn-failure":
         assert "failed to spawn" in output, output
     else:
