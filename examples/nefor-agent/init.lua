@@ -379,14 +379,7 @@ local MAG_MODULE_ROOTS = {}
 for i, root in ipairs(mag_module_roots) do MAG_MODULE_ROOTS[i] = root.path end
 local MAG_PROJECT_BUILD = { cache_dir = nefor.fs.data_root() .. "/mag/cache" }
 local mag_authoring = {
-  reasoner_intro = [[# Reasoner mental model
-
-A reasoner has the typed shape `Context -> Context`. Agents, deterministic
-commands, human decisions, and complete workflows can all be reasoners. A graph
-of reasoners is itself a reasoner: package a complicated subgraph behind typed
-inputs and outputs, bind it once, and compose it as a node in a larger graph. In
-Nefor, nodes can represent reasoners; MAG itself only manipulates values defined
-by libraries and knows neither concept.]],
+  reasoner_intro = require("config.prompts").fragment(EXAMPLE_ROOT, "reasoners"),
   guides = {
     {
       title = "MAG in Five Minutes",

@@ -1,4 +1,6 @@
--- Authored role prompts share the same source layout in checkouts and installs.
+-- The authored prompts in prompt-sources/, read the same way in checkouts and
+-- installs. Each role prompt is its own fragment followed by the shared one,
+-- with the context-size instruction inserted before its tools section.
 local policy = require("libs.model-context-policy")
 local M = {}
 
@@ -19,6 +21,9 @@ local function read_fragment(root, name)
   end
   return content
 end
+
+-- One fragment as written, such as the MAG authoring intro.
+M.fragment = read_fragment
 
 function M.load(root)
   local fragments = {}
