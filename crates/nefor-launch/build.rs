@@ -1,12 +1,6 @@
-//! Embed the version label and full build version. The label is e.g. `0.1.5`
-//! for a tagged build, `0.1.5-12-gabcdef` for a nightly between tags, or
-//! `0.1.5-12-gabcdef-dirty` for a build with uncommitted changes. The full
-//! version exposed by `nefor --version` also identifies the Git commit.
-//!
-//! Falls back to `CARGO_PKG_VERSION` when `git describe` fails (no git
-//! on the build machine, no tags reachable, building from a tarball
-//! without a `.git` directory). The fallback isn't a regression — it
-//! matches the prior `env!("CARGO_PKG_VERSION")` behaviour.
+//! Embed the build version from Git. Tagged builds use the release label;
+//! builds between tags include Git’s distance and abbreviated object ID.
+//! Use `CARGO_PKG_VERSION` when `git describe` fails.
 
 use std::process::Command;
 
@@ -42,7 +36,6 @@ fn main() {
         "cargo:rustc-env=NEFOR_PRIVATE_REVISION={}",
         commit.as_deref().unwrap_or("")
     );
-    // Keep labels that already identify this exact commit intact.
     let full_version = match commit {
         Some(commit) if version != commit && !version.ends_with(&format!("-g{commit}")) => {
             format!("{version} commit-g{commit}")
