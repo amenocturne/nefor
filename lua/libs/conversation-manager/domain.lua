@@ -4,9 +4,7 @@ local chat_text = require("nefor.chat_text")
 local history_path = require("nefor.history_path")
 local context_policy = require("libs.model-context-policy")
 
--- Within this domain, the fold is the sole transcript authority: events are
--- immutable facts, while lookup maps are derived indexes removed from the
--- neutral read model.
+-- Derive indexes from transcript facts so they are not a second source of conversation state.
 local terminal_conversation = { completed = true, interrupted = true, failed = true }
 local chunk_kinds = { text = true, reasoning = true, structured = true, native = true }
 local roles = { system = true, user = true, assistant = true, tool = true }

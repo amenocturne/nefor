@@ -11,8 +11,7 @@ local function read_artifact(path, limit)
   if type(path) ~= "string" or path == "" then
     return { status = "error", code = "no full-output file was retained" }
   end
-  -- Local inspector IO, like chat history. This is a disposable file view,
-  -- not another result message or a source used to reconstruct a run.
+  -- Read the artifact for display only; its contents are not input to replay.
   local file, err = io.open(path, "rb")
   if not file then return { status = "error", code = err } end
   local text, failure = file:read(limit and (limit + 1) or "*a")

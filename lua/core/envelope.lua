@@ -5,9 +5,6 @@ local M = {}
 
 local json = nefor.json
 
--- Lua 5.4 seeds math.random randomly for each state; reseeding from the
--- clock would only make ids minted in the same second collide.
-
 local id_seq = 0
 local id_counter = 0
 
@@ -28,6 +25,7 @@ function M.advance_id_past(id_string)
   end
 end
 
+-- Use the VM’s random seed so processes started in the same second do not share an ID sequence.
 function M.uuid_lite()
   id_seq = id_seq + 1
   return string.format(
@@ -82,11 +80,7 @@ local function emit_as(from, target, body, checked)
     end
     return
   end
-  -- target ~= nil → engine sends to one peer (one log entry).
-  -- target == nil → engine broadcasts to every ready peer (still ONE log
-  -- entry, with target=None on the broker side). Ship one entry; the
-  -- broker's targeted/broadcast distinction handles peer fan-out without
-  -- the actor.lua bus subscriber dispatching the same envelope N times.
+  -- Publish once so the composition can fan out the event without duplicating its log row.
   if checked then
     local sent, err = pcall(nefor.engine.send, payload, target)
     if not sent then return nil, err end
@@ -100,9 +94,7 @@ function M.emit_as(from, target, body)
   return emit_as(from, target, body, false)
 end
 
--- Admission is checked before publication by the engine. Checked callers own
--- encoding rejection as well: nil, error, "encoding" distinguishes it from a
--- typed engine admission error. Unchecked emission retains fail-fast encoding.
+-- A third return value of "encoding" separates JSON errors from engine admission errors.
 function M.checked_emit_as(from, target, body)
   return emit_as(from, target, body, true)
 end

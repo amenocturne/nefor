@@ -1,49 +1,5 @@
--- examples/nefor-agent/actor.lua — Lua-side actor runtime.
---
--- ## What this is
---
--- A minimal runtime for "Lua-resident plugins" — modules that participate
--- in the broadcast bus exactly like Rust subprocess plugins do. Each
--- registered actor exposes a `receive_msg(envelope)` function that the
--- runtime calls for every wire envelope on the bus. Actors emit by
--- calling their own `send_msg(...)` (purely side-effecting, plugin-
--- internal) which typically calls `nefor.engine.send(...)` to put a wire
--- envelope on the bus.
---
--- The runtime is intentionally tiny:
---
---   * `actor.install()` — enable subscriptions and synthesize shutdown.
---   * `actor.spawn(spec)` — register an actor (a table with `name` +
---     `receive_msg`).
---   * No subscription tables, no addressing, no targeted routing. Every
---     actor sees every envelope and filters in `receive_msg`.
---
--- ## Why plugin-as-data
---
--- Each module that wants to participate as an actor returns a table with
--- the actor shape:
---
---     return {
---       name        = "sessions",
---       receive_msg = function(entry, before_attachment) ... end,
---       send_msg    = function(internal) ... end,
---       -- + whatever helpers / public methods the module exposes
---     }
---
--- `init.lua` then calls `actor.spawn(sessions)` to register
--- it. `read_imported = true` selects the provenance-aware fold subscription.
--- Such an actor must handle imported rows as state, not as live effects.
---
--- Each actor subscribes separately. The bus reads the same ordered log
--- from index zero for a new subscriber, then follows the live tail.
--- An append during delivery is read in a later pass, not re-entrantly.
---
--- ## Anti-patterns (will silently degrade behaviour)
---
---   * An actor calling another actor's methods directly (synchronous
---     cross-module coupling). All inter-actor communication goes via
---     the bus.
---   * An actor declaring a subscription pattern. Filter in `receive_msg`.
+-- Register Lua actors and subprocess adapters so both can participate in the composition’s
+-- dispatch.
 
 local actor_protocol = require("nefor.actor_protocol")
 local ncp_protocol = require("nefor.ncp_protocol")
@@ -201,28 +157,7 @@ function M.install()
   M.installed = true
 end
 
--- Build an identity-passthrough actor spec for a Rust-binary plugin
--- that speaks the canonical wire shape directly (no translation).
---
--- Generic shape — shared by every plugin whose lua-side wrapper is
--- pure passthrough (mag-plugin,
--- and any future binary that needs no domain translation):
---
---   * `from_plugin`: re-emit every envelope onto the bus via
---     `nefor.engine.send`, defaulting `from` to `name` when missing.
---   * `to_plugin`: deliver to the binary via `nefor.engine.deliver`,
---     skipping self-emissions (`env.from == name`, so the binary
---     doesn't see its own bus echoes).
---   * `receive_msg`: no-op (the wrapper has no Lua-side state).
---
--- Plugin-specific compositors that need translation primitives or
--- orchestrator coupling build their own spec inline — this helper is
--- the right answer ONLY when the wrapper is genuinely identity
--- passthrough.
---
--- Args:
---   name    — bus identity for the wrapper actor. Required.
---   command — argv array used to spawn the binary. Required.
+-- Use this adapter when a subprocess already speaks the composition’s wire protocol.
 function M.identity_spec(name, command)
   if type(name) ~= "string" or name == "" then
     error("actor.identity_spec: name must be a non-empty string", 2)

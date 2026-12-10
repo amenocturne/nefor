@@ -1,42 +1,5 @@
--- lua/libs/compositors/provider.lua — engine-side actor for
--- OpenAI-compatible providers. Threads the openai-provider plugin
--- lib's translation primitives with conversation-manager projections and
--- example-agent-owned control-plane state.
---
--- The mock-plugin binary uses the same actor spec with a different
--- command. Both provider paths use request-scoped `<prefix>.completion.request`
--- and `<prefix>.completion.event` messages for completions.
---
--- Legacy provider events and chat controls are translated by the plugin
--- library; model output in the example agent uses the request-scoped wire above.
---
---   <prefix>.stream.delta / .end / .reasoning_* / session.stats → drop
---   <prefix>.stream.retry          → chat.toast
---   <prefix>.auth.status           → chat.auth.status (+ provider)
---   <prefix>.models.listed         → chat.models.listed (+ provider)
---   <prefix>.model.set_ack         → chat.model.set_ack (+ provider)
---   <prefix>.reasoning.set_ack     → chat.reasoning.set_ack (+ provider)
---   <prefix>.turn.error            → drop
---   <prefix>.turn.error {chat_id}  → <prefix>.chat.error
---   <prefix>.hello                 → forwarded + chat.model.set_ack when model is present
---   <prefix>.ready                 → drop (after auth.set injection)
---   <prefix>.goodbye               → drop
---
---   chat.input.submit              → drop (lib doesn't accept UI-shaped prompts)
---   chat.interrupt_all             → drop (single-chat cancel via chat.interrupt)
---   chat.interrupt                 → <prefix>.interrupt
---   chat.auth.set                  → <prefix>.auth.set (target match)
---   chat.login_requested           → <prefix>.login_requested
---   chat.logout_requested          → <prefix>.logout_requested
---   chat.model.list_requested      → <prefix>.models.list_requested
---   chat.model.set                 → <prefix>.model.set
---   chat.reasoning.set             → <prefix>.reasoning.set
---
--- Replay never reissues provider work. The compositor may fold its own durable,
--- provider-namespaced usage contributions while replay envelopes remain hidden
--- from the provider process. Live invocations carry only correlation and provider
--- options; this actor reads the manager-owned conversation view and delivers the
--- expanded native request directly to its process.
+-- Bind provider wire translation to the composition’s conversation state without coupling it to
+-- a specific provider process.
 
 local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")

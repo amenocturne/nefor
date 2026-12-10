@@ -284,14 +284,8 @@ local function delivery_phase(kind)
 end
 
 local function default_deliver_for(target, env, entry_target, encoded_cache)
-  -- Default to_plugin: deliver the envelope verbatim to `target`,
-  -- subject to:
-  --   * skip if env.from == target (don't echo a peer's emission back
-  --     to itself)
-  --   * skip if entry_target is set and != target (a `send(payload, X)`
-  --     was addressed at X; other peers shouldn't see it)
-  --   * skip if kind starts with "<peer>." and <peer> != target —
-  --     legacy peer-prefixed routing convention
+  -- Keep the original event intact on its way to peers; sender and target checks decide which
+  -- peers receive it.
   if env.from == target then return end
   if entry_target ~= nil and entry_target ~= target then return end
 
@@ -513,10 +507,7 @@ local function classify_inbound_payload(source, raw_payload)
   return { kind = "drop" }
 end
 
--- Hand a per-peer batch of decoded event envelopes to the wrapper's
--- `from_plugin(envs)` callback (single invocation), or the framework
--- default (per-envelope `send`). Matches the outbound `to_plugin(envs)`
--- shape from Phase A.
+-- Invoke the peer’s translator once per batch instead of once per event.
 local function deliver_event_batch_from(source, envs)
   if #envs == 0 then return end
 
@@ -535,9 +526,7 @@ local function deliver_event_batch_from(source, envs)
     return
   end
 
-  -- Default callback: publish each envelope verbatim onto the bus via
-  -- `send` (broadcast). Wrappers without an explicit `from_plugin`
-  -- behave as identity passthrough.
+  -- Without a translator, publish each incoming event verbatim.
   for _, env in ipairs(envs) do
     nefor.engine.send(encode({
       type = "event",

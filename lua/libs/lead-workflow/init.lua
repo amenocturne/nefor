@@ -1743,10 +1743,8 @@ local function new(opts, test_hooks)
   end
 
 
-  -- Invalidate file-based compile handshakes as one state transition. A firing
-  -- id removes only that invocation's load; nil clears every pending file load
-  -- at the session boundary. Once removed, both late mag.loaded and mag.error
-  -- are uncorrelated no-ops and cannot submit or settle the source again.
+  -- Drop pending correlations before a late compiler reply can launch a workflow after
+  -- cancellation.
   invalidate_pending_mag_loads = function(firing_id)
     local hit = false
     for load_id, pending in pairs(state.pending_mag_load) do
