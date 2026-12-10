@@ -572,71 +572,35 @@ local provider = require("libs.compositors.provider")
 local function selected_provider()
   return agentic_loop.model_snapshot().provider
 end
+-- What each provider kind runs: its binary, and the translator between its
+-- wire messages and the shared ones. mock-plugin speaks the openai-provider's
+-- wire protocol; its behaviour script builds on libs.mock-provider from this
+-- lua/ tree. chatgpt-provider takes no `--model`: it fetches its model list at
+-- runtime, and the person picks with `/model`. Its translator declares the
+-- provider's own tools to the gate.
+local function provider_argv(p, binary)
+  if p.kind == "mock" then
+    local script = p.mock_script:sub(1, 1) == "/" and p.mock_script or (EXAMPLE_ROOT .. "/" .. p.mock_script)
+    return { binary, "--script", script, "--lua-root", LUA_ROOT }
+  end
+  return require("config.provider-command")[p.kind](binary, p)
+end
 for _, p in ipairs(provider_settings) do
   provider_peers[p.name] = true
-  if p.kind == "mock" then
-    -- mock-plugin speaks the same wire protocol as the openai-provider
-    -- binary, so the same actor spec works — only the binary differs. The
-    -- script's behavior builds on libs.mock-provider from this lua/ tree.
-    local mock_script = p.mock_script:sub(1, 1) == "/" and p.mock_script
-      or (EXAMPLE_ROOT .. "/" .. p.mock_script)
-    local spec, err = provider.spawn_spec(
-      p.name,
-      {
-        executables["mock-plugin"],
-        "--script", mock_script,
-        "--lua-root", LUA_ROOT,
-      },
-      {
-        translator = require("openai-provider").translator,
-        selected_provider = selected_provider,
-        derive_transport_retry_notices = true,
-        own_history = true, import_opening = import_opening and resume_id,
-        project_skill_notice = project_skills,
-      }
-    )
-    if err then return stop_startup(err) end
-    provider_specs[#provider_specs + 1] = spec
-  elseif p.kind == "openai" then
-    local provider_command = require("config.provider-command").openai(
-      executables["openai-provider"], p)
-    local spec, err = provider.spawn_spec(
-      p.name,
-      provider_command,
-      {
-        translator = require("openai-provider").translator,
-        static_token = p.static_token,
-        selected_provider = selected_provider,
-        derive_transport_retry_notices = true,
-        own_history = true, import_opening = import_opening and resume_id,
-        project_skill_notice = project_skills,
-        request_additions = p.request_additions,
-        usage = p.usage,
-      }
-    )
-    if err then return stop_startup(err) end
-    provider_specs[#provider_specs + 1] = spec
-  elseif p.kind == "chatgpt" then
-    -- No `--model` flag: chatgpt-provider fetches its model list from
-    -- the backend at runtime; the user picks via `/model` in chat.
-    local provider_command = require("config.provider-command").chatgpt(
-      executables["chatgpt-provider"], p)
-    local spec, err = provider.spawn_spec(
-      p.name,
-      provider_command,
-      {
-        translator = require("chatgpt-provider").translator,
-        tool_gate = tool_settings.gate,
-        selected_provider = selected_provider,
-        derive_transport_retry_notices = true,
-        own_history = true, import_opening = import_opening and resume_id,
-        project_skill_notice = project_skills,
-        usage = p.usage,
-      }
-    )
-    if err then return stop_startup(err) end
-    provider_specs[#provider_specs + 1] = spec
-  end
+  local binary = provider_bins[p.kind]
+  local spec, err = provider.spawn_spec(p.name, provider_argv(p, executables[binary]), {
+    translator = require(p.kind == "chatgpt" and "chatgpt-provider" or "openai-provider").translator,
+    tool_gate = p.kind == "chatgpt" and tool_settings.gate or nil,
+    static_token = p.static_token,
+    selected_provider = selected_provider,
+    derive_transport_retry_notices = true,
+    own_history = true, import_opening = import_opening and resume_id,
+    project_skill_notice = project_skills,
+    request_additions = p.request_additions,
+    usage = p.usage,
+  })
+  if err then return stop_startup(err) end
+  provider_specs[#provider_specs + 1] = spec
 end
 
 -- mag: the MAG actor-kernel runtime — the only execution path; every
