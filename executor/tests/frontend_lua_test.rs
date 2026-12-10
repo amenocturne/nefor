@@ -47,6 +47,7 @@ macro_rules! frontend_lua_tests {
 
 frontend_lua_tests! {
     actor => "actor_test.lua",
+    chat_reducer => "chat_reducer_test.lua",
     cold_open => "cold_open_test.lua",
     connector => "connector_test.lua",
     example => "example_test.lua",
@@ -73,6 +74,7 @@ fn every_frontend_lua_file_has_a_test() {
         files,
         [
             "actor_test.lua",
+            "chat_reducer_test.lua",
             "cold_open_test.lua",
             "connector_test.lua",
             "example_test.lua",

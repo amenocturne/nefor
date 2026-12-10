@@ -1,0 +1,155 @@
+local root = assert(arg[1])
+package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
+local now = 0
+nefor = { json = { mark_array = function(value) return value end },
+  engine = { now = function() return ('2026-01-01T00:00:00.%03dZ'):format(now) end } }
+local history = require('libs.chat.history')
+history.load = function() return {} end
+history.persist = function() end
+local model = require('frontend.model')
+local sessions = require('nefor.session_protocol')
+local chat = require('nefor.chat_protocol')
+local conversation = require('nefor.conversation_protocol')
+local restore = require('chat.restore_contract')
+local warning = require('libs.chat.exit_controls').WARNING_TEXT
+
+local function surface(opening)
+  local spec = model.new({ local_options = {} }, opening)
+  local state = spec.initial_state
+  local function event(message, source)
+    local effects
+    if source then message._event_source = source end
+    state, effects = spec.update(state, message, not source)
+    return state, effects
+  end
+  return event, function() return state end, function() return spec.view(state) end
+end
+
+local function contains(widget, text)
+  if type(widget.content) == 'string' and widget.content:find(text, 1, true) then return true end
+  if widget.child and contains(widget.child, text) then return true end
+  for _, child in ipairs(widget.children or {}) do
+    if contains(child, text) then return true end
+  end
+  return false
+end
+
+local function slash_compact_settles_pending_entry_when_the_loop_refuses_it()
+  local event, current = surface()
+  event(sessions.session_start { session_id = 'active', producer_id = 'recorder' }, 'sessions')
+  local function compact()
+    local state, effects = event { kind = 'input.submit', value = '/compact' }
+    local body = assert(effects[1].body)
+    assert(#effects == 1 and body.kind == chat.compaction_requested.kind and body.trigger == 'manual')
+    local entry = state.entries[#state.entries]
+    assert(entry.kind == 'compaction' and entry.status == 'pending' and entry.submission_id == body.submission_id)
+    return entry
+  end
+  local function refuse(id, reason)
+    local state, effects = event(chat.compaction_failed { submission_id = id, message = reason, trigger = 'manual' }, 'engine')
+    assert(#effects == 0)
+    return state
+  end
+  local first = compact()
+  local second = compact()
+  assert(first.submission_id ~= second.submission_id)
+  local before = current()
+  assert(refuse('other-request', 'nothing to compact') == before)
+  local after = refuse(second.submission_id, 'already in progress')
+  assert(after.entries[1] == first and after.entries[2].status == 'failed')
+  assert(after.entries[2].display_summary == 'already in progress')
+  local settled = refuse(first.submission_id, 'nothing to compact')
+  assert(#settled.entries == 2 and settled.entries[1].status == 'failed')
+  assert(settled.entries[1].display_summary == 'nothing to compact' and settled.entries[2] == after.entries[2])
+end
+
+local function reopened_pending_compaction_without_terminal_is_not_in_progress()
+  local event = surface()
+  local opening = sessions.session_start { session_id = 'saved', producer_id = 'recorder', from_resume = true,
+    request_id = 'request', resume_id = 'import' }
+  event(opening, 'sessions')
+  local identity = restore.identity(opening)
+  local store = require('libs.conversation-manager').new()
+  local function record(fact)
+    fact.conversation_id = 'lead'
+    local folded, failure, _, recorded = store:append(fact)
+    assert(folded, failure and failure.code)
+    local state, effects = event(conversation.fact_recorded { event = recorded, session_id = 'saved', _restore = identity },
+      'conversation-manager')
+    assert(#state.entries == 0 and #effects == 0)
+  end
+  record { kind = 'created', event_id = 'created', provenance = { surface = 'lead' } }
+  record { kind = 'active_selected', event_id = 'selected' }
+  record { kind = 'context_compaction_requested', event_id = 'requested', request_id = 'old-compact',
+    trigger = 'manual', provider = 'mock', model = 'mock-model', epoch_id = 'created',
+    history_id = {}, history_cutoff = 0, context_watermark = 2 }
+  event(chat.compaction_failed { submission_id = 'old-compact', message = 'nothing to compact', _restore = identity }, 'engine')
+  local state, effects = event(sessions.resume_ended(identity), 'sessions')
+  assert(#effects == 0 and not state.resume_loading and #state.entries == 1)
+  local entry = state.entries[1]
+  assert(entry.kind == 'compaction' and entry.status == 'interrupted' and entry.request_id == 'old-compact')
+  assert(not (entry.display_summary or ''):find('nothing to compact', 1, true))
+end
+
+local function superseded_resume_events_cannot_mutate_acknowledged_replacement()
+  local event, current, view = surface()
+  local opening = sessions.session_start { session_id = 'resume-a', producer_id = 'old', from_resume = true,
+    request_id = 'request-a', resume_id = 'import-a' }
+  assert(event(opening, 'sessions').resume_loading)
+  event(sessions.resume_ended(restore.identity(opening)), 'sessions')
+  local _, effects = event { kind = 'input.submit', value = '/new' }
+  local new = assert(effects[1].body.next_session)
+  event(sessions.session_end { session_id = 'resume-a', producer_id = 'old' }, 'sessions')
+  event(sessions.session_start { session_id = 'session-b', producer_id = 'new', request_id = new.request_id }, 'sessions')
+  event(conversation.active_changed { session_id = 'session-b', conversation_id = 'conversation-b' }, 'conversation-manager')
+  local function delta(sid, cid, text)
+    return conversation.projection_delta { session_id = sid, conversation_id = cid, change = {
+      kind = 'message_completed', message = { id = cid, role = 'user', text = text },
+    } }
+  end
+  event(delta('session-b', 'conversation-b', 'replacement transcript'), 'conversation-manager')
+  local before = current()
+  assert(before.session_id == 'session-b' and before.conversation_id == 'conversation-b' and #before.entries == 1)
+  assert(before.entries[1].text == 'replacement transcript' and before.current_context_tokens == nil)
+  local function stale(message, source)
+    local state, sent = event(message, source)
+    assert(state == before and #sent == 0, message.kind)
+  end
+  stale(conversation.active_changed { session_id = 'resume-a', conversation_id = 'conversation-a' }, 'conversation-manager')
+  stale(delta('resume-a', 'conversation-a', 'STALE REPLAY A'), 'conversation-manager')
+  stale(sessions.resume_ended(restore.identity(opening)), 'sessions')
+  local failure = sessions.transition_failed(restore.identity(opening))
+  failure.operation, failure.message = 'resume', 'stale failure'
+  stale(failure, 'sessions')
+  local screen = view()
+  assert(contains(screen, 'replacement transcript') and not contains(screen, 'STALE REPLAY A'))
+  assert(not contains(screen, 'loading session') and not contains(screen, 'stale failure'))
+  assert(not before.replay_mode and not before.resume_loading and not before.resume_opening)
+end
+
+local function double_ctrl_c_exits_consistently_across_chat_contexts()
+  local contexts = {
+    idle = function() end,
+    active = function(event) assert(event { kind = 'input.submit', value = 'working' }.pending) end,
+    focused_input = function(event) assert(event { kind = 'input.change', value = 'draft' }.input_value == 'draft') end,
+    popup = function(event) assert(event { kind = 'input.submit', value = '/help' }.popup.variant == 'help') end,
+  }
+  for name, setup in pairs(contexts) do
+    local event, _, view = surface()
+    event(sessions.session_start { session_id = 'active', producer_id = 'recorder' }, 'sessions')
+    setup(event)
+    now = 0
+    local state, effects = event { kind = 'key.ctrl_c' }
+    assert(#effects == 1 and effects[1].kind == 'dispatch_after', name)
+    now = 250
+    assert(state.exit_token and contains(view(), warning), name)
+    state, effects = event { kind = 'key.ctrl_c' }
+    assert(#effects == 2 and effects[1].kind == 'send_to' and effects[1].body.kind == chat.interrupt_all.kind
+      and effects[2].kind == 'exit' and not state.exit_token, name)
+  end
+end
+
+slash_compact_settles_pending_entry_when_the_loop_refuses_it()
+reopened_pending_compaction_without_terminal_is_not_in_progress()
+superseded_resume_events_cannot_mutate_acknowledged_replacement()
+double_ctrl_c_exits_consistently_across_chat_contexts()
