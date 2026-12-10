@@ -1065,8 +1065,8 @@ end
 local frontend
 if tui_channel then
   local opening_id = startup.session_id
-  local opening = startup_request_id and {
-    operation = opening_id and "resume" or "new", session_id = opening_id, request_id = startup_request_id,
+  local opening = replacement_request_id and {
+    operation = opening_id and "resume" or "new", session_id = opening_id, request_id = replacement_request_id,
   } or nil
   frontend = require("frontend.example_agent").new {
     model = require("frontend.model").new(cfg, opening),

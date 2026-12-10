@@ -35,6 +35,7 @@ function M.new(options)
   local imported_count, deferred = 0, {}
   local prepared
   local opening, active, stopped, retiring, flush, closed, deliver_local, terminal_failure, rejected_startup
+  local opening_visible
 
   local terminal_receipt
   local function retire_terminal_receipt()
@@ -127,6 +128,7 @@ function M.new(options)
       -- The shared example agent reports acquisition failures before any session
       -- exists. A private endpoint is not a registered NCP peer.
       if kind == chat.popup.kind and from == "startup" and entry.target == screen then
+        opening_visible = true
         deliver(entry)
       elseif stopped then
         return
@@ -137,6 +139,7 @@ function M.new(options)
           if not replay.same_opening(expected, body) then return end
           opening = msg.decoded
         elseif expected.session_id == nil and expected.resume_id == nil and imported_count == 0 then
+          opening_visible = true
           deliver(entry)
           ready(body, deliver)
         end
@@ -144,6 +147,7 @@ function M.new(options)
         if control ~= kind or not opening or not replay.retires_opening(opening.body, body) then return end
         local ok, err
         if prepared and body.replayed == imported_count and body.replayed == prepared.count then
+          opening_visible = true
           ok, err = batch(prepared.events)
         else
           err = "resume_done does not cover the prepared and imported prefix"
@@ -182,6 +186,7 @@ function M.new(options)
           imported_count, prepared, opening, deferred, stopped = 0, nil, nil, {}, true
           rejected_startup = { session_id = body.session_id, producer_id = producer,
             request_id = body.request_id, resume_id = body.resume_id }
+          opening_visible = true
           local ok, err = project { from = "frontend", body = {
             kind = outcomes.startup_rejected, attempt = rejected_startup, operation = body.operation,
             message = body.message,
@@ -235,10 +240,18 @@ function M.new(options)
     end
   end
 
+  local model = assert(options.model)
+  local view = model.view
+  -- On handoff the old view stays visible until this engine has a session
+  -- (or a rejection to show). A boot-default view would look like /new had
+  -- finished while the reducer would still reject submits.
+  model.view = function(state)
+    if opening_visible then return view(state) end
+  end
   local frontend_options = {
     channel = assert(options.channel),
     fold = fold, display = projections,
-    model = assert(options.model), open_link = options.open_link,
+    model = model, open_link = options.open_link,
     new_id = envelope.uuid_lite,
     on_flushed = function(receive)
       nefor.bus.on_event(session.flush_done.kind, function(entry)

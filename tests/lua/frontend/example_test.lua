@@ -3,6 +3,7 @@ package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .
 
 local payloads, outputs, bus, shutdowns, errors = {}, {}, {}, {}, {}
 local fold, on_flush, on_stdout, on_timeout, connector_exit, write_error
+local views
 local function encode(value)
   payloads[#payloads + 1] = value
   return tostring(#payloads)
@@ -26,7 +27,12 @@ nefor = {
     return function(line)
       if write_error then return nil, 'broken pipe' end
       local frame = decode(line:sub(1, -2))
-      if frame.next_session then outputs[#outputs + 1] = frame else assert(frame.kind == 'view') end
+      if frame.next_session then
+        outputs[#outputs + 1] = frame
+      else
+        assert(frame.kind == 'view')
+        views[#views + 1] = frame.root
+      end
       return true
     end
   end },
@@ -42,7 +48,7 @@ local preflights = {}
 local validate = function() end
 local function install(expected, replacement, current_id)
   on_timeout, write_error = nil, nil
-  outputs, bus, shutdowns, errors, preflights = {}, {}, {}, {}, {}
+  outputs, bus, shutdowns, errors, preflights, views = {}, {}, {}, {}, {}, {}
   local frontend = example.new {
     model = {
       initial_state = false,
@@ -99,6 +105,7 @@ local function resume_start()
 end
 
 local prepare = install(expected)
+assert(#views == 0)
 prepare({row(chat.error_appended { message = 'old raw event' }, 'engine'), row(chat.interrupt_all {}, 'nefor-tui')},
   { type = 'event', from = 'sessions', ts = 'stamp', body = sessions.session_start {
     session_id = 'current', producer_id = 'recorder', request_id = 'switch', resume_id = 'resume', from_resume = true } },
@@ -127,10 +134,12 @@ event(wrong_done, 'sessions')
 event(done, 'sessions', { target = 'nefor-tui' })
 event(done, 'impostor')
 assert(#outputs == 0)
+assert(#views == 0)
 event(conversation.projection_delta { session_id = 'other-session' }, 'conversation-manager')
 event(done, 'sessions')
 assert(#outputs == 3 and outputs[1].body.kind == sessions.session_start.kind
   and outputs[2].body.kind == sessions.resume_ended.kind and outputs[3].body.message == 'deferred')
+assert(#views == 1 and views[1].content == 'true')
 assert(#bus == 0)
 
 event(graph.run_started {}, 'mag')
