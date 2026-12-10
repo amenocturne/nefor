@@ -7,9 +7,11 @@ use serde_json::{Map, Value};
 use crate::newtypes::{PluginName, Timestamp};
 use crate::system::SystemBody;
 
+/// Discriminator for interpreting an envelope’s `body`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageKind {
+    /// Body must be a recognized [`SystemBody`].
     System,
     /// Body is plugin-authored; opaque to the engine.
     Event,
@@ -126,9 +128,7 @@ fn encode_body(body: &Body) -> Value {
 }
 
 fn encode_envelope(env: &Envelope) -> Value {
-    // Canonical key order: type, from, ts, body — matches the §3 listing
-    // order. serde_json preserves insertion order for Map, so downstream
-    // golden tests see a stable shape.
+    // Insert in wire order for consumers that compare serialized lines.
     let mut obj = Map::with_capacity(4);
     obj.insert(
         String::from("type"),

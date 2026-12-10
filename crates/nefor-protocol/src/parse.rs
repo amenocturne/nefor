@@ -109,7 +109,9 @@ pub enum InvalidReadyReason {
 /// [`ParseError::InvalidReadyBody`] / [`InvalidReadyReason`] instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemBodyKind {
+    /// A malformed handshake acknowledgment.
     ReadyOk,
+    /// A malformed protocol error report.
     Error,
 }
 

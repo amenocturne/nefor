@@ -20,6 +20,7 @@ pub enum SystemBody {
     ReadyOk,
     /// Reports a protocol error to one plugin.
     Error {
+        /// Machine-readable cause, independent of the explanation text.
         code: ErrorCode,
         /// Human-readable explanation.
         message: String,
@@ -29,6 +30,7 @@ pub enum SystemBody {
     },
 }
 
+/// Stable codes for NCP protocol errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
