@@ -478,7 +478,6 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
     assert_eq!(captured.len(), if local_history { 4 } else { 2 });
     let (baseline, reconstructed) = (&captured[0], &captured[1]);
 
-    // Compare the received UTF-8 body directly, before decoding any JSON.
     assert_eq!(baseline.as_bytes(), reconstructed.as_bytes(), "wire parity, compatible={compatible}:\nbaseline: {baseline}\nreconstructed: {reconstructed}");
     let request: Value = serde_json::from_str(baseline).expect("Responses request");
     let user = |text| json!({"type":"message", "role":"user", "content":[{"type":"input_text", "text":text}]});

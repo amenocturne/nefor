@@ -6837,7 +6837,6 @@ fn assert_linked_image_effects(
         e["body"]["id"] == request["id"] && e["body"]["output"] == *media
     });
     assert_eq!(source["caller"], events[request_i]["from"]);
-    // Select all replies with this ID, including any competing gate relay.
     let (receipt_i, receipt) = one("tool.result", &|e| e["body"]["id"] == *cap);
     assert_eq!(events[receipt_i]["from"], "basic-tools");
     assert_eq!(receipt["name"], "read_image");

@@ -1,14 +1,5 @@
-//! A single plugin connection: read loop, write queue.
-//!
-//! Post-Slice-2-I3 the broker is protocol-agnostic: it shuttles raw lines
-//! in both directions without parsing the NCP envelope. The reader task
-//! reads one newline-delimited UTF-8 string at a time (capped at
-//! [`MAX_LINE_BYTES`]) and hands the raw line to the broker. The writer
-//! task writes whatever bytes the broker queues onto the wire.
-//!
-//! Framing-level errors (line exceeds the 16 MiB bound, non-UTF-8 bytes,
-//! or transport IO error) end the reader; the broker decides whether to
-//! tear the connection down via the exit watcher or reader-closed signal.
+//! A plugin connection carries opaque lines. The composition, not the broker,
+//! interprets NCP envelopes.
 
 use std::collections::VecDeque;
 use std::pin::Pin;

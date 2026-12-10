@@ -418,12 +418,8 @@ fn jsonl_keeps_control_and_provider_traffic() {
 
 #[test]
 fn inbound_outbound_cycle_lands_in_jsonl() {
-    // Engine-side persistence is gone: libs.sessions is the sole
-    // writer. Drive a realistic inbound→broadcast cycle through the
-    // persistence hook and assert the jsonl mirrors what the broker
-    // would feed it. The shape is the same `{ts, origin, target?,
-    // payload}` row the engine used to write, so chat.lua's session
-    // picker keeps working unchanged.
+    // Drive an inbound broadcast through the session persistence hook so the
+    // fixture exercises the Lua writer rather than writing rows directly.
     let tempdir = tempfile::tempdir().expect("tempdir");
     let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
 
@@ -723,7 +719,6 @@ fn resume_to_existing_session_appends_in_order() {
 
     let body = std::fs::read_to_string(&target_path).expect("read target");
     let lines: Vec<&str> = body.lines().collect();
-    // header + first + second.
     assert!(lines.len() >= 3, "expected ≥3 lines, got {body}");
     let last = lines[lines.len() - 1];
     let prior = lines[lines.len() - 2];
@@ -836,7 +831,6 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     log_tbl.set("debug", no_op)?;
     nefor.set("log", log_tbl)?;
 
-    // bus.on_event — stubbed; recorder tests drive inputs explicitly.
     let bus_tbl = lua.create_table()?;
     let on_event = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
     bus_tbl.set("on_event", on_event)?;
