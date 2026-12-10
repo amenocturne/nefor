@@ -2,7 +2,7 @@ local Broker = require("compaction-broker")
 local emitted, completions, results = {}, {}, {}
 local live = true
 local broker = Broker.new({ scope = "test/run", emit = function(b) emitted[#emitted+1] = b end,
-  live = function() return live end, complete = function(_, c) if c then completions[#completions+1] = c end end })
+  live = function() return live end, resume = function(_, _, continue) local c = continue(); if c then completions[#completions+1] = c end end })
 local facet = broker.facet("actor")
 local function done(r) results[#results+1] = r; return {status="ok"} end
 local function fact(id, seq) return {kind="conversation.fact.recorded", event={event_id=id, conversation_id="c", sequence=seq}} end
@@ -65,7 +65,7 @@ terminal.event.request_id=interrupted.id;broker.event("conversation-manager",ter
 -- A rejection is not a shortcut around the remaining canonical write ACKs.
 local isolated_results, isolated_emits = {}, {}
 local isolated = Broker.new({scope="another-generation",emit=function(b) isolated_emits[#isolated_emits+1]=b end,
-  live=function() return true end,complete=function() end})
+  live=function() return true end,resume=function(_, _, continue) continue() end})
 local f = isolated.facet("worker")
 local function result(r) isolated_results[#isolated_results+1]=r end
 isolated.emit({event_id="first",conversation_id="c"})

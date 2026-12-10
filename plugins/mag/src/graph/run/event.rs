@@ -83,12 +83,13 @@ impl Output {
     }
 }
 
-/// A node's answer. With a firing id it answers that firing; without one it
-/// closes the node's oldest open firing when it carries a status or outputs.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// A node's answer to one firing: its whole output and its status. The host
+/// names the firing; a done without one, or naming a firing that is no longer
+/// open, routes nothing.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Done {
     pub(crate) firing_id: Option<String>,
-    pub(crate) status: Option<Status>,
+    pub(crate) status: Status,
     pub(crate) outputs: Vec<Output>,
 }
 

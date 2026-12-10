@@ -276,6 +276,7 @@ local function construct(id, params, emit, deps, full_turn, prompt_only)
   return boundary.construct(id, provider_params, emit, {
     conversation = deps.conversation,
     compaction = deps.compaction,
+    within_firing = deps.within_firing,
     diagnostic = deps.diagnostic,
     name = "structured-output",
     full_turn = full_turn,

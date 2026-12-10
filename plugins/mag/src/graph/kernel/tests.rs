@@ -116,7 +116,7 @@ impl WorkHost for FakeWork {
         self.record(&format!("resume:{id}:{message}"));
         answers.push(Done {
             firing_id: Some(firing_id.to_owned()),
-            status: Some(Status::Ok),
+            status: Status::Ok,
             outputs: Vec::new(),
         });
     }
@@ -170,10 +170,10 @@ impl WorkRun for FakeWork {
                 node: actor.clone(),
                 done: Done {
                     firing_id: Some(firing_id.clone()),
-                    status: Some(Status::Failed {
+                    status: Status::Failed {
                         failure: Some("interrupted".into()),
                         value: Some(json!({"error": failure})),
-                    }),
+                    },
                     outputs: Vec::new(),
                 },
             });
@@ -208,7 +208,7 @@ impl WorkRun for FakeWork {
                 node: actor,
                 done: Done {
                     firing_id: Some(firing_id),
-                    status: Some(Status::Ok),
+                    status: Status::Ok,
                     outputs: vec![Output::new(json!({"kind": wire, "value": value}))],
                 },
             }],
@@ -409,7 +409,7 @@ fn out(wire: &str, value: &str) -> Value {
 fn emit(firing_id: &str, outputs: Vec<Value>) -> Vec<Done> {
     vec![Done {
         firing_id: Some(firing_id.to_owned()),
-        status: Some(Status::Ok),
+        status: Status::Ok,
         outputs: outputs.into_iter().map(Output::new).collect(),
     }]
 }
@@ -600,15 +600,15 @@ fn an_unrouted_failure_fails_the_run_once_and_stops_later_outputs() {
         vec![
             Done {
                 firing_id: Some(firing_id.to_owned()),
-                status: Some(Status::Failed {
+                status: Status::Failed {
                     failure: Some("w.Fail".into()),
                     value: Some(json!({"error": "boom"})),
-                }),
+                },
                 outputs: Vec::new(),
             },
             Done {
-                firing_id: None,
-                status: None,
+                firing_id: Some(firing_id.to_owned()),
+                status: Status::Ok,
                 outputs: vec![Output::new(out("w.Out", "late"))],
             },
         ]

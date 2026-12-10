@@ -69,6 +69,7 @@ local function construct(id, params, emit, deps, mode)
   return boundary.construct(id, params, emit, {
     conversation = deps.conversation,
     compaction = deps.compaction,
+    within_firing = deps.within_firing,
     diagnostic = deps.diagnostic,
     name = "llm",
     steerable = true,

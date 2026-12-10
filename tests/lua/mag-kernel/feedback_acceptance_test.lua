@@ -59,7 +59,7 @@ local _, not_available = facts:message({role = "tool", tool_call_id = "unbound",
 assert(not not_available)
 
 local noop = function() end
-local broker = require("compaction-broker").new { scope = "scope", emit = noop, complete = noop, live = function() return true end }
+local broker = require("compaction-broker").new { scope = "scope", emit = noop, resume = function(_, _, continue) continue() end, live = function() return true end }
 local function pending(item)
   for _, e in ipairs({item.result_event_id, item.message_event_id}) do
     broker.emit { event_id = e, conversation_id = owner.conversation_id }
@@ -88,7 +88,7 @@ assert(accepts == 2 and falls == 7)
 
 -- A throwing optional observer cannot strand an already-settled barrier.
 local failed_receipts, failed_aborts, barriers = 0, 0, 0
-local scoped = require("compaction-broker").new { scope = "scope", emit = noop, complete = noop,
+local scoped = require("compaction-broker").new { scope = "scope", emit = noop, resume = function(_, _, continue) continue() end,
   live = function() return true end, observer_failed = function() failed_receipts = failed_receipts + 1 end }
 local function await(event_id)
   scoped.emit { event_id = event_id, conversation_id = owner.conversation_id }
@@ -118,7 +118,7 @@ for _, disposition in ipairs({"interrupt", "detach"}) do
   local writer = require("feedback-writer-cohort")
   local discarded, saved, manager_done = false, nil, false
   local cohort_broker = require("compaction-broker").new {
-    emit = function() end, live = function() return true end, complete = function() end,
+    emit = function() end, live = function() return true end, resume = function(_, _, continue) continue() end,
   }
   local result_id, completion_id = "w-result", "w-completion"
   local cohort = writer(opening, { result_id, completion_id }, function() discarded = true end)

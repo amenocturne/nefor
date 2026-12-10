@@ -388,7 +388,7 @@ fn typed_initial(to: &Value, value: &str) -> Value {
 fn ok(firing_id: &str) -> Vec<Done> {
     vec![Done {
         firing_id: Some(firing_id.to_owned()),
-        status: Some(Status::Ok),
+        status: Status::Ok,
         outputs: Vec::new(),
     }]
 }
@@ -396,7 +396,7 @@ fn ok(firing_id: &str) -> Vec<Done> {
 fn emit(firing_id: &str, outputs: Vec<Value>) -> Vec<Done> {
     vec![Done {
         firing_id: Some(firing_id.to_owned()),
-        status: Some(Status::Ok),
+        status: Status::Ok,
         outputs: outputs.into_iter().map(Output::new).collect(),
     }]
 }
@@ -404,21 +404,32 @@ fn emit(firing_id: &str, outputs: Vec<Value>) -> Vec<Done> {
 fn failed(firing_id: &str, failure: &str, value: Option<Value>) -> Vec<Done> {
     vec![Done {
         firing_id: Some(firing_id.to_owned()),
-        status: Some(Status::Failed {
+        status: Status::Failed {
             failure: Some(failure.to_owned()),
             value,
-        }),
+        },
         outputs: Vec::new(),
     }]
 }
 
-/// An async answer: no firing id, so it settles the oldest open firing.
-fn settle(status: Status, outputs: Vec<Value>) -> Done {
+/// A later answer to `firing_id`, from outside the call that fired it.
+fn settle(firing_id: &str, status: Status, outputs: Vec<Value>) -> Done {
     Done {
-        firing_id: None,
-        status: Some(status),
+        firing_id: Some(firing_id.to_owned()),
+        status,
         outputs: outputs.into_iter().map(Output::new).collect(),
     }
+}
+
+/// The id of the last firing `id` was handed.
+fn firing_of(h: &Harness, id: &str) -> String {
+    h.events()
+        .iter()
+        .rev()
+        .find(|event| event["kind"] == "mag.firing" && event["id"] == id)
+        .and_then(|event| event["firing_id"].as_str())
+        .unwrap()
+        .to_owned()
 }
 
 type Received = Rc<RefCell<Vec<ActivationMessage>>>;
@@ -570,7 +581,7 @@ fn a_duplicate_or_late_done_routes_nothing() {
         output.discard_tool_batch = Some(DiscardToken(token));
         Done {
             firing_id: Some(firing_id.to_owned()),
-            status: Some(Status::Ok),
+            status: Status::Ok,
             outputs: vec![output],
         }
     };
@@ -628,6 +639,74 @@ fn a_duplicate_or_late_done_routes_nothing() {
 }
 
 #[test]
+fn a_done_outside_any_firing_routes_nothing() {
+    let mut h = harness(vec![
+        declaration("worker", json!({"input": "job.Start"}), &["job.Done"]),
+        declaration("sink", json!({"input": "job.Done"}), &[]),
+        declaration("dep", json!({"input": "mag.Unit"}), &[]),
+    ]);
+    let got = Received::default();
+    let units = Received::default();
+    h.behave("sink", recording(&got));
+    h.behave("dep", recording(&units));
+    h.behave("worker", |_, _, _| Vec::new());
+    h.spawn("out", "sink", &[]);
+    h.spawn("d", "dep", &[]);
+    h.spawn("w", "worker", &[("job.Done", "out"), ("mag.Unit", "d")]);
+    h.deliver("w", "seed", json!({"kind": "job.Start"}));
+    let mut output = Output::new(json!({"kind": "job.Done", "from": "w"}));
+    output.discard_tool_batch = Some(DiscardToken(4));
+
+    h.run
+        .on_done(
+            "w",
+            Done {
+                firing_id: None,
+                status: Status::Ok,
+                outputs: vec![output],
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        (got.borrow().len(), units.borrow().len()),
+        (0, 0),
+        "no output and no mag.Unit without the firing it answers"
+    );
+    let ignored: Vec<Value> = h
+        .events()
+        .into_iter()
+        .filter(|event| event["kind"] == "mag.emission_ignored")
+        .collect();
+    assert_eq!(
+        ignored,
+        [
+            json!({"kind": "mag.emission_ignored", "from": "w", "message_kind": "job.Done",
+            "reason": "no_firing"})
+        ]
+    );
+    assert_eq!(h.state.borrow().dropped, ["4:no_firing"]);
+    assert_eq!(
+        h.kinds_for("w").last().unwrap(),
+        "mag.actor_busy",
+        "the open firing stays open: nothing closed it"
+    );
+
+    let firing = firing_of(&h, "w");
+    h.run
+        .on_done(
+            "w",
+            settle(
+                &firing,
+                Status::Ok,
+                vec![json!({"kind": "job.Done", "from": "w"})],
+            ),
+        )
+        .unwrap();
+    assert_eq!((got.borrow().len(), units.borrow().len()), (1, 1));
+    assert_eq!(h.kinds_for("w").last().unwrap(), "mag.actor_idle");
+}
+
+#[test]
 fn a_later_answer_routes_the_output_and_settles_the_firing() {
     // The routing half of the capability round-trip: the worker answers its
     // firing only when the reply arrives.
@@ -649,10 +728,12 @@ fn a_later_answer_routes_the_output_and_settles_the_firing() {
     );
     assert_eq!(h.kinds_for("w").last().unwrap(), "mag.actor_busy");
 
+    let firing = firing_of(&h, "w");
     h.run
         .on_done(
             "w",
             settle(
+                &firing,
                 Status::Ok,
                 vec![json!({"kind": "job.Done", "from": "w", "answer": 42})],
             ),
@@ -688,22 +769,23 @@ fn a_product_input_fires_once_per_complete_slot_set() {
     h.spawn("j", "joiner", &[]);
     h.spawn("u1", "upstream", &[("mag.Unit", "j")]);
     h.spawn("u2", "upstream", &[("mag.Unit", "j")]);
-    // Each upstream emits mag.Unit values outside any firing.
-    let unit = |seq: &str| Done {
-        outputs: vec![Output::new(json!({"kind": "mag.Unit", "seq": seq}))],
-        ..Done::default()
+    // Each upstream's completed firing emits one mag.Unit.
+    let unit = |h: &mut Harness, id: &str| {
+        let firing = format!("firing:{id}:{}", h.events().len());
+        h.run.routing.open_firing(id, &firing);
+        h.run.on_done(id, ok(&firing).remove(0)).unwrap();
     };
 
     // Two values from u1 alone: the second queues in its slot.
-    h.run.on_done("u1", unit("u1-a")).unwrap();
-    h.run.on_done("u1", unit("u1-b")).unwrap();
+    unit(&mut h, "u1");
+    unit(&mut h, "u1");
     assert_eq!(
         fires.borrow().len(),
         0,
         "needs one value from each upstream"
     );
 
-    h.run.on_done("u2", unit("u2-a")).unwrap();
+    unit(&mut h, "u2");
     assert_eq!(
         fires.borrow().len(),
         1,
@@ -723,7 +805,7 @@ fn a_product_input_fires_once_per_complete_slot_set() {
         );
     }
 
-    h.run.on_done("u2", unit("u2-b")).unwrap();
+    unit(&mut h, "u2");
     assert_eq!(
         fires.borrow().len(),
         2,
@@ -798,7 +880,10 @@ fn kill_settles_the_opened_node_and_drops_its_routing_state() {
     assert!(!h.run.routing.nodes.open_firings.contains_key("w"));
 
     h.run
-        .on_done("w", settle(Status::Ok, vec![json!({"kind": "job.Done"})]))
+        .on_done(
+            "w",
+            settle("firing:1", Status::Ok, vec![json!({"kind": "job.Done"})]),
+        )
         .unwrap();
     let ignored: Vec<Value> = h
         .events()
@@ -924,10 +1009,13 @@ fn semantic_routing_keeps_turn_messages_and_drops_transport_fields() {
 
     let turn_messages = json!([{"role": "user",
         "content": {"value": {"prompt": "inspect the repository"}}}]);
+    h.run.routing.open_firing("producer", "firing:producer");
     h.run
         .on_done(
             "producer",
             Done {
+                firing_id: Some("firing:producer".into()),
+                status: Status::Ok,
                 outputs: vec![Output::new(json!({
                     "kind": "generic-provider.ProviderOut",
                     "value": {"content": {"prompt": "inspect the repository"}},
@@ -936,7 +1024,6 @@ fn semantic_routing_keeps_turn_messages_and_drops_transport_fields() {
                     "transcript_delta": [{"role": "assistant", "content": "private transcript"}],
                     "result": {"raw": "private provider response"},
                 }))],
-                ..Done::default()
             },
         )
         .unwrap();
@@ -1132,7 +1219,7 @@ fn pending_actor(h: &mut Harness, id: &str) {
 #[test]
 fn a_pending_firing_stays_busy_until_a_later_answer_settles_it() {
     // A capability reply (activity case b) and a `mag.complete` emitted later
-    // (case c) both reach routing as a done without a firing id.
+    // (case c) both reach routing as a later done naming the firing.
     for wait in [250, 70] {
         let mut h = harness(vec![declaration(
             "pending",
@@ -1146,7 +1233,10 @@ fn a_pending_firing_stays_busy_until_a_later_answer_settles_it() {
             "a pending completion leaves the actor busy"
         );
         h.advance(wait);
-        h.run.on_done("c", settle(Status::Ok, Vec::new())).unwrap();
+        let firing = firing_of(&h, "c");
+        h.run
+            .on_done("c", settle(&firing, Status::Ok, Vec::new()))
+            .unwrap();
         let last = h.events_for("c").pop().unwrap();
         assert_eq!(
             last["kind"], "mag.actor_idle",

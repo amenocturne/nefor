@@ -314,7 +314,8 @@ function M.new(meta, view)
     end,
     emit = bus,
     live = function(id) return run.host.live(id) end,
-    complete = function(id, completion) run.host:complete(id, completion) end,
+    firing = function(id) return run.host:current_firing(id) end,
+    resume = function(id, firing_id, continue) run.host:resume_work(id, firing_id, continue) end,
   })
   local function construct(record, emit)
     local actor_params = record.params or {}
@@ -387,6 +388,8 @@ function M.new(meta, view)
       outputs = outputs,
       next_collection_seq = next_collection_seq,
       compaction = run.compaction.facet(record.id),
+      -- Runs queued work in the firing that queued it.
+      within_firing = function(firing_id, call) return run.host:within(record.id, firing_id, call) end,
       conversation = {
         id = actor_conversation_id,
         root_id = run.conversation_id,

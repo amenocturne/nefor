@@ -174,6 +174,9 @@ function M.construct(id, params, emit, options)
   local policy, policy_error = policy_api.lower(params.compaction_policy)
   if not policy then return nil, policy_error end
   local compaction = options.compaction
+  -- A queued prompt starts from a call that belongs to another firing; its
+  -- work belongs to the firing that queued it.
+  local within_firing = options.within_firing or function(_, call) return call() end
   -- The agent's approval policy. Its name rides on every provider request so
   -- the request's tool descriptions can say what that policy means for each
   -- tool. An agent without one cannot be constructed.
@@ -1157,7 +1160,7 @@ function M.construct(id, params, emit, options)
         return { status = "failed", failure = kinds.Failed, value = { error = "Invalid model turn start" } }
       end
       prompt_tail = prompt_tail + 1
-      prompts[prompt_tail] = { start = start }
+      prompts[prompt_tail] = { start = start, firing_id = activation.firing_id }
       advance_prompts()
       return { status = "pending" }
     end
@@ -1173,7 +1176,8 @@ function M.construct(id, params, emit, options)
       else
         prompt = input.value
       end
-      prompts[prompt_tail] = {input=prompt, followup=input.constructor == "Followup"}
+      prompts[prompt_tail] = {input=prompt, followup=input.constructor == "Followup",
+        firing_id = activation.firing_id}
       advance_prompts()
       return { status = "pending" }
     end
@@ -1365,7 +1369,9 @@ function M.construct(id, params, emit, options)
       prompt_head = prompt_head + 1
       -- A followup continues the current task; a new prompt starts one.
       local same_task = prompt.followup
-      deliver_input(prompt.input, nil, nil, nil, same_task, prompt.start)
+      within_firing(prompt.firing_id, function()
+        return deliver_input(prompt.input, nil, nil, nil, same_task, prompt.start)
+      end)
     end
     pumping = false
   end

@@ -75,7 +75,7 @@ function M.new(opts)
     if p.op == "cancel_compaction" and cancellations[p.args.request_id] == id then
       cancellations[p.args.request_id] = nil
     end
-    queue[#queue + 1] = { id = id, owner = p.owner, done = p.done, outcome = outcome }
+    queue[#queue + 1] = { id = id, owner = p.owner, firing_id = p.firing_id, done = p.done, outcome = outcome }
   end
   local function check_barriers()
     local ready = {}
@@ -130,7 +130,9 @@ function M.new(opts)
         if previous then settle(previous, failure("compaction_cancel_superseded")) end
         cancellations[request_id] = id
       end
-      pending[id] = { op = op, args = input, done = done, owner = owner }
+      -- The continuation resumes the owner in the firing that registered it.
+      pending[id] = { op = op, args = input, done = done, owner = owner,
+        firing_id = opts.firing and opts.firing(owner) or nil }
       if op == "barrier" then
         local captured = {}
         for event_id, w in pairs(writes) do
@@ -216,8 +218,8 @@ function M.new(opts)
     while #queue > 0 do
       local entry = table.remove(queue, 1)
       if entry.done and opts.live(entry.owner) then
-        local completion = entry.done(entry.outcome)
-        opts.complete(entry.owner, completion)
+        local done, outcome = entry.done, entry.outcome
+        opts.resume(entry.owner, entry.firing_id, function() return done(outcome) end)
       end
     end
   end

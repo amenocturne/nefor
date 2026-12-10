@@ -222,7 +222,7 @@ fn a_stub_firing_answers_with_its_output_and_status() {
     );
     assert_eq!(answers.len(), 1);
     assert_eq!(answers[0].firing_id.as_deref(), Some("firing:1"));
-    assert_eq!(answers[0].status, Some(Status::Ok));
+    assert_eq!(answers[0].status, Status::Ok);
     assert_eq!(
         messages(&answers[0]),
         vec![
@@ -254,7 +254,7 @@ fn a_source_firing_answers_with_its_constant() {
     );
     assert_eq!(answers.len(), 1);
     assert_eq!(answers[0].firing_id.as_deref(), Some("firing:3"));
-    assert_eq!(answers[0].status, Some(Status::Ok));
+    assert_eq!(answers[0].status, Status::Ok);
     assert_eq!(
         messages(&answers[0]),
         vec![
@@ -290,7 +290,7 @@ fn a_tool_reply_settles_the_run_tool_firing() {
     };
     assert_eq!(node, "rt");
     assert_eq!(done.firing_id.as_deref(), Some("firing:1"));
-    assert_eq!(done.status, Some(Status::Ok));
+    assert_eq!(done.status, Status::Ok);
     let [handle] = done.outputs.as_slice() else {
         panic!("one ToolHandle");
     };
@@ -667,4 +667,80 @@ fn an_interrupt_cancels_and_settles_the_open_tool_call() {
         "a settled request is closed"
     );
     assert_eq!(run.take_failure(), None);
+}
+
+/// work.lua tags each done with the firing its work belongs to and keeps no
+/// ledger of its own: a capability reply answers the firing that invoked it,
+/// a compaction continuation the firing that registered it, queued work the
+/// firing that queued it; work it cannot attribute carries no firing.
+#[test]
+fn the_host_tags_each_done_with_the_firing_its_work_belongs_to() {
+    let bridge = bridge();
+    bridge
+        .lua()
+        .load(
+            r#"
+            local Work = require("work")
+            local dones = {}
+            local emit_of, resume, queued = {}, nil, nil
+            local host
+            host = Work.new({
+              construct = function(record, emit)
+                emit_of[record.id] = emit
+                return { deliver = function(activation)
+                  if activation.kind == "reply" then
+                    emit({ kind = "out.Reply", value = activation.result })
+                    return nil
+                  end
+                  local tag = activation.messages[1].message.kind
+                  if tag == "in.Ask" then
+                    emit({ kind = "capability.invoke", capability = "echo", ref = {} })
+                    return { status = "pending" }
+                  elseif tag == "in.Compact" then
+                    resume = host:current_firing("n")
+                    return { status = "pending" }
+                  elseif tag == "in.Queue" then
+                    queued = activation.firing_id
+                    return { status = "pending" }
+                  end
+                end }
+              end,
+              done = function(id, done) dones[#dones + 1] = done end,
+              bus = function() end,
+            })
+            assert(host:open({ id = "n", factory = "test" }))
+            local function fire(firing_id, kind)
+              host:fire("n", { firing_id = firing_id, messages = { { message = { kind = kind } } } })
+            end
+            fire("firing:1", "in.Ask")
+            fire("firing:2", "in.Compact")
+            fire("firing:3", "in.Queue")
+            assert(#dones == 0, "every firing pends")
+
+            -- The reply arrives after two more firings opened.
+            local request = host.correlation:pending_ids()[1]
+            host:bus_response({ id = request, result = "echoed" })
+            assert(#dones == 1 and dones[1].firing_id == "firing:1", "the reply answers its firing")
+            assert(dones[1].status == "ok" and dones[1].outputs[1].message.kind == "out.Reply")
+
+            -- A continuation resumed in the firing that registered it.
+            host:resume_work("n", resume, function()
+              emit_of.n({ kind = "out.Compacted" })
+              -- Work queued in firing:3 starts here, in firing:3.
+              host:within("n", queued, function() emit_of.n({ kind = "mag.complete" }) end)
+            end)
+            assert(#dones == 3, "two answers: " .. #dones)
+            assert(dones[2].firing_id == "firing:3" and dones[2].status == "ok", "queued work keeps its firing")
+            assert(dones[3].firing_id == "firing:2" and dones[3].outputs[1].message.kind == "out.Compacted")
+
+            -- Output from outside any call into the node has no firing.
+            emit_of.n({ kind = "out.Stray" })
+            assert(#dones == 4 and dones[4].firing_id == nil and dones[4].outputs[1].message.kind == "out.Stray")
+            -- A steer only queues; nothing to answer.
+            assert(host:signal("n", "steer", {}) == false)
+            assert(#dones == 4)
+            "#,
+        )
+        .exec()
+        .expect("attribution holds");
 }

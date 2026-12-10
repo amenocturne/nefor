@@ -430,32 +430,21 @@ impl<H: WorkHost> Routing<'_, H> {
             }
             return Ok(());
         }
-        if let Some(firing_id) = &done.firing_id {
-            if !self.is_open(id, firing_id) {
-                // A replayed or late answer: its firing already closed.
-                self.ignore(id, done, "no_open_firing");
-                return Ok(());
-            }
+        // Outputs route only as the answer to a firing that is still open:
+        // one input, one output, returned with that firing's done.
+        let Some(firing_id) = done.firing_id.clone() else {
+            self.ignore(id, done, "no_firing");
+            return Ok(());
+        };
+        if !self.is_open(id, &firing_id) {
+            // A replayed or late answer: its firing already closed.
+            self.ignore(id, done, "no_open_firing");
+            return Ok(());
         }
-        // The firing this done closes is chosen before its outputs route, so
-        // a firing they open on this same node is not mistaken for it.
-        let closing = match (&done.firing_id, &done.status) {
-            (Some(firing_id), Some(_)) => Some(firing_id.clone()),
-            (None, status) if status.is_some() || !done.outputs.is_empty() => self
-                .nodes
-                .open_firings
-                .get(id)
-                .and_then(|open| open.first().cloned()),
-            _ => None,
-        };
-        let status = match (&done.firing_id, done.status) {
-            // Outputs that close the oldest firing report it done.
-            (None, None) if closing.is_some() => Some(Status::Ok),
-            // Success with nothing left open settles nothing.
-            (None, Some(Status::Ok)) if closing.is_none() => None,
-            (_, status) => status,
-        };
-        for output in done.outputs {
+        let Done {
+            status, outputs, ..
+        } = done;
+        for output in outputs {
             let kind = kind_of(&output.message);
             let mut fields = match self.factory_output_fields(id, kind.as_deref(), &output.message)
             {
@@ -476,13 +465,8 @@ impl<H: WorkHost> Routing<'_, H> {
             let tag = fields.protocol_wire.clone();
             self.route_output(topology, id, &tag, output.message, Some(fields))?;
         }
-        if let Some(firing_id) = closing {
-            self.close_firing(id, &firing_id);
-        }
-        if let Some(status) = status {
-            self.apply_completion(topology, id, status)?;
-        }
-        Ok(())
+        self.close_firing(id, &firing_id);
+        self.apply_completion(topology, id, status)
     }
 
     fn route_output(

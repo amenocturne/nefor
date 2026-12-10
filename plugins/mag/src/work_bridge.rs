@@ -514,15 +514,16 @@ fn answer(lua: &Lua, entry: LuaValue) -> Result<Answer, MagError> {
     })
 }
 
-/// work.lua's `{ firing_id?, status?, failure?, value?, outputs }`.
+/// work.lua's `{ firing_id?, status, failure?, value?, outputs }`. A done
+/// without a status is a host failure.
 fn done_from_lua(lua: &Lua, done: &Table) -> Result<Done, MagError> {
     let status = match done.get::<Option<String>>("status")?.as_deref() {
-        None => None,
-        Some("failed") => Some(Status::Failed {
+        None => return Err(mlua::Error::runtime("a done carries no status").into()),
+        Some("failed") => Status::Failed {
             failure: done.get("failure")?,
             value: optional_json(lua, done.get("value")?)?,
-        }),
-        Some(_) => Some(Status::Ok),
+        },
+        Some(_) => Status::Ok,
     };
     let mut outputs = Vec::new();
     if let Some(list) = done.get::<Option<Table>>("outputs")? {

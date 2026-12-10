@@ -83,7 +83,6 @@ function M.new(opts)
     generations = {},
     killing = {},
     frames = {},
-    open_firings = {},
     deferred_replies = {},
     image_bindings = {},
     tokens = {},
@@ -149,49 +148,44 @@ end
 -- A firing ends when the node answers it: with its output, with a status it
 -- reports (success or failure), or by returning from the input without
 -- waiting for anything. Nodes whose work outlives the call (a provider
--- request, a tool batch) answer later; their answer closes their oldest open
--- firing.
-local function take_open(self, id, firing_id)
-  local open = self.open_firings[id]
-  if not open or #open == 0 then return nil end
-  if firing_id == nil then return table.remove(open, 1) end
-  for index, candidate in ipairs(open) do
-    if candidate == firing_id then return table.remove(open, index) end
-  end
-  return nil
-end
+-- request, a tool batch, a compaction command) answer later, from a call the
+-- host attributes to the firing that work started in: a capability reply to
+-- the firing that invoked the capability, a compaction continuation to the
+-- firing that registered it. The host keeps no ledger of open firings; the
+-- runtime's is the only one. Work the host cannot attribute reaches the
+-- runtime without a firing, and the runtime ignores it.
 
--- Run `call` as one call into node `id`. `firing_id` names the firing when
--- the call is a `fire`. Everything the node emits during the call is
--- collected; when the call returns, each answered firing reaches the runtime
--- as one `done` carrying its whole output.
-function M:collect(id, firing_id, call)
+-- Run `call` as one call into node `id`, attributed to `firing_id`. `fires`
+-- marks the call that delivers that firing's input: returning from it without
+-- waiting answers the firing. Everything the node emits during the call is
+-- collected; when the call returns, each answer reaches the runtime as one
+-- `done` carrying its whole output.
+function M:collect(id, firing_id, call, fires)
   local frames = self.frames[id]
   if frames == nil then frames = {}; self.frames[id] = frames end
-  local frame = { firing_id = firing_id, dones = {}, outputs = {} }
+  local frame = { firing_id = firing_id, dones = {}, outputs = {}, answered = {} }
   frames[#frames + 1] = frame
   local ok, completion = pcall(call)
   frames[#frames] = nil
   if #frames == 0 then self.frames[id] = nil end
   if not ok then error(completion, 0) end
   local status = nil
-  if completion == "ok" or (completion == nil and firing_id ~= nil) then
+  if completion == "ok" or (completion == nil and fires) then
     status = "ok"
   elseif type(completion) == "table" and completion.status ~= "pending" then
     status = completion.status == "failed" and "failed" or "ok"
-  elseif firing_id == nil and #frame.outputs > 0 then
-    status = "ok"
-  end
-  local last = { outputs = frame.outputs }
-  if status ~= nil then
-    last.firing_id = take_open(self, id, firing_id)
-    if last.firing_id ~= nil or status == "failed" then
-      last.status = status
-      if type(completion) == "table" then last.failure, last.value = completion.failure, completion.value end
-    end
   end
   for _, done in ipairs(frame.dones) do self.runtime_done(id, done) end
-  if #last.outputs > 0 or last.status ~= nil then self.runtime_done(id, last) end
+  -- Output ends the firing; a bare status the node already reported in this
+  -- call adds nothing.
+  local answered = firing_id ~= nil and frame.answered[firing_id]
+  if #frame.outputs > 0 or (status ~= nil and not answered) then
+    local last = { firing_id = firing_id, status = status or "ok", outputs = frame.outputs }
+    if status == "failed" and type(completion) == "table" then
+      last.failure, last.value = completion.failure, completion.value
+    end
+    self.runtime_done(id, last)
+  end
 end
 
 local function top_frame(self, id)
@@ -199,20 +193,36 @@ local function top_frame(self, id)
   return frames and frames[#frames] or nil
 end
 
--- The node reported success or failure for its oldest open firing, which
--- takes the output collected so far. A failure with no firing left open still
--- reaches the runtime: it must fail the run.
+-- The firing the call in progress into `id` belongs to, if any.
+function M:current_firing(id)
+  local frame = top_frame(self, id)
+  return frame and frame.firing_id or nil
+end
+
+-- Run `call` as work of `id` in `firing_id`: work a node queued in one
+-- firing and starts from a call that belongs to another.
+function M:within(id, firing_id, call)
+  if firing_id == nil then return call() end
+  local result
+  self:collect(id, firing_id, function()
+    result = call()
+    return { status = "pending" }
+  end, false)
+  return result
+end
+
+-- The node reported success or failure for the firing of the call in
+-- progress, which takes the output collected so far.
 function M:status(id, status, failure, value)
   local frame = top_frame(self, id)
-  local firing_id = take_open(self, id)
-  local done = { outputs = frame and frame.outputs or {}, firing_id = firing_id }
-  if firing_id ~= nil or status == "failed" then
-    done.status, done.failure, done.value = status, failure, value
-  end
+  local done = { status = status, outputs = frame and frame.outputs or {} }
+  if status == "failed" then done.failure, done.value = failure, value end
   if frame then
+    done.firing_id = frame.firing_id
+    if frame.firing_id ~= nil then frame.answered[frame.firing_id] = true end
     frame.outputs = {}
     frame.dones[#frame.dones + 1] = done
-  elseif #done.outputs > 0 or done.status ~= nil then
+  else
     self.runtime_done(id, done)
   end
 end
@@ -227,8 +237,7 @@ function M:output(id, message, observation, discard_tool_batch)
   if frame then
     frame.outputs[#frame.outputs + 1] = output
   else
-    local firing_id = take_open(self, id)
-    self.runtime_done(id, { outputs = { output }, firing_id = firing_id, status = firing_id and "ok" or nil })
+    self.runtime_done(id, { outputs = { output }, status = "ok" })
   end
 end
 
@@ -291,7 +300,7 @@ function M:open(record)
   self.alive[record.id] = true
   self:collect(record.id, nil, function()
     instance, err = self.construct_instance(record, emit)
-  end)
+  end, false)
   if err or not instance then
     self.alive[record.id] = nil
     return nil, err
@@ -323,12 +332,9 @@ function M:fire(id, activation)
     self.log.warn(string.format("actor '%s' has no deliver entry point", tostring(id)))
     return false
   end
-  local open = self.open_firings[id] or {}
-  open[#open + 1] = activation.firing_id
-  self.open_firings[id] = open
   self:collect(id, activation.firing_id, function()
     return instance.deliver(factory_activation(self, activation))
-  end)
+  end, true)
   return true
 end
 
@@ -340,7 +346,8 @@ function M:signal(id, name, message)
     return false
   end
   local accepted = false
-  self:collect(id, nil, function() accepted = instance.handle_steer(message) == true end)
+  -- A steer only queues messages; the turn reads them in its own firing.
+  self:collect(id, nil, function() accepted = instance.handle_steer(message) == true end, false)
   return accepted
 end
 
@@ -364,7 +371,6 @@ function M:kill(id)
   end
   self.instances[id] = nil
   self.records[id] = nil
-  self.open_firings[id] = nil
 end
 
 -- ---- capabilities ----------------------------------------------------------
@@ -373,6 +379,9 @@ function M:on_capability_invoke(id, message)
   local request_id = self.correlation:open(id, message.ref)
   local tracked = self.correlation:peek(request_id)
   tracked.cancel_group = message.cancel_group
+  -- The reply belongs to the firing that asked.
+  tracked.firing_id = self:current_firing(id)
+    or (type(message.tool_slot) == "table" and message.tool_slot.firing_id or nil)
   local record = self.records[id] or {}
   local factory = record.factory
   local is_run_tool = factory == "nefor.factory.run-tool" or factory == "run-tool"
@@ -419,7 +428,7 @@ function M:bus_observation(response)
   if not entry then return false end
   local instance = self.instances[entry.requester]
   if instance and type(instance.handle_observation) == "function" then
-    self:collect(entry.requester, nil, function() instance.handle_observation(response) end)
+    self:collect(entry.requester, entry.firing_id, function() instance.handle_observation(response) end, false)
   end
   return true
 end
@@ -457,7 +466,7 @@ function M:bus_response(response)
       and model_context.is_image_reference(response.result) then
     self.image_bindings[response.result.occurrence] = entry.image_binding
   end
-  self:collect(entry.requester, nil, function()
+  self:collect(entry.requester, entry.firing_id, function()
     return instance.deliver({
       kind = "reply",
       ref = entry.ref,
@@ -468,7 +477,7 @@ function M:bus_response(response)
       completion_delivery = response.completion_delivery,
       synthetic_interrupt = response.synthetic_interrupt,
     })
-  end)
+  end, false)
   if entry.deferred_input and response.completion_delivery == "async" and not response.error then
     self.deferred_replies[response.id] = entry
     if entry.early_reply then self:bus_deferred_reply(entry.early_reply) end
@@ -563,15 +572,10 @@ function M:interrupt(failure)
   return settled
 end
 
--- A node's async completion reported by work outside the node (compaction).
-function M:complete(id, completion)
-  if completion == "ok" then completion = { status = "ok" } end
-  if type(completion) ~= "table" or completion.status == "pending" then return end
-  if completion.status == "failed" then
-    self:status(id, "failed", completion.failure, completion.value)
-  else
-    self:status(id, "ok")
-  end
+-- Work outside the node (a compaction continuation) resumes the node in the
+-- firing it started in; what `continue` returns is the node's completion.
+function M:resume_work(id, firing_id, continue)
+  self:collect(id, firing_id, continue, false)
 end
 
 return M

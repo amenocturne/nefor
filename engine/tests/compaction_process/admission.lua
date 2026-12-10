@@ -186,7 +186,7 @@ return function(service)
   if facet_case then
     broker = dofile(ROOT .. "/plugins/mag/lua/mag-kernel/compaction-broker.lua").new {
       scope = "admission-facet", emit = emit, live = function() return true end,
-      complete = function() end,
+      resume = function(_, _, continue) continue() end,
     }
     facet = broker.facet("test-owner")
   end
