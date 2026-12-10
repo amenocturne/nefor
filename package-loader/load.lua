@@ -105,7 +105,7 @@ local function select_checkout(root, host, spec)
   stage, err = host.fs.stage(root .. "/" .. spec.name)
   if not stage then return nil, failure(spec, "filesystem", "create staging directory", err) end
   host.progress("Installing " .. spec.name)
-  -- A checkout becomes a cache hit only after its build succeeds.
+  -- Install in a staging directory so a failed build cannot leave a cache hit.
   local ok
   ok, err = install(host, spec, stage)
   if ok then
