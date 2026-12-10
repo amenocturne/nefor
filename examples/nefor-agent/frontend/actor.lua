@@ -10,6 +10,7 @@ function M.install(options)
   local model, shown = spec.initial_state, nil
   local closing, quitting, tick_pending = false, false, false
   local connection
+  local input_through = 0
 
   local function send(frame)
     local ok, err = connection.send(frame)
@@ -17,10 +18,13 @@ function M.install(options)
     return ok, err
   end
 
-  local function render()
+  local function render(editor_response)
     local root = spec.view(model)
-    local update = display.update(shown, root)
+    -- Even an unchanged model is an editor response: the reducer may have
+    -- rejected the edit or kept the draft after Enter.
+    local update = editor_response and { kind = "view", root = root } or display.update(shown, root)
     if update then
+      if update.kind == "view" then update.input_through = input_through end
       local ok, err = send(update)
       if not ok then return nil, err end
       shown = root
@@ -51,8 +55,8 @@ function M.install(options)
     end
   end
 
-  local function finish(effects)
-    local ok, err = render()
+  local function finish(effects, editor_response)
+    local ok, err = render(editor_response)
     run(effects)
     if not closing and not tick_pending and spec.needs_tick and spec.needs_tick(model) then
       tick_pending = true
@@ -64,11 +68,12 @@ function M.install(options)
     return ok, err
   end
 
-  dispatch = function(message, is_input)
+  dispatch = function(message, is_input, editor_revision)
     if closing or quitting then return true end
     local effects
     model, effects = spec.update(model, message, is_input)
-    return finish(effects)
+    if editor_revision then input_through = editor_revision end
+    return finish(effects, editor_revision ~= nil)
   end
 
   connection = options.connect(function(frame)
@@ -77,7 +82,7 @@ function M.install(options)
       quitting = true
       options.quit()
     elseif not closing and type(frame.input) == "table" then
-      dispatch(frame.input, true)
+      dispatch(frame.input, true, frame.editor_revision)
     end
   end)
 

@@ -194,7 +194,7 @@ impl Engine {
 
     pub fn update_view(&mut self, update: ViewUpdate) -> Result<(), TuiError> {
         match update {
-            ViewUpdate::View { root } => {
+            ViewUpdate::View { root, .. } => {
                 self.reconciler.reconcile(*root);
                 if let Some(root) = self.reconciler.root.as_mut() {
                     sync_text_inputs(root);

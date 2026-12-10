@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 struct Terminal {
     engine: Engine,
+    editor: EditorSync,
     bytes: Vec<u8>,
     painted_at: Instant,
 }
@@ -12,17 +13,21 @@ impl Terminal {
     fn new() -> Self {
         Self {
             engine: Engine::new(40, 8),
+            editor: EditorSync::default(),
             bytes: Vec::new(),
             painted_at: Instant::now(),
         }
     }
 
     fn frame(&mut self, frame: Value) -> bool {
+        let frame =
+            serde_json::from_value(frame.clone()).unwrap_or_else(|e| panic!("{e}: {frame}"));
         apply_frame(
             &mut self.engine,
+            &mut self.editor,
             &mut self.bytes,
             &mut self.painted_at,
-            serde_json::from_value(frame.clone()).unwrap_or_else(|e| panic!("{e}: {frame}")),
+            frame,
         )
         .unwrap()
     }
@@ -43,6 +48,17 @@ impl Terminal {
 
     fn paint(&mut self) {
         paint(&mut self.engine, &mut self.bytes, &mut self.painted_at).unwrap();
+    }
+
+    fn wire_input(&mut self) -> Vec<Value> {
+        self.engine
+            .take_inputs()
+            .into_iter()
+            .map(|event| {
+                let bytes = private_channel::encode_input(self.editor.capture(event)).unwrap();
+                serde_json::from_slice(&bytes).unwrap()
+            })
+            .collect()
     }
 
     fn input(&mut self) -> Vec<Value> {
@@ -334,4 +350,58 @@ fn animation_samples_elapsed_time_and_holds_its_final_frame() {
     t.paint();
     assert!(!t.engine.has_active_animations());
     assert!(t.engine.snapshot().starts_with('D'));
+}
+
+#[test]
+fn a_delayed_full_view_installs_layout_but_keeps_newer_text_and_cursor() {
+    let mut t = Terminal::new();
+    t.input();
+    t.view(column(vec![
+        text("old transcript", "transcript"),
+        input(""),
+    ]));
+    t.events([Event::Paste("café".into())]);
+    assert_eq!(t.wire_input()[0]["editor_revision"], 1);
+    t.events([
+        key(KeyCode::Left, KeyModifiers::NONE),
+        key(KeyCode::Backspace, KeyModifiers::NONE),
+    ]);
+    assert_eq!(t.wire_input()[0]["editor_revision"], 2);
+    assert!(
+        t.frame(json!({"kind":"view","input_through":1,"root":column(vec![
+            text("new transcript", "transcript"), input("café")
+        ])}))
+    );
+    t.paint();
+    assert!(t.engine.snapshot().contains("new transcript"));
+    assert!(t.engine.snapshot().contains("caé"));
+    t.events([key(KeyCode::Char('n'), KeyModifiers::NONE)]);
+    assert_eq!(t.wire_input()[0]["input"]["value"], "cané");
+    assert!(t.frame(json!({"kind":"view","input_through":3,"root":column(vec![text("new transcript", "transcript"), input("accepted")])})));
+    t.paint();
+    assert!(t.engine.snapshot().contains("accepted"));
+}
+
+#[test]
+fn rapid_submits_wait_for_their_own_editor_response() {
+    let mut t = Terminal::new();
+    t.input();
+    t.view(input(""));
+    for (i, draft) in ["copper", "silver", "gold"].into_iter().enumerate() {
+        assert!(!t.editor.awaiting_submit());
+        t.events([
+            Event::Paste(draft.into()),
+            key(KeyCode::Enter, KeyModifiers::NONE),
+        ]);
+        let wire = t.wire_input();
+        let revision = 2 * (i + 1);
+        assert_eq!(wire[1]["input"]["kind"], "input.submit");
+        assert_eq!(wire[1]["input"]["value"], draft);
+        assert_eq!(wire[1]["editor_revision"], revision);
+        assert!(t.editor.awaiting_submit());
+        assert!(t.frame(json!({"kind":"view","input_through":revision-1,"root":input(draft)})));
+        assert!(t.editor.awaiting_submit());
+        assert!(t.frame(json!({"kind":"view","input_through":revision,"root":input("")})));
+        assert!(!t.editor.awaiting_submit());
+    }
 }

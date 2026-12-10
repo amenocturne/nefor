@@ -4,15 +4,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::desc::WidgetDescription;
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(transparent)]
 pub struct WidgetKey(pub String);
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct EditorRevision(pub u64);
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ViewUpdate {
-    View { root: Box<WidgetDescription> },
-    Append { key: WidgetKey, text: String },
+    View {
+        root: Box<WidgetDescription>,
+        /// Latest editor event reflected in this tree (zero before any editor input).
+        #[serde(default)]
+        input_through: EditorRevision,
+    },
+    Append {
+        key: WidgetKey,
+        text: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -26,7 +38,7 @@ pub enum AppendError {
 impl ViewUpdate {
     pub fn apply(self, view: &mut Option<WidgetDescription>) -> Result<(), AppendError> {
         match self {
-            Self::View { root } => *view = Some(*root),
+            Self::View { root, .. } => *view = Some(*root),
             Self::Append { key, text } => {
                 let mut target = None;
                 if let Some(root) = view {
@@ -85,6 +97,12 @@ fn append_target<'a>(node: &'a mut WidgetDescription, key: &WidgetKey) -> Option
             ..
         } if k == &key.0 => Some(content),
         _ => None,
+    }
+}
+
+impl std::borrow::Borrow<str> for WidgetKey {
+    fn borrow(&self) -> &str {
+        &self.0
     }
 }
 

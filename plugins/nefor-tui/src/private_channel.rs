@@ -1,11 +1,10 @@
 //! The private frontend channel carries one JSON object per line.
 use std::io::{self, BufRead};
 
-use nefor_tui::{error::TuiError, input_protocol::Input, view_protocol::DisplayFrame};
-use serde::Serialize;
+use nefor_tui::{error::TuiError, view_protocol::DisplayFrame};
 use tokio::{io::AsyncWriteExt, sync::mpsc};
 
-use super::run_terminal;
+use super::{editor_sync::InputFrame, run_terminal};
 
 const CHANNEL_CAP: usize = 128;
 
@@ -44,12 +43,8 @@ pub(super) async fn run() -> Result<(), TuiError> {
     Ok(())
 }
 
-pub(super) fn encode_input(input: Input) -> Result<Vec<u8>, TuiError> {
-    #[derive(Serialize)]
-    struct Frame {
-        input: Input,
-    }
-    let mut bytes = serde_json::to_vec(&Frame { input })?;
+pub(super) fn encode_input(input: impl Into<InputFrame>) -> Result<Vec<u8>, TuiError> {
+    let mut bytes = serde_json::to_vec(&input.into())?;
     bytes.push(b'\n');
     Ok(bytes)
 }
