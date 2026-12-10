@@ -3503,7 +3503,7 @@ local driver = assert(loadfile({driver:?}))()
 local trace = assert(loadfile({trace:?}))()
 return function(phase, value)
   value = policy(phase, value)
-  if phase == "cli-frontend" then return function() return 'fixture-frontend' end end
+  if phase == "composition-start" then require("libs.cli").start = function() return 'fixture-frontend' end end
   if phase == "session-open" then
     driver(value.session_id, value.module_roots, value.gate, value.basic_tools, trace)
   end
@@ -4722,7 +4722,7 @@ local driver = assert(loadfile({driver:?}))()
 -- reloads this file for every phase; the routing state lives in a global.
 return function(phase, value)
   value = policy(phase, value)
-  if phase == "cli-frontend" then return function() return 'fixture-frontend' end end
+  if phase == "composition-start" then require("libs.cli").start = function() return 'fixture-frontend' end end
   if phase == "session-open" then
     local wrapper = dispatch
     dispatch = FIXTURE_ROUTING.stock
@@ -7196,8 +7196,8 @@ local passive = {{ live = false, continue = false, ['compact-live'] = false,
   ['compact-continue'] = false, ['edited-continue'] = false }}
 return function(phase, value)
   if phase == "composition-start" then ACTOR_PROBE_EXPECT = dofile({probe:?}) end
-  if phase == "cli-frontend" and passive[os.getenv("NEFOR_TEST_FILE_ONLY_PHASE")] ~= false then
-    return function() return 'passive-file-only-observation' end
+  if phase == "composition-start" and passive[os.getenv("NEFOR_TEST_FILE_ONLY_PHASE")] ~= false then
+    require("libs.cli").start = function() return 'passive-file-only-observation' end
   end
   if phase == "session-opening" then
     ACTOR_PROBE_EXPECT {{ session_id = value.session_id, producer_id = value.producer_id,

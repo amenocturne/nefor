@@ -101,14 +101,14 @@ local drivers = { ["capability-loss"] = capability_loss, ["mag-clean-exit"] = ma
 return function(phase, value)
   local driver = drivers[fixture]
   if not driver then return value end
-  if phase == "actor-start" then
+  if phase == "composition-start" then
+    -- Keep the session open for the driver: no prompt is submitted.
+    require("libs.cli").start = function() return "fixture-frontend" end
+  elseif phase == "actor-start" then
     FIXTURE_SPECS = {}
     for _, step in ipairs(value) do
       for _, spec in ipairs(step.actors or {}) do FIXTURE_SPECS[spec.name] = spec end
     end
-  elseif phase == "cli-frontend" then
-    -- Keep the session open for the driver: no prompt is submitted.
-    return function() return "fixture-frontend" end
   elseif phase == "session-open" then
     driver(value.session_id, value.agentic_loop)
   end

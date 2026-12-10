@@ -13,6 +13,12 @@ return function(phase, value)
       _G.FIXTURE_INSPECTOR = options.inspector_transport
       return build(options)
     end
+    local cli = require("libs.cli")
+    local start = cli.start
+    cli.start = function(options)
+      table.insert(options.readiness.required_plugins, 1, "nefor-tui")
+      return start(options)
+    end
   elseif phase == "actor-start" then
     local mock
     for _, step in ipairs(value) do
@@ -62,12 +68,6 @@ return function(phase, value)
         kind = "fixture.inspector_fence", occurrence = sequence,
       })
     end)
-  elseif phase == "cli-frontend" then
-    local start = value
-    return function(options)
-      table.insert(options.readiness.required_plugins, 1, "nefor-tui")
-      return start(options)
-    end
   end
   return value
 end
