@@ -58,7 +58,6 @@ pub(crate) async fn run(plugin_path: &Path, script: Option<Vec<ScriptStep>>) -> 
     }
     eprintln!("-- fake-engine: ready plugin {plugin_label:?}");
 
-    // --- Reader task: logs every line the plugin emits to our stderr.
     // Plugins send `{type, body}` (PluginOutgoing), not fully-stamped
     // envelopes. We stamp the plugin's label and a fresh timestamp so
     // the log format stays uniform; this stamping is display-only, not
