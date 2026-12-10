@@ -224,7 +224,7 @@ impl Renderer {
         root: &mut WidgetInstance,
         highlight: Option<SelectionHighlight>,
     ) -> Vec<u8> {
-        self.render_with_overlay(root, highlight, None)
+        self.render_with_overlay(Some(root), highlight, None)
     }
 
     /// Transient diagnostics are painted independently so they cannot remount
@@ -232,17 +232,20 @@ impl Renderer {
     #[doc(hidden)]
     pub fn render_with_overlay(
         &mut self,
-        root: &mut WidgetInstance,
+        root: Option<&mut WidgetInstance>,
         highlight: Option<SelectionHighlight>,
         overlay: Option<&mut WidgetInstance>,
     ) -> Vec<u8> {
         self.next.reset(self.width, self.height);
-        reset_layout_state(root);
-        layout::layout_and_paint(root, self.width, self.height, &mut self.next);
+        if let Some(root) = root {
+            reset_layout_state(root);
+            layout::layout_and_paint(root, self.width, self.height, &mut self.next);
+        }
         if let Some(h) = highlight {
             apply_selection_highlight_in_content_coords(&mut self.next, h);
         }
         if let Some(overlay) = overlay {
+            reset_layout_state(overlay);
             layout::layout_and_paint(overlay, self.width, self.height, &mut self.next);
         }
         let bytes = if self.needs_full {

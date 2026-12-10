@@ -8,23 +8,11 @@ use crate::desc::WidgetDescription;
 #[serde(transparent)]
 pub struct WidgetKey(pub String);
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
-#[serde(transparent)]
-pub struct EditorRevision(pub u64);
-
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ViewUpdate {
-    View {
-        root: Box<WidgetDescription>,
-        /// Latest editor event reflected in this tree (zero before any editor input).
-        #[serde(default)]
-        input_through: EditorRevision,
-    },
-    Append {
-        key: WidgetKey,
-        text: String,
-    },
+    View { root: Box<WidgetDescription> },
+    Append { key: WidgetKey, text: String },
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -124,7 +112,7 @@ pub enum DisplayFrame {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DisplayCommand {
     ReportSize,
-    InputAck { input_through: EditorRevision },
+    FrontendError { message: Option<String> },
     Copy { text: String },
     Close,
 }

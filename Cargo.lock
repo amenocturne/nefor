@@ -1658,6 +1658,7 @@ dependencies = [
  "crossterm",
  "futures",
  "image",
+ "libc",
  "pulldown-cmark",
  "serde",
  "serde_json",

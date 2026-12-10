@@ -1,14 +1,22 @@
 //! The private frontend channel carries one JSON object per line.
 use std::io::{self, BufRead};
 
-use nefor_tui::{error::TuiError, view_protocol::DisplayFrame};
+use nefor_tui::{error::TuiError, input_protocol::Input, view_protocol::DisplayFrame};
+use serde::Serialize;
+use tokio::signal::unix::{signal, SignalKind};
 use tokio::{io::AsyncWriteExt, sync::mpsc};
 
-use super::{editor_sync::InputFrame, run_terminal};
+use super::run_terminal;
+
+#[derive(Serialize)]
+struct InputFrame {
+    input: Input,
+}
 
 const CHANNEL_CAP: usize = 128;
 
 pub(super) async fn run() -> Result<(), TuiError> {
+    let mut terminate = signal(SignalKind::terminate())?;
     let (to_terminal, terminal_input) = mpsc::channel(CHANNEL_CAP);
     // A stdin read can stay blocked after an actor requests close; this reader
     // is not part of the Tokio runtime shutdown.
@@ -30,7 +38,7 @@ pub(super) async fn run() -> Result<(), TuiError> {
                 }
             }
         })?;
-    let (terminal_output, mut from_terminal) = mpsc::channel(CHANNEL_CAP);
+    let (terminal_output, mut from_terminal) = mpsc::unbounded_channel();
     let write = async {
         let mut stdout = tokio::io::stdout();
         while let Some(input) = from_terminal.recv().await {
@@ -39,12 +47,16 @@ pub(super) async fn run() -> Result<(), TuiError> {
         }
         Ok::<_, TuiError>(())
     };
-    tokio::try_join!(run_terminal(terminal_output, terminal_input), write)?;
-    Ok(())
+    tokio::select! {
+        _ = terminate.recv() => Ok(()),
+        result = async { tokio::try_join!(run_terminal(terminal_output, terminal_input), write) } => {
+            result.map(|_| ())
+        }
+    }
 }
 
-pub(super) fn encode_input(input: impl Into<InputFrame>) -> Result<Vec<u8>, TuiError> {
-    let mut bytes = serde_json::to_vec(&input.into())?;
+pub(super) fn encode_input(input: Input) -> Result<Vec<u8>, TuiError> {
+    let mut bytes = serde_json::to_vec(&InputFrame { input })?;
     bytes.push(b'\n');
     Ok(bytes)
 }

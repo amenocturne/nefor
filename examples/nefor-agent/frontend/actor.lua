@@ -10,7 +10,7 @@ function M.install(options)
   local model, shown = spec.initial_state, nil
   local closing, quitting, tick_pending = false, false, false
   local connection
-  local input_through = 0
+  local diagnostic
 
   local function send(frame)
     local ok, err = connection.send(frame)
@@ -18,22 +18,35 @@ function M.install(options)
     return ok, err
   end
 
-  local function render(editor_response)
-    local root = spec.view(model)
-    if not root then
-      if editor_response then return send { kind = "input_ack", input_through = input_through } end
+  local function report_error(phase, err)
+    diagnostic = phase
+    send { kind = "frontend_error", message = phase .. ": " .. tostring(err) }
+  end
+
+  local function render()
+    local ok, err = pcall(function()
+      local root = spec.view(model)
+      if not root then return true end
+      local update = display.update(shown, root)
+      if update then
+        local sent, message = send(update)
+        if not sent then return nil, message end
+        shown = root
+      end
       return true
+    end)
+    if not ok then report_error("view", err) end
+    return ok and err
+  end
+
+  local function reduce(message, is_input)
+    local ok, next_model, effects = pcall(spec.update, model, message, is_input)
+    if not ok then
+      report_error("update", next_model)
+      return nil
     end
-    -- Even an unchanged model is an editor response: the reducer may have
-    -- rejected the edit or kept the draft after Enter.
-    local update = editor_response and { kind = "view", root = root } or display.update(shown, root)
-    if update then
-      if update.kind == "view" then update.input_through = input_through end
-      local ok, err = send(update)
-      if not ok then return nil, err end
-      shown = root
-    end
-    return true
+    model = next_model
+    return effects
   end
 
   local dispatch
@@ -59,8 +72,12 @@ function M.install(options)
     end
   end
 
-  local function finish(effects, editor_response)
-    local ok, err = render(editor_response)
+  local function finish(effects, is_input)
+    local ok = render()
+    if ok and diagnostic and (is_input or diagnostic == "view") then
+      diagnostic = nil
+      send { kind = "frontend_error" }
+    end
     run(effects)
     if not closing and not tick_pending and spec.needs_tick and spec.needs_tick(model) then
       tick_pending = true
@@ -69,15 +86,13 @@ function M.install(options)
         dispatch { kind = "frontend.tick" }
       end)
     end
-    return ok, err
+    return ok
   end
 
-  dispatch = function(message, is_input, editor_revision)
+  dispatch = function(message, is_input)
     if closing or quitting then return true end
-    local effects
-    model, effects = spec.update(model, message, is_input)
-    if editor_revision then input_through = editor_revision end
-    return finish(effects, editor_revision ~= nil)
+    local effects = reduce(message, is_input)
+    if effects then return finish(effects, is_input) end
   end
 
   connection = options.connect(function(frame)
@@ -86,7 +101,7 @@ function M.install(options)
       quitting = true
       options.quit()
     elseif not closing and type(frame.input) == "table" then
-      dispatch(frame.input, true, frame.editor_revision)
+      dispatch(frame.input, true)
     end
   end)
 
@@ -103,9 +118,8 @@ function M.install(options)
     if closing or quitting then return nil, "TUI has quit" end
     local effects = {}
     for _, envelope in ipairs(envelopes) do
-      local step
-      model, step = spec.update(model, projected(envelope))
-      for _, effect in ipairs(step) do effects[#effects + 1] = effect end
+      local step = reduce(projected(envelope))
+      for _, effect in ipairs(step or {}) do effects[#effects + 1] = effect end
     end
     return finish(effects)
   end

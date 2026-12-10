@@ -6,16 +6,15 @@ use crossterm::event::{Event, EventStream};
 use futures::StreamExt;
 use tokio::{sync::mpsc, time::interval};
 
-use editor_sync::{EditorSync, InputFrame};
 use nefor_tui::clipboard_image::{is_clipboard_image_paste_key, save_system_clipboard_image};
 use nefor_tui::engine::Engine;
 use nefor_tui::error::TuiError;
 use nefor_tui::input::from_key_event;
+use nefor_tui::input_protocol::Input;
 use nefor_tui::mouse::from_crossterm as from_mouse_event;
 use nefor_tui::tty::{open_tty, RawModeGuard};
 use nefor_tui::view_protocol::{DisplayCommand, DisplayFrame};
 
-mod editor_sync;
 mod private_channel;
 
 fn init_tracing() {
@@ -95,18 +94,17 @@ async fn main() -> ExitCode {
 }
 
 async fn run_terminal(
-    out: mpsc::Sender<InputFrame>,
+    out: mpsc::UnboundedSender<Input>,
     mut incoming: mpsc::Receiver<Result<DisplayFrame, TuiError>>,
 ) -> Result<(), TuiError> {
     let mut tty = open_tty()?;
     let _guard = RawModeGuard::enter(open_tty()?)?;
     let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
     let mut engine = Engine::new(width, height);
-    let mut editor = EditorSync::default();
     let mut events = EventStream::new();
     let mut tick = interval(Duration::from_millis(16));
     let mut last_render = Instant::now();
-    send_input(&mut engine, &mut editor, &out).await?;
+    send_input(&mut engine, &out)?;
     loop {
         tokio::select! {
             frame = incoming.recv() => {
@@ -116,7 +114,7 @@ async fn run_terminal(
                 };
                 match frame {
                     Ok(frame) => {
-                        if !apply_frame(&mut engine, &mut editor, &mut tty, &mut last_render, frame)? {
+                        if !apply_frame(&mut engine, &mut tty, &mut last_render, frame)? {
                             break;
                         }
                     }
@@ -124,8 +122,7 @@ async fn run_terminal(
                     Err(error) => return Err(error),
                 }
             }
-            // Let the actor settle keys that can change the next edit target.
-            event = events.next(), if !editor.awaiting_input() => {
+            event = events.next() => {
                 let Some(event) = event else { break };
                 pump_terminal_events(&mut engine, &mut tty, &mut last_render, [event])?;
             }
@@ -138,7 +135,7 @@ async fn run_terminal(
                 }
             }
         }
-        send_input(&mut engine, &mut editor, &out).await?;
+        send_input(&mut engine, &out)?;
         if last_render.elapsed() >= Duration::from_millis(8) {
             paint(&mut engine, &mut tty, &mut last_render)?;
         }
@@ -148,14 +145,9 @@ async fn run_terminal(
     Ok(())
 }
 
-async fn send_input(
-    engine: &mut Engine,
-    editor: &mut EditorSync,
-    out: &mpsc::Sender<InputFrame>,
-) -> Result<(), TuiError> {
+fn send_input(engine: &mut Engine, out: &mpsc::UnboundedSender<Input>) -> Result<(), TuiError> {
     for input in engine.take_inputs() {
-        out.send(editor.capture(input))
-            .await
+        out.send(input)
             .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
     }
     Ok(())
@@ -163,12 +155,10 @@ async fn send_input(
 
 fn apply_frame(
     engine: &mut Engine,
-    editor: &mut EditorSync,
     tty: &mut impl std::io::Write,
     last_render: &mut Instant,
-    mut frame: DisplayFrame,
+    frame: DisplayFrame,
 ) -> Result<bool, TuiError> {
-    editor.prepare(&mut frame);
     let result = match frame {
         DisplayFrame::View(update) => engine.update_view(update),
         DisplayFrame::Scroll(command) => {
@@ -176,7 +166,10 @@ fn apply_frame(
             paint(engine, tty, last_render)?;
             engine.apply_scroll_command(command)
         }
-        DisplayFrame::Command(DisplayCommand::InputAck { .. }) => Ok(()),
+        DisplayFrame::Command(DisplayCommand::FrontendError { message }) => {
+            engine.set_frontend_error(message);
+            Ok(())
+        }
         DisplayFrame::Command(DisplayCommand::ReportSize) => {
             engine.report_size();
             Ok(())

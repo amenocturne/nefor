@@ -22,7 +22,9 @@ Use a unique key for an append target. The terminal handles local layout,
 editor cursor movement, and scrolling; scroll, copy, and close commands are
 specified in [`view_protocol.rs`](src/view_protocol.rs).
 
-The terminal sends `{"input": { ... }}` frames. Keys, text editing, mouse
+The terminal sends `{"input": { ... }}` frames without waiting for a response.
+A `frontend_error` command displays its `message` independently of the view;
+omit `message` to clear it. Keys, text editing, mouse
 click/release, scrolling, and resize messages are defined in
 [`input_protocol.rs`](src/input_protocol.rs). Pointer events include the
 terminal cell position and the widget key when hit testing finds one. A

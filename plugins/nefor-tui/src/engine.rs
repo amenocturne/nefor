@@ -51,6 +51,7 @@ pub fn install_render_time_ms(now_ms: u64) {
 pub struct Engine {
     pending_link: Option<crate::link::LinkTarget>,
     reconciler: Reconciler,
+    frontend_error: Reconciler,
     renderer: Renderer,
     needs_render: bool,
     /// Origin of the engine's monotonic clock. Each frame the engine
@@ -141,6 +142,7 @@ impl Engine {
         let mut engine = Self {
             pending_link: None,
             reconciler: Reconciler::new(),
+            frontend_error: Reconciler::new(),
             renderer: Renderer::new(width, height),
             needs_render: false,
             clock_origin: Instant::now(),
@@ -354,7 +356,7 @@ impl Engine {
     pub fn handle_resize(&mut self, width: u16, height: u16) {
         self.renderer.resize(width, height);
         self.report_size();
-        self.needs_render = self.reconciler.root.is_some();
+        self.needs_render |= self.reconciler.root.is_some() || self.frontend_error.root.is_some();
     }
 
     pub fn report_size(&mut self) {
@@ -947,14 +949,35 @@ impl Engine {
     }
 
     /// Render if dirty. Returns the ANSI bytes; `None` means "no work".
+    pub fn set_frontend_error(&mut self, message: Option<String>) {
+        if let Some(message) = message {
+            let message: String = message
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            self.frontend_error.reconcile(WidgetDescription::Text {
+                key: None,
+                content: format!("Frontend error: {message}"),
+                wrap: crate::desc::WrapMode::Word,
+                style: None,
+            });
+        } else {
+            self.frontend_error.root = None;
+        }
+        self.needs_render = true;
+    }
+
     pub fn render_if_dirty(&mut self) -> Option<Vec<u8>> {
         if !std::mem::take(&mut self.needs_render) {
             return None;
         }
         install_render_time_ms(self.now_ms());
         let selection = self.current_selection();
-        let root = self.reconciler.root.as_mut()?;
-        Some(self.renderer.render_with_selection(root, selection))
+        Some(self.renderer.render_with_overlay(
+            self.reconciler.root.as_mut(),
+            selection,
+            self.frontend_error.root.as_mut(),
+        ))
     }
 
     /// Force a render on the next call to `render_if_dirty`. Used by
