@@ -27,9 +27,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-// Lifecycle events carried by the internal bus. Post-NCP the bus is
-// engine-internal only (plugins never see it); terminal input/resize events
-// live in whichever plugin owns the terminal, not here.
+// Plugins never see these lifecycle events; the bus is local to the executor.
 
 /// Lifecycle event: periodic engine tick (1 Hz by default; concrete schedulers
 /// set their own cadence).

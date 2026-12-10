@@ -1,7 +1,5 @@
-//! Engine-internal event bus.
-//!
-//! An in-process bus for the executor's own events, such as ticks. Plugins
-//! never observe it: they see NCP messages carried by the engine instead.
+//! In-process events for the Lua executor. Plugins see NCP messages carried by
+//! the engine, not these events.
 
 pub mod bus;
 

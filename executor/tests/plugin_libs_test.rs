@@ -1,24 +1,4 @@
-//! Unit tests for the per-plugin Lua libs that still ship Lua source.
-//!
-//! Post Phase-2 shape consolidation:
-//!   * `basic-tools` and `git-worktree` ship no plugin-local Lua: their
-//!     tools are `lua/libs/basic-tools` and `lua/libs/git-worktree`, wrapped
-//!     by `libs.compositors.tools.capability_tools_spec` and exercised by
-//!     `tests/lua/tool/capability_tools_test.lua`.
-//!   * `nefor-tui` keeps its widget primitives.
-//!
-//! Each surviving lib lives at `plugins/<plugin>/lua/<plugin>/...`
-//! and ships alongside its Rust binary. The libs are pure-Lua: their
-//! dependencies are `nefor.json` and `nefor.engine.{send, deliver,
-//! now}`. We install a minimal mock engine that records `send` /
-//! `deliver` calls, point `package.path` at `lua/` and
-//! `plugins/<plugin>/lua/`, then load the per-plugin test script
-//! which performs `assert`s.
-//!
-//! The harness mirrors `example_ncp_test.rs`'s shape: shared call
-//! recorder + `_test.calls()` / `_test.calls_clear()` Lua helpers.
-//! Each test creates its own `Lua` VM so state doesn't leak across
-//! tests.
+//! Tests for Lua helpers shipped with plugins.
 
 use std::path::PathBuf;
 use std::sync::Mutex;

@@ -347,8 +347,8 @@ pub(crate) fn install_delivery(
     Ok(())
 }
 
-// The inner Result is native admission. The outer error must not be
-// rendered as a legacy rejection (e.g. a submitted send without a receipt).
+// Keep delivery errors distinct from native admission: a missing receipt does
+// not prove that native admission rejected the send.
 pub(crate) fn install_send(
     lua: &Lua,
     engine: &Table,

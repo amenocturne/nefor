@@ -32,11 +32,7 @@ fn install_nefor(lua: &Lua) -> mlua::Result<()> {
     let engine = lua.create_table()?;
     nefor_lua_executor::lua::bindings::install_exec(lua, &engine)?;
     nefor.set("engine", engine)?;
-    // pm's data_root() now delegates to `nefor.fs.data_root()` — capture
-    // the resolved value from NEFOR_DATA_DIR (the DataDirGuard sets it
-    // before constructing this VM). When unset, the resolver falls back
-    // to XDG/HOME, but pm tests always pin the env so the unset branch
-    // is moot here.
+    // Give the Lua package resolver the data directory selected by the test guard.
     let data_dir_path = std::env::var("NEFOR_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/var/empty/nefor-pm-test-data"));
@@ -94,10 +90,7 @@ fn lua_with_pm() -> Lua {
 /// Process-global lock to serialise tests that mutate NEFOR_DATA_DIR.
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-/// Scoped data-dir override. Sets NEFOR_DATA_DIR + unsets XDG_DATA_HOME
-/// so the resolver lands on the tempdir deterministically. nefor-pm's
-/// data_root() now delegates to `nefor.fs.data_root()` which is also
-/// captured from this same env var at install time (see `install_nefor`).
+/// Scope package resolution to a temporary directory, independent of the caller’s XDG settings.
 struct DataDirGuard {
     prev_data_dir: Option<String>,
     prev_xdg: Option<String>,
@@ -518,9 +511,6 @@ fn immutable_registration_rejects_rebinding() {
     assert!(err.to_string().contains("different source"), "{err}");
 }
 
-// Sync tests — pm.load via dir override + pm.bin
-// ---------------------------------------------------------------------------
-
 #[test]
 fn dir_override_install_makes_require_work() {
     let tempdir = tempfile::tempdir().expect("tempdir");
@@ -794,10 +784,6 @@ fn build_hash_nil_when_no_build_function() {
         .expect("eval");
     assert!(matches!(v, Value::Nil), "no build = no build_hash");
 }
-
-// ---------------------------------------------------------------------------
-// Async install tests — drive against a local file:// git repo.
-// ---------------------------------------------------------------------------
 
 /// Create a self-contained git repo under `path` with a single commit on the
 /// `main` branch. Returns the file:// URL safe to pass to `git clone`.
