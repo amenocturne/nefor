@@ -40,7 +40,11 @@ pub(crate) enum ScriptParseError {
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LineError {
     #[error("invalid sleep pragma {raw:?}: {reason}")]
-    BadSleep { raw: String, reason: String },
+    BadSleep {
+        // Keep the original argument so the diagnostic identifies what to fix.
+        raw: String,
+        reason: String,
+    },
     #[error("invalid JSON: {0}")]
     Json(String),
     #[error("line is not a valid NCP envelope or outgoing message: {0}")]
