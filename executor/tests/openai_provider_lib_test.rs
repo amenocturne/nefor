@@ -45,11 +45,6 @@ fn chatgpt_plugin_lua_dir() -> PathBuf {
     repo_root().join("plugins/chatgpt-provider/lua")
 }
 
-// ---------------------------------------------------------------------
-// Harness: minimal `nefor.*` surface + package.path covering the plugin
-// lib's parent dir and `core` / `libs`.
-// ---------------------------------------------------------------------
-
 fn lua_with_lib() -> Lua {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
@@ -177,10 +172,6 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     );
     lua.load(&script).exec()
 }
-
-// ---------------------------------------------------------------------
-// outbound — kind renames
-// ---------------------------------------------------------------------
 
 #[test]
 fn outbound_drops_unread_legacy_chat_path_events() {
@@ -356,10 +347,6 @@ fn outbound_does_not_mutate_caller_body() {
     assert_eq!(returned_kind, "chat.auth.status");
 }
 
-// ---------------------------------------------------------------------
-// inbound — drops + renames
-// ---------------------------------------------------------------------
-
 #[test]
 fn inbound_drops_chat_input_submit() {
     let lua = lua_with_lib();
@@ -525,10 +512,6 @@ fn inbound_self_from_drops() {
         "envelopes the lib itself published must not echo back"
     );
 }
-
-// ---------------------------------------------------------------------
-// maybe_inject_static_token
-// ---------------------------------------------------------------------
 
 #[test]
 fn static_token_injection_fires_once_on_ready() {

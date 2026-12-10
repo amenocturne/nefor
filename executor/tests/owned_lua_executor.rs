@@ -81,8 +81,6 @@ mod unix {
         println!("ok: directed single/batch delivery, typed refusals, exact peer bytes, EOF on request and no delivery rows");
     }
 
-    // === Harness ===
-
     /// The bus process: the same entry `nefor-engine` has, minus its launch checks.
     fn engine(args: &[String]) {
         let [config, data, argv @ ..] = args else {
@@ -284,8 +282,6 @@ mod unix {
         .await;
         assert!(waited.is_ok(), "{what} ({pid}) is still running");
     }
-
-    // === Cases ===
 
     async fn output() {
         let case = Case::new();
@@ -530,8 +526,6 @@ mod unix {
             "the config was started again"
         );
     }
-
-    // === Peers ===
 
     fn send(line: &str) {
         let mut out = io::stdout().lock();

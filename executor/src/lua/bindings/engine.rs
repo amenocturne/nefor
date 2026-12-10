@@ -188,12 +188,7 @@ pub(crate) fn install_local_engine(
             Err(err) => Ok((None, Some(err.to_string()))),
         })?,
     )?;
-    // nefor.engine.now() returns an ISO-8601 timestamp with millisecond
-    // precision — the wire format spec §3 requires for the `ts` field.
-    // Example agent's NCP module uses this to stamp outbound envelopes with the
-    // engine's authoritative clock. Exposed from here rather than leaving
-    // Lua to build its own timestamp because Lua's stdlib has no millisecond
-    // precision and no UTC helper.
+    // Return the engine clock in the timestamp format used by wire envelopes.
     let now_fn = lua.create_function(|_, _: ()| Ok(Timestamp::now().to_iso8601()))?;
     engine.set("now", now_fn)?;
 

@@ -126,10 +126,6 @@ fn install_stub_nefor_with_send_recorder(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-// ----------------------------------------------------------------
-// translator() — kind constants + envelope predicates
-// ----------------------------------------------------------------
-
 #[test]
 fn mag_run_binding_registry_rejects_forgery_mismatch_and_conflicting_replay() {
     let lua = Lua::new();
@@ -305,10 +301,6 @@ fn translator_publish_routes_through_engine_send_with_gate_identity() {
         );
     }
 }
-
-// ----------------------------------------------------------------
-// tool_result_payload — chat-side rendering rules
-// ----------------------------------------------------------------
 
 #[test]
 fn tool_result_payload_passes_through_normal_output() {
@@ -528,10 +520,6 @@ fn image_media_json_string_output_is_not_dumped() {
     assert!(!should_dump);
 }
 
-// ----------------------------------------------------------------
-// maybe_dump_output — disk-write side-effect bridge
-// ----------------------------------------------------------------
-
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 #[test]
@@ -613,7 +601,6 @@ fn maybe_dump_output_rewrites_huge_output_into_summary_and_writes_disk() {
     // Other body fields survive the copy.
     assert_eq!(id, "call-big");
     assert_eq!(name, "read_file");
-    // The on-disk file under chat-1 carries the FULL original bytes.
     let expected_dir = tempdir.path().join("tool-results").join("chat-1");
     assert!(
         path.starts_with(&expected_dir.display().to_string()),
@@ -697,10 +684,6 @@ fn maybe_dump_output_ignores_bodies_without_string_id() {
     assert!(same);
     assert!(path.is_none());
 }
-
-// ----------------------------------------------------------------
-// agents_md_emit_for_invoke — instruction reminder bridge
-// ----------------------------------------------------------------
 
 #[test]
 fn agents_md_emit_for_invoke_no_ops_on_non_outbound_invoke_envelopes() {

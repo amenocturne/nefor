@@ -11,10 +11,6 @@ use std::time::{Duration, Instant};
 
 use mlua::{Lua, Value};
 
-// ---------------------------------------------------------------------------
-// Harness
-// ---------------------------------------------------------------------------
-
 /// Resolve `<repo-root>/lua/`. CARGO_MANIFEST_DIR points at engine/,
 /// so we walk up one level.
 fn lua_dir() -> PathBuf {
@@ -135,10 +131,6 @@ impl Drop for DataDirGuard {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Sync tests — spec parsing
-// ---------------------------------------------------------------------------
 
 #[test]
 fn parse_spec_accepts_shorthand_and_name() {
@@ -325,10 +317,6 @@ fn parse_spec_rejects_url_and_shorthand_together() {
     assert!(err.to_string().contains("shorthand"));
 }
 
-// ---------------------------------------------------------------------------
-// Sync tests — lockfile round-trip
-// ---------------------------------------------------------------------------
-
 #[test]
 fn lockfile_roundtrip_sorted_keys() {
     let tempdir = tempfile::tempdir().expect("tempdir");
@@ -394,7 +382,6 @@ fn lockfile_read_missing_returns_empty() {
     assert_eq!(n, 0);
 }
 
-// ---------------------------------------------------------------------------
 #[test]
 fn immutable_registration_loads_without_mutating_data_root() {
     let source = tempfile::tempdir().expect("source");
@@ -765,10 +752,6 @@ fn bin_missing_raises() {
     let msg = err.to_string();
     assert!(msg.contains("not found"), "expected 'not found' in: {msg}");
 }
-
-// ---------------------------------------------------------------------------
-// Sync tests — build_hash determinism
-// ---------------------------------------------------------------------------
 
 #[test]
 fn build_hash_changes_with_tag_but_not_dir() {
@@ -2099,11 +2082,6 @@ fn install_failed_clone_surfaces_structured_error() {
         "error must surface the structured exit: {msg}"
     );
 }
-
-// ---------------------------------------------------------------------------
-// pm.load — dotted requires resolve through Lua's normal package.path search
-// once pm.install has grafted the plugin's parent dir.
-// ---------------------------------------------------------------------------
 
 #[test]
 fn load_resolves_submodule_under_plugin_dir() {

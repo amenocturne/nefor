@@ -38,10 +38,6 @@ fn repo_root() -> PathBuf {
         .to_path_buf()
 }
 
-// ----------------------------------------------------------------
-// lib/tool_output_dump.lua — unit tests
-// ----------------------------------------------------------------
-
 #[test]
 fn small_string_output_does_not_dump() {
     // Below the inline budget the wrapper must be a no-op. The whole
@@ -155,9 +151,6 @@ fn large_output_writes_full_contents_to_file_and_returns_summary() {
         summary.contains("ABCDE\nABCDE"),
         "summary must include preview prefix from payload"
     );
-    // Summary should be much smaller than the original — that's the
-    // entire reason to dump in the first place. PREVIEW_BYTES (4 KiB)
-    // + framing should stay well under the 32 KiB inline budget.
     assert!(
         summary.len() < 32 * 1024,
         "summary should fit comfortably under inline budget; got {} bytes",
@@ -180,10 +173,8 @@ fn large_output_writes_full_contents_to_file_and_returns_summary() {
 
 #[test]
 fn large_output_preview_stays_json_encodable_when_cutting_multibyte_text() {
-    // Regression: the preview used to slice by raw bytes. If the 4 KiB
-    // cut landed inside a multibyte character, mlua exposed the summary
-    // as a byte array and nefor.json.encode failed while publishing the
-    // tool.result back onto the bus.
+    // Place multibyte text across the preview boundary: an invalid UTF-8
+    // preview would reach the wire as bytes instead of text.
     let tempdir = tempfile::tempdir().expect("tempdir");
     let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
 
@@ -304,10 +295,6 @@ fn table_output_is_json_encoded_for_disk_write() {
     );
 }
 
-// ----------------------------------------------------------------
-// tool-gate wrapper hook — integration test
-// ----------------------------------------------------------------
-
 #[test]
 fn tool_gate_wrapper_swaps_huge_tool_result_output_to_summary() {
     // The wrapper hook in examples/nefor-agent/tool-gate/init.lua: when an inbound
@@ -347,10 +334,6 @@ fn tool_gate_wrapper_swaps_huge_tool_result_output_to_summary() {
     .exec()
     .expect("drive wrapper");
 
-    // Read back the captured `engine.send` payloads. Two envelopes
-    // got published — one per inbound tool.result. The big-id payload
-    // must carry the summary, not the original bytes; the small-id
-    // payload must be untouched.
     let trace: Table = lua.globals().get("_send_trace").expect("trace");
     let len = trace.len().expect("len") as usize;
     let payloads: Vec<String> = (1..=len)
@@ -382,12 +365,6 @@ fn tool_gate_wrapper_swaps_huge_tool_result_output_to_summary() {
         big.contains("Output written to"),
         "big payload must carry summary header: {big}"
     );
-    // The summary inlines a 4 KiB preview, so a few hundred
-    // PAYLOAD-LINE repetitions are expected in the published envelope.
-    // The point of the dump is that the FULL output (5000 reps,
-    // ~65 KiB) does NOT land inline. Bound the published-envelope
-    // size to comfortably less than the original — well under the
-    // 32 KiB inline budget.
     let big_size: i64 = lua.load(r#"return _big_size"#).eval().expect("big size");
     assert!(
         (big.len() as i64) < big_size / 2,
@@ -396,8 +373,6 @@ fn tool_gate_wrapper_swaps_huge_tool_result_output_to_summary() {
         big_size
     );
 
-    // The on-disk file landed with the FULL original bytes, ready
-    // for the model to grep on a subsequent turn.
     let scope_dir = tempdir.path().join("tool-results").join("_unscoped");
     let published: serde_json::Value = serde_json::from_str(big).expect("parse published result");
     let dump_path = std::path::Path::new(published["body"]["output_path"].as_str().expect("path"));
@@ -411,10 +386,6 @@ fn tool_gate_wrapper_swaps_huge_tool_result_output_to_summary() {
         "dump file must contain the full original payload"
     );
 }
-
-// ----------------------------------------------------------------
-// instruction discovery/reminder unit tests
-// ----------------------------------------------------------------
 
 #[test]
 fn discover_subfolders_lists_instruction_files_without_contents() {
@@ -665,10 +636,6 @@ fn ordinary_read_file_marks_instruction_file_as_read() {
 
     assert_eq!(status, "read");
 }
-
-// ----------------------------------------------------------------
-// tool-gate wrapper hook — outbound tool.invoke integration test
-// ----------------------------------------------------------------
 
 #[test]
 fn tool_gate_wrapper_emits_instruction_reminder_on_outbound_folder_touching_invoke() {
@@ -934,10 +901,6 @@ fn read_only_discover_instruction_files_returns_no_found_message() {
         "explicit discovery should answer empty results: {payload}"
     );
 }
-
-// ----------------------------------------------------------------
-// shared harness
-// ----------------------------------------------------------------
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 

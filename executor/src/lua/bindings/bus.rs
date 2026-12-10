@@ -46,9 +46,7 @@ pub struct Subscription {
     pub attached_at: usize,
 }
 
-/// Closed set of supported pattern shapes. D-16 — match logic is enum
-/// variants, not stringly-typed sniffing of the original pattern at
-/// dispatch time.
+/// Only these pattern shapes can be compiled; dispatch does not parse patterns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KindPattern {
     /// Exact equality: `body.kind == s`.
