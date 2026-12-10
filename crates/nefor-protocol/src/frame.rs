@@ -65,9 +65,7 @@ mod io {
     /// A boxed `AsyncWrite + Send + Unpin` write half of a connection.
     pub type BoxedWriter = Pin<Box<dyn AsyncWrite + Send + Unpin>>;
 
-    /// Unique, broker-local identifier for a connection. Monotonic from 1.
-    /// `0` is reserved and never issued — distinguishes a default-initialized
-    /// handle from a live connection.
+    /// Broker-local connection identifier. Zero is reserved for an unassigned ID.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
     pub struct ConnectionId(u64);
 

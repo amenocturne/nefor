@@ -107,14 +107,8 @@ impl PluginOutgoing {
     }
 }
 
-// --- internal: Value-based canonical encoding -------------------------------
-//
-// We build a serde_json::Value by hand rather than deriving Serialize on
-// Envelope. The reason: `body` must be either the SystemBody's flattened
-// JSON object *or* the Event's opaque Map, both serialized as plain objects
-// under the single "body" key. Rust enums don't encode that way without an
-// adjacently-tagged representation that would leak extra fields into
-// `body`.
+// Encode `body` without a Rust enum wrapper: an event keeps its opaque fields,
+// while a system body carries its own `kind` discriminator.
 
 fn encode_body(body: &Body) -> Value {
     match body {

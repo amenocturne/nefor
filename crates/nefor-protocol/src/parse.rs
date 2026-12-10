@@ -249,7 +249,6 @@ fn extract_envelope_parts(
         return Err(ParseError::ExtraFields(extras));
     }
 
-    // Step 2: `type`.
     let kind_raw = obj.remove("type").ok_or(ParseError::MissingField("type"))?;
     let kind_str = match kind_raw {
         Value::String(s) => s,
@@ -266,7 +265,6 @@ fn extract_envelope_parts(
         _ => return Err(ParseError::InvalidType(kind_str)),
     };
 
-    // Step 3: `from` / `ts` — only when required.
     let from = if require_stamps {
         let v = obj.remove("from").ok_or(ParseError::MissingField("from"))?;
         let s = match v {
@@ -316,7 +314,6 @@ fn extract_envelope_parts(
         _ => return Err(ParseError::BodyNotObject),
     };
 
-    // Step 5: dispatch on `type` to build the typed body.
     let body = match kind {
         MessageKind::System => Body::System(parse_system_body(body_obj)?),
         MessageKind::Event => Body::Event(body_obj),
@@ -794,10 +791,7 @@ mod tests {
         }
     }
 
-    // ---- Display golden strings --------------------------------------------
-    //
-    // Pin the Display output of each new reason arm so accidental message
-    // changes break the parser tests rather than downstream broker tests.
+    // Pin error wording here so parser errors need not be checked through the broker.
 
     #[test]
     fn display_invalid_ready_invalid_protocol_version() {

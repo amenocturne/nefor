@@ -39,8 +39,8 @@ impl PluginName {
         Ok(Self(name))
     }
 
-    /// Construct the reserved engine identity. Only the engine should ever
-    /// produce this; plugins MUST NOT be assigned this name.
+    /// Construct the reserved sender used for engine-authored messages.
+    /// Use [`PluginName::new`] to validate spawn names.
     pub fn engine() -> Self {
         Self(String::from("engine"))
     }

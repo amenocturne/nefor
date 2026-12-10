@@ -39,11 +39,8 @@ impl<'de> Deserialize<'de> for Origin {
         if raw == STEP_ORIGIN {
             return Ok(Origin::Step);
         }
-        // On-wire deserialization must accept any plugin identity the engine
-        // actually stamped, including reserved names like "engine" (which
-        // `PluginName::new` rejects at spawn time but the protocol-level
-        // deserializer still admits). Using the serde path matches that
-        // behavior.
+        // Log decoding accepts stamped engine origins; spawn-name validation would
+        // reject them.
         let pn: PluginName =
             serde_json::from_value(Value::String(raw)).map_err(serde::de::Error::custom)?;
         Ok(Origin::Plugin(pn))
