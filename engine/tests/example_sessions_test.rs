@@ -1521,7 +1521,7 @@ async fn example_openrouter_settings() -> String {
 return function(phase, value)
   if phase == "package-checkouts" then value.da = {da:?} end
   if phase == "composition-start" then
-    local command = require("config.provider_command")
+    local command = require("config.provider-command")
     local openai = command.openai
     command.openai = function(binary, p)
       if p.name == "openrouter" then

@@ -218,7 +218,7 @@ end
 local prepare_packages = #argv == 1 and argv[1] == "--prepare-packages"
 
 -- Resolve the Nefor runtime and command classifier (config/packages.lua).
-local host = dofile(EXAMPLE_ROOT .. "/config/package_host.lua")
+local host = dofile(EXAMPLE_ROOT .. "/config/package-host.lua")
 local specs = dofile(EXAMPLE_ROOT .. "/config/packages.lua")(PACKAGE_CHECKOUTS)
 
 -- The engine and the nefor package run at the same commit: the pinned one,
@@ -678,7 +678,7 @@ for _, p in ipairs(provider_settings) do
     if err then return stop_startup(err) end
     provider_specs[#provider_specs + 1] = spec
   elseif p.kind == "openai" then
-    local provider_command = require("config.provider_command").openai(
+    local provider_command = require("config.provider-command").openai(
       executables["openai-provider"], p)
     local spec, err = provider.spawn_spec(
       p.name,
@@ -699,7 +699,7 @@ for _, p in ipairs(provider_settings) do
   elseif p.kind == "chatgpt" then
     -- No `--model` flag: chatgpt-provider fetches its model list from
     -- the backend at runtime; the user picks via `/model` in chat.
-    local provider_command = require("config.provider_command").chatgpt(
+    local provider_command = require("config.provider-command").chatgpt(
       executables["chatgpt-provider"], p)
     local spec, err = provider.spawn_spec(
       p.name,
