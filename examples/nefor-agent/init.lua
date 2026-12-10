@@ -9,7 +9,7 @@
 -- The results go back to the lead for its next round, and a reply without
 -- tool calls ends the turn.
 --
---   TUI or CLI --prompt--> lead graph (mag) <--reply-- provider
+--   TUI or CLI --prompt--> lead graph (mag) <--------> provider
 --                              |      ^
 --                   tool calls |      | results
 --                              v      |
@@ -672,8 +672,8 @@ local mag = actor.identity_spec("mag", {
   "--sessions-root", settings.sessions_root,
 })
 writer_evidence.wrap(mag, sessions)
--- The tool results MAG records go to the conversation reader's settlement
--- ingress; everything else MAG says goes on the log.
+-- The tool results MAG records reach the conversation reader directly, with
+-- only a small marker on the log; everything else MAG says goes on the log.
 local publish_from_mag = mag.from_plugin
 mag.from_plugin = function(envs)
   for _, env in ipairs(envs) do
@@ -728,8 +728,8 @@ local function declare_types()
 end
 
 -- The actors, in start order. A `before` step runs right before its actors
--- start: the lead's and the workflows' install steps put their first rows on
--- the log there.
+-- start; the lead's and the workflows' install steps register handlers or
+-- put rows on the log, so they stay at these positions.
 local startup_actors = {
   { actors = { sessions, conversation_reader } },
   { before = function() if not resuming then declare_types() end end },
