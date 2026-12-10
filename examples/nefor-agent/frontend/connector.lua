@@ -1,17 +1,6 @@
 -- The host owns the Unix stream directly; there is no connector subprocess.
 local json = nefor.json
 local M = {}
--- The existing native frame API checks the same LF-inclusive budget as the relay.
-function M.prepare(frame, encode, admit)
-  local encoded, payload = pcall(encode or json.encode, frame)
-  if not encoded then return nil, "Cannot encode TUI frame: " .. tostring(payload) end
-  local line = payload .. "\n"
-  local called, ok, err = pcall(admit or nefor.engine.check_frame, line)
-  if not called then return nil, "Cannot check TUI frame: " .. tostring(ok) end
-  if not ok then return nil, err.message end
-  return line
-end
-
 -- `lost` hears the channel close: the wrapper or the TUI is gone.
 function M.open(channel, receive, failed, lost)
   local accept_handoff
@@ -26,9 +15,9 @@ function M.open(channel, receive, failed, lost)
     end
   end, function(reason) (lost or failed)("TUI connection closed: " .. reason) end)
   local function send(frame)
-    local line, err = M.prepare(frame)
-    if not line then return nil, err end
-    local accepted, failure = enqueue(line)
+    local encoded, payload = pcall(json.encode, frame)
+    if not encoded then return nil, "Cannot encode TUI frame: " .. tostring(payload) end
+    local accepted, failure = enqueue(payload .. "\n")
     if not accepted then return nil, "Cannot send to the TUI connector: " .. tostring(failure) end
     return true
   end

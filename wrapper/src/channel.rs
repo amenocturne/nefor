@@ -455,10 +455,13 @@ mod tests {
         let mut cr = BufReader::new(cr);
         let client = async {
             let mut line = String::new();
-            cw.write_all(b"{\"event\":{\"text\":\"saved turn\"}}\n")
-                .await?;
+            let display = concat!(
+                r#" { "z": null, "event": { "next_session": "\u00e9" } } "#,
+                "\n"
+            );
+            cw.write_all(display.as_bytes()).await?;
             tr.read_line(&mut line).await?;
-            assert_eq!(line, "{\"event\":{\"text\":\"saved turn\"}}\n");
+            assert_eq!(line, display);
             tw.write_all(b"{\"input\":{\"kind\":\"submit\"}}\n").await?;
             line.clear();
             cr.read_line(&mut line).await?;
