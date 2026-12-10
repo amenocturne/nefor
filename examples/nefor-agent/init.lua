@@ -1,32 +1,44 @@
--- Example agent: a local mock by default, with optional live providers.
--- The lead runs a persistent MAG workflow; tools go through the permission
--- gate. The same lead and session journal serve the TUI and headless CLI.
+-- The example agent: what it is made of and how it starts.
 --
--- How a turn runs:
---   TUI or CLI -> persistent lead graph -> selected provider
---                           |
---                           +-> permission gate -> tool source
---   The journal records live traffic; the conversation manager supplies the
---   facts the next turn needs. Resume rebuilds the conversation, not a run.
+-- A person types into the TUI, or passes one prompt to the headless CLI. The
+-- prompt goes to the lead: a MAG graph (agentic-loop/lead.mag) that runs for
+-- the whole session inside the `mag` process. Each round, the lead asks the
+-- selected provider for a reply. Tool calls in the reply go to the tool gate,
+-- which judges each call under the permission mode, asks the person when the
+-- mode says to, and passes what is allowed to the actor that carries it out.
+-- The results go back to the lead for its next round, and a reply without
+-- tool calls ends the turn.
 --
--- Start here for provider declarations and approval choices. Package pins
--- are in config/packages.lua. Both frontends select config/defaults.lua and
--- resolve machine-local choices from config/local.lua without sharing startup.
--- The lead graph is in agentic-loop/lead.mag; MAG authoring settings are below.
+--   TUI or CLI --prompt--> lead graph (mag) <--reply-- provider
+--                              |      ^
+--                   tool calls |      | results
+--                              v      |
+--                            tool gate --> basic-tools    files
+--                                      --> skill tools    instructions, skills
+--                                      --> lead-workflow  MAG workflows
 --
--- Startup: resolve packages and binaries -> build actors -> publish saved
--- rows on resume -> start live peers -> activate the session -> admit the
--- first prompt. The CLI submits once and exits after
--- request completion and journal flush. The TUI is the nefor program's: it
--- reaches this config over a private channel, and uses the same session and
--- lead actors as the CLI. Every launch waits for the live Git instruction
--- scope before activating the session or admitting a prompt.
+-- A workflow the lead starts runs in `mag` too. Starting it is approved as a
+-- whole, node by node; its shell and Git worktree steps then go to the
+-- actions actor.
+--
+-- Every actor reads the same log. The session journal saves it to disk, and
+-- the conversation reader rebuilds each conversation's context from it for
+-- the next turn. Resuming a session publishes its saved rows before the
+-- actors start, so they read them as their past.
+--
+-- The file reads top-down:
+--   Settings  every choice and limit the agent runs with;
+--   Packages  install and load nefor and the `da` command classifier;
+--   Actors    build each actor from those settings;
+--   Start     start the actors and open the session.
+-- The TUI is the nefor program's own. It reaches this config over a private
+-- channel and works with the same actors as the CLI.
 
 local EXAMPLE_ROOT = NEFOR_CONFIG_DIR or "."
 local argv = nefor.runtime.argv
 
--- The wrapper reserves bare --help on the run argv from terminal startup.
--- This is config help, independent of the wrapper's own `nefor --help`.
+-- `nefor run --help` prints fixed text and starts nothing. The wrapper keeps
+-- bare `nefor --help` for itself.
 for _, arg in ipairs(argv) do
   if arg == "--help" then
     io.stdout:write(dofile(EXAMPLE_ROOT .. "/config/usage.lua"))
@@ -35,27 +47,50 @@ for _, arg in ipairs(argv) do
   end
 end
 
-local startup
-local lead_workflow
+-- Repository tests can observe or adjust the composition at a few named
+-- moments through config/fixture.lua. Without a test fixture, each moment
+-- returns its value unchanged.
+local function fixture(moment, value)
+  local ok, result = pcall(require("config.fixture").run, moment, value)
+  if not ok then return nil, { code = "example_fixture_failed", message = tostring(result) } end
+  return result
+end
 
--- Where packages come from (config/packages.lua). A package listed here is
--- installed from that local directory, as it is, instead of its pinned
--- remote. NEFOR_DEV_DIR names a nefor checkout to develop against; every
--- other package stays pinned. A repository fixture (config/fixture.lua) can
--- name more local directories.
-local function env_path(name)
+-- ============================================================================
+-- Settings
+-- ============================================================================
+
+local function env_value(name)
   local value = os.getenv(name)
   if value ~= "" then return value end
 end
+
+-- Where packages come from (config/packages.lua). A package named here is used
+-- from that local directory as it is, instead of its pinned remote.
+-- NEFOR_DEV_DIR names a nefor checkout to develop against; every other package
+-- stays pinned.
 local PACKAGE_CHECKOUTS = dofile(EXAMPLE_ROOT .. "/config/fixture.lua").run("package-checkouts", {
-  nefor = env_path("NEFOR_DEV_DIR"),
+  nefor = env_value("NEFOR_DEV_DIR"),
 })
 
--- MAG skips writing a tool-feedback snapshot that would repeat what the
--- session writer already saved, when the writer can prove it
--- (config/mag-writer-evidence.lua). NEFOR_DEFER_STOCK_TOOL_FEEDBACK=0 writes
--- every snapshot; the MAG process reads the same switch.
-local runtime_settings = {
+local settings = {
+  -- How long startup waits for the processes it needs before giving up.
+  startup_timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000,
+  -- Where session journals are saved.
+  sessions_root = env_value("NEFOR_SESSIONS_DIR") or (nefor.fs.data_root() .. "/sessions"),
+  -- Where the skill tools look for skills; config/local.lua can replace the
+  -- list. Relative folders are looked up in each project the agent works in.
+  skills_folders = { ".claude/skills", ".codex/skills", ".nefor/skills" },
+  -- The mock provider's behaviour script. Relative paths resolve against this
+  -- folder; a test can name its own scenario.
+  mock_script = os.getenv("NEFOR_MOCK_PROVIDER_SCRIPT") or "mock-provider/init.lua",
+  -- What the lead's model runs with besides the person's choice of provider,
+  -- model and effort. The example's providers do no automatic compaction.
+  compaction_policy = { kind = "Disabled" },
+  -- MAG skips writing a tool-feedback snapshot that would repeat what the
+  -- session writer already saved, when the writer can prove it
+  -- (config/mag-writer-evidence.lua). NEFOR_DEFER_STOCK_TOOL_FEEDBACK=0 writes
+  -- every snapshot; the MAG process reads the same switch.
   writer_evidence = {
     enabled = os.getenv("NEFOR_DEFER_STOCK_TOOL_FEEDBACK") == nil
       or os.getenv("NEFOR_DEFER_STOCK_TOOL_FEEDBACK") == "1",
@@ -66,38 +101,36 @@ local runtime_settings = {
     remembered_reads = 32,
     remembered_receipts = 256,
   },
-  cli_ready_timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000,
 }
 
--- Provider settings. Mock is always available; the other actors start only
--- when selected as the default or explicitly enabled.
+-- How the OpenAI-compatible providers retry a request that failed in transit.
+local transport_retry = {
+  max_attempts = 8,
+  max_rounds = 6,
+  backoff_multiplier = 2,
+  initial_delay_ms = 500,
+  max_delay_ms = 30000,
+  round_cooldown_ms = 60000,
+  jitter_bps = 1000,
+  response_headers_timeout_ms = 120000,
+}
+
+-- Providers. Mock is always there; each live provider starts only when it is
+-- the default, enabled in config/local.lua, or enabled by its environment
+-- variable. `kind` says how it is started (provider_kinds, under Actors).
 local function configured_providers(cfg, usage_ids)
-  local options = cfg.local_options
   local function enabled(name, env_name)
     local v = os.getenv(env_name)
-    return cfg.default_provider == name or options[name]
+    return cfg.default_provider == name or cfg.local_options[name]
       or v == "1" or v == "true" or v == "TRUE" or v == "yes" or v == "YES"
   end
-  local transport_retry = {
-    max_attempts = 8,
-    max_rounds = 6,
-    backoff_multiplier = 2,
-    initial_delay_ms = 500,
-    max_delay_ms = 30000,
-    round_cooldown_ms = 60000,
-    jitter_bps = 1000,
-    response_headers_timeout_ms = 120000,
-  }
+  -- The status line follows both paid providers' usage.
+  local function statusline_subscription()
+    return { subscription_id = "example-statusline", usage_ids = { usage_ids.chatgpt, usage_ids.openrouter } }
+  end
 
   local providers = {
-    {
-      kind        = "mock",
-      name        = "mock-plugin",
-      -- The interactive demo behavior; relative paths resolve against the
-      -- example root. NEFOR_MOCK_PROVIDER_SCRIPT selects another behavior
-      -- script, e.g. a test's own scenario.
-      mock_script = os.getenv("NEFOR_MOCK_PROVIDER_SCRIPT") or "mock-provider/init.lua",
-    },
+    { kind = "mock", name = "mock-plugin", mock_script = settings.mock_script },
   }
 
   if enabled("chatgpt", "NEFOR_ENABLE_CHATGPT") then
@@ -105,13 +138,11 @@ local function configured_providers(cfg, usage_ids)
       kind = "chatgpt",
       name = "chatgpt",
       usage = {
-        subscribe = {
-          subscription_id = "example-statusline",
-          usage_ids = { usage_ids.chatgpt, usage_ids.openrouter },
-        },
+        subscribe = statusline_subscription(),
         exposures = {
           { usage_id = usage_ids.chatgpt, initial = { kind = "unknown" } },
         },
+        -- The plan's rate-limit windows, read from the provider's account.
         subscription = {
           usage_id = usage_ids.chatgpt,
           request_kind = "chatgpt.usage.requested",
@@ -129,18 +160,15 @@ local function configured_providers(cfg, usage_ids)
       transport_retry = transport_retry,
       name = "openrouter",
       base_url = "https://openrouter.ai/api",
-      extra_args = {},
-      -- The provider reads OPENAI_PROVIDER_API_KEY; set it to the OpenRouter key
-      -- when this instance is enabled.
+      -- The provider reads OPENAI_PROVIDER_API_KEY; set it to the OpenRouter
+      -- key when this instance is enabled.
       request_additions = { usage = { include = true } }, -- OpenRouter cost opt-in
       usage = {
-        subscribe = {
-          subscription_id = "example-statusline",
-          usage_ids = { usage_ids.chatgpt, usage_ids.openrouter },
-        },
+        subscribe = statusline_subscription(),
         exposures = {
           { usage_id = usage_ids.openrouter, initial = { kind = "unknown" } },
         },
+        -- The session's total cost, added up from each reply.
         contributions = {
           {
             usage_id = usage_ids.openrouter,
@@ -161,31 +189,43 @@ local function configured_providers(cfg, usage_ids)
       name         = "ollama",
       static_token = "ollama-local",
       base_url     = "http://localhost:11434",
-      extra_args   = {},
     }
   end
   return providers
 end
 
--- Approval choices for command tools and workflow actions. Commands have no
--- pre-classifier exceptions. Both worktree operations are assessed as unsure;
--- the gate still applies the current mode and caller's policy.
+-- Approval choices for commands, file writes and Git worktrees. What each
+-- choice means under the current permission mode is the gate's call.
 local approval_settings = {
+  -- Commands no classifier is asked about; none here.
   command_fastpaths = {},
   -- How long one command classification may take before it counts as
   -- failed (the classifier is a local process; `da --ml` loads a model).
   classifier_timeout_ms = 5000,
-  -- Writes are assessed against the actual working directory and these
-  -- additional, physically resolved directories (none in the stock example).
+  -- Writes are allowed in the working directory and in these folders,
+  -- compared after resolving links (config/write-folders.lua).
   additional_write_folders = {},
+  -- Both worktree operations ask the person, in modes that ask.
   worktree = {
     decide_create = { "unsure", "it creates a Git worktree and a branch" },
     decide_open = { "unsure", "it opens a Git worktree outside the session" },
   },
-  -- Take command action context from the action's explicit cwd.
+  -- A command is judged in the folder its action names as `cwd`.
   command_context = { folders = { { from = "cwd", arg = "cwd" } } },
 }
 
+-- The lead graph and what it starts with.
+local lead_settings = {
+  entry = "agentic-loop/lead.mag",
+  login_message = "Sign in to the ChatGPT provider before retrying this request.",
+}
+
+-- The tool gate's name. Tool sources register with it, and MAG and the
+-- providers send tool calls to it.
+local TOOL_GATE = "tool-gate"
+
+-- The one place a startup error becomes a stop: it prints the error and ends
+-- the engine. After startup, errors are reported to the person instead.
 local function stop_startup(err, status)
   local message = err.message
   if err.code ~= "invalid_startup_arguments" then
@@ -198,7 +238,11 @@ local function stop_startup(err, status)
   nefor.engine.exit(status or 2)
 end
 
--- The wrapper prepends its private socket argument to the ordinary run argv.
+-- ============================================================================
+-- Packages
+-- ============================================================================
+
+-- The nefor program passes its private channel first, before the run argv.
 local private_channel
 if argv[1] == "--channel" then
   private_channel = argv[2]
@@ -222,10 +266,12 @@ if prepare_packages then return nefor.engine.exit(0) end
 local _, load_err = bootstrap.load(packages.runtime)
 if load_err then return stop_startup(load_err) end
 local runtime, classifier = packages.runtime, packages.classifier
+
 local startup_args = require("libs.startup")
-local options, parse_err = startup_args.parse(argv)
+local startup, parse_err = startup_args.parse(argv)
 if parse_err then return stop_startup(parse_err) end
-startup = options
+-- The TUI runs only through the nefor program. A session switch starts this
+-- config again with the request that asked for it.
 local replacement_request_id
 if startup.frontend == "tui" then
   if not private_channel then
@@ -236,59 +282,87 @@ if startup.frontend == "tui" then
     return stop_startup { code = "private_frontend", message = "Invalid wrapper session request ID" }
   end
 end
+
+-- The stock defaults, overridden by config/local.lua and the environment.
 local defaults = require("config.defaults")
 local cfg, config_err = require("config.preferences").resolve(defaults)
 if config_err then return stop_startup(config_err, 1) end
 local provider_settings = configured_providers(cfg, defaults.usage_ids)
 for _, provider in ipairs(cfg.extra_providers or {}) do provider_settings[#provider_settings + 1] = provider end
-local classifier_args = require("config.classifier")
-local LUA_ROOT = runtime.roots.lua
--- Resolve only the processes this configuration will start, before any actor
--- is registered or spawned. In particular, a missing provider is a startup error.
-local provider_bins = { mock = "mock-plugin", openai = "openai-provider", chatgpt = "chatgpt-provider" }
+
+-- What each provider kind runs: its binary, and the translator between its
+-- wire messages and the shared ones. mock-plugin speaks the openai-provider's
+-- wire protocol. The ChatGPT translator declares the provider's own tools to
+-- the gate.
+local provider_kinds = {
+  mock = { binary = "mock-plugin", translator = "openai-provider" },
+  openai = { binary = "openai-provider", translator = "openai-provider" },
+  chatgpt = { binary = "chatgpt-provider", translator = "chatgpt-provider", sends_tools = true },
+}
+
+-- Find the binaries this config starts before any actor exists; a missing
+-- provider is a startup error too.
 local required = { "tool-gate", "basic-tools", "git-worktree", "mag-plugin" }
 for _, p in ipairs(provider_settings) do
-  local name = provider_bins[p.kind]
-  if not name then
+  local kind = provider_kinds[p.kind]
+  if not kind then
     return stop_startup({
       code = "unknown_provider_kind",
       message = "examples/nefor-agent/init.lua: unknown provider kind: " .. tostring(p.kind),
     }, 1)
   end
-  required[#required + 1] = name
+  required[#required + 1] = kind.binary
 end
 local executables, executables_err = bootstrap.executables(specs.executable_layout, required)
 if executables_err then return stop_startup(executables_err) end
 
--- Composition settings shared by more than one actor.
-local tool_settings = {
-  gate = "tool-gate",
-  basic_tools = "basic-tools",
-  git_worktree = "git-worktree",
-  skills_folders = cfg.local_options.skills_folders or { ".claude/skills", ".codex/skills", ".nefor/skills" },
-}
-local lead_settings = {
-  -- The old loop ignored empty default-provider values and retained Ollama.
-  provider = type(cfg.default_provider) == "string" and cfg.default_provider ~= ""
-    and cfg.default_provider or "ollama",
-  login_message = "Sign in to the ChatGPT provider before retrying this request.",
-  source_dir = EXAMPLE_ROOT,
-  entry = "agentic-loop/lead.mag",
-}
-local SHELL_CLASSIFIER = classifier.roots.bin .. "/da"
+-- ============================================================================
+-- Actors
+-- ============================================================================
+--
+-- Each actor is built here from the settings above. They start in this order
+-- (startup_actors, at the end of this section):
+--   sessions              the session journal: saves the log and resumes it
+--   conversation-manager  the conversation reader: each conversation's context
+--   agentic-loop          hosts the lead graph: turns, steering, cancelling
+--   providers             the model providers, one process each
+--   mag                   runs the lead graph and every workflow
+--   lead-workflow         the MAG workflow tools (mag-write-file, mag-apply, ...)
+--   read-only-tools       the skill tools: instruction files and skills
+--   tool-validator        classifies commands with `da`
+--   tool-gate             judges and routes every tool call
+--   actions               carries out workflow actions such as shell scripts
+--   git-worktree          creates and opens Git worktrees
+--   basic-tools           reads and writes files
 
--- MAG authoring settings shared by the lead and its workflow workers.
+-- The provider of the person's selection; an empty name selects Ollama.
+local lead_provider = type(cfg.default_provider) == "string" and cfg.default_provider ~= ""
+  and cfg.default_provider or "ollama"
+local skills_folders = cfg.local_options.skills_folders or settings.skills_folders
+local SHELL_CLASSIFIER = classifier.roots.bin .. "/da"
+local classifier_args = require("config.classifier")
+local instruction_cwd = nefor.engine.cwd()
+
+-- The largest tool result a model sees. It belongs to the context library
+-- (libs.model-context-policy): the conversation reader and the prompts use it
+-- too, so this config reads it rather than choosing it, and passes it to its
+-- own readers.
+local tool_result_bytes = require("libs.model-context-policy").item_limit
+
+-- MAG authoring: what the lead and its workflow agents are told about MAG,
+-- and where the compiler finds modules. The compiler and the authoring prompt
+-- use the same ordered roots.
 local MAG_PACKAGE_ROOT = runtime.roots.mag
 local mag_module_roots = {
   { name = "nefor-mag", path = MAG_PACKAGE_ROOT .. "/lib" },
   { name = "config", path = EXAMPLE_ROOT .. "/mag/lib" },
 }
--- The compiler and the authoring prompt use the same ordered roots.
 local MAG_MODULE_ROOTS = {}
 for i, root in ipairs(mag_module_roots) do MAG_MODULE_ROOTS[i] = root.path end
 local MAG_PROJECT_BUILD = { cache_dir = nefor.fs.data_root() .. "/mag/cache" }
+local prompts_lib = require("config.prompts")
 local mag_authoring = {
-  reasoner_intro = require("config.prompts").fragment(EXAMPLE_ROOT, "reasoners"),
+  reasoner_intro = prompts_lib.fragment(EXAMPLE_ROOT, "reasoners"),
   guides = {
     {
       title = "MAG in Five Minutes",
@@ -301,10 +375,10 @@ local mag_authoring = {
   },
   book_path = MAG_PACKAGE_ROOT .. "/book/README.md",
   module_roots = mag_module_roots,
-  -- Embedded: what every workflow is written against (this configuration's
-  -- agent module, the data types agents and commands exchange, and the shell
-  -- script step). Listed with
-  -- their path only: the modules a task may or may not need.
+  -- Embedded in the prompt: what every workflow is written against (this
+  -- config's agent module, the data types agents and commands exchange, and
+  -- the shell step). The modules with `embed = false` are listed by path
+  -- only, for a task that needs them.
   public_modules = {
     EXAMPLE_ROOT .. "/mag/lib/agents.mag",
     MAG_PACKAGE_ROOT .. "/lib/nefor/contracts.mag",
@@ -318,6 +392,7 @@ local mag_authoring = {
     { path = MAG_PACKAGE_ROOT .. "/lib/nefor/retry.mag", embed = false },
     { path = MAG_PACKAGE_ROOT .. "/lib/nefor/actors.mag", embed = false },
   },
+  -- The toolsets agents can be given, from mag/lib/nefor/toolsets.json.
   toolsets = {
     manifest = EXAMPLE_ROOT .. "/mag/lib/nefor/toolsets.json",
     names = {
@@ -328,76 +403,49 @@ local mag_authoring = {
   },
 }
 
-local sessions_root = os.getenv("NEFOR_SESSIONS_DIR")
-if sessions_root == nil or sessions_root == "" then
-  sessions_root = nefor.fs.data_root() .. "/sessions"
-end
-local instruction_cwd = nefor.engine.cwd()
--- Build the session actors and their replay dependencies.
 local chat_protocol = require("nefor.chat_protocol")
 local ncp            = require("core.ncp")
 ncp.set_protocol_name("nefor-agent")
 local actor          = require("core.actor")
--- A repository fixture can observe how the composition builds its actors,
--- at the named phases below. Stock startup has no fixture.
-local function fixture(phase, value)
-  local ok, result = pcall(require("config.fixture").run, phase, value)
-  if not ok then return nil, { code = "example_fixture_failed", message = tostring(result) } end
-  return result
-end
 local _, composition_fixture_err = fixture("composition-start")
 if composition_fixture_err then return stop_startup(composition_fixture_err) end
+
+-- sessions: the session journal.
 local sessions_factory = require("libs.sessions")
 local conversation_manager = require("libs.conversation-manager.runtime")
-local provider_peers = {}
 local resuming = startup.session_id ~= nil
 local tui_channel = startup.frontend == "tui" and private_channel or nil
+-- The TUI imports even a new session's opening, so its screen comes from the
+-- same rows as a resumed one.
 local import_opening = tui_channel ~= nil or resuming
-local writer_evidence = require("config.mag-writer-evidence").new(runtime_settings.writer_evidence)
+local writer_evidence = require("config.mag-writer-evidence").new(settings.writer_evidence)
 local sessions, sessions_err = sessions_factory.new {
-  root = sessions_root,
+  root = settings.sessions_root,
   allow_empty_handoff = tui_channel ~= nil,
   observe_flushed_tool_row = writer_evidence.observe_flushed_row,
 }
 local resume_id = startup.session_id and sessions_factory.new_resume_id()
 if sessions_err then return stop_startup(sessions_err) end
-local skills_folders = tool_settings.skills_folders
 local skill_tools    = require("skill-tools")
 local project_skills, prepare_project_skills = skill_tools.deferred_project_notice(skills_folders, instruction_cwd)
-local prompts        = require("config.prompts").load(EXAMPLE_ROOT)
+local prompts        = prompts_lib.load(EXAMPLE_ROOT)
 
-local file_backend
-local file_gate
-local inspector_transport
-local private_tool_transport
-
-function invoke_from_plugin(source, payload)
-  ncp.invoke_from_plugin(source, payload)
-end
-
--- Appended to the lead system prompt so the agent knows where it is operating.
-local function build_runtime_context()
-  local parts = {}
-
-  local cwd = nefor.engine.cwd()
-  if cwd then
-    parts[#parts + 1] = "## Working directory\n\n`" .. cwd .. "`"
-  end
-
-  if #parts == 0 then return "" end
-  return "\n\n# Runtime Context\n\n" .. table.concat(parts, "\n\n")
-end
-
-mag_authoring.trailing_sections = { build_runtime_context() }
+-- The lead's system prompt ends with where the agent is working.
+local cwd = nefor.engine.cwd()
+mag_authoring.trailing_sections = {
+  cwd and ("\n\n# Runtime Context\n\n## Working directory\n\n`" .. cwd .. "`") or "",
+}
 -- A malformed toolsets manifest raises; it stops startup like any other error.
 local mag_ok, mag_docs, mag_docs_err = pcall(require("libs.mag-context").new, mag_authoring)
 if not mag_ok then return stop_startup { code = "invalid_mag_context", message = tostring(mag_docs) } end
 if mag_docs_err then return stop_startup(mag_docs_err) end
 
+-- Every agent's context: the MAG authoring text plus the skills available in
+-- the working directory.
 local function compose_context(base, opts)
   opts = opts or {}
-  local cwd = nefor.engine.cwd()
-  local skills = cwd and skill_tools.context(skills_folders, cwd) or ""
+  local here = nefor.engine.cwd()
+  local skills = here and skill_tools.context(skills_folders, here) or ""
   if skills ~= "" then
     local composed_opts = {}
     for key, value in pairs(opts) do composed_opts[key] = value end
@@ -410,8 +458,8 @@ local function compose_context(base, opts)
 end
 
 -- What each agent's model runs with: the person's selection, captured on its
--- own for each run. The example's providers do no automatic compaction.
-local function resolve_model_snapshot(current)
+-- own for each run.
+local function model_snapshot(current)
   if type(current) ~= "table"
       or type(current.provider) ~= "string" or current.provider == ""
       or type(current.model) ~= "string" or current.model == "" then
@@ -419,9 +467,9 @@ local function resolve_model_snapshot(current)
   end
   local function resolved()
     local result = {
-      provider = current.provider, model = current.model,
-      compaction_policy = { kind = "Disabled" },
+      provider = current.provider, model = current.model, compaction_policy = {},
     }
+    for key, value in pairs(settings.compaction_policy) do result.compaction_policy[key] = value end
     if current.reasoning_effort ~= nil then result.reasoning_effort = current.reasoning_effort end
     return result
   end
@@ -430,26 +478,28 @@ local function resolve_model_snapshot(current)
   return result
 end
 
+-- agentic-loop: hosts the lead graph across turns. The graph declares the
+-- lead's tool scope; each turn carries the selected model and the context the
+-- conversation reader built.
+local lead_workflow
 local agentic_loop, loop_err = require("libs.agentic-loop").new {
   read_imported = import_opening,
   resume_id = resume_id,
   cancel_workflow_request = function(id, err) return lead_workflow.cancel_request(id, err) end,
-  sessions_root = sessions_root,
+  sessions_root = settings.sessions_root,
   current_session_id = sessions.current_id,
-  resolve_model_snapshot = resolve_model_snapshot,
-  tool_gate        = tool_settings.gate,
+  resolve_model_snapshot = model_snapshot,
+  tool_gate        = TOOL_GATE,
   private_read_source = "basic-tools",
-  provider         = lead_settings.provider,
+  provider         = lead_provider,
   login_message    = lead_settings.login_message,
   model            = cfg.default_model,
   reasoning_effort = cfg.default_reasoning_effort,
   system           = prompts.lead,
   compose_context  = compose_context,
-  -- The composition hosts this graph across turns. The graph declares the
-  -- lead’s tool scope; each Begin carries the selected model and canonical context.
   lead_program = {
     project_build = MAG_PROJECT_BUILD,
-    source_dir = lead_settings.source_dir,
+    source_dir = EXAMPLE_ROOT,
     entry      = lead_settings.entry,
     module_roots = MAG_MODULE_ROOTS,
   },
@@ -457,36 +507,33 @@ local agentic_loop, loop_err = require("libs.agentic-loop").new {
 if loop_err then return stop_startup(loop_err) end
 
 local tools = require("libs.compositors.tools")
-local model_context_policy = require("libs.model-context-policy")
--- The gate decides routed calls from the caller's approval policy, the tool's
+-- tool-gate decides each call from the caller's approval policy, the tool's
 -- own assessment and the permission mode. What a call means is defined by
--- each tool, below where the tools are built; the gate has no per-tool
--- settings except configured route selection and an optional `--deny <tool>`
--- restriction this example agent does not use.
+-- each tool, where the tools are built below.
 local tool_gate_argv = { executables["tool-gate"] }
 
--- Tool-validator owns command classification: what running a command means
--- under each approval policy, answered by `da` with that policy's flags (this
--- configuration selects config/classifier.lua). The command tools and
--- `mag-apply` decide from it. Its actor forwards the gate's
--- chat.tool.permission_request to the chat surface as
--- chat.tool.popup_request, so it must be spawned BEFORE tool-gate.
--- Each judgment is an executor-local job. A cancelled approval kills only
--- that job; it does not stop any concurrent judgment.
-local validator_options = {
+-- tool-validator: what running a command means under each approval policy,
+-- answered by `da` with that policy's flags (config/classifier.lua).
+-- Workflow shell and process steps are decided from it. Each classification
+-- is its own job, so cancelling one approval stops only that job.
+local tool_validator_ok, tool_validator = pcall(require("libs.tool-validator").build, {
   classifier = SHELL_CLASSIFIER,
   classifier_args = classifier_args,
   command_fastpaths = approval_settings.command_fastpaths,
   submit = require("libs.tool-validator.local-process").submit(nefor.process, approval_settings.classifier_timeout_ms),
-}
-local validator_ok, tool_validator = pcall(require("libs.tool-validator").build, validator_options)
-if not validator_ok then
+})
+if not tool_validator_ok then
   return stop_startup { code = "invalid_classifier_settings", message = tostring(tool_validator) }
 end
+
+-- actions: carries out actions for workflows and tools, such as a shell
+-- script or a Git worktree. When the process behind an action is lost, the
+-- lead's request fails and running workflows are interrupted.
+local file_source = "basic-tools"
 local observe_action_scope
 local actions = require("libs.actions.actor").new {
   name = "actions",
-  settle_loss = function(peer) return peer == file_backend end,
+  settle_loss = function(peer) return peer == file_source end,
   before_dispatch = function(env, proceed) observe_action_scope(env, proceed) end,
   on_loss = function(peer, message)
     agentic_loop.capability_lost(peer, message)
@@ -498,19 +545,22 @@ local git_worktree_tools, git_worktree_err = tools.git_worktree_actor_spec {
   actions = actions,
 }
 if git_worktree_err then return stop_startup(git_worktree_err) end
+
+-- basic-tools: reads and writes files. Its replies to MAG go over a private
+-- transport, in the order of the calls, rather than through the log.
 local private_tool_replies = require("libs.compositors.private-tool-replies")
-private_tool_transport = private_tool_replies.new {
-  source = "basic-tools", now = nefor.engine.now, encode = nefor.json.encode,
+local private_tool_transport = private_tool_replies.new {
+  source = file_source, now = nefor.engine.now, encode = nefor.json.encode,
   check_frame = nefor.engine.check_frame, try_send = nefor.engine.try_send,
   mint = require("core.envelope").uuid_lite,
 }
 local basic_tools, basic_tools_err = tools.basic_actor_spec {
   binary = executables["basic-tools"],
   actions = actions,
-  gate = tool_settings.gate,
+  gate = TOOL_GATE,
   on_capability_lost = agentic_loop.capability_lost,
   observe_file_dispatch = function(env, done) observe_action_scope(env, done) end,
-  max_read_bytes = model_context_policy.item_limit,
+  max_read_bytes = tool_result_bytes,
   prepared_writes = require("config.write-folders").new(nefor.engine.cwd(), approval_settings.additional_write_folders),
   ordered_file_approval = true,
   private_ordered_read_replies = true,
@@ -518,43 +568,39 @@ local basic_tools, basic_tools_err = tools.basic_actor_spec {
   publish_private_file_failure = function(id) return ncp.report_private_tool_terminal_failure("mag", id) end,
 }
 if basic_tools_err then return stop_startup(basic_tools_err) end
-file_backend = basic_tools.name
-file_gate = tool_settings.gate
 tool_gate_argv[#tool_gate_argv + 1] = "--file-tool-source"
-tool_gate_argv[#tool_gate_argv + 1] = file_backend
-dispatch = require("config.file-approval-route").new {
-  gate = file_gate, file_source = file_backend, graph_host = "mag",
-  conversation_reader = "conversation-manager", screen = "nefor-tui",
-}
+tool_gate_argv[#tool_gate_argv + 1] = basic_tools.name
 
--- Build the approval decision before spawning; the gate's first hello can
--- trigger workflow tool advertisement immediately.
+-- lead-workflow: the MAG workflow tools. Starting a workflow is decided node
+-- by node: a Git worktree step by approval_settings.worktree, and a shell or
+-- process step by the command classifier. It is built before the gate
+-- starts, since the gate's first hello can advertise the workflow tools.
 local review = require("libs.git-worktree").review(approval_settings.worktree)
 review["shell.script"] = function(policy, args) return tool_validator.classify_command(policy, args.script) end
 review["process.exec"] = function(policy, args) return tool_validator.classify_argv(policy, args.argv) end
 local workflow_err
 lead_workflow, workflow_err = require("libs.lead-workflow").new {
-  tool_gate = tool_settings.gate,
+  tool_gate = TOOL_GATE,
   ordered_gate_loss = true,
   async_assessment = true,
-  sessions_root = sessions_root,
+  sessions_root = settings.sessions_root,
   current_session_id = sessions.current_id,
   project_build = MAG_PROJECT_BUILD,
   dependency_module_roots = MAG_MODULE_ROOTS,
   compose_context = compose_context,
   agent_system = prompts.worker,
   agentic_loop = agentic_loop,
-  resolve_model_snapshot = function() return resolve_model_snapshot(agentic_loop.model_snapshot()) end,
+  resolve_model_snapshot = function() return model_snapshot(agentic_loop.model_snapshot()) end,
   decide_capability = function(operation, policy, args)
     return assert(review[operation], "No action review for " .. tostring(operation))(policy, args)
   end,
 }
 if workflow_err then return stop_startup(workflow_err) end
 
-local read_tools, read_tools_err = skill_tools.build(skills_folders, tool_settings.gate, instruction_cwd,
-  model_context_policy.item_limit)
+-- The skill tools (skill-tools/): instruction files and skills.
+local read_tools, read_tools_err = skill_tools.build(skills_folders, TOOL_GATE, instruction_cwd, tool_result_bytes)
 if read_tools_err then return stop_startup(read_tools_err) end
-local gate_spec, gate_err = tools.gate_spec(tool_settings.gate, tool_gate_argv, {
+local gate_spec, gate_err = tools.gate_spec(TOOL_GATE, tool_gate_argv, {
   instruction_cwd = instruction_cwd,
   instruction_actions = "actions",
   publish_action_scope = project_skills ~= nil,
@@ -566,18 +612,13 @@ local gate_spec, gate_err = tools.gate_spec(tool_settings.gate, tool_gate_argv, 
 if gate_err then return stop_startup(gate_err) end
 observe_action_scope = gate_spec.observe_action_scope
 
-local conversation_service = require("libs.conversation-manager.service").new()
-local provider_specs = {}
-local provider = require("libs.compositors.provider")
-local function selected_provider()
-  return agentic_loop.model_snapshot().provider
-end
--- What each provider kind runs: its binary, and the translator between its
--- wire messages and the shared ones. mock-plugin speaks the openai-provider's
--- wire protocol; its behaviour script builds on libs.mock-provider from this
--- lua/ tree. chatgpt-provider takes no `--model`: it fetches its model list at
--- runtime, and the person picks with `/model`. Its translator declares the
--- provider's own tools to the gate.
+-- The providers. Each follows the person's selection, keeps its own copy of
+-- each conversation's history, and turns transport retries into notices.
+-- A live provider's argv comes from its options (config/provider-command.lua;
+-- chatgpt-provider takes no `--model`: it fetches its model list at runtime,
+-- and the person picks with `/model`). The mock's behaviour script builds on
+-- libs.mock-provider from the nefor package's Lua tree.
+local LUA_ROOT = runtime.roots.lua
 local function provider_argv(p, binary)
   if p.kind == "mock" then
     local script = p.mock_script:sub(1, 1) == "/" and p.mock_script or (EXAMPLE_ROOT .. "/" .. p.mock_script)
@@ -585,12 +626,18 @@ local function provider_argv(p, binary)
   end
   return require("config.provider-command")[p.kind](binary, p)
 end
+local provider = require("libs.compositors.provider")
+local provider_specs = {}
+local provider_peers = {}
+local function selected_provider()
+  return agentic_loop.model_snapshot().provider
+end
 for _, p in ipairs(provider_settings) do
   provider_peers[p.name] = true
-  local binary = provider_bins[p.kind]
-  local spec, err = provider.spawn_spec(p.name, provider_argv(p, executables[binary]), {
-    translator = require(p.kind == "chatgpt" and "chatgpt-provider" or "openai-provider").translator,
-    tool_gate = p.kind == "chatgpt" and tool_settings.gate or nil,
+  local kind = provider_kinds[p.kind]
+  local spec, err = provider.spawn_spec(p.name, provider_argv(p, executables[kind.binary]), {
+    translator = require(kind.translator).translator,
+    tool_gate = kind.sends_tools and TOOL_GATE or nil,
     static_token = p.static_token,
     selected_provider = selected_provider,
     derive_transport_retry_notices = true,
@@ -603,70 +650,58 @@ for _, p in ipairs(provider_settings) do
   provider_specs[#provider_specs + 1] = spec
 end
 
--- mag: the MAG actor-kernel runtime — the only execution path; every
--- run (the persistent lead graph and its dispatched child runs) executes
--- here. It uses the canonical wire shape. Binary is `mag-plugin` (the `mag` binary is
--- nefor-mag's compiler CLI); bus identity is `mag`.
--- The plugin ships and loads its own kernel (`plugins/mag/lua/mag-kernel`),
--- resolved off `--lua-root`'s parent (the nefor package) — the config no longer
--- carries a kernel copy. Pass `--kernel <path>` only to override it.
--- `--tool-gate` threads the composition-owned gate identity (the same name
--- tools.gate_spec below spawns the gate under): the plugin rewrites the
--- kernel's tool-class capability invokes onto `<gate>.tool.invoke`, and the
--- composition layer — not the plugin — owns cross-plugin names.
--- `--lua-root` threads the bootstrap-resolved shared Lua tree (LUA_ROOT
--- above) into the plugin's embedded VM so the kernel resolves both its own
--- tree and the shared libs (`output-persistence`) regardless of where the
--- config dir lives — installed configs carry no `lua/` tree of their own.
+-- mag: the MAG runtime, which runs the persistent lead graph and every
+-- workflow it starts. The `mag-plugin` binary is the runtime (`mag` is the
+-- compiler's CLI). It loads its own kernel from the nefor package found
+-- beside `--lua-root`, and sends the kernel's tool calls to `--tool-gate`.
 local settlement_ingress = require("libs.conversation-manager.settlement-ingress").new {
   now = nefor.engine.now, encode = nefor.json.encode, try_send = nefor.engine.try_send,
   mint = require("core.envelope").uuid_lite,
 }
-inspector_transport = startup.frontend == "tui" and require("libs.conversation-manager.inspector-transport").new {
+local inspector_transport = startup.frontend == "tui" and require("libs.conversation-manager.inspector-transport").new {
   now = nefor.engine.now, encode = nefor.json.encode, try_send = nefor.engine.try_send,
   check_frame = nefor.engine.check_frame, mint = require("core.envelope").uuid_lite,
 } or nil
 local mag = actor.identity_spec("mag", {
   executables["mag-plugin"],
-  "--tool-gate", tool_settings.gate,
+  "--tool-gate", TOOL_GATE,
   "--actions", actions.name,
-  "--file-tool-source", file_backend,
+  "--file-tool-source", basic_tools.name,
   "--lua-root", LUA_ROOT,
   "--data-root=" .. nefor.fs.data_root(),
-  "--sessions-root", sessions_root,
+  "--sessions-root", settings.sessions_root,
 })
-
 writer_evidence.wrap(mag, sessions)
+-- The tool results MAG records go to the conversation reader's settlement
+-- ingress; everything else MAG says goes on the log.
 local publish_from_mag = mag.from_plugin
 mag.from_plugin = function(envs)
   for _, env in ipairs(envs) do
     if not settlement_ingress.publish(env) then publish_from_mag({ env }) end
   end
 end
-
--- MAG reads the manager's validated events and the provider's context
--- inclusion attestations. Keep the rest of the provider operation exchange
--- on the bus without enqueueing it for MAG.
+-- MAG reads the conversation reader's events and the providers' context
+-- reports, but none of the rest of a provider call, which stays on the log.
+-- basic-tools' private replies reach MAG in order with the rest.
 local provider_protocol = require("nefor.provider_protocol")
-local provider_messages_not_for_mag = {
-  [provider_protocol.invoke_requested.kind] = true,
-  [provider_protocol.cancel_requested.kind] = true,
-  [provider_protocol.generate.kind] = true,
-  [provider_protocol.cancel.kind] = true,
-  [provider_protocol.event_reported.kind] = true,
-  [provider_protocol.invoke_rejected.kind] = true,
-  [provider_protocol.cancel_rejected.kind] = true,
-  [provider_protocol.event_rejected.kind] = true,
-  [provider_protocol.context_usage.kind] = true,
-}
 mag.to_plugin = private_tool_replies.mag_egress {
   transport = private_tool_transport, error_kind = nefor.engine.error_kind,
   ordinary = mag.to_plugin, deliver = function(...) return nefor.engine.deliver(...) end,
-  not_for_mag = provider_messages_not_for_mag,
+  not_for_mag = {
+    [provider_protocol.invoke_requested.kind] = true,
+    [provider_protocol.cancel_requested.kind] = true,
+    [provider_protocol.generate.kind] = true,
+    [provider_protocol.cancel.kind] = true,
+    [provider_protocol.event_reported.kind] = true,
+    [provider_protocol.invoke_rejected.kind] = true,
+    [provider_protocol.cancel_rejected.kind] = true,
+    [provider_protocol.event_rejected.kind] = true,
+    [provider_protocol.context_usage.kind] = true,
+  },
 }
 
--- Validate the actual gate sources before installing actors or activating a
--- session. In particular provider aliases use their translator's own source.
+-- Check the toolsets against the tools the sources actually define before
+-- anything starts. A provider whose translator declares tools adds its own.
 local sources = { basic_tools.source, read_tools.source, lead_workflow.source }
 for _, spec in ipairs(provider_specs) do
   if spec.source then sources[#sources + 1] = spec.source end
@@ -674,8 +709,9 @@ end
 local tool_readiness, membership_err = require("libs.tool").validate_toolsets(mag_docs.selected_toolsets, sources)
 if membership_err then return stop_startup(membership_err) end
 
+-- conversation-manager: the conversation reader.
 local conversation_reader = conversation_manager.build({
-  service = conversation_service,
+  service = require("libs.conversation-manager.service").new(),
   read_imported = import_opening,
   resume_id = resume_id,
   settlement_ingress = settlement_ingress,
@@ -683,12 +719,17 @@ local conversation_reader = conversation_manager.build({
   private_tool_result_lookup_only = true,
 })
 
+-- The shared provider and tool types every plugin translates to. A fresh
+-- session declares them as its actors start; a resumed one once its saved
+-- rows are read (see activate below).
 local function declare_types()
   require("libs.generic-provider").declare()
   require("libs.generic-tool").declare()
 end
--- Start the journal and conversation reader first. Preserve the declaration
--- and install steps at their original positions; they register or emit events.
+
+-- The actors, in start order. A `before` step runs right before its actors
+-- start: the lead's and the workflows' install steps put their first rows on
+-- the log there.
 local startup_actors = {
   { actors = { sessions, conversation_reader } },
   { before = function() if not resuming then declare_types() end end },
@@ -705,12 +746,15 @@ local startup_actors = {
   { actors = { basic_tools } },
 }
 
+-- Stopping: the lead and workflows are cancelled first, then MAG's input is
+-- closed so it settles with its dependencies still running, then the rest;
+-- the engine exits once the journal has flushed (config/shutdown.lua).
 local shutdown = require("config.shutdown").new {
   graph_host = mag.name,
   stop_actors = function(done)
     agentic_loop.cancel_all()
     lead_workflow.interrupt_active_runs()
-    -- Let the ordinary bus forward those requests before closing stdin.
+    -- Let the bus carry those requests before closing anyone's input.
     nefor.engine.defer(done)
   end,
   close_input = nefor.engine.close_input,
@@ -722,10 +766,34 @@ local shutdown = require("config.shutdown").new {
   exit = nefor.engine.exit,
 }
 
+-- ============================================================================
+-- Start
+-- ============================================================================
+
+-- The executor calls three globals this config defines:
+--   dispatch(log)                       delivers new log rows to the processes;
+--   invoke_from_plugin(source, payload) takes a line a process wrote;
+--   on_process_observation(observation) reports a process that stopped,
+--                                       after its last output was read.
+
+-- File approval and private tool replies are ordered deliveries between
+-- named processes; everything else goes to everyone (config/file-approval-route.lua).
+dispatch = require("config.file-approval-route").new {
+  gate = TOOL_GATE, file_source = basic_tools.name, graph_host = mag.name,
+  conversation_reader = "conversation-manager", screen = "nefor-tui",
+}
+
+function invoke_from_plugin(source, payload)
+  ncp.invoke_from_plugin(source, payload)
+end
+
 local git_startup, cli_startup_failure, cli_process_exit, cli_interrupt
 
--- The Lua owner calls this after the child's final output has folded. Dependency
--- notices name what the receiver lost, not how the process stopped.
+-- When a process stops, every actor that depends on it hears so, and a
+-- plugin that stops uncleanly is reported to the person. Outside shutdown,
+-- the CLI decides what a stopped process means for its request. With the TUI,
+-- any plugin but basic-tools and the gate ends the session; those two are
+-- reported to MAG, and the session carries on without them.
 function on_process_observation(observation)
   local peer = observation.peer
   basic_tools.dependency_lost(peer)
@@ -733,11 +801,11 @@ function on_process_observation(observation)
   lead_workflow.on_process_observation(observation)
   for _, spec in ipairs(provider_specs) do spec.on_process_observation(observation) end
 
-  if peer == file_backend or peer == file_gate then
+  if peer == basic_tools.name or peer == TOOL_GATE then
     ncp.deliver_event("mag", { kind = "mag.tool_dependency_lost", dependency = peer })
   end
-  if peer == file_backend then
-    -- Keep the notice behind gate inputs held for instruction discovery.
+  if peer == basic_tools.name then
+    -- Queue the notice behind the gate's inputs held for instruction discovery.
     gate_spec.to_plugin { { type = "event", from = "nefor-agent", ts = nefor.engine.now(),
       body = { kind = "tool.file_source_lost", dependency = peer } } }
   end
@@ -753,7 +821,7 @@ function on_process_observation(observation)
   end
   if not shutdown.stopping() then
     if cli_process_exit then cli_process_exit(peer)
-    elseif peer ~= file_backend and peer ~= file_gate then
+    elseif peer ~= basic_tools.name and peer ~= TOOL_GATE then
       shutdown.exited(peer)
       shutdown.stop(outcome.kind == "clean_exit" and 0 or 1)
     end
@@ -773,16 +841,22 @@ local function start_actors()
     end
   end
 end
+
+-- How a session opens:
+--   1. A fresh session's actors start now. A resumed session's start after
+--      its saved rows are published, so they read them as their past.
+--   2. The frontend is set up: the CLI's one request, or the TUI's screen.
+--   3. Once the live Git instruction scope is known, the session opens (or
+--      the resumed one is released) and the first prompt is admitted.
 if not resuming then start_actors() end
 
--- Register observers before activation, but don't connect the TUI until the
--- saved prefix is published.
-local startup_request_id = replacement_request_id
+-- The instruction scope: which project the skill notices are relative to.
+-- The session waits for it before it opens.
 if prepare_project_skills then
   git_startup = require("frontend.instruction_startup").install {
-    peer = tool_settings.git_worktree, prepare = prepare_project_skills,
+    peer = git_worktree_tools.name, prepare = prepare_project_skills,
     resolve = gate_spec.resolve_instruction_scope,
-    timeout_ms = startup.frontend == "tui" and runtime_settings.cli_ready_timeout_ms or nil,
+    timeout_ms = startup.frontend == "tui" and settings.startup_timeout_ms or nil,
     failed = function(message)
       if cli_startup_failure then return cli_startup_failure(message) end
       io.stderr:write("nefor: " .. message:gsub("%c", " ") .. "\n")
@@ -791,25 +865,27 @@ if prepare_project_skills then
     end,
   }
 end
+
+-- The headless CLI submits its one prompt once every process it needs is
+-- ready, prints the answer and exits after the journal has flushed.
+local startup_request_id = replacement_request_id
 if startup.frontend == "cli" then
-  local readiness = {
-    required_plugins = {
-      "mag", tool_settings.gate, tool_settings.git_worktree, tool_settings.basic_tools,
-    },
-    required_provider = function() return agentic_loop.model_snapshot().provider end,
-    required_tools = tool_readiness.required_tools,
-    tool_gate = tool_settings.gate,
-    tool_sources = tool_readiness.tool_sources,
-    timeout_ms = runtime_settings.cli_ready_timeout_ms,
-    before_timeout = git_startup and git_startup.timeout,
-  }
   local cli_err
   startup_request_id, cli_err, cli_startup_failure, cli_process_exit, cli_interrupt = require("libs.cli").start {
     resume_id = resume_id, initial_session_id = startup.session_id, producer_id = sessions.producer_id(),
     is_ready = agentic_loop.is_ready,
     fail_request = agentic_loop.fail_request,
     interrupt_request = agentic_loop.interrupt_request,
-    prompt = startup.prompt, format = startup.format, readiness = readiness, shutdown = shutdown.stop,
+    prompt = startup.prompt, format = startup.format, shutdown = shutdown.stop,
+    readiness = {
+      required_plugins = { "mag", TOOL_GATE, git_worktree_tools.name, basic_tools.name },
+      required_provider = selected_provider,
+      required_tools = tool_readiness.required_tools,
+      tool_gate = TOOL_GATE,
+      tool_sources = tool_readiness.tool_sources,
+      timeout_ms = settings.startup_timeout_ms,
+      before_timeout = git_startup and git_startup.timeout,
+    },
   }
   if cli_err then return stop_startup(cli_err) end
   if private_channel then
@@ -817,8 +893,9 @@ if startup.frontend == "cli" then
   end
 end
 
+-- The TUI's first prompt, if the nefor program passed one.
 local boot_prompt = startup.frontend == "tui" and startup.prompt or nil
-if startup.frontend == "tui" and startup.session_id ~= nil then
+if startup.frontend == "tui" and resuming then
   startup_request_id = startup_request_id or ("startup-resume-" .. require("core.envelope").uuid_lite())
 end
 if resume_id then
@@ -845,7 +922,7 @@ if tui_channel then
       if not ok then nefor.log.error(tostring(err)) end
     end,
     channel = tui_channel, sessions = sessions,
-    provider_peers = provider_peers, tool_gate = tool_settings.gate, inspector = inspector_transport,
+    provider_peers = provider_peers, tool_gate = TOOL_GATE, inspector = inspector_transport,
     validate_import = conversation_manager.validate_import,
     when_terminal_projection_ready = lead_workflow.when_terminal_projection_ready,
     replacement = replacement_request_id ~= nil,
@@ -856,35 +933,36 @@ if tui_channel then
   }
 end
 
-local function activate_startup(active_session)
+-- The session is open: apply the startup mode and admit the first prompt.
+local function activate(active_session)
   if shutdown.stopping() then return end
-  if tui_channel and not active_session and not startup.session_id and not replacement_request_id then
+  if tui_channel and not active_session and not resuming and not replacement_request_id then
     local message = "Could not open a new session"
     if not git_startup then return stop_startup({ code = "private_session_open_failed", message = message }, 1) end
     io.stderr:write("nefor: " .. message .. "\n")
     return shutdown.stop(1)
   end
+  local envelope = require("core.envelope")
   if frontend and active_session then
-    require("core.envelope").emit_as("nefor-tui", nil, chat_protocol.surface_ready {})
+    envelope.emit_as("nefor-tui", nil, chat_protocol.surface_ready {})
   end
+  -- A resumed session's prompt goes to the lead directly; the replayed
+  -- screen already shows how the session got here.
   if active_session and resume_id and boot_prompt ~= nil then
-    local envelope = require("core.envelope")
     agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() })
   end
   if resuming then declare_types() end
   startup_args.apply_mode(startup, agentic_loop)
-  if active_session ~= nil and startup.session_id == nil and boot_prompt ~= nil then
-    local envelope = require("core.envelope")
+  -- A fresh session's prompt is submitted like one the person typed.
+  if active_session ~= nil and not resuming and boot_prompt ~= nil then
     envelope.emit_as("startup", nil, chat_protocol.submitted {
       text = boot_prompt,
       submission_id = "request-" .. envelope.uuid_lite(),
     })
   end
   if active_session ~= nil then
-    -- Under the executor the session opens after boot, so this is where a
-    -- repository fixture can start driving it.
     local opened_ok, opened_err = pcall(require("config.fixture").run, "session-open", {
-      session_id = active_session, module_roots = MAG_MODULE_ROOTS, gate = tool_settings.gate,
+      session_id = active_session, module_roots = MAG_MODULE_ROOTS, gate = TOOL_GATE,
       basic_tools = basic_tools.name, agentic_loop = agentic_loop,
     })
     if not opened_ok then
@@ -896,32 +974,34 @@ end
 
 if frontend then frontend.start() end
 
--- A repository fixture can observe the opening from its first row.
 local _, opening_fixture_err = fixture("session-opening", {
   session_id = startup.session_id, producer_id = sessions.producer_id(),
   request_id = startup_request_id, resume_id = resume_id,
-  sessions_root = sessions_root, current_session_id = sessions.current_id,
+  sessions_root = settings.sessions_root, current_session_id = sessions.current_id,
   agentic_loop = agentic_loop, basic_tools = basic_tools.name,
 })
 if opening_fixture_err then return stop_startup(opening_fixture_err) end
+
+local function when_instructions_ready(open, abort)
+  if git_startup then git_startup.then_activate(open, abort) else open() end
+end
 if resuming then
   local release, discard
   local id, saved_count = sessions.init_import(startup.session_id, startup_request_id, resume_id,
-    conversation_manager.validate_import, frontend and frontend.prepare_import, function(activate, abort)
-      release, discard = activate, abort
+    conversation_manager.validate_import, frontend and frontend.prepare_import, function(activate_import, abort)
+      release, discard = activate_import, abort
     end)
   if saved_count then
     nefor.bus.set_resumed_predicate(function(position) return position <= saved_count end)
   end
   start_actors()
-  local function activate_resume()
+  when_instructions_ready(function()
     if shutdown.stopping() then return end
     if release then release() end
-    activate_startup(id)
-  end
-  if git_startup then git_startup.then_activate(activate_resume, discard) else activate_resume() end
+    activate(id)
+  end, discard)
 else
-  local function open_and_activate()
+  when_instructions_ready(function()
     if shutdown.stopping() then return end
     local id
     if frontend then
@@ -929,7 +1009,6 @@ else
     else
       id = sessions.init(nil, startup_request_id)
     end
-    activate_startup(id)
-  end
-  if git_startup then git_startup.then_activate(open_and_activate) else open_and_activate() end
+    activate(id)
+  end)
 end

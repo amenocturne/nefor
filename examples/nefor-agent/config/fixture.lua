@@ -1,4 +1,8 @@
--- Opt-in hook for the repository flow pack; stock startup has no hook.
+-- The repository tests' hook into this config. A test names a Lua file in
+-- NEFOR_TEST_EXAMPLE_FIXTURE that returns `function(moment, value)`; init.lua
+-- and chat/init.lua call it at named moments and use what it returns. A test
+-- that needs to change a library's behaviour patches the library at
+-- "composition-start". Without the variable, every moment returns its value.
 local M = {}
 
 function M.run(phase, value)
