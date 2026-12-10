@@ -1,5 +1,5 @@
--- A config that crashes during init. The engine keeps running and does not
--- start it again.
+-- A config that crashes during init. The engine ends with the executor's
+-- status and does not start it again.
 local _, dir = table.unpack(nefor.runtime.argv)
 local starts = assert(io.open(dir .. '/starts', 'a'))
 assert(starts:write('start\n'))

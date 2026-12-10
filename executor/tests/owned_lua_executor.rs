@@ -76,9 +76,7 @@ mod unix {
         eof_while_blocked().await;
         println!("ok: EOF while Lua is blocked in a native call still ends the executor");
         config_crash().await;
-        println!(
-            "ok: a crashed config is a child exit; the engine stays up and starts nothing again"
-        );
+        println!("ok: a crashed config ends the engine with its status and starts nothing again");
         delivery().await;
         println!("ok: directed single/batch delivery, typed refusals, exact peer bytes, EOF on request and no delivery rows");
     }
@@ -519,18 +517,18 @@ mod unix {
             .unwrap();
         let executor = case.wait_for_pid("executor-pid").await;
         gone(executor, "crashed executor").await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert!(
-            engine.try_wait().unwrap().is_none(),
-            "the engine exited because its config crashed"
-        );
+        // Nothing can send Exit once the executor is gone, so the engine
+        // ends with the executor's status instead of idling.
+        let status = timeout(Duration::from_secs(3), engine.wait())
+            .await
+            .expect("the engine outlived its crashed config")
+            .unwrap();
+        assert_eq!(status.code(), Some(1), "{status}");
         assert_eq!(
             case.read("starts"),
             "start\n",
             "the config was started again"
         );
-        engine.start_kill().unwrap();
-        engine.wait().await.unwrap();
     }
 
     // === Peers ===
