@@ -29,8 +29,7 @@ local function read(path)
   return text
 end
 
--- The checkout's HEAD commit, read from Git's files: the executor refuses
--- synchronous subprocesses, and this runs before any peer exists.
+-- The checkout's HEAD commit, read from Git's own files.
 function M.head(dir)
   local gitdir = dir .. "/.git"
   if not fs.is_dir(gitdir) then

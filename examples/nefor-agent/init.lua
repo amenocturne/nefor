@@ -210,72 +210,18 @@ end
 -- Package preparation is a one-shot launch that installs packages and exits.
 local prepare_packages = #argv == 1 and argv[1] == "--prepare-packages"
 
--- Resolve the Nefor runtime and command classifier (config/packages.lua).
-local host = dofile(EXAMPLE_ROOT .. "/config/package-host.lua")
+local bootstrap = dofile(EXAMPLE_ROOT .. "/config/bootstrap.lua")(EXAMPLE_ROOT)
 local specs = dofile(EXAMPLE_ROOT .. "/config/packages.lua")(PACKAGE_CHECKOUTS)
-
--- The engine and the nefor package run at the same commit: the pinned one,
--- or a local checkout's own.
-local commit, advice
-local nefor_checkout = specs.nefor.path
-if nefor_checkout then
-  local head, head_err = host.head(nefor_checkout)
-  if not head then
-    return stop_startup { code = "package_checkout", message = ("%s is not a Git checkout of nefor (%s). "
-      .. "Point NEFOR_DEV_DIR at a nefor checkout, or unset it to use the pinned package."):format(nefor_checkout, head_err) }
-  end
-  commit, advice = head, "Rebuild the engine from " .. nefor_checkout .. "."
-else
-  commit, advice = specs.nefor.pin.value, "Install the matching engine and example agent together."
-  if not commit then
-    return stop_startup { code = "package_pin_missing", message = "Set NEFOR_DEV_DIR to the checkout or install a stamped example." }
-  end
-end
-local version = nefor.engine.version()
-local built_at = version:match("%-g(%x+)$") or version:match("^(%x+)$")
-if not built_at or (#built_at ~= 40 and #built_at ~= 64) then
-  local detail = nefor_checkout and (". Rebuild the engine from the Git checkout at " .. nefor_checkout .. " to stamp its commit.")
-    or ("; nefor package commit " .. commit .. ". Install a commit-stamped engine and its matching example agent together.")
-  return stop_startup { code = "engine_commit_missing", message = "Engine " .. version .. " has no exact build commit" .. detail }
-end
-if built_at ~= commit then
-  return stop_startup { code = "engine_and_package_differ",
-    message = ("Engine %s; nefor package commit %s. %s"):format(version, commit, advice) }
-end
-
--- Install what is missing and load the packages. Every launch installs a
--- missing package here with git and its build step, and stops with their
--- output if that fails; 'nefor run --prepare-packages' does it ahead of time.
-local data = nefor.fs.data_root()
-local loader
-if nefor_checkout then
-  local path = nefor_checkout .. "/package-loader/load.lua"
-  local chunk, err = loadfile(path)
-  if not chunk then return stop_startup { code = "package_bootstrap", message = err } end
-  loader = chunk()
-  if type(loader) ~= "function" then
-    return stop_startup { code = "package_bootstrap", message = path .. ": expected the loader function" }
-  end
-else
-  local err
-  loader, err = host.bootstrap(data .. "/package-loader", specs.nefor.repo, commit)
-  if not loader then return stop_startup { code = "package_bootstrap", message = err } end
-end
-local packages, package_err = loader(data .. "/packages", { specs.nefor, specs.da }, host)
+-- The engine and the nefor package run at the same commit; if they differ,
+-- startup stops and says what to rebuild or reinstall.
+local commit_err = bootstrap.check_engine_commit(specs)
+if commit_err then return stop_startup(commit_err) end
+local packages, package_err = bootstrap.install(specs)
 if package_err then return stop_startup(package_err) end
-if not packages then
-  return stop_startup { code = "package_bootstrap", message = "Package loader returned no packages or error." }
-end
-local runtime, classifier = table.unpack(packages)
-if not runtime or not classifier then
-  local missing = not runtime and "nefor" or "da"
-  return stop_startup { code = "package_bootstrap", message = "Required example package missing: " .. missing }
-end
 if prepare_packages then return nefor.engine.exit(0) end
--- Do not block the Lua owner on subprocesses after package installation.
-nefor.engine.refuse_sync_processes()
-local exposed, expose_err = host.expose(EXAMPLE_ROOT, runtime)
-if not exposed then return stop_startup(expose_err) end
+local _, load_err = bootstrap.load(packages.runtime)
+if load_err then return stop_startup(load_err) end
+local runtime, classifier = packages.runtime, packages.classifier
 local startup_args = require("libs.startup")
 local options, parse_err = startup_args.parse(argv)
 if parse_err then return stop_startup(parse_err) end
@@ -297,32 +243,6 @@ local provider_settings = configured_providers(cfg, defaults.usage_ids)
 for _, provider in ipairs(cfg.extra_providers or {}) do provider_settings[#provider_settings + 1] = provider end
 local classifier_args = require("config.classifier")
 local LUA_ROOT = runtime.roots.lua
-local function bin(name)
-  local root, remedy
-  if specs.executable_layout == "user-install" then
-    local home = os.getenv("HOME")
-    if not home or home:sub(1, 1) ~= "/" then
-      return nil, { code = "nefor_executable_root", message = "The user install needs an absolute HOME to locate its installed plugins." }
-    end
-    root, remedy = home .. "/.local/share/nefor/bin", "Reinstall the matching engine and plugins with 'just install'."
-  elseif specs.executable_layout == "distribution" then
-    -- A distribution ships its plugins beside the engine executable.
-    local engine, err = nefor.engine.executable()
-    root = engine and engine:match("^(.*)/[^/]+$")
-    if not root then
-      return nil, { code = "nefor_executable_root", message = "Cannot locate shipped plugins from the running engine: " .. (err or engine or "path unavailable") .. "." }
-    end
-    remedy = "Reinstall the matching engine and its shipped plugins together."
-  else
-    return nil, { code = "nefor_executable_root", message = "Unknown Nefor executable layout: " .. tostring(specs.executable_layout) }
-  end
-  local path = root .. "/" .. name
-  if not nefor.fs.is_executable(path) then
-    return nil, { code = "nefor_executable_missing", message = "Missing or non-executable Nefor binary " .. path .. ". " .. remedy }
-  end
-  return path
-end
-
 -- Resolve only the processes this configuration will start, before any actor
 -- is registered or spawned. In particular, a missing provider is a startup error.
 local provider_bins = { mock = "mock-plugin", openai = "openai-provider", chatgpt = "chatgpt-provider" }
@@ -337,12 +257,8 @@ for _, p in ipairs(provider_settings) do
   end
   required[#required + 1] = name
 end
-local executables = {}
-for _, name in ipairs(required) do
-  local path, err = bin(name)
-  if err then return stop_startup(err) end
-  executables[name] = path
-end
+local executables, executables_err = bootstrap.executables(specs.executable_layout, required)
+if executables_err then return stop_startup(executables_err) end
 
 -- Composition settings shared by more than one actor.
 local tool_settings = {
