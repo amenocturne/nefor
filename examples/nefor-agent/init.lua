@@ -1099,6 +1099,9 @@ local function activate_startup(active_session)
     io.stderr:write("nefor: " .. message .. "\n")
     return shutdown.stop(1)
   end
+  if frontend and active_session then
+    require("core.envelope").emit_as("nefor-tui", nil, chat_protocol.surface_ready {})
+  end
   if active_session and resume_id and boot_prompt ~= nil then
     local envelope = require("core.envelope")
     agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() })

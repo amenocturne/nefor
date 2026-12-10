@@ -269,7 +269,7 @@ function M.new(options)
     publish = function(body)
       if body.kind == session.flush_requested.kind then
         request_flush(body, "handoff")
-      elseif not retiring and not flush and (active or body.kind == chat.surface_ready.kind) and not stopped then
+      elseif not retiring and not flush and active and not stopped then
         if body.kind == conversation.tool_result_request.kind then
           if inspector then inspector.publish_request { from = screen, body = body } end
         else

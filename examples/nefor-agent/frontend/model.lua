@@ -49,7 +49,6 @@ function M.new(cfg, opening)
   }, { __index = primitives })
   local spec = with_bindings(api, chat.new, cfg, opening)
   return {
-    ready = require("nefor.chat_protocol").surface_ready {},
     initial_state = spec.initial_state,
     view = function(state) return primitives.encode(with_bindings(api, spec.view, state)) end,
     needs_tick = function(state)

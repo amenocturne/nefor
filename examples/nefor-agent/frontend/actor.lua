@@ -131,7 +131,6 @@ function M.install(options)
     if body then dispatch(projected { from = message.decoded.from, body = body }) end
   end, function(envelope) return dispatch(projected(envelope)) end, batch)
   render()
-  if spec.ready then options.publish(spec.ready) end
   return function() closing = true end
 end
 
