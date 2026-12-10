@@ -1,7 +1,17 @@
 -- Convert provider descriptors from init.lua into the argv for each native
--- provider. This module selects no provider, endpoint, or retry defaults.
+-- provider, one function per provider kind. This module selects no provider,
+-- endpoint, or retry defaults. `paths` gives the example's folder (`root`) and
+-- the nefor package's Lua tree (`lua_root`).
 
 local M = {}
+
+-- mock-plugin runs a behaviour script built on libs.mock-provider. A relative
+-- script path is resolved against the example's folder.
+function M.mock(binary, descriptor, paths)
+  local script = descriptor.mock_script
+  if script:sub(1, 1) ~= "/" then script = paths.root .. "/" .. script end
+  return { binary, "--script", script, "--lua-root", paths.lua_root }
+end
 
 function M.openai(binary, descriptor)
   local command = { binary, "--name", descriptor.name, "--base-url", descriptor.base_url }
@@ -18,6 +28,8 @@ function M.openai(binary, descriptor)
   return command
 end
 
+-- No `--model` flag: chatgpt-provider fetches its model list at runtime, and
+-- the person picks with `/model`.
 function M.chatgpt(binary, descriptor)
   local command = { binary, "--name", descriptor.name }
   if descriptor.base_url then

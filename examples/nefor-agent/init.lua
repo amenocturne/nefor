@@ -614,20 +614,9 @@ observe_action_scope = gate_spec.observe_action_scope
 
 -- The providers. Each follows the person's selection, keeps its own copy of
 -- each conversation's history, and turns transport retries into notices.
--- A live provider's argv comes from its options (config/provider-command.lua;
--- chatgpt-provider takes no `--model`: it fetches its model list at runtime,
--- and the person picks with `/model`). The mock's behaviour script builds on
--- libs.mock-provider from the nefor package's Lua tree.
 local LUA_ROOT = runtime.roots.lua
 -- The store behind the conversation reader (built below, after MAG).
 local conversation_service = require("libs.conversation-manager.service").new()
-local function provider_argv(p, binary)
-  if p.kind == "mock" then
-    local script = p.mock_script:sub(1, 1) == "/" and p.mock_script or (EXAMPLE_ROOT .. "/" .. p.mock_script)
-    return { binary, "--script", script, "--lua-root", LUA_ROOT }
-  end
-  return require("config.provider-command")[p.kind](binary, p)
-end
 local provider = require("libs.compositors.provider")
 local provider_specs = {}
 local provider_peers = {}
@@ -637,7 +626,9 @@ end
 for _, p in ipairs(provider_settings) do
   provider_peers[p.name] = true
   local kind = provider_kinds[p.kind]
-  local spec, err = provider.spawn_spec(p.name, provider_argv(p, executables[kind.binary]), {
+  local argv_for = require("config.provider-command")[p.kind]
+  local command = argv_for(executables[kind.binary], p, { root = EXAMPLE_ROOT, lua_root = LUA_ROOT })
+  local spec, err = provider.spawn_spec(p.name, command, {
     translator = require(kind.translator).translator,
     tool_gate = kind.sends_tools and TOOL_GATE or nil,
     static_token = p.static_token,
