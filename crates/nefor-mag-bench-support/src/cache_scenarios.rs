@@ -187,8 +187,6 @@ pub fn run_sample(
     execute_prepared(&prepared, name)
 }
 
-/// Exercise the historical semantic catalog against actual project storage,
-/// leaving the cold worker protocol and its measurements unchanged.
 pub fn run_project_sample(source_root: &Path, name: &str, runtime_contracts: RuntimeContracts) {
     use nefor_mag::project_cache::{
         build_with_identity, CachePolicy, CacheStatus, CompilerBuildId,

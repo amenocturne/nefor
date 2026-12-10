@@ -834,8 +834,6 @@ fn distribution(samples: &[u64]) -> Distribution {
     }
 }
 /// Nearest-rank quantile: rank = ceil(p * n), using one-based ranks.
-/// This conservative empirical policy makes p90 the maximum for n=3 and the
-/// 27th sorted observation for n=30.
 pub fn nearest_rank_quantile(sorted: &[u64], percentile: usize) -> u64 {
     if sorted.is_empty() || percentile == 0 || percentile > 100 {
         return 0;
