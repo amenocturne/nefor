@@ -7,11 +7,8 @@ pub enum BrokerError {
     /// of input (exec not found or permission denied).
     #[error("failed to spawn plugin {name:?} (command {command:?}): {source}")]
     Spawn {
-        /// Plugin name (from spawn config).
         name: String,
-        /// The exec command (first element is the binary).
         command: Vec<String>,
-        /// Underlying IO error.
         #[source]
         source: std::io::Error,
     },

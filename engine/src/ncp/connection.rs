@@ -35,9 +35,7 @@ pub enum ConnectionOutbound {
     Close,
 }
 
-/// Spawn the reader task. Reads one line at a time, strips the trailing
-/// newline, and forwards [`ConnectionInbound::Line`] to `tx`. Returns when
-/// EOF, the broker closes `tx`, or a framing/IO error occurs.
+/// Forward complete lines without parsing them; the composition owns the plugin protocol.
 pub async fn run_reader(
     id: ConnectionId,
     reader: Pin<Box<dyn AsyncRead + Send + Unpin>>,
@@ -224,8 +222,7 @@ async fn run_writer(
     }
 }
 
-/// Pipe a stderr byte stream to tracing, one line per log record, prefixed
-/// with the plugin name. Exits on EOF or IO error.
+/// Forward non-empty stderr lines to tracing under the plugin's name.
 pub async fn run_stderr_pump(plugin_name: String, reader: Pin<Box<dyn AsyncRead + Send + Unpin>>) {
     let mut buf = BufReader::new(reader);
     let mut line = String::new();
@@ -244,8 +241,6 @@ pub async fn run_stderr_pump(plugin_name: String, reader: Pin<Box<dyn AsyncRead 
     }
 }
 
-/// Wait on the process exit watcher and report the outcome on `tx`. No-op
-/// if no watcher was supplied.
 pub async fn run_exit_watcher(
     id: ConnectionId,
     watcher: Option<ExitWatcher>,

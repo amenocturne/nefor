@@ -18,12 +18,11 @@ pub use nefor_protocol::frame::{BoxedReader, BoxedWriter};
 /// level with a plugin-name prefix; it's not part of NCP.
 pub type BoxedStderr = Option<Pin<Box<dyn AsyncRead + Send + Unpin>>>;
 
-/// A plugin transport handed to the broker. Splits into three byte channels
-/// plus an optional process wait.
+/// A connection transport handed to the broker, with optional stderr and process wait.
 pub struct Transport {
-    /// Read half — the broker parses one JSON line at a time.
+    /// Read half: opaque lines for child plugins, or `BusCommand` JSON lines for command connections.
     pub reader: BoxedReader,
-    /// Write half — the broker serializes one JSON line at a time.
+    /// Write half: opaque lines for child plugins, or `BusFrame` JSON lines for command connections.
     pub writer: BoxedWriter,
     /// Stderr channel (optional). For stdio transports this is the child's
     /// stderr; broker pipes it to `tracing` and never forwards to plugins.
@@ -55,8 +54,6 @@ pub enum ExitOutcome {
     Unknown { reason: String },
 }
 
-/// Build a [`Transport`] from a `tokio::process::Child`'s stdio halves. Caller
-/// must have configured `stdin(piped()).stdout(piped()).stderr(piped())`.
 pub fn stdio_transport(
     stdin: ChildStdin,
     stdout: ChildStdout,
