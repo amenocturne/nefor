@@ -463,7 +463,7 @@ local sessions, sessions_err = sessions_factory.new {
 local resume_id = startup.session_id and sessions_factory.new_resume_id()
 if sessions_err then return stop_startup(sessions_err) end
 local skills_folders = tool_settings.skills_folders
-local skill_tools    = require("read-only-tools")
+local skill_tools    = require("skill-tools")
 local project_skills, prepare_project_skills = skill_tools.deferred_project_notice(skills_folders, instruction_cwd)
 local prompts        = require("config.prompts").load(EXAMPLE_ROOT)
 
@@ -635,7 +635,8 @@ lead_workflow, workflow_err = require("libs.lead-workflow").new {
 }
 if workflow_err then return stop_startup(workflow_err) end
 
-local read_tools, read_tools_err = skill_tools.build(skills_folders, tool_settings.gate, instruction_cwd)
+local read_tools, read_tools_err = skill_tools.build(skills_folders, tool_settings.gate, instruction_cwd,
+  model_context_policy.item_limit)
 if read_tools_err then return stop_startup(read_tools_err) end
 local gate_spec, gate_err = tools.gate_spec(tool_settings.gate, tool_gate_argv, {
   instruction_cwd = instruction_cwd,

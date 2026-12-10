@@ -1,5 +1,7 @@
--- Select the example's read-only instruction and skill tools. The same
--- configured folders supply the prompt's skill list and project notices.
+-- The example's skill tools: `skill`, which loads a skill by name, and
+-- `discover_instruction_files` from libs.read-only-tools. The same configured
+-- folders supply the prompt's skill list and the notices about a project's
+-- skills.
 
 local tool = require("libs.tool")
 local display = require("nefor.tool_display")
@@ -52,11 +54,11 @@ local function relative_folders(folders)
   return relative
 end
 
--- Project notices use only relative folders and appear on entry into a
--- different scope.
--- Compose the notice before providers are constructed. After live Git hello,
--- call prepare once with gate_spec.resolve_instruction_scope. Do not admit the
--- first prompt until prepare succeeds; on error use the startup failure path.
+-- A project notice names the skills of a project the agent enters, other than
+-- the one it started in; only relative folders are looked up there. The
+-- notice function is handed to the providers when they are built, but works
+-- only after `prepare` has resolved the startup project, which needs the live
+-- Git worktree process. Startup admits no prompt before that.
 function M.deferred_project_notice(folders, startup_cwd)
   local relative = relative_folders(folders)
   if #relative == 0 then return nil end
@@ -77,13 +79,14 @@ function M.deferred_project_notice(folders, startup_cwd)
   return notice, prepare
 end
 
-function M.build(folders, gate, instruction_cwd, actions)
+-- max_skill_bytes: the largest skill file the `skill` tool returns.
+function M.build(folders, gate, instruction_cwd, max_skill_bytes)
   local skill_folders = {}
   for i, folder in ipairs(folders) do skill_folders[i] = folder end
   return require("libs.read-only-tools").build {
     gate = gate,
     instruction_cwd = instruction_cwd,
-    instruction_actions = actions or "actions",
+    instruction_actions = "actions",
     include = { "discover_instruction_files" },
     extra_tools = { tool.define {
       name = "skill",
@@ -106,10 +109,10 @@ function M.build(folders, gate, instruction_cwd, actions)
         local path = skill_paths(skill_folders, args.path or nefor.engine.cwd())[args.name]
         local file = path and io.open(path, "r")
         if not file then call.err("No readable skill named " .. args.name); return end
-        local content = file:read(require("libs.model-context-policy").item_limit + 1)
+        local content = file:read(max_skill_bytes + 1)
         file:close()
         if not content then call.err("Skill is empty"); return end
-        if #content > require("libs.model-context-policy").item_limit then
+        if #content > max_skill_bytes then
           call.err("Skill exceeds the tool result size limit"); return
         end
         call.ok(content)
