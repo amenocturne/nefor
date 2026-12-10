@@ -3,7 +3,9 @@
 ## Example agent settings
 
 Both entry points select `config/defaults.lua` for stock model preferences and
-provider usage IDs. Engine actor settings live in `init.lua`; the TUI's usage
+provider usage IDs. Engine actor settings live in `init.lua`, and the bounds
+they run with in `config/limits.lua`; the startup plumbing behind them is in
+`runtime/`. The TUI's usage
 display, inspector timeout, welcome banner, and `@` path suggestions are set in
 `chat/init.lua`.
 

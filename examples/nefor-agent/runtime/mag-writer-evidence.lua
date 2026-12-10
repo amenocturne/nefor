@@ -23,11 +23,11 @@ local M = {}
 local writer_opened_kind = "conversation.feedback_writer.opened"
 local writer_flushed_kind = "conversation.feedback_writer.flushed"
 
--- settings: { enabled, max_id_bytes, max_ids_per_read, remembered_reads,
--- remembered_receipts }.
-function M.new(settings)
-  local enabled = settings.enabled
-  local max_id = settings.max_id_bytes
+-- enabled: whether MAG may defer at all; when false, the evidence fields are
+-- only stripped. bounds: { max_id_bytes, max_ids_per_read, remembered_reads,
+-- remembered_receipts } (config/limits.lua).
+function M.new(enabled, bounds)
+  local max_id = bounds.max_id_bytes
   local receipt_opening, receipt_cursor = nil, 1
   local receipts, receipt_ring = {}, {}
   local reads, read_ring, read_cursor = {}, {}, 1
@@ -47,7 +47,7 @@ function M.new(settings)
       receipts[previous.event_id] = nil
     end
     receipt_ring[receipt_cursor] = receipt
-    receipt_cursor = receipt_cursor % settings.remembered_receipts + 1
+    receipt_cursor = receipt_cursor % bounds.remembered_receipts + 1
     receipts[receipt.event_id] = receipt
   end
 
@@ -56,7 +56,7 @@ function M.new(settings)
     if not enabled or env.from ~= "mag" or not opening_id or not session_id
         or not bounded_id(b.request_id) or not bounded_id(b.conversation_id)
         or type(b.writer_event_ids) ~= "table" or #b.writer_event_ids == 0
-        or #b.writer_event_ids > settings.max_ids_per_read then return end
+        or #b.writer_event_ids > bounds.max_ids_per_read then return end
     local ids = {}
     for _, id in ipairs(b.writer_event_ids) do
       if type(id) ~= "string" or id == "" or #id > max_id then return end
@@ -67,7 +67,7 @@ function M.new(settings)
     local read = { request_id = b.request_id, conversation_id = b.conversation_id,
       opening_id = opening_id, session_id = session_id, ids = ids }
     read_ring[read_cursor], reads[b.request_id] = read, read
-    read_cursor = read_cursor % settings.remembered_reads + 1
+    read_cursor = read_cursor % bounds.remembered_reads + 1
   end
 
   -- The receipts a context snapshot answers, or nil.

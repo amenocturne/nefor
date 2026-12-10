@@ -25,7 +25,9 @@ end
 -- One fragment as written, such as the MAG authoring intro.
 M.fragment = read_fragment
 
-function M.load(root)
+-- limits: { item_limit, continuation_limit }, stated in the prompts' context
+-- instruction.
+function M.load(root, limits)
   local fragments = {}
   for _, name in ipairs({ "lead", "worker", "shared" }) do
     fragments[name] = read_fragment(root, name)
@@ -33,7 +35,7 @@ function M.load(root)
   local prompts = {}
   for _, role in ipairs({ "lead", "worker" }) do
     local authored = fragments[role] .. "\n\n---\n\n" .. fragments.shared .. "\n"
-    prompts[role] = policy.inject_before_tools(authored)
+    prompts[role] = policy.inject_before_tools(authored, limits)
   end
   return prompts
 end
