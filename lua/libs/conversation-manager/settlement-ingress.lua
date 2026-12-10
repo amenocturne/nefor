@@ -21,7 +21,10 @@ local function eligible(fact)
     and fact.result == nil and fact.error_content == nil
 end
 
+-- opts.item_limit: the largest tool result admitted; defaults to the context
+-- policy's.
 function M.new(opts)
+  local item_limit = opts.item_limit or context.item_limit
   local pending, count, pending_bytes = {}, 0, 0
   local max_pending_bytes = opts.max_pending_bytes or 16 * 1024 * 1024
 
@@ -42,7 +45,7 @@ function M.new(opts)
     if env.from ~= "mag" or body.kind ~= protocol.fact_append.kind
         or body.image_append_id ~= nil or not eligible(body.fact) then return false end
     local fact = body.fact
-    if #(fact.result or fact.error) > context.item_limit then
+    if #(fact.result or fact.error) > item_limit then
       reject(fact, "tool_settlement_body_too_large"); return true
     end
     if count >= 256 then reject(fact, "tool_settlement_ingress_full"); return true end
