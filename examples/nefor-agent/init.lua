@@ -51,12 +51,21 @@ local PACKAGE_CHECKOUTS = dofile(EXAMPLE_ROOT .. "/config/fixture.lua").run("pac
   nefor = env_path("NEFOR_DEV_DIR"),
 })
 
--- Defer duplicate MAG tool-feedback snapshots only when the current session
--- writer can prove it saved the feedback. Set NEFOR_DEFER_STOCK_TOOL_FEEDBACK=0
--- to write every snapshot eagerly. The standalone MAG kernel reads the same switch.
-local feedback_deferral_override = os.getenv("NEFOR_DEFER_STOCK_TOOL_FEEDBACK")
+-- MAG skips writing a tool-feedback snapshot that would repeat what the
+-- session writer already saved, when the writer can prove it
+-- (config/mag-writer-evidence.lua). NEFOR_DEFER_STOCK_TOOL_FEEDBACK=0 writes
+-- every snapshot; the MAG process reads the same switch.
 local runtime_settings = {
-  defer_stock_tool_feedback = feedback_deferral_override == nil or feedback_deferral_override == "1",
+  writer_evidence = {
+    enabled = os.getenv("NEFOR_DEFER_STOCK_TOOL_FEEDBACK") == nil
+      or os.getenv("NEFOR_DEFER_STOCK_TOOL_FEEDBACK") == "1",
+    -- Longer IDs carry no evidence.
+    max_id_bytes = 512,
+    max_ids_per_read = 64,
+    -- How many context reads and flushed rows are remembered at once.
+    remembered_reads = 32,
+    remembered_receipts = 256,
+  },
   cli_ready_timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or 10000,
 }
 
@@ -410,7 +419,6 @@ end
 local instruction_cwd = nefor.engine.cwd()
 -- Build the session actors and their replay dependencies.
 local chat_protocol = require("nefor.chat_protocol")
-local session_protocol = require("nefor.session_protocol")
 local ncp            = require("core.ncp")
 ncp.set_protocol_name("nefor-agent")
 local actor          = require("core.actor")
@@ -429,13 +437,11 @@ local provider_peers = {}
 local resuming = startup.session_id ~= nil
 local tui_channel = startup.frontend == "tui" and private_channel or nil
 local import_opening = tui_channel ~= nil or resuming
-local observe_mag_writer_row
+local writer_evidence = require("config.mag-writer-evidence").new(runtime_settings.writer_evidence)
 local sessions, sessions_err = sessions_factory.new {
   root = sessions_root,
   allow_empty_handoff = tui_channel ~= nil,
-  observe_flushed_tool_row = runtime_settings.defer_stock_tool_feedback and function(receipt)
-    if observe_mag_writer_row then observe_mag_writer_row(receipt) end
-  end or nil,
+  observe_flushed_tool_row = writer_evidence.observe_flushed_row,
 }
 local resume_id = startup.session_id and sessions_factory.new_resume_id()
 if sessions_err then return stop_startup(sessions_err) end
@@ -750,18 +756,10 @@ local mag = actor.identity_spec("mag", {
   "--sessions-root", sessions_root,
 })
 
-local capture_writer_context_read
+writer_evidence.wrap(mag, sessions)
 local publish_from_mag = mag.from_plugin
 mag.from_plugin = function(envs)
   for _, env in ipairs(envs) do
-    if env.body.kind == "conversation.context.request" and env.body.writer_event_ids ~= nil then
-      if capture_writer_context_read then capture_writer_context_read(env) end
-      local forwarded, request = {}, {}
-      for key, value in pairs(env) do forwarded[key] = value end
-      for key, value in pairs(env.body) do if key ~= "writer_event_ids" then request[key] = value end end
-      forwarded.body = request
-      env = forwarded
-    end
     if not settlement_ingress.publish(env) then publish_from_mag({ env }) end
   end
 end
@@ -781,109 +779,9 @@ local provider_messages_not_for_mag = {
   [provider_protocol.event_rejected.kind] = true,
   [provider_protocol.context_usage.kind] = true,
 }
--- Optional writer evidence shares an already-required native frame. Never
--- enqueue a second frame or retry a required frame merely to give evidence.
-local writer_opened_kind = "conversation.feedback_writer.opened"
-local writer_flushed_kind = "conversation.feedback_writer.flushed"
-local receipt_limit = 256
-local receipt_opening, receipt_cursor = nil, 1
-local writer_receipts, receipt_ring = {}, {}
-local writer_reads, read_ring, read_cursor = {}, {}, 1
-capture_writer_context_read = function(env)
-  local b = env.body
-  local opening_id, session_id = sessions.writer_opening(), sessions.current_id()
-  if not runtime_settings.defer_stock_tool_feedback or env.from ~= "mag" or not opening_id or not session_id
-      or type(b.request_id) ~= "string" or #b.request_id > 512
-      or type(b.conversation_id) ~= "string" or #b.conversation_id > 512
-      or type(b.writer_event_ids) ~= "table" or #b.writer_event_ids == 0 or #b.writer_event_ids > 64 then return end
-  local ids = {}
-  for _, id in ipairs(b.writer_event_ids) do
-    if type(id) ~= "string" or id == "" or #id > 512 then return end
-    ids[#ids + 1] = id
-  end
-  local previous = read_ring[read_cursor]
-  if previous and writer_reads[previous.request_id] == previous then writer_reads[previous.request_id] = nil end
-  local read = { request_id = b.request_id, conversation_id = b.conversation_id,
-    opening_id = opening_id, session_id = session_id, ids = ids }
-  read_ring[read_cursor], writer_reads[b.request_id] = read, read
-  read_cursor = read_cursor % 32 + 1
-end
-observe_mag_writer_row = function(receipt)
-  -- This is a bounded hints mailbox, not history. Never hold large custom
-  -- identifiers solely to give optional evidence.
-  if type(receipt.event_id) ~= "string" or #receipt.event_id > 512
-      or type(receipt.conversation_id) ~= "string" or #receipt.conversation_id > 512 then return end
-  if receipt.opening_id ~= receipt_opening then
-    receipt_opening, receipt_cursor = receipt.opening_id, 1
-    writer_receipts, receipt_ring = {}, {}
-  end
-  local previous = receipt_ring[receipt_cursor]
-  if previous and writer_receipts[previous.event_id] == previous then
-    writer_receipts[previous.event_id] = nil
-  end
-  receipt_ring[receipt_cursor] = receipt
-  receipt_cursor = receipt_cursor % receipt_limit + 1
-  writer_receipts[receipt.event_id] = receipt
-end
-local function patch_writer_metadata(env)
-  local body = env.body
-  local opening_id, evidence
-  if runtime_settings.defer_stock_tool_feedback then
-    if env.session_control == session_protocol.session_start.kind and body.kind == session_protocol.session_start.kind then
-      opening_id = body.writer_opening_id
-    elseif env.original_broadcast_step and env.from == "conversation-manager"
-        and body.kind == "conversation.context.snapshot" and type(body.conversation_id) == "string" then
-      local read = writer_reads[body.request_id]
-      if read and read.conversation_id == body.conversation_id then
-        writer_reads[body.request_id] = nil
-        if body.found == true and read.opening_id == sessions.writer_opening() then
-          local batch = nefor.json.mark_array({})
-          for _, id in ipairs(read.ids) do
-            local item = writer_receipts[id]
-            if item and item.conversation_id == read.conversation_id and item.session_id == read.session_id
-                and item.opening_id == read.opening_id then
-              batch[#batch + 1] = { event_id = id, sequence = item.sequence,
-                session_id = item.session_id, opening_id = item.opening_id }
-            end
-          end
-          if #batch > 0 then evidence = batch end
-        end
-      end
-    end
-  end
-  if opening_id == body.writer_opening_id and evidence == nil and body.writer_flush_receipts == nil then return env end
-  local copy, nested = {}, {}
-  for key, value in pairs(env) do copy[key] = value end
-  for key, value in pairs(body) do
-    if key ~= "writer_opening_id" and key ~= "writer_flush_receipts" then nested[key] = value end
-  end
-  copy.body = nested
-  nested.writer_opening_id = opening_id
-  if evidence then
-    nested.writer_flush_receipts = evidence
-    local ok, fits = pcall(function()
-      return nefor.engine.check_frame(nefor.json.encode({ type = copy.type, from = copy.from, ts = copy.ts, body = nested }))
-    end)
-    nested.writer_flush_receipts = ok and fits and evidence or nil
-    if nested.writer_flush_receipts then
-      for _, item in ipairs(evidence) do writer_receipts[item.event_id] = nil end
-    end
-  end
-  return copy
-end
-local deliver_to_mag = mag.to_plugin
-local function deliver_ordinary_to_mag(envs)
-  local inputs = {}
-  for _, env in ipairs(envs) do
-    if env.body.kind ~= writer_opened_kind and env.body.kind ~= writer_flushed_kind then
-      inputs[#inputs + 1] = patch_writer_metadata(env)
-    end
-  end
-  deliver_to_mag(inputs)
-end
 mag.to_plugin = private_tool_replies.mag_egress {
   transport = private_tool_transport, error_kind = nefor.engine.error_kind,
-  ordinary = deliver_ordinary_to_mag, deliver = function(...) return nefor.engine.deliver(...) end,
+  ordinary = mag.to_plugin, deliver = function(...) return nefor.engine.deliver(...) end,
   not_for_mag = provider_messages_not_for_mag,
 }
 
