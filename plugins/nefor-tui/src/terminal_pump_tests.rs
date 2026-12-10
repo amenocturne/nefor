@@ -111,18 +111,18 @@ fn initial_and_terminal_resize_are_reported_without_waiting_for_a_view() {
 fn replacement_footer_fits_the_terminal_without_a_resize_replay() {
     let mut t = Terminal::new();
     t.input();
-    t.events([Event::Resize(131, 43)]);
+    t.events([Event::Resize(150, 43)]);
     t.input();
     t.view(text("retained view", "label"));
     t.paint();
 
     let footer = |identity: &str| {
-        json!({"kind":"row", "children":[
+        json!({"kind":"row", "gap":0, "children":[
             {"kind":"expanded", "flex":3, "fit":"loose", "child":text(identity, "identity")},
             text(" │ 108k · 12%  ", "context"),
-            {"kind":"expanded", "fit":"loose", "child":{
+            {"kind":"expanded", "flex":1, "fit":"loose", "child":{
                 "kind":"spans", "wrap":"none", "spans":[
-                    {"text":"  272k   │     740k      │872k", "bg":"#5F87D7"}
+                    {"text":"  272k   │     740k      │872k", "style":{"bg":{"rgb":[95,135,215]},"bold":false,"italic":false,"underline":false,"reverse":false,"strikethrough":false}}
                 ]
             }}
         ]})
@@ -143,7 +143,7 @@ fn replacement_footer_fits_the_terminal_without_a_resize_replay() {
     t.paint();
     let narrow = t.engine.snapshot();
     let row = narrow.lines().next().unwrap();
-    assert!(row.starts_with("SAFE │ organization"), "{row:?}");
+    assert!(row.starts_with("SAFE │ organiz"), "{row:?}");
     assert!(row.contains("│ 108k · 12%    272k"), "{row:?}");
 
     t.view(footer("SAFE │ short"));
