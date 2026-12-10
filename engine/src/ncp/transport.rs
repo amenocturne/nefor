@@ -1,9 +1,8 @@
 //! Plugin transport — the bytes-level interface between the broker and a
 //! connection.
 //!
-//! v0.1 only supports stdio (§2). The broker consumes transports through
-//! trait-object halves so tests can plug in in-memory channels without
-//! requiring actual subprocesses.
+//! The broker uses trait objects so tests can substitute in-memory
+//! channels for a subprocess’s stdio.
 
 use std::pin::Pin;
 
