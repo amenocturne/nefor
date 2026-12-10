@@ -1,4 +1,4 @@
--- Staged as the example agent's read-only-tools config for the ordering turn only.
+-- Staged as the example agent's skill-tools config for the ordering turn only.
 local tool = require('libs.tool')
 local display = require('nefor.tool_display')
 local source = require('libs.read-only-tools')
@@ -19,11 +19,11 @@ end
 return {
   context = function() return '' end,
   deferred_project_notice = function() return nil end,
-  build = function(_, gate, instruction_cwd, actions)
+  build = function(_, gate, instruction_cwd)
     return source.build {
       gate = gate,
       instruction_cwd = instruction_cwd,
-      instruction_actions = actions or 'actions',
+      instruction_actions = 'actions',
       skills_dir = instruction_cwd .. '/skills',
       include = {'discover_instruction_files', 'skill'},
       extra_tools = {tool.define {
