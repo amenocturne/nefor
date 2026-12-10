@@ -590,6 +590,12 @@ fn overlapping_batches_settle_their_own_firings() {
         };
         assert_eq!(node, "rt");
         assert_eq!(
+            done.firing_id.as_deref(),
+            Some(firing),
+            "the reply's done answers its own firing"
+        );
+        assert_eq!(done.status, Status::Ok);
+        assert_eq!(
             done.outputs[0].message["value"]["results"][0]["output"],
             label
         );
