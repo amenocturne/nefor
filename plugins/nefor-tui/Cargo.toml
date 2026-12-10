@@ -17,17 +17,6 @@ path = "src/main.rs"
 
 [dev-dependencies]
 tempfile = "3"
-mlua = { workspace = true }
-nefor-protocol = { path = "../../crates/nefor-protocol" }
-nefor-plugin-sdk = { path = "../../crates/nefor-plugin-sdk" }
-
-[features]
-full-tests = []
-
-[[test]]
-name = "chat_test"
-path = "tests/chat_test.rs"
-required-features = ["full-tests"]
 
 [dependencies]
 tokio = { workspace = true }

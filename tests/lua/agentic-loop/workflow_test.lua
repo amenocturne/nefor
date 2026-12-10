@@ -1078,12 +1078,6 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
 
   -- Run the shipped example agent submit reducer, controller and view. Replace
   -- only the native drawing primitives and prompt-history disk writes.
-  local widgets = _example_dir .. "/../../plugins/nefor-tui/lua/"
-  package.preload["nefor-tui"] = assert(loadfile(widgets .. "init.lua"))
-  package.preload["nefor-tui.util"] = assert(loadfile(widgets .. "util.lua"))
-  for _, name in ipairs({ "prompt", "chat", "text_pane", "popup", "picker", "toast" }) do
-    package.preload["nefor-tui.widget." .. name] = assert(loadfile(widgets .. "widget/" .. name .. ".lua"))
-  end
   local previous_tui = tui
   tui = {
     now_ms = function() return 0 end,

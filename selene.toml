@@ -2,9 +2,6 @@
 # shadowing checks only; style, global-usage and standard-library checks stay
 # off until the code base is ready for them.
 std = "lua53+nefor"
-# The pre-extraction chat module, kept verbatim as a differential-test oracle
-# (plugins/nefor-tui/tests/chat_test.rs CHAT_PRE_EXTRACTION_ORACLE).
-exclude = ["tests/fixtures/chat-pre-extraction-update.lua"]
 
 [rules]
 unused_variable = "warn"

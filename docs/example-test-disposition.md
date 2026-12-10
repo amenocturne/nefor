@@ -125,17 +125,15 @@ informational; no code change is needed for that path. Paths are repo-relative.
 | `plugins/nefor-tui/README.md` | Keep and update: Remove the old plan-gate description; retain queue evidence. |
 | `plugins/nefor-tui/src/lua_host.rs` | Keep unchanged. |
 | `plugins/nefor-tui/src/main.rs` | Keep unchanged. |
-| `plugins/nefor-tui/tests/chat_test.rs` | Keep unchanged. |
+| Terminal and chat coverage | See [native terminal coverage](testing.md#native-terminal-coverage). |
 | `plugins/openai-provider/src/config.rs` | Keep unchanged. |
 | `plugins/openai-provider/src/main.rs` | Keep unchanged. |
 | `plugins/tool-gate/README.md` | Keep unchanged. |
 | `plugins/tool-gate/src/main.rs` | Keep unchanged. |
-| `tests/fixtures/chat-controller-differential.lua` | Keep unchanged. |
 | `tests/flows/run.ts` | Keep unchanged (reserved scenario/runner). |
 | `tests/lua/chat/context_bar_test.lua` | Keep unchanged. |
 | `tests/lua/lead-workflow/role_test.lua` | Keep unchanged. |
 | `tests/lua/lead-workflow/workflow_test.lua` | Keep unchanged. |
-| `tests/support/tui_chat.rs` | Keep unchanged. |
 | `tests/tui/example-initial-prompt.json` | Keep unchanged (reserved scenario/runner). |
 | `tools/bundle-release.sh` | Keep unchanged. |
 | `tools/runtime-package-tests.py` | Keep unchanged. |

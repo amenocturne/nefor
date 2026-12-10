@@ -221,3 +221,117 @@ fn commands_and_wheel_scroll_the_same_full_widget_tree() {
     assert!(t.engine.snapshot().contains("row 29"));
     assert!(!t.frame(json!({"kind":"close"})));
 }
+
+#[test]
+fn a_rejected_append_leaves_the_painted_tree_and_following_frames_intact() {
+    let mut t = Terminal::new();
+    t.view(text("before", "stream"));
+    t.paint();
+    let before = t.engine.snapshot();
+    t.bytes.clear();
+    assert!(t.frame(json!({"kind":"append","key":"missing","text":"unwanted"})));
+    t.paint();
+    assert!(t.bytes.is_empty());
+    assert_eq!(t.engine.snapshot(), before);
+    assert!(t.frame(json!({"kind":"append","key":"stream","text":" after"})));
+    t.paint();
+    assert!(t.engine.snapshot().starts_with("before after"));
+}
+
+#[test]
+fn streaming_preserves_manual_scroll_until_an_explicit_repin() {
+    let mut t = Terminal::new();
+    let mut rows: Vec<_> = (0..20)
+        .map(|i| text(&format!("row {i:02}"), &format!("line{i}")))
+        .collect();
+    rows.push(json!({"kind":"markdown","source":"first","wrap":"word","key":"stream"}));
+    t.view(json!({"kind":"scrollable","key":"list","selectable":true,"stick_to":"end","scrollbar":"never",
+        "child":column(rows)}));
+    t.paint();
+    assert!(t.engine.snapshot().contains("first"));
+    t.events([mouse(MouseEventKind::ScrollUp, 0, 3)]);
+    t.paint();
+    let before = t.engine.snapshot();
+    assert!(!before.contains("first"));
+    assert!(t.frame(json!({"kind":"append","key":"stream","text":"\n\nstreamed tail"})));
+    t.paint();
+    assert_eq!(t.engine.snapshot(), before);
+    assert!(t.frame(json!({"kind":"scroll_into_view","key":"list"})));
+    t.paint();
+    assert!(t.engine.snapshot().contains("streamed tail"));
+}
+
+#[test]
+fn selection_keeps_its_anchor_outside_the_viewport_during_drag_autoscroll() {
+    use std::time::Duration;
+
+    for (offset, start, edge, expected) in [(0, 2, 7, (2, 15)), (15, 5, 0, (7, 20))] {
+        let mut t = Terminal::new();
+        t.input();
+        t.view(json!({"kind":"scrollable","key":"list","selectable":true,"stick_to":"end","scrollbar":"never",
+            "child":column((0..30).map(|i| json!({"kind":"text","content":format!("row {i:02}"),"wrap":"none"})).collect())}));
+        assert!(t.frame(json!({"kind":"scroll_to","key":"list","y":offset})));
+        t.events([
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                if edge == 0 { 5 } else { 0 },
+                start,
+            ),
+            mouse(
+                MouseEventKind::Drag(MouseButton::Left),
+                if edge == 0 { 0 } else { 5 },
+                edge,
+            ),
+        ]);
+        assert!(t.engine.has_drag_auto_scroll_latch());
+        for _ in 0..7 {
+            t.engine.advance_time(Duration::from_secs(1));
+            assert!(t.engine.drive_drag_auto_scroll_tick());
+            t.paint();
+        }
+        let anchor = format!("row {:02}", offset + start);
+        assert!(!t.engine.snapshot().contains(&anchor));
+        t.events([mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            if edge == 0 { 0 } else { 5 },
+            edge,
+        )]);
+        assert!(!t.engine.has_drag_auto_scroll_latch());
+        let events = t.input();
+        let release = events.last().unwrap();
+        assert_eq!(release["kind"], "mouse.release");
+        assert_eq!(release["target_key"], "list");
+        assert_eq!(
+            release["selected_text"],
+            (expected.0..=expected.1)
+                .map(|i| format!("row {i:02}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        t.engine.advance_time(Duration::from_secs(1));
+        assert!(!t.engine.drive_drag_auto_scroll_tick());
+    }
+}
+
+#[test]
+fn animation_samples_elapsed_time_and_holds_its_final_frame() {
+    use std::time::Duration;
+
+    let mut t = Terminal::new();
+    t.view(
+        json!({"kind":"animation","key":"spinner","frames":[{"text":"A"},{"text":"B"},{"text":"C"},{"text":"D"}],
+        "duration_ms":40_000,"iterations":2,"direction":"forward"}),
+    );
+    t.paint();
+    assert!(t.engine.snapshot().starts_with('A'));
+    for (advance, frame) in [(15, 'B'), (10, 'C'), (10, 'D'), (10, 'A')] {
+        assert!(t.engine.has_active_animations());
+        t.engine.advance_time(Duration::from_secs(advance));
+        t.paint();
+        assert!(t.engine.snapshot().starts_with(frame));
+    }
+    t.engine.advance_time(Duration::from_secs(40));
+    t.paint();
+    assert!(!t.engine.has_active_animations());
+    assert!(t.engine.snapshot().starts_with('D'));
+}

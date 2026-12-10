@@ -162,3 +162,34 @@ fixture edits the production example agent or its archive pin.
 
 See [Example agent test disposition](example-test-disposition.md) for which checks
 remain below the offline flow pack and which example agent assertions were retired.
+
+## Native terminal coverage
+
+`just test-tui-chat` exercises the native receiver, engine, and layout, along
+with the shipped example frontend reducer and shared Lua widgets. These are
+ordinary Cargo targets: the full lane still includes them, with no separate
+Lua-in-terminal target. `just test-tui-all` also runs the stock example through
+real PTYs. `just check-flows` covers the process contracts, including the
+assertions on durable records and non-reexecution on reopen.
+
+| Behavior | Witness |
+| --- | --- |
+| Editing, paste, submit, resize, generic mouse/link events, wheel and commanded scroll | Native terminal pump tests; engine input/layout tests cover the primitives. |
+| Streaming while scrolled away; submit repins | Native keyed append plus explicit repin in the receiver; the stock model test requires the submit to issue the transcript scroll command. |
+| Drag-to-copy after the anchor has scrolled off either edge | Native mouse input and encoded release; exact selected rows, stationary auto-scroll, and stopping at release. |
+| Animation samples elapsed time and stops on the last frame | Native receiver/renderer clock test; animation units cover the sampler. |
+| Mid-message `@` completion, subdirectory filtering, arrows, Tab, Escape, slash coexistence | Stock model with a deterministic filesystem listing. |
+| Admission, switch/reopen, queued echo ownership, model selection correlation, result ordering | Executor frontend and chat transition tests. Session flows retain their independent process/recorded-history assertions. |
+| Help, slash and permission feedback, session switch, and overflowing sidebar navigation | Stock TUI scenarios. |
+
+Retired: the copied Rust/Lua host and its in-process engine/transport, the
+frozen pre-extraction reducer and alternate Lua-terminal composition, and the
+Python witness for the removed terminal stdin/stdout chat protocol. Counter
+fixtures that assert Lua callback dispatch, embedded filesystem/global APIs,
+height-cache/measurement and virtual-window internals, and snapshots coupled
+to the old harness do not define native frontend contracts. Pure drawing,
+input-state, and diff checks already exercised by native suites are not
+repeated. The deleted chat suite was broader than its replacements: for
+example, the native path does not here re-qualify all inspector and tool
+presentation cases, all old popup hit tests, or the on-disk input history and
+`@` file inlining edge cases. They are not inferred from passing model tests.

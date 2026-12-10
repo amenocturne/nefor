@@ -1,8 +1,4 @@
--- Unit tests for the nefor-tui widget library. Loaded by
--- crates/nefor/tests/plugin_libs_test.rs against a mock nefor.* surface
--- and a stub `tui.*` global; widgets must not reach into bus / NCP /
--- orchestrator state — anything that tries to call nefor.engine.send
--- here crashes because the stub deliberately omits those bindings.
+-- Widget composition must not require the terminal or executor bus.
 
 local function tagged(kind)
   return function(args)
@@ -108,7 +104,7 @@ local function contains_text(node, expected)
 end
 
 -- popup
-local popup = require("nefor-tui.widget.popup")
+local popup = require("libs.tui.widget.popup")
 
 do
   local tree = popup.view({
@@ -152,7 +148,7 @@ do
 end
 
 -- picker
-local picker = require("nefor-tui.widget.picker")
+local picker = require("libs.tui.widget.picker")
 
 do
   local calls = 0
@@ -251,7 +247,7 @@ do
 end
 
 -- prompt
-local prompt = require("nefor-tui.widget.prompt")
+local prompt = require("libs.tui.widget.prompt")
 
 do
   local tree = prompt.view({
@@ -335,7 +331,7 @@ do
 end
 
 do
-  local util = require("nefor-tui.util")
+  local util = require("libs.tui.util")
   local opts = {
     state = {
       value = "/",
@@ -360,7 +356,7 @@ do
 end
 
 do
-  local util = require("nefor-tui.util")
+  local util = require("libs.tui.util")
   local opts = {
     state = { value = "newest", history_cursor = 1 },
     history = { "newest", "older" },
@@ -411,7 +407,7 @@ do
 end
 
 -- chat
-local chat = require("nefor-tui.widget.chat")
+local chat = require("libs.tui.widget.chat")
 
 do
   local calls = 0
@@ -473,7 +469,7 @@ do
 end
 
 -- text_pane
-local text_pane = require("nefor-tui.widget.text_pane")
+local text_pane = require("libs.tui.widget.text_pane")
 
 do
   local tree = text_pane.view({ content = "hello" })
@@ -513,7 +509,7 @@ do
 end
 
 -- util input validation
-local util = require("nefor-tui.util")
+local util = require("libs.tui.util")
 
 do
   local ok, err = pcall(util.resolve_content, 42)

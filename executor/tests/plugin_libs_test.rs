@@ -1,4 +1,4 @@
-//! Tests for Lua helpers shipped with plugins.
+//! Exercises the shipped Lua widget composition helpers without a terminal.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -15,10 +15,6 @@ fn repo_root() -> PathBuf {
 
 fn lua_dir() -> PathBuf {
     repo_root().join("lua")
-}
-
-fn plugin_lua_dir(plugin: &str) -> PathBuf {
-    repo_root().join("plugins").join(plugin).join("lua")
 }
 
 /// Shared call-recorder backing the `_test` Lua surface.
@@ -112,49 +108,16 @@ fn install_mocks(lua: &Lua, shared: std::sync::Arc<Shared>) -> mlua::Result<()> 
     Ok(())
 }
 
-/// Point `package.path` at `lua/` (for `require("core.*")` / `require("libs.*")`) and
-/// the plugin's own lua dir.
-///
-/// Two layouts are supported:
-///   - nested: `plugins/<plugin>/lua/<plugin>/init.lua` (resolved via
-///     `<plugin_lua>/?/init.lua`)
-///   - flat:   `plugins/<plugin>/lua/init.lua` (resolved by staging a
-///     symlink `<staging>/<plugin>` -> `<plugin_lua>` and grafting
-///     `<staging>/?/init.lua` + `<staging>/?.lua` onto package.path —
-///     same shape pm.install lays out at runtime for dir overrides)
 fn example_dir() -> PathBuf {
     repo_root().join("examples/nefor-agent")
 }
 
-fn set_package_path(lua: &Lua, plugin: &str) -> mlua::Result<()> {
+fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let lua_root = lua_dir().display().to_string();
     let example_root = example_dir().display().to_string();
-    let plugin_lua = plugin_lua_dir(plugin);
-    let plugin_lua_str = plugin_lua.display().to_string();
-
-    // Stage a symlink so flat-layout plugins (init.lua directly at lua/)
-    // resolve as require("<plugin>") and require("<plugin>.sub") through
-    // the standard <dir>/?/init.lua + <dir>/?.lua patterns.
-    let staging = std::env::temp_dir().join(format!(
-        "nefor-pm-test-staging-{}-{}",
-        plugin,
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).expect("staging dir");
-    let link = staging.join(plugin);
-    if !link.exists() {
-        std::os::unix::fs::symlink(&plugin_lua, &link).expect("symlink");
-    }
-    let staging_str = staging.display().to_string();
-
     let script = format!(
         r#"
         package.path = table.concat({{
-          "{plugin_lua_str}/?.lua",
-          "{plugin_lua_str}/?/init.lua",
-          "{staging_str}/?.lua",
-          "{staging_str}/?/init.lua",
           "{example_root}/?.lua",
           "{example_root}/?/init.lua",
           "{lua_root}/?.lua",
@@ -166,42 +129,18 @@ fn set_package_path(lua: &Lua, plugin: &str) -> mlua::Result<()> {
     lua.load(&script).exec()
 }
 
-/// Build a Lua VM, install mocks + paths, optionally run a per-test
-/// setup snippet, then load and run the plugin's test file.
-///
-/// The Lua test script lives at repo-root `tests/lua/<plugin>/<file>`.
-/// Test fixtures live outside the shipped lib dirs so the libs are pure
-/// source. The mock-engine + package.path setup still routes
-/// `require("<plugin>...")` into `plugins/<plugin>/lua/`, so the require
-/// resolves from the test-file's new location without further wiring.
-fn run_lua_test(plugin: &str, test_file: &str, setup_script: &str) {
+#[test]
+fn nefor_tui_widget_tests() {
     let lua = Lua::new();
     let shared = std::sync::Arc::new(Shared {
         calls: Mutex::new(Vec::new()),
     });
     install_mocks(&lua, shared).expect("install mocks");
-    set_package_path(&lua, plugin).expect("set package.path");
-
-    if !setup_script.is_empty() {
-        lua.load(setup_script)
-            .set_name("test_setup")
-            .exec()
-            .expect("setup script");
-    }
-
-    let path = repo_root()
-        .join("tests")
-        .join("lua")
-        .join(plugin)
-        .join(test_file);
+    set_package_path(&lua).expect("set package.path");
+    let path = repo_root().join("tests/lua/nefor-tui/widget_test.lua");
     let src =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     if let Err(e) = lua.load(&src).set_name(path.display().to_string()).exec() {
-        panic!("{test_file} failed:\n{e}");
+        panic!("widget_test.lua failed:\n{e}");
     }
-}
-
-#[test]
-fn nefor_tui_widget_tests() {
-    run_lua_test("nefor-tui", "widget_test.lua", "");
 }

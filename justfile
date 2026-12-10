@@ -215,9 +215,9 @@ test-routed-web-e2e:
 prepare-mag-e2e:
     cargo run --quiet -p nefor-cargo-test-harness -- --prepare-mag-e2e
 
-# TUI rendering, layout, input, scrolling, and widget unit tests.
+# Native TUI receiver, rendering, layout, input, and scrolling.
 test-tui:
-    cargo test -p nefor-tui --lib
+    {{test_guard}} cargo test -p nefor-tui
 
 # Drive the real agent example through the environment-managed tui-driver.
 test-tui-scenarios prepared="false":
@@ -231,12 +231,12 @@ check-flows *ids:
 # Backwards-compatible name for the full deterministic TUI scenario pack.
 test-tui-smoke: test-tui-scenarios
 
-# All local TUI confidence: renderer/unit coverage plus the real agent example scenarios.
-test-tui-all: test-tui test-tui-scenarios
+# Native terminal, stock chat model, and real agent example scenarios.
+test-tui-all: test-tui-chat test-tui-scenarios
 
-# TUI chat workflow, replay, autocomplete, and input integration tests.
-test-tui-chat:
-    cargo test -p nefor-tui --features full-tests --test chat_test -- --test-threads=1
+# Stock chat behavior and the native terminal that consumes its display updates.
+test-tui-chat: test-tui
+    {{test_guard}} cargo test -p nefor-lua-executor --test frontend_lua_test --test chat_workflow_controls_test --test plugin_libs_test
 
 # Build once, execute every deterministic target from prepared artifacts, then reuse the binaries for operational checks.
 test-full timeout="7200": test-source-prerequisites check-test-lanes test-tty-isolation test-test-lanes-checker test-lua-dylibs test-install-routes test-package-release test-prune-worktrees

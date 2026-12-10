@@ -16,12 +16,7 @@
       "nefor-test-watchdog",
       "openai-provider"
     ],
-    "separate": [
-      {
-        "package": "nefor-tui",
-        "test_args": ["--test-threads=1"]
-      }
-    ]
+    "separate": []
   },
   "non_cargo": [
     { "recipe": "test-tty-isolation", "lane": "default" },

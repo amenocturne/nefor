@@ -86,8 +86,28 @@ return function(phase, value)
       dispatch = dofile(dir .. "/selection-engine.lua")(dispatch)
     end
     if os.getenv("NEFOR_FLOW_GATE_FIRST") == "1" then gate_first(value) end
-  elseif phase == "chat-update" and id == "F-sessions/absent-effort" then
-    return dofile(dir .. "/observe.lua")(value)
+  elseif phase == "chat-update" then
+    if id == "F-sessions/absent-effort" then
+      return dofile(dir .. "/observe.lua")(value)
+    elseif id == "F-sessions/private-file-only" and os.getenv("NEFOR_FLOW_REOPEN") == "1" then
+      return dofile(dir .. "/selection-tui.lua")(value)
+    elseif id == "F-sessions/terminal-mag" then
+      local _, observe_message = dofile(dir .. "/observe.lua")
+      return function(message, ...)
+        observe_message(message)
+        return value(message, ...)
+      end
+    end
+  elseif phase == "chat-view" then
+    if id == "F-sessions/private-file-only" or id == "F-sessions/terminal-mag" then
+      local observe = dofile(dir .. "/observe.lua")
+      return function(state, ...)
+        observe(state)
+        return value(state, ...)
+      end
+    elseif id == "F-sessions/rewind" then
+      return dofile(dir .. "/gesture-frame.lua")(value)
+    end
   end
   return value
 end

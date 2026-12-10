@@ -9,16 +9,6 @@ socket_tmp=$(mktemp -d /tmp/nefor-mag.XXXXXX)
 trap 'rm -rf "$socket_tmp"' EXIT
 export TMPDIR=$socket_tmp
 
-chat=$fixture/chat/init.lua
-[[ $(grep -c '^tui.start {$' "$chat") == 1 ]]
-awk '/^tui.start \{$/ {
-  print "local observe, observe_message = dofile(os.getenv(\"NEFOR_FLOW_DIR\") .. \"/observe.lua\")"
-  print "local render = view"
-  print "local reduce = update; update = function(msg, ...) observe_message(msg); return reduce(msg, ...) end"
-  print "view = function(state, ...) observe(state); return render(state, ...) end"
-} { print }' "$chat" > "$chat.new"
-mv "$chat.new" "$chat"
-
 launch() {
   local work=$1; shift
   mkdir -p "$work"/{home,sessions,cache,config}

@@ -202,6 +202,46 @@ if not arg[2] or arg[2] == 'view' then
   state, effects = model.update(state, { kind = 'input.submit', target_key = 'input', value = 'ordinary draft' }, true)
   assert(find_input(model.view(state)).value == '')
   assert(persisted == 1 and effects[1].command.kind == 'scroll_into_view'
+    and effects[1].command.key == 'transcript'
     and effects[2].body.kind == chat.submitted.kind and effects[2].body.text == 'ordinary draft')
   assert(tui == original_tui, 'one model call must not change another call’s bindings')
+end
+
+-- Exercise completion through the actual native-input adapter and example model.
+do
+  local listed = {}
+  nefor.engine.now = function() return '2026-01-01T00:00:00.000Z' end
+  nefor.fs = { list_dir = function(path)
+    listed[#listed + 1] = path
+    if path == '.' then
+      return { {name = '.hidden'}, {name = 'target', is_dir = true}, {name = 'notes', is_dir = true} }
+    end
+    assert(path == './notes/')
+    return { {name = 'other.txt'}, {name = 'alpha.txt'}, {name = 'alpine.txt'} }
+  end }
+  local spec = require('frontend.model').new { local_options = {} }
+  local opened = session.session_start { session_id = 'active', producer_id = 'p1' }
+  opened._event_source = 'sessions'
+  local state = spec.update(spec.initial_state, opened)
+  local function event(kind, value)
+    local effects
+    state, effects = spec.update(state, {kind = kind, value = value, target_key = 'input'}, true)
+    return effects
+  end
+  event('input.change', 'Read @n')
+  assert(state.completion.trigger == '@' and #state.completion.matches == 1)
+  assert(state.completion.matches[1].name == 'notes')
+  assert(#event('key.tab') == 0 and state.input_value == 'Read @notes/', state.input_value)
+  event('input.change', 'Read @notes/al')
+  assert(#state.completion.matches == 2 and state.completion.matches[1].name == 'alpha.txt')
+  event('key.down')
+  assert(state.completion.cursor == 2)
+  assert(#event('key.tab') == 0 and state.input_value == 'Read @notes/alpine.txt', state.input_value)
+  assert(state.focus == 'prompt' and state.completion.matches[1].name == 'alpine.txt')
+  event('input.change', 'Read @notes/a')
+  event('key.escape')
+  assert(state.completion == nil and state.input_value == 'Read @notes/a')
+  assert(#listed == 2 and listed[1] == '.' and listed[2] == './notes/')
+  event('input.change', '/')
+  assert(state.completion.trigger == '/')
 end

@@ -11,22 +11,6 @@ local_tmp=$(mktemp -d /tmp/nefor-file.XXXXXX)
 trap 'rm -rf "$local_tmp"' EXIT
 export TMPDIR=$local_tmp
 export NEFOR_MOCK_PROVIDER_SCRIPT=$NEFOR_FLOW_DIR/provider.lua
-python3 - "$fixture/chat/init.lua" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]);s=p.read_text();q='tui.start {\n';assert s.count(q)==1
-s=s.replace(q,'''local observe = dofile(os.getenv("NEFOR_FLOW_DIR") .. "/observe.lua")
-if os.getenv("NEFOR_FLOW_REOPEN") == "1" then
-  update = dofile(os.getenv("NEFOR_FLOW_DIR") .. "/selection-tui.lua")(update)
-end
-local render = view
-view = function(state, ...)
-  observe(state)
-  return render(state, ...)
-end
-''' + q);p.write_text(s)
-PY
-
 launch() {
   local work=$1 boot_model=$2; shift 2
   mkdir -p "$work"/{home,sessions,cache,config}
