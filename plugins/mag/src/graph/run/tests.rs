@@ -707,6 +707,66 @@ fn a_done_outside_any_firing_routes_nothing() {
 }
 
 #[test]
+fn a_failure_outside_any_firing_still_fails_the_run() {
+    let mut h = harness(vec![
+        declaration("worker", json!({"input": "job.Start"}), &["job.Done"]),
+        declaration("sink", json!({"input": "job.Done"}), &[]),
+    ]);
+    let got = Received::default();
+    h.behave("sink", recording(&got));
+    h.behave("worker", |_, _, _| Vec::new());
+    h.spawn("out", "sink", &[]);
+    h.spawn("w", "worker", &[("job.Done", "out")]);
+    h.deliver("w", "seed", json!({"kind": "job.Start"}));
+
+    h.run
+        .on_done(
+            "w",
+            Done {
+                firing_id: None,
+                status: Status::Failed {
+                    failure: Some("mag.Failed".into()),
+                    value: Some(json!({"error": "steer broke"})),
+                },
+                outputs: vec![Output::new(json!({"kind": "job.Done", "from": "w"}))],
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        h.run_failures(),
+        [
+            json!({"kind": "mag.run_failed", "from": "w", "failure": "mag.Failed",
+            "error": "steer broke", "value": {"error": "steer broke"}})
+        ],
+        "a failure outside any firing fails the run"
+    );
+    assert_eq!(got.borrow().len(), 0, "its outputs stay ignored");
+    assert_eq!(
+        h.kinds_for("w").last().unwrap(),
+        "mag.actor_busy",
+        "it closes no firing"
+    );
+
+    h.run
+        .on_done(
+            "w",
+            Done {
+                firing_id: None,
+                status: Status::Failed {
+                    failure: None,
+                    value: None,
+                },
+                outputs: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        h.run_failures().pop().unwrap()["error"],
+        "actor 'w' failed outside any firing with mag.Failed"
+    );
+}
+
+#[test]
 fn a_later_answer_routes_the_output_and_settles_the_firing() {
     // The routing half of the capability round-trip: the worker answers its
     // firing only when the reply arrives.

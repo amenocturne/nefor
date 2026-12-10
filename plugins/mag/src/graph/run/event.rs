@@ -85,7 +85,7 @@ impl Output {
 
 /// A node's answer to one firing: its whole output and its status. The host
 /// names the firing; a done without one, or naming a firing that is no longer
-/// open, routes nothing.
+/// open, routes nothing. A failure without a firing still fails the run.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Done {
     pub(crate) firing_id: Option<String>,

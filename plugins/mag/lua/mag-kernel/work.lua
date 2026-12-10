@@ -153,7 +153,8 @@ end
 -- the firing that invoked the capability, a compaction continuation to the
 -- firing that registered it. The host keeps no ledger of open firings; the
 -- runtime's is the only one. Work the host cannot attribute reaches the
--- runtime without a firing, and the runtime ignores it.
+-- runtime without a firing: the runtime ignores its outputs, and a failure
+-- still fails the run.
 
 -- Run `call` as one call into node `id`, attributed to `firing_id`. `fires`
 -- marks the call that delivers that firing's input: returning from it without

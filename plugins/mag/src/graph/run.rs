@@ -418,6 +418,26 @@ impl<H: WorkHost> Routing<'_, H> {
         }
     }
 
+    fn fail_outside_firing(&mut self, id: &str, failure: Option<String>, value: Option<Value>) {
+        let failure = failure.unwrap_or_else(|| "mag.Failed".to_owned());
+        let error = value
+            .as_ref()
+            .and_then(|value| value.get("error"))
+            .and_then(Value::as_str)
+            .filter(|error| !error.is_empty())
+            .map_or_else(
+                || format!("actor '{id}' failed outside any firing with {failure}"),
+                str::to_owned,
+            );
+        self.log(LogLevel::Error, &error);
+        self.emit(RunEvent::RunFailed {
+            from: id.to_owned(),
+            failure,
+            error,
+            value,
+        });
+    }
+
     fn on_done(&mut self, topology: &mut Topology, id: &str, done: Done) -> Result<(), RunError> {
         if !self.alive(id) {
             for output in done.outputs {
@@ -433,7 +453,17 @@ impl<H: WorkHost> Routing<'_, H> {
         // Outputs route only as the answer to a firing that is still open:
         // one input, one output, returned with that firing's done.
         let Some(firing_id) = done.firing_id.clone() else {
+            // A failure must never pass silently: one reported outside any
+            // firing (while constructing, or from a steer) still fails the
+            // run. Its outputs stay ignored.
+            let failed = match &done.status {
+                Status::Failed { failure, value } => Some((failure.clone(), value.clone())),
+                Status::Ok => None,
+            };
             self.ignore(id, done, "no_firing");
+            if let Some((failure, value)) = failed {
+                self.fail_outside_firing(id, failure, value);
+            }
             return Ok(());
         };
         if !self.is_open(id, &firing_id) {
