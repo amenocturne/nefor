@@ -144,7 +144,6 @@ pub fn launch_installed() -> Result<ExitCode> {
         .filter(|value| !value.is_empty())
         .map(|value| absolute(value.into()))
         .transpose()?;
-    let runtime = selected_runtime(dev_dir.as_deref(), &data, revision);
     let artifacts = MatchedArtifacts {
         executor: &executor,
         engine: &engine,
@@ -158,14 +157,7 @@ pub fn launch_installed() -> Result<ExitCode> {
     if !terminal {
         return supervise(artifacts, None, &argv);
     }
-    let mut frontend = Command::new(executable(TUI)?);
-    frontend
-        .arg("--script")
-        .arg(config.join("chat/init.lua"))
-        .arg("--lua-root")
-        .arg(runtime.join("lua"))
-        .env("NEFOR_CONFIG_DIR", &config)
-        .env("NEFOR_DATA_DIR", &data);
+    let frontend = Command::new(executable(TUI)?);
     supervise(artifacts, Some(frontend), &argv)
 }
 
@@ -178,12 +170,6 @@ fn wants_terminal(argv: &[String]) -> bool {
     argv.windows(2)
         .rfind(|pair| pair[0] == "--frontend")
         .is_none_or(|pair| pair[1] == "tui")
-}
-
-fn selected_runtime(dev_dir: Option<&Path>, data: &Path, revision: &str) -> PathBuf {
-    dev_dir
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| data.join(format!("packages/nefor/commit-{revision}")))
 }
 
 fn resolve(flag: Option<PathBuf>, env_key: &str, xdg: &str, fallback: &str) -> Result<PathBuf> {
@@ -213,17 +199,6 @@ fn absolute(path: PathBuf) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn frontend_uses_the_selected_checkout_or_the_pinned_install() {
-        let data = Path::new("/data/nefor");
-        let checkout = Path::new("/source/nefor");
-        assert_eq!(selected_runtime(Some(checkout), data, "revision"), checkout);
-        assert_eq!(
-            selected_runtime(None, data, "revision"),
-            data.join("packages/nefor/commit-revision")
-        );
-    }
 
     fn launch(args: &[&str]) -> Cli {
         match parse(args.iter().map(OsString::from).collect()).unwrap() {
