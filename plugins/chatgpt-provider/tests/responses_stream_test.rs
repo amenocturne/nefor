@@ -307,7 +307,6 @@ fn buffer_handles_split_frames_across_pushes() {
     ));
     assert!(buf.drain().is_empty());
 
-    // Second push: rest of frame plus a complete one.
     buf.push(&Bytes::from_static(
         b"\":\"Hello\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\"}}\n\n",
     ));

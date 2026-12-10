@@ -111,7 +111,6 @@ async fn run() -> Result<(), MockError> {
         _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
     }
 
-    // Main dispatch loop.
     run_dispatch_loop(&host, &mut in_rx, &out_tx, &mut reader_handle).await?;
 
     // Shutdown path: fire the Lua handler, then let tasks drop.

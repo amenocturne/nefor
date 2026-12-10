@@ -1456,8 +1456,6 @@ async fn settle_permission_response(
     Ok(None)
 }
 
-// ---- body constructors -----------------------------------------------------
-
 fn hello_body() -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("kind".into(), Value::String(format!("{PLUGIN_NAME}.hello")));
@@ -3758,7 +3756,6 @@ mod tests {
     async fn tool_result_inner_id_is_rewritten_to_outer() {
         let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
         let mut state = make_state();
-        // Set up an active forward.
         state.pending.insert(
             "gate-1".into(),
             PendingForward {
@@ -4263,7 +4260,6 @@ mod tests {
             .unwrap();
         let _register = rx.recv().await.unwrap();
 
-        // First invoke: bash(pwd).
         let first = json!({
             "kind": "tool-gate.tool.invoke",
             "id": "prov-pwd",
@@ -4361,7 +4357,6 @@ mod tests {
         assert!(state.pending.is_empty());
         assert!(state.awaiting_approval.is_empty());
     }
-    // ---- approval policy, the decision table, and the prepare step ---------
 
     const TOOLS: &str = "tools";
 

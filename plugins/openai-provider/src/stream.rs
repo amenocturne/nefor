@@ -1768,7 +1768,6 @@ mod tests {
 
     #[test]
     fn tool_call_accumulator_seeds_args_from_start_chunk() {
-        // Ollama-style: args delivered entirely in the start chunk.
         let mut tc = ToolCallAccumulator::new();
         tc.start(
             0,

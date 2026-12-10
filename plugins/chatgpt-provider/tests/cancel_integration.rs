@@ -228,7 +228,6 @@ async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
         let _ = s2.shutdown().await;
     });
 
-    // --- dispatcher context wired to the local server ---
     let args = Arc::new(ServeArgs {
         provider_name: PROVIDER.into(),
         base_url: format!("http://{addr}"),
@@ -253,7 +252,6 @@ async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
     let (in_tx, in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(64);
     let loop_handle = tokio::spawn(run_dispatch_loop(ctx, in_rx));
 
-    // --- 1. start one canonical single-shot completion ---
     in_tx
         .send(Ok(event_env(
             &kind("completion.request"),
@@ -325,7 +323,6 @@ async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
         .await
         .expect("send cancel ghost");
 
-    // No terminal event for the cancelled request within a settle window.
     let drained = drain_for(&mut out_rx, Duration::from_millis(600)).await;
     let leaked_terminal = drained.iter().any(|m| {
         m.get("kind").and_then(Value::as_str) == Some(&kind("completion.event"))
@@ -347,7 +344,6 @@ async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
         "direct completion must never use the persistent chat result API: {drained:?}"
     );
 
-    // --- 3. the provider serves the next completion normally ---
     in_tx
         .send(Ok(event_env(
             &kind("chat.create"),

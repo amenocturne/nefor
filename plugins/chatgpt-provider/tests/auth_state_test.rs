@@ -1,5 +1,4 @@
-//! AuthStore state-machine tests. The OAuth network paths are not
-//! exercised here — wiremock is out of scope for Phase 2.
+//! Local AuthStore state-machine tests; no OAuth network calls.
 
 use base64::Engine;
 use chrono::{Duration, Utc};

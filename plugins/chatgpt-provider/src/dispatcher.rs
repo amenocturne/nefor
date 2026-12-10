@@ -1,18 +1,4 @@
-//! NCP event dispatch loop and per-turn streaming task.
-//!
-//! Two layers live here:
-//!
-//! 1. `run_dispatch_loop` — owns the inbound envelope channel, routes
-//!    each event to a handler. Cancelled by stdin close, by an
-//!    incoming `Body::System(Shutdown)`, or by ctrl-c.
-//! 2. `spawn_turn` — the per-chat task that POSTs to `/responses`,
-//!    streams events, persists assistant messages, and emits
-//!    `<prefix>.stream.delta`/`stream.end`/`chat.complete.result`
-//!    along the way. Tool calls are yielded back to the caller.
-//!
-//! Shape mirrors openai-provider's main.rs but threaded through the
-//! Responses-API typed stream from Phase 3 instead of the
-//! chat-completions SSE parser.
+//! Route inbound NCP messages without waiting for in-flight provider turns.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -748,10 +734,6 @@ fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
-// ---------------------------------------------------------------------
-// Public helpers used by main.rs / tests.
-// ---------------------------------------------------------------------
-
 pub async fn send_event(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     body: Map<String, Value>,
@@ -1360,7 +1342,6 @@ async fn dispatch_event(
         None => return Ok(()),
     };
 
-    // Cross-plugin namespace first: tool.register and tool.result.
     match kind {
         "tool.register" => {
             let tools = body
@@ -1621,10 +1602,6 @@ async fn dispatch_event(
         _ => Ok(()),
     }
 }
-
-// ---------------------------------------------------------------------
-// Per-event handlers.
-// ---------------------------------------------------------------------
 
 fn read_request_id(body: &Map<String, Value>) -> Option<String> {
     body.get("request_id")
@@ -3197,10 +3174,6 @@ async fn handle_chat_delete(
         Err(e) => send_event(out_tx, chat_error_body(args, &chat_id, e.to_string())).await,
     }
 }
-
-// ---------------------------------------------------------------------
-// Per-turn task.
-// ---------------------------------------------------------------------
 
 #[derive(Default)]
 struct NativeOutputBuffer {

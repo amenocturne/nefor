@@ -1,39 +1,5 @@
-// openai-provider — generic NCP v0.1 plugin for OpenAI-compatible
-// chat-completions endpoints. One binary, N spawns: NCP can launch
-// this same executable under several plugin names, each with its own
-// `--name` CLI flag so the per-instance event-kind prefix
-// (`ollama.*`, `groq.*`, `openrouter.*`, …) doesn't collide on the bus.
-//
-// Stage 1 reshape (per nefor-agent-and-reasoner-types §2 "Layer A —
-// Providers"): the singleton `SessionState` is gone. The provider now
-// manages **chats** as a chat-id-keyed map (`state::Chats`). Each chat
-// is `(model, message_history, in-flight slot, stats)`. The provider
-// can hold N concurrent chats — exactly the shape the parent spec
-// requires from a "dumb runner that speaks one wire protocol."
-//
-// ### Wire-level chat API (new)
-//
-// - `<prefix>.chat.create  { chat_id, model?, system? }` — make a new
-//   chat; errors if `chat_id` already exists.
-// - `<prefix>.chat.append  { chat_id, message }` — append a message
-//   (typically the user's turn). No upstream call.
-// - `<prefix>.chat.complete { chat_id }` — send the chat's history to
-//   the upstream model, stream deltas, append the assistant message,
-//   reply with `<prefix>.chat.complete.result { chat_id, output }`
-//   where `output` follows `generic-provider.ProviderOut`'s shape.
-// - `<prefix>.chat.delete  { chat_id }` — drop the chat.
-//
-// - `<prefix>.auth.set`, `<prefix>.login_requested`,
-//   `<prefix>.logout_requested`, `<prefix>.model.set`,
-//   `<prefix>.models.list_requested` — provider-wide; not chat-scoped.
-//
-// ### Combinators registration
-//
-// On startup we declare two bare types (`RawRequest`, `RawResponse`)
-// and two `Into` conversions against `generic-provider`'s canonical
-// types (`ProviderRequest`, `ProviderInput`). See the `register_body`
-// constructor for the literal shape and the spec gap that this plugin
-// intentionally exercises (`Into.in` cross-namespace).
+// One process serves one configured OpenAI-compatible endpoint. Spawn more
+// instances to expose more endpoints.
 
 mod error;
 mod publisher;
@@ -318,7 +284,6 @@ async fn dispatch_event(
         None => return Ok(()),
     };
     match suffix {
-        // ---- new explicit chat.* API -----------------------------------
         "chat.create" => {
             let chat_id = match read_chat_id(body) {
                 Some(id) => id,
@@ -2606,35 +2571,8 @@ fn goodbye_body(config: &Config) -> Map<String, Value> {
     m
 }
 
-/// Build the `combinators.register` body announcing our two bare types
-/// (`RawRequest`, `RawResponse`) plus four `Into` conversions against
-/// `generic-provider`'s canonical `ProviderRequest`/`ProviderInput`.
-///
-/// ## Spec gap (intentional)
-///
-/// The architecture (parent spec §2 + §5 decoupling table) requires
-/// concrete provider plugins to declare:
-///
-/// ```text
-/// Into<generic-provider.ProviderIn,  openai-provider.RawRequest>   -- canonical → upstream
-/// Into<openai-provider.RawResponse,  generic-provider.ProviderOut> -- upstream → canonical
-/// ```
-///
-/// The combinators-spec §4.1 currently states `Into.in` must be a bare
-/// name in the sender's namespace — which would force the canonical-→-
-/// upstream direction to be flipped, violating the architectural intent
-/// (the LSP-shape only works if conversions FROM the canonical type
-/// can be declared by the implementer).
-///
-/// We emit the architecturally-correct shape (`Into.in` cross-namespace
-/// when targeting the canonical hub). MAG's compile-time routing
-/// handles typed resolution. The orchestrator harmonizes between
-/// the two specs/implementations.
-///
-/// We *also* include the safe (always-valid) direction
-/// `Into<openai-provider.RawResponse, generic-provider.ProviderOut>`
-/// (bare in → cross-namespace out) which both specs allow today, so a
-/// half-working state is still useful.
+/// Announce raw request and response types and their conversions to generic
+/// provider types.
 fn register_body() -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("kind".into(), Value::String("combinators.register".into()));

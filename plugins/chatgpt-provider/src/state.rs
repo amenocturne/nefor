@@ -209,10 +209,6 @@ impl fmt::Display for ChatId {
     }
 }
 
-// ---------------------------------------------------------------------
-// Per-chat telemetry.
-// ---------------------------------------------------------------------
-
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChatStats {
     pub model: Option<String>,
@@ -223,10 +219,6 @@ pub struct ChatStats {
     pub last_turn_output_tokens: u64,
     pub last_turn_duration_ms: Option<u64>,
 }
-
-// ---------------------------------------------------------------------
-// Chat state.
-// ---------------------------------------------------------------------
 
 /// Handle to an in-flight turn. Bundles the cancellation token (drives
 /// the abort of the streaming HTTP call) with a `suppress` flag that

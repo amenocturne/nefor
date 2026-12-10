@@ -5,10 +5,7 @@
 -- original from the echo.
 
 nefor.on_any(function(body, env)
-  -- Don't echo our own echoes — otherwise we'd loop forever the first
-  -- time the engine's bus delivers our echo (it won't, per spec §6:
-  -- senders don't see their own messages, but a compliant engine under
-  -- test might not be, and safety helps).
+  -- Do not echo a message that already bears this plugin’s sender identity.
   if body.kind == "mock-plugin.echo" then return end
 
   nefor.emit("echo", {

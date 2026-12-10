@@ -1,22 +1,4 @@
-//! Per-process state for openai-provider.
-//!
-//! Stage 1 reshape: replaces the singleton `SessionState` (one history,
-//! one in-flight slot) with a chat-id-keyed map. The provider can hold N
-//! concurrent chats; each chat is `(model, message_history, in_flight,
-//! cancel, stats)`. This is the wire-level view from the parent
-//! agent-and-reasoner-types spec §2 — a provider is a "dumb runner that
-//! manages chats, where each chat is a `(model_id, message_history)`
-//! pair."
-//!
-//! No persistence in v1 — restarting the plugin drops every chat.
-//!
-//! ## Default chat (legacy compat)
-//!
-//! The legacy `<prefix>.prompt` path uses a synthetic default chat id
-//! (`<prefix>:default`) so existing chat→provider wiring keeps working
-//! during the coexistence window mandated by D-15. The new
-//! `<prefix>.chat.create / chat.append / chat.complete` API is what
-//! reasoner-graph (T5) drives directly.
+//! Each chat keeps independent state and an independent in-flight request.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -405,7 +387,6 @@ impl Chats {
             chat.tool_allowlist = Some(Vec::new());
         }
         chat.reasoning_effort = reasoning_effort;
-        // else: None (all tools) — the default from ChatState::new().
         g.insert(id, chat);
         Ok(())
     }
@@ -1626,8 +1607,6 @@ mod tests {
         assert!(matches!(err, ChatsError::NotFound(_)));
     }
 
-    // --- tools-unsupported model cache ------------------------------
-
     #[tokio::test]
     async fn fresh_chats_supports_tools_for_any_model() {
         let c = Chats::with_default_model(Some("m".into()));
@@ -1654,7 +1633,6 @@ mod tests {
         c.create(id.clone(), None, None, None, None, None)
             .await
             .expect("create");
-        // Default: None = all tools.
         assert_eq!(c.tool_allowlist(&id).await.expect("default"), None);
         // Disable tools via empty allowlist.
         c.set_tool_allowlist(&id, Some(vec![]))

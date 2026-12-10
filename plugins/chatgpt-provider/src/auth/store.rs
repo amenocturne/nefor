@@ -70,9 +70,7 @@ pub struct AuthDotJson {
     pub last_refresh: DateTime<Utc>,
 }
 
-/// Subset of id_token claims relevant to this plugin. Codex's
-/// `IdTokenInfo` has more fields (plan type, fedramp, email) — we
-/// extract only what Phase 2 needs and leave room to grow.
+/// Identity-token claims used by the account display.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct IdTokenInfo {
     pub chatgpt_account_id: Option<ChatgptAccountId>,

@@ -1067,7 +1067,6 @@
         .await
         .expect("append");
 
-        // 3. chat.complete (no extra_tools).
         let complete_body = make_event_body(
             "ollama.chat.complete",
             &[("chat_id", Value::String("c-allow".into()))],
@@ -1200,7 +1199,6 @@
                 }
             }
 
-            // conn2: full streaming completion for the post-cancel turn.
             let (mut s2, _) = listener.accept().await.expect("accept 2");
             drain_headers(&mut s2).await;
             let body = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n\

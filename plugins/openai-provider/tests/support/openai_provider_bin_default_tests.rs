@@ -580,9 +580,7 @@
         assert!(auth.token().await.is_none());
     }
 
-    // --- Tool-calling event shapes -----------------------------------
 
-    // --- Catalog wiring through dispatch ----------------------------
 
     #[tokio::test]
     async fn dispatch_tool_register_populates_catalog_for_sender() {
@@ -641,7 +639,6 @@
         assert_eq!(serde_json::from_str::<Value>(arguments).unwrap(), raw);
     }
 
-    // --- New explicit chat.* API -------------------------------------
 
     #[tokio::test]
     async fn chat_create_emits_chat_created_then_state_holds() {
@@ -1252,7 +1249,6 @@
         assert_eq!(hb[0].content(), Some("beta"));
     }
 
-    // --- combinators.register on startup -----------------------------
 
     #[test]
     fn register_body_kind_is_combinators_register() {

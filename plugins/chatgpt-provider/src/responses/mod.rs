@@ -1,25 +1,4 @@
-//! HTTP + SSE client for the OpenAI Responses endpoint
-//! (`https://chatgpt.com/backend-api/codex/responses`).
-//!
-//! Phase 3 surface area is **library code only**: types for the
-//! request body, a header builder, a streaming HTTP client, and a
-//! typed SSE event enum. NCP wiring and the chat event-loop land in
-//! Phase 4.
-//!
-//! ```text
-//! use chatgpt_provider::responses::{
-//!     ResponsesApiRequest, ResponsesClient, ResponsesTurnContext,
-//! };
-//!
-//! let client = ResponsesClient::new(
-//!     "https://chatgpt.com/backend-api/codex".into(),
-//!     installation_id,
-//!     "nefor_cli_rs".into(),
-//! );
-//! let mut turn = ResponsesTurnContext::new(session_id, thread_id);
-//! let mut stream = client.stream(&request, &auth_snapshot, &mut turn).await?;
-//! while let Some(event) = stream.next().await { ... }
-//! ```
+//! HTTP and SSE transport for the ChatGPT Responses endpoint.
 
 pub mod headers;
 pub mod request;

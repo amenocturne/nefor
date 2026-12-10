@@ -341,8 +341,6 @@ impl Message {
         }
     }
 
-    // --- factory methods (associated functions) ------------------------
-
     pub fn user<S: Into<String>>(text: S) -> Self {
         Message::User {
             content: text.into(),

@@ -696,7 +696,6 @@ async fn forward_preview(
     }
 }
 
-// ---- static body constructors ----------------------------------------------
 
 fn hello_body() -> Map<String, Value> {
     let mut m = Map::new();

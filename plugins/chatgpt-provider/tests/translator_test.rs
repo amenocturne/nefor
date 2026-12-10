@@ -110,7 +110,6 @@ fn empty_assistant_with_only_tool_calls_omits_prose_message() {
         },
     ])]);
     let t = history_to_input(&history, None);
-    // Just the two function calls — no leading Message item.
     assert_eq!(t.input.len(), 2);
     assert!(matches!(&t.input[0], ResponseItem::FunctionCall { .. }));
     assert!(matches!(&t.input[1], ResponseItem::FunctionCall { .. }));

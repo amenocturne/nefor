@@ -463,8 +463,6 @@ fn emission_error(error: TransportError) -> mlua::Error {
     mlua::Error::runtime(format!("nefor.emit admission: {category}"))
 }
 
-// ---- state helpers --------------------------------------------------------
-
 fn read_state(state: &Arc<Mutex<PluginState>>) -> PluginState {
     *lock(state)
 }
@@ -485,8 +483,6 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         poisoned.into_inner()
     })
 }
-
-// ---- Lua ↔ JSON conversion ------------------------------------------------
 
 fn envelope_as_event(lua: &Lua, env: &Envelope) -> Result<Option<(Table, Table)>, MockError> {
     use nefor_protocol::Body;
@@ -606,8 +602,6 @@ fn json_value_to_lua(lua: &Lua, v: &JsonValue) -> mlua::Result<Value> {
         JsonValue::Object(map) => Ok(Value::Table(json_object_to_lua_table(lua, map)?)),
     }
 }
-
-// ---- userdata for the state metatable hook --------------------------------
 
 /// Wraps an `Arc<Mutex<PluginState>>` so the Lua `__index` metamethod can
 /// fetch it through a user-data handle. Methodless by design.

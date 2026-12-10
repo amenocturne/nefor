@@ -70,9 +70,8 @@ pub enum ReasoningSummary {
     None,
 }
 
-/// `text` controls combining verbosity and JSON-schema output format.
-/// Kept as a raw passthrough struct so we don't lock callers into a
-/// specific schema shape this phase — Phase 4 / 5 can refine.
+/// Pass `text` through so callers can select the response format without
+/// going through a second schema.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct TextControls {
     #[serde(skip_serializing_if = "Option::is_none")]

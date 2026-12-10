@@ -1,9 +1,4 @@
-//! Dispatcher-adjacent integration tests.
-//!
-//! Skips the full happy-path HTTP-streaming flow (requires wiremock,
-//! out-of-scope for Phase 4 per spec). Instead exercises the
-//! state/broker/catalog interactions the dispatcher composes, plus the
-//! auth state-machine transitions wired through the dispatch path.
+//! Exercise dispatch without contacting a provider.
 
 use std::sync::Arc;
 use tokio::sync::mpsc;
