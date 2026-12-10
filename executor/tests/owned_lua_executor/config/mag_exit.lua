@@ -7,7 +7,8 @@ end
 local ncp = require('core.ncp')
 ncp.set_protocol_name("fixture-config")
 local actor = require('core.actor')
-local route = require('config.file-approval-route').new('gate', 'basic-tools')
+local route = require('config.file-approval-route').new({ gate = 'gate', file_source = 'basic-tools',
+    graph_host = 'mag', conversation_reader = 'conversation-manager', screen = 'nefor-tui' })
 local losses = 0
 local seen = {}
 local finished, missing = 'mag-run-finished', 'mag-run-unsettled'

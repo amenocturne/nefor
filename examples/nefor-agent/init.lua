@@ -606,7 +606,10 @@ file_backend = basic_tools.name
 file_gate = tool_settings.gate
 tool_gate_argv[#tool_gate_argv + 1] = "--file-tool-source"
 tool_gate_argv[#tool_gate_argv + 1] = file_backend
-dispatch = require("config.file-approval-route").new(file_gate, file_backend)
+dispatch = require("config.file-approval-route").new {
+  gate = file_gate, file_source = file_backend, graph_host = "mag",
+  conversation_reader = "conversation-manager", screen = "nefor-tui",
+}
 
 -- Build the approval decision before spawning; the gate's first hello can
 -- trigger workflow tool advertisement immediately.
