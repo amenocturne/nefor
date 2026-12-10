@@ -10,7 +10,7 @@ license = "MIT"
 repository = "https://github.com/amenocturne/nefor"
 
 [workspace.dependencies]
-mag = { git = "https://github.com/amenocturne/mag.git", tag = "v0.1.0" }
+mag = { git = "https://github.com/amenocturne/mag.git", rev = "297e8dcb8f9ae0e77ea080480adacbef08d5f2c7" }
 tokio = { version = "1", features = ["full"] }
 mlua = { version = "0.10", features = ["lua54", "async", "send", "vendored", "serialize"] }
 clap = { version = "4", features = ["derive", "env"] }
