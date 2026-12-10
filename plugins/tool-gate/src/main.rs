@@ -4101,7 +4101,7 @@ mod tests {
         handle_tools_advertise(&tx, &advertise, &mut state)
             .await
             .unwrap();
-        let _ = rx.recv().await; // tool.register
+        let _ = rx.recv().await;
 
         for (id, name) in [("y-1", "read_file"), ("y-2", "shell.script")] {
             let invoke = json!({
@@ -4240,12 +4240,8 @@ mod tests {
         assert!(rx.recv().await.is_none());
     }
 
-    /// Regression: two sequential `bash` invokes with different `args` must
-    /// EACH emit `chat.tool.permission_request`. The gate's policy is
-    /// per-tool-name only (no per-arg cache, no first-call-establishes-default
-    /// fast-path) — both calls under `Decision::Prompt` must prompt the user.
-    /// Pins the invariant against any future "approved this tool already"
-    /// short-circuit.
+    /// Use different arguments for the same tool to rule out caching the first
+    /// approval by tool name.
     #[tokio::test]
     async fn two_sequential_bash_invokes_with_different_args_both_prompt() {
         let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
@@ -4290,7 +4286,7 @@ mod tests {
         .unwrap()
         .clone();
         dispatch_event(&tx, &approve, &mut state).await.unwrap();
-        let _ = rx.recv().await.unwrap(); // basic-tools.tool.invoke forwarded
+        let _ = rx.recv().await.unwrap();
 
         // Second invoke: bash(ls -la). Same tool, different args.
         let second = json!({

@@ -395,7 +395,6 @@
         // Drain the connected status.
         let _ = drain(&mut rx).await;
 
-        // Now logout.
         dispatch_event(
             &chats,
             &auth,

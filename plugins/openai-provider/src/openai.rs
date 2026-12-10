@@ -300,8 +300,6 @@ pub enum Message {
 }
 
 impl Message {
-    // --- convenience accessors (minimise diff at call sites) -----------
-
     pub fn role(&self) -> &str {
         match self {
             Message::User { .. } => "user",

@@ -191,21 +191,8 @@ async fn echo_script_mirrors_events_back() {
     cleanup(&script);
 }
 
-/// Pinned regression for the cancel-mid-stream bug: while a Lua handler
-/// streams chunks via `nefor.sleep`-paced loops, an inbound
-/// `completion.cancel` envelope must land at the next sleep yield rather
-/// than waiting for the full stream to drain. The handler flips a flag the
-/// streaming loop checks at every chunk boundary. The fix has two
-/// halves: (a) `main::run_dispatch_loop` spawns each `completion.request`
-/// dispatch as its own tokio task so the loop itself never blocks on
-/// an in-flight stream; (b) the streaming script uses `nefor.sleep`
-/// (yields the runtime) and checks the flag between chunks. This test
-/// exercises both.
-///
-/// The script uses a `*.completion.request`-shaped kind because that's the
-/// kind the dispatch loop spawns for. Non-streaming kinds dispatch
-/// direct provider request kind the dispatch loop spawns for. Other kinds
-/// dispatch inline and retain input ordering.
+/// Keep stdout streaming while injecting cancellation so the test exercises
+/// inbound dispatch during a pending Lua sleep.
 #[tokio::test]
 async fn completion_cancel_breaks_streaming_loop_at_next_sleep_yield() {
     let script = temp_script(
@@ -288,7 +275,7 @@ async fn completion_cancel_breaks_streaming_loop_at_next_sleep_yield() {
     // we'd see all 50 ticks then `done`.
     let mut saw_stopped = false;
     let mut saw_done = false;
-    let mut tick_count = 2; // already counted the first two
+    let mut tick_count = 2;
     for _ in 0..60 {
         let line = match timeout(Duration::from_secs(2), read_line(&mut reader)).await {
             Ok(Some(l)) => l,

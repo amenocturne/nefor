@@ -655,9 +655,7 @@ impl Chats {
             .await
     }
 
-    /// Wipe the history for one chat without dropping the chat itself.
-    /// Used by the legacy `<prefix>.reset` event so the chat plugin's
-    /// existing "/reset" command keeps working.
+    /// Wipe one chat’s history while retaining its configuration.
     pub async fn reset(&self, id: &ChatId) -> Result<(), ChatsError> {
         let mut g = self.inner.lock().await;
         let chat = g
@@ -667,10 +665,7 @@ impl Chats {
         Ok(())
     }
 
-    /// Wipe history on every chat. Same shape as `reset` for the legacy
-    /// "no chat id" code path — the previous singleton's `reset()`
-    /// cleared everything; we preserve that behaviour for backwards
-    /// compat.
+    /// Wipe conversation history without removing the chats.
     pub async fn reset_all(&self) {
         let mut g = self.inner.lock().await;
         for chat in g.values_mut() {

@@ -77,7 +77,6 @@ fn auth_401_action(stage: u8, disk_credentials_adopted: bool) -> Auth401Action {
     }
 }
 
-// ---------------------------------------------------------------------
 // Wire shape helpers — every event we emit is built here.
 //
 // Field names match openai-provider's emissions so downstream UIs can
@@ -85,10 +84,9 @@ fn auth_401_action(stage: u8, disk_credentials_adopted: bool) -> Auth401Action {
 // event. Differences from openai-provider:
 //
 // - No `last_turn_context_tokens` in session.stats (no prompt cache
-//   awareness in v1; can be added when we wire pre-stream header
-//   parsing).
+// awareness in v1; can be added when we wire pre-stream header
+// parsing).
 // - `auth.status` carries our `source` field for diagnostics.
-// ---------------------------------------------------------------------
 
 fn make_event(kind: String, mut fields: Map<String, Value>) -> Map<String, Value> {
     fields.insert("kind".into(), Value::String(kind));
@@ -2574,14 +2572,8 @@ async fn handle_chat_create(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    // chat.create.tools wire shape (matches openai-provider):
-    //   - false  → tools disabled (empty allowlist filters everything out)
-    //   - [names] → allowlist of tool names (provider filters its catalog)
-    //   - absent  → no filter (use the whole catalog)
-    // Callers emit string arrays (the lead's :tools list from its
-    // turn-program). We previously parsed `tools` as tool-spec
-    // objects, which silently produced an empty override and bypassed
-    // the catalog — leaving the model with no tools at all.
+    // The caller distinguishes false (disable tools) from absent (use the catalog).
+    // A list limits the catalog to the named tools.
     let tools_field = body.get("tools");
     let tool_allowlist: Option<Vec<String>> =
         if let Some(false) = tools_field.and_then(Value::as_bool) {

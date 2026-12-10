@@ -84,8 +84,8 @@ function M.translator(name)
     elseif k == kinds.stream_delta or k == kinds.stream_reasoning_delta
         or k == kinds.stream_reasoning_end or k == kinds.stream_end
         or k == kinds.session_stats or k == kinds.turn_error then
-      -- Legacy chat-path output. Model output, usage and failures reach the
-      -- bus as request-scoped completion events; nothing reads these.
+      -- Model output, usage and errors come from completion events; forwarding
+      -- these stream notices as well would duplicate the public output.
       return nil
     elseif k == kinds.stream_retry then
       return chat_protocol.toast {

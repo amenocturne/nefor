@@ -35,7 +35,6 @@ impl ServiceTier {
     }
 }
 
-// ---------------------------------------------------------------------
 // Message shape — internal history representation.
 //
 // Mirrors openai-provider's `Message` field-for-field so the same shape
@@ -43,7 +42,6 @@ impl ServiceTier {
 // converts `Vec<Message>` into the Responses API's
 // `(instructions, input: Vec<ResponseItem>)` at request time; chat
 // history never sees the Responses-API typing.
-// ---------------------------------------------------------------------
 
 /// One assistant tool call as the model returned it. Used both in the
 /// outgoing assistant message and the in-memory history.
@@ -184,11 +182,6 @@ impl Message {
         }
     }
 }
-
-// ---------------------------------------------------------------------
-// ChatId newtype — keeps a model name from being passed where a chat
-// id is expected.
-// ---------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ChatId(String);

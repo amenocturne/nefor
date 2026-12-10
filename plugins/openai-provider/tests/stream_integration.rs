@@ -807,10 +807,7 @@ async fn request_failure_emits_turn_error() {
 
 #[tokio::test]
 async fn chat_completion_uses_passed_in_model_not_a_default() {
-    // run_chat_stream takes `model` as a parameter; this regression test
-    // confirms it lands in the wire body verbatim (so swapping
-    // session.active_model -> arg in main.rs's spawn_turn really moves the
-    // model through to the HTTP request).
+    // An in-flight request must keep its own model even if the default changes.
     let (listener, addr) = bind_local().await;
     let captured: std::sync::Arc<tokio::sync::Mutex<String>> =
         std::sync::Arc::new(tokio::sync::Mutex::new(String::new()));
@@ -1329,7 +1326,7 @@ async fn http_400_without_tools_in_request_falls_through_to_http_error() {
         "Authorization",
         "some-model",
         &messages,
-        None, // <-- the discriminator
+        None,
         None,
         CancellationToken::new(),
         |_| {},
@@ -1518,7 +1515,6 @@ async fn reactive_fallback_retries_without_tools_after_signature_400() {
         .await
         .expect("disable tools");
 
-    // Re-evaluate: the cache must now suppress tools.
     let chat_allowlist = chats.tool_allowlist(&chat_id).await.expect("allowlist");
     let model_on = chats.model_supports_tools("translategemma").await;
     let tools_disabled = !model_on || matches!(&chat_allowlist, Some(names) if names.is_empty());
