@@ -425,24 +425,22 @@ impl Engine {
                     self.selection_drag_in_content = Some(anchor_content);
                 }
             }
-            MouseKind::Drag => {
-                if self.selection_start.is_some() {
-                    self.selection_end = Some((evt.x, evt.y));
-                    self.selecting = true;
-                    // Memorise the cursor's screen position so the
-                    // continuous-tick latch can re-resolve content-coord
-                    // against future `scroll_y` bumps while the cursor
-                    // sits motionless past the edge.
-                    self.last_drag_screen_pos = Some((evt.x, evt.y));
-                    self.auto_scroll_for_drag(evt.x, evt.y);
-                    // Update the content-coord drag end *after*
-                    // auto_scroll_for_drag so the captured scrollable's
-                    // current `scroll_y` reflects this drag's tick.
-                    // Otherwise the cursor-at-edge case would lag a row
-                    // behind the visible content.
-                    self.update_drag_in_content(evt.x, evt.y);
-                    self.needs_render = true;
-                }
+            MouseKind::Drag if self.selection_start.is_some() => {
+                self.selection_end = Some((evt.x, evt.y));
+                self.selecting = true;
+                // Memorise the cursor's screen position so the
+                // continuous-tick latch can re-resolve content-coord
+                // against future `scroll_y` bumps while the cursor
+                // sits motionless past the edge.
+                self.last_drag_screen_pos = Some((evt.x, evt.y));
+                self.auto_scroll_for_drag(evt.x, evt.y);
+                // Update the content-coord drag end *after*
+                // auto_scroll_for_drag so the captured scrollable's
+                // current `scroll_y` reflects this drag's tick.
+                // Otherwise the cursor-at-edge case would lag a row
+                // behind the visible content.
+                self.update_drag_in_content(evt.x, evt.y);
+                self.needs_render = true;
             }
             MouseKind::Up => {
                 let selected_text = if evt.button == Some("left") {
