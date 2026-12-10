@@ -108,7 +108,7 @@ local function resume_start()
 end
 
 local prepare = install(expected)
-assert(#views == 0)
+assert(#views == 1 and views[1].content == 'false')
 prepare({row(chat.error_appended { message = 'old raw event' }, 'engine'), row(chat.interrupt_all {}, 'nefor-tui')},
   { type = 'event', from = 'sessions', ts = 'stamp', body = sessions.session_start {
     session_id = 'current', producer_id = 'recorder', request_id = 'switch', resume_id = 'resume', from_resume = true } },
@@ -137,12 +137,12 @@ event(wrong_done, 'sessions')
 event(done, 'sessions', { target = 'nefor-tui' })
 event(done, 'impostor')
 assert(#outputs == 0)
-assert(#views == 0)
+assert(#views == 1 and views[1].content == 'false')
 event(conversation.projection_delta { session_id = 'other-session' }, 'conversation-manager')
 event(done, 'sessions')
 assert(#outputs == 3 and outputs[1].body.kind == sessions.session_start.kind
   and outputs[2].body.kind == sessions.resume_ended.kind and outputs[3].body.message == 'deferred')
-assert(#views == 1 and views[1].content == 'true')
+assert(#views == 2 and views[2].content == 'true')
 assert(#bus == 0)
 
 event(graph.run_started {}, 'mag')
@@ -232,6 +232,13 @@ local function activation_failure(fields, from, flags)
 end
 
 -- An initial resume can have the same kind of request ID as a replacement.
+for _, replacement in ipairs { false, true } do
+  install(expected, replacement)
+  assert(#views == 1, 'a private resume must send a view before any lifecycle row')
+  input { frontend_quit = true }
+  assert(#bus == 0 and #shutdowns == 1 and shutdowns[1].code == 0, 'uncommitted resume must close without a flush')
+end
+
 -- Only an original correlated recorder rejection plus private pipe input permits recovery.
 install(expected, false, false)
 local recovery = { resume = 'saved', request_id = 'retry', permission_mode = 'yolo', recover = expected }

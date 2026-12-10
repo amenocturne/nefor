@@ -87,10 +87,10 @@ if not arg[2] or arg[2] == 'resume' then
   end
   rejection('stale', 'p1')
   rejection(rejected.request_id, 'stale-producer')
-  local effects, state = submit('pending draft')
+  local effects, state = step { kind = 'input.submit', value = 'pending draft' }
   assert(#effects == 0 and state.pending_session_transition.request_id == rejected.request_id)
   rejection(rejected.request_id, 'p1', 'engine')
-  effects, state = submit('pending draft')
+  effects, state = step { kind = 'input.submit', value = 'pending draft' }
   assert(#effects == 0 and state.pending_session_transition, 'non-sessions rejection reopened admission')
   rejection(rejected.request_id, 'p1') -- Even an otherwise matching bus frame cannot recover.
   local rejected_frame = {kind = outcomes.preflight_rejected, request_id = rejected.request_id,
@@ -103,7 +103,7 @@ if not arg[2] or arg[2] == 'resume' then
   preflight('request_id', 'stale')
   preflight('session_id', 'different')
   preflight('producer_id', 'p2')
-  effects, state = submit('pending draft')
+  effects, state = step { kind = 'input.submit', value = 'pending draft' }
   assert(#effects == 0 and state.pending_session_transition and persisted == 0)
   preflight()
   fresh('after preflight rejection')
@@ -143,7 +143,7 @@ if not arg[2] or arg[2] == 'replacement-failed' then
       msg.attempt = {}; for k, v in pairs(frame.attempt) do msg.attempt[k] = v end
       msg.attempt[field] = value
       assert(#deliver(msg, 'frontend') == 0)
-      local effects, state = submit('still blocked')
+      local effects, state = step { kind = 'input.submit', value = 'still blocked' }
       assert(#effects == 0 and state.pending_session_transition.request_id == handoff.request_id
         and state.session_producer_id == 'p1' and persisted == 0)
     end
@@ -253,4 +253,54 @@ do
   assert(#listed == 2 and listed[1] == '.' and listed[2] == './notes/')
   event('input.change', '/')
   assert(state.completion.trigger == '/')
+end
+
+if not arg[2] or arg[2] == 'resume-progress' then
+  nefor.engine.now = function() return '2026-01-01T00:00:00.000Z' end
+  local model = require('frontend.model')
+  local function check(spec, state)
+    local view = spec.view(state)
+    assert(view.kind == 'text' and view.content == '[loading session…]')
+    local draft, entries = state.input_value, state.entries
+    persisted = 0
+    for _, input in ipairs {
+      { kind = 'input.change', value = 'must not edit', target_key = 'input' },
+      { kind = 'input.submit', value = 'must not submit', target_key = 'input' },
+      { kind = 'input.submit', value = '/quit', target_key = 'input' },
+      { kind = 'key.ctrl_d' }, { kind = 'key.enter' }, { kind = 'key.escape' },
+    } do
+      local effects
+      state, effects = spec.update(state, input, true)
+      assert(#effects == 0 and state.input_value == draft and state.entries == entries and persisted == 0, input.kind)
+    end
+    local effects
+    state, effects = spec.update(state, { kind = 'key.ctrl_c' }, true)
+    assert(#effects == 1 and effects[1].kind == 'dispatch_after')
+    assert(spec.view(state).content:find('Press Ctrl+C again to exit', 1, true))
+    state, effects = spec.update(state, effects[1].body)
+    assert(#effects == 0 and state.exit_token == nil)
+    state, effects = spec.update(state, { kind = 'key.ctrl_c' }, true)
+    assert(#effects == 1 and effects[1].kind == 'dispatch_after')
+    state, effects = spec.update(state, { kind = 'key.ctrl_c' }, true)
+    assert(#effects == 1 and effects[1].kind == 'exit', 'quit must not interrupt a session that has not opened')
+  end
+  for _, startup in ipairs { true, false } do
+    local opening = { operation = 'resume', session_id = 'saved', request_id = 'req', startup = startup }
+    local spec = model.new({ local_options = {} }, opening)
+    check(spec, spec.initial_state)
+    local started = session.session_start { session_id = 'saved', request_id = 'req', producer_id = 'recorder',
+      resume_id = 'import', from_resume = true }
+    started._event_source = 'sessions'
+    local restoring = spec.update(spec.initial_state, started)
+    assert(restoring.resume_opening)
+    check(spec, restoring)
+  end
+  local spec = model.new { local_options = {} }
+  local started = session.session_start { session_id = 'active', producer_id = 'old' }
+  started._event_source = 'sessions'
+  local state = spec.update(spec.initial_state, started)
+  local effects
+  state, effects = spec.update(state, { kind = 'input.submit', value = '/resume saved' }, true)
+  assert(effects[1].body.next_session.resume == 'saved')
+  check(spec, state)
 end

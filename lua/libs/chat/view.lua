@@ -48,11 +48,6 @@ local function thinking_widget(state)
   }
 end
 
-local function loading_widget(state)
-  if state.resume_loading == nil then return nil end
-  return tui.text { content = "[loading session…]", style = STYLE.system, wrap = "none" }
-end
-
 local function transcript_entries(state)
   local visible = {}
   for _, entry in ipairs(state.entries or {}) do
@@ -82,21 +77,18 @@ local function transcript(state, statusline)
   -- Welcome banner shows on a fresh surface only; the chat widget's
   -- `empty_view` slot accepts a fn returning the banner tree, which
   -- it stacks over an empty scrollable so the scrollable keeps
-  -- resolving. Replay-mode opt-out: between a resume's session_start and
-  -- its resume_done the transcript is briefly empty AND we're rebuilding.
-  -- Painting the banner here would flash the welcome copy mid-resume.
+  -- resolving.
   local empty_view
   if state.in_flight == nil and not state.pending and not state.replay_mode then
     empty_view = statusline.welcome_banner
   end
-  local concealed = state.resume_loading ~= nil
   return W.chat.view({
-    key          = concealed and "transcript-loading" or "transcript",
-    entries      = function() return concealed and {} or transcript_entries(state) end,
+    key          = "transcript",
+    entries      = function() return transcript_entries(state) end,
     render_entry = function(e, i)
       return entries_mod.render(e, i, state.expanded_details, false, state.raw_tool_id)
     end,
-    append       = concealed and nil or thinking_widget(state),
+    append       = thinking_widget(state),
     empty_view   = empty_view,
   })
 end
@@ -125,6 +117,11 @@ local function render_keepalive(state)
 end
 
 local function render(state, statusline, slash)
+  local transition = state.pending_session_transition
+  if state.resume_loading or (transition and transition.operation == "resume") then
+    local progress = state.exit_token and "[loading session…]  Press Ctrl+C again to exit" or "[loading session…]"
+    return tui.text { content = progress, style = STYLE.system, wrap = "none" }
+  end
   -- The input drops focus while certain popups own the keyboard. Tool
   -- permission expects single-char A/D; model picker takes printable
   -- chars as filter input — both paths require input to stop
@@ -149,7 +146,6 @@ local function render(state, statusline, slash)
   local switching = state.pending_session_transition ~= nil
   local input_focused = not switching and not popup_owns_keys
     and state.focus ~= "sidebar"
-    and state.resume_loading == nil
   local input_border_style
   if type(statusline.input_border_style) == "function" then
     input_border_style = statusline.input_border_style(state, input_focused)
@@ -168,9 +164,7 @@ local function render(state, statusline, slash)
   -- (a preserved draft stays visible), which is exactly the confusing
   -- case.
   local prompt_placeholder
-  if state.resume_loading ~= nil then
-    prompt_placeholder = "— rebuilding session"
-  elseif not input_focused and state.focus == "sidebar" then
+  if not input_focused and state.focus == "sidebar" then
     prompt_placeholder = "— Tab to return"
   end
   local input_field = W.prompt.view({
@@ -218,7 +212,6 @@ local function render(state, statusline, slash)
     gap = 0,
     children = compact {
       blank_row(),
-      loading_widget(state),
       tui.expanded { child = transcript(state, statusline) },
       queued_message(state),
       input_field,

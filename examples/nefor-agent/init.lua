@@ -1065,8 +1065,9 @@ end
 local frontend
 if tui_channel then
   local opening_id = startup.session_id
-  local opening = replacement_request_id and {
-    operation = opening_id and "resume" or "new", session_id = opening_id, request_id = replacement_request_id,
+  local opening = (opening_id or replacement_request_id) and {
+    operation = opening_id and "resume" or "new", session_id = opening_id, request_id = startup_request_id,
+    startup = replacement_request_id == nil,
   } or nil
   frontend = require("frontend.example_agent").new {
     model = require("frontend.model").new(cfg, opening),
@@ -1125,7 +1126,7 @@ local function activate_startup(active_session)
   end
 end
 
-if not resuming and frontend then frontend.start() end
+if frontend then frontend.start() end
 
 -- A repository fixture can observe the opening from its first row.
 local _, opening_fixture_err = fixture("session-opening", {
@@ -1145,7 +1146,6 @@ if resuming then
     nefor.bus.set_resumed_predicate(function(position) return position <= saved_count end)
   end
   start_actors()
-  if frontend then frontend.start() end
   local function activate_resume()
     if shutdown.stopping() then return end
     if release then release() end

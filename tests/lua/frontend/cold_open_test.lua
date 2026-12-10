@@ -333,6 +333,7 @@ do
   local original_persist = history.persist
   history.persist = function(values) history_writes[#history_writes + 1] = values end
   tui.scroll_into_view = function() end
+  tui.scroll_to = function() end
   local reduce = require('chat.private_switch').wrap(require('libs.chat.controller').build {
     handler_groups = { dispatch.group('stock input', {
       ['input.submit'] = require('chat.commands').build(slash, {}),
@@ -340,8 +341,11 @@ do
   }, slash)
   local engine_frontend = require('frontend.example_agent').new {
     model = {
-      initial_state = { entries = {}, runs = {}, usage = {}, input_value = '', prompt_history = {} },
+      initial_state = { entries = {}, runs = {}, usage = {}, input_value = '', prompt_history = {},
+        pending_session_transition = { operation = 'resume', session_id = opening.body.session_id,
+          request_id = opening.body.request_id } },
       view = function(model)
+        if model.pending_session_transition then return { kind = 'text', content = 'Loading' } end
         local children = {}
         for i, entry in ipairs(model.entries) do
           children[i] = { kind = 'text', content = entry.text or entry.display_summary or entry.kind }
@@ -374,11 +378,12 @@ do
   for _, row in ipairs(rows) do fold(row) end
   fold({ origin = 'step', payload = encode(opening) })
   submit('too early at engine')
-  assert(#published == 0 and #displayed == 0 and #history_writes == 0 and #screen.entries == 0)
+  assert(#published == 0 and #displayed == 1 and #history_writes == 0 and #screen.entries == 0)
+  assert(displayed[1].kind == 'view' and displayed[1].root.content == 'Loading')
   fold({ origin = 'step', payload = encode(done) })
-  assert(#displayed == 1 and displayed[1].kind == 'view', 'only the completed projection may be drawn')
-  assert(not screen.resume_opening and displayed[1].root.children[1].content == 'real prompt'
-    and displayed[1].root.children[2].content == 'real answer', 'selected transcript must commit before new input')
+  assert(#displayed == 2 and displayed[2].kind == 'view', 'saved entries must be drawn together')
+  assert(not screen.resume_opening and displayed[2].root.children[1].content == 'real prompt'
+    and displayed[2].root.children[2].content == 'real answer', 'selected transcript must commit before new input')
   submit('fresh after restore')
   assert(#history_writes == 1 and history_writes[1][1] == 'fresh after restore')
   assert(#published == 1 and published[1].target == nil)

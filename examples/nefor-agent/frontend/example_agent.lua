@@ -35,7 +35,7 @@ function M.new(options)
   local imported_count, deferred = 0, {}
   local prepared
   local opening, active, stopped, retiring, flush, closed, deliver_local, terminal_failure, rejected_startup
-  local opening_visible
+  local opening_visible = expected.session_id ~= nil
 
   local terminal_receipt
   local function retire_terminal_receipt()
@@ -147,7 +147,6 @@ function M.new(options)
         if control ~= kind or not opening or not replay.retires_opening(opening.body, body) then return end
         local ok, err
         if prepared and body.replayed == imported_count and body.replayed == prepared.count then
-          opening_visible = true
           ok, err = batch(prepared.events)
         else
           err = "resume_done does not cover the prepared and imported prefix"
@@ -242,9 +241,8 @@ function M.new(options)
 
   local model = assert(options.model)
   local view = model.view
-  -- On handoff the old view stays visible until this engine has a session
-  -- (or a rejection to show). A boot-default view would look like /new had
-  -- finished while the reducer would still reject submits.
+  -- A resume can show its progress immediately. A boot-default view for
+  -- /new would promise a session while the reducer still rejects submits.
   model.view = function(state)
     if opening_visible then return view(state) end
   end
@@ -309,6 +307,7 @@ function M.new(options)
       -- The relay emits EOF only after forwarding the controller's last
       -- input (normally interrupt_all). Flush through that same bus FIFO.
       if not retiring and not flush and not closed then
+        if not active and expected.session_id ~= nil then return close(0, "Terminal closed during resume") end
         request_flush(session.flush_requested { request_id = envelope.uuid_lite(), allow_empty_handoff = true }, "quit")
       end
     end,

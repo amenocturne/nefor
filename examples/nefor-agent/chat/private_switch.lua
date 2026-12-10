@@ -8,6 +8,7 @@ local Entry = require("libs.chat.entry")
 local conversation = require("nefor.conversation_protocol")
 local projection = require("libs.chat.conversation_projection")
 local controller = require("libs.chat.controller")
+local exit_controls = require("libs.chat.exit_controls")
 local replay = require("libs.sessions.replay")
 local restore = require("chat.restore_contract")
 local outcomes = require("chat.switch_contract")
@@ -38,6 +39,17 @@ local function present(state, pending)
   local screen = pending.timeline and controller.present_cold_transcript(state, pending.timeline)
     or controller.present_cold_conversation(state, pending.projection)
   return present_notices(screen, pending.notices)
+end
+
+local function local_ctrl_c(update, message, state)
+  local next_state, effects = update(message, state)
+  local local_effects = {}
+  for _, effect in ipairs(effects) do
+    if effect.kind == "exit" or effect.kind == "dispatch_after" then
+      local_effects[#local_effects + 1] = effect
+    end
+  end
+  return next_state, local_effects
 end
 
 function M.wrap(update, slash)
@@ -82,7 +94,7 @@ function M.wrap(update, slash)
         return state, {}
       end
       rejected_startup = attempt
-      local title = request and "Session switch failed" or "Startup resume failed"
+      local title = request and not request.startup and "Session switch failed" or "Startup resume failed"
       local popup = chat.popup { level = "error", title = title, message = message.message }
       popup._event_source = "startup"
       return update(popup, state)
@@ -156,14 +168,17 @@ function M.wrap(update, slash)
     if control ~= kind and (kind == session.session_start.kind or kind == session.session_end.kind) then return state, {} end
     local request = state.pending_session_transition
     local switching = request ~= nil
-    if pending and control ~= session.session_end.kind then
-      return state, {}
-    end
-
     -- Enter can persist history or create optimistic state even when the
     -- engine would discard its frame. Admit at reduction, not at effect send.
     local user_action = kind:sub(1, 4) == "key." or kind:sub(1, 6) == "input."
-      or kind:sub(1, 6) == "mouse."
+      or kind:sub(1, 6) == "mouse." or kind == "scroll"
+    if (pending or (request and request.operation == "resume")) and user_action then
+      if kind ~= "key.ctrl_c" then return exit_controls.reset(state), {} end
+      return local_ctrl_c(update, message, state)
+    end
+    if pending and control ~= session.session_end.kind and kind ~= chat.exit_timeout.kind then
+      return state, {}
+    end
     if user_action and (switching or failed or state.session_producer_id == nil) and kind ~= "input.changed" then
       -- A handoff already owns shutdown. Otherwise permit a local quit
       -- without an interrupt to a session that isn't open for input.
@@ -176,14 +191,7 @@ function M.wrap(update, slash)
         elseif kind == "key.ctrl_d" or command == "quit" or command == "exit" then
           return state, { { kind = "exit" } }
         elseif kind == "key.ctrl_c" then
-          local next_state, effects = update(message, state)
-          local local_effects = {}
-          for _, effect in ipairs(effects) do
-            if effect.kind == "exit" or effect.kind == "dispatch_after" then
-              local_effects[#local_effects + 1] = effect
-            end
-          end
-          return next_state, local_effects
+          return local_ctrl_c(update, message, state)
         else
           return state, {}
         end
