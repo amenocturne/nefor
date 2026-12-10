@@ -97,7 +97,6 @@ pub fn add_native_roots(
     mut builder: ClientBuilder,
     roots: Vec<CertificateDer<'static>>,
 ) -> Result<ClientBuilder, ProviderHttpError> {
-    // reqwest's rustls WebPKI roots remain enabled; native roots are additive.
     for root in roots {
         let certificate =
             Certificate::from_der(root.as_ref()).map_err(ProviderHttpError::InvalidNativeRoot)?;
