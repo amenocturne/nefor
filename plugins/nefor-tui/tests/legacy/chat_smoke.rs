@@ -1,4 +1,4 @@
-#[path = "../../../tests/support/tui_chat.rs"]
+#[path = "../../../../tests/support/tui_chat.rs"]
 mod chat_harness;
 
 use nefor_tui::engine::Engine;

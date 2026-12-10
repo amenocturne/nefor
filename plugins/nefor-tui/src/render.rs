@@ -229,7 +229,8 @@ impl Renderer {
 
     /// Transient diagnostics are painted independently so they cannot remount
     /// the composition or discard editor/scroll state.
-    pub(crate) fn render_with_overlay(
+    #[doc(hidden)]
+    pub fn render_with_overlay(
         &mut self,
         root: &mut WidgetInstance,
         highlight: Option<SelectionHighlight>,

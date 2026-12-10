@@ -1,9 +1,6 @@
 //! /dev/tty open + raw-mode guard.
 //!
-//! Lifted from the legacy `nefor-tui` plugin (commit reference left out
-//! of the comment because the legacy plugin will be deleted at phase 6).
-//! NCP plugins talk JSONL on stdout/stdin; the terminal escape codes
-//! must therefore land on a separate `/dev/tty` handle.
+//! Terminal escape codes must not be written to the JSON Lines channel.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;

@@ -12,8 +12,8 @@ use nefor_tui::engine::Engine;
 use nefor_tui::input::KeyMessage;
 use nefor_tui::mouse::{MouseKind, MouseMessage};
 
-const TEXT_INPUT_SCENARIO: &str = include_str!("../scenarios/text_input.lua");
-const TEXT_INPUT_MULTI_SCENARIO: &str = include_str!("../scenarios/text_input_multi.lua");
+const TEXT_INPUT_SCENARIO: &str = include_str!("../../scenarios/text_input.lua");
+const TEXT_INPUT_MULTI_SCENARIO: &str = include_str!("../../scenarios/text_input_multi.lua");
 
 fn key(name: &str) -> KeyMessage {
     KeyMessage {

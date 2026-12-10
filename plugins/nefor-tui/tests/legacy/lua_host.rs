@@ -950,8 +950,12 @@ fn install_tui(
             let desc = from_lua_table(&desc_table).map_err(|e| {
                 mlua::Error::runtime(format!("tui.measure: invalid description: {e}"))
             })?;
-            let mut summary = crate::reconciler::ReconcileSummary::default();
-            let mut inst = crate::reconciler::mount_subtree(desc, 0, &mut summary);
+            let mut tree = crate::reconciler::Reconciler::new();
+            tree.reconcile(desc);
+            let mut inst = tree
+                .root
+                .ok_or(TuiError::NotStarted)
+                .map_err(mlua::Error::external)?;
             let constraints = crate::layout::Constraints {
                 min_width: 0,
                 max_width,

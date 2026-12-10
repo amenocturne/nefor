@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Declarative TUI plugin for nefor — engine + reconciler + Lua-driven primitives. Chat is composed in examples/nefor-agent/chat/."
+description = "Declarative terminal frontend for nefor"
 
 [lib]
 name = "nefor_tui"
@@ -17,6 +17,9 @@ path = "src/main.rs"
 
 [dev-dependencies]
 tempfile = "3"
+mlua = { workspace = true }
+nefor-protocol = { path = "../../crates/nefor-protocol" }
+nefor-plugin-sdk = { path = "../../crates/nefor-plugin-sdk" }
 
 [features]
 full-tests = []
@@ -27,8 +30,6 @@ path = "tests/chat_test.rs"
 required-features = ["full-tests"]
 
 [dependencies]
-nefor-protocol = { path = "../../crates/nefor-protocol" }
-nefor-plugin-sdk = { path = "../../crates/nefor-plugin-sdk" }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -36,7 +37,6 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 futures = { workspace = true }
-mlua = { workspace = true }
 
 tracing-appender = "0.2"
 crossterm = { version = "0.29", features = ["event-stream", "use-dev-tty", "libc"] }

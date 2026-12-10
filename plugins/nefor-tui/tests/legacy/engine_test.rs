@@ -7,7 +7,7 @@
 use nefor_tui::engine::Engine;
 use nefor_tui::input::KeyMessage;
 
-const COUNTER_SCENARIO: &str = include_str!("../scenarios/counter.lua");
+const COUNTER_SCENARIO: &str = include_str!("../../scenarios/counter.lua");
 
 fn space() -> KeyMessage {
     KeyMessage {

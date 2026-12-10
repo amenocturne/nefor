@@ -1185,12 +1185,8 @@ fn layout_text_input(inst: &mut WidgetInstance, c: Constraints) -> Size {
 /// viewport so a long buffer grows vertically up to the cap;
 /// single-line inputs (`max_lines == 1`) always claim one row and rely
 /// on horizontal scrolling for overflow.
-pub(crate) fn visible_line_count(
-    value: &str,
-    min_lines: u16,
-    max_lines: u16,
-    viewport_w: u16,
-) -> u16 {
+#[doc(hidden)]
+pub fn visible_line_count(value: &str, min_lines: u16, max_lines: u16, viewport_w: u16) -> u16 {
     if max_lines <= 1 {
         return min_lines.max(1);
     }

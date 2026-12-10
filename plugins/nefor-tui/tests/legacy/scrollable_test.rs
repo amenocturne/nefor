@@ -21,7 +21,7 @@ use nefor_tui::engine::Engine;
 use nefor_tui::input::KeyMessage;
 use nefor_tui::mouse::{MouseKind, MouseMessage};
 
-const SCROLLABLE_SCENARIO: &str = include_str!("../scenarios/scrollable.lua");
+const SCROLLABLE_SCENARIO: &str = include_str!("../../scenarios/scrollable.lua");
 
 fn key(name: &str) -> KeyMessage {
     KeyMessage {

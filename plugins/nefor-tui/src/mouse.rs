@@ -1,24 +1,4 @@
-//! Mouse event translation + hit-test.
-//!
-//! Crossterm `MouseEvent` arrives at the binary; we normalize it into
-//! [`MouseMessage`] (Lua-friendly shape) and run a hit-test over the
-//! reconciled instance tree. The hit-test uses `LayoutResult.painted_rect`
-//! captured during `layout::paint`, so it requires at least one render
-//! before it can resolve a coord — pre-render mouse events bubble with
-//! `target_key = None`.
-//!
-//! Phase 4 surface (per spec):
-//!
-//! - `mouse.click` — `Down` button presses. Bubbles to Lua as
-//!   `{ kind = "mouse.click", x, y, target_key, button }`.
-//! - `mouse.wheel` — scroll events. Bubble; the auto-scroll behaviour
-//!   on a `scrollable` lands in phase 5a.
-//!
-//! Drag-to-select extension: `Down(left)` opens a selection range, `Drag`
-//! while the button is held updates the range's end cell, `Up` finalises
-//! and dispatches `mouse.selection` to Lua. The renderer paints the
-//! selection with terminal "reverse video" so the policy decision (copy?
-//! log? ignore?) stays in the user's Lua composition.
+//! Terminal mouse event translation and hit-testing against painted widgets.
 
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
@@ -26,9 +6,6 @@ use crate::desc::WidgetDescription;
 use crate::instance::{InstanceKind, WidgetInstance};
 use crate::layout::Rect;
 
-/// Normalized mouse event the engine routes to Lua. Mirrors the spec's
-/// `{ kind = "mouse.click" | "mouse.wheel", x, y, target_key, button? }`
-/// shape.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MouseMessage {
     pub kind: MouseKind,
@@ -40,41 +17,20 @@ pub struct MouseMessage {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseKind {
-    /// Single button-down event. Phase 4 emits `mouse.click` directly on
-    /// `Down`; click-vs-drag distinction belongs in Lua user-space.
     Click,
-    /// Scroll wheel event (up / down). The scroll-direction lives on the
-    /// button slot (`"up"` / `"down"`) for v1 simplicity.
     Wheel,
-    /// Drag with a button held — we surface only left-button drags and
-    /// use them to extend the engine's selection range. The event does
-    /// NOT bubble to Lua during drag; only the final `Up` produces a
-    /// `mouse.selection` dispatch.
     Drag,
-    /// Button release. Used by the engine to finalise an in-flight
-    /// selection (extracts text + dispatches to Lua). Does not bubble
-    /// directly to Lua.
     Up,
 }
 
-/// Translate a crossterm `MouseEvent` into our normalized form. Returns
-/// `None` for events we don't forward (`Moved` w/o a button held, lateral
-/// scroll). Drag/Up events for the left button surface so the engine's
-/// drag-to-select path can update its selection range; the Lua-visible
-/// `mouse.selection` event fires from the engine on `Up`, not from the
-/// raw `Drag`/`Up` events themselves.
 pub fn from_crossterm(evt: &MouseEvent) -> Option<MouseMessage> {
     let mods = mods_of(evt.modifiers);
     let (kind, button): (MouseKind, Option<&'static str>) = match evt.kind {
         MouseEventKind::Down(b) => (MouseKind::Click, Some(button_name(b))),
         MouseEventKind::ScrollUp => (MouseKind::Wheel, Some("up")),
         MouseEventKind::ScrollDown => (MouseKind::Wheel, Some("down")),
-        // Drag / Up: forward only the left-button variant — that's what
-        // drives the selection mechanism. Other buttons stay opt-in for
-        // later phases.
         MouseEventKind::Drag(b @ MouseButton::Left) => (MouseKind::Drag, Some(button_name(b))),
-        MouseEventKind::Up(b @ MouseButton::Left) => (MouseKind::Up, Some(button_name(b))),
-        // Up / Drag (non-left) / Moved / lateral scroll: deferred.
+        MouseEventKind::Up(b) => (MouseKind::Up, Some(button_name(b))),
         _ => return None,
     };
     Some(MouseMessage {
@@ -326,11 +282,8 @@ pub fn kind_string(kind: MouseKind) -> &'static str {
     match kind {
         MouseKind::Click => "mouse.click",
         MouseKind::Wheel => "mouse.wheel",
-        // The Drag/Up cases are not bubbled directly; this string is
-        // a defensive default in case future code paths route them. See
-        // `Engine::handle_mouse` for the actual flow.
         MouseKind::Drag => "mouse.drag",
-        MouseKind::Up => "mouse.up",
+        MouseKind::Up => "mouse.release",
     }
 }
 
@@ -508,8 +461,7 @@ mod tests {
     }
 
     #[test]
-    fn from_crossterm_drops_non_left_drag_and_up() {
-        // Right-button drag/up don't drive selection; leave them out.
+    fn from_crossterm_reports_non_left_release_but_not_drag() {
         let drag = MouseEvent {
             kind: MouseEventKind::Drag(MouseButton::Right),
             column: 0,
@@ -523,7 +475,9 @@ mod tests {
             row: 0,
             modifiers: KeyModifiers::NONE,
         };
-        assert!(from_crossterm(&up).is_none());
+        let release = from_crossterm(&up).expect("release");
+        assert_eq!(release.kind, MouseKind::Up);
+        assert_eq!(release.button, Some("middle"));
     }
 
     #[test]
