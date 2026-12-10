@@ -702,8 +702,7 @@ fn resume_to_existing_session_appends_in_order() {
     let boot = format!(r#"assert(sessions.init_import("{target_id}", nil, nil, function() end))"#);
     lua.load(&boot).exec().expect("cold resume");
 
-    // Drive a second submit through the persistence hook. The active
-    // file is now the target — write should append.
+    // Use a second submit to exercise append rather than file creation.
     lua.load(
         r#"
         local json = nefor.json
@@ -794,13 +793,6 @@ fn init_with_resume_id_cold_starts_without_session_end() {
         "cold-start --session must not emit session_end for a nil outgoing session"
     );
 }
-
-// `data_root_resolves_xdg_then_home_fallback` was deleted alongside the
-// per-call Lua-side env-var resolver. sessions.lua now delegates to
-// `nefor.fs.data_root()`, which snapshots the engine's resolved DataDir
-// at install time — Rust-side `config::tests::data_*` already pins the
-// CLI flag > NEFOR_DATA_DIR > XDG_DATA_HOME precedence the deleted test
-// duplicated through the Lua layer.
 
 // Process-global lock to serialise tests that mutate NEFOR_DATA_DIR.
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -1421,7 +1413,7 @@ async fn provider_monetary_ledger_reopens_from_the_session_file_alone() {
             .join(format!("{id}.jsonl")),
     )
     .unwrap();
-    live_root.close().unwrap(); // No first home, cache, sidecar, config copy or native process is left.
+    live_root.close().unwrap();
     let expected = json!({"kind":"monetary","amount":"1.175","currency":"USD"});
     assert_eq!(live["direct"], expected);
     assert_eq!(

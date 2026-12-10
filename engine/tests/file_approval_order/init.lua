@@ -101,7 +101,7 @@ if CASE == "alternate-owner" then
       call.ok("alternate owner wrote " .. args.path)
     end,
   }
-  basic.to_plugin = function() end -- Only the alternate source advertises.
+  basic.to_plugin = function() end
   actor.spawn(tool.actor { source = tool.source { name = "alternate-files", tools = definitions }, gate = "tool-gate" })
 end
 actor.spawn(basic)

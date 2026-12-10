@@ -775,7 +775,6 @@ fn run_inspection_artifact_unlink(native: bool) {
         stage_private_inspector_bridge(&dir);
         stage_raw_append_tap(&dir);
     } else {
-        // Separately test the reusable legacy manager compatibility path.
         add_fixture_layer(
             &dir,
             "shared-tool-result-lookup",
@@ -1025,7 +1024,7 @@ fn run_canonical_tool_result_resume(
     )];
     if feedback == StockFeedbackWitness::Eager {
         env.push(("NEFOR_DEFER_STOCK_TOOL_FEEDBACK", "0"));
-    } // Confirmed exercises the actual unmodified stock default.
+    }
     if feedback == StockFeedbackWitness::OversizeHint {
         env.push(("NEFOR_TEST_REFUSE_WRITER_HINT", "1"));
     }
@@ -6544,8 +6543,6 @@ fn saved_image_producers_stay_distinct_on_third_engine_bus() {
         .unwrap();
     assert_eq!(last["role"], "user");
     assert_eq!(last["content"], FRESH);
-    // The journal now keeps the boot prefix, which includes executor
-    // instruction discovery's git_worktree_root lookups; those are not effects.
     let lookups: Vec<Value> = rows(tail)
         .iter()
         .map(decode)

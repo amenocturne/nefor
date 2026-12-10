@@ -60,10 +60,10 @@ mod producer_admission {
             };
             assert_eq!(plugin.recv()["body"]["kind"], "ready");
             plugin.send(json!({"kind": "ready_ok"}));
-            plugin.recv(); // hello
+            plugin.recv();
             if name == "tool-gate" {
                 plugin.recv();
-            } // gate mode; capability providers do not advertise
+            }
             plugin
         }
 

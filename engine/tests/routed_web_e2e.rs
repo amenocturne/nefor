@@ -412,8 +412,7 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
             } else if request.url() == "/usage" {
                 ("{}", "application/json")
             } else {
-                // The live chat.compact dispatcher uses compact_v2, not the legacy
-                // ResponsesClient::compact method that posts /responses/compact.
+                // The fixture serves the endpoint used by the live compaction dispatcher.
                 assert_eq!(
                     request.method(),
                     &tiny_http::Method::Post,

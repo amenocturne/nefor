@@ -54,10 +54,9 @@ pub(super) async fn run_framed_reader(
     read_frames(id, reader, tx, true, None).await;
 }
 
-/// Write queued lines in FIFO order, then close after a `Close` or when the
-/// broker drops its sender. The queue has no cap: a peer that reads slowly
-/// is reported, never dropped or cut off (principle 52). Only a write or
-/// flush error ends the transport.
+/// Drain queued lines in order before closing on `Close` or sender drop.
+/// Lag reports do not limit the queue or close a slow peer. A write or flush
+/// error stops the drain and is reported to the broker.
 pub async fn run_writer_observed(
     id: ConnectionId,
     label: String,

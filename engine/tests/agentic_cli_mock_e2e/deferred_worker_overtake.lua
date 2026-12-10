@@ -79,7 +79,7 @@ end
 return function(phase, steps)
   if phase == "actor-start" then
     local gate = "tool-gate"
-    actor(steps, gate) -- the gate identity this composition starts
+    actor(steps, gate)
     install(actor(steps, "mag"), gate)
   end
   return steps
