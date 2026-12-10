@@ -22,7 +22,6 @@ local function copy(entry)
   return t
 end
 
--- constructors
 
 function M.next_submission_id()
   return next_local_id()

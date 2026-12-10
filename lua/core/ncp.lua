@@ -139,9 +139,6 @@ local pending_chat_popups = {}
 local dispatch_hwm = 0
 local dispatch_route
 
--- ------------------------------------------------------------------
--- helpers
--- ------------------------------------------------------------------
 
 local function try_decode(s)
   work_stats.decodes = work_stats.decodes + 1
@@ -186,9 +183,6 @@ local function deliver_error(target, code, message)
   deliver_system(target, { kind = "error", code = code, message = message })
 end
 
--- ------------------------------------------------------------------
--- system message handling (NCP handshake — framework-level)
--- ------------------------------------------------------------------
 
 local replay_prior_events  -- forward decl
 
@@ -622,9 +616,6 @@ function M.invoke_from_plugin_batch(source, raw_payloads)
   deliver_event_batch_from(source, envs)
 end
 
--- ------------------------------------------------------------------
--- public entry point: dispatch (broker → Lua, every new bus entry)
--- ------------------------------------------------------------------
 
 -- Dispatch processes new entries only. The broker passes the same
 -- current_log table on every call (it grows in place); re-calls without
@@ -751,9 +742,6 @@ function M.dispatch(current_log, route)
   dispatch_hwm = tail_index
 end
 
--- ------------------------------------------------------------------
--- public spawn API
--- ------------------------------------------------------------------
 
 local SPAWN_VALID_KEYS = {
   name        = true,
@@ -825,9 +813,6 @@ function M.spawn(cfg)
   }
 end
 
--- ------------------------------------------------------------------
--- test escape hatches
--- ------------------------------------------------------------------
 
 function M._reset()
   ready_plugins      = {}

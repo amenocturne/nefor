@@ -287,7 +287,6 @@ local function new(opts, test_hooks)
     for _, cb in ipairs(list) do pcall(cb, ...) end
   end
 
-  -- ── ambient MAG context ───────────────────────────────────────────────
 
   -- The lead's prompt names its workspace. The path is derived, not created: the
   -- directory appears with the first source write.
@@ -338,7 +337,6 @@ local function new(opts, test_hooks)
     return true
   end
 
-  -- ── the lead program ──────────────────────────────────────────────────
 
   -- Resolve the ordered MAG module search path. Compositions may add their own
   -- libraries around Nefor's standard library; the historical config-owned
@@ -1050,7 +1048,6 @@ local function new(opts, test_hooks)
     end
   end
 
-  -- ── turn lifecycle (kernel events) ────────────────────────────────────
 
   local function handle_mag_run_started(body)
     local p = state.lead_program
@@ -1689,7 +1686,6 @@ local function new(opts, test_hooks)
     nefor.log.info("agentic-loop: sessions.session_end → state cleared", {})
   end
 
-  -- ── public API ────────────────────────────────────────────────────────
 
   -- Public API (consumed by cli/init.lua + chat surfaces).
   function M.submit(text, submit_opts)

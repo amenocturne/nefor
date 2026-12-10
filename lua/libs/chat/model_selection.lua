@@ -28,7 +28,6 @@ local function trim(value)
   return (tostring(value or ""):gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
--- ── catalogs ──────────────────────────────────────────────────────────
 
 -- Providers report their model lists through `chat.models.listed`. The catalog
 -- is kept whether or not a picker is open so a bare `/model <model>` can decide
@@ -62,7 +61,6 @@ local function providers_offering(catalog, model)
   return owners
 end
 
--- ── argument resolution ───────────────────────────────────────────────
 
 -- `providers` is the set of registered provider names (the surface's auth map);
 -- `catalog` is provider → model list. Returns one of:
@@ -119,7 +117,6 @@ function M.unresolved_message(resolution)
   return table.concat(lines, "\n")
 end
 
--- ── selection lifecycle ───────────────────────────────────────────────
 
 -- Record the pending pair and the state a failure rolls back to, and emit the
 -- request. Both the picker and `/model <args>` go through here, so the two

@@ -162,7 +162,6 @@ local function prune_expired(state)
   return state
 end
 
--- ── dispatch handlers ─────────────────────────────────────────────────
 
 -- Collapse the transcript's virtual-scroll bookkeeping back to the empty
 -- state. Clearing `state.entries` alone leaves the scrollable pinned to the
@@ -525,7 +524,6 @@ local function handle_escape(_msg, state)
   return apply_control_decisions(workflow_controls.escape(state, now_ms))
 end
 
--- ── session lifecycle ─────────────────────────────────────────────────
 
 local function lifecycle_id(value)
   return type(value) == "string" and value ~= ""
@@ -702,7 +700,6 @@ local function handle_resume_done(msg, state)
   return shallow_merge(interrupt_restored_compactions(state), patch), {}
 end
 
--- ── inbound chat-contract events ──────────────────────────────────────
 
 local function handle_instruction_notice(msg, state)
   local invocation = msg.invocation
@@ -1832,7 +1829,6 @@ local function handle_conversation_event(msg, state)
   return present_conversation(state, projection_state, actions), {}
 end
 
--- ── dispatch table ────────────────────────────────────────────────────
 
 local default_handlers = {
   ["input.changed"]               = handle_input_changed,
@@ -2245,7 +2241,6 @@ local function route_keys_and_popups(msg, state)
   return state, {}
 end
 
--- ── main entry point ──────────────────────────────────────────────────
 
 local function reduce(msg, state, handlers, manager_preview)
   state = prune_expired(state)

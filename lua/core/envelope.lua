@@ -48,18 +48,9 @@ function M.uuid_lite()
   )
 end
 
--- Build an envelope and ship it via the engine's send binding. NCP §3
--- requires `from`+`ts` on every wire envelope; the engine forwards our
--- payloads verbatim, so we stamp them ourselves. Target nil = broadcast
--- (engine fans out); a string targets one peer.
---
--- json.encode is wrapped in pcall: a payload that contains non-UTF-8
--- bytes (e.g. binary file content reaching the bus, or a UTF-8-truncated
--- multibyte boundary from a buggy producer) would otherwise raise from
--- the bus dispatcher with no path back to the run — engine logs the
--- error but the broker keeps idling, hanging the user. On encode
--- failure: emit a synthesised chat.popup so the user sees something
--- failed and log loudly. Whether the run continues is the config's call.
+-- Stamp outbound envelopes here; the engine carries their payloads without
+-- interpreting them. A nil target broadcasts; a peer name requests delivery
+-- to that peer.
 function M.emit(target, body)
   return M.emit_as("engine", target, body)
 end
@@ -130,7 +121,6 @@ function M.checked_emit(target, body)
   return M.checked_emit_as("engine", target, body)
 end
 
--- Test-only: reset module-level counters.
 function M._reset()
   id_seq = 0
   id_counter = 0
