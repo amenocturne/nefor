@@ -21,6 +21,8 @@ struct Shared {
     error: Vec<String>,
     /// `open:<id>`, `fire:<id>`, `kill:<id>` in call order.
     calls: Vec<String>,
+    /// `<token>:<reason>` for each tool batch routing dropped.
+    dropped: Vec<String>,
     now: i64,
 }
 
@@ -127,6 +129,15 @@ fn harness(declarations: Vec<Value>) -> Harness {
         now_ms: {
             let state = state.clone();
             Box::new(move || state.borrow().now)
+        },
+        dropped: {
+            let state = state.clone();
+            Box::new(move |Dropped::ToolBatch(token, reason)| {
+                state
+                    .borrow_mut()
+                    .dropped
+                    .push(format!("{}:{reason}", token.0));
+            })
         },
         ..RunHooks::default()
     };
@@ -530,6 +541,90 @@ fn a_send_to_a_dead_target_drops_with_a_log_entry() {
         .any(|m| m.contains("send dropped") && m.contains("'b'"));
     assert!(dropped, "routing a message to a dead target logs a drop");
     assert_eq!(h.opened("b"), 0);
+}
+
+#[test]
+fn a_duplicate_or_late_done_routes_nothing() {
+    let mut h = harness(vec![
+        declaration("worker", json!({"input": "job.Start"}), &["job.Done"]),
+        declaration("sink", json!({"input": "job.Done"}), &[]),
+        declaration("dep", json!({"input": "mag.Unit"}), &[]),
+    ]);
+    let got = Received::default();
+    let units = Received::default();
+    h.behave("sink", recording(&got));
+    h.behave("dep", recording(&units));
+    let firings = Rc::new(RefCell::new(Vec::<String>::new()));
+    {
+        let firings = firings.clone();
+        h.behave("worker", move |_, firing_id, _| {
+            firings.borrow_mut().push(firing_id.to_owned());
+            Vec::new()
+        });
+    }
+    h.spawn("out", "sink", &[]);
+    h.spawn("d", "dep", &[]);
+    h.spawn("w", "worker", &[("job.Done", "out"), ("mag.Unit", "d")]);
+    let answer = |firing_id: &str, token: u64| {
+        let mut output = Output::new(json!({"kind": "job.Done", "from": "w"}));
+        output.discard_tool_batch = Some(DiscardToken(token));
+        Done {
+            firing_id: Some(firing_id.to_owned()),
+            status: Some(Status::Ok),
+            outputs: vec![output],
+        }
+    };
+    let ignored = |h: &Harness| -> Vec<Value> {
+        h.events()
+            .into_iter()
+            .filter(|event| event["kind"] == "mag.emission_ignored")
+            .collect()
+    };
+
+    h.deliver("w", "seed", json!({"kind": "job.Start"}));
+    let first = firings.borrow()[0].clone();
+    h.run.on_done("w", answer(&first, 1)).unwrap();
+    assert_eq!((got.borrow().len(), units.borrow().len()), (1, 1));
+
+    // The same done again: its firing closed with the first.
+    h.run.on_done("w", answer(&first, 2)).unwrap();
+    assert_eq!(
+        (got.borrow().len(), units.borrow().len()),
+        (1, 1),
+        "a duplicate done routes neither its output nor mag.Unit"
+    );
+    assert_eq!(
+        ignored(&h),
+        [
+            json!({"kind": "mag.emission_ignored", "from": "w", "message_kind": "job.Done",
+            "reason": "no_open_firing"})
+        ]
+    );
+    assert_eq!(h.state.borrow().dropped, ["2:no_open_firing"]);
+
+    // A second firing closes on a bare status; outputs tagged with it later
+    // are late.
+    h.deliver("w", "seed", json!({"kind": "job.Start"}));
+    let second = firings.borrow()[1].clone();
+    h.run.on_done("w", ok(&second).remove(0)).unwrap();
+    assert_eq!((got.borrow().len(), units.borrow().len()), (1, 2));
+    assert_eq!(h.kinds_for("w").last().unwrap(), "mag.actor_idle");
+    h.run.on_done("w", answer(&second, 3)).unwrap();
+    assert_eq!(
+        (got.borrow().len(), units.borrow().len()),
+        (1, 2),
+        "a late done routes neither its output nor mag.Unit"
+    );
+    assert_eq!(ignored(&h).len(), 2);
+    assert_eq!(
+        h.state.borrow().dropped,
+        ["2:no_open_firing", "3:no_open_firing"]
+    );
+    assert_eq!(
+        h.kinds_for("w").last().unwrap(),
+        "mag.actor_idle",
+        "a late done opens no activity"
+    );
 }
 
 #[test]

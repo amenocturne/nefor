@@ -391,6 +391,33 @@ impl<H: WorkHost> Routing<'_, H> {
         next_arrival_id(&mut self.arrival_seq)
     }
 
+    fn is_open(&self, id: &str, firing_id: &str) -> bool {
+        self.nodes
+            .open_firings
+            .get(id)
+            .is_some_and(|open| open.iter().any(|candidate| candidate == firing_id))
+    }
+
+    /// Routes nothing from `done`: each output is reported and its tokens
+    /// dropped; a done with no outputs is reported once.
+    fn ignore(&mut self, id: &str, done: Done, reason: &'static str) {
+        if done.outputs.is_empty() {
+            self.emit(RunEvent::EmissionIgnored {
+                from: id.to_owned(),
+                message_kind: None,
+                reason,
+            });
+        }
+        for output in done.outputs {
+            self.emit(RunEvent::EmissionIgnored {
+                from: id.to_owned(),
+                message_kind: kind_of(&output.message),
+                reason,
+            });
+            self.drop_tokens(output.discard_tool_batch, reason);
+        }
+    }
+
     fn on_done(&mut self, topology: &mut Topology, id: &str, done: Done) -> Result<(), RunError> {
         if !self.alive(id) {
             for output in done.outputs {
@@ -402,6 +429,13 @@ impl<H: WorkHost> Routing<'_, H> {
                 self.drop_tokens(output.discard_tool_batch, "feedback_target_dead");
             }
             return Ok(());
+        }
+        if let Some(firing_id) = &done.firing_id {
+            if !self.is_open(id, firing_id) {
+                // A replayed or late answer: its firing already closed.
+                self.ignore(id, done, "no_open_firing");
+                return Ok(());
+            }
         }
         // The firing this done closes is chosen before its outputs route, so
         // a firing they open on this same node is not mistaken for it.
