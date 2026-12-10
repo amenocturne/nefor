@@ -90,6 +90,8 @@ function M.install(options)
     end
   end)
 
+  if options.report_size then send { kind = "report_size" } end
+
   local function projected(envelope)
     local message = {}
     for key, value in pairs(envelope.body) do message[key] = value end

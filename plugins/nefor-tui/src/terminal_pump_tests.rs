@@ -122,6 +122,20 @@ fn initial_and_terminal_resize_are_reported_without_waiting_for_a_view() {
 }
 
 #[test]
+fn a_new_actor_can_read_the_existing_terminal_size_without_a_resize() {
+    let mut t = Terminal::new();
+    t.input();
+    t.events([Event::Resize(131, 43)]);
+    t.input();
+    t.view(text("retained view", "label"));
+    assert!(t.frame(json!({"kind":"report_size"})));
+    assert_eq!(
+        t.input(),
+        [json!({"kind":"resize","width":131,"height":43})]
+    );
+}
+
+#[test]
 fn append_paints_in_order_without_reverting_an_unacknowledged_edit() {
     let mut t = Terminal::new();
     t.view(column(vec![

@@ -177,6 +177,10 @@ fn apply_frame(
             engine.apply_scroll_command(command)
         }
         DisplayFrame::Command(DisplayCommand::InputAck { .. }) => Ok(()),
+        DisplayFrame::Command(DisplayCommand::ReportSize) => {
+            engine.report_size();
+            Ok(())
+        }
         DisplayFrame::Command(DisplayCommand::Close) => return Ok(false),
         DisplayFrame::Command(DisplayCommand::Copy { text }) => {
             if let Err(error) =

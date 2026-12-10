@@ -25,6 +25,7 @@ function M.install(options)
     fold = options.fold,
     display = options.display,
     model = options.model,
+    report_size = options.report_size,
     open_link = options.open_link,
     publish = options.publish,
     switch = function(request)
