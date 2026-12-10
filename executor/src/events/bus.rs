@@ -1,51 +1,25 @@
-//! Event bus implementation.
+//! Synchronous in-process event bus.
 //!
-//! See the module-level doc on [`crate::events`] for rationale. This file
-//! carries the types.
-//!
-//! ## Concurrency model
-//!
-//! [`EventBus`] is `Send + Sync` and internally synchronized via a
-//! [`std::sync::Mutex`] around the subscriber table. Critical sections are
-//! deliberately tiny — push/remove for `on`/`off`, clone-the-handler-list
-//! for `emit` — so contention stays cheap and we never hold the mutex across
-//! an `.await`. `tokio::sync::Mutex` is intentionally avoided: the dispatch
-//! path is synchronous and an async mutex would be strictly worse here.
-//!
-//! ## Reentrancy
-//!
-//! Handlers run while the subscriber snapshot is already cloned out of the
-//! mutex, so a handler is free to call [`EventBus::emit`], [`EventBus::on`],
-//! or [`EventBus::off`] on the same bus without deadlocking. Subscribers
-//! registered during dispatch are *not* observed by the in-flight emit (the
-//! snapshot is frozen at call start); they fire starting from the next emit.
-//! Unsubscribing during dispatch, likewise, does not cancel an already-
-//! scheduled handler within the same emit.
+//! Each emit snapshots handlers before releasing the table lock, so handlers
+//! can subscribe, unsubscribe, or emit again without deadlocking.
 
 use std::any::Any;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-// Plugins never see these lifecycle events; the bus is local to the executor.
-
-/// Lifecycle event: periodic engine tick (1 Hz by default; concrete schedulers
-/// set their own cadence).
+/// Event name for periodic tick notifications.
 pub const TICK: &str = "tick";
 
-/// Name of an event. Newtype over [`String`] so the bus API accepts both
-/// borrowed str literals (for the core lifecycle constants) and owned strings
-/// (for plugin-emitted names) without implicit conversions at the call site.
+/// Name of an in-process event.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EventName(String);
 
 impl EventName {
-    /// Construct from an owned [`String`].
     pub fn new(name: String) -> Self {
         Self(name)
     }
 
-    /// Borrow the inner str.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -69,22 +43,14 @@ impl From<String> for EventName {
     }
 }
 
-/// Payload delivered with an event.
-///
-/// Typed variants exist for the lifecycle events so core subscribers avoid
-/// `Any`-downcasting. Plugin events travel via [`EventPayload::Custom`] — an
-/// `Arc<dyn Any + Send + Sync>` so the bus remains payload-agnostic and
-/// handler dispatch stays cheap (cloning the `Arc`, not the payload).
+/// Payload delivered with an in-process event.
 pub enum EventPayload {
-    /// No payload. Used for events that carry no data.
     None,
 
-    /// Redraw / scheduler tick. Distinct from [`EventPayload::None`] so
-    /// subscribers can match on intent even though no data rides along.
+    /// Tick payload, distinct from [`EventPayload::None`] even though it carries no data.
     Tick,
 
-    /// Arbitrary payload for user / plugin events. Boxed trait object so the
-    /// bus is payload-generic; downcasting is the subscriber's job.
+    /// Arbitrary shared payload; downcasting is the subscriber's responsibility.
     Custom(Arc<dyn Any + Send + Sync>),
 }
 
@@ -93,13 +59,11 @@ impl fmt::Debug for EventPayload {
         match self {
             Self::None => f.write_str("EventPayload::None"),
             Self::Tick => f.write_str("EventPayload::Tick"),
-            // Avoid probing the inner Any — we don't know its Debug impl.
             Self::Custom(_) => f.write_str("EventPayload::Custom(<Any>)"),
         }
     }
 }
 
-/// Handler invoked on dispatch.
 pub type EventHandler = Box<dyn Fn(&EventPayload) + Send + Sync + 'static>;
 
 /// Opaque monotonic id returned by [`EventBus::on`] for later [`EventBus::off`].
@@ -107,12 +71,11 @@ pub type EventHandler = Box<dyn Fn(&EventPayload) + Send + Sync + 'static>;
 pub struct SubscriptionId(u64);
 
 impl SubscriptionId {
-    /// The raw monotonic id. Useful only for debug output.
+    /// Raw numeric ID for Lua handle round-tripping.
     pub fn as_u64(self) -> u64 {
         self.0
     }
 
-    /// Reconstruct a `SubscriptionId` from its raw `u64`.
     pub fn from_u64(id: u64) -> Self {
         Self(id)
     }
@@ -131,7 +94,6 @@ pub struct EventBus {
 }
 
 impl EventBus {
-    /// Create an empty bus.
     pub fn new() -> Self {
         Self {
             subs: Mutex::new(Vec::new()),
@@ -139,8 +101,6 @@ impl EventBus {
         }
     }
 
-    /// Register `handler` for events named `name`. Returns a
-    /// [`SubscriptionId`] the caller uses to unregister later.
     pub fn on(&self, name: EventName, handler: EventHandler) -> SubscriptionId {
         let id = SubscriptionId(self.next_id.fetch_add(1, Ordering::Relaxed));
         let sub = Subscription {

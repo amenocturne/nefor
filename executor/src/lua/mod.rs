@@ -1,8 +1,4 @@
-//! Lua VM embedding — mlua 0.10 with Lua 5.4.
-//!
-//! The engine keeps Lua embedded for `init.lua` composition (D-02): users
-//! declare which plugins to spawn. Everything richer (UI, text, harnesses)
-//! runs in separate plugin processes over NCP (D-03).
+//! The executor hosts the composition VM; plugins remain separate processes on the engine’s bus.
 
 pub mod bindings;
 pub mod error;

@@ -225,16 +225,8 @@ pub(crate) fn is_resumed(lua: &Lua, position: usize) -> mlua::Result<bool> {
     predicate.map_or(Ok(false), |predicate| predicate.call(position))
 }
 
-/// Deliver a snapshot of subscriptions through the exclusive log index
-/// `end`. `load_entries` supplies only the needed range, without holding
-/// the log lock during Lua calls. Each entry's `payload` is parsed as JSON to extract
-/// `body.kind`; pattern-matching subscriptions are invoked with the
-/// envelope as a Lua table.
-///
-/// Errors raised inside a handler are logged and swallowed (D-21a-style
-/// — same policy as `dispatch`); subsequent handlers still run. Entries
-/// whose payload is not parseable JSON, has no `body.kind`, etc., are
-/// silently skipped by kind-filtered subscribers; raw subscribers see them.
+/// Snapshot the subscriptions and load only the needed entries so Lua callbacks can run without
+/// holding the log lock.
 pub(crate) fn dispatch_subscriptions<'a>(
     lua: &Lua,
     subscriptions: &SharedSubscriptions,

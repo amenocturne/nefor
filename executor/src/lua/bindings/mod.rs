@@ -1,13 +1,4 @@
-//! Install `nefor.*` functions onto a Lua table.
-//!
-//! Each `install_*` function takes the shared `nefor` table and mutates it to
-//! add a sub-table.
-//!
-//! Per D-02 the engine's Lua surface is intentionally small: logging, an
-//! internal event bus (engine-private, not the NCP bus), process spawning
-//! (for plugins that need to run OS commands from Lua), and a plugin
-//! registration table that `init.lua` writes to so the engine knows which
-//! plugin binaries to spawn.
+//! Install the `nefor.*` API used by the composition in an executor-owned Lua VM.
 
 pub mod bus;
 pub mod engine;

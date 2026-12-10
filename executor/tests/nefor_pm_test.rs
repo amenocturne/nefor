@@ -1227,9 +1227,8 @@ fn install_sparse_checkout_pulls_only_subtree() {
     assert!(ok);
 
     let plug_root = data.path().join("plugins").join("subtree-only");
-    // Post-flatten: contents of `lua-libs/` live directly at <plug_root>/.
-    // The subtree path component is removed so `package.path`'s
-    // `<plugins_root>/?/init.lua` graft resolves correctly.
+    // Install Lua libraries at the plugin root so the `?/init.lua` search path resolves their
+    // module names.
     let flat = plug_root.join("test-lib.lua");
     let nested = plug_root.join("lua-libs").join("test-lib.lua");
     let decoy = plug_root.join("rust-bin").join("README");

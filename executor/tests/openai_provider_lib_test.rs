@@ -1,25 +1,4 @@
-//! Unit tests for the plugin lib at
-//! `plugins/openai-provider/lua/openai-provider/init.lua`.
-//!
-//! The lib exposes pure provider-boundary translation primitives.
-//!
-//! Coverage:
-//!
-//! - translator.outbound — every kind rename direction; nil drops for
-//!   ready/goodbye/hello-without-model; provider tagging on auth.status,
-//!   models.listed, model.set_ack; legacy chat-path stream, stats and
-//!   turn.error drop; chat.complete.result + chat.error
-//!   pass-through (lib leaves the prefixed kind alone so consumers can
-//!   do the agentic-loop coupling themselves).
-//! - translator.inbound — chat.input.submit / chat.interrupt_all /
-//!   chat.compaction.request drop;
-//!   canonical → prefixed renames; provider-target filter on
-//!   chat.auth.set, chat.login_requested, chat.logout_requested,
-//!   chat.model.list_requested, chat.model.set; env.from == name
-//!   self-echo drop.
-//! - translator.maybe_inject_static_token — fires once on the first
-//!   ready when opts.static_token is set; idempotent thereafter; no-op
-//!   when token absent or kind isn't ready.
+//! Test OpenAI provider envelope translation without launching the provider process.
 
 use std::path::PathBuf;
 

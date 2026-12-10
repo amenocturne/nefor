@@ -1,23 +1,7 @@
-//! `nefor.plugins.spawn` — register a plugin to be spawned.
+//! `nefor.plugins.spawn` registers a subprocess to launch when startup finishes.
 //!
-//! The engine knows which plugin binaries to launch from the shared
-//! [`PluginRegistry`]. `init.lua` fills that registry via this binding;
-//! the actual spawn happens after `init.lua` returns, when the engine
-//! enters its run phase (see the engine's `ncp::runner`).
-//!
-//! A spawn entry declares a `name` and a `command`: an array of strings,
-//! the OS subprocess to launch and broker.
-//!
-//! ```lua
-//! nefor.plugins.spawn {
-//!   name    = "mock-plugin",
-//!   command = { "./target/release/mock-plugin", "--script", "scenarios/cc-like.lua" },
-//! }
-//! ```
-//!
-//! Plugins that need shell features, env variables, or a custom working
-//! directory wrap themselves in a user-chosen wrapper script and expose
-//! that as their `command`. See `docs/plugin-authoring.md`.
+//! The command is an argument array, not a shell command; use a wrapper script
+//! for shell expansion, environment changes, or a working directory.
 
 use mlua::{Lua, Table, Value};
 use nefor_protocol::PluginName;
@@ -48,10 +32,7 @@ pub fn install_plugins(
 }
 
 fn parse_spawn(opts: Table) -> mlua::Result<PluginSpec> {
-    // Reject the fields that were removed in the runner-broker split
-    // with a specific, actionable error message. Better than a
-    // generic "unknown field" — we can tell users exactly what to do
-    // instead.
+    // Give unsupported spawn options a specific replacement instead of a generic field error.
     for removed in ["args", "env", "cwd"] {
         let v: Value = opts.get(removed)?;
         if !matches!(v, Value::Nil) {

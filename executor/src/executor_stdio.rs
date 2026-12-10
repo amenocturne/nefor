@@ -123,7 +123,7 @@ async fn read(
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line).await? != 0 {
         if line.last() != Some(&b'\n') {
-            // EOF before the delimiter cannot complete a request.
+            // Discard an incomplete trailing line at EOF.
             break;
         }
         let frame = serde_json::from_slice::<BusFrame>(&line)?;

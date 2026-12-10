@@ -59,13 +59,7 @@ pub struct LuaHost {
     /// Optional in the registry sense (not all test harnesses install it),
     /// but production `init.lua` always exposes it.
     invoke_from_plugin: Option<RegistryKey>,
-    /// Registry key for the global `invoke_from_plugin_batch` function —
-    /// the per-peer per-tick batched form of `invoke_from_plugin`. The
-    /// broker prefers this when present so a multi-line stdin burst from
-    /// one peer reaches the wrapper as one `from_plugin(envs)` call (the
-    /// inbound mirror of Phase A's outbound `to_plugin(envs)` shape).
-    /// Falls back to a per-payload loop on `invoke_from_plugin` when
-    /// absent so older `init.lua` files keep working.
+    /// Cache the optional batch hook to handle a burst of peer lines in one Lua call.
     invoke_from_plugin_batch: Option<RegistryKey>,
     /// Persistent Lua array mirroring the current event stream's log. Created
     /// lazily on the first [`LuaHost::invoke_dispatch`] call and reused —
@@ -80,9 +74,7 @@ pub struct LuaHost {
     /// by [`LuaHost::dispatch_subscriptions`] right after each step
     /// invocation to fan out matching events.
     subscriptions: SharedSubscriptions,
-    /// FIFO of Lua callbacks scheduled through `nefor.engine.defer`.
-    /// The broker executes at most one per event-loop turn, giving long
-    /// operations a cooperative boundary without moving the VM off-thread.
+    /// Yield between deferred callbacks without moving the VM off its owner thread.
     cooperative_tasks: bindings::CooperativeTasks,
     /// Broker-owned receiver for callbacks produced by detached runtime tasks.
     runtime_callbacks: Option<bindings::process::RuntimeCallbackReceiver>,
@@ -263,20 +255,8 @@ impl LuaHost {
         Ok(())
     }
 
-    /// Invoke `dispatch(current_log)`.
-    ///
-    /// The Lua table is *persistent*: created on the first call, then
-    /// reused. `new_current_entries` carries only the entries appended
-    /// since the previous call — converting the full log every time would
-    /// be O(n²) per event stream, which dominated typing latency on the
-    /// keystroke→render path. The caller (broker) clones just the small
-    /// tail under its lock, avoiding an O(n) clone of the full event log
-    /// on every inbound line.
-    ///
-    /// Errors raised *inside* the dispatch function are logged and
-    /// swallowed — they must not take down the engine loop. VM-level
-    /// errors (missing cache, registry corruption, conversion failure)
-    /// bubble up as [`LuaError`].
+    /// Reuse the log table and append only fresh entries so successive dispatches do not copy
+    /// the growing prefix.
     pub fn invoke_dispatch(&mut self, new_current_entries: &[LogEntry]) -> Result<(), LuaError> {
         let Some(key) = self.dispatch.as_ref() else {
             return Err(LuaError::DispatchNotCached);
@@ -422,15 +402,7 @@ pub(super) fn load_init_chunk(lua: &Lua, path: &Path) -> Result<(), LuaError> {
     let path_buf = path.to_path_buf();
     let chunk_name = path.display().to_string();
 
-    // Expose the directory containing init.lua as `NEFOR_CONFIG_DIR` so
-    // user code can resolve sibling files (e.g. `package.path` extension
-    // for bundled Lua modules) without `debug.getinfo`. mlua's safe
-    // stdlib subset omits `debug`.
-    //
-    // Canonicalize so user code can build absolute paths (e.g. plugin
-    // commands that need to survive a cwd change in the spawned
-    // process). Fall back to the literal display string if canonicalize
-    // fails — better a relative path than no path.
+    // Expose the config directory directly because the VM’s safe libraries omit `debug.getinfo`.
     if let Some(parent) = path.parent() {
         let resolved = fs::canonicalize(parent)
             .map(|p| p.display().to_string())

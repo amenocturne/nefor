@@ -43,12 +43,7 @@ use mlua::LuaSerdeExt;
 use nefor_protocol::event_log::LogEntry;
 use nefor_protocol::{Envelope, PluginName, Timestamp};
 
-/// Outbound routing decision produced by a dispatch call.
-///
-/// Enum rather than `Option<PluginName>` so the intent (broadcast vs
-/// targeted) is self-documenting at use sites and new variants (e.g., a
-/// future "reply to origin") can be added without touching callers that
-/// already pattern-match exhaustively.
+/// Routing selected by Lua for an outbound publication.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendTarget {
     /// Broadcast to all connected plugins.
@@ -75,18 +70,7 @@ pub trait EngineOps: Send + Sync {
     /// Admission failures happen before publication; routing happens later.
     fn send(&self, target: SendTarget, payload: String) -> Result<usize, AdmissionError>;
 
-    /// Forward `payload` to one peer's stdin **without** appending a log
-    /// entry.
-    ///
-    /// Used by the dispatch hook's per-peer fan-out: when ncp.lua receives
-    /// a broadcast emission from one plugin and routes copies to every
-    /// other connected peer, each copy is a delivery, not a new emission.
-    /// The original emission already produced its single canonical log
-    /// entry at ingress (Origin::Plugin). Logging the fan-out copies as
-    /// well would muddy the log — replaying step-origin entries to late
-    /// attachers would double-deliver every event.
-    ///
-    /// Returns a typed admission/enqueue error. Success is not peer consumption.
+    /// Deliver a peer’s copy of an existing publication without logging a second copy.
     fn deliver(&self, _target: PluginName, _payload: String) -> Result<(), AdmissionError> {
         Ok(())
     }

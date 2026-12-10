@@ -1,17 +1,15 @@
-//! `nefor.process.spawn` — subprocess spawning.
+//! `nefor.process` — async subprocesses, timers, and Unix line sockets.
 //!
 //! Spawns a child process via `tokio::process::Command`. Stdout/stderr are
 //! line-buffered into an mpsc channel. A per-process serializer preserves
-//! stdout/stderr/exit order and forwards callbacks to the broker-owned Lua
+//! stdout/stderr/exit order and forwards callbacks to the executor-owned Lua
 //! callback queue.
 //!
 //! ## Serialization story
 //!
 //! Async tasks never enter Lua. They enqueue [`RuntimeCallback`] values on
-//! an unbounded channel whose receiver is polled by the broker. Channel
-//! readiness wakes the broker's idle `select!`; the broker invokes callbacks
-//! and drains any bus events they emit before selecting again. This preserves
-//! single-owner Lua ordering rather than relying on mlua's internal mutex.
+//! an unbounded channel so the executor invokes callbacks on the same thread
+//! that hosts the Lua VM.
 //!
 //! ## Process userdata
 //!
@@ -39,8 +37,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
 
-/// Lua work produced by an asynchronous runtime source. The broker is the
-/// only consumer and therefore the only task which invokes these handlers.
+/// Work queued by native tasks for the Lua executor to invoke.
 pub enum RuntimeCallback {
     Timer {
         handler: RegistryKey,
@@ -119,7 +116,7 @@ fn lock<T>(mutex: &SyncMutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Install `nefor.process.spawn` onto `nefor_tbl`.
+/// Install `nefor.process` onto `nefor_tbl`.
 pub fn install_process(
     lua: &Lua,
     nefor_tbl: &Table,
@@ -129,8 +126,6 @@ pub fn install_process(
     let process = lua.create_table()?;
     super::unix_lines::install(lua, &process, runtime_callbacks.clone())?;
 
-    // This clone is used only while registering handler functions. Detached
-    // tasks retain registry keys but never use the Lua handle itself.
     let timer_callbacks = runtime_callbacks.clone();
     process.set(
         "after",
@@ -156,6 +151,8 @@ pub fn install_process(
         })?,
     )?;
 
+    // This clone is used only while registering handler functions. Detached
+    // tasks retain registry keys but never use the Lua handle itself.
     let spawn_lua = lua.clone();
     let spawn_fn = lua.create_function(move |_, opts: Table| {
         let runtime_callbacks = runtime_callbacks.clone();
@@ -187,13 +184,6 @@ pub fn install_process(
         let on_stderr = opts.get::<Option<Function>>("on_stderr").unwrap_or(None);
         let on_exit = opts.get::<Option<Function>>("on_exit").unwrap_or(None);
 
-        // stdin policy, least-surprise for non-interactive children:
-        //   - `stdin = "<string>"`      → piped, pre-write, close (signals EOF).
-        //   - `stdin_piped = true`      → piped, kept open; caller writes via
-        //                                  the returned handle's `write_stdin`.
-        //   - neither                   → `null`. Without this default, children
-        //     that don't read stdin (e.g. `claude -p "<prompt>"`) still see an
-        //     open pipe and may wait/warn. Null makes stdin a closed /dev/null.
         let stdin_cfg = if stdin_string.is_some() || stdin_piped {
             Stdio::piped()
         } else {
@@ -236,7 +226,6 @@ pub fn install_process(
         // Readers enqueue output without waiting for the Lua callback.
         let (tx, mut rx) = mpsc::unbounded_channel::<DispatchMsg>();
 
-        // stdout reader.
         let stdout_reader = child.stdout.take().map(|stdout| {
             let tx = tx.clone();
             tokio::spawn(async move {
@@ -258,7 +247,6 @@ pub fn install_process(
             })
         });
 
-        // stderr reader.
         let stderr_reader = child.stderr.take().map(|stderr| {
             let tx = tx.clone();
             tokio::spawn(async move {
@@ -385,9 +373,8 @@ pub fn install_process(
             drop(terminate_rx);
             let _ = tx_exit.send(DispatchMsg::Exit(code));
         });
-        // Serialization task: preserve the process stream order while
-        // forwarding handler invocations to the broker-owned callback queue.
-        // Registry keys drop when this task and the queued callback release them.
+        // Preserve stream order when forwarding callbacks to the executor queue;
+        // registry keys drop once both this task and queued callbacks release them.
         tokio::spawn(async move {
             while let Some(msg) = rx.recv().await {
                 match msg {
