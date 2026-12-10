@@ -1,17 +1,6 @@
-//! Unit + wrapper-integration tests for the tool-output dump-to-file
-//! layer (`examples/nefor-agent/lib/tool_output_dump.lua`) and its hook in
-//! `examples/nefor-agent/tool-gate/init.lua`.
-//!
-//! Spec context: lead-workflow-spec §5 — when a tool call returns
-//! output past a threshold (large `read_file`, big `grep`, deep
-//! `find`), the wrapper writes the **full** payload to a persistent
-//! file under `<NEFOR_DATA_DIR>/tool-results/` and replaces the
-//! inline `body.output` with a summary that names the path and
-//! includes a 4 KiB preview. The model can grep the file later via
-//! the bash tool to extract specifics it didn't get inline.
-//!
-//! These tests drive the Lua module directly under a stubbed
-//! `nefor.*` surface (matches `example_sessions_test.rs`'s harness).
+//! Tool-output spill tests with a stubbed `nefor.*` API. The full output
+//! remains available for follow-up reads while the bus carries a preview
+//! and a path to the saved payload.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
