@@ -56,6 +56,29 @@ impl RustRuntime {
         data_root: String,
         sessions_root: Option<String>,
     ) -> Result<Self, MagError> {
+        Self::load_over(entry, lua_trees, data_root, sessions_root, shipped()?)
+    }
+
+    /// [`Self::load`] over another registry, as a newer or older plugin
+    /// would see the same work host.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) fn load_with_registry(
+        entry: &Path,
+        lua_trees: &[PathBuf],
+        data_root: String,
+        registry: &'static Registry,
+    ) -> Result<Self, MagError> {
+        Self::load_over(entry, lua_trees, data_root, None, registry)
+    }
+
+    fn load_over(
+        entry: &Path,
+        lua_trees: &[PathBuf],
+        data_root: String,
+        sessions_root: Option<String>,
+        registry: &'static Registry,
+    ) -> Result<Self, MagError> {
         let bridge = WorkBridge::load(entry, lua_trees, data_root, sessions_root.clone())?;
         let name = bridge.name();
         tracing::info!(entry = %name.as_deref().unwrap_or("<unnamed>"), "mag work host loaded");
@@ -65,7 +88,7 @@ impl RustRuntime {
             sink: Box::new(FsSink),
             sessions_root,
         };
-        let kernel = Kernel::new(shipped()?, bridge, Rc::new(now_ms), Some(persistence));
+        let kernel = Kernel::new(registry, bridge, Rc::new(now_ms), Some(persistence));
         Ok(Self {
             name,
             kernel: RefCell::new(kernel),

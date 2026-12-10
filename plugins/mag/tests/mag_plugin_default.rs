@@ -1546,6 +1546,96 @@ mod project_build_tests {
         invalid["cache_dir"] = json!("relative");
         assert!(parse_build_request(invalid.as_object().unwrap()).is_err());
     }
+
+    /// A cached artifact is preflighted against the current registry: a hit
+    /// naming a factory the registry no longer has is rejected, not loaded.
+    #[tokio::test]
+    async fn project_build_preflights_a_cache_hit_against_the_current_registry() {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let full = host();
+        // A real program with a `nefor.factory.stub` actor, read as data so the
+        // compiler does not check it against the registry's contracts.
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::write(
+            fixture.path().join("main.mag"),
+            include_str!("fixtures/idle-typed-run.mag"),
+        )
+        .unwrap();
+        let compiled = mag::compile_file_with_inputs_and_module_roots_and_options_and_syntax(
+            fixture.path(),
+            "main.mag",
+            json!({"factory_contracts": full.registry_contracts().unwrap()}),
+            &[
+                manifest.join("../../mag/lib"),
+                manifest.join("../../examples/nefor-agent/mag/lib"),
+            ],
+            mag::CompilerOptions::default(),
+            mag::SyntaxMode::New,
+        )
+        .unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join("mag.toml"), "version = 1\n").unwrap();
+        std::fs::write(
+            project.path().join("main.mag"),
+            "artifact(read_json(\"artifact.json\"))",
+        )
+        .unwrap();
+        std::fs::write(
+            project.path().join("artifact.json"),
+            serde_json::to_vec(&compiled["program"]).unwrap(),
+        )
+        .unwrap();
+        let request =
+            json!({"project_root":project.path(), "entry":"main.mag", "cache_dir":cache.path()});
+        for status in ["miss", "hit"] {
+            let reply = build(&full, request.clone()).await;
+            assert_eq!(reply["kind"], "mag.loaded", "{reply:?}");
+            assert_eq!(reply["build"]["status"], status);
+        }
+
+        let declarations: Vec<Value> = serde_json::from_str(include_str!("../nodes.json")).unwrap();
+        let mut registry = crate::graph::registry::Registry::new();
+        for declaration in declarations {
+            if declaration["name"] != "stub" {
+                registry.register(declaration).unwrap();
+            }
+        }
+        let registry: &'static crate::graph::registry::Registry = Box::leak(Box::new(registry));
+        let lacking = crate::rust_runtime::RustRuntime::load_with_registry(
+            &crate::work_host(),
+            &[manifest.join("../../lua")],
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
+            registry,
+        )
+        .unwrap();
+        // The first build under this registry caches the artifact; the
+        // second is a hit, and preflight still rejects it.
+        let first = build(&lacking, request.clone()).await;
+        assert_eq!(first["kind"], "mag.error", "{first:?}");
+        let parsed = parse_build_request(request.as_object().unwrap()).unwrap();
+        let outcome = compile(
+            CompileRequest::Build(parsed),
+            lacking.registry_contracts().unwrap(),
+        );
+        let Ok(compiled) = &outcome else {
+            panic!("the artifact compiles from the cache");
+        };
+        assert_eq!(compiled.build.as_ref().unwrap()["status"], "hit");
+        let (tx, mut rx) = mpsc::channel(1);
+        finish_compile(&tx, Some("hit"), &lacking, outcome)
+            .await
+            .unwrap();
+        let Body::Event(reply) = rx.recv().await.unwrap().body else {
+            panic!("an event reply");
+        };
+        assert_eq!(reply["kind"], "mag.error", "{reply:?}");
+        let message = reply["message"].as_str().unwrap();
+        assert!(
+            message.contains("unknown factory") && message.contains("stub"),
+            "{message}"
+        );
+    }
 }
 
 #[tokio::test]
