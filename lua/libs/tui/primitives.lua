@@ -18,7 +18,7 @@ local defaults = {
   align = { alignment = "center" },
   anchored = { anchor = "center", offset_x = 0, offset_y = 0 },
   scrollable = { scrollbar = "auto", selectable = false },
-  text_input = { value = "", focused = false, min_lines = 1, cursor_blink = false, selectable = false },
+  text_input = { value = "", clear_on_submit = false, focused = false, min_lines = 1, cursor_blink = false, selectable = false },
 }
 
 for kind in pairs(defaults) do

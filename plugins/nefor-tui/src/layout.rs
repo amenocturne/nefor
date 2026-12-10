@@ -1127,50 +1127,26 @@ fn align_offset(a: Alignment, parent_w: u16, parent_h: u16, cw: u16, ch: u16) ->
 // ── TextInput ────────────────────────────────────────────────────────────
 
 fn layout_text_input(inst: &mut WidgetInstance, c: Constraints) -> Size {
-    let (value, min_lines, max_lines) = match &inst.last_desc {
-        WidgetDescription::TextInput {
-            value,
-            min_lines,
-            max_lines,
-            ..
-        } => (value.clone(), *min_lines, *max_lines),
-        _ => {
-            tracing::warn!("layout_text_input: kind/desc mismatch");
-            return Size::default();
-        }
+    let WidgetDescription::TextInput {
+        min_lines,
+        max_lines,
+        ..
+    } = &inst.last_desc
+    else {
+        return Size::default();
     };
-    // Width: prefer parent's max so wrapping/scroll can use the full
-    // budget. Sync state's `last_value` here so the paint pass and the
-    // input router both see the latest.
+    let InstanceState::TextInput(st) = &mut inst.state else {
+        return Size::default();
+    };
     let viewport_w = c.max_width;
-    if let InstanceState::TextInput(st) = &mut inst.state {
-        let focused = matches!(
-            &inst.last_desc,
-            WidgetDescription::TextInput { focused, .. } if *focused
-        );
-        st.sync_with_desc(&value, focused);
-        st.viewport_width = viewport_w;
-        // For single-line inputs, keep `scroll_x` glued to the cursor.
-        // For multi-line inputs `scroll_x` is unused (soft-wrap covers
-        // overflow) — clear it so a value rewrite doesn't strand a
-        // stale offset.
-        if max_lines == 1 {
-            sync_single_line_scroll_x(st, viewport_w);
-        } else {
-            st.scroll_x = 0;
-        }
-    }
-
-    let visible_lines = visible_line_count(&value, min_lines, max_lines, viewport_w);
-    // Multi-line: pin scroll_y so the cursor's wrapped row stays inside
-    // the visible window. Default behaviour matches Claude Code's input
-    // — the box grows up to `max_lines`, then internal-scrolls with the
-    // cursor anchored to the visible region. Without this, scroll_y
-    // stays at 0 forever and a paste / typing run past the cap shows
-    // the TOP of the buffer with the cursor scrolled off the bottom.
-    if max_lines > 1 && viewport_w > 0 {
-        if let InstanceState::TextInput(st) = &mut inst.state {
-            sync_multi_line_scroll_y(st, &value, viewport_w, visible_lines);
+    st.viewport_width = viewport_w;
+    let visible_lines = visible_line_count(&st.last_value, *min_lines, *max_lines, viewport_w);
+    if *max_lines == 1 {
+        sync_single_line_scroll_x(st, viewport_w);
+    } else {
+        st.scroll_x = 0;
+        if viewport_w > 0 {
+            sync_multi_line_scroll_y(st, viewport_w, visible_lines);
         }
     }
     let raw = Size {
@@ -1243,17 +1219,16 @@ fn unicode_col_width(c: char) -> usize {
 /// viewport back as soon as the next layout pass ran. We still clamp
 /// against `max_scroll` so a value-shrink (submit clears buffer) drops
 /// scroll_y to 0; that path also resets the latch through
-/// `sync_with_desc`.
+/// `replace_value`.
 fn sync_multi_line_scroll_y(
     st: &mut crate::text_input::TextInputState,
-    value: &str,
     viewport_w: u16,
     visible_lines: u16,
 ) {
     if visible_lines == 0 {
         return;
     }
-    let rows = crate::text_input::wrap_value(value, viewport_w);
+    let rows = crate::text_input::wrap_value(&st.last_value, viewport_w);
     let total = rows.len() as u32;
     let visible = visible_lines as u32;
     let scroll_y = st.scroll_y as u32;
@@ -1269,7 +1244,7 @@ fn sync_multi_line_scroll_y(
         st.scroll_y = new_scroll.min(u16::MAX as u32) as u16;
         return;
     }
-    let (cursor_row, _) = crate::text_input::cursor_in_wrap_for(value, &rows, st.cursor);
+    let (cursor_row, _) = crate::text_input::cursor_in_wrap_for(&st.last_value, &rows, st.cursor);
     let cursor_row_u = cursor_row as u32;
     let mut new_scroll = new_scroll;
     if cursor_row_u < new_scroll {
@@ -1281,27 +1256,21 @@ fn sync_multi_line_scroll_y(
 }
 
 fn paint_text_input(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer) {
-    let (value, focused, placeholder, style, max_lines) = match &inst.last_desc {
+    let (focused, placeholder, style, max_lines) = match &inst.last_desc {
         WidgetDescription::TextInput {
-            value,
             focused,
             placeholder,
             style,
             max_lines,
             ..
-        } => (
-            value.as_str(),
-            *focused,
-            placeholder.clone(),
-            *style,
-            *max_lines,
-        ),
+        } => (*focused, placeholder.clone(), *style, *max_lines),
         _ => return,
     };
     let st = match &inst.state {
         InstanceState::TextInput(s) => s,
         _ => return,
     };
+    let value = st.last_value.as_str();
     let style = style.unwrap_or_default();
 
     let body_style = body_style_for(&style);

@@ -105,8 +105,6 @@ return function(phase, value)
         observe(state)
         return value(state, ...)
       end
-    elseif id == "F-sessions/rewind" then
-      return dofile(dir .. "/gesture-frame.lua")(value)
     end
   end
   return value

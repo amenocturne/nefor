@@ -47,11 +47,6 @@
       "text": "\u001b[27u"
     },
     {
-      "kind": "wait_text",
-      "text": "Rewind fixture: first Escape armed",
-      "timeout_ms": 10000
-    },
-    {
       "kind": "type",
       "text": "\u001b[27u"
     },

@@ -170,11 +170,11 @@ pub enum WidgetDescription {
         /// generic key-handling helpers untouched; semantically
         /// `text_input` always has one.
         key: Option<String>,
-        /// Controlled-component value. Lua holds the source of truth and
-        /// passes it back each render; the engine compares against the
-        /// instance's stored `last_value` to decide whether to reset
-        /// internal cursor state.
+        /// Initial text when this instance mounts. Use `set_value` to replace a mounted draft.
+        #[serde(default)]
         value: String,
+        #[serde(default)]
+        clear_on_submit: bool,
         /// Lua-controlled focus prop. When `true` the input router
         /// absorbs editing keys. Multiple focused text_inputs in a tree
         /// are user error: first-by-tree-order wins; the rest emit a
@@ -184,7 +184,7 @@ pub enum WidgetDescription {
         /// strings, never function refs). Fired with `value = <new>`.
         on_change: Option<String>,
         /// Stable msg-kind identifier. Fired by Enter (no Shift) with
-        /// `value = <current>`. Does not modify the value itself.
+        /// `value = <current>` before any configured clearing.
         on_submit: Option<String>,
         /// Lower bound on visible rows. Width comes from parent
         /// constraints.

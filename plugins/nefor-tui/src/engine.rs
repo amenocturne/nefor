@@ -15,7 +15,7 @@ use crate::input_protocol::{Input, MouseInput, ScrollPosition, WidgetInput};
 use crate::input_router::{
     find_focused_path, route_key, route_paste, PasteDecision, RouteDecision,
 };
-use crate::instance::{sync_text_inputs, InstanceKind, InstanceState, WidgetInstance};
+use crate::instance::{InstanceKind, InstanceState, WidgetInstance};
 use crate::mouse::{
     find_focused_multiline_text_input_path, find_scrollable_path, find_selectable_path, hit_test,
     instance_at_path as mouse_instance_at_path, MouseKind, MouseMessage, SelectionRange,
@@ -198,9 +198,6 @@ impl Engine {
         match update {
             ViewUpdate::View { root, .. } => {
                 self.reconciler.reconcile(*root);
-                if let Some(root) = self.reconciler.root.as_mut() {
-                    sync_text_inputs(root);
-                }
             }
             ViewUpdate::Append { key, text } => {
                 append_to_instances(self.reconciler.root.as_mut(), key, &text)?;
@@ -223,7 +220,6 @@ impl Engine {
             } = route_key(root, &key)
             {
                 if value_changed {
-                    keep_edit(root, &value);
                     self.inputs.push(
                         WidgetInput::Change {
                             target_key: target_key.clone().into(),
@@ -263,7 +259,6 @@ impl Engine {
             } = route_paste(root, text)
             {
                 if value_changed {
-                    keep_edit(root, &value);
                     self.inputs.push(
                         WidgetInput::Change {
                             target_key: target_key.into(),
@@ -276,6 +271,29 @@ impl Engine {
                 self.needs_render = true;
             }
         }
+    }
+
+    pub fn set_value(
+        &mut self,
+        key: &str,
+        value: &str,
+        expected: Option<&str>,
+    ) -> Result<(), TuiError> {
+        let target = self.reconciler.root.as_mut().and_then(|root| {
+            let mut path = None;
+            walk_widget_by_key(root, key, &mut Vec::new(), &mut path);
+            mouse_instance_at_path(root, &path?)
+        });
+        let Some(InstanceState::TextInput(state)) = target.map(|widget| &mut widget.state) else {
+            return Err(TuiError::InvalidDesc(format!(
+                "no text input with key {key:?}"
+            )));
+        };
+        if expected.is_none_or(|expected| state.last_value == expected) {
+            state.replace_value(value);
+            self.needs_render = true;
+        }
+        Ok(())
     }
 
     pub fn has_focused_text_input(&self) -> bool {
@@ -910,7 +928,6 @@ impl Engine {
         let target = mouse_instance_at_path(root, &path)?;
         let WidgetDescription::TextInput {
             key,
-            value,
             min_lines,
             max_lines,
             ..
@@ -925,6 +942,7 @@ impl Engine {
         if width == 0 {
             return None;
         }
+        let value = &state.last_value;
         let viewport_height =
             crate::layout::visible_line_count(value, *min_lines, *max_lines, width);
         let scroll_y_max = (crate::text_input::soft_wrapped_line_count(value, width)
@@ -1240,16 +1258,6 @@ fn walk_widget_by_key(
         path.push(i);
         walk_widget_by_key(child, key, path, out);
         path.pop();
-    }
-}
-
-fn keep_edit(root: &mut WidgetInstance, edited: &str) {
-    if let Some(target) =
-        find_focused_path(root).and_then(|path| mouse_instance_at_path(root, &path))
-    {
-        if let WidgetDescription::TextInput { value, .. } = &mut target.last_desc {
-            *value = edited.to_owned();
-        }
     }
 }
 

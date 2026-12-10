@@ -251,7 +251,7 @@ local prompt = require("libs.tui.widget.prompt")
 
 do
   local tree = prompt.view({
-    state = { value = "hello" },
+    initial_value = "hello",
     focused = true,
     border_style = { fg = "#fff" },
   })

@@ -112,8 +112,17 @@ pub enum DisplayFrame {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DisplayCommand {
     ReportSize,
-    FrontendError { message: Option<String> },
-    Copy { text: String },
+    FrontendError {
+        message: Option<String>,
+    },
+    SetValue {
+        key: WidgetKey,
+        value: String,
+        expected: Option<String>,
+    },
+    Copy {
+        text: String,
+    },
     Close,
 }
 

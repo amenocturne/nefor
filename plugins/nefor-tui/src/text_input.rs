@@ -38,10 +38,7 @@ const HISTORY_CAP: usize = 128;
 /// rebuilds keyed on `(type_tag, key)`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextInputState {
-    /// The most recently observed `value` from the description tree.
-    /// Drives `sync_with_desc`: when the value changes externally (Lua
-    /// rewrote it), local cursor/selection/scroll get clamped instead of
-    /// preserved blind.
+    /// The native draft, independent of the current view description.
     pub last_value: String,
     /// Cursor position in bytes within `last_value`.
     pub cursor: usize,
@@ -68,14 +65,11 @@ pub struct TextInputState {
     pub undo: VecDeque<Snapshot>,
     /// Redo stack — most recent undone edit at the back.
     pub redo: VecDeque<Snapshot>,
-    /// Whether the focused-prop changed since the last `sync_with_desc`.
-    /// Used by the input router to gate engine-internal cursor updates.
-    pub focused: bool,
     /// User is mouse-wheeling through the buffer; suspends the
     /// cursor-pin in [`crate::layout::sync_multi_line_scroll_y`] so the
     /// wheel can peek at parts of the buffer outside the cursor's row.
     /// Cleared by any cursor-moving key, any content mutation, and the
-    /// natural value-shrink path (`sync_with_desc` rewriting `last_value`
+    /// natural value-shrink path (`replace_value` rewriting `last_value`
     /// — submit clears the buffer, so scroll_y collapses to 0 and the
     /// flag must clear too). Mirrors `ScrollableState::was_at_end` in
     /// purpose: a one-bit user-intent latch that the auto-pin checks
@@ -104,47 +98,29 @@ pub struct EditOutcome {
     /// New value, if it changed. `None` = pure cursor / selection /
     /// scroll move, no `on_change` to fire.
     pub new_value: Option<String>,
-    /// `true` if Enter was pressed (no Shift). The input router fires
-    /// `on_submit` and does NOT modify the value (per spec).
+    /// `true` if Enter was pressed without Shift.
     pub submitted: bool,
 }
 
 impl TextInputState {
-    /// Synchronise the per-instance state with the current description
-    /// `value` and `focused` prop. Called once per render before any
-    /// painting. Behaviour:
-    ///
-    /// - First sync ever: stash `value` as baseline; cursor stays at 0.
-    /// - Value unchanged: keep cursor / selection / scroll verbatim.
-    /// - Value changed externally (Lua rewrote it): adopt the new value
-    ///   and move the cursor to the end. This matches browser semantics
-    ///   for `<input>.value = ...` — when application code replaces the
-    ///   value, the user expects the caret at the end of the new text
-    ///   (e.g. autocomplete: typing `/mo` then completing to `/model`
-    ///   should leave the cursor at offset 6, not stranded at 3). The
-    ///   selection clears since the prior anchor no longer maps onto the
-    ///   new content; scroll is similarly clamped on next paint.
-    pub fn sync_with_desc(&mut self, value: &str, focused: bool) {
-        self.focused = focused;
-        if self.last_value != value {
-            self.last_value = value.to_string();
-            // External mutation → cursor jumps to end; drop selection.
-            self.cursor = value.len();
-            self.selection_anchor = None;
-            // External rewrite invalidates the manual-scroll latch — the
-            // user's old viewport offset doesn't map onto the new
-            // content, so the auto-pin should re-engage. Submit clears
-            // the buffer this way; autocomplete rewrites also flow here.
-            self.manual_scroll = false;
-            // Scroll y can outlive a value rewrite (e.g. only one line
-            // changed in a multi-line); keep it but clamp to line count.
-            let lines = value.split('\n').count() as u16;
-            if self.scroll_y >= lines {
-                self.scroll_y = lines.saturating_sub(1);
-            }
-            // x is similarly clamped on next paint; no information here
-            // to clamp tighter without knowing the visible width.
+    /// Replacements move the caret to the end; the old selection no longer maps.
+    pub fn replace_value(&mut self, value: &str) {
+        if self.last_value == value {
+            return;
         }
+        self.last_value = value.to_owned();
+        self.cursor = value.len();
+        self.selection_anchor = None;
+        self.manual_scroll = false;
+        self.scroll_y = self
+            .scroll_y
+            .min(u16::try_from(value.split('\n').count() - 1).unwrap_or(u16::MAX));
+    }
+
+    pub fn clear_after_submit(&mut self) {
+        self.replace_value("");
+        self.undo.clear();
+        self.redo.clear();
     }
 
     /// Produce a snapshot of the current value+cursor for the undo
@@ -1031,7 +1007,7 @@ mod tests {
             {
                 for extend in [false, true] {
                     let mut state = TextInputState::default();
-                    state.sync_with_desc(value, true);
+                    state.replace_value(value);
                     state.cursor = cursor;
                     state.viewport_width = width;
                     if down {
@@ -1076,10 +1052,9 @@ mod tests {
         // matches browser semantics for `<input value="...">`: the
         // caret starts past the prefilled text, ready to append.
         let mut st = TextInputState::default();
-        st.sync_with_desc("hello", true);
+        st.replace_value("hello");
         assert_eq!(st.last_value, "hello");
         assert_eq!(st.cursor, 5);
-        assert!(st.focused);
     }
 
     #[test]
@@ -1088,9 +1063,9 @@ mod tests {
         // Browser-input semantics: replacing `.value` doesn't preserve
         // the caret position from the old string.
         let mut st = TextInputState::default();
-        st.sync_with_desc("hello", true);
+        st.replace_value("hello");
         st.cursor = 5;
-        st.sync_with_desc("hi", true);
+        st.replace_value("hi");
         assert_eq!(st.cursor, 2, "cursor at end of new value");
     }
 
@@ -1100,9 +1075,9 @@ mod tests {
         // value to `/model ` (length 7) on Tab. Cursor must follow to
         // the end of the new value so the next keystroke appends.
         let mut st = TextInputState::default();
-        st.sync_with_desc("/mo", true);
+        st.replace_value("/mo");
         st.cursor = 3;
-        st.sync_with_desc("/model ", true);
+        st.replace_value("/model ");
         assert_eq!(
             st.cursor,
             "/model ".len(),
@@ -1117,10 +1092,10 @@ mod tests {
     #[test]
     fn sync_drops_selection_on_external_value_change() {
         let mut st = TextInputState::default();
-        st.sync_with_desc("hello", true);
+        st.replace_value("hello");
         st.cursor = 4;
         st.selection_anchor = Some(1);
-        st.sync_with_desc("world!", true);
+        st.replace_value("world!");
         assert!(
             st.selection_anchor.is_none(),
             "selection drops since old anchor doesn't map onto the new content"
@@ -1131,19 +1106,10 @@ mod tests {
     #[test]
     fn sync_keeps_cursor_when_value_unchanged() {
         let mut st = TextInputState::default();
-        st.sync_with_desc("hello", true);
+        st.replace_value("hello");
         st.cursor = 3;
-        st.sync_with_desc("hello", true);
+        st.replace_value("hello");
         assert_eq!(st.cursor, 3, "cursor preserved when value stable");
-    }
-
-    #[test]
-    fn sync_clears_focused_when_lua_unfocuses() {
-        let mut st = TextInputState::default();
-        st.sync_with_desc("x", true);
-        assert!(st.focused);
-        st.sync_with_desc("x", false);
-        assert!(!st.focused);
     }
 
     #[test]

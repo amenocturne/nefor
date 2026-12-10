@@ -54,7 +54,7 @@ actor.install {
       if model.broken_view then error('view broke') end
       return { kind = 'column', children = {
         { kind = 'markdown', key = 'answer', source = model.text },
-        { kind = 'text_input', key = 'prompt', value = model.draft },
+        { kind = 'text_input', key = 'prompt' },
       } }
     end,
   },
@@ -75,24 +75,23 @@ assert(sent[3].kind == 'append' and sent[3].key == 'answer' and sent[3].text == 
 assert(sent[4].kind == 'append' and sent[4].key == 'answer' and sent[4].text == '!')
 assert(#published == 0)
 ingress { input = { kind = 'input.change', target_key = 'prompt', value = 'ordinary input' } }
-assert(#sent == 5 and sent[5].kind == 'view' and sent[5].root.children[2].value == 'ordinary input')
-assert(sent[5].root.children[1].source == 'Hello world!' and #published == 0)
+assert(#sent == 4 and #published == 0, 'ordinary editing must not echo the view')
 ingress { input = { kind = 'input.submit', target_key = 'prompt', value = 'ordinary input' } }
 assert(#published == 1 and published[1].kind == 'chat.input.submit' and published[1].text == 'ordinary input')
 ingress { input = { kind = 'key.f1' } }
-assert(sent[6].kind == 'frontend_error' and sent[6].message:match('view broke'))
+assert(sent[5].kind == 'frontend_error' and sent[5].message:match('view broke'))
 ingress { input = { kind = 'key.tab' } }
-assert(sent[7].kind == 'frontend_error' and sent[7].message:match('update broke'))
+assert(sent[6].kind == 'frontend_error' and sent[6].message:match('update broke'))
 ingress { input = { kind = 'input.submit', target_key = 'prompt', value = 'after errors' } }
-assert(sent[8].kind == 'frontend_error' and sent[8].message:match('view broke'))
+assert(sent[7].kind == 'frontend_error' and sent[7].message:match('view broke'))
 assert(#published == 2 and published[2].text == 'after errors')
 ingress { input = { kind = 'key.f2' } }
-assert(sent[9].kind == 'view' and sent[9].root.children[1].source == 'recovered')
-assert(sent[10].kind == 'frontend_error' and sent[10].message == nil)
+assert(sent[8].kind == 'view' and sent[8].root.children[1].source == 'recovered')
+assert(sent[9].kind == 'frontend_error' and sent[9].message == nil)
 ingress { input = { kind = 'key.ctrl_d', mods = { 'ctrl' } } }
-assert(#sent == 11 and sent[11].kind == 'close')
+assert(#sent == 10 and sent[10].kind == 'close')
 ingress { input = { kind = 'input.submit', value = 'too late' } }
 ingress { frontend_quit = true }
 assert(table.concat(lifecycle, ',') == 'chat.input.submit,chat.input.submit,interrupt,flush')
 fold { payload = 'live' }
-assert(#sent == 11)
+assert(#sent == 10)

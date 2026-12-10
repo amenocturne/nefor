@@ -15,12 +15,8 @@ footer can show the configured model before the provider registers. A fresh
 CLI session still uses the startup default. Preflight failure and empty session pruning (09–10) have separate coverage. The picker opens a new supervised engine.
 
 For F-sessions-11, the TUI waits for the second answer and its completed
-usage line. The `rewind` scenario then sends Escape and waits for a one-line
-fixture frame before sending the second Escape. Only the disposable chat
-view is wrapped: while the real controller has armed the first Escape, the
-marker replaces the expensive transcript paint that would otherwise run
-inside the gesture window. The picker and all later checks use the stock
-view. For F-sessions-12 the test presses Space in the picker and checks that
+usage line. The `rewind` scenario then sends two consecutive Escape keys
+against the stock view. For F-sessions-12 the test presses Space in the picker and checks that
 the composer contains the restored prompt. The scenario keeps the large
 retained page, edits the restored prompt, and checks the revised branch again
 after `/resume` (F-sessions-13).

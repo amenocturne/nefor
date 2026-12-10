@@ -75,6 +75,18 @@ function M.new(cfg, opening)
       end
       queued = {}
       local next_state, effects = with_bindings(api, spec.update, state, message)
+      if not next_state.pending_session_transition and not next_state.resume_loading then
+        local before, after = state.input_value or "", next_state.input_value or ""
+        local expected = before
+        if message.kind == "input.changed" then
+          expected = message.value
+        elseif message.kind == "input.submit" then
+          expected = ""
+        end
+        if expected ~= after then
+          display { kind = "set_value", key = "input", value = after, expected = expected }
+        end
+      end
       for _, effect in ipairs(effects) do queued[#queued + 1] = effect end
       if link then queued[#queued + 1] = { kind = "open_link", link = link } end
       return next_state, queued

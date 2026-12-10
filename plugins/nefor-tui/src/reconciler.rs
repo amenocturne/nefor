@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use crate::desc::WidgetDescription;
 use crate::instance::{
-    default_state, instance_key, kind_of, InstanceKey, LayoutResult, WidgetInstance,
+    default_state, instance_key, kind_of, InstanceKey, InstanceState, LayoutResult, WidgetInstance,
 };
 
 #[derive(Debug, Default)]
@@ -92,10 +92,16 @@ pub(crate) fn mount_subtree(
             vec![mount_subtree((**child).clone(), 0, summary)]
         }
     };
+    let mut state = default_state(kind);
+    if let (InstanceState::TextInput(input), WidgetDescription::TextInput { value, .. }) =
+        (&mut state, &desc)
+    {
+        input.replace_value(value);
+    }
     WidgetInstance {
         key,
         children,
-        state: default_state(kind),
+        state,
         last_desc: desc,
         layout: LayoutResult::default(),
     }

@@ -165,7 +165,8 @@ function M.view(opts)
 
   local input = tui.text_input {
     key         = opts.key or "prompt",
-    value       = state.value or "",
+    value       = opts.initial_value or "",
+    clear_on_submit = opts.clear_on_submit,
     focused     = focused,
     placeholder = opts.placeholder,
     on_change   = opts.on_change or "prompt.changed",
@@ -179,12 +180,10 @@ function M.view(opts)
     opts.border_key or "prompt-field")
 
   local autocomplete = autocomplete_view(state, opts.completions_view)
-  if autocomplete == nil then
-    return field
-  end
   return tui.column {
+    key = opts.border_key or "prompt-field",
     gap = 0,
-    children = { autocomplete, field },
+    children = autocomplete and { autocomplete, field } or { field },
   }
 end
 

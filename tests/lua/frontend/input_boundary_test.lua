@@ -187,7 +187,9 @@ if not arg[2] or arg[2] == 'view' then
   local opened = session.session_start { session_id = 'first', producer_id = 'recorder' }
   opened._event_source = 'sessions'
   state = model.update(state, opened)
-  state = model.update(state, { kind = 'input.change', target_key = 'input', value = 'ordinary draft' }, true)
+  local effects
+  state, effects = model.update(state, { kind = 'input.change', target_key = 'input', value = 'ordinary draft' }, true)
+  assert(state.input_value == 'ordinary draft' and #effects == 0)
   local function find_input(widget)
     if widget.kind == 'text_input' and widget.key == 'input' then return widget end
     if widget.child then return find_input(widget.child) end
@@ -196,12 +198,12 @@ if not arg[2] or arg[2] == 'view' then
       if found then return found end
     end
   end
-  assert(find_input(model.view(state)).value == 'ordinary draft')
-  local effects
+  local input = find_input(model.view(state))
+  assert(input.value == '' and input.clear_on_submit, 'ordinary editing must not echo the draft')
   persisted = 0
   state, effects = model.update(state, { kind = 'input.submit', target_key = 'input', value = 'ordinary draft' }, true)
   assert(find_input(model.view(state)).value == '')
-  assert(persisted == 1 and effects[1].command.kind == 'scroll_into_view'
+  assert(persisted == 1 and #effects == 2 and effects[1].command.kind == 'scroll_into_view'
     and effects[1].command.key == 'transcript'
     and effects[2].body.kind == chat.submitted.kind and effects[2].body.text == 'ordinary draft')
   assert(tui == original_tui, 'one model call must not change another call’s bindings')
@@ -231,12 +233,19 @@ do
   event('input.change', 'Read @n')
   assert(state.completion.trigger == '@' and #state.completion.matches == 1)
   assert(state.completion.matches[1].name == 'notes')
-  assert(#event('key.tab') == 0 and state.input_value == 'Read @notes/', state.input_value)
+  local function replace_draft(before, after)
+    local effects = event('key.tab')
+    assert(#effects == 1 and state.input_value == after, state.input_value)
+    local command = effects[1].command
+    assert(command.kind == 'set_value' and command.key == 'input'
+      and command.expected == before and command.value == after)
+  end
+  replace_draft('Read @n', 'Read @notes/')
   event('input.change', 'Read @notes/al')
   assert(#state.completion.matches == 2 and state.completion.matches[1].name == 'alpha.txt')
   event('key.down')
   assert(state.completion.cursor == 2)
-  assert(#event('key.tab') == 0 and state.input_value == 'Read @notes/alpine.txt', state.input_value)
+  replace_draft('Read @notes/al', 'Read @notes/alpine.txt')
   assert(state.focus == 'prompt' and state.completion.matches[1].name == 'alpine.txt')
   event('input.change', 'Read @notes/a')
   event('key.escape')

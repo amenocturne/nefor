@@ -18,7 +18,12 @@ that data in the config. For example:
 
 A full view goes through the reconciler, which preserves widget state by type
 and key. An append changes only an existing keyed Text or Markdown widget.
-Use a unique key for an append target. The terminal handles local layout,
+Use a unique key for an append target. A TextInput takes `value` only when
+it mounts; its draft, caret, and selection survive views with the same
+widget identity. To replace the draft, send `{ "kind": "set_value",
+"key": "prompt", "value": "replacement" }`. An optional `expected` value
+limits the replacement to a matching draft. With `clear_on_submit: true`,
+Enter reports the submitted text and clears the native draft immediately. The terminal handles local layout,
 editor cursor movement, and scrolling; scroll, copy, and close commands are
 specified in [`view_protocol.rs`](src/view_protocol.rs).
 

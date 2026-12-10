@@ -146,7 +146,8 @@ local function render(state, statusline, slash)
   -- do: while the sidebar holds key focus the input drops `focused`,
   -- so the Rust router bubbles every key to the reducer's sidebar
   -- navigation instead of swallowing it into the text field.
-  local input_focused = not popup_owns_keys
+  local switching = state.pending_session_transition ~= nil
+  local input_focused = not switching and not popup_owns_keys
     and state.focus ~= "sidebar"
     and state.resume_loading == nil
   local input_border_style
@@ -174,10 +175,12 @@ local function render(state, statusline, slash)
   end
   local input_field = W.prompt.view({
     state          = {
-      value      = state.input_value,
-      completion = state.completion,
+      completion = not switching and state.completion or nil,
     },
-    key             = "input",
+    -- The wrapper keeps this terminal alive between engines. Unmount the
+    -- old draft before the new config can mount an input with the same key.
+    key             = switching and "inactive-input" or "input",
+    clear_on_submit = true,
     focused         = input_focused,
     placeholder     = prompt_placeholder,
     on_change       = "input.changed",

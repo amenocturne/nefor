@@ -397,14 +397,21 @@ pub fn route_key(root: &mut WidgetInstance, key: &KeyMessage) -> RouteDecision {
     let Some(inst) = instance_at_path(root, &path) else {
         return RouteDecision::BubbleToLua;
     };
-    let (target_key, on_change, on_submit, max_lines) = match &inst.last_desc {
+    let (target_key, on_change, on_submit, max_lines, clear_on_submit) = match &inst.last_desc {
         WidgetDescription::TextInput {
             key: Some(k),
             on_change,
             on_submit,
             max_lines,
+            clear_on_submit,
             ..
-        } => (k.clone(), on_change.clone(), on_submit.clone(), *max_lines),
+        } => (
+            k.clone(),
+            on_change.clone(),
+            on_submit.clone(),
+            *max_lines,
+            *clear_on_submit,
+        ),
         _ => return RouteDecision::BubbleToLua,
     };
 
@@ -414,8 +421,7 @@ pub fn route_key(root: &mut WidgetInstance, key: &KeyMessage) -> RouteDecision {
 
     // Up/Down at the edge of the input's content bubble to Lua so the
     // chat surface can map them to scroll gestures (Mac keyboards lack
-    // PgUp/PgDn). Computed against the post-sync TextInputState the
-    // engine just refreshed.
+    // PgUp/PgDn).
     if matches!(key.name.as_str(), "up" | "down") {
         if let InstanceState::TextInput(s) = &inst.state {
             if arrow_should_bubble(s, key.name.as_str(), max_lines) {
@@ -424,16 +430,17 @@ pub fn route_key(root: &mut WidgetInstance, key: &KeyMessage) -> RouteDecision {
         }
     }
 
-    let outcome = match &mut inst.state {
-        InstanceState::TextInput(s) => apply_editing_key(s, key, max_lines),
-        _ => return RouteDecision::BubbleToLua,
+    let InstanceState::TextInput(state) = &mut inst.state else {
+        return RouteDecision::BubbleToLua;
     };
-
+    let outcome = apply_editing_key(state, key, max_lines);
     let value_changed = outcome.new_value.is_some();
-    let value = outcome.new_value.unwrap_or_else(|| match &inst.state {
-        InstanceState::TextInput(s) => s.last_value.clone(),
-        _ => String::new(),
-    });
+    let value = outcome
+        .new_value
+        .unwrap_or_else(|| state.last_value.clone());
+    if outcome.submitted && clear_on_submit {
+        state.clear_after_submit();
+    }
     RouteDecision::HandledByTextInput {
         target_key,
         on_change,
@@ -461,6 +468,7 @@ mod tests {
         WidgetDescription::TextInput {
             key: Some(key.into()),
             value: value.into(),
+            clear_on_submit: false,
             focused,
             on_change: Some("input.changed".into()),
             on_submit: Some("input.submit".into()),
@@ -485,12 +493,6 @@ mod tests {
     fn build(desc: WidgetDescription) -> Reconciler {
         let mut r = Reconciler::new();
         r.reconcile(desc);
-        // Match the engine's per-render contract: sync text_input state
-        // with description before the router runs, so `last_value`
-        // reflects the controlled value.
-        if let Some(root) = r.root.as_mut() {
-            crate::instance::sync_text_inputs(root);
-        }
         r
     }
 
@@ -639,6 +641,7 @@ mod tests {
         let multi = WidgetDescription::TextInput {
             key: Some("input".into()),
             value: "foo bar baz".into(),
+            clear_on_submit: false,
             focused: true,
             on_change: None,
             on_submit: None,
@@ -665,6 +668,7 @@ mod tests {
         let single = WidgetDescription::TextInput {
             key: Some("input".into()),
             value: "foo bar".into(),
+            clear_on_submit: false,
             focused: true,
             on_change: Some("input.changed".into()),
             on_submit: None,
@@ -718,6 +722,7 @@ mod tests {
         let multi = WidgetDescription::TextInput {
             key: Some("input".into()),
             value: "hi".into(),
+            clear_on_submit: false,
             focused: true,
             on_change: None,
             on_submit: None,
@@ -853,6 +858,7 @@ mod tests {
         let multi = WidgetDescription::TextInput {
             key: Some("input".into()),
             value: "abc\ndef".into(),
+            clear_on_submit: false,
             focused: true,
             on_change: None,
             on_submit: None,
@@ -882,6 +888,7 @@ mod tests {
         let multi = WidgetDescription::TextInput {
             key: Some("input".into()),
             value: "abc\ndef".into(),
+            clear_on_submit: false,
             focused: true,
             on_change: None,
             on_submit: None,
@@ -926,6 +933,7 @@ mod tests {
         WidgetDescription::TextInput {
             key: Some(key.into()),
             value: value.into(),
+            clear_on_submit: false,
             focused,
             on_change: Some("input.changed".into()),
             on_submit: Some("input.submit".into()),

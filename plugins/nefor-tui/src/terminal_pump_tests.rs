@@ -122,7 +122,7 @@ fn a_new_actor_can_read_the_existing_terminal_size_without_a_resize() {
 }
 
 #[test]
-fn append_paints_in_order_without_reverting_an_unacknowledged_edit() {
+fn append_paints_in_order_without_reverting_a_local_edit() {
     let mut t = Terminal::new();
     t.view(column(vec![
         json!({"kind":"markdown","source":"**ca","wrap":"word","key":"stream"}),
@@ -160,7 +160,7 @@ fn raw_keys_and_complete_edits_use_generic_input_kinds() {
             json!({"kind":"key.ctrl_c","mods":["ctrl"]}),
         ]
     );
-    t.view(input(""));
+    t.frame(json!({"kind":"set_value","key":"editor","value":""}));
     t.events([
         Event::Paste("next".into()),
         key(KeyCode::Enter, KeyModifiers::NONE),
@@ -370,4 +370,72 @@ fn a_frontend_error_is_visible_without_a_view_and_does_not_consume_keys() {
     t.frame(json!({"kind":"frontend_error"}));
     t.paint();
     assert!(t.engine.snapshot().starts_with("recovered"));
+}
+
+#[test]
+fn a_new_view_keeps_the_keyed_selection_and_cursor() {
+    let mut t = Terminal::new();
+    t.view(column(vec![text("old", "transcript"), input("")]));
+    t.events([
+        Event::Paste("café".into()),
+        key(KeyCode::Left, KeyModifiers::SHIFT),
+    ]);
+    t.input();
+    t.view(column(vec![
+        text("new transcript", "transcript"),
+        input("stale"),
+    ]));
+    t.events([key(KeyCode::Char('s'), KeyModifiers::NONE)]);
+    assert_eq!(t.input()[0]["value"], "cafs");
+    t.paint();
+    assert!(t.engine.snapshot().contains("new transcript"));
+    assert!(t.engine.snapshot().contains("cafs"));
+}
+
+#[test]
+fn rapid_pastes_and_submits_do_not_need_a_config_clear() {
+    let mut t = Terminal::new();
+    let mut root = input("");
+    root["clear_on_submit"] = json!(true);
+    t.view(root);
+    t.input();
+    t.events(["copper", "silver", "gold"].into_iter().flat_map(|draft| {
+        [
+            Event::Paste(draft.into()),
+            key(KeyCode::Enter, KeyModifiers::NONE),
+        ]
+    }));
+    let messages = t.input();
+    assert_eq!(messages.len(), 6);
+    for (pair, draft) in messages.chunks_exact(2).zip(["copper", "silver", "gold"]) {
+        assert_eq!(pair[0]["kind"], "input.change");
+        assert_eq!(pair[0]["value"], draft);
+        assert_eq!(pair[1]["kind"], "input.submit");
+        assert_eq!(pair[1]["value"], draft);
+    }
+    t.events([Event::Paste("next".into())]);
+    t.frame(json!({"kind":"set_value","key":"editor","value":"","expected":""}));
+    t.paint();
+    assert!(t.engine.snapshot().starts_with("next"));
+}
+
+#[test]
+fn set_value_replaces_only_the_named_draft_and_remount_starts_fresh() {
+    let mut t = Terminal::new();
+    let mut other = input("unrelated");
+    other["key"] = json!("other");
+    other["focused"] = json!(false);
+    t.view(column(vec![input("original"), other]));
+    t.frame(json!({"kind":"set_value","key":"editor","value":"replacement","expected":"original"}));
+    t.frame(json!({"kind":"append","key":"missing","text":"unrelated"}));
+    t.paint();
+    assert!(t.engine.snapshot().starts_with("replacement"));
+    assert!(t.engine.snapshot().contains("unrelated"));
+    let mut disabled = input("");
+    disabled["key"] = json!("inactive");
+    disabled["focused"] = json!(false);
+    t.view(column(vec![disabled]));
+    t.view(column(vec![input("fresh")]));
+    t.paint();
+    assert!(t.engine.snapshot().starts_with("fresh"));
 }

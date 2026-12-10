@@ -174,6 +174,11 @@ fn apply_frame(
             engine.report_size();
             Ok(())
         }
+        DisplayFrame::Command(DisplayCommand::SetValue {
+            key,
+            value,
+            expected,
+        }) => engine.set_value(&key.0, &value, expected.as_deref()),
         DisplayFrame::Command(DisplayCommand::Close) => return Ok(false),
         DisplayFrame::Command(DisplayCommand::Copy { text }) => {
             if let Err(error) =
