@@ -1,9 +1,5 @@
-//! JSON Lines parser for NCP envelopes.
-//!
-//! The engine's broker calls [`Envelope::parse_line`](crate::Envelope) or
-//! [`PluginOutgoing::parse_line`](crate::PluginOutgoing) (re-exported from
-//! this module via the inherent impls) and maps the returned [`ParseError`]
-//! to a [`SystemBody::Error`](crate::SystemBody::Error) error code per §8.
+//! JSON Lines parsing for NCP envelopes. Callers decide how to respond to
+//! a parse error and whether to close the connection.
 
 use serde_json::{Map, Value};
 
@@ -11,17 +7,10 @@ use crate::envelope::{Body, Envelope, MessageKind, PluginOutgoing};
 use crate::newtypes::{PluginName, Timestamp};
 use crate::system::{ErrorCode, Offending, SystemBody};
 
-/// Failure modes from parsing a wire line into an envelope.
-///
-/// Each variant maps to a specific §8 `ErrorCode` at the engine layer —
-/// the mapping lives in the engine, not here, to keep this crate focused
-/// on decoding. The intent is that callers can `match` exhaustively on
-/// the variants without inspecting string messages.
+/// Wire decode errors, before the caller chooses a protocol response.
 #[derive(Debug, thiserror::Error)]
 pub enum ParseError {
-    /// The line was not valid JSON at all. Maps to `malformed_envelope`
-    /// (connection-level framing error — §8 footnote says the engine
-    /// closes after a single emission).
+    /// The line was not valid JSON.
     #[error("invalid JSON: {0}")]
     InvalidJson(#[source] serde_json::Error),
 
@@ -71,12 +60,10 @@ pub enum ParseError {
     SystemBodyKindNotString,
 
     /// Semantic or structural validation failure inside a `ready` body.
-    /// Per NCP §8 this maps to `invalid_ready` and closes the connection.
     #[error("invalid ready: {0}")]
     InvalidReadyBody(#[source] InvalidReadyReason),
 
-    /// Structural failure inside a non-ready system body. Per NCP §8 this
-    /// maps to `malformed_envelope` and keeps the connection open.
+    /// Structural failure in a system body other than `ready`.
     #[error("invalid system body for kind `{kind}`: {reason}")]
     InvalidSystemBody {
         /// Which system kind was being parsed when the body-level error
@@ -87,8 +74,7 @@ pub enum ParseError {
         reason: InvalidBodyReason,
     },
 
-    /// A plugin-outgoing envelope included `from` or `ts`, which only the
-    /// engine may stamp (§3). Maps to `malformed_envelope`.
+    /// A plugin tried to stamp a field owned by the engine.
     #[error("plugin-outgoing envelope must not contain `{0}`")]
     OutgoingHasStampedField(&'static str),
 
@@ -101,12 +87,7 @@ pub enum ParseError {
     EmptyFrom,
 }
 
-/// Why a `ready` body was rejected.
-///
-/// The ready body carries only `protocol_version`; every rejection — bad
-/// semver, missing field, wrong type, extra field — surfaces as this one
-/// variant. Per §8 the engine maps every ready-body fault to
-/// `invalid_ready` and closes the connection.
+/// All structural and semantic failures in a `ready` body share one error kind.
 #[derive(Debug, thiserror::Error)]
 pub enum InvalidReadyReason {
     /// `protocol_version` was missing, not a string, the wrong shape, or
@@ -128,9 +109,7 @@ pub enum InvalidReadyReason {
 /// [`ParseError::InvalidReadyBody`] / [`InvalidReadyReason`] instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemBodyKind {
-    /// `ready_ok` (§5.2).
     ReadyOk,
-    /// `error` (§5.4).
     Error,
 }
 
@@ -209,8 +188,7 @@ impl Envelope {
 }
 
 impl PluginOutgoing {
-    /// Parse a plugin-originated JSON line. Rejects any envelope carrying
-    /// `from` or `ts` — those are engine-stamped per §3.
+    /// Parse a plugin-originated line before the engine stamps it.
     pub fn parse_line(line: &str) -> Result<PluginOutgoing, ParseError> {
         let value: Value = serde_json::from_str(line).map_err(ParseError::InvalidJson)?;
         let obj = match value {
@@ -240,10 +218,6 @@ fn extract_envelope_parts(
     mut obj: Map<String, Value>,
     require_stamps: bool,
 ) -> Result<EnvelopeParts, ParseError> {
-    // Step 1: detect extras. Spec §3 forbids any envelope field beyond the
-    // allowed set. For plugin-outgoing, `from`/`ts` are also forbidden
-    // (handled below, as a distinct error code so the engine can tell the
-    // plugin exactly what it did wrong).
     let allowed: &[&str] = if require_stamps {
         &["type", "from", "ts", "body"]
     } else {
@@ -334,7 +308,6 @@ fn extract_envelope_parts(
         None
     };
 
-    // Step 4: `body` must exist and be an object (§3).
     let body_raw = obj.remove("body").ok_or(ParseError::MissingField("body"))?;
     let body_obj = match body_raw {
         Value::Object(m) => m,
@@ -378,18 +351,9 @@ fn parse_system_body(mut obj: Map<String, Value>) -> Result<SystemBody, ParseErr
     }
 }
 
-// ---- per-kind body parsers ---------------------------------------------
-//
-// Each of these takes the body map with `kind` already removed, validates
-// structure (no extras, required fields present, types correct), then
-// applies any per-kind semantic invariants.
-
 fn parse_ready(mut obj: Map<String, Value>) -> Result<SystemBody, InvalidReadyReason> {
-    // The ready body is tiny (just `protocol_version`). Every structural
-    // fault — missing field, wrong type, extra field — collapses to the
-    // single `invalid_ready` error code per §8, so we funnel them all
-    // through `InvalidProtocolVersion`. The `raw` payload is diagnostic
-    // only; callers should branch on the variant, not on `raw`.
+    // All failures in a ready body share the `invalid_ready` response,
+    // so field-level detail is kept in the reason string.
     let protocol_version = match obj.remove("protocol_version") {
         Some(Value::String(s)) => s,
         Some(Value::Null) | None => {
@@ -475,8 +439,6 @@ fn parse_offending(mut obj: Map<String, Value>) -> Result<Offending, InvalidBody
     Ok(Offending { from, ts })
 }
 
-// ---- small structural helpers ------------------------------------------
-
 fn take_string(
     obj: &mut Map<String, Value>,
     field: &'static str,
@@ -506,8 +468,7 @@ fn is_valid_protocol_version(s: &str) -> bool {
     if semver::Version::parse(s).is_ok() {
         return true;
     }
-    // Accept MAJOR.MINOR shorthand — e.g. "0.1" — since that's the form
-    // §5.1's example and §9 both use.
+    // The handshake accepts a version without a patch component.
     let mut parts = s.split('.');
     let (Some(major), Some(minor), None) = (parts.next(), parts.next(), parts.next()) else {
         return false;
@@ -533,8 +494,6 @@ mod tests {
     fn pn(s: &str) -> PluginName {
         PluginName::new(s).expect("valid plugin name")
     }
-
-    // ---- round-trip every SystemBody variant -------------------------------
 
     fn roundtrip(body: SystemBody) {
         let env = Envelope::system(pn("p"), ts(), body);
@@ -588,8 +547,6 @@ mod tests {
         let parsed = Envelope::parse_line(&line).expect("round-trip event");
         assert_eq!(parsed, env);
     }
-
-    // ---- rejection cases ---------------------------------------------------
 
     #[test]
     fn rejects_extra_envelope_field() {
@@ -722,8 +679,6 @@ mod tests {
         );
     }
 
-    // ---- ready body: invariants --------------------------------------------
-
     #[test]
     fn rejects_ready_with_invalid_protocol_version() {
         let line = r#"{"type":"system","from":"p","ts":"2026-04-21T12:34:56.789Z","body":{"kind":"ready","protocol_version":"not.a.version"}}"#;
@@ -783,8 +738,6 @@ mod tests {
         let env = Envelope::parse_line(line).expect("valid ready");
         assert!(matches!(env.body, Body::System(SystemBody::Ready { .. })));
     }
-
-    // ---- non-ready body: structural errors --------------------------------
 
     #[test]
     fn rejects_versioned_ready_ok() {
@@ -929,8 +882,6 @@ mod tests {
         assert!(matches!(err, ParseError::EmptyFrom), "got {err:?}");
     }
 
-    // ---- plugin outgoing ---------------------------------------------------
-
     #[test]
     fn outgoing_round_trip_system() {
         let out = PluginOutgoing::system(SystemBody::Ready {
@@ -980,8 +931,6 @@ mod tests {
             "got {err:?}"
         );
     }
-
-    // ---- golden / canonical encoding ---------------------------------------
 
     #[test]
     fn golden_ready() {

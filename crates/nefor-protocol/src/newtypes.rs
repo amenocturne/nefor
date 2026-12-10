@@ -1,21 +1,12 @@
-//! Newtypes for NCP envelope identifiers.
-//!
-//! Per spec §3 every envelope carries a `from` (plugin identity) and a `ts`
-//! (engine-stamped wall clock). Wrapping them in distinct types prevents
-//! accidental field-swap bugs when constructing or destructuring envelopes,
-//! and lets us attach parse-time invariants to each.
+//! Distinct sender and timestamp types prevent field swaps at wire boundaries.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::format_description::well_known::Iso8601;
 use time::OffsetDateTime;
 
-/// A plugin's wire identity, as carried in `envelope.from`.
+/// A plugin’s wire identity, as carried in `envelope.from`.
 ///
-/// Construction via [`PluginName::new`] rejects the empty string and any
-/// reserved identity (spec §3 "Reserved `from` identity", plus engine-
-/// internal origins such as `"step"` used by the session log writer to
-/// distinguish Lua-originated messages from plugin-originated ones).
-/// Deserialization applies the empty-string rule only; see the impl note.
+/// Use [`PluginName::new`] for identities taken from plugin spawn settings.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PluginName(String);
 
@@ -30,13 +21,8 @@ pub enum PluginNameError {
     Reserved(String),
 }
 
-/// Names that cannot be assigned to a plugin at spawn time.
-///
-/// - `"engine"`: reserved for the engine's own envelopes (spec §3).
-/// - `"step"`: reserved as the serialized origin for engine-synthesized
-///   messages in session logs. A plugin named "step" would be
-///   indistinguishable from synthesized messages on disk, breaking
-///   session resume correctness.
+/// Reserved sender names. `engine` identifies engine-authored messages; `step`
+/// identifies synthetic session-log messages.
 const RESERVED_PLUGIN_NAMES: &[&str] = &["engine", "step"];
 
 impl PluginName {
@@ -97,11 +83,7 @@ impl<'de> Deserialize<'de> for PluginName {
     }
 }
 
-/// Engine-stamped timestamp (spec §3: ISO-8601 UTC, millisecond precision).
-///
-/// Wraps [`time::OffsetDateTime`]. Serializes and deserializes as an
-/// ISO-8601 string (not the `time` default epoch encoding). Millisecond
-/// precision is enforced on output by truncation.
+/// Engine-stamped timestamp, serialized as ISO 8601 UTC with millisecond precision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Timestamp(OffsetDateTime);
 
@@ -144,11 +126,8 @@ impl Timestamp {
 
     /// Format as ISO-8601 UTC with millisecond precision.
     pub fn to_iso8601(&self) -> String {
-        // Hand-rolled formatting so we get the exact canonical shape the
-        // spec names: `YYYY-MM-DDTHH:MM:SS.mmmZ`. time::Iso8601 with
-        // default config also emits a variable number of subsecond digits
-        // depending on the value, which would break the §10 canonical
-        // encoding guarantee.
+        // The default ISO 8601 formatter varies the number of fractional digits;
+        // the wire format requires fixed millisecond precision.
         let dt = self.0;
         let ms = dt.nanosecond() / 1_000_000;
         format!(

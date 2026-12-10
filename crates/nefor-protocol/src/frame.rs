@@ -1,7 +1,6 @@
-//! NCP line framing shared by the engine and its clients: the wire size
-//! bound and the admission check applied before a frame is published.
+//! NCP line framing: admission before a frame can be published.
 
-/// Maximum line length in bytes (§2: 16 MiB default).
+/// Maximum line length in bytes.
 pub const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Admission is checked before publication or channel enqueue.
@@ -110,7 +109,7 @@ mod io {
         IoError,
         /// A complete frame contains invalid UTF-8.
         InvalidUtf8,
-        /// Line exceeded the 16 MiB bound (§2). Treated as a framing error.
+        /// Line exceeded the wire size limit. Treated as a framing error.
         LineTooLong,
     }
 

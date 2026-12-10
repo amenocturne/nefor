@@ -1,35 +1,25 @@
-//! System message bodies (spec §5).
-//!
-//! Each variant of [`SystemBody`] maps one-to-one to a recognized system
-//! `kind` from §5.1–§5.4. Adding a variant is a spec change — the enum is
-//! intentionally closed, not `#[non_exhaustive]`.
+//! NCP system message bodies. The enum is deliberately closed over the
+//! system messages defined by the protocol.
 
 use serde::{Deserialize, Serialize};
 
 use crate::newtypes::{PluginName, Timestamp};
 
-/// Validated body for `type: "system"` envelopes.
-///
-/// Serde tags on `kind` drive JSON encoding: `{"kind": "...", ...}`. The
-/// enum is closed; extending NCP with a new system message is a minor
-/// version bump (§9) that requires a new variant here.
+/// Validated body for `type: "system"` envelopes, discriminated by `kind`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SystemBody {
-    /// §5.1 — plugin → engine. First message a plugin sends after
-    /// connecting; declares the NCP version the plugin speaks. Identity
-    /// (`from`) is assigned by the engine from spawn-config, not from the
-    /// plugin.
+    /// First message a plugin sends. It declares its protocol version;
+    /// its identity comes from the spawn configuration.
     Ready {
         /// NCP protocol version the plugin implements (SemVer 2.0.0 or
         /// `MAJOR.MINOR` shorthand).
         protocol_version: String,
     },
-    /// §5.2 — composition → plugin. Accepts the ready handshake.
+    /// Accepts the ready handshake.
     ReadyOk,
-    /// §5.4 — engine → one plugin. Protocol-level error report.
+    /// Reports a protocol error to one plugin.
     Error {
-        /// Machine-readable error code drawn from §8.
         code: ErrorCode,
         /// Human-readable explanation.
         message: String,
@@ -39,7 +29,6 @@ pub enum SystemBody {
     },
 }
 
-/// Error codes carried by `error.code` (§8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {

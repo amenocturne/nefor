@@ -1,15 +1,5 @@
-//! NCP envelope types (spec §3).
-//!
-//! Two wire-level shapes live here:
-//!
-//! - [`Envelope`] — fully-stamped `{type, from, ts, body}` as seen by plugin
-//!   receivers and produced by the engine broadcaster.
-//! - [`PluginOutgoing`] — the reduced `{type, body}` form a plugin emits;
-//!   the engine stamps `from` and `ts` on receive.
-//!
-//! Both are serialized compactly to JSON Lines via [`Envelope::to_line`] /
-//! [`PluginOutgoing::to_line`], and parsed via [`parse_line`] helpers in
-//! [`crate::parse`].
+//! NCP envelopes. Plugins send [`PluginOutgoing`]; the engine stamps the sender
+//! and time to produce the [`Envelope`] delivered to receivers.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -17,26 +7,20 @@ use serde_json::{Map, Value};
 use crate::newtypes::{PluginName, Timestamp};
 use crate::system::SystemBody;
 
-/// The two values spec §3 allows for the envelope `type` field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageKind {
-    /// Body follows a shape defined in §5.
     System,
     /// Body is plugin-authored; opaque to the engine.
     Event,
 }
 
-/// Envelope body — either a validated system body or an opaque event
-/// object. Spec §3 requires `body` to be a JSON object in both cases, which
-/// the [`Body::Event`] variant preserves by using [`serde_json::Map`].
+/// Envelope body. Events retain opaque fields but cannot be scalar JSON.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Body {
-    /// A recognized system message body. See [`SystemBody`] for the §5
-    /// vocabulary.
+    /// A recognized system message body.
     System(SystemBody),
-    /// Opaque event body. Must be a JSON object (§3); this variant
-    /// guarantees that by construction.
+    /// Opaque event fields.
     Event(Map<String, Value>),
 }
 
@@ -57,9 +41,7 @@ pub struct Envelope {
     pub body: Body,
 }
 
-/// A plugin-sent envelope (§3 "Plugin-sent vs engine-broadcast envelopes").
-/// Only `type` and `body` are plugin-authored; the engine fills in `from`
-/// and `ts` before broadcast.
+/// An envelope before the engine stamps the sender and timestamp.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginOutgoing {
     /// `type` on the wire.
