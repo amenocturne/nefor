@@ -108,7 +108,6 @@ do
   assert_contains(err, "source is not a declared actor output", "error names the source contract")
 end
 
--- Destination acceptance is semantic rather than legacy tag/registry matching.
 do
   local source = actor("source", string_type, string_type)
   local destination = actor("destination", int_type, int_type)

@@ -931,8 +931,8 @@ do
   assert(codec.decode(fixture) == fixture and fixture.context_messages == nil)
 end
 
--- A current turn's complete provider/model pair owns effort, including its
--- absence. A legacy turn with no actionable pair cannot establish a selection.
+-- Accept effort only with its provider/model pair so a partial selection cannot leak effort from
+-- another model.
 for _, opening in ipairs({ 'cold' }) do
   for _, actionable in ipairs({ false, true }) do
     local reply

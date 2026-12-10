@@ -96,8 +96,8 @@ do
   eq(value, nil); eq(e.code, "event_id_conflict")
 end
 
--- Producer-owned presentation is durable metadata beside, not instead of,
--- the typed canonical content used to reconstruct model context.
+-- Keep presentation beside canonical content so rendering metadata cannot replace the model’s
+-- input.
 do
   local projection = require("libs.conversation-manager.projection")
   local store = manager.new(); create(store, "display", "lead")

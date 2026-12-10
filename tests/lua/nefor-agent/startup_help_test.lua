@@ -1,5 +1,4 @@
--- Run the real init with an uninstalled config. If it touches even package
--- setup (let alone the loader or a subprocess), the fixture fails offline.
+-- Leave the config uninstalled so this fixture fails if `--help` tries to load packages.
 local function check(argv)
   local config = "../examples/nefor-agent"
   local stdout, flushed, status = "", false, nil

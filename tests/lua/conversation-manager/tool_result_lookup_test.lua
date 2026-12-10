@@ -105,8 +105,7 @@ end
 local reader = service:reader()
 local function context() return reader:context("actual") end
 local before = context()
--- The same settled service remains readable, but stock manager ingress must
--- not mint a legacy result reply into its bus before the private transport.
+-- Confirm private lookups still work without publishing a copy of the result to the bus.
 local private_only = runtime.build({ service = service, now = function() return "t" end,
   private_tool_result_lookup_only = true,
   emit = function() error("stock manager emitted a raw lookup reply") end })

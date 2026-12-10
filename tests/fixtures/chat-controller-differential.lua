@@ -1,11 +1,5 @@
--- Differential contract for the controller extraction. The legacy reducer is a
--- frozen copy of examples/nefor-agent/chat/update.lua immediately before
--- 30b6eb06; it is test-only evidence, never placed on a production search path.
--- Its decisions stay frozen, while calls into extracted shared modules track
--- narrow data-contract renames such as logical-node sidebar rows.
--- Reducers are called directly rather than through a rendered terminal. Replace
--- geometry/clipboard boundaries with deterministic no-ops so the comparison
--- remains pure and observes only returned state/effects.
+-- Compare with the frozen reducer using no-op terminal functions so only returned state and
+-- effects differ.
 tui.scroll_position = function()
   return { offset = 0, content_height = 0, viewport_height = 0, viewport_size = 10 }
 end
@@ -189,14 +183,8 @@ sequence("safe auto yolo effects", {
   { kind = "tool-gate.mode_changed", mode = "yolo" },
 })
 
--- `/model <args>` is deliberately no longer equivalent to the frozen reducer:
--- the legacy form sent whatever was typed to the alphabetically-first connected
--- provider, which cannot express a cross-provider switch. Its replacement is
--- specified by tests/lua/chat/model_selection_test.lua and the `/model`
--- scenarios in plugins/nefor-tui/tests/chat_test.rs. Acknowledgement handling
--- for a non-active provider is unchanged and stays under the oracle.
--- Resume is now a private handoff; the old raw-bus exchange is not an
--- oracle. Correlation and progress live in session_replay_failure_test.lua.
+-- A bare model name can be ambiguous, so this case checks that the current reducer does not pick
+-- the alphabetically first provider.
 sequence("model think compact", {
   { kind = "chat.model.set_ack", provider = "fixture_provider", model = "model-b" },
   { kind = "input.submit", value = "/think high" },

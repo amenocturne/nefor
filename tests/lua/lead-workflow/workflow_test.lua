@@ -2645,9 +2645,7 @@ do
     "retained completed run returns immediately")
 end
 
--- Canonical await retention is independent of the legacy mag-status
--- projection. An output_path-only success keeps the old structural terminal
--- result summary, while await returns the complete canonical terminal body.
+-- Keep the artifact path in the await result without making it part of the status summary.
 do
   local run_id = dispatch_awaitable("status-compat")
   local terminal = lw._internals.state.active_runs[run_id].terminal

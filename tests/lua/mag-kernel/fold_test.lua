@@ -154,7 +154,6 @@ do
   assert_eq(inv.state_of("dup"), "never-existed", "rejected modification spawned nothing")
 end
 
--- Removed rule fields are rejected rather than interpreted as runtime state.
 do
   local inv = new_inv()
   local res = inv.apply({

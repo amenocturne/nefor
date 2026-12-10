@@ -829,19 +829,6 @@ local function test_tool_permission_response_deny_round_trips_to_gate()
     "deny must round-trip as `deny`, not silently flipped to approve")
 end
 
--- Batch-dispatch contract — `to_plugin(envs)` fires ONCE per dispatch
--- tick with all envelopes destined for the peer in the new tail. The
--- batch protocol refactor's headline guarantee: N envelopes pumped
--- through the dispatch loop in a single tick reach the wrapper as a
--- single invocation with N elements, not N invocations of one element
--- each. This unblocks Phase B's resume-rendering optimisation
--- (chat.lua coalesces N replayed deltas into one render pass) and
--- amortises wrapper-side translation cost across live bursts.
---
--- Pre-refactor (per-envelope dispatch) the wrapper's to_plugin was
--- called once per Step entry; converting that loop to send a list is
--- the dispatch-loop change. This test pins the new contract: 5
--- envelopes, 1 to_plugin call, 5 elements in `envs`.
 local function test_to_plugin_receives_full_batch_in_one_call()
   reset()
   _test.set_plugins({ "src", "peer" })

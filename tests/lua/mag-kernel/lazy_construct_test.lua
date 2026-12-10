@@ -176,8 +176,8 @@ do
   assert_eq(value[2], "right", "the second slot is retained")
 end
 
--- Single and legacy-union factories still construct only on their first typed
--- input, after spawn, and reuse the same instance thereafter.
+-- Send the first typed input after spawn to distinguish lazy construction from eager
+-- initialization.
 do
   local got = {}
   local h = harness({

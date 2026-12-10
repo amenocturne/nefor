@@ -28,7 +28,6 @@ local function find_kind(messages, kind)
   end
 end
 
--- Shape remains the legacy actor activation contract used inside factories.
 assert_eq(shape.classify("stub.In"), "single", "string is a single shape")
 assert_eq(shape.classify({"A", "B"}), "union", "list is a union shape")
 assert_eq(shape.classify({product={"A", "B"}}), "product", "product table is a product shape")
