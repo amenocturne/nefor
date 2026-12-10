@@ -284,7 +284,6 @@ async fn run_engines(
             result.context("relaying private channel")?;
         }
         if let Frontend::Running(tui, _, _, _) = frontend {
-            // A frontend that already quit cannot carry the next opening.
             if let Some(status) = tui.try_wait()? {
                 ensure!(status.success(), "terminal frontend exited with {status}");
                 return Ok(status);
@@ -297,8 +296,8 @@ async fn run_engines(
 }
 
 async fn cli_interrupt(listener: &UnixListener, interrupt: &mut Signal) -> Result<()> {
-    // Join retains whichever happens first. Once written, this generation
-    // never polls SIGINT again and a second signal cannot force the engine out.
+    // After forwarding the first SIGINT, this generation waits for exit without
+    // polling for a second SIGINT.
     let (connection, _) = tokio::join!(listener.accept(), interrupt.recv());
     let (mut socket, _) = connection?;
     socket.write_all(INTERRUPT).await?;

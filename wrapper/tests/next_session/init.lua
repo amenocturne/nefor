@@ -65,8 +65,7 @@ local function submit(text)
 end
 
 local function history_burst()
-  -- More peer-addressed events than fit in an egress queue, plus mixed
-  -- opaque records and an opaque payload exactly at the native line limit.
+  -- Cover the wire-size boundary as well as a backlog of peer-addressed events.
   for i = 1, 1100 do
     send({ kind = "fixture.burst", index = i, text = ("result " .. i .. "\t"):rep(240) }, "fixture-idle")
     if i % 100 == 0 then nefor.engine.send("  opaque " .. i .. "\t", "fixture-idle") end
