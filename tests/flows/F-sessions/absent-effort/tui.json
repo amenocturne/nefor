@@ -39,7 +39,7 @@
     },
     {
       "kind": "wait_text",
-      "text": "effortless-model",
+      "text": "SAFE │ effortless-model",
       "timeout_ms": 15000
     },
     {

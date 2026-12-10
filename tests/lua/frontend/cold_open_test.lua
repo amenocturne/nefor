@@ -374,11 +374,11 @@ do
   for _, row in ipairs(rows) do fold(row) end
   fold({ origin = 'step', payload = encode(opening) })
   submit('too early at engine')
-  assert(#published == 0 and #displayed == 1 and #history_writes == 0 and #screen.entries == 0)
+  assert(#published == 0 and #displayed == 0 and #history_writes == 0 and #screen.entries == 0)
   fold({ origin = 'step', payload = encode(done) })
-  assert(#displayed == 2 and displayed[2].kind == 'view', 'only the completed projection may be drawn')
-  assert(not screen.resume_opening and displayed[2].root.children[1].content == 'real prompt'
-    and displayed[2].root.children[2].content == 'real answer', 'selected transcript must commit before new input')
+  assert(#displayed == 1 and displayed[1].kind == 'view', 'only the completed projection may be drawn')
+  assert(not screen.resume_opening and displayed[1].root.children[1].content == 'real prompt'
+    and displayed[1].root.children[2].content == 'real answer', 'selected transcript must commit before new input')
   submit('fresh after restore')
   assert(#history_writes == 1 and history_writes[1][1] == 'fresh after restore')
   assert(#published == 1 and published[1].target == nil)
