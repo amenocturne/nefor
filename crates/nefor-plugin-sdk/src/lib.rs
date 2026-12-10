@@ -88,12 +88,8 @@ pub fn spawn_stdin_reader(
     })
 }
 
-/// Spawn the stdout writer task.
-///
-/// Returns a sender for outgoing messages and the task handle. The task
-/// owns `tokio::io::stdout()` exclusively so writes never interleave.
-/// `cap` sets the mpsc channel capacity — pass the plugin's preferred
-/// value (typically 64, 128, or 256).
+/// Spawn the stdout writer task. All sends through the returned channel are
+/// serialized by this task, which holds stdout for its lifetime.
 pub fn spawn_stdout_writer(
     cap: usize,
 ) -> (mpsc::Sender<PluginOutgoing>, tokio::task::JoinHandle<()>) {
