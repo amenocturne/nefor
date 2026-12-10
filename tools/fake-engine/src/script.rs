@@ -5,7 +5,7 @@
 //! - `# ...` — comment, skipped.
 //! - `# sleep <dur>` (e.g. `500ms`, `2s`) — pause playback.
 //! - `{ "type": ..., "body": ... }` — plugin-outgoing shape; stamped with
-//!   `from: "fake-engine"` and a fresh `ts` before sending.
+//!   `from: "engine"` and a fresh `ts` before sending.
 //! - `{ "type": ..., "from": ..., "ts": ..., "body": ... }` — fully stamped
 //!   envelope; sent verbatim.
 //!
@@ -27,43 +27,26 @@ pub(crate) enum ScriptStep {
     Sleep(Duration),
 }
 
-/// Failure modes from [`parse_script`].
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ScriptParseError {
-    /// A line was non-empty, non-comment, but was not valid JSON and not a
-    /// recognizable pragma.
     #[error("line {line}: {source}")]
     BadLine {
-        /// 1-based line number in the source script.
         line: usize,
-        /// Inner reason.
         #[source]
         source: LineError,
     },
 }
 
-/// Detailed per-line error.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LineError {
-    /// A `# sleep ...` pragma could not be understood.
     #[error("invalid sleep pragma {raw:?}: {reason}")]
-    BadSleep {
-        /// The pragma text after `# sleep`.
-        raw: String,
-        /// Why it failed.
-        reason: String,
-    },
-    /// JSON parse failure.
+    BadSleep { raw: String, reason: String },
     #[error("invalid JSON: {0}")]
     Json(String),
-    /// Neither a stamped envelope nor an outgoing shape.
     #[error("line is not a valid NCP envelope or outgoing message: {0}")]
     NotAnEnvelope(String),
 }
 
-/// Parse a full script source into steps. Blank lines and comment lines are
-/// skipped. Sleep pragmas become [`ScriptStep::Sleep`]. Everything else must
-/// parse as either a fully-stamped envelope or a plugin-outgoing message.
 pub(crate) fn parse_script(source: &str) -> Result<Vec<ScriptStep>, ScriptParseError> {
     let mut steps = Vec::new();
     for (index, raw_line) in source.lines().enumerate() {
@@ -73,8 +56,6 @@ pub(crate) fn parse_script(source: &str) -> Result<Vec<ScriptStep>, ScriptParseE
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix('#') {
-            // Pragma or plain comment. `# sleep ...` is a pragma; everything
-            // else starting with `#` is a comment and discarded.
             let rest = rest.trim_start();
             if let Some(dur_text) = rest.strip_prefix("sleep") {
                 let dur = parse_duration(dur_text.trim()).map_err(|reason| {
@@ -90,8 +71,6 @@ pub(crate) fn parse_script(source: &str) -> Result<Vec<ScriptStep>, ScriptParseE
             }
             continue;
         }
-        // Non-comment: JSON. Try the stamped envelope first; if that fails
-        // because fields are missing, try the outgoing shape.
         let step = parse_json_step(trimmed).map_err(|e| ScriptParseError::BadLine {
             line: line_no,
             source: e,
@@ -102,11 +81,8 @@ pub(crate) fn parse_script(source: &str) -> Result<Vec<ScriptStep>, ScriptParseE
 }
 
 fn parse_json_step(line: &str) -> Result<ScriptStep, LineError> {
-    // Peek at keys to decide shape: if the object carries `from` or `ts`,
-    // it claims to be a fully-stamped envelope; otherwise treat it as an
-    // outgoing message. This avoids the ambiguity where a bare outgoing
-    // object would be rejected by Envelope::parse_line with a misleading
-    // "missing from" error.
+    // Pick envelope vs outgoing by presence of `from`/`ts` so outgoing lines
+    // don't get a misleading "missing from" error from Envelope::parse_line.
     let value: serde_json::Value =
         serde_json::from_str(line).map_err(|e| LineError::Json(e.to_string()))?;
     let obj = match &value {

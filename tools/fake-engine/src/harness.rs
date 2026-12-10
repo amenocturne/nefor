@@ -9,10 +9,6 @@ use anyhow::{anyhow, Context, Result};
 use nefor_protocol::{
     Body, Envelope, MessageKind, PluginName, PluginOutgoing, SystemBody, Timestamp,
 };
-
-// Plugin-outgoing parser is used on the handshake line (plugin sends
-// {type, body} — no from/ts); the full-envelope parser is used for the
-// logging reader (where the plugin might be sending replies).
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, Mutex};
@@ -58,10 +54,7 @@ pub(crate) async fn run(plugin_path: &Path, script: Option<Vec<ScriptStep>>) -> 
     }
     eprintln!("-- fake-engine: ready plugin {plugin_label:?}");
 
-    // Plugins send `{type, body}` (PluginOutgoing), not fully-stamped
-    // envelopes. We stamp the plugin's label and a fresh timestamp so
-    // the log format stays uniform; this stamping is display-only, not
-    // a claim of authority (the real engine stamps from spawn-config).
+    // Plugins emit PluginOutgoing without from/ts; stamp display-only fields for uniform logs.
     let (reader_done_tx, mut reader_done_rx) = mpsc::channel::<()>(1);
     let label_for_reader = plugin_label.clone();
     let reader_task = tokio::spawn(async move {
@@ -95,8 +88,6 @@ pub(crate) async fn run(plugin_path: &Path, script: Option<Vec<ScriptStep>>) -> 
         None
     };
 
-    // --- Main select loop: wait for stdout-close, process exit, ctrl-c,
-    // or script completion.
     let exit_code = loop {
         tokio::select! {
             _ = reader_done_rx.recv() => {
@@ -122,8 +113,6 @@ pub(crate) async fn run(plugin_path: &Path, script: Option<Vec<ScriptStep>>) -> 
     Ok(exit_code)
 }
 
-/// Select-compatible helper: if the receiver is Some, await it; if None,
-/// never resolve.
 async fn option_recv(rx: Option<&mut mpsc::Receiver<()>>) -> Option<()> {
     match rx {
         Some(r) => r.recv().await,
@@ -148,9 +137,6 @@ fn spawn_plugin(plugin_path: &Path) -> Result<Child> {
         .with_context(|| format!("spawning plugin {plugin_path:?}"))
 }
 
-/// Parse the plugin's first line, validate it as a `ready`, and send
-/// `ready_ok` in return. The plugin sends a `PluginOutgoing` shape
-/// ({type, body} — no `from`/`ts`), so we use the outgoing parser here.
 async fn handle_ready(line: &str, stdin: &mut ChildStdin) -> Result<()> {
     let out = PluginOutgoing::parse_line(line)
         .with_context(|| format!("parsing ready line: {line:?}"))?;
@@ -179,9 +165,7 @@ async fn handle_ready(line: &str, stdin: &mut ChildStdin) -> Result<()> {
     Ok(())
 }
 
-/// Derive a display name for the plugin from its binary path. The
-/// real engine assigns names from spawn-config; the fake-engine doesn't
-/// have that, so it falls back to the binary's file stem.
+/// Fallback display name from the binary stem because fake-engine has no spawn config.
 fn plugin_name_from_command(plugin_path: &Path) -> String {
     plugin_path
         .file_stem()
@@ -190,8 +174,6 @@ fn plugin_name_from_command(plugin_path: &Path) -> String {
         .to_owned()
 }
 
-/// Stamp a plugin-outgoing message with a display-only identity + timestamp,
-/// so the log output shows the same shape the real engine would produce.
 fn stamp_for_display(label: &str, out: PluginOutgoing) -> Envelope {
     let from = PluginName::new(label).unwrap_or_else(|_| PluginName::engine());
     Envelope {
@@ -226,14 +208,8 @@ async fn play_script(steps: Vec<ScriptStep>, stdin: &Arc<Mutex<Option<ChildStdin
     Ok(())
 }
 
-/// Stamp a plugin-outgoing with `from: "engine"` (the reserved identity for
-/// the party on the other end of a plugin connection) and a fresh `ts`.
-///
-/// Exposed for unit tests; callers inside the harness use it via
-/// [`play_script`].
+/// Stamp with `from: "engine"` because this harness impersonates the engine on the plugin's stdio.
 pub(crate) fn stamp(out: PluginOutgoing) -> Envelope {
-    // This harness stamps the reserved sender identity because it impersonates
-    // the engine on the plugin’s stdio.
     Envelope {
         kind: out.kind,
         from: PluginName::engine(),
@@ -262,8 +238,6 @@ mod tests {
         let env = stamp(out);
         assert_eq!(env.from.as_str(), "engine");
         assert_eq!(env.kind, MessageKind::System);
-        // `ts` is current wall clock; round-trip through ISO-8601 to
-        // confirm the stamp is a valid Timestamp.
         let iso = env.ts.to_iso8601();
         let back = Timestamp::parse(&iso).expect("ts round-trips");
         assert_eq!(back, env.ts);

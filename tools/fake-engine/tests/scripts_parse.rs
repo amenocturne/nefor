@@ -1,10 +1,7 @@
 //! Smoke test: every shipped example script parses without error.
 //!
-//! The harness can't use the public script parser across crate boundaries
-//! without re-exporting, so this test lives next to the binary and
-//! re-parses via a duplicated tiny shim. To avoid duplication we just use
-//! the envelope/outgoing parsers directly, which is what the script
-//! parser ultimately delegates to.
+//! Validates shipped scripts with the protocol parsers directly so this test
+//! stays outside the binary crate.
 
 use std::path::Path;
 

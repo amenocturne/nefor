@@ -6,9 +6,9 @@
 //! <ts> <from> <type>: <summary>
 //! ```
 //!
-//! For system bodies, the summary names the kind plus the distinguishing
-//! field (name, code, reason…). For event bodies, the summary names the
-//! `kind` field if present, else `<opaque>`.
+//! For system bodies, the summary names the kind and key fields
+//! (protocol version, error code/message). For event bodies, the summary names
+//! the `kind` field if present, else `<opaque>`.
 
 use nefor_protocol::{Body, Envelope, MessageKind, SystemBody};
 
@@ -27,9 +27,7 @@ pub(crate) fn format_envelope(env: &Envelope) -> String {
     )
 }
 
-/// Format a raw (not-yet-parsed) line for the "couldn't parse" case. The
-/// harness still shows the line so developers can see what the plugin
-/// emitted.
+/// Keep the raw line visible on parse errors for debugging.
 pub(crate) fn format_unparseable(raw: &str, reason: &str) -> String {
     format!("<unparseable> {reason}: {raw}")
 }
@@ -38,9 +36,7 @@ fn summarize_body(body: &Body) -> String {
     match body {
         Body::System(sys) => summarize_system(sys),
         Body::Event(map) => {
-            // Event bodies are opaque — but in the nefor ecosystem the
-            // convention is to carry `kind` for dispatch. Surface it if
-            // present so developers see what's flowing.
+            // Surface the conventional `kind` field on opaque events when present.
             match map.get("kind") {
                 Some(serde_json::Value::String(k)) => format!("kind={k}"),
                 _ => String::from("<opaque>"),
