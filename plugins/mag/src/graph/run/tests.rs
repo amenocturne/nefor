@@ -910,6 +910,39 @@ fn kill_settles_the_opened_node_and_drops_its_routing_state() {
 }
 
 #[test]
+fn a_failure_without_a_failure_tag_fails_the_run() {
+    let mut h = harness(vec![
+        declaration("worker", json!({"input": "start.Kick"}), &[]),
+        declaration("dep", json!({"input": "mag.Unit"}), &[]),
+    ]);
+    h.behave("worker", |_, firing_id, _| {
+        vec![Done {
+            firing_id: Some(firing_id.to_owned()),
+            status: Status::Failed {
+                failure: None,
+                value: Some(json!({"error": "boom"})),
+            },
+            outputs: Vec::new(),
+        }]
+    });
+    let units = Received::default();
+    h.behave("dep", recording(&units));
+    h.spawn("d", "dep", &[]);
+    h.spawn("w", "worker", &[("mag.Unit", "d")]);
+    h.deliver("w", "test", json!({"kind": "start.Kick"}));
+    assert_eq!(
+        h.run_failures(),
+        [
+            json!({"kind": "mag.run_failed", "from": "w", "failure": "mag.Failed",
+            "error": "actor 'w' failed without naming its failure", "value": {"error": "boom"}})
+        ],
+        "the run fails instead of waiting on a failure nothing can route"
+    );
+    assert_eq!(units.borrow().len(), 0, "a failure is not a success");
+    assert_eq!(h.kinds_for("w").last().unwrap(), "mag.actor_idle");
+}
+
+#[test]
 fn routed_failures_route_and_unrouted_failures_fail_the_run() {
     let mut h = harness(vec![
         declaration("worker", json!({"input": "start.Kick"}), &[]),

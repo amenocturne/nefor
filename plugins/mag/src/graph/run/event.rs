@@ -57,7 +57,7 @@ pub(crate) trait WorkHost {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Status {
     Ok,
-    /// A failure without a `failure` tag routes nothing and fails nothing.
+    /// A failure without a `failure` tag fails the run.
     Failed {
         failure: Option<String>,
         value: Option<Value>,

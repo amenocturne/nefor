@@ -750,3 +750,54 @@ fn the_host_tags_each_done_with_the_firing_its_work_belongs_to() {
         .exec()
         .expect("attribution holds");
 }
+
+/// A done's status is exactly "ok" or "failed"; anything else is a host
+/// failure, not a success.
+#[test]
+fn only_an_exact_ok_status_counts_as_success() {
+    let bridge = bridge();
+    let lua = bridge.lua();
+    let done = |source: &str| {
+        let table: Table = lua.load(source).eval().unwrap();
+        done_from_lua(lua, &table)
+    };
+    assert_eq!(
+        done("return { firing_id = 'firing:1', status = 'ok' }")
+            .unwrap()
+            .status,
+        Status::Ok
+    );
+    assert_eq!(
+        done("return { firing_id = 'firing:1', status = 'failed' }")
+            .unwrap()
+            .status,
+        Status::Failed {
+            failure: None,
+            value: None
+        }
+    );
+    for source in [
+        "return { firing_id = 'firing:1', status = 'Ok' }",
+        "return { firing_id = 'firing:1', status = 'pending' }",
+        "return { firing_id = 'firing:1', status = 'idle' }",
+        "return { firing_id = 'firing:1' }",
+    ] {
+        assert!(done(source).is_err(), "{source}");
+    }
+
+    // Through the run: the mistyped done never routes and the run fails.
+    let (mut run, _emits) = run(&bridge);
+    let entry: Table = lua
+        .load(
+            "return { id = 'n', done = { firing_id = 'firing:1', status = 'okay', outputs = {} } }",
+        )
+        .eval()
+        .unwrap();
+    run.answers.raw_push(entry).unwrap();
+    let mut answers = Vec::new();
+    run.answers_of("n", &mut answers);
+    assert_eq!(answers, Vec::new(), "a mistyped done is not an answer");
+    assert!(run
+        .take_failure()
+        .is_some_and(|failure| failure.contains("unknown status")));
+}

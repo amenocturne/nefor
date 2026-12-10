@@ -840,7 +840,20 @@ impl<H: WorkHost> Routing<'_, H> {
                 });
                 Ok(())
             }
-            Status::Failed { failure: None, .. } => Ok(()),
+            // Nothing can route a failure without a tag; leaving it would
+            // strand the run.
+            Status::Failed {
+                failure: None,
+                value,
+            } => {
+                self.emit(RunEvent::RunFailed {
+                    from: id.to_owned(),
+                    failure: "mag.Failed".into(),
+                    error: format!("actor '{id}' failed without naming its failure"),
+                    value,
+                });
+                Ok(())
+            }
         }
     }
 }
