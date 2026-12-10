@@ -25,8 +25,7 @@ impl std::fmt::Display for AccessToken {
     }
 }
 
-/// Long-lived token used to mint new access tokens via
-/// `/oauth/token` (grant_type=refresh_token).
+/// Token exchanged for a fresh access token when the current one expires.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct RefreshToken(pub String);

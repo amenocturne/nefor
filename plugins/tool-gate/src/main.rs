@@ -254,12 +254,8 @@ struct ToolSpec {
     policy_descriptions: Option<Value>,
 }
 
-/// Pending forwarded invocation: maps the gate-minted inner id (used to
-/// address the underlying plugin) back to the provider's outer id (so when
-/// `tool.result` arrives we can rewrite the id, stamp the canonical invoked
-/// tool name, and broadcast it) plus the source plugin the call was forwarded
-/// to (so a `tool.cancel` for the outer id can be forwarded on to the same
-/// source under the inner id).
+/// Keep both IDs so the gate can route cancellation to the source and restore the caller’s ID on
+/// settlement.
 #[derive(Debug, Clone)]
 struct PendingForward {
     cancel_owner: Option<&'static str>,

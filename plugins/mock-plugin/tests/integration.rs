@@ -1,12 +1,4 @@
-//! Integration tests — spawn the mock-plugin binary, drive it over
-//! stdio, and assert its wire output.
-//!
-//! Each test writes a small Lua scenario to a temp file, launches the
-//! binary with `--script <file>`, walks the handshake, streams a few
-//! engine-authored lines, and reads back whatever the plugin emits.
-//!
-//! The target exercises only deterministic local process and protocol
-//! boundaries, so every test runs in an ordinary Cargo invocation.
+//! Drive the mock binary over stdio so the tests cover its actual wire output.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -480,10 +472,8 @@ async fn mock_provider_cancel_settles_request_without_terminal_result() {
     )
     .await;
 
-    // Reusing the id is the protocol-visible settlement probe. The new error
-    // request must be accepted; "already in flight" would prove cancellation
-    // left stale ownership behind. The cancelled request itself must not emit
-    // usage or a successful terminal result.
+    // Reuse the canceled ID to prove that cancellation released it, rather than merely silencing
+    // output.
     send_event(
         &mut stdin,
         serde_json::json!({

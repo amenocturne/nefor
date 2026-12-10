@@ -9,12 +9,7 @@ pub struct PkceCodes {
     pub code_challenge: String,
 }
 
-/// Build a PKCE verifier/challenge pair per RFC 7636 §4.
-///
-/// Verifier: 64 random bytes, base64url-encoded without padding (~86
-/// chars). Challenge (S256): base64url-no-pad of SHA-256 over the
-/// verifier *string bytes* — matching codex's wire behavior so the auth
-/// service accepts it identically.
+/// Build a PKCE verifier and S256 challenge as specified in RFC 7636.
 pub fn generate_pkce() -> PkceCodes {
     let mut bytes = [0u8; 64];
     rand::thread_rng().fill_bytes(&mut bytes);

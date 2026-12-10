@@ -29,10 +29,7 @@ use crate::tools::{process, process_exec, run_capability, shell_script, CAPABILI
 
 const CHANNEL_CAP: usize = 256;
 
-/// In-flight cancellable invocations, keyed by invoke id. Only process
-/// capabilities register here because they hold killable OS process groups; a
-/// `basic-tools.capability.cancel { id }` fires the matching sender, which trips the
-/// running task's cancel arm and kills the child's process group.
+/// Keep cancel handles only for invocations backed by a killable process group.
 type Cancels = Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>;
 
 /// NCP version this plugin speaks.
@@ -583,8 +580,7 @@ fn is_deadline_outcome(result: &Result<Value, ToolError>) -> bool {
     matches!(result, Err(ToolError::ProcessTimeout { .. } | ToolError::ProcessCancelled { .. }))
 }
 
-// Existing process deadlines/cancellation must not turn into indefinite queue
-// waits. A blocked live peer is a transport failure, not successful settlement.
+// A blocked live peer must not make an invocation wait beyond its deadline.
 async fn send_terminal(
     out: &mpsc::Sender<PluginOutgoing>, body: Map<String, Value>, urgent: bool,
 ) -> Result<(), TransportError> {

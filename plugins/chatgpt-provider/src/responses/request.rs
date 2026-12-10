@@ -88,25 +88,7 @@ pub enum Verbosity {
     High,
 }
 
-/// One conversation turn item. Tag is on `type` with snake_case values,
-/// matching codex's `protocol/src/models.rs::ResponseItem`. The
-/// minimal-but-useful set for v1:
-///
-///   - `message` — user/assistant text turns
-///   - `function_call` — model invoking a tool
-///   - `function_call_output` — result fed back to the model
-///   - `web_search_call` — legacy provider-native state preserved opaquely when replayed
-///   - `reasoning` — chain-of-thought (passed through verbatim across
-///     turns to preserve state on the subscription path)
-///   - `compaction` — native opaque compaction state returned by the
-///     Responses compaction endpoint
-///   - `compaction_summary` — server-provided compacted summary item;
-///     keep it native because the backend may evolve its exact fields
-///
-/// Keep this enum in sync with every Responses item that can appear in
-/// live stream output or compacted replacement history; unknown tags
-/// fail loudly because dropping model-context items would corrupt the
-/// next turn.
+/// A conversation item encoded with the Responses API’s `type` discriminator.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ResponseItem {

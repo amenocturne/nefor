@@ -102,9 +102,8 @@ impl ChatId {
         &self.0
     }
 
-    /// Stable id used by the legacy `<prefix>.prompt` path for the
-    /// implicit default chat. Per-prefix so two openai-provider spawns
-    /// (`ollama:default` vs `groq:default`) don't collide.
+    /// Namespace the implicit prompt chat by provider instance to avoid colliding default chat
+    /// IDs.
     pub fn default_for_prefix(prefix: &str) -> Self {
         // `prefix` carries the trailing dot already (e.g. `ollama.`); we
         // strip it so the chat id reads `ollama:default` rather than
@@ -295,10 +294,8 @@ pub enum ChatsError {
 /// request, then re-acquires to write the assistant message back.
 #[derive(Default)]
 pub struct Chats {
-    /// Default model used to seed new chats whose `chat.create` body
-    /// omitted a `model` field. None when the user hasn't set a model
-    /// (no `--model` arg, no per-chat override). The dispatcher errors
-    /// instead of guessing.
+    /// Use this model only when a new chat does not name one; reject the request if neither
+    /// supplies a model.
     default_model: Mutex<Option<String>>,
     inner: Mutex<HashMap<ChatId, ChatState>>,
     /// Models the upstream rejected with the "does not support tools"
@@ -330,9 +327,7 @@ impl Chats {
         self.default_model.lock().await.clone()
     }
 
-    /// Update the default model used to seed *future* chats. Existing
-    /// chats keep whatever model they were created with (per-chat
-    /// model.set is via `set_chat_model`).
+    /// Set the model for future chats without changing existing conversations.
     pub async fn set_default_model(&self, model: String) {
         *self.default_model.lock().await = Some(model);
     }

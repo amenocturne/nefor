@@ -1498,8 +1498,6 @@ async fn reactive_fallback_retries_without_tools_after_signature_400() {
     )
     .await;
 
-    // Assert the dedicated variant — exactly what main.rs's turn-loop
-    // pattern-matches on.
     match first {
         Err(StreamError::ToolsUnsupported { body }) => {
             assert!(body.contains("does not support tools"));

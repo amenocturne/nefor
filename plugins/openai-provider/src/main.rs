@@ -1479,7 +1479,6 @@ fn spawn_turn(
             let mut total_completion_tokens: u64 = 0;
             let mut observed_usage = false;
 
-            // Outcome used to emit `stream.end`.
             let mut final_text = String::new();
             let mut final_finish_reason: Option<String> = None;
             let mut final_tool_calls: Vec<ToolCall> = Vec::new();

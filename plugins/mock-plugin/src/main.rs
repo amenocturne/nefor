@@ -1,9 +1,4 @@
-//! mock-plugin — Lua-scriptable NCP peer plugin.
-//!
-//! A test/dev plugin that speaks the [current NCP behavior](../../../docs/protocol.md)
-//! over stdio and drives its behaviour from a user-supplied Lua script.
-//! Useful for exercising the engine and other plugins without having to
-//! ship real functionality.
+//! Script an NCP peer in Lua so tests can drive real stdio exchanges without a live provider.
 
 mod error;
 mod lua_host;

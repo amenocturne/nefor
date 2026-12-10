@@ -1121,7 +1121,6 @@ mod prepared_write_wire {
             .await;
         backend.ingress_barrier().await;
         release.send(()).unwrap();
-        // Observe the next prepare: the earlier completion must have been dropped.
         assert!(backend.prepare(cwd, "later", args.clone()).await["output"].is_object());
         assert!(backend.prepare(cwd, "late", args).await["output"].is_object());
         assert!(!cwd.join("leaf").exists());

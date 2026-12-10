@@ -1,11 +1,4 @@
-// `read_image` — read image bytes for vision-capable providers.
-//
-// The tool loads and classifies bytes. It does not OCR or caption;
-// interpretation belongs to the model layer. Oversized images are
-// downscaled/re-encoded so clipboard screenshots don't bounce off model
-// payload limits. Providers that cannot send image parts must turn the
-// structured media result into an explicit user-visible error before
-// the next model turn.
+// Image reads prepare bytes for the model; interpretation belongs to the provider and model.
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
