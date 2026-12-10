@@ -6,13 +6,14 @@ local switch = require("frontend.switch")
 local M = {}
 
 function M.install(options)
-  local connection
+  local connection, stop_display
   local begin_switch = switch.install {
     on_flushed = options.on_flushed,
     new_id = options.new_id,
     publish = options.publish,
     handoff = function(request, accepted)
       options.retire()
+      stop_display()
       connection.handoff(request, accepted)
     end,
     check_resume = options.check_resume,
@@ -20,10 +21,11 @@ function M.install(options)
     failed = options.failed,
     shutdown = options.shutdown,
   }
-  actor.install {
+  stop_display = actor.install {
     fold = options.fold,
     display = options.display,
-    inputs = options.inputs,
+    model = options.model,
+    open_link = options.open_link,
     publish = options.publish,
     switch = function(request)
       local admitted, disposition = options.admit_switch(request)

@@ -4,8 +4,8 @@ package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .
 local payloads = {}
 nefor = { json = { decode = function(payload) return assert(payloads[tonumber(payload)], payload) end } }
 tui = { now_ms = function() return 0 end }
-package.preload['nefor-tui'] = function()
-  return { widget = {}, util = assert(loadfile(root .. '/plugins/nefor-tui/lua/util.lua'))() }
+package.preload['libs.tui'] = function()
+  return { widget = {}, util = require('libs.tui.util') }
 end
 local manager = require('libs.conversation-manager')
 local conversation = require('nefor.conversation_protocol')
@@ -104,9 +104,7 @@ local function restore(mode, omit_block)
       admitted = admitted + 1; return state, {}
     end }),
   } }, slash)
-  local frames = {}
-  local send = assert(prepare(rows, frame('sessions', start), frame('sessions', done), nil, function(value) return value end))
-  assert(send(function(value) frames[#frames + 1] = value; return true end))
+  local frames = assert(prepare(rows, frame('sessions', start), frame('sessions', done)))
   local state = { entries = {}, runs = {}, usage = {}, input_value = '' }
   for index, value in ipairs(frames) do
     local msg = { _event_source = value.from }

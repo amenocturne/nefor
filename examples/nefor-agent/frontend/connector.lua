@@ -25,18 +25,15 @@ function M.open(channel, receive, failed, lost)
       receive(frame)
     end
   end, function(reason) (lost or failed)("TUI connection closed: " .. reason) end)
-  local function send_prepared(line)
-    local accepted, err = enqueue(line)
-    if not accepted then return nil, "Cannot send to the TUI connector: " .. tostring(err) end
-    return true
-  end
   local function send(frame)
     local line, err = M.prepare(frame)
     if not line then return nil, err end
-    return send_prepared(line)
+    local accepted, failure = enqueue(line)
+    if not accepted then return nil, "Cannot send to the TUI connector: " .. tostring(failure) end
+    return true
   end
   return {
-    send = send, send_prepared = send_prepared,
+    send = send,
     handoff = function(request, accepted)
       accept_handoff = accepted
       local sent, err = send({ next_session = request })

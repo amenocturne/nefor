@@ -34,7 +34,7 @@ function M.new(options)
   end
   local imported_count, deferred = 0, {}
   local prepared
-  local opening, active, stopped, retiring, flush, closed, send_private, terminal_failure, rejected_startup
+  local opening, active, stopped, retiring, flush, closed, deliver_local, terminal_failure, rejected_startup
 
   local terminal_receipt
   local function retire_terminal_receipt()
@@ -65,11 +65,11 @@ function M.new(options)
     close(1, terminal_failure)
   end
 
-  local function report_replacement_failure(body, send)
+  local function report_replacement_failure(body, project)
     imported_count, prepared, opening, deferred, stopped = 0, nil, nil, {}, true
     terminal_failure = "Session switch failed: " .. body.message
     failed(terminal_failure)
-    local ok, err = send { type = "event", from = "frontend", ts = nefor.engine.now(), body = {
+    local ok, err = project { from = "frontend", body = {
       kind = outcomes.replacement_failed, producer_id = producer, request_id = body.request_id,
       operation = body.operation, session_id = body.session_id, message = body.message,
     } }
@@ -95,7 +95,7 @@ function M.new(options)
     deferred = {}
   end
 
-  local function await_terminal_projection(identity, ts, send)
+  local function await_terminal_projection(identity, project)
     if not options.when_terminal_projection_ready then return end
     local pending = {}
     terminal_receipt = pending
@@ -105,13 +105,13 @@ function M.new(options)
       if #rows == 0 then return end
       local receipt = restore.identity(identity)
       receipt.kind, receipt.runs = restore.terminal_mag, rows
-      local sent, failure = send { type = "event", from = "frontend", ts = ts, body = receipt }
+      local sent, failure = project { from = "frontend", body = receipt }
       if not sent then failed(failure) end
     end)
   end
 
-  local function fold(deliver, send, send_prepared)
-    send_private = send
+  local function fold(deliver, project, batch)
+    deliver_local = project
     nefor.bus.on_fold(function(entry)
       if closed or retiring or flush then return end
       if entry.historical then
@@ -142,9 +142,9 @@ function M.new(options)
         end
       elseif kind == session.resume_ended.kind then
         if control ~= kind or not opening or not replay.retires_opening(opening.body, body) then return end
-        local ok, err, reported
+        local ok, err
         if prepared and body.replayed == imported_count and body.replayed == prepared.count then
-          ok, err, reported = prepared.send(send_prepared, send)
+          ok, err = batch(prepared.events)
         else
           err = "resume_done does not cover the prepared and imported prefix"
         end
@@ -153,11 +153,11 @@ function M.new(options)
         if not ok then
           deferred, stopped = {}, true
           failed(err)
-          if not reported then close(1, err) end
+          close(1, err)
           return
         end
-        -- Transport can finish before the owner has folded this completion.
-        await_terminal_projection(restore.identity(identity), msg.decoded.ts, send)
+        -- The terminal-run owner may not have folded this completion yet.
+        await_terminal_projection(restore.identity(identity), project)
         ready(identity, deliver)
       elseif kind == session.session_end.kind then
         local current = active or (opening and opening.body)
@@ -182,14 +182,14 @@ function M.new(options)
           imported_count, prepared, opening, deferred, stopped = 0, nil, nil, {}, true
           rejected_startup = { session_id = body.session_id, producer_id = producer,
             request_id = body.request_id, resume_id = body.resume_id }
-          local ok, err = send { type = "event", from = "frontend", ts = nefor.engine.now(), body = {
+          local ok, err = project { from = "frontend", body = {
             kind = outcomes.startup_rejected, attempt = rejected_startup, operation = body.operation,
             message = body.message,
           } }
           if not ok then close(1, tostring(err)) end
         elseif replacement then
           -- A runtime reconstruction failure is not an unopened rejection.
-          report_replacement_failure(body, send)
+          report_replacement_failure(body, project)
         else
           imported_count, prepared, opening, deferred, stopped = 0, nil, nil, {}, true
         end
@@ -198,7 +198,7 @@ function M.new(options)
         if inspector and active and replay.original_broadcast_step(entry) then
           local wire = inspector.take_reply { from = from, body = body, original_broadcast_step = true }
           if wire then
-            local ok, err = send(decode_owned(wire))
+            local ok, err = project(decode_owned(wire))
             if not ok then failed(err) end
           end
         end
@@ -237,7 +237,8 @@ function M.new(options)
 
   local frontend_options = {
     channel = assert(options.channel),
-    fold = fold, display = projections, inputs = routes.inputs,
+    fold = fold, display = projections,
+    model = assert(options.model), open_link = options.open_link,
     new_id = envelope.uuid_lite,
     on_flushed = function(receive)
       nefor.bus.on_event(session.flush_done.kind, function(entry)
@@ -269,7 +270,7 @@ function M.new(options)
       if id ~= nil then return api.check_import(id, validate_import) end
     end,
     reject = function(request, failure)
-      local ok, err = send_private { type = "event", from = "frontend", ts = nefor.engine.now(), body = {
+      local ok, err = deliver_local { from = "frontend", body = {
         kind = outcomes.preflight_rejected, operation = "resume", producer_id = producer,
         request_id = request.request_id, session_id = request.resume, message = failure,
       } }
@@ -322,9 +323,9 @@ function M.new(options)
   }
   local function prepare_import(rows, opening_envelope, done_envelope, json_null)
     assert(replay.same_opening(expected, opening_envelope.body), "unexpected private startup identity")
-    local send, err = cold_open.prepare(rows, opening_envelope, done_envelope, json_null)
-    if not send then error(err, 0) end
-    prepared = { count = #rows, send = send }
+    local events, err = cold_open.prepare(rows, opening_envelope, done_envelope, json_null)
+    if not events then error(err, 0) end
+    prepared = { count = #rows, events = events }
   end
   return {
     prepare_import = prepare_import,

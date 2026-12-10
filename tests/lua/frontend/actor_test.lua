@@ -3,47 +3,79 @@ package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .
 local events = {
   ignored = { kind = 'not_for_display' },
   historical = { kind = 'shown', text = 'restored' },
-  live = { kind = 'shown', text = 'live' },
+  live = { kind = 'shown', text = 'Hello' },
+  next = { kind = 'shown', text = 'Hello world' },
+  last = { kind = 'shown', text = 'Hello world!' },
 }
 package.loaded['core.json_decode'] = { owned = function(payload)
   return { type = 'event', from = 'conversation', ts = '2026-12-02T00:00:00Z', body = events[payload] }
 end }
 local actor = require('frontend.actor')
 local ingress, fold
-local sent, published, switches = {}, {}, {}
-local quit = false
+local sent, published, lifecycle = {}, {}, {}
 actor.install {
   connect = function(receive)
     ingress = receive
-    return { send = function(frame) sent[#sent + 1] = frame; return true end }
+    return { send = function(frame)
+      assert(frame.type == nil and frame.body == nil, 'bus frames must not cross the socket')
+      if frame.kind == 'close' then assert(lifecycle[#lifecycle] == 'interrupt') end
+      sent[#sent + 1] = frame
+      return true
+    end }
   end,
   fold = function(receive) fold = receive end,
   display = { shown = function(body, entry)
-    return { kind = 'shown', text = body.text, historical = entry.historical }
+    assert(not entry.historical)
+    return body
   end },
-  inputs = { submit = function(input) return { kind = 'chat.input.submit', text = input.text } end },
-  publish = function(body) published[#published + 1] = body end,
-  quit = function()
-    assert(#published == 1 and published[1].kind == 'chat.input.submit')
-    quit = true
+  model = {
+    initial_state = { text = '', draft = '' },
+    update = function(model, message, is_input)
+      if not is_input and message.kind == 'shown' then
+        assert(message._event_source == 'conversation')
+        return { text = message.text, draft = model.draft }, {}
+      elseif is_input and message.kind == 'input.change' then
+        assert(message.target_key == 'prompt')
+        return { text = model.text, draft = message.value }, {}
+      elseif is_input and message.kind == 'input.submit' then
+        return model, { { kind = 'send_to', body = { kind = 'chat.input.submit', text = message.value } } }
+      elseif is_input and message.kind == 'key.ctrl_d' then
+        return model, { { kind = 'send_to', body = { kind = 'interrupt' } }, { kind = 'exit' } }
+      end
+      return model, {}
+    end,
+    view = function(model)
+      return { kind = 'column', children = {
+        { kind = 'markdown', key = 'answer', source = model.text },
+        { kind = 'text_input', key = 'prompt', value = model.draft },
+      } }
+    end,
+  },
+  publish = function(body)
+    lifecycle[#lifecycle + 1] = body.kind
+    published[#published + 1] = body
   end,
-  switch = function(request) switches[#switches + 1] = request end,
+  quit = function() lifecycle[#lifecycle + 1] = 'flush' end,
 }
-fold({ payload = 'ignored' })
-fold({ payload = 'historical', historical = true })
-fold({ payload = 'live' })
-assert(#sent == 1 and sent[1].body.text == "live" and not sent[1].body.historical)
-for _, frame in ipairs(sent) do
-  assert(frame.type == 'event' and frame.from == 'conversation' and frame.ts == '2026-12-02T00:00:00Z')
-end
+assert(#sent == 1 and sent[1].kind == 'view')
+fold { payload = 'ignored' }
+fold { payload = 'historical', historical = true }
+fold { payload = 'live' }
+fold { payload = 'next' }
+fold { payload = 'last' }
+assert(#sent == 4 and sent[2].kind == 'append' and sent[2].text == 'Hello')
+assert(sent[3].kind == 'append' and sent[3].key == 'answer' and sent[3].text == ' world')
+assert(sent[4].kind == 'append' and sent[4].key == 'answer' and sent[4].text == '!')
 assert(#published == 0)
-ingress({ input = { kind = 'submit', text = 'ordinary input' } })
+ingress { input = { kind = 'input.change', target_key = 'prompt', value = 'ordinary input' } }
+assert(#sent == 5 and sent[5].kind == 'view' and sent[5].root.children[2].value == 'ordinary input')
+assert(sent[5].root.children[1].source == 'Hello world!' and #published == 0)
+ingress { input = { kind = 'input.submit', target_key = 'prompt', value = 'ordinary input' } }
 assert(#published == 1 and published[1].kind == 'chat.input.submit' and published[1].text == 'ordinary input')
-ingress({ next_session = { permission_mode = 'auto' } })
-ingress({ next_session = { resume = 'chosen', permission_mode = 'yolo' } })
-assert(#published == 1 and #switches == 2 and not switches[1].resume and switches[2].resume == 'chosen')
-assert(switches[1].permission_mode == 'auto' and switches[2].permission_mode == 'yolo')
-ingress({ frontend_quit = true })
-assert(quit and #published == 1 and #switches == 2)
-fold({ payload = 'live' })
-assert(#sent == 1)
+ingress { input = { kind = 'key.ctrl_d', mods = { 'ctrl' } } }
+assert(#sent == 6 and sent[6].kind == 'close')
+ingress { input = { kind = 'input.submit', value = 'too late' } }
+ingress { frontend_quit = true }
+assert(table.concat(lifecycle, ',') == 'chat.input.submit,interrupt,flush')
+fold { payload = 'live' }
+assert(#sent == 6)

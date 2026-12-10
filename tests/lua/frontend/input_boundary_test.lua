@@ -1,32 +1,23 @@
 local root = assert(arg[1])
-local spec, persisted
-local getenv = os.getenv
-local function fixture_getenv(key)
-  if key == 'NEFOR_DEV_DIR' then return root end
-  return nil
-end
+package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
 nefor = { json = {}, engine = {} }
-tui = {
-  _private_channel = true,
-  start = function(value) spec = value end,
-  emit = function() end,
-  now_ms = function() return 100 end,
-  scroll_into_view = function() end,
-}
-os.getenv = fixture_getenv
-assert(loadfile(root .. '/examples/nefor-agent/chat/init.lua'))()
-os.getenv = getenv
-require('libs.chat.history').persist = function() persisted = persisted + 1 end
+tui = { now_ms = function() return 100 end, scroll_into_view = function() end, scroll_to = function() end }
+local init = require('chat.init')
+local history = require('libs.chat.history')
+local persisted
+history.load = function() return {} end
+history.persist = function() persisted = persisted + 1 end
 local session = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local outcomes = require('chat.switch_contract')
 
 local function fixture()
+  local spec = init.new { local_options = {} }
   local state = spec.initial_state
   persisted = 0
   local function step(message)
     local effects
-    state, effects = spec.update(message, state)
+    state, effects = spec.update(state, message)
     return effects, state
   end
   local function submit(text)
@@ -141,9 +132,6 @@ end
 
 if not arg[2] or arg[2] == 'replacement-failed' then
   for _, operation in ipairs { 'new', 'resume' } do
-    os.getenv = fixture_getenv
-    assert(loadfile(root .. '/examples/nefor-agent/chat/init.lua'))()
-    os.getenv = getenv
     local step, submit, deliver = fixture()
     start(deliver)
     local handoff = assert(submit(operation == 'new' and '/new' or '/resume saved')[1].body.next_session)
@@ -177,9 +165,6 @@ if not arg[2] or arg[2] == 'replacement-failed' then
 end
 
 if not arg[2] or arg[2] == 'replacement-stopped' then
-  os.getenv = fixture_getenv
-  assert(loadfile(root .. '/examples/nefor-agent/chat/init.lua'))()
-  os.getenv = getenv
   local step, submit, deliver = fixture()
   start(deliver)
   local handoff = assert(submit('/new')[1].body.next_session)
@@ -190,4 +175,33 @@ if not arg[2] or arg[2] == 'replacement-stopped' then
   assert(#start(deliver, { session_id = 'next', producer_id = 'p2', request_id = handoff.request_id }) == 0)
   local _, state = step { kind = 'input.submit', value = 'must never submit' }
   assert(state.session_producer_id == 'p1' and persisted == 0 and not state.pending)
+end
+
+if not arg[2] or arg[2] == 'view' then
+  nefor.engine.now = function() return '2026-12-09T12:00:00.100Z' end
+  nefor.json.mark_array = function(value) return value end
+  local model = require('frontend.model').new { local_options = {} }
+  local original_tui = tui
+  local state = model.initial_state
+  state = model.update(state, { kind = 'resize', width = 100, height = 30 }, true)
+  local opened = session.session_start { session_id = 'first', producer_id = 'recorder' }
+  opened._event_source = 'sessions'
+  state = model.update(state, opened)
+  state = model.update(state, { kind = 'input.change', target_key = 'input', value = 'ordinary draft' }, true)
+  local function find_input(widget)
+    if widget.kind == 'text_input' and widget.key == 'input' then return widget end
+    if widget.child then return find_input(widget.child) end
+    for _, child in ipairs(widget.children or {}) do
+      local found = find_input(child)
+      if found then return found end
+    end
+  end
+  assert(find_input(model.view(state)).value == 'ordinary draft')
+  local effects
+  persisted = 0
+  state, effects = model.update(state, { kind = 'input.submit', target_key = 'input', value = 'ordinary draft' }, true)
+  assert(find_input(model.view(state)).value == '')
+  assert(persisted == 1 and effects[1].command.kind == 'scroll_into_view'
+    and effects[2].body.kind == chat.submitted.kind and effects[2].body.text == 'ordinary draft')
+  assert(tui == original_tui, 'one model call must not change another call’s bindings')
 end

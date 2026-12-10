@@ -1064,7 +1064,20 @@ if resume_id then
 end
 local frontend
 if tui_channel then
+  local opening_id = startup.session_id
+  local opening = startup_request_id and {
+    operation = opening_id and "resume" or "new", session_id = opening_id, request_id = startup_request_id,
+  } or nil
   frontend = require("frontend.example_agent").new {
+    model = require("frontend.model").new(cfg, opening),
+    open_link = function(url)
+      if not url:match("^https?://") then return end
+      local ok, err = pcall(nefor.process.spawn, {
+        cmd = "/bin/sh", args = { "-c", 'if [ "$(uname -s)" = Darwin ]; then exec open "$1"; else exec xdg-open "$1"; fi', "open-link", url },
+        on_stderr = nefor.log.error,
+      })
+      if not ok then nefor.log.error(tostring(err)) end
+    end,
     channel = tui_channel, sessions = sessions,
     provider_peers = provider_peers, tool_gate = tool_settings.gate, inspector = inspector_transport,
     validate_import = conversation_manager.validate_import,

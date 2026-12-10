@@ -2,7 +2,7 @@ local root = assert(arg[1])
 package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
 
 -- Exercise the stock frontend adapter in process, substituting only the
--- native I/O and JSON. Provider request admission is tested separately.
+-- frontend model, native I/O and JSON. Provider admission is tested separately.
 local frames, private = {}, {}
 local function encode(body)
   frames[#frames + 1] = body
@@ -21,7 +21,7 @@ nefor = {
   process = { connect_unix_lines = function(channel)
     assert(channel == 'channel')
     return function(line)
-      private[#private + 1] = decode(line:sub(1, -2)); return true
+      assert(decode(line:sub(1, -2)).kind == 'view'); return true
     end
   end },
 }
@@ -47,7 +47,7 @@ local opening = env(session.session_start { session_id = 's', producer_id = 'rec
 opening.session_control = opening.body.kind
 
 local function check(frame, phase)
-  assert(frame.from == 'mock-provider' and frame.ts == 'stamp' and frame.type == 'event')
+  assert(frame.from == 'mock-provider')
   local expected = { kind = chat.toast.kind, id = phase, request_id = phase, provider = 'mock-provider',
     text = 'safe ' .. phase, level = 'warn', ttl_ms = 1525 }
   for k, v in pairs(expected) do assert(frame.body[k] == v, k) end
@@ -63,7 +63,7 @@ end
 local display_limit = (1 << 53) - 1
 local edge = assert(notices.toast(report('round', { delay_ms = display_limit - 1500 }).body))
 assert(edge.ttl_ms == display_limit)
-local widget = assert(loadfile(root .. '/plugins/nefor-tui/lua/widget/toast.lua'))()
+local widget = require('libs.tui.widget.toast')
 local clock = 42000
 local entry = { started_at_ms = clock, ttl_ms = edge.ttl_ms }
 assert(not widget.is_expired(entry, clock))
@@ -71,8 +71,18 @@ assert(widget.is_expired(entry, clock + display_limit))
 local wrong_source = report('round'); wrong_source.from = 'another'
 
 -- Private delivery shares live admission, keeps deferred neighbor order, and
--- never hands the retry report (or its diagnostics) to the connector.
+-- never hands the retry report (or its diagnostics) to the model.
 local frontend = require('frontend.example_agent').new {
+  model = {
+    initial_state = false,
+    view = function() return { kind = 'text', content = '' } end,
+    update = function(state, message)
+      local from = message._event_source
+      message._event_source = nil
+      private[#private + 1] = { from = from, body = message }
+      return state, {}
+    end,
+  },
   channel = 'channel', provider_peers = providers, tool_gate = 'gate',
   validate_import = error, shutdown = error,
   sessions = { producer_id = function() return 'recorder' end, current_id = function() return 's' end },

@@ -13,16 +13,8 @@ local loop = require("nefor.agentic_loop_protocol")
 local replay = require("libs.sessions.replay")
 local retry_notice = require("frontend.retry_notice")
 
-local M = { inputs = {} }
+local M = {}
 local function identity(body) return body end
-for _, kind in ipairs {
-  chat.surface_ready, chat.submitted, chat.interrupt_all, chat.nudged,
-  chat.cancel_requested, chat.workflows_terminate_requested, chat.compaction_requested,
-  chat.model_list_requested, chat.login_requested, chat.logout_requested,
-  session.model_selected, session.reasoning_selected, approval.permission_decided,
-  tool.set_mode, conversation.usage_query, conversation.rewind_request,
-  conversation.tool_result_request, graph.kill_run,
-} do M.inputs[kind.kind] = identity end
 
 function M.live_routes(providers, gate)
   local sources, display = {}, {

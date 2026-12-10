@@ -6,7 +6,7 @@ package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .
 local payloads = {}
 nefor = { json = { decode = function(payload) return assert(payloads[payload], payload) end } }
 tui = { now_ms = function() return 0 end }
-package.preload['nefor-tui'] = function()
+package.preload['libs.tui'] = function()
   local nil_sentinel = {}
   return { widget = {}, util = { NIL = nil_sentinel, shallow_merge = function(base, patch)
     local out = {}
@@ -129,15 +129,8 @@ io.open, io.input, io.lines, io.read, io.popen = no_artifact_read, no_artifact_r
 nefor.fs = setmetatable({}, { __index = function() return no_artifact_read end })
 
 local function collect(frame_rows, open_env, done_env)
-  local frames = {}
-  local send, err = cold_open.prepare(frame_rows, open_env, done_env, nil, function(frame) return frame end)
-  if not send then return frames, nil, err end
-  local ok
-  ok, err = send(function(frame)
-    frames[#frames + 1] = frame
-    return true
-  end)
-  return frames, ok, err
+  local frames, err = cold_open.prepare(frame_rows, open_env, done_env)
+  return frames or {}, frames ~= nil, err
 end
 local empty_done = lifecycle(sessions.resume_ended, 'fresh')
 empty_done.body.replayed = 0
@@ -150,9 +143,11 @@ assert(not covered and #mismatch == 0)
 
 local frames, full_sent = collect(rows, opening, done)
 assert(full_sent and #frames == count + 4)
-assert(frames[1].body == opening.body and frames[1].ts == 'fresh')
+assert(frames[1].from == 'sessions' and frames[1].body.kind == sessions.session_start.kind
+  and frames[1].body.request_id == opening.body.request_id)
 local completion = frames[#frames]
-assert(completion.from == done.from and completion.ts == done.ts and completion.body == done.body)
+assert(completion.from == done.from and completion.body.kind == sessions.resume_ended.kind
+  and completion.body.request_id == done.body.request_id and completion.body.replayed == #rows)
 local initial = { entries = {}, runs = {}, usage = {}, input_value = '' }
 local state = initial
 local function apply(body, source)
@@ -180,7 +175,7 @@ assert(next(state.runs) == nil and not state.completed_resume_id)
 update, state = good_update, initial
 local admitted = 0
 for index, frame in ipairs(frames) do
-  assert(frame.type == 'event')
+  assert(frame.type == nil and frame.ts == nil, 'the staged projection is local data')
   if index > 1 then
     assert(state.replay_mode and state.resume_opening and #state.entries == 0)
     assert(next(state.conversation_projection.facts.conversations) == nil)
@@ -299,14 +294,13 @@ assert(#state.entries == 4)
 apply(notice('live', 'live-run', 'New live text'), 'engine')
 assert(#state.entries == 5 and state.entries[5].kind == 'agents_md' and state.entries[5].text == 'New live text')
 
--- Compose the real engine-side frontend and TUI-side controller. Queue all
--- connector writes, but pause delivery just before the completion frame:
--- the sender can be active while the receiver still has no committed view.
+-- Drive the actual session frontend with generic input and a reducer-backed
+-- view. Historical work is reduced locally, not relayed to the terminal.
 do
   local original_encode, original_scroll = nefor.json.encode, tui.scroll_into_view
-  local queued, published, history_writes = {}, {}, {}
-  local fold, ingress, next_payload
-  next_payload = 0
+  local displayed, published, history_writes = {}, {}, {}
+  local fold, ingress, screen
+  local next_payload = 0
   local function encode(frame)
     next_payload = next_payload + 1
     local key = 'wire-' .. next_payload
@@ -317,7 +311,6 @@ do
   nefor.engine = {
     now = function() return 'now' end,
     check_frame = function() return true end,
-    check_ncp_envelope = function() return true end,
     send = function(payload, target)
       published[#published + 1] = { envelope = nefor.json.decode(payload), target = target }
     end,
@@ -329,32 +322,12 @@ do
     ingress = receive
     return function(line)
       assert(line:sub(-1) == string.char(10))
-      queued[#queued + 1] = line:sub(1, -2)
+      local frame = nefor.json.decode(line:sub(1, -2))
+      assert(frame.kind == 'view' or frame.kind == 'append')
+      displayed[#displayed + 1] = frame
       return true
     end
   end }
-  local engine_frontend = require('frontend.example_agent').new {
-    channel = 'fixture-channel',
-    tool_gate = 'fixture-gate', provider_peers = {}, expected_opening = opening.body,
-    validate_import = error, shutdown = error,
-    sessions = {
-      producer_id = function() return opening.body.producer_id end,
-      current_id = function() return opening.body.session_id end,
-    },
-  }
-  assert(not ingress, 'construction must not connect the frontend')
-  local prepare_error = engine_frontend.prepare_import(rows, opening, done)
-  assert(not ingress, 'preparing the saved projection must not connect the frontend')
-  engine_frontend.start()
-  assert(prepare_error == nil, prepare_error)
-  for _, row in ipairs(rows) do fold(row) end
-  fold({ origin = 'step', payload = encode(opening) })
-  ingress(encode({ input = chat.submitted { text = 'too early at engine' } }))
-  assert(#published == 0 and #queued == 0, 'engine must not admit input before its opening commits')
-  fold({ origin = 'step', payload = encode(done) })
-  assert(#queued == #frames, 'connector must have accepted the prepared projection and completion')
-  assert(nefor.json.decode(queued[#queued]).body.kind == sessions.resume_ended.kind)
-
   local slash = require('chat.slash')
   local history = require('libs.chat.history')
   local original_persist = history.persist
@@ -365,58 +338,75 @@ do
       ['input.submit'] = require('chat.commands').build(slash, {}),
     }) },
   }, slash)
-  local screen = { entries = {}, runs = {}, usage = {}, input_value = '', prompt_history = {} }
-  local function receive(payload)
-    local frame = nefor.json.decode(payload)
-    local msg = { _event_source = frame.from }
-    for key, value in pairs(frame.body) do msg[key] = value end
-    local effects
-    screen, effects = reduce(msg, screen)
-    assert(#effects == 0, 'restore must not emit ordinary input')
+  local engine_frontend = require('frontend.example_agent').new {
+    model = {
+      initial_state = { entries = {}, runs = {}, usage = {}, input_value = '', prompt_history = {} },
+      view = function(model)
+        local children = {}
+        for i, entry in ipairs(model.entries) do
+          children[i] = { kind = 'text', content = entry.text or entry.display_summary or entry.kind }
+        end
+        return { kind = 'column', children = children }
+      end,
+      update = function(model, input, is_input)
+        if is_input and input.kind ~= 'input.submit' then return model, {} end
+        local effects
+        screen, effects = reduce(input, model)
+        if not is_input then assert(#effects == 0, 'restore must not emit ordinary input') end
+        return screen, effects
+      end,
+    },
+    channel = 'fixture-channel',
+    tool_gate = 'fixture-gate', provider_peers = {}, expected_opening = opening.body,
+    validate_import = error, shutdown = error,
+    sessions = {
+      producer_id = function() return opening.body.producer_id end,
+      current_id = function() return opening.body.session_id end,
+    },
+  }
+  assert(not ingress, 'construction must not connect the frontend')
+  engine_frontend.prepare_import(rows, opening, done)
+  assert(not ingress, 'preparing the saved projection must not connect the frontend')
+  engine_frontend.start()
+  local function submit(text)
+    ingress(encode { input = { kind = 'input.submit', target_key = 'prompt', value = text } })
   end
-  for i = 1, #queued - 1 do receive(queued[i]) end
-  assert(screen.resume_opening and #screen.entries == 0, 'partial history must not be visible')
-  local before = screen
-  local effects
-  screen, effects = reduce({ kind = 'input.submit', value = 'too early at TUI' }, screen)
-  assert(screen == before and #effects == 0 and #history_writes == 0 and #published == 0,
-    'Enter before reducer adoption must not persist, echo optimistically, or submit')
-  receive(queued[#queued])
-  assert(not screen.resume_opening and screen.entries[1].text == 'real prompt'
-    and screen.entries[2].text == 'real answer', 'selected transcript must commit before new input')
-  screen, effects = reduce({ kind = 'input.submit', value = 'fresh after restore' }, screen)
-  assert(#effects == 1 and effects[1].kind == 'send_to' and effects[1].target == 'engine')
+  for _, row in ipairs(rows) do fold(row) end
+  fold({ origin = 'step', payload = encode(opening) })
+  submit('too early at engine')
+  assert(#published == 0 and #displayed == 1 and #history_writes == 0 and #screen.entries == 0)
+  fold({ origin = 'step', payload = encode(done) })
+  assert(#displayed == 2 and displayed[2].kind == 'view', 'only the completed projection may be drawn')
+  assert(not screen.resume_opening and displayed[2].root.children[1].content == 'real prompt'
+    and displayed[2].root.children[2].content == 'real answer', 'selected transcript must commit before new input')
+  submit('fresh after restore')
   assert(#history_writes == 1 and history_writes[1][1] == 'fresh after restore')
-  ingress(encode({ input = effects[1].body }))
   assert(#published == 1 and published[1].target == nil)
   local submitted = published[1].envelope
   assert(submitted.from == 'nefor-tui' and submitted.body.kind == chat.submitted.kind
     and submitted.body.text == 'fresh after restore' and submitted.body.submission_id ~= nil)
 
-  -- The loop's refusal of a /compact reaches the private TUI live, settles
-  -- the entry it names, and a saved copy is never forwarded.
-  screen, effects = reduce({ kind = 'input.submit', value = '/compact' }, screen)
-  local compact = effects[1].body
-  assert(#effects == 1 and compact.kind == chat.compaction_requested.kind and compact.submission_id)
+  submit('/compact')
+  local compact = published[2].envelope.body
+  assert(#published == 2 and compact.kind == chat.compaction_requested.kind and compact.submission_id)
   local pending_entry = screen.entries[#screen.entries]
   assert(pending_entry.kind == 'compaction' and pending_entry.status == 'pending'
     and pending_entry.submission_id == compact.submission_id)
   local refusal = envelope('engine', chat.compaction_failed {
     submission_id = compact.submission_id, trigger = 'manual', message = 'nothing to compact' })
-  local forwarded = #queued
+  local before_refusal = #displayed
   fold({ origin = 'step', target = 'nefor-tui', payload = encode(refusal), historical = true })
   fold({ origin = 'step', target = 'nefor-tui', payload = encode(envelope('mag', refusal.body)) })
-  assert(#queued == forwarded, 'saved or foreign refusals are not forwarded')
+  assert(#displayed == before_refusal and screen.entries[#screen.entries].status == 'pending')
   fold({ origin = 'step', target = 'nefor-tui', payload = encode(refusal) })
-  assert(#queued == forwarded + 1)
-  receive(queued[#queued])
+  assert(#displayed == before_refusal + 1)
   local settled = screen.entries[#screen.entries]
   assert(settled.kind == 'compaction' and settled.status == 'failed'
     and settled.display_summary == 'nothing to compact', 'the refusal settles the optimistic entry')
   history.persist, tui.scroll_into_view = original_persist, original_scroll
   nefor.json.encode, nefor.engine, nefor.bus, nefor.log, nefor.process = original_encode, nil, nil, nil, nil
 end
-print('cold_open: connector-queued restore gates Enter through TUI adoption and emits one fresh input')
+print('cold_open: atomic local restore gates Enter and emits one fresh input')
 
 -- A later live rewind relies on the TUI's canonical history having been seeded.
 local body = record('lead', 'rewind_committed', { target_history_id = lead_messages()[1].history_id,
@@ -425,64 +415,6 @@ apply(body, 'conversation-manager')
 apply(protocol.projection_delta { conversation_id = 'lead', sequence = body.event.sequence,
   change = { kind = 'rewind_committed' } }, 'conversation-manager')
 assert(#state.entries == 0 and state.input_value == 'real prompt')
--- Reject ordinary restore facts and notices at preparation, before a send
--- closure exists. The connector checks the exact encoded LF-terminated line.
-local connector = require('frontend.connector')
-done.body.replayed = #rows
-local function prepare_with(kind, failure)
-  local encoded, next_id = {}, 0
-  local function encode(frame)
-    if frame.body.kind == kind and failure == 'encoding' then error('fixture encoder rejection', 0) end
-    next_id = next_id + 1
-    local payload = tostring(next_id)
-    encoded[payload .. '\n'] = frame.body.kind
-    return payload
-  end
-  local function admit(line)
-    local actual = assert(encoded[line])
-    if actual == kind then return nil, {message = 'fixture admission rejection'} end
-    return true
-  end
-  return cold_open.prepare(rows, opening, done, nil, function(frame)
-    return connector.prepare(frame, encode, admit)
-  end)
-end
-local fact_line = 5
-local notice_line
-for i, row in ipairs(rows) do
-  local row_body = payloads[row.payload].body
-  if row_body.notice_id == 'saved-first' then notice_line = i + 1; break end
-end
-local no_send, failure = prepare_with(protocol.fact_recorded.kind, 'encoding')
-assert(not no_send and failure:find('session line ' .. fact_line .. ': Cannot encode TUI frame: fixture encoder rejection', 1, true))
-no_send, failure = prepare_with(restore.notice, 'admission')
-assert(not no_send and failure:find('session line ' .. notice_line .. ': fixture admission rejection', 1, true))
-
--- Prepare real immutable strings and mutate the source tables before delivery.
-local lines = {}
-local send_prepared = assert(cold_open.prepare(rows, opening, done, nil, function(frame)
-  return connector.prepare(frame, function(env)
-    return env.body.kind .. ':' .. (env.body._restore or env.body).request_id
-  end, function() return true end)
-end))
-opening.body.request_id, done.body.request_id = 'modified', 'modified'
-assert(send_prepared(function(line) lines[#lines + 1] = line; return true end, error))
-assert(lines[1] == sessions.session_start.kind .. ':request-fresh\n')
-assert(lines[2] == protocol.fact_recorded.kind .. ':request-fresh\n')
-assert(lines[#lines] == sessions.resume_ended.kind .. ':request-fresh\n')
-opening.body.request_id, done.body.request_id = 'request-fresh', 'request-fresh'
-local delivered = {}
-local pipe_sent, pipe_failure, reported = send_prepared(function(line)
-  if #delivered == 2 then return nil, 'closed pipe' end
-  delivered[#delivered + 1] = line
-  return true
-end, function(frame)
-  assert(frame.body.kind == restore.failed and frame.body._restore.request_id == 'request-fresh')
-  return true
-end)
-assert(not pipe_sent and reported and pipe_failure == 'closed pipe')
-print('cold_open: correlated atomic restore, notices, input gating, live rewind and pre-activation admission passed')
-
 -- Compare display actions from resolved canonical images with the metadata
 -- stream. A large image must not take any of its sibling's text allocation.
 local display = require('libs.chat.conversation_projection')
@@ -516,14 +448,13 @@ for i = begin_image, #rows do image_rows[#image_rows + 1] = rows[i] end
 local image_done = lifecycle(sessions.resume_ended, 'fresh')
 image_done.body.replayed = #image_rows
 local cold = display.new()
-assert(assert(cold_open.prepare(image_rows, opening, image_done, nil, function(frame) return frame end))(function(frame)
+for _, frame in ipairs(assert(cold_open.prepare(image_rows, opening, image_done))) do
   if frame.body.kind == protocol.fact_recorded.kind then
     local event = frame.body.event
     if event.event_id == image_fact then assert(event.result.data == nil and event.result.occurrence == nil) end
     display.fold_cold(cold, frame.body)
   end
-  return true
-end))
+end
 local resolved = display.reduce(display.new(), protocol.active_changed { conversation_id = id })
 local _, expected = display.reduce(resolved, protocol.snapshot { conversation_id = id, found = true,
   projection = projection.transcript(store:peek(id)) })

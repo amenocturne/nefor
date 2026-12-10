@@ -21,9 +21,9 @@ nefor = {
     assert(channel == 'channel')
     stdout, connector_exit = receive, closed
     return function(line)
-      local env = decode(line:sub(1, -2))
-      if reject_write == env.body.kind then return nil, 'broken pipe' end
-      outputs[#outputs + 1] = env
+      local update = decode(line:sub(1, -2))
+      assert(update.kind == 'view')
+      if reject_write == update.root.content then return nil, 'broken pipe' end
       return true
     end
   end },
@@ -51,7 +51,15 @@ local function setup(empty)
   end
   local requests, notices, cancels = 0, 0, 0
   local screen = frontend.new {
-    channel = 'channel', tool_gate = 'gate', provider_peers = {},
+    model = {
+      initial_state = '',
+      view = function(state) return { kind = 'text', content = state } end,
+      update = function(_, message)
+        outputs[#outputs + 1] = { from = message._event_source, body = message }
+        return message.kind, {}
+      end,
+    },
+    channel = 'channel' , tool_gate = 'gate', provider_peers = {},
     expected_opening = expected, validate_import = function() end,
     sessions = { producer_id = function() return expected.producer_id end,
       current_id = function() return expected.session_id end },
@@ -133,7 +141,7 @@ assert(requests == 1 and notices == 1 and #outputs == 2, 'empty adoption is read
 adopt, done, counts = setup()
 reject_write = session.resume_ended.kind
 adopt(done); fold(done)
-assert(counts() == 0 and #outputs == 2 and outputs[2].body.kind == restore.failed)
+assert(counts() == 0 and #outputs == 2 and shutdowns == 1, 'a failed atomic view stops before terminal projection')
 
 adopt, done, counts = setup()
 local failure = session.transition_failed(expected)

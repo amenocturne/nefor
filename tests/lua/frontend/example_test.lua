@@ -25,7 +25,8 @@ nefor = {
     on_stdout, connector_exit = receive, closed
     return function(line)
       if write_error then return nil, 'broken pipe' end
-      outputs[#outputs + 1] = decode(line:sub(1, -2))
+      local frame = decode(line:sub(1, -2))
+      if frame.next_session then outputs[#outputs + 1] = frame else assert(frame.kind == 'view') end
       return true
     end
   end },
@@ -43,6 +44,25 @@ local function install(expected, replacement, current_id)
   on_timeout, write_error = nil, nil
   outputs, bus, shutdowns, errors, preflights = {}, {}, {}, {}, {}
   local frontend = example.new {
+    model = {
+      initial_state = false,
+      view = function(state) return { kind = 'text', content = tostring(state) } end,
+      update = function(state, message, is_input)
+        if is_input then
+          if message.kind == 'fixture.switch' then
+            return state, { { kind = 'emit', body = { next_session = message.request } } }
+          end
+          local body = message.effect
+          if body then return state, { { kind = 'send_to', body = body } } end
+        else
+          local body = {}
+          for key, value in pairs(message) do if key ~= '_event_source' then body[key] = value end end
+          outputs[#outputs + 1] = { from = message._event_source, body = body }
+          if body.kind == sessions.resume_ended.kind or body.kind == outcomes.startup_rejected then state = true end
+        end
+        return state, {}
+      end,
+    },
     channel = 'channel', tool_gate = 'custom-gate', provider_peers = { ['mock-plugin'] = true },
     expected_opening = expected, replacement = replacement, validate_import = validate, startup_mode = 'auto',
     sessions = {
@@ -66,7 +86,11 @@ local function row(body, from, flags)
   return entry
 end
 local function event(body, from, flags) fold(row(body, from, flags)) end
-local function input(frame) on_stdout(encode(frame)) end
+local function input(frame)
+  if frame.next_session then frame = { input = { kind = 'fixture.switch', request = frame.next_session } } end
+  on_stdout(encode(frame))
+end
+local function local_effect(body) input { input = { kind = 'fixture.effect', effect = body } } end
 local expected = { session_id = 'current', producer_id = 'recorder', request_id = 'switch', resume_id = 'resume' }
 local function resume_start()
   local body = sessions.session_start(expected)
@@ -87,7 +111,7 @@ event(chat.error_appended { message = 'wrong origin' }, 'engine', { origin = 'en
 event(chat.error_appended { message = 'wrong target' }, 'engine', { target = 'another-peer' })
 event(chat.error_appended { message = 'wrong source' }, 'mag')
 event({ kind = 'mag.host.admitted' }, 'mag')
-input { input = chat.submitted { text = 'not admitted before opening' } }
+local_effect(chat.submitted { text = 'not admitted before opening' })
 assert(#outputs == 0 and #bus == 0)
 local wrong_start = sessions.session_start(expected)
 wrong_start.from_resume, wrong_start.session_id = true, 'wrong'
@@ -112,7 +136,7 @@ assert(#bus == 0)
 event(graph.run_started {}, 'mag')
 event(chat.auth_status {}, 'mock-plugin')
 event(approval.permission_requested {}, 'engine', { target = 'nefor-tui' })
-assert(#outputs == 6 and outputs[4].from == 'mag' and outputs[5].from == 'mock-plugin' and outputs[6].ts == 'stamp')
+assert(#outputs == 6 and outputs[4].from == 'mag' and outputs[5].from == 'mock-plugin' and outputs[6].from == 'engine' and outputs[6].body.kind == approval.permission_requested.kind)
 -- Retired raw requests must still be rejected if a peer sends old wire text.
 input { input = { kind = 'sessions.new_request' } }
 input { input = { kind = 'sessions.resume_request', session_id = 'next' } }
@@ -122,11 +146,11 @@ assert(#bus == 0)
 input { next_session = { resume = 'bad', request_id = 'bad-request', permission_mode = 'auto' } }
 assert(#outputs == 7 and outputs[7].from == 'frontend' and outputs[7].body.kind == outcomes.preflight_rejected and outputs[7].body.request_id == 'bad-request'
   and outputs[7].body.session_id == 'bad' and outputs[7].body.operation == 'resume' and #bus == 0 and #shutdowns == 0)
-input { input = chat.submitted { text = 'still active' } }
+local_effect(chat.submitted { text = 'still active' })
 assert(bus[1].envelope.from == 'nefor-tui' and bus[1].target == nil)
 input { next_session = { resume = 'next', request_id = 'next-request', permission_mode = 'auto' } }
 assert(#preflights == 2 and #outputs == 8 and outputs[8].next_session.request_id == 'next-request' and #bus == 1)
-input { input = sessions.model_selected { model = "too late" } }
+local_effect(sessions.model_selected { model = "too late" })
 assert(#bus == 1, "ordinary input admitted before connector ACK")
 input { accepted = true }
 assert(bus[2].target == 'sessions' and bus[2].envelope.from == 'example-agent')
@@ -144,7 +168,7 @@ flushed(2, 'recorder', 'current', nil, { historical = true })
 flushed(2, 'recorder', 'current', nil, { target = 'nefor-tui' })
 flushed(2, 'recorder', 'current', nil, nil, 'impostor')
 event(chat.error_appended { message = 'retired' }, 'engine')
-input { input = chat.submitted { text = 'retired' } }
+local_effect(chat.submitted { text = 'retired' })
 assert(#shutdowns == 0 and #outputs == 8 and #bus == 2)
 flushed(2, 'recorder', 'current')
 flushed(2, 'recorder', 'current')
@@ -157,9 +181,9 @@ assert(#outputs == 0 and #bus == 0 and #shutdowns == 1 and shutdowns[1].code == 
 
 install()
 event(sessions.session_start { session_id = 'current', producer_id = 'recorder' }, 'sessions')
-input { input = chat.interrupt_all {} }
+local_effect(chat.interrupt_all {})
 input { frontend_quit = true }
-input { input = chat.submitted { text = 'after quit' } }
+local_effect(chat.submitted { text = 'after quit' })
 assert(#outputs == 1 and #bus == 2 and #shutdowns == 0)
 assert(bus[1].envelope.from == 'nefor-tui' and bus[1].envelope.body.kind == chat.interrupt_all.kind)
 assert(bus[2].target == 'sessions' and bus[2].envelope.from == 'example-agent')
@@ -213,7 +237,7 @@ assert(#outputs == 0 and #preflights == 0 and #shutdowns == 0)
 activation_failure()
 activation_failure()
 assert(#outputs == 1 and outputs[1].body.kind == outcomes.startup_rejected and not on_timeout)
-input { input = chat.submitted { text = 'blocked after failure' } }
+local_effect(chat.submitted { text = 'blocked after failure' })
 event(recovery, 'nefor-tui')
 input { next_session = { resume = 'saved', request_id = 'retry', permission_mode = 'auto' } }
 input { next_session = { resume = 'saved', request_id = expected.request_id, recover = expected } }
@@ -245,8 +269,8 @@ end
 assert(#outputs == 0 and #shutdowns == 0 and not on_timeout)
 activation_failure()
 activation_failure()
-input { input = chat.submitted { text = 'blocked after failure' } }
-input { input = chat.surface_ready {} }
+local_effect(chat.submitted { text = 'blocked after failure' })
+local_effect(chat.surface_ready {})
 input { next_session = { resume = 'newer', request_id = 'r', permission_mode = 'safe' } }
 assert(#outputs == 1 and #bus == 0 and #shutdowns == 0 and #stderr == 0 and not on_timeout)
 assert(outputs[1].from == 'frontend' and outputs[1].body.kind == outcomes.startup_rejected
@@ -298,7 +322,7 @@ assert(#shutdowns == 1 and shutdowns[1].code == 0 and #bus == 0)
 install({ request_id = 'fresh' }, true)
 event(sessions.session_start { session_id = 'current', producer_id = 'recorder', request_id = 'fresh' }, 'sessions')
 event(fresh, 'sessions')
-input { input = chat.submitted { text = 'opened' } }
+local_effect(chat.submitted { text = 'opened' })
 assert(#outputs == 1 and #shutdowns == 0 and #bus == 1)
 
 -- A resume can fail before the recorder allocates a resume ID. Only exact absence matches.
@@ -317,12 +341,12 @@ expected = original_expected
 install(expected, true, false)
 write_error = true
 activation_failure()
-assert(#outputs == 0 and #shutdowns == 1 and shutdowns[1].code == 1 and not on_timeout)
+assert(#outputs == 1 and #shutdowns == 1 and shutdowns[1].code == 1 and not on_timeout)
 io.stderr = real_stderr
 
 -- Feed natural producer envelopes through the installed fold and reduce the
 -- private frames with the real TUI preview state (no fabricated correlation).
-package.preload['nefor-tui'] = function()
+package.preload['libs.tui'] = function()
   return { util = { shallow_merge = function(left, right)
     local out = {}
     for key, value in pairs(left) do out[key] = value end
