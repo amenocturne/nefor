@@ -9,9 +9,6 @@
 
 local inventory = require("inventory")
 
--- ------------------------------------------------------------------
--- assert helpers
--- ------------------------------------------------------------------
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -51,9 +48,6 @@ local function actor_spec(id, factory, params)
   return { id = id, factory = factory, type_arguments = {}, params = params or {} }
 end
 
--- ------------------------------------------------------------------
--- normal apply — spawns register alive
--- ------------------------------------------------------------------
 
 do
   local inv = new_inv()
@@ -76,15 +70,11 @@ do
   assert_eq(entry.routes, nil, "inventory does not own topology")
 end
 
--- ------------------------------------------------------------------
--- duplicate spawn — identical spec = info no-op; different spec = warn
--- ------------------------------------------------------------------
 
 do
   local inv, rec = new_inv()
   inv.apply({ actors = { actor_spec("a", "llm", { model = "opus" }, {}) } })
 
-  -- identical spec re-spawn → info no-op, still alive, spec unchanged
   local res = inv.apply({ actors = { actor_spec("a", "llm", { model = "opus" }, {}) } })
   assert_true(res.ok, "identical duplicate spawn is not a rejection")
   assert_eq(inv.state_of("a"), "alive", "identical duplicate leaves a alive")
@@ -106,9 +96,6 @@ do
   assert_eq(#rec.info, 0, "different-spec duplicate did not info")
 end
 
--- ------------------------------------------------------------------
--- kill, then kill-on-dead — monotone, second kill is an info no-op
--- ------------------------------------------------------------------
 
 do
   local inv, rec = new_inv()
@@ -125,9 +112,6 @@ do
   assert_contains(rec.info[1], "already dead", "info names the dead case")
 end
 
--- ------------------------------------------------------------------
--- monotone: spawn on a dead id cannot revive it (warn no-op)
--- ------------------------------------------------------------------
 
 do
   local inv, rec = new_inv()
@@ -140,9 +124,6 @@ do
   assert_eq(#rec.warn, 1, "spawn-on-dead logged at warn")
 end
 
--- ------------------------------------------------------------------
--- messages belong to topology — the fold rejects them, untouched, run continues
--- ------------------------------------------------------------------
 
 do
   local inv, rec = new_inv()
@@ -159,9 +140,6 @@ do
   assert_true(ok.ok, "run continues after a rejection")
 end
 
--- ------------------------------------------------------------------
--- id collision within one modification — rejected
--- ------------------------------------------------------------------
 
 do
   local inv = new_inv()
@@ -189,9 +167,6 @@ do
   assert_eq(inv.state_of("a"), "never-existed", "rules rejection applied nothing")
 end
 
--- ------------------------------------------------------------------
--- malformed shape — rejected
--- ------------------------------------------------------------------
 
 do
   local inv = new_inv()
@@ -203,9 +178,6 @@ do
   assert_true(not res2.ok, "non-table parameters are rejected")
 end
 
--- ==================================================================
--- take_operation_collection_seq is bound by new, not by a first get
--- ==================================================================
 
 do
   local inv = new_inv()

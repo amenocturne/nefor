@@ -136,7 +136,6 @@ local function prune_expired(state)
   return state
 end
 
--- ── dispatch handlers ─────────────────────────────────────────────────
 
 -- Collapse the transcript's virtual-scroll bookkeeping back to the empty
 -- state. Clearing `state.entries` alone leaves the scrollable pinned to the
@@ -742,7 +741,6 @@ local function handle_escape(_msg, state)
   if state.focus == "sidebar" then
     return shallow_merge(state, { focus = "prompt" }), {}
   end
-  -- 2) close completion dropdown (slash or @-path)
   if state.completion ~= nil then
     return shallow_merge(state, { completion = NIL_SENTINEL }), {}
   end
@@ -757,7 +755,6 @@ local function handle_escape(_msg, state)
   return apply_control_decisions(workflow_controls.escape(state, tui.now_ms()))
 end
 
--- ── session lifecycle ─────────────────────────────────────────────────
 
 local function handle_session_end(msg, state)
   if state.pending_session_transition ~= nil then return state, {} end
@@ -925,7 +922,6 @@ local function handle_chat_reset(_msg, state)
   return close_and_flush_lead_unit(state), {}
 end
 
--- ── inbound chat-contract events ──────────────────────────────────────
 
 local function handle_instruction_notice(msg, state)
   local invocation = msg.invocation
@@ -1753,7 +1749,6 @@ local function handle_conversation_event(msg, state)
   return next_state, {}
 end
 
--- ── dispatch table ────────────────────────────────────────────────────
 
 local handlers = {
   ["input.changed"]               = handle_input_changed,
@@ -2134,7 +2129,6 @@ local function route_keys_and_popups(msg, state)
   return state, {}
 end
 
--- ── main entry point ──────────────────────────────────────────────────
 
 function M.update(msg, state)
   state = prune_expired(state)

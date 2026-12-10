@@ -242,7 +242,6 @@ local function cold_acceptance(cold_scenario)
     b.send(output(local_id, old_token, png_b), "actions")
   else
     assert(cold_scenario == "cold-unused-action")
-    -- Prove these exact A rows authorize the append before the cut.
     local control_reply = append(a, reference)
     assert(control_reply.kind == "conversation.fact.recorded" and control_reply.image_acceptance.source.token == old_token)
     assert_state(a, png_a, before + 1)

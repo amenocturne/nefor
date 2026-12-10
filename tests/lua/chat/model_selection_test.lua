@@ -50,7 +50,6 @@ local lookups = {
   end,
 }
 
--- ── argument resolution ───────────────────────────────────────────────
 
 eq(selection.resolve("", providers, catalog).kind, "browse",
   "/model with no arguments browses catalogs")
@@ -84,7 +83,6 @@ eq(unresolved.kind, "unresolved", "an unknown bare model is not guessed onto a p
 assert_true(selection.unresolved_message(unresolved):find("/model <provider> no-such-model", 1, true) ~= nil,
   "unresolved guidance names the qualified form")
 
--- ── selection lifecycle ───────────────────────────────────────────────
 
 local base = {
   provider = "chatgpt", model = "gpt-5",
@@ -133,7 +131,6 @@ local plain = selection.acknowledge(
 eq(plain.reasoning_effort, nil, "an unknown pair does not inherit the previous effort")
 eq(plain.max_tokens, nil, "an unknown pair does not inherit the previous context window")
 
--- ── failure handling ──────────────────────────────────────────────────
 
 local rolled_back, did_roll = selection.reject(requested,
   { provider = "openrouter", model = "anthropic/claude-sonnet-4.5", error = "no" })
@@ -162,7 +159,6 @@ eq(select(1, selection.provider_unavailable(requested, "chatgpt", "error"))
   .pending_model_selection.provider, "openrouter",
   "an unrelated provider's status does not touch the pending selection")
 
--- ── unsolicited acknowledgements ──────────────────────────────────────
 
 local hello = selection.acknowledge(base, { provider = "chatgpt", model = "gpt-5-mini" }, lookups)
 eq(hello.model, "gpt-5-mini", "an unsolicited ack from the active provider still applies")
@@ -286,7 +282,6 @@ eq(model_ack({ provider = "openrouter", model = "saved-model", reasoning_effort 
   selection_origin = "provider_boot" }, fresh).reasoning_effort, "medium",
   "a fresh opening can accept a provider boot default")
 
--- ── overlay parity ────────────────────────────────────────────────────
 
 local active = selection.active(requested)
 eq(active.provider, "chatgpt", "overlays read the same active provider as the statusline")

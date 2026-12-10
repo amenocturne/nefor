@@ -23,7 +23,6 @@ local function rejects(parameters, fragment)
   assert(err:find(fragment, 1, true), "rejection mentions `" .. fragment .. "`: " .. tostring(err))
 end
 
--- Definition time -----------------------------------------------------------
 
 rejects({ type = "string" }, "parameters.type must be \"object\"")
 rejects({ type = "object", properties = { a = { type = "string", format = "uri" } } },
@@ -54,7 +53,6 @@ checked({ type = "object", properties = {} })
 checked(json.decode('{"type":"object","properties":{},"required":[]}'))
 checked({ type = "object", properties = { a = { type = "string", description = "d", default = "x" } } })
 
--- Call time -----------------------------------------------------------------
 
 local tool = checked({
   type = "object",
@@ -135,7 +133,6 @@ eq(problem({ file = "a.mag", argv = { "ls", 3 } }),
 eq(problem({ file = "a.mag", argv = { "ls", "" } }),
   "argument `argv[1]` must be at least 1 character long", "items minLength")
 
--- minLength / pattern
 eq(problem({ file = "" }), "argument `file` must be at least 1 character long", "minLength")
 eq(problem({ file = "notes.txt" }), "argument `file` must match pattern `\\.(mag|magl)$`", "pattern")
 

@@ -16,9 +16,6 @@ local routing = require("routing")
 local observer = require("observer")
 local Topology = require("topology")
 
--- ------------------------------------------------------------------
--- assert helpers
--- ------------------------------------------------------------------
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -70,9 +67,6 @@ local function install_topology(topo, actors, routes, messages)
   topo:install(mod, state)
 end
 
--- ==================================================================
--- 1. every apply is classified as applied / rejected / no-op
--- ==================================================================
 
 do
   local inv = inventory.new({ log = silent_log() })
@@ -186,9 +180,6 @@ do
     "an in-run kill entry carries the default reason")
 end
 
--- ==================================================================
--- 3. output persistence — every actor's output, keyed by arrival
--- ==================================================================
 
 do
   -- An actor's declared output persists through routing, keyed by arrival.
@@ -251,10 +242,6 @@ do
     "mag.Unit completion did not overwrite the per-node output file")
 end
 
--- ==================================================================
--- 4. the initial modification's seeds fire through lazy construction inside
--- the same observer-wrapped apply, which classifies it like every later one
--- ==================================================================
 
 do
   local inv = inventory.new({ log = silent_log() })
@@ -313,9 +300,6 @@ do
   assert_eq(applied[1].spawned[1], "entry", "the event records the spawned actor id")
 end
 
--- ==================================================================
--- 5. generic interface data is owned and checked as serializable plain data
--- ==================================================================
 
 do
   local plain_data = require("plain-data")
@@ -330,10 +314,6 @@ do
     "serialization rejection identifies the invalid value")
 end
 
--- ==================================================================
--- 6. kernel publishes each arrival once and firings reference arrival ids;
--- presentation aliases are deliberately absent from the shared interface
--- ==================================================================
 
 do
   local events = {}

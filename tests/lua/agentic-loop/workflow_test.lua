@@ -132,9 +132,6 @@ local function assert_list_eq(actual, expected, msg)
   end
 end
 
--- ------------------------------------------------------------------
--- configure / chat.model.set — live config plumbing
--- ------------------------------------------------------------------
 
 agentic_loop._internals.configure {
   provider = "ollama",
@@ -202,9 +199,6 @@ do
     "model_snapshot returns an isolated copy")
 end
 
--- ------------------------------------------------------------------
--- session lifecycle (session_end is local-state teardown only)
--- ------------------------------------------------------------------
 
 do
   _test.set_plugins({ "ollama", "mag", "nefor-tui" })
@@ -221,9 +215,6 @@ do
 end
 
 
--- ------------------------------------------------------------------
--- the turn-program contract
--- ------------------------------------------------------------------
 
 -- The legacy per-turn shape the mag plugin's `mag.loaded` reply
 -- carries (source → entry adapter → lead llm → output; the spawner derives
@@ -2319,7 +2310,6 @@ do
   assert_eq(overlay.history, nil, "post-resume turn does not duplicate universal messages")
 end
 
--- Session teardown clears the old conversation before the next turn.
 do
   fresh_loop()
   local exec = begin_bound_turn("hi", "r11")
@@ -2418,7 +2408,6 @@ do
   assert(compile_error ~= nil, "a turn-program compile failure surfaces in chat")
   assert_eq(compile_error.body.message, "parse error at line 3",
     "compile failure retains its diagnostic")
-  -- Retry path: the next submit re-kicks the load.
   _test.calls_clear()
   send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "again" })
   assert(find_kind(decode_calls(), "mag.load") ~= nil,

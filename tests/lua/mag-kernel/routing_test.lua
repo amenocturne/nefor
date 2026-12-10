@@ -18,9 +18,6 @@ local firing = require("firing")
 local typed_value = require("typed-value")
 local Topology = require("topology")
 
--- ------------------------------------------------------------------
--- assert helpers
--- ------------------------------------------------------------------
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -244,9 +241,6 @@ end
 
 local function count(t) local n = 0; for _ in pairs(t) do n = n + 1 end; return n end
 
--- ==================================================================
--- firing machine (pure) — single/union per-message, product per set
--- ==================================================================
 
 do
   local single = firing.build("A.T")
@@ -272,9 +266,6 @@ do
   assert_eq(#prod:offer("u2", "mag.Unit", {}), 1, "leftover u1 + a second u2 assembles a second set")
 end
 
--- ==================================================================
--- compiled ordered product positions + whole-value isolation
--- ==================================================================
 
 do
   local pair_descriptor = { kind = "product", items = {
@@ -329,9 +320,6 @@ do
     "a second emission on the same edge queues in the same occurrence")
 end
 
--- ==================================================================
--- two stub actors exchange a message by id
--- ==================================================================
 
 do
   local h = harness({
@@ -353,7 +341,6 @@ do
   a.emit({ kind = "mag.ready", from = "a" })
   h.mark_ready("b")
 
-  -- Activate a with a graph input; a emits hop.Ping; router routes to b by id.
   deliver(h, "a", "seed", { kind = "start.Kick", task = "go" })
 
   assert_eq(#got, 1, "b received exactly one routed message")
@@ -362,11 +349,6 @@ do
   assert_eq(got[1].message.payload, "hello-from-a", "payload delivered intact")
 end
 
--- ==================================================================
--- lazy construction: a delivery to a registered-but-unconstructed id
--- constructs the instance (ready first), fires it immediately, and reuses
--- the instance on later deliveries
--- ==================================================================
 
 do
   local h = harness({
@@ -409,9 +391,6 @@ do
   assert_eq(readied, 1, "construction surfaced exactly one mag.actor_ready")
 end
 
--- ==================================================================
--- a dead-target send drops with a log entry (routing, not the fold)
--- ==================================================================
 
 do
   local h = harness({
@@ -437,9 +416,6 @@ do
   assert_true(dropped, "routing a message to a dead target logs a drop")
 end
 
--- ==================================================================
--- a capability round-trip correlates through a stubbed bus
--- ==================================================================
 
 do
   local h = harness({
@@ -533,10 +509,6 @@ do
   assert_eq(#fires, 2, "the leftover u1 message assembles a second set with a new u2")
 end
 
--- ==================================================================
--- a dependency-only edge delivers kernel-emitted mag.Unit on completion
--- (the factory never returns mag.Unit — the kernel synthesizes it)
--- ==================================================================
 
 do
   local h = harness({
@@ -619,10 +591,6 @@ do
   assert_eq(#h.bus, 5, "duplicate kill emits no duplicate cancellation")
 end
 
--- ==================================================================
--- failed completions: routed failure routes; unrouted failure escalates to a
--- run-failed event (mag.run_failed) instead of vanishing
--- ==================================================================
 
 do
   local h = harness({
@@ -680,10 +648,6 @@ do
   end
 end
 
--- ==================================================================
--- Semantic routing keeps provider-native turn messages while dropping
--- unrelated transport fields from the canonical payload.
--- ==================================================================
 
 do
   local prior_semantic_type = nefor.semantic_type
@@ -773,10 +737,6 @@ do
   nefor.semantic_type = prior_semantic_type
 end
 
--- ==================================================================
--- RetryGate routes one nominal decision while preserving the original
--- transport payload, then latches closed after Exhausted.
--- ==================================================================
 
 do
   local retry_gate = require("factories.retry-gate")

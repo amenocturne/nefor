@@ -57,7 +57,6 @@ end
 
 local function hello(spec)
   spec.to_plugin({ { type = "event", from = "tool-gate", body = { kind = "tool-gate.hello" }, replay = false } })
-  -- Round-trip through JSON exactly as the gate would receive it.
   return json.decode(json.encode(last_sent("tool-gate.tools.advertise")))
 end
 

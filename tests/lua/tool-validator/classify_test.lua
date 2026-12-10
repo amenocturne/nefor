@@ -19,7 +19,6 @@ local function classify(validator, policy, command)
   return result, reason
 end
 
--- The flags of the configuration under test: one stack per policy.
 local ARGS = {
   ReadOnly = { "--read-only", "--git", "read" },
   Default = { "--read-only", "--git", "read,add,commit", "--model" },
@@ -96,7 +95,6 @@ do
   assert(fails(validator, "Rules", "ls"):find("unknown approval policy `Rules`", 1, true), "an unknown policy is an error")
 end
 
--- Fast paths.
 do
   local seen = {}
   local fast = build { classifier = "/nonexistent/classifier", command_fastpaths = {

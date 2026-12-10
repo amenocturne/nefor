@@ -25,9 +25,6 @@ local function assert_true(cond, msg)
   end
 end
 
--- ----------------------------------------------------------------
--- identity_spec preserves name and command
--- ----------------------------------------------------------------
 do
   local spec = actor.identity_spec("some-plugin", { "/path/to/bin", "--flag" })
   assert_eq(spec.name, "some-plugin", "spec.name")
@@ -38,9 +35,6 @@ do
   assert_eq(type(spec.receive_msg), "function", "receive_msg is fn")
 end
 
--- ----------------------------------------------------------------
--- event.decode accepts only event-shaped payloads with table body+kind
--- ----------------------------------------------------------------
 do
   local evt, err = event.decode({
     payload = json.encode({ type = "event", body = { kind = "tool.result", id = "x" } }),
@@ -64,9 +58,6 @@ do
   assert_eq(evt, nil, "missing body.kind rejected")
 end
 
--- ----------------------------------------------------------------
--- from_plugin publishes every envelope verbatim (broadcast)
--- ----------------------------------------------------------------
 do
   _test.calls_clear()
   local spec = actor.identity_spec("p", { "x" })
@@ -84,9 +75,6 @@ do
   end
 end
 
--- ----------------------------------------------------------------
--- from_plugin defaults env.from to spec name when missing
--- ----------------------------------------------------------------
 do
   _test.calls_clear()
   local spec = actor.identity_spec("p", { "x" })
@@ -99,9 +87,6 @@ do
   assert_eq(env.from, "p", "from defaults to spec name when missing")
 end
 
--- ----------------------------------------------------------------
--- from_plugin skips envelopes with non-table body
--- ----------------------------------------------------------------
 do
   _test.calls_clear()
   local spec = actor.identity_spec("p", { "x" })
@@ -112,9 +97,6 @@ do
   assert_eq(#_test.calls(), 0, "non-table bodies are skipped")
 end
 
--- ----------------------------------------------------------------
--- to_plugin: skips self-emissions
--- ----------------------------------------------------------------
 do
   _test.calls_clear()
   local spec = actor.identity_spec("p", { "x" })
@@ -124,9 +106,6 @@ do
   assert_eq(#_test.calls(), 0, "self-emissions are skipped")
 end
 
--- ----------------------------------------------------------------
--- to_plugin: delivers normal envelopes, strips framework-only fields
--- ----------------------------------------------------------------
 do
   _test.calls_clear()
   local spec = actor.identity_spec("p", { "x" })
@@ -142,9 +121,6 @@ do
   assert_eq(env.body.kind, "tool.invoke", "body preserved")
 end
 
--- ----------------------------------------------------------------
--- argument validation
--- ----------------------------------------------------------------
 do
   local ok = pcall(actor.identity_spec, nil, { "x" })
   assert_true(not ok, "rejects nil name")

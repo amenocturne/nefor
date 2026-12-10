@@ -21,9 +21,6 @@ local routing = require("routing")
 local observer = require("observer")
 local Topology = require("topology")
 
--- ------------------------------------------------------------------
--- assert helpers
--- ------------------------------------------------------------------
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -177,11 +174,6 @@ local function kinds_of(evts)
   return out
 end
 
--- ==================================================================
--- (a) sync actors: strict busy/idle alternation per activation, busy_ms from
--- the clock, ready before the first busy, idle(upstream) before
--- busy(dependent) along the mag.Unit dependency edge
--- ==================================================================
 
 do
   local h
@@ -284,9 +276,6 @@ do
   assert_eq(c[#c].busy_ms, 250, "busy_ms spans activation → reply settle")
 end
 
--- ==================================================================
--- (c) async settle through a mag.complete emit (drain-flush shape)
--- ==================================================================
 
 do
   local h = harness({
@@ -338,7 +327,6 @@ do
     },
   })
 
-  -- Routed failure: flaky.Err reaches the catcher, and flaky still idles.
   h.obs:apply({
     actors = {
       { id = "flaky", factory = "flaky", type_arguments = {}, params = {} },

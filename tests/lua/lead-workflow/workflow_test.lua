@@ -1410,10 +1410,6 @@ do
   handle:close()
 end
 
--- ------------------------------------------------------------------
--- mag compile: mag.load through the plugin, preview rendered from the
--- mag.loaded modification. Compile never executes.
--- ------------------------------------------------------------------
 
 do
   fresh()
@@ -1705,10 +1701,6 @@ do
   assert_eq(rejected.canonical.terminal, nil, "await does not invent a never-started run result")
 end
 
--- ------------------------------------------------------------------
--- Run close: terminal mag.run_result closes the run, relays a fresh
--- model turn, and appends the visible run-result block.
--- ------------------------------------------------------------------
 
 -- Drive the host-side startup handshake, then inspect the actual Begin packet.
 local function relayed_lead_prompt()
@@ -2007,9 +1999,6 @@ do
     "failed result block carries the error")
 end
 
--- ------------------------------------------------------------------
--- Execute validators over the modification's actors.
--- ------------------------------------------------------------------
 
 -- Unknown factory against the load-reply registry blocks mag.execute.
 do
@@ -2076,7 +2065,6 @@ do
     "an orphaned result fixture is rejected; got " .. json.encode(_test.calls()))
 end
 
--- mag.loaded snapshots qualified factory identities for validation.
 do
   fresh()
   feed("mag", {
@@ -2109,9 +2097,6 @@ do
   assert_eq(artifact_from_modification(writer_modification()).actors[1].params.value.reasoning_effort, "low",
     "writer keeps the effort authored in the compiled artifact")
 end
--- ------------------------------------------------------------------
--- session_end terminates the active graph
--- ------------------------------------------------------------------
 
 do
   fresh()
@@ -3377,13 +3362,6 @@ do
   assert_true(tool_result("usable-status") ~= nil)
 end
 
--- ------------------------------------------------------------------
--- per-node MAG workspaces
--- ------------------------------------------------------------------
---
--- Every calling node writes MAG source into its own folder inside its run's
--- folder: `runs/<run id>/<logical node path>/`, the path the sidebar
--- projection nests. The lead keeps `lead/` until its key is decided.
 
 local function agent_actors(id)
   return {
@@ -3791,9 +3769,6 @@ do
     "an empty node name is rejected")
 end
 
--- ------------------------------------------------------------------
--- Workflow approval: mag-apply decides a workflow as a unit
--- ------------------------------------------------------------------
 
 do
   local workspace = workspace_store

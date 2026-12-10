@@ -25,7 +25,6 @@ local function contains(haystack, needle)
   return type(haystack) == "string" and haystack:find(needle, 1, true) ~= nil
 end
 
--- ── pure path helpers ─────────────────────────────────────────────────
 do
   assert_eq(IF._normalise("a//b/./c/"), "a/b/c", "normalise collapses //, /./ and trailing /")
   assert_eq(IF._normalise("./x/y"), "x/y", "normalise strips leading ./")
@@ -35,7 +34,6 @@ do
   assert_eq(IF._to_absolute("rel/path", "/base"), "/base/rel/path", "to_absolute joins base for relatives")
 end
 
--- ── fixture tree ──────────────────────────────────────────────────────
 local function sh(cmd)
   local p = io.popen(cmd)
   local out = p and p:read("*l") or nil
@@ -99,7 +97,6 @@ do
   assert_eq(dangling.files[2].relative_path, "sub/CLAUDE.md", "nested instruction sorts second")
 end
 
--- ── discover: subfolders scope ────────────────────────────────────────
 do
   local S = IF.new()
   local result = S.discover(ROOT, { scope = "subfolders" })
@@ -113,7 +110,6 @@ do
   assert_eq(rels["sub/CLAUDE.md"], "unread", "nested CLAUDE.md present with relative path")
 end
 
--- ── mark_read + unread_only filtering ─────────────────────────────────
 do
   local S = IF.new()
   S.mark_read("lead:session-1", ROOT .. "/AGENTS.md")
@@ -137,7 +133,6 @@ do
     "mark_read ignores non-instruction filenames")
 end
 
--- ── format_discovery / format_reminder wording ────────────────────────
 do
   local S = IF.new()
   local result = S.discover(ROOT, { scope = "subfolders" })
@@ -158,7 +153,6 @@ do
     "format_reminder returns nil when there is nothing to remind about")
 end
 
--- ── tool-context registry → folder derivation ─────────────────────────
 do
   local S = IF.new()
   local n = S.record_tool_contexts_from_advertise({

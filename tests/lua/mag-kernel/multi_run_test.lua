@@ -24,9 +24,6 @@
 package.loaded["output-persistence"] = require("libs.output-persistence")
 local kernel = require("init")
 
--- ------------------------------------------------------------------
--- assert helpers
--- ------------------------------------------------------------------
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -44,9 +41,6 @@ local function starts_with(s, prefix)
   return type(s) == "string" and s:sub(1, #prefix) == prefix
 end
 
--- ------------------------------------------------------------------
--- emitted-wire helpers (the harness stub queues nefor.emit into __emitted)
--- ------------------------------------------------------------------
 
 -- Drive the canonical owner while retaining every wire event for run-isolation assertions.
 local service = require("libs.conversation-manager.service").new()
@@ -91,9 +85,6 @@ local function by_kind(bodies, kind)
   return filter(bodies, function(b) return b.kind == kind end)
 end
 
--- ------------------------------------------------------------------
--- The program selects the llm's final-answer output structurally.
--- ------------------------------------------------------------------
 
 local function program(with_tools)
   local function array(values) return nefor.json.mark_array(values) end
@@ -159,7 +150,6 @@ local function program(with_tools)
   return graph
 end
 
--- Begin + start one run; returns the emitted bodies of the start turn.
 local function launch(run_id, session_id, with_tools)
   local begun = kernel.begin_run({ run_id = run_id, run_name = run_id, session_id = session_id })
   assert_true(begun.ok, run_id .. " begins: " .. tostring(begun.error))
@@ -175,9 +165,6 @@ local function the_invoke(bodies, label)
   return invokes[1]
 end
 
--- ==================================================================
--- (a)+(b)+(c) two concurrent runs of the same program
--- ==================================================================
 
 drain_emitted()
 
@@ -269,9 +256,6 @@ assert_eq(rc_b.result.value.value, "answer-B", "run-B's typed result is run-B's 
 assert_true(kernel.take_run_complete("run-A") == nil,
   "run-A is still in flight — B's completion is not A's")
 
--- ==================================================================
--- (e) teardown after complete: end_run reaps run-B only
--- ==================================================================
 
 assert_true(kernel.end_run("run-B", "run_complete"), "run-B context existed")
 local b_teardown = drain_emitted()
@@ -286,9 +270,6 @@ assert_true(b_killed["agent"], "run-B's leftovers are reaped")
 assert_true(kernel.context("run-B") == nil, "run-B context dropped")
 assert_eq(kernel.state_of("run-A", "agent"), "alive", "run-A untouched by run-B teardown")
 
--- ==================================================================
--- (d) kills scope to their run
--- ==================================================================
 
 local c_wire = launch("run-C", "s1")
 local c_invoke = the_invoke(c_wire, "run-C")
@@ -309,11 +290,9 @@ local cancels = filter(a_kill_wire, function(b) return b.kind == "tool.cancel" e
 assert_eq(#cancels, 1, "the dying llm aborts its provider request")
 assert_eq(cancels[1].id, a_invoke.id, "the cancel names run-A's generated request")
 
--- Same id in run-C: untouched.
 assert_eq(kernel.state_of("run-C", "agent"), "alive", "run-C's agent survives run-A's kill")
 assert_eq(kernel.state_of("run-A", "agent"), "dead", "run-A's agent is dead")
 
--- run-A's correlation dropped with the kill: its late reply resolves nowhere.
 assert_true(kernel.bus_response({ id = a_invoke.id, result = { text = "too-late" } }) == nil,
   "a killed actor's late reply is voided")
 -- run-C's correlation still resolves.
@@ -334,10 +313,6 @@ end
 assert_eq(reasons["run-C"], "run_complete", "run-C teardown carries its reason")
 assert_eq(reasons["run-A"], nil, "kill_run does not re-kill an actor already removed")
 
--- ==================================================================
--- (f) session-boundary reaping: a new session's begin_run reaps stale
--- contexts from the previous session, and only those
--- ==================================================================
 
 launch("run-E", "s1") -- never terminates: its llm awaits a provider reply
 local begun = kernel.begin_run({ run_id = "run-F", run_name = "run-F", session_id = "s2" })
@@ -347,7 +322,6 @@ assert_eq(begun.reaped[1], "run-E", "the previous session's run is the one reape
 assert_true(kernel.context("run-E") == nil, "run-E context dropped")
 assert_true(kernel.context("run-F") ~= nil, "run-F context live")
 local reap_wire = drain_emitted()
--- Reaping uses the same correlation-owned generic cancellation path.
 local reap_cancels = filter(reap_wire, function(b) return b.kind == "tool.cancel" end)
 assert_eq(#reap_cancels, 1, "the reaped run's llm aborts its provider request")
 assert_true(type(reap_cancels[1].id) == "string", "the cancel carries the generated request id")
@@ -362,9 +336,6 @@ assert_true(begun_g.ok, "run-G begins")
 assert_eq(#begun_g.reaped, 0, "a same-session begin reaps nothing")
 assert_true(kernel.context("run-F") ~= nil, "run-F survives its sibling's begin")
 
--- ==================================================================
--- (g) duplicate live run_id rejects
--- ==================================================================
 
 local dup = kernel.begin_run({ run_id = "run-F", run_name = "run-F", session_id = "s2" })
 assert_true(not dup.ok, "a duplicate live run_id rejects")

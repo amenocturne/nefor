@@ -15,9 +15,6 @@ local schema = { version = 1, root = {
   kind = "named", name = "Task", body = { kind = "string" }
 } }
 
--- ------------------------------------------------------------------
--- helpers
--- ------------------------------------------------------------------
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -31,7 +28,6 @@ local function assert_true(cond, msg)
   if not cond then error("assertion failed: " .. (msg or "(no message)"), 2) end
 end
 
--- Capturing emit sink standing in for the kernel's outbound.
 local function capture()
   local out = {}
   return out, function(message) out[#out + 1] = message end
@@ -91,9 +87,6 @@ local function single(from, tag, message)
   return { shape = "union", messages = { { from = from, tag = tag, message = message } } }
 end
 
--- ==================================================================
--- declaration: union input, ProviderInput output, no signals
--- ==================================================================
 
 do
   local reg = Registry.new()
@@ -114,9 +107,6 @@ do
   assert_eq(#decl.signals, 0, "adapter is synchronous — declares no signal handlers")
 end
 
--- ==================================================================
--- ready on construct, signs with id
--- ==================================================================
 
 do
   local msgs, emit = capture()
@@ -127,9 +117,6 @@ do
   assert_eq(ready.from, "docs-explorer.entry", "ready is id-signed")
 end
 
--- ==================================================================
--- task seed in -> ProviderInput out (source agent's initial activation)
--- ==================================================================
 
 do
   local msgs, emit = capture()
@@ -150,9 +137,6 @@ do
     "the complete typed task is the turn value")
 end
 
--- ==================================================================
--- typed task projection boundaries preserve envelopes or yield bounded text
--- ==================================================================
 
 do
   local task_schema = { version = 1, root = {
@@ -192,9 +176,6 @@ do
   })), "the canonical upstream Task remains unchanged")
 end
 
--- ==================================================================
--- ordinary nominal input -> ProviderInput out
--- ==================================================================
 
 do
   local msgs, emit = capture()
@@ -210,9 +191,6 @@ do
     "the typed value becomes the turn content")
 end
 
--- ==================================================================
--- sum input preserves the selected feedback constructor
--- ==================================================================
 
 do
   local feedback_schema = { version = 2, root = { kind = "adt",
@@ -238,9 +216,6 @@ do
     "feedback input preserves its complete payload")
 end
 
--- ==================================================================
--- ProviderInput continuation passes through without rebuilding it
--- ==================================================================
 
 do
   local msgs, emit = capture()
@@ -255,9 +230,6 @@ do
     "the nominal ProviderInput continuation remains the exact runtime value")
 end
 
--- ==================================================================
--- separately routed product -> ordered provider-native message list
--- ==================================================================
 
 do
   local task_schema = { kind = "named", name = "Task", body = { kind = "string" } }
@@ -297,9 +269,6 @@ do
     "position three includes the complete AgentError payload")
 end
 
--- ==================================================================
--- whole product on one edge remains one whole-product message
--- ==================================================================
 
 do
   local product_schema = { version = 1, root = { kind = "product", components = {
@@ -318,9 +287,6 @@ do
   assert_eq(out.messages[1].content.value[2], "done", "the whole tuple remains intact")
 end
 
--- ==================================================================
--- provider-free adapter -> llm boundary integration
--- ==================================================================
 
 do
   local product_schema = { version = 2, root = { kind = "product", components = {

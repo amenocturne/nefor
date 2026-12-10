@@ -83,9 +83,6 @@ local function ready_each(names)
   end
 end
 
--- ------------------------------------------------------------------
--- 1. ready triggers ready_ok reply
--- ------------------------------------------------------------------
 local function test_ready_triggers_ready_ok_reply()
   reset()
   _test.set_plugins({ "mock-plugin" })
@@ -129,9 +126,6 @@ local function test_malformed_ready_body_triggers_error()
   assert_eq(decoded.body.code, "invalid_ready", "invalid_ready")
 end
 
--- ------------------------------------------------------------------
--- event from ready plugin reaches OTHER ready peers via default to_plugin
--- ------------------------------------------------------------------
 local function test_event_from_ready_plugin_broadcasts_to_others()
   reset()
   _test.set_plugins({ "a", "b", "c" })
@@ -178,9 +172,6 @@ local function test_event_from_ready_plugin_excludes_sender()
   end
 end
 
--- ------------------------------------------------------------------
--- event from non-ready plugin is errored
--- ------------------------------------------------------------------
 local function test_event_from_non_ready_plugin_is_errored()
   reset()
   _test.set_plugins({ "a", "b" })
@@ -221,9 +212,6 @@ local function test_second_ready_from_same_plugin_errors()
   assert_eq(decoded.body.code, "invalid_ready", "invalid_ready code")
 end
 
--- ------------------------------------------------------------------
--- late attacher receives prior events in order via replay-on-attach
--- ------------------------------------------------------------------
 local function test_late_attacher_receives_prior_events_in_order()
   reset()
   _test.set_plugins({ "a" })
@@ -254,9 +242,6 @@ local function test_late_attacher_receives_prior_events_in_order()
   assert_eq(replayed[3], "e3", "third is e3")
 end
 
--- ------------------------------------------------------------------
--- transforms: from_plugin callback decides what to publish
--- ------------------------------------------------------------------
 local function test_from_plugin_callback_can_transform_kind()
   reset()
   _test.set_plugins({ "src", "dst" })
@@ -464,9 +449,6 @@ local function test_replayed_events_pass_through_from_plugin_callback()
   assert_eq(replayed_kinds[2], "rewritten", "second replay carries rewrite")
 end
 
--- ------------------------------------------------------------------
--- targeted routing: kind "<peer>.<rest>" delivers only to <peer>
--- ------------------------------------------------------------------
 local function test_kind_prefix_targets_named_peer_only()
   reset()
   _test.set_plugins({ "src", "nefor-tui", "other" })
@@ -670,9 +652,6 @@ local function test_openai_followup_history_json_encodes_canonical_tool_argument
     "the follow-up request preserves tool validation feedback")
 end
 
--- ------------------------------------------------------------------
--- M.spawn — config-load-time validation of cfg fields
--- ------------------------------------------------------------------
 local spawn_calls = {}
 local function install_spawn_stub()
   spawn_calls = {}
@@ -784,9 +763,6 @@ local function test_spawn_accepts_the_four_valid_fields_without_error()
     "to_plugin must not leak to engine spawn")
 end
 
--- ------------------------------------------------------------------
--- engine envelopes (origin = engine) → chat.popup
--- ------------------------------------------------------------------
 
 -- ------------------------------------------------------------------
 -- Bug 2 regression — tool.permission_response wire-side delivery

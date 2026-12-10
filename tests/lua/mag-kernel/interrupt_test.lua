@@ -153,10 +153,6 @@ local function harness()
   }
 end
 
--- ==================================================================
--- interrupt settles the in-flight tool call as a failed reply, routing it
--- through run-tool → tool-result → sink, and cancels the real work
--- ==================================================================
 
 do
   local h = harness()
@@ -203,9 +199,6 @@ do
     "the settled correlation is closed; a re-interrupt is a clean no-op")
 end
 
--- ==================================================================
--- a run with nothing in flight interrupts cleanly (settles 0, no cancel)
--- ==================================================================
 
 do
   local h = harness()

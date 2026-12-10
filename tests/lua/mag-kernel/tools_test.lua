@@ -20,9 +20,6 @@ local Async = dofile(package.searchpath("kinds", package.path):match("^(.*)/") .
 local model_context = require("libs.model-context")
 local policy = require("libs.model-context-policy")
 
--- ------------------------------------------------------------------
--- helpers
--- ------------------------------------------------------------------
 
 local function test_batch(batch)
   batch.request_local_tools = batch.request_local_tools or {}
@@ -88,9 +85,6 @@ local function reply(ref, result, err, completion_delivery)
   }
 end
 
--- ==================================================================
--- both factories declare well-formed contracts and register
--- ==================================================================
 
 do
   local reg = Registry.new()
@@ -197,9 +191,6 @@ do
   end
 end
 
--- ==================================================================
--- run-tool: ready on construct, id-signed
--- ==================================================================
 
 do
   local msgs, emit = capture()
@@ -210,10 +201,6 @@ do
   assert_eq(ready.from, "docs-explorer.run-tool", "ready is id-signed")
 end
 
--- ==================================================================
--- run-tool: the request-local tools the ToolCalls message names travel with
--- every invoke, so the tool surface can list them as callable by this agent
--- ==================================================================
 
 do
   local msgs, emit = capture()
@@ -234,11 +221,6 @@ do
     "invoke carries the request-local tools named beside the calls")
 end
 
--- ==================================================================
--- run-tool: two calls → two capability.invokes each carrying the agent's
--- approval policy (and allowlist) from params; pending; replies aggregate into one ToolHandle
--- + mag.complete
--- ==================================================================
 
 do
   local msgs, emit = capture()
@@ -259,7 +241,6 @@ do
   local invokes = collect_kind(msgs, "capability.invoke")
   assert_eq(#invokes, 2, "two calls fan out to two parallel capability.invokes")
 
-  -- each invoke is id-signed, names its tool, and carries the per-node policy
   for _, inv in ipairs(invokes) do
     assert_eq(inv.from, "rt", "invoke is id-signed")
     assert_true(inv.request ~= nil, "invoke carries a request payload")
@@ -310,9 +291,6 @@ do
     "the completed batch signals async success with an id-signed mag.complete")
 end
 
--- ==================================================================
--- run-tool: only a ToolApprovalPolicy value is accepted
--- ==================================================================
 
 assert_eq(run_tool.declaration.params.tool_approval_policy, "table",
   "declared policy is required, matching factory construction")
@@ -356,9 +334,6 @@ do
   assert_eq(count_kind(out, "generic-tool.ToolHandle"), 0, "no fabricated result is published")
 end
 
--- ==================================================================
--- run-tool: a tool-error reply is aggregated (error carried, not dropped)
--- ==================================================================
 
 do
   local msgs, emit = capture()
@@ -377,9 +352,6 @@ do
   assert_true(find_kind(msgs, "mag.complete") ~= nil, "an errored batch still signals completion")
 end
 
--- ==================================================================
--- run-tool: an empty ToolCalls completes synchronously (nothing to await)
--- ==================================================================
 
 do
   local msgs, emit = capture()
@@ -414,9 +386,6 @@ do
     "a reply after kill signals no completion")
 end
 
--- ==================================================================
--- tool-result: adapts an aggregated ToolHandle into a ProviderInput turn
--- ==================================================================
 
 local function project_prepared(messages)
   local entries = {}
@@ -456,7 +425,6 @@ do
   local messages = project_prepared(nefor.json.decode(encoded).value.content)
   assert_eq(#messages, 4, "one tool message per aggregated result")
 
-  -- string output passes through as content, keyed by the model tool_call_id
   assert_eq(messages[1].role, "tool", "adapted messages are tool-role")
   assert_eq(messages[1].tool_call_id, "call-1", "message keeps the tool_call_id for provider pairing")
   assert_eq(messages[1].content, "match at line 3", "string output passes through as content")
@@ -467,16 +435,12 @@ do
   local structured = nefor.json.decode(messages[2].content)
   assert_eq(structured.bytes, 12, "structured output becomes bounded provider text")
 
-  -- an errored result becomes readable content plus the raw error
   assert_eq(messages[3].content, "[tool error] exit 1", "an error becomes readable content")
   assert_eq(messages[3].error, "exit 1", "the raw error is preserved on the message")
   assert_eq(messages[4].content, model_context.project({ { value = large, output_path = "/full/tool-output" } })[1],
     "serializing the bounded view preserves the exact model projection")
 end
 
--- ==================================================================
--- model-context projection: byte ceilings, UTF-8, markers, and fair batches
--- ==================================================================
 
 do
   assert_eq(model_context._utf8_head("éx", 2), "é",

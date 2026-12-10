@@ -73,7 +73,6 @@ do
   assert(text:find("Writable source directory: `/session/mag`", 1, true))
 end
 
--- Order, names, paths, verbatim source, and embedded versus listed-only.
 do
   local text = context({
     public_modules = { agents, { path = facade, embed = false }, { path = nested } },

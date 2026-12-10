@@ -18,9 +18,6 @@ local Registry = require("registry")
 local llm = require("factories.llm")
 local Async = dofile(package.searchpath("kinds", package.path):match("^(.*)/") .. "/../../../../tests/lua/mag-kernel/async_compaction_fixture.lua")
 
--- ------------------------------------------------------------------
--- helpers
--- ------------------------------------------------------------------
 
 local function assert_eq(actual, expected, msg)
   if actual ~= expected then
@@ -130,9 +127,6 @@ local function turn(message)
   }
 end
 
--- ==================================================================
--- declaration registers and exposes the typed contract
--- ==================================================================
 
 do
   local reg = Registry.new()
@@ -179,9 +173,6 @@ do
     "canonical content keeps the typed MAG descriptor")
 end
 
--- ==================================================================
--- the agent's approval policy rides on every provider request by name
--- ==================================================================
 
 do
   local instance, msgs = make("reader.llm", { provider = "p",
@@ -198,9 +189,6 @@ do
   end
 end
 
--- ==================================================================
--- steering lands after the current exchange and before the next round
--- ==================================================================
 
 do
   local instance, msgs, facts = make("lead.llm", { provider = "p" })
@@ -246,9 +234,6 @@ do
     "the continuation invocation stays thin")
 end
 
--- ==================================================================
--- construct emits ready; a graph activation emits capability.invoke and defers
--- ==================================================================
 
 do
   local instance, msgs, facts = make("docs-explorer.llm", {
@@ -286,9 +271,6 @@ do
   assert_eq(inv.request.chat_id, nil, "provider requests carry no legacy chat_id")
 end
 
--- ==================================================================
--- tool-calls reply → generic-tool.ToolCalls + mag.complete
--- ==================================================================
 
 do
   local instance, msgs = make("code-writer.llm", { provider = "p" })
@@ -412,9 +394,6 @@ do
     "malformed tool calls do not settle as a terminal agent error")
 end
 
--- ==================================================================
--- reply without tool calls → typed nefor.agent.Result + mag.complete
--- ==================================================================
 
 do
   local instance, msgs = make("code-writer.llm", { provider = "p" })
@@ -444,10 +423,6 @@ do
     "an empty tool_calls array classifies as a terminal result")
 end
 
--- ==================================================================
--- per-round transcript replay: round 2 carries the whole conversation, and the
--- round counter increments by one per activation
--- ==================================================================
 
 do
   local instance, msgs, facts = make("agent.llm", { provider = "p" })
@@ -499,10 +474,6 @@ do
     "round 2 does not replay the transcript on the bus")
 end
 
--- ==================================================================
--- transcript seeding (params.history, turn-as-function): the seed replays
--- ahead of the current activation on round 1
--- ==================================================================
 
 do
   local seed = {
@@ -547,10 +518,6 @@ do
     "the seed's system content is untouched")
 end
 
--- ==================================================================
--- transcript seeding + multi-round: the seed prefix and accumulated turns
--- stay in order across a tool round
--- ==================================================================
 
 do
   local instance, msgs, facts = make("turn.llm", {
@@ -600,9 +567,6 @@ do
     "the accumulated transcript remains outside the provider invocation")
 end
 
--- ==================================================================
--- canonical conversation facts replace transcript reconstruction metadata.
--- ==================================================================
 
 do
   local instance, msgs, facts = make("turn.llm", {
@@ -654,9 +618,6 @@ do
   assert_eq(f2facts[#f2facts].kind, "turn_completed", "unseeded turn closes")
 end
 
--- ==================================================================
--- live provider observations become canonical chunks before terminal settle.
--- ==================================================================
 
 do
   local instance, msgs, facts = make("stream.llm", { provider = "p", model = "opus" })
@@ -1177,9 +1138,6 @@ do
   end
 end
 
--- ==================================================================
--- transcript seeding: a malformed seed fails construction with the detail
--- ==================================================================
 
 do
   local _, emit = capture()
@@ -1207,10 +1165,6 @@ do
   assert_true(e5:find("tool_calls", 1, true) ~= nil, "the error names the malformed tool_calls")
 end
 
--- ==================================================================
--- transcript seeding: absent params.history is today's behavior, and an empty
--- seed is indistinguishable from no seed
--- ==================================================================
 
 do
   local plain, pm, pfacts = make("plain.llm", { provider = "p", model = "opus" })
@@ -1239,9 +1193,6 @@ do
     "post-construct mutation of the caller's seed table does not reach the transcript")
 end
 
--- ==================================================================
--- a result with finish_reason "error" becomes a typed AgentError result
--- ==================================================================
 
 do
   local instance, msgs = make("agent.llm", { provider = "p" })
@@ -1277,9 +1228,6 @@ do
     "a detail-less provider error still names the failure")
 end
 
--- ==================================================================
--- provider selection is required: no params.provider fails construction
--- ==================================================================
 
 do
   local _, emit = capture()
@@ -1301,9 +1249,6 @@ do
     "registry:construct forwards the missing-provider error")
 end
 
--- ==================================================================
--- provider-error reply → typed AgentError result
--- ==================================================================
 
 do
   local instance, msgs = make("code-writer.llm", { provider = "p" })
@@ -1323,9 +1268,6 @@ do
     "a computed AgentError completes the actor normally")
 end
 
--- ==================================================================
--- kill clears local pending state; routing owns external cancellation
--- ==================================================================
 
 do
   local instance, msgs = make("docs-explorer.llm", { provider = "chatgpt-provider" })

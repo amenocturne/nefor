@@ -19,7 +19,6 @@ local function expect(policy, command, expected)
   return result
 end
 
--- A read is safe under both policies.
 expect("ReadOnly", "ls -la", "safe")
 expect("Default", "ls -la", "safe")
 assert(validator.classify_command("ReadOnly", "ls -la\n\n") == "safe")
