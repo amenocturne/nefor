@@ -588,14 +588,6 @@ private_tool_transport = private_tool_replies.new {
   check_frame = nefor.engine.check_frame, try_send = nefor.engine.try_send,
   mint = require("core.envelope").uuid_lite,
 }
-local function prepared_write_policy(additions)
-  return require("config.write-folders").new(nefor.engine.cwd(), additions)
-end
-local write_policy = {
-  prepared_writes = prepared_write_policy(approval_settings.additional_write_folders),
-  prepare = prepared_write_policy,
-}
-fixture("file-write-policy", write_policy)
 local basic_tools, basic_tools_err = tools.basic_actor_spec {
   binary = executables["basic-tools"],
   actions = actions,
@@ -603,8 +595,7 @@ local basic_tools, basic_tools_err = tools.basic_actor_spec {
   on_capability_lost = agentic_loop.capability_lost,
   observe_file_dispatch = function(env, done) observe_action_scope(env, done) end,
   max_read_bytes = model_context_policy.item_limit,
-  prepared_writes = write_policy.prepared_writes,
-  decide_write = write_policy.decide_write,
+  prepared_writes = require("config.write-folders").new(nefor.engine.cwd(), approval_settings.additional_write_folders),
   ordered_file_approval = true,
   private_ordered_read_replies = true,
   private_file_result_transport = private_tool_transport,
@@ -1037,9 +1028,7 @@ if startup.frontend == "cli" then
     before_timeout = git_startup and git_startup.timeout,
   }
   local cli_err
-  local start_cli, fixture_err = fixture("cli-frontend", require("libs.cli").start)
-  if fixture_err then return stop_startup(fixture_err) end
-  startup_request_id, cli_err, cli_startup_failure, cli_process_exit, cli_interrupt = start_cli {
+  startup_request_id, cli_err, cli_startup_failure, cli_process_exit, cli_interrupt = require("libs.cli").start {
     resume_id = resume_id, initial_session_id = startup.session_id, producer_id = sessions.producer_id(),
     is_ready = agentic_loop.is_ready,
     fail_request = agentic_loop.fail_request,
