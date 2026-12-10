@@ -108,17 +108,47 @@ fn initial_and_terminal_resize_are_reported_without_waiting_for_a_view() {
 }
 
 #[test]
-fn a_new_actor_can_read_the_existing_terminal_size_without_a_resize() {
+fn replacement_footer_fits_the_terminal_without_a_resize_replay() {
     let mut t = Terminal::new();
     t.input();
     t.events([Event::Resize(131, 43)]);
     t.input();
     t.view(text("retained view", "label"));
-    assert!(t.frame(json!({"kind":"report_size"})));
-    assert_eq!(
-        t.input(),
-        [json!({"kind":"resize","width":131,"height":43})]
+    t.paint();
+
+    let footer = |identity: &str| {
+        json!({"kind":"row", "children":[
+            {"kind":"expanded", "flex":3, "fit":"loose", "child":text(identity, "identity")},
+            text(" │ 108k · 12%  ", "context"),
+            {"kind":"expanded", "fit":"loose", "child":{
+                "kind":"spans", "wrap":"none", "spans":[
+                    {"text":"  272k   │     740k      │872k", "bg":"#5F87D7"}
+                ]
+            }}
+        ]})
+    };
+    let long = "SAFE │ organization/provider-long-context-preview-with-reasoning-v2026-12-09";
+    t.view(footer(long));
+    t.paint();
+    assert!(t.input().is_empty());
+    let wide = t.engine.snapshot();
+    let row = wide.lines().next().unwrap();
+    assert!(row.starts_with(long), "{row:?}");
+    assert!(
+        row.contains("108k · 12%    272k   │     740k      │872k"),
+        "{row:?}"
     );
+
+    t.events([Event::Resize(40, 8)]);
+    t.paint();
+    let narrow = t.engine.snapshot();
+    let row = narrow.lines().next().unwrap();
+    assert!(row.starts_with("SAFE │ organization"), "{row:?}");
+    assert!(row.contains("│ 108k · 12%    272k"), "{row:?}");
+
+    t.view(footer("SAFE │ short"));
+    t.paint();
+    assert!(t.engine.snapshot().starts_with("SAFE │ short │ 108k · 12%"));
 }
 
 #[test]

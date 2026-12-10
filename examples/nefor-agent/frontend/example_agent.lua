@@ -249,7 +249,7 @@ function M.new(options)
   local frontend_options = {
     channel = assert(options.channel),
     fold = fold, display = projections,
-    model = model, open_link = options.open_link, report_size = replacement,
+    model = model, open_link = options.open_link,
     new_id = envelope.uuid_lite,
     on_flushed = function(receive)
       nefor.bus.on_event(session.flush_done.kind, function(entry)

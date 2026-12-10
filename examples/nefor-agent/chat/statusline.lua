@@ -57,7 +57,7 @@ local function build_segments(state, usage_config)
     state.current_context_tokens, state.max_tokens, state.max_context_tokens)
 end
 
-local function view(state, pane_width, usage_config)
+local function view(state, usage_config)
   local segs, context = build_segments(state, usage_config)
   local identity = {}
   for i, seg in ipairs(segs) do
@@ -65,22 +65,17 @@ local function view(state, pane_width, usage_config)
     for _, sp in ipairs(seg.spans) do identity[#identity + 1] = sp end
   end
   local used = context.used.text
-  -- Reserve the count/dot/percentage before yielding bar cells. Constraining
-  -- (not expanding) the preceding widgets keeps a short footer inline, while
-  -- long identities yield before the measurement prefix, and the bar uses
-  -- only the remaining cells (at most its normal 30).
-  local meter = tui.constrained { max_width = 45, child = tui.row { gap = 0, children = {
+  -- Keep the count and percentage visible before dividing space between the
+  -- identity and the bar. Loose fit keeps short identities next to the meter.
+  return tui.row { gap = 0, children = {
+    tui.expanded { flex = 3, fit = "loose",
+      child = tui.spans { spans = identity, wrap = "none" } },
     tui.spans { spans = {
       { text = " │ ", fg = C.status_dim },
       { text = string.rep(" ", math.max(0, 4 - #used)) .. used
         .. " · " .. string.format("%-4s", context.percent .. "%") .. " ", fg = C.system },
     }, wrap = "none" },
-    tui.expanded { child = tui.spans { spans = context.bar, wrap = "none" } },
-  } } }
-  return tui.row { gap = 0, children = {
-    tui.constrained { max_width = pane_width and math.max(0, pane_width - 15) or nil,
-      child = tui.spans { spans = identity, wrap = "none" } },
-    meter,
+    tui.expanded { fit = "loose", child = tui.spans { spans = context.bar, wrap = "none" } },
   } }
 end
 
@@ -114,8 +109,8 @@ local function welcome_banner(lines)
 end
 
 function M.build(usage_config, private, welcome_lines)
-  local function render(state, pane_width)
-    if not private then return view(state, pane_width, usage_config) end
+  local function render(state)
+    if not private then return view(state, usage_config) end
     local label
     if not state.session_producer_id or state.resume_opening or state.pending_session_transition then
       label = "Opening session…"
@@ -125,7 +120,7 @@ function M.build(usage_config, private, welcome_lines)
       elseif status ~= "connected" then label = "Provider not connected" end
     end
     if label then return tui.text { content = label, style = STYLE.status_dim, wrap = "none" } end
-    return view(state, pane_width, usage_config)
+    return view(state, usage_config)
   end
   return {
     welcome_banner = function() return welcome_banner(welcome_lines) end,

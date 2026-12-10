@@ -3,7 +3,7 @@ package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .
 
 local payloads, outputs, bus, shutdowns, errors = {}, {}, {}, {}, {}
 local fold, on_flush, on_stdout, on_timeout, connector_exit, write_error
-local views, size_requests
+local views
 local function encode(value)
   payloads[#payloads + 1] = value
   return tostring(#payloads)
@@ -27,9 +27,7 @@ nefor = {
     return function(line)
       if write_error then return nil, 'broken pipe' end
       local frame = decode(line:sub(1, -2))
-      if frame.kind == "report_size" then
-        size_requests = size_requests + 1
-      elseif frame.next_session then
+      if frame.next_session then
         outputs[#outputs + 1] = frame
       else
         assert(frame.kind == 'view')
@@ -49,7 +47,7 @@ local approval = require('nefor.approval_protocol')
 local preflights = {}
 local validate = function() end
 local function install(expected, replacement, current_id)
-  on_timeout, write_error, size_requests = nil, nil, 0
+  on_timeout, write_error = nil, nil
   outputs, bus, shutdowns, errors, preflights, views = {}, {}, {}, {}, {}, {}
   local frontend = example.new {
     model = {
@@ -85,7 +83,6 @@ local function install(expected, replacement, current_id)
     shutdown = function(code) shutdowns[#shutdowns + 1] = { code = code } end,
   }
   frontend.start()
-  assert(size_requests == (replacement and 1 or 0))
   return frontend.prepare_import
 end
 local function row(body, from, flags)

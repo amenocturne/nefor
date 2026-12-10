@@ -373,14 +373,9 @@ impl Engine {
 
     pub fn handle_resize(&mut self, width: u16, height: u16) {
         self.renderer.resize(width, height);
-        self.report_size();
-        self.needs_render |= self.reconciler.root.is_some() || self.frontend_error.root.is_some();
-    }
-
-    pub fn report_size(&mut self) {
-        let (width, height) = self.dimensions();
         self.inputs
             .push(WidgetInput::Resize { width, height }.into());
+        self.needs_render |= self.reconciler.root.is_some() || self.frontend_error.root.is_some();
     }
 
     pub fn handle_mouse(&mut self, evt: MouseMessage) {
@@ -1003,10 +998,6 @@ impl Engine {
     /// any state change.
     pub fn mark_animation_tick(&mut self) {
         self.needs_render = true;
-    }
-
-    pub fn dimensions(&self) -> (u16, u16) {
-        (self.renderer.width(), self.renderer.height())
     }
 
     /// Plain-text snapshot of the most recently rendered frame.

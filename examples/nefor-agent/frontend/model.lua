@@ -35,12 +35,10 @@ local function translate(input)
 end
 
 function M.new(cfg, opening)
-  local dimensions = { width = 80, height = 24 }
   local queued
   local function display(command) queued[#queued + 1] = { kind = "display", command = command } end
   local api = setmetatable({
     now_ms = now_ms,
-    dimensions = function() return dimensions end,
     scroll_to = function(key, offset) display { kind = "scroll_to", key = key, y = offset } end,
     scroll_by = function(key, delta) display { kind = "scroll_by", key = key, delta = delta } end,
     scroll_into_view = function(key) display { kind = "scroll_into_view", key = key } end,
@@ -62,10 +60,6 @@ function M.new(cfg, opening)
       if is_input then
         local kind = message.kind
         if type(kind) ~= "string" then return state, {} end
-        if kind == "resize" then
-          dimensions = { width = message.width, height = message.height }
-          return state, {}
-        end
         if kind == "mouse.release" and not (message.selected_text and message.selected_text ~= "")
             and type(message.link) == "string" and not state.pending_session_transition then
           link = message.link

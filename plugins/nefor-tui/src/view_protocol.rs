@@ -111,7 +111,6 @@ pub enum DisplayFrame {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DisplayCommand {
-    ReportSize,
     FrontendError {
         message: Option<String>,
     },

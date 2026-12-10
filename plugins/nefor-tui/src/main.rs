@@ -170,10 +170,6 @@ fn apply_frame(
             engine.set_frontend_error(message);
             Ok(())
         }
-        DisplayFrame::Command(DisplayCommand::ReportSize) => {
-            engine.report_size();
-            Ok(())
-        }
         DisplayFrame::Command(DisplayCommand::SetValue {
             key,
             value,
