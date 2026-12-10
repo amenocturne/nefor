@@ -20,7 +20,10 @@ function M.install(options)
 
   local function render(editor_response)
     local root = spec.view(model)
-    if not root then return true end
+    if not root then
+      if editor_response then return send { kind = "input_ack", input_through = input_through } end
+      return true
+    end
     -- Even an unchanged model is an editor response: the reducer may have
     -- rejected the edit or kept the draft after Enter.
     local update = editor_response and { kind = "view", root = root } or display.update(shown, root)

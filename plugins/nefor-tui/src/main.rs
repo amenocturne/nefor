@@ -124,9 +124,8 @@ async fn run_terminal(
                     Err(error) => return Err(error),
                 }
             }
-            // Enter may clear, replace, or keep the draft. Only the actor
-            // knows which value the next terminal event should edit.
-            event = events.next(), if !editor.awaiting_submit() => {
+            // Let the actor settle keys that can change the next edit target.
+            event = events.next(), if !editor.awaiting_input() => {
                 let Some(event) = event else { break };
                 pump_terminal_events(&mut engine, &mut tty, &mut last_render, [event])?;
             }
@@ -177,6 +176,7 @@ fn apply_frame(
             paint(engine, tty, last_render)?;
             engine.apply_scroll_command(command)
         }
+        DisplayFrame::Command(DisplayCommand::InputAck { .. }) => Ok(()),
         DisplayFrame::Command(DisplayCommand::Close) => return Ok(false),
         DisplayFrame::Command(DisplayCommand::Copy { text }) => {
             if let Err(error) =

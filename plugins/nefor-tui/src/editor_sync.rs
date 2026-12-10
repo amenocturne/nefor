@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use nefor_tui::{
     desc::WidgetDescription,
     input_protocol::{Input, WidgetInput},
-    view_protocol::{DisplayFrame, EditorRevision, ViewUpdate, WidgetKey},
+    view_protocol::{DisplayCommand, DisplayFrame, EditorRevision, ViewUpdate, WidgetKey},
 };
 use serde::Serialize;
 
@@ -29,7 +29,7 @@ impl From<Input> for InputFrame {
 pub(super) struct EditorSync {
     revision: EditorRevision,
     edits: HashMap<WidgetKey, (EditorRevision, String)>,
-    submitting: Option<EditorRevision>,
+    awaiting: Option<EditorRevision>,
 }
 
 impl EditorSync {
@@ -44,9 +44,9 @@ impl EditorSync {
                     .insert(target_key.clone(), (revision, value.clone()));
                 frame.editor_revision = Some(revision);
             }
-            Input::Event(WidgetInput::Submit { .. }) => {
+            Input::Event(WidgetInput::Submit { .. }) | Input::Key(_) => {
                 let revision = self.next_revision();
-                self.submitting = Some(revision);
+                self.awaiting = Some(revision);
                 frame.editor_revision = Some(revision);
             }
             _ => {}
@@ -59,30 +59,25 @@ impl EditorSync {
         self.revision
     }
 
-    pub(super) fn awaiting_submit(&self) -> bool {
-        self.submitting.is_some()
+    pub(super) fn awaiting_input(&self) -> bool {
+        self.awaiting.is_some()
     }
 
     pub(super) fn prepare(&mut self, frame: &mut DisplayFrame) {
-        let DisplayFrame::View(ViewUpdate::View {
-            root,
-            input_through,
-        }) = frame
-        else {
-            return;
+        let through = match frame {
+            DisplayFrame::View(ViewUpdate::View { input_through, .. })
+            | DisplayFrame::Command(DisplayCommand::InputAck { input_through }) => *input_through,
+            _ => return,
         };
-        if self
-            .submitting
-            .is_some_and(|revision| revision <= *input_through)
-        {
-            self.submitting = None;
+        if self.awaiting.is_some_and(|revision| revision <= through) {
+            self.awaiting = None;
         }
-        // Install delayed transcript/layout changes without rolling back edits
-        // that the actor had not seen when it built this view.
-        self.edits
-            .retain(|_, (revision, _)| *revision > *input_through);
-        if !self.edits.is_empty() {
-            self.overlay_edits(root);
+        if let DisplayFrame::View(ViewUpdate::View { root, .. }) = frame {
+            // Install delayed layout without rolling back edits the actor had not seen.
+            self.edits.retain(|_, (revision, _)| *revision > through);
+            if !self.edits.is_empty() {
+                self.overlay_edits(root);
+            }
         }
     }
 

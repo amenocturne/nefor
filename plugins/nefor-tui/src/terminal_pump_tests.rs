@@ -388,7 +388,7 @@ fn rapid_submits_wait_for_their_own_editor_response() {
     t.input();
     t.view(input(""));
     for (i, draft) in ["copper", "silver", "gold"].into_iter().enumerate() {
-        assert!(!t.editor.awaiting_submit());
+        assert!(!t.editor.awaiting_input());
         t.events([
             Event::Paste(draft.into()),
             key(KeyCode::Enter, KeyModifiers::NONE),
@@ -398,10 +398,23 @@ fn rapid_submits_wait_for_their_own_editor_response() {
         assert_eq!(wire[1]["input"]["kind"], "input.submit");
         assert_eq!(wire[1]["input"]["value"], draft);
         assert_eq!(wire[1]["editor_revision"], revision);
-        assert!(t.editor.awaiting_submit());
+        assert!(t.editor.awaiting_input());
         assert!(t.frame(json!({"kind":"view","input_through":revision-1,"root":input(draft)})));
-        assert!(t.editor.awaiting_submit());
+        assert!(t.editor.awaiting_input());
         assert!(t.frame(json!({"kind":"view","input_through":revision,"root":input("")})));
-        assert!(!t.editor.awaiting_submit());
+        assert!(!t.editor.awaiting_input());
     }
+}
+
+#[test]
+fn a_raw_key_settles_before_the_next_input_targets_a_widget() {
+    let mut t = Terminal::new();
+    t.input();
+    t.view(input(""));
+    t.events([key(KeyCode::Tab, KeyModifiers::NONE)]);
+    let tab = t.wire_input();
+    assert_eq!(tab[0]["input"]["kind"], "key.tab");
+    assert!(t.editor.awaiting_input());
+    assert!(t.frame(json!({"kind":"input_ack","input_through":tab[0]["editor_revision"]})));
+    assert!(!t.editor.awaiting_input());
 }
