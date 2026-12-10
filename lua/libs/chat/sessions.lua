@@ -105,19 +105,17 @@ end
 function M.list_recent(limit)
   local dir = M.session_dir()
   if dir == nil then return {} end
-  -- `ls -t` sorts newest mtime first. Pure-Lua dir iteration would
-  -- need LuaFileSystem; io.popen is enabled by mlua's safe stdlib.
-  local cmd = string.format("ls -t %q 2>/dev/null", dir)
-  local pipe = io.popen(cmd)
-  if pipe == nil then return {} end
   local sessions = {}
-  for fname in pipe:lines() do
-    local id = fname:match("^([%w%-]+)%.jsonl$")
-    if id ~= nil then
-      sessions[#sessions + 1] = { id = id, path = dir .. "/" .. fname }
+  for _, file in ipairs(nefor.fs.list_dir(dir) or {}) do
+    local id = not file.is_dir and file.name:match("^([%w%-]+)%.jsonl$")
+    if id then
+      sessions[#sessions + 1] = { id = id, path = dir .. "/" .. file.name, modified_at = file.modified_at or 0 }
     end
   end
-  pipe:close()
+  table.sort(sessions, function(a, b)
+    if a.modified_at == b.modified_at then return a.id < b.id end
+    return a.modified_at > b.modified_at
+  end)
   -- Enrich each row with header timestamp + first prompt preview. Read
   -- line-by-line and stop at the first chat.input.submit hit so
   -- multi-megabyte sessions don't slurp the whole file.

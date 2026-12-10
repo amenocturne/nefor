@@ -18,18 +18,6 @@ local function history_path()
   return root .. "/input-history"
 end
 
--- Best-effort `mkdir -p` so the writer can drop the file even on a
--- fresh data-root. The TUI plugin's Lua VM only exposes
--- `nefor.fs.list_dir` (see plugins/nefor-tui/src/fs.rs) — `mkdir_p` is
--- not bridged, so we shell out here. Errors here mean the writer's
--- io.open will fail next, which the writer logs and swallows —
--- history just won't persist this session.
-local function ensure_dir()
-  local root = common.data_root()
-  if root == nil then return end
-  os.execute(string.format("mkdir -p %q 2>/dev/null", root))
-end
-
 -- Read the on-disk history into the in-memory list shape the rest of
 -- chat.lua uses: newest at index 1. The file is written newest-first
 -- on every append, so a forward read into a list keeps that order.
@@ -60,7 +48,6 @@ end
 function M.persist(history)
   local path = history_path()
   if path == nil then return end
-  ensure_dir()
   local f = io.open(path, "w")
   if f == nil then return end
   for i = 1, math.min(#history, M.INPUT_HISTORY_MAX) do

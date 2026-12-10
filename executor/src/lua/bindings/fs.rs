@@ -426,12 +426,20 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
                 // fs::metadata follows symlinks so a symlink-to-dir
                 // reports is_dir=true, matching the engine's existing
                 // nefor.fs.is_dir convention.
-                let is_dir = fs::metadata(entry.path())
-                    .map(|m| m.is_dir())
-                    .unwrap_or(false);
+                let metadata = fs::metadata(entry.path()).ok();
                 let rec = lua.create_table()?;
                 rec.set("name", name)?;
-                rec.set("is_dir", is_dir)?;
+                rec.set(
+                    "is_dir",
+                    metadata.as_ref().is_some_and(fs::Metadata::is_dir),
+                )?;
+                if let Some(modified) = metadata.and_then(|m| m.modified().ok()) {
+                    let seconds = match modified.duration_since(std::time::UNIX_EPOCH) {
+                        Ok(duration) => duration.as_secs_f64(),
+                        Err(error) => -error.duration().as_secs_f64(),
+                    };
+                    rec.set("modified_at", seconds)?;
+                }
                 i += 1;
                 out.set(i, rec)?;
             }
