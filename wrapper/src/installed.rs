@@ -157,7 +157,8 @@ pub fn launch_installed() -> Result<ExitCode> {
     if !terminal {
         return supervise(artifacts, None, &argv);
     }
-    let frontend = Command::new(executable(TUI)?);
+    let mut frontend = Command::new(executable(TUI)?);
+    frontend.env("NEFOR_DATA_DIR", &data);
     supervise(artifacts, Some(frontend), &argv)
 }
 
