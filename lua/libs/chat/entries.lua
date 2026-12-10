@@ -59,7 +59,7 @@ local function indent_block(text, prefix)
   return prefix .. (text or ""):gsub("\n", "\n" .. prefix)
 end
 
-local function reasoning_rows(reasoning, body_empty, expanded)
+local function reasoning_rows(reasoning, body_empty, expanded, key)
   if reasoning == nil or (reasoning.text or "") == "" then return nil end
   local live = reasoning.streaming and body_empty
   if live or expanded then
@@ -68,7 +68,7 @@ local function reasoning_rows(reasoning, body_empty, expanded)
       gap = 0,
       children = {
         tui.text { content = header_text, style = STYLE.footer, wrap = "none" },
-        tui.text { content = indent_block(reasoning.text, "  "), style = STYLE.reasoning, wrap = "word" },
+        tui.text { key = key, content = indent_block(reasoning.text, "  "), style = STYLE.reasoning, wrap = "word" },
       },
     }
   end
@@ -100,10 +100,12 @@ end
 -- column has zero children (zero height, no gap consumed). This
 -- prevents child-count changes from cascading position-based key
 -- mismatches during streaming transitions.
-local function render_assistant_entry(entry, expanded)
+local function render_assistant_entry(entry, expanded, i)
   local body_empty = (entry.text or "") == ""
-  local reason = reasoning_rows(entry.reasoning, body_empty, expanded)
+  local key = "transcript-assistant:" .. i
+  local reason = reasoning_rows(entry.reasoning, body_empty, expanded, key .. ":reason")
   local body   = (not body_empty) and md(entry.text) or nil
+  if body then body.key = key .. ":body" end
   local foot   = (not entry.streaming) and turn_footer(entry) or nil
   return tui.column { gap = 0, children = {
     tui.column { key = "reason", gap = 0, children = reason and { reason } or {} },
@@ -443,7 +445,7 @@ local function compaction_expanded(entry)
   return tui.column { gap = 0, children = rows }
 end
 
-function M.render(entry, _i, expanded, queued, raw_tool_id)
+function M.render(entry, i, expanded, queued, raw_tool_id)
   if entry.kind == "tool_call" and type(entry.display) == "table"
       and entry.display.lifecycle == "delayed" and entry.output == nil then
     return tui.text { content = "", wrap = "none" }
@@ -468,7 +470,7 @@ function M.render(entry, _i, expanded, queued, raw_tool_id)
     return compaction_collapsed(entry)
   end
   if entry.role == "assistant" or entry.kind == "stream" then
-    return render_assistant_entry(entry, expanded)
+    return render_assistant_entry(entry, expanded, i)
   end
   if entry.role == "user" then
     return render_user_entry(entry, queued)
