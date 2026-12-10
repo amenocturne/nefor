@@ -510,8 +510,25 @@ local function compose_context(base, opts)
   return mag_docs:compose(base, opts)
 end
 
-local function resolve_model_snapshot(model_selection)
-  return require("model-profiles").snapshot(model_selection)
+-- What each agent's model runs with: the person's selection, captured on its
+-- own for each run. The example's providers do no automatic compaction.
+local function resolve_model_snapshot(current)
+  if type(current) ~= "table"
+      or type(current.provider) ~= "string" or current.provider == ""
+      or type(current.model) ~= "string" or current.model == "" then
+    error("current model snapshot requires non-empty provider and model", 0)
+  end
+  local function resolved()
+    local result = {
+      provider = current.provider, model = current.model,
+      compaction_policy = { kind = "Disabled" },
+    }
+    if current.reasoning_effort ~= nil then result.reasoning_effort = current.reasoning_effort end
+    return result
+  end
+  local result = resolved()
+  result.profiles = { current = resolved() }
+  return result
 end
 
 local agentic_loop, loop_err = require("libs.agentic-loop").new {
