@@ -286,8 +286,7 @@ local function respond(request)
     return mock.tool_call("mag-write-file", { file = MAG_FILE, new_string = MAG_PROGRAM })
   end
   if contains(prompt, "SLOW_STREAM_REGRESSION_") then
-    -- A blocking child process: the provider-death case requires the killed
-    -- plugin to own a descendant that the runtime must reap.
+    -- Give the provider a descendant so the test can check that the runtime reaps it too.
     os.execute("sleep 1.2")
     return mock.text("slow regression payload acknowledged")
   end

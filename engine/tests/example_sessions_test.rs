@@ -1,7 +1,4 @@
-//! Unit tests for `libs.sessions` persistence + control-event
-//! filtering, driven from Rust. Mirrors the `example_ncp_test.rs`
-//! harness pattern: install a stub `nefor.*` surface, point
-//! NEFOR_DATA_DIR at a tempdir, then exercise the module directly.
+//! Unit and process-level tests for `libs.sessions` persistence, flush, and resume.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -287,16 +284,13 @@ fn empty_handoff_flush_requires_an_active_session_and_preserves_errors() {
 
 #[test]
 fn jsonl_keeps_control_and_provider_traffic() {
-    // Control and provider traffic are durable whether or not a consumer folds it.
     let tempdir = tempfile::tempdir().expect("tempdir");
-    // Point sessions.lua's data root at our tempdir.
     let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
 
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
 
-    // Initialise the sessions module (mints a session id, opens jsonl).
     lua.load(
         r#"
         sessions = assert(require("libs.sessions").new({ root = os.getenv("NEFOR_DATA_DIR") .. "/sessions" }, true))
@@ -318,9 +312,6 @@ fn jsonl_keeps_control_and_provider_traffic() {
         .expect("current_path");
     assert!(!session_path.is_empty(), "current_path");
 
-    // Drive the persistence hook directly via the module's `_persist_envelope`
-    // test handle. The hook expects a log-entry table {ts, origin, payload}
-    // with payload as the JSON wire string of an NCP envelope.
     lua.load(
         r#"
         local json = nefor.json
@@ -418,8 +409,6 @@ fn jsonl_keeps_control_and_provider_traffic() {
 
 #[test]
 fn inbound_outbound_cycle_lands_in_jsonl() {
-    // Drive an inbound broadcast through the session persistence hook so the
-    // fixture exercises the Lua writer rather than writing rows directly.
     let tempdir = tempfile::tempdir().expect("tempdir");
     let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
 
@@ -494,14 +483,11 @@ fn inbound_outbound_cycle_lands_in_jsonl() {
         serde_json::from_str(error_row["payload"].as_str().unwrap()).unwrap();
     assert_eq!(envelope["body"]["kind"], "chat.error.append");
     assert_eq!(envelope["body"]["title"], "Provider unavailable");
-    // Header carries the marker.
     assert!(
         lines[0].contains("\"_session\":true"),
         "header missing: {}",
         lines[0]
     );
-    // Entries carry the engine-shape fields: ts, origin, optional
-    // target, payload.
     assert!(
         lines[1].contains("\"origin\":\"nefor-tui\"")
             && lines[1].contains("chat.input.submit")
@@ -526,8 +512,7 @@ fn inbound_outbound_cycle_lands_in_jsonl() {
 
 #[test]
 fn resume_emits_lifecycle_markers_in_order() {
-    // An empty saved transcript still opens and completes its opening.
-    // There is no outgoing session at cold startup.
+    // Cold-opening an empty saved transcript still emits start and resume_done, with no session_end.
     let tempdir = tempfile::tempdir().expect("tempdir");
     let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
     let target_id = "11111111-2222-4333-8444-555555555555";
@@ -545,8 +530,6 @@ fn resume_emits_lifecycle_markers_in_order() {
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
 
-    // Replace engine.send with a recorder that decodes the payload and
-    // appends `emit:<kind>` to the trace.
     lua.load(
         r#"
         _trace = {}
@@ -589,17 +572,10 @@ fn resume_emits_lifecycle_markers_in_order() {
 
 #[test]
 fn shutdown_prunes_truly_empty_session_preserves_session_with_any_envelope() {
-    // Picker-clutter cleanup: a session that boots and quits without
-    // any envelope being persisted has nothing worth keeping, so it's
-    // deleted on shutdown. Startup-only traffic never creates the jsonl;
-    // the file appears only once a real user submit lands.
-    //
-    //   (a) no user submit → no file.
-    //   (b) at least one user submit → preserved.
+    // Startup-only sessions must not leave empty files behind to clutter the session picker.
     let tempdir = tempfile::tempdir().expect("tempdir");
     let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
 
-    // (a) empty session.
     {
         let lua = Lua::new();
         install_stub_nefor(&lua).expect("install nefor stub");
@@ -630,7 +606,6 @@ fn shutdown_prunes_truly_empty_session_preserves_session_with_any_envelope() {
         );
     }
 
-    // (b) session with at least one user submit.
     {
         let lua = Lua::new();
         install_stub_nefor(&lua).expect("install nefor stub");
@@ -666,8 +641,6 @@ fn shutdown_prunes_truly_empty_session_preserves_session_with_any_envelope() {
 
 #[test]
 fn resume_to_existing_session_appends_in_order() {
-    // A cold open must append new work without rewriting or duplicating the
-    // saved prefix.
     let tempdir = tempfile::tempdir().expect("tempdir");
     let _data_dir = ScopedEnvVar::set(&ENV_LOCK, "NEFOR_DATA_DIR", tempdir.path());
 
@@ -702,7 +675,6 @@ fn resume_to_existing_session_appends_in_order() {
     let boot = format!(r#"assert(sessions.init_import("{target_id}", nil, nil, function() end))"#);
     lua.load(&boot).exec().expect("cold resume");
 
-    // Use a second submit to exercise append rather than file creation.
     lua.load(
         r#"
         local json = nefor.json
@@ -721,8 +693,7 @@ fn resume_to_existing_session_appends_in_order() {
     assert!(lines.len() >= 3, "expected ≥3 lines, got {body}");
     let last = lines[lines.len() - 1];
     let prior = lines[lines.len() - 2];
-    // Payload is a JSON-encoded string, so the inner `"text":"X"` is
-    // written as `\"text\":\"X\"` in the row's bytes. Match that.
+    // Inner payload is JSON-escaped inside the row's "payload" string.
     assert!(
         last.contains(r#"\"text\":\"second\""#),
         "last line must be the second submit: {last}"
@@ -801,10 +772,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let nefor = lua.create_table()?;
     nefor_lua_executor::lua::bindings::install_json(lua, &nefor)?;
 
-    // nefor.fs — real binding, with data_dir captured from the env var
-    // set by the test. Tests mutate NEFOR_DATA_DIR before calling
-    // install_stub_nefor; the binding snapshots that value at install
-    // time, matching production semantics.
+    // Snapshot NEFOR_DATA_DIR at install time, matching production nefor.fs semantics.
     let data_dir = std::env::var("NEFOR_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/var/empty/nefor-test-data"));
@@ -814,7 +782,6 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         nefor_lua_executor::paths::DataDir::new(data_dir.clone()),
     )?;
 
-    // log.* — no-op
     let log_tbl = lua.create_table()?;
     let no_op: Function = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
     log_tbl.set("info", no_op.clone())?;
@@ -828,13 +795,11 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     bus_tbl.set("on_event", on_event)?;
     nefor.set("bus", bus_tbl)?;
 
-    // events.on — no-op.
     let events_tbl = lua.create_table()?;
     let events_on = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
     events_tbl.set("on", events_on)?;
     nefor.set("events", events_tbl)?;
 
-    // engine.{send, plugins, now}
     let engine_tbl = lua.create_table()?;
     let send_fn = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
     engine_tbl.set("send", send_fn)?;
@@ -866,9 +831,7 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let example_str = example.display().to_string();
     let lua_root = lua_dir();
     let lua_root_str = lua_root.display().to_string();
-    // `tests/lua/?.lua` makes the explicit test-only module
-    // `require("sessions.test")` resolve to `tests/lua/sessions/test.lua`.
-    // The file is not shipped with the runtime configuration.
+    // Expose test-only modules (such as sessions.test) from tests/lua/ without shipping them in runtime configs.
     let tests_lua = repo_root().join("tests").join("lua");
     let tests_lua_str = tests_lua.display().to_string();
     let script = format!(
@@ -1056,7 +1019,6 @@ async fn fresh_engines_end_only_their_own_openings() {
         let witness = data.join("openings");
         std::fs::write(&witness, "").unwrap();
         let (path, seed) = {
-            // A previous opening marker must not release this opening.
             let header = serde_json::json!({"_session": true, "session_id": id}).to_string() + "\n";
             let transcript = header + &[
                 serde_json::json!({"kind": "sessions.resume_done", "session_id": id, "resume_id": previous}),
@@ -1528,9 +1490,8 @@ async fn gate_instruction_memory_reopens_without_old_instruction_files() {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
-// The example agent's own openrouter settings, as its startup builds them:
-// boot the real example (with openrouter as its provider) until its actors
-// would start, and record the settings it hands to the provider command.
+// Boot the real example with openrouter enabled, capture the settings passed
+// to provider_command.openai, and exit before actors start.
 async fn example_openrouter_settings() -> String {
     use std::{process::Stdio, time::Duration};
 

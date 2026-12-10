@@ -15,8 +15,7 @@ local history_path = require("nefor.history_path")
 local sessions = assert(require("libs.sessions").new { root = DIR .. "/sessions" })
 local resumed = os.getenv("COMPACTION_TEST_PHASE") == "resume"
 local runtime = require("libs.conversation-manager.runtime")
--- The resumed phase seeds the saved session before anything reaches the log
--- and opens it once the mock is ready.
+-- Seed saved rows before live publication so this opening exercises cold replay.
 local witness, activate_opening
 local resume_id = resumed and require("libs.sessions").new_resume_id() or nil
 if resumed then

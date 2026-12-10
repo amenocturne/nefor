@@ -70,8 +70,8 @@ spec.from_plugin = function(envs)
     if type(body) == "table" and baseline_chat ~= nil and body.chat_id == baseline_chat then
       if body.kind == comparator.kinds.chat_compaction_commit then
         baseline_chat = nil
-        -- Hold the real acceptance delta until after more facts have been recorded.
-        -- The compositor must resolve its historical sequence, not the new live head.
+        -- Delay acceptance until the live head advances to test whether the compositor reads the
+        -- original sequence.
         case.add_late_facts()
         nefor.engine.send(nefor.json.encode({
           type = "event", from = "conversation-manager", ts = nefor.engine.now(), body = case.delta,

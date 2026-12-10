@@ -1,6 +1,4 @@
-//! Lua tool definitions over the basic-tools and git-worktree capability
-//! plugins, and the compositor wrapper that turns those processes into tool
-//! sources. Assertions live in `tests/lua/tool/capability_tools_test.lua`.
+//! Process-level action broker lifecycle tests and ordered file-approval oracle tests.
 
 use std::path::PathBuf;
 

@@ -1066,7 +1066,6 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
         )?;
         let writer = await_manifest_reader(&fifo, Instant::now() + Duration::from_secs(15))
             .map_err(|e| e.to_string())?;
-        // Sibling calls and another caller queue behind the held build.
         for i in 1..=5 {
             send(
                 &mut stdin,

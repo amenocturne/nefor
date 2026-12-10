@@ -1,5 +1,4 @@
-//! Headless example agent acceptance: the real engine/plugins, deterministic provider,
-//! closed stdin, and a plugin directory in which no TUI executable exists.
+//! Headless example agent acceptance: real engine/plugins, deterministic provider, and closed stdin.
 use std::fs;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -129,8 +128,6 @@ fn run_inner(
     intervention: Intervention<'_>,
     extra_env: &[(&str, &str)],
 ) -> Output {
-    // Test-only local classifier package keeps every process witness offline.
-    // The distribution and its production archive pin remain unchanged.
     if !dir.join("fixture-config").exists() {
         assert!(Command::new("/bin/cp")
             .arg("-R")
@@ -140,8 +137,7 @@ fn run_inner(
             .unwrap()
             .success());
     }
-    // The config names the classifier it uses: the real da, from a local
-    // package directory instead of its pinned release.
+    // Point the config's `da` package at the local binary so tests stay offline without changing the pinned release.
     let real = std::env::var_os("NEFOR_TEST_REAL_DA")
         .expect("set NEFOR_TEST_REAL_DA to the da 0.3.0 executable");
     let da = dir.join("da-fixture/bin");
@@ -149,9 +145,6 @@ fn run_inner(
     let classifier = da.join("da");
     let _ = std::fs::remove_file(&classifier);
     std::os::unix::fs::symlink(&real, &classifier).unwrap();
-    // Match the flow fixtures: the example's fixture hook installs da from
-    // the local directory, applies the isolated example's trace, then the
-    // test's own layers.
     let harness = dir.join("harness-fixture.lua");
     std::fs::write(
         &harness,
@@ -306,8 +299,8 @@ end
     if !matches!(intervention, Intervention::None) {
         assert!(intervened, "the test must intervene after accepted work");
     }
-    // The engine runs in its own process group, so a dead wrapper takes
-    // nothing down with it; the closed frontend channel must stop the rest.
+    // The engine has its own process group, so only closing the frontend channel can stop it in
+    // this fixture.
     if matches!(intervention, Intervention::KillWrapper { .. }) {
         assert!(!orphaned.is_empty(), "the wrapper had no engine to orphan");
         let alive = || {
@@ -1164,9 +1157,6 @@ fn run_canonical_tool_result_resume(
     }
 }
 
-// The current default deliberately stays eager pending writer-opening proof.
-// This exact counterexample must flip from one to zero under the eventual
-// eligible-stock opt-in, while file-only controls keep their own artifacts.
 fn verify_stock_artifact_inventory(
     tape: &Path,
     session_log: &Path,
@@ -1732,7 +1722,6 @@ fn headless_example_request_resume_tools_and_failures() {
             && run_dir.join("combine/mag.toml").is_file(),
         "a workspace is its run and node path, and is its own project"
     );
-    // Outputs are named by arrival (`@arrival-<ordinal>.output`), not by node.
     let combined_output = std::fs::read_dir(run_dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -1889,7 +1878,6 @@ fn headless_example_request_resume_tools_and_failures() {
 #[test]
 fn killed_wrapper_stops_the_engine_and_its_jobs() {
     let dir = isolated_example("headless-killed-wrapper-");
-    // The same accepted parallel work the SIGINT case interrupts.
     let killed = run_inner(
         &dir,
         &[
@@ -2187,8 +2175,6 @@ end }
     );
 }
 
-// Only fixture configuration is altered. Routing, providers, tool-gate, MAG,
-// conversation authority, sessions and CLI are the shipped processes/owners.
 fn isolated_example(prefix: &str) -> PathBuf {
     std::fs::create_dir_all(root().join("tmp")).unwrap();
     let dir = tempfile::Builder::new()
@@ -2215,7 +2201,6 @@ fn isolated_example(prefix: &str) -> PathBuf {
         .status()
         .unwrap()
         .success());
-    // The trace registers during boot, through the harness fixture.
     std::fs::write(
         dir.join("isolated-trace.lua"),
         r#"
@@ -2620,10 +2605,6 @@ end }
     assert_ne!(after_resume_wire[3]["id"], *outer);
 }
 
-/// A model that calls a tool it cannot use is told which tools it can call.
-/// The lead and a delegated typed worker each try a name that exists nowhere
-/// for them and a real tool outside their allowlist; both get one message
-/// listing exactly what their own request offered, in that order.
 #[test]
 fn authored_mag_is_unavailable_after_a_file_only_reopen() {
     use serde_json::Value;
@@ -2929,12 +2910,8 @@ fn unusable_tool_call_answers_with_the_callers_available_tools() {
     );
 }
 
-/// The file name a model gives `mag-apply` is the name every stage sees: the
-/// recorded tool call, the gate's invocation, the compiler's entry and the
-/// file in the lead's workspace. The source is the one a model sent in a
-/// recorded session, which itself mentions a `.mag` suffix. A file with no
-/// name before its extension is then refused by each MAG source tool in one
-/// sentence, and nothing is written or compiled for it.
+/// Verifies `file` passes unchanged through every stage (even when the source
+/// mentions a `.mag` suffix) and extension-only names are refused before writing or compiling.
 #[test]
 fn mag_apply_keeps_the_file_name_the_model_gave() {
     let dir = isolated_example("mag-file-name-");
@@ -3000,7 +2977,6 @@ fn mag_apply_keeps_the_file_name_the_model_gave() {
         );
     }
 
-    // Every recorded stage of the call names the same file.
     let persisted = std::fs::read_to_string(sessions.join(format!("{session}.jsonl"))).unwrap();
     let mut stages = Vec::new();
     for line in persisted.lines() {
@@ -3209,8 +3185,7 @@ fn resume_reader_fault_closes_cli_and_reader_without_submission() {
     );
     let first: serde_json::Value = serde_json::from_str(&success(&first)).unwrap();
     let session = first["session_id"].as_str().unwrap();
-    // Fail the physical file-reader boundary deterministically after size sampling.
-    // The real sessions handler and NCP/CLI routing remain untouched.
+    // Fail the session journal's read() after seek() size sampling to exercise replay I/O error cleanup.
     let shim = r#"
 if os.getenv("REPLAY_READER_FAULT") == "1" then
   local open = io.open
@@ -3625,7 +3600,6 @@ end
             }
         }
 
-        // Read live envelopes: action requests need not be persisted in sessions.
         let trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
         let bodies: Vec<_> = trace
             .lines()
@@ -3700,12 +3674,6 @@ end
     }
 }
 
-/// An agent's approval policy is enforced end to end. The lead (Default)
-/// applies a workflow holding a ReadOnly worker. The worker applies a workflow
-/// whose command only reads: it is approved as a unit and its command runs
-/// without anyone being asked. The worker then applies a workflow whose
-/// command writes: the gate refuses it with an explanation and the command
-/// never runs. No permission mode widens the worker.
 fn assert_uncertain_native_write(dir: &Path, mode: &str, gate_id: &str, dispatches: usize) {
     use serde_json::Value;
     let trace = std::fs::read_to_string(dir.join("native-write-trace.jsonl")).unwrap();
@@ -3803,11 +3771,8 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
             "{mode}: the lead applies once, the worker three times"
         );
 
-        // The lead is a Default agent and is unaffected: its workflow, which
-        // only holds a narrower agent, runs.
         assert_eq!(applies[0]["approval_policy"], "Default", "{mode}");
         assert_eq!(applies[0]["args"]["file"], "outer.mag", "{mode}");
-        // The worker's calls carry the worker's own policy.
         assert_eq!(applies[1]["approval_policy"], "ReadOnly", "{mode}");
         assert_eq!(applies[2]["approval_policy"], "ReadOnly", "{mode}");
 
@@ -3880,7 +3845,6 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
             "{mode}: the wider agent ran"
         );
 
-        // The live action is not persisted; the runner records its typed arrival.
         let trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
         let trace: Vec<serde_json::Value> = trace
             .lines()
@@ -3926,9 +3890,6 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
             }),
             "{mode}: a ReadOnly agent is never asked about"
         );
-        // Each agent's request describes mag-apply for that agent's policy:
-        // the ReadOnly worker is told what is rejected, the Default lead gets
-        // the registered description with nothing appended.
         let descriptions = std::fs::read_to_string(dir.join("approval-descriptions.txt")).unwrap();
         let described = |who: &str| {
             descriptions
@@ -3977,10 +3938,6 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
         assert_eq!(outer["parent_run_id"], lead_id, "{mode}: {outer}");
         assert_eq!(reads["parent_run_id"], outer_id, "{mode}: {reads}");
 
-        // The writing workflow's file was written by prepare into the worker's
-        // own node workspace, inside the run that holds the worker, and it
-        // stays there for the author to fix. The lead's workspace holds only
-        // the lead's file.
         let mag_dir = dir.join("data/nefor/sessions").join(session).join("mag");
         let outer_run = bodies
             .iter()
@@ -4083,8 +4040,7 @@ end}
         assert_eq!(matching("sessions.session_end").count(), 1);
     }
 
-    // Keep only the external repositories: a fresh read of the old one must
-    // still be able to discover its instructions, or silence proves nothing.
+    // Leave the old repository readable so silence proves that discovery did not revisit it.
     let projects = tempfile::tempdir_in(root().join("tmp")).unwrap();
     let scope = |name| {
         let repo = projects.path().join(name);
@@ -4446,8 +4402,6 @@ fn verify_deferred_worker(overtake: bool) {
     let config = dir.join("fixture-config");
     let provider = include_str!("agentic_cli_mock_e2e/deferred_worker_provider.lua");
     if overtake {
-        // The example's opt-in fixture hook (config/fixture.lua) runs this at
-        // actor start; stock startup has no hook.
         std::fs::write(
             config.join("test-fixture.lua"),
             include_str!("agentic_cli_mock_e2e/deferred_worker_overtake.lua"),
@@ -4676,8 +4630,8 @@ fn detached_worker_result_does_not_stop_the_lead() {
         .collect();
     assert_eq!(completions.len(), 1);
     assert_eq!(completions[0]["error"], result["error"]);
-    // The session file records the live bus, so the notice is in it once;
-    // resume does not project it back (sessions replay filter).
+    // The session file records the live bus, so the non-terminal notice is written once
+    // even though resume does not project it back.
     let notices: Vec<_> = bodies
         .iter()
         .filter(|body| body["kind"] == "chat.error.append" && body["non_terminal"] == true)
@@ -4695,9 +4649,7 @@ fn detached_worker_result_does_not_stop_the_lead() {
     );
 }
 
-// Stage one repository fixture layer through the example's hook, keeping the
-// layers staged before it. A layer returns `function(phase, value) -> value`.
-// Staging the same layer twice is a no-op.
+// Chain a fixture layer onto test-fixture.lua without clobbering earlier layers.
 fn add_fixture_layer(dir: &Path, name: &str, source: &str) {
     let config = dir.join("fixture-config");
     let fixture = config.join("test-fixture.lua");
@@ -4757,9 +4709,8 @@ fn example_dispatch_preserves_file_order_across_authentic_process_exit() {
             include_str!("file_approval_order/example_provider.lua"),
         )
         .unwrap();
-        // Drive the real example agent without the noninteractive frontend's
-        // auto-deny, and trace native ingress, through the example's opt-in
-        // fixture hook, not a source patch.
+        // Replace only the CLI frontend (whose auto-deny would end the request)
+        // and tap basic-tools ingress via test-fixture.lua.
         std::fs::write(
             config.join("test-fixture.lua"),
             format!(
@@ -5483,8 +5434,7 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
         stage_example_cold_import(&dir);
     }
     let cold_seed = if shadow || owned {
-        // This was an accepted text fact before the sender became mandatory
-        // for live canon. Delete only the sender, not its auth-free text.
+        // Strip `from` from a saved text fact to verify cold import still restores sender-less text facts.
         let mut changed = 0;
         let mut legacy = String::new();
         for line in before.lines() {
@@ -6226,7 +6176,7 @@ fn assert_standalone_image_terminal(direct: bool) {
         let row = bad.remove(missing);
         if forward {
             bad.push(row);
-        } // forward-only source
+        }
         assert!(decode(&bad, terminal - 1).1.is_some());
     }
     let mut duplicate = rows.clone();
@@ -6265,7 +6215,7 @@ fn assert_standalone_image_terminal(direct: bool) {
     replace_terminal(&mut rows, duplicate_path);
     assert!(decode(&rows, terminal).1.is_some());
     replace_terminal(&mut rows, expected.clone());
-    assert_eq!(decode(&rows, terminal), (expected, None)); // legacy inline
+    assert_eq!(decode(&rows, terminal), (expected, None));
 }
 
 fn stage_linked_image() -> PathBuf {
@@ -7064,7 +7014,6 @@ fn example_containment_uses_actual_cwd_and_never_replays_native_writes() {
         }
         fs::write(dir.join("inside.txt"), b"after live run").unwrap();
         fs::write(&outside_file, b"after live run").unwrap();
-        // Resume with the stock frontend and no driver; keep the alias policy.
         if alias {
             stage_write_policy_fixture(&dir, "alias");
         } else {
@@ -7238,9 +7187,6 @@ end }
 "#,
     )
     .unwrap();
-    // The probe wraps actor and plugin spawning at boot, learns the opening,
-    // and a passive phase replaces only the CLI submitter, all through the
-    // example's fixture hook.
     add_fixture_layer(
         dir,
         "actor-probe",
@@ -7505,8 +7451,6 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
         &expected,
     );
 
-    // Rewind the second real user turn. The first turn must remain in model
-    // context, and the manager must retain the now off-head edit target.
     let rewound = read_json(&dir, "actor-after-rewind.json");
     assert_passive(&rewound, "live rewind");
     assert_eq!(rewound["manager"]["active"], conversation);
@@ -7703,7 +7647,6 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
                 after["native_work"],
                 serde_json::json!({"mock-plugin.completion.request": 1})
             );
-            // Exactly one receipt from the separate mock-provider process, not a reconstruction.
             let wire = fs::read_to_string(receipt).unwrap();
             let received: Value = serde_json::from_str(&wire).expect("exactly one native receipt");
             assert_eq!(received["kind"], "mock-plugin.completion.request");

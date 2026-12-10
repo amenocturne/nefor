@@ -1,5 +1,4 @@
--- Use the reusable manager's legacy lookup path, which answers tool result
--- requests on the bus, and observe it.
+-- Exercise the manager’s public-bus result lookup rather than the stock private reply path.
 return function(phase, value)
   if phase == "composition-start" then
     local runtime = require("libs.conversation-manager.runtime")

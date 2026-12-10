@@ -11,8 +11,8 @@ mock.serve { respond = function(request)
   assert(f:close())
   if fresh then return mock.text('fresh import turn finished') end
   if last.role == 'tool' then return mock.text('linked image finished') end
-  -- B continues A's conversation, so its provider call ID must be fresh.
-  -- The graph's read_image call stays identical to exercise local ID reuse.
+  -- Keep the image call ID unchanged but advance the provider call ID to exercise local ID reuse
+  -- across turns.
   local call_id = last.content == 'run linked image again'
     and 'launch_linked_image_again' or 'launch_linked_image'
   return mock.tool_calls {{ id = call_id, name = 'mag-apply', arguments = {
