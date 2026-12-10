@@ -15,7 +15,6 @@ local transcript = require("libs.chat.transcript")
 local usage_view = require("nefor.usage_view")
 local quota_policy = require("libs.chat.quota_policy")
 local Entry = require("libs.chat.entry")
-local height_cache = require("libs.chat.height_cache")
 local raw_selector = require("libs.chat.raw_selector")
 local queued_input = require("libs.chat.queued_input")
 local model_selection = require("libs.chat.model_selection")
@@ -115,7 +114,6 @@ local function submit(slash, usage_config, msg, state)
     end
     local entry = raw_selector.resolve(state.entries, requested)
     if entry ~= nil then
-      height_cache.invalidate_all()
       return shallow_merge(state, {
         input_value = "", completion = NIL_SENTINEL,
         expanded_details = true,

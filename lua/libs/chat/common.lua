@@ -1,6 +1,6 @@
 -- Shared styles, layout helpers and data paths for the chat surface.
 
-local tui_lib = require("nefor-tui")
+local tui_lib = require("libs.tui")
 local util    = tui_lib.util
 
 local M = {}

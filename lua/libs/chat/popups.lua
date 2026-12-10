@@ -3,7 +3,7 @@
 -- discriminator lives on state.popup; render returns nil when no
 -- popup is active or the variant doesn't match.
 
-local tui_lib = require("nefor-tui")
+local tui_lib = require("libs.tui")
 local W       = tui_lib.widget
 local common  = require("libs.chat.common")
 local sessions = require("libs.chat.sessions")

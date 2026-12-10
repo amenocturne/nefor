@@ -19,7 +19,7 @@
 --   history               list (or zero-arg fn returning list) of prior
 --                          submitted strings; newest at index 1
 
-local util = require("nefor-tui.util")
+local util = require("libs.tui.util")
 
 local M = {}
 

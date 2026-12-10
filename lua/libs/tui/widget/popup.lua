@@ -19,7 +19,7 @@
 --                  returns `{ open = false }` for the caller to fold
 --                  back into state.
 
-local util = require("nefor-tui.util")
+local util = require("libs.tui.util")
 
 local M = {}
 

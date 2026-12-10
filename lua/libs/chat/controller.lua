@@ -12,7 +12,7 @@ local actor_protocol = require("nefor.actor_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
 local session_protocol = require("nefor.session_protocol")
-local tui_lib = require("nefor-tui")
+local tui_lib = require("libs.tui")
 local W       = tui_lib.widget
 
 local common        = require("libs.chat.common")
@@ -28,7 +28,6 @@ local context_usage = require("nefor.context_usage")
 local Entry        = require("libs.chat.entry")
 local log          = require("libs.chat.log")
 local tool_display = require("nefor.tool_display")
-local height_cache = require("libs.chat.height_cache")
 local workflow_controls = require("libs.chat.workflow_controls")
 local exit_controls = require("libs.chat.exit_controls")
 local queued_input = require("libs.chat.queued_input")
@@ -163,27 +162,6 @@ local function prune_expired(state)
 end
 
 
--- Collapse the transcript's virtual-scroll bookkeeping back to the empty
--- state. Clearing `state.entries` alone leaves the scrollable pinned to the
--- previous session's extent — the geometry cache keeps the old total height,
--- the height cache keeps per-entry heights, and the scroll offset stays at
--- the old bottom — so an emptied transcript renders a long blank scrolled
--- region until new content forces a recompute. Every reset-shaped path
--- (cold reconstruction or private frontend replacement) calls this so the
--- viewport collapses immediately. Keyed "transcript" to match the chat
--- widget's scrollable key (chat/view.lua).
-local function reset_transcript_scroll()
-  height_cache.invalidate_all()
-  if type(tui.virtual_scroll_invalidate) == "function" then
-    tui.virtual_scroll_invalidate("transcript")
-  end
-  -- The last rendered tree can still be the concealed replay tree even
-  -- after session_end clears resume_loading in state.
-  if type(tui.scroll_to) == "function" and pcall(tui.scroll_position, "transcript") then
-    tui.scroll_to("transcript", 0)
-  end
-end
-
 local function close_and_flush_lead_unit(state)
   return transcript.flush_graph_results(transcript.close_lead_unit(state))
 end
@@ -217,7 +195,7 @@ end
 
 local function reset_for_frontend_replacement(state)
   state = flush_before_transcript_replace(state)
-  if state.resume_loading == nil then reset_transcript_scroll() end
+  if state.resume_loading == nil then tui.scroll_to("transcript", 0) end
   run_bindings = mag_run_bindings.new()
   return shallow_merge(state, {
     entries = {},
@@ -233,6 +211,7 @@ local function reset_for_frontend_replacement(state)
     input_value = "",
     runs = {},
     sidebar_folds = {},
+    sidebar_viewport = NIL_SENTINEL,
     node_previews = {},
     mag_arrivals = {}, mag_firings = {},
     capability_owners = {},
@@ -351,10 +330,6 @@ local function handle_focus_cycle(msg, state)
 end
 
 local function handle_toggle_expand(_msg, state)
-  if type(tui.virtual_scroll_invalidate) == "function" then
-    tui.virtual_scroll_invalidate("chat")
-  end
-  height_cache.invalidate_all()
   local expanded = not state.expanded_details
   return shallow_merge(state, {
     expanded_details = expanded,
@@ -368,7 +343,6 @@ local function handle_toggle_tool_raw(_msg, state)
   for i = #entries, 1, -1 do
     local entry = entries[i]
     if entry.kind == "tool_call" then
-      height_cache.invalidate_all()
       local raw_tool_id = state.raw_tool_id == entry.id and NIL_SENTINEL or entry.id
       return shallow_merge(state, { raw_tool_id = raw_tool_id }), {}
     end
@@ -383,9 +357,8 @@ local function handle_help_key(_msg, state)
   return state, {}
 end
 
-local function apply_control_decisions(state, decisions, metadata)
+local function apply_control_decisions(state, decisions)
   local effects = {}
-  if metadata and metadata.restored_queue then height_cache.invalidate_all() end
   for _, decision in ipairs(decisions) do
     if decision.kind == "schedule_escape_timeout" then
       effects[#effects + 1] = {
@@ -1216,13 +1189,7 @@ local function finish_projection_update(state, next, msg)
       and state.popup.run_id == msg.run_id
       and (state.popup.actor_id == nil or state.popup.actor_id == msg.id
         or state.popup.actor_id == msg.from) then
-    local at_end = false
-    local ok, position = pcall(tui.scroll_position, "popup_node_inspector")
-    if ok and type(position) == "table" then
-      at_end = (position.offset or 0) >= math.max(0,
-        (position.content_height or 0) - (position.viewport_height or 0))
-    end
-    if not at_end then
+    if state.popup.at_end == false then
       next = shallow_merge(next, { popup = shallow_merge(state.popup, { unseen = true }) })
     end
   end
@@ -2113,17 +2080,19 @@ local function route_keys_and_popups(msg, state)
       -- Wheel scrolling is passive: it moves only the viewport. On the next
       -- navigation key, resume from the nearest visible row rather than
       -- snapping the viewport back to an off-screen cursor.
-      local pos = tui.scroll_position("sidebar")
-      local viewport_start = pos.offset
-      local viewport_end = pos.offset + pos.viewport_size
-      local selected = rows[cur]
-      if selected.visual_end <= viewport_start then
-        for i, row in ipairs(rows) do
-          if row.visual_end > viewport_start then cur = i break end
-        end
-      elseif selected.visual_start >= viewport_end then
-        for i = #rows, 1, -1 do
-          if rows[i].visual_start < viewport_end then cur = i break end
+      local viewport = state.sidebar_viewport
+      if viewport then
+        local viewport_start = viewport.offset
+        local viewport_end = viewport.offset + viewport.height
+        local selected = rows[cur]
+        if selected.visual_end <= viewport_start then
+          for i, row in ipairs(rows) do
+            if row.visual_end > viewport_start then cur = i break end
+          end
+        elseif selected.visual_start >= viewport_end then
+          for i = #rows, 1, -1 do
+            if rows[i].visual_start < viewport_end then cur = i break end
+          end
         end
       end
       cur = cur + ((kind == "key.down") and 1 or -1)
@@ -2245,6 +2214,23 @@ end
 local function reduce(msg, state, handlers, manager_preview)
   state = prune_expired(state)
   local kind = msg.kind or ""
+  if (kind == "scroll" or kind == "mouse.wheel") and type(msg.scroll_y) == "number" then
+    if msg.target_key == "sidebar" and type(msg.viewport_height) == "number" then
+      local old = state.sidebar_viewport
+      if old and old.offset == msg.scroll_y and old.height == msg.viewport_height then return state, {} end
+      return shallow_merge(state, {
+        sidebar_viewport = { offset = msg.scroll_y, height = msg.viewport_height },
+      }), {}
+    end
+    if msg.target_key == "popup_node_inspector" and type(msg.scroll_y_max) == "number"
+        and state.popup and state.popup.variant == "node_inspector" then
+      local at_end = msg.scroll_y >= msg.scroll_y_max
+      if state.popup.at_end == at_end and not (at_end and state.popup.unseen) then return state, {} end
+      return shallow_merge(state, {
+        popup = shallow_merge(state.popup, { at_end = at_end, unseen = not at_end and state.popup.unseen }),
+      }), {}
+    end
+  end
   local user_action = kind:sub(1, 4) == "key."
     or kind:sub(1, 6) == "input."
     or kind:sub(1, 6) == "mouse."
@@ -2274,9 +2260,6 @@ local function reduce(msg, state, handlers, manager_preview)
   end
   -- Model and geometry can change without a navigation key (actor events,
   -- folds, linger pruning). Keep the focused selection valid and visible.
-  -- Mouse wheel events bypass Lua dispatch, so this does not fight passive
-  -- viewport scrolling; the next keyboard event deliberately resumes from
-  -- the nearest visible row in route_keys_and_popups.
   if next_state.focus == "sidebar" then
     local start, finish, cursor = run_panel.selected_visual_range(next_state, tui.now_ms())
     if cursor ~= (next_state.sidebar_cursor or 1) then

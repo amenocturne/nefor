@@ -23,7 +23,7 @@
 --
 -- mount_in_popup(opts) returns the picker pre-wrapped in popup.view.
 
-local util = require("nefor-tui.util")
+local util = require("libs.tui.util")
 
 local M = {}
 
@@ -205,7 +205,7 @@ function M.handle(opts, msg)
   return nil
 end
 
-local popup_mod = require("nefor-tui.widget.popup")
+local popup_mod = require("libs.tui.widget.popup")
 function M.mount_in_popup(opts)
   return popup_mod.view({
     open         = (opts and opts.state ~= nil),

@@ -4,7 +4,7 @@
 -- sub-renderer hands back a single node and the layout decides where
 -- it goes.
 
-local tui_lib = require("nefor-tui")
+local tui_lib = require("libs.tui")
 local W       = tui_lib.widget
 
 local common      = require("libs.chat.common")
@@ -81,7 +81,7 @@ end
 local function transcript(state, statusline)
   -- Welcome banner shows on a fresh surface only; the chat widget's
   -- `empty_view` slot accepts a fn returning the banner tree, which
-  -- it stacks over an empty scrollable so scroll_position keeps
+  -- it stacks over an empty scrollable so the scrollable keeps
   -- resolving. Replay-mode opt-out: between a resume's session_start and
   -- its resume_done the transcript is briefly empty AND we're rebuilding.
   -- Painting the banner here would flash the welcome copy mid-resume.
