@@ -619,6 +619,8 @@ observe_action_scope = gate_spec.observe_action_scope
 -- and the person picks with `/model`). The mock's behaviour script builds on
 -- libs.mock-provider from the nefor package's Lua tree.
 local LUA_ROOT = runtime.roots.lua
+-- The store behind the conversation reader (built below, after MAG).
+local conversation_service = require("libs.conversation-manager.service").new()
 local function provider_argv(p, binary)
   if p.kind == "mock" then
     local script = p.mock_script:sub(1, 1) == "/" and p.mock_script or (EXAMPLE_ROOT .. "/" .. p.mock_script)
@@ -711,7 +713,7 @@ if membership_err then return stop_startup(membership_err) end
 
 -- conversation-manager: the conversation reader.
 local conversation_reader = conversation_manager.build({
-  service = require("libs.conversation-manager.service").new(),
+  service = conversation_service,
   read_imported = import_opening,
   resume_id = resume_id,
   settlement_ingress = settlement_ingress,
