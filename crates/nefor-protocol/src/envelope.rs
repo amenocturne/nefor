@@ -111,7 +111,10 @@ impl PluginOutgoing {
 
 fn encode_body(body: &Body) -> Value {
     match body {
-        Body::System(sys) => serde_json::to_value(sys).unwrap_or(Value::Object(Map::new())),
+        Body::System(sys) => {
+            // Its own discriminator lets SystemBody share the same body slot as an opaque event.
+            serde_json::to_value(sys).unwrap_or(Value::Object(Map::new()))
+        }
         Body::Event(map) => Value::Object(map.clone()),
     }
 }
