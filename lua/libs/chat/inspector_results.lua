@@ -27,8 +27,8 @@ local function read_original_arrival(ref)
   if ref.status == "collision" then return { status = "error", code = "Not written: original path already exists" } end
   if ref.status == "failed" then return { status = "error", code = "Original arrival artifact could not be written" } end
   if ref.status ~= "written" then return { status = "error", code = "Original arrival artifact unavailable" } end
-  -- MAG's private retained snapshot is limited to 16 MiB. A replaced file
-  -- must not cause unbounded local allocation just because the popup opened.
+  -- Bound this read independently of the snapshot writer: it opens a pathname
+  -- whose contents may have changed since the snapshot was stored.
   local result = read_artifact(ref.path, 16 * 1024 * 1024)
   if result.status == "error" then result.code = "Original arrival artifact unavailable" end
   return result

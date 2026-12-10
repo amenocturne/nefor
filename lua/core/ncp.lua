@@ -184,7 +184,7 @@ local function deliver_error(target, code, message)
 end
 
 
-local replay_prior_events  -- forward decl
+local replay_prior_events
 
 local function handle_ready(origin, body, current_log)
   if type(body.protocol_version) ~= "string" then
@@ -230,20 +230,8 @@ local function handle_system(origin, body, current_log)
     "plugins may only send 'ready' as a system kind; got '" .. body.kind .. "'")
 end
 
--- ------------------------------------------------------------------
--- replay-on-attach
--- ------------------------------------------------------------------
---
--- When a plugin readies after others have already been emitting, it
--- needs to see the bus events it missed. We re-deliver the prior bus
--- log to the new attacher by walking it and accumulating a single envs
--- list, then calling its wrapper's to_plugin (if any) ONCE with the
--- whole list, exactly as if the entries were dispatched together in a
--- single tick.
---
--- We DON'T republish via `send` (that would re-fire every wrapper's
--- to_plugin again, doubling traffic). We invoke the new attacher's
--- to_plugin directly with the parsed envelopes.
+-- Replay calls the new peer’s delivery hook directly; publishing the rows
+-- again would send duplicates to peers that already saw them.
 
 -- Default to_plugin path for a single envelope. Used both as the
 -- per-envelope inner step of the framework default (when a wrapper has
@@ -307,11 +295,8 @@ local function default_deliver_for(target, env, entry_target, encoded_cache)
   if env.from == target then return end
   if entry_target ~= nil and entry_target ~= target then return end
 
-  -- Legacy peer-prefix routing: kinds shaped "<peer>.<rest>" addressed
-  -- at one specific peer (other than the sender) deliver only to that
-  -- peer. We only apply this when the prefix actually matches a ready
-  -- peer (avoids false positives on generic kinds like "test.ping" or
-  -- "chat.stream.delta" whose first component is not a peer name).
+  -- A dotted kind targets a peer only if its prefix names a ready peer;
+  -- otherwise the prefix may be the message’s ordinary namespace.
   local k = env.body and env.body.kind
   if type(k) == "string" then
     local prefix = k:match("^([^.]+)%.")
@@ -471,27 +456,8 @@ function M.chat_popup(body)
   end
 end
 
--- ------------------------------------------------------------------
--- public entry points: invoke_from_plugin / invoke_from_plugin_batch
--- (broker → Lua, inbound lines)
--- ------------------------------------------------------------------
---
--- The broker's stdin reader hands inbound lines to Lua either one at a
--- time (`invoke_from_plugin`) or as a per-peer per-tick batch
--- (`invoke_from_plugin_batch`). The single-payload form is preserved for
--- test harnesses that drive synthetic inbound traffic; the batched form
--- is what production calls.
---
--- Batching matters when a peer bursts multiple lines into stdin between
--- broker dispatch ticks (replay flush, streaming-delta storms, rapid
--- tool-result fan-in). All event envelopes from the same peer in the
--- same tick coalesce into a single `from_plugin(envs)` invocation,
--- mirroring the outbound-side `to_plugin(envs)` shape from Phase A. The
--- wrapper amortises translation work across the batch.
---
--- System messages still fire individually (they have framework
--- semantics — handshake, replay-on-attach — that don't compose into a
--- batch).
+-- Batch event translation per peer to amortize the call to Lua. Handshake
+-- messages are handled separately because each can change peer readiness.
 
 -- Decode + classify a single payload. Returns one of:
 --   { kind = "drop" }                 -- malformed, error already delivered
@@ -660,7 +626,7 @@ function M.dispatch(current_log, route)
   for i = dispatch_hwm + 1, tail_index do
     local entry = current_log[i]
     if entry.historical then
-      -- Imported rows are inputs to config folds, not to legacy peers.
+      -- Imported rows rebuild config state without delivering old effects to peers.
     elseif entry.origin == "engine" then
       local decoded, decode_err = try_decode(entry.payload)
       if decode_err == nil and type(decoded) == "table" then

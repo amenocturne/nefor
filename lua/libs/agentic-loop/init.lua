@@ -2130,7 +2130,7 @@ local function new(opts, test_hooks)
 
   M.name        = "agentic-loop"
   M.receive_msg = receive_msg
-  M.send_msg    = function(_) end  -- no internal-output translation
+  M.send_msg    = function(_) end
   if test_hooks then
     M._internals = {
       configure = configure,

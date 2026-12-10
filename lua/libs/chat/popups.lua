@@ -165,7 +165,7 @@ function M.model_picker_rows(popup)
 
   for pi, prov in ipairs(providers) do
     if pi > 1 then visual_y = visual_y + 1 end
-    visual_y = visual_y + 1 -- provider header
+    visual_y = visual_y + 1
 
     local filtered = {}
     for _, model in ipairs(prov.models or {}) do
@@ -181,7 +181,7 @@ function M.model_picker_rows(popup)
       end
     end
     sections[pi] = filtered
-    if #filtered == 0 then visual_y = visual_y + 1 end -- placeholder
+    if #filtered == 0 then visual_y = visual_y + 1 end
   end
 
   return rows, sections

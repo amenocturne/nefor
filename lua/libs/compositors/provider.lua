@@ -734,7 +734,7 @@ function M.spawn_spec(name, command, opts)
     -- may already include sibling tool results or a newer checkpoint.
     local ok, input, lookup_error = pcall(conversations.accepted_compaction, conversations,
       delta.conversation_id, request_id, delta.sequence)
-    if ok and input == nil and lookup_error == nil then return end -- Unmatched acceptance.
+    if ok and input == nil and lookup_error == nil then return end
     if not ok or input == nil then
       settled_compactions[request_id] = true
       publish_compaction_failed({ request_id = request_id, conversation_id = delta.conversation_id,
@@ -1025,8 +1025,8 @@ function M.spawn_spec(name, command, opts)
           end
           if pending_requests[request_id] then
             report(translated)
-            -- Legacy stream notices still follow their existing report/toast route,
-            -- but only the completion wire diagnoses a pending direct request.
+            -- Stream notices may report status, but only completion events can settle
+            -- a pending direct request.
             if env.body.kind ~= kinds.stream_retry
                 and (translated.event == "retry" or translated.event == "retry_decision")
                 and type(translated.failure_message) == "string" then

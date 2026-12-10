@@ -364,7 +364,7 @@ function M.capability_tools_spec(opts)
   local function run_file_dispatch(body)
     -- A dispatch detached while it waited has no subscriber left to serve.
     if file_subscribers[body.id] == nil then return end
-    source.invoke(body) -- Reuse the same schema check for edited args.
+    source.invoke(body)
     if writes and body.name == 'write_file' then writes.abandon(body.id) end
     if not body.subscribed and file_subscribers[body.id] ~= nil then
       source.cancel(body)

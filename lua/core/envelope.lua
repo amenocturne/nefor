@@ -1,14 +1,4 @@
--- Envelope construction + id helpers.
---
--- Envelopes are stamped with from="engine" + ts via nefor.engine.now() and
--- shipped via nefor.engine.send. A pcall around json.encode catches
--- non-UTF-8 payloads, surfaces a chat.popup, and exits the engine cleanly
--- so a broker hang doesn't strand the user.
---
--- `id_seq` lives here because both `uuid_lite()` (this module) and
--- `ids.mint_chat_run_id()` fold the same monotonic counter into their
--- output for collision resistance. ids.lua reads/bumps it via
--- `next_seq()`.
+-- Envelope construction and shared ID allocation.
 
 local chat_protocol = require("nefor.chat_protocol")
 local M = {}

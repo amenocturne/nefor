@@ -1044,8 +1044,8 @@ function M.build(options)
     [conversation_protocol.list_request] = handle_list,
     [conversation_protocol.context_request] = handle_context,
     [conversation_protocol.tool_result_request] = function(body)
-      -- Stock lookup requests arrive through the private transport above.
-      -- A raw legacy Lua request on its bus must not create another copy.
+      -- Ignore bus lookups when the mode uses private replies, so the result
+      -- is not published a second time.
       if not options.private_tool_result_lookup_only then handle_tool_result(body) end
     end,
     [conversation_protocol.active_set] = handle_active_set,

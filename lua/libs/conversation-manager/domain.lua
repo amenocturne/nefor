@@ -627,7 +627,7 @@ function M.safe_history_cutoff(c, messages, limit)
     local message = messages[index]
     for _, id in ipairs(message.exchange_ids) do
       local call_id = c.exchange_by_id[id].tool_call_id
-      if not call_id then return safe end -- an unfinished call cannot have a matching result
+      if not call_id then return safe end
       calls[call_id] = true
     end
     if message.role == "tool" then calls[message.tool_call_id] = nil end

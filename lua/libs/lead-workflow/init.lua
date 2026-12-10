@@ -426,9 +426,8 @@ local function new(opts, test_hooks)
     return nodes_order, nodes
   end
 
-  -- Each model actor's prompt names its node's workspace. An initial actor's node
-  -- path is known now. A template actor's path exists only once it materializes,
-  -- and one overlay serves every instance, so it is told where its folder will be.
+  -- A template prompt is shared by all materialized instances, so it can name
+  -- the workspace layout but not an instance’s concrete path.
   local function compose_agent_params(inventory, session_id, run_id, logical_nodes)
     local overlay = {}
     if agent_system == nil then return overlay end
