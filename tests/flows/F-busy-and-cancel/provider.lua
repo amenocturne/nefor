@@ -76,7 +76,12 @@ mock.serve {chunk_codepoints = 1000, pace_ms = 60000, respond = function(request
 
   if last.role == 'user' then
     if last.content == 'Check lead recovery' then return mock.text('Lead recovery answered') end
-    if last.content == 'Hold this lead turn' or last.content == 'Hold a lead for gesture testing' then
+    if last.content == 'Hold a lead for gesture testing' then
+      return mock.text('Cancellation fixture was not interrupted', {
+        reasoning = { 'Gesture test turn started', 'Unreleased reasoning' },
+      })
+    end
+    if last.content == 'Hold this lead turn' then
       return mock.error("Cancellation fixture was not interrupted", {delay_ms = 60000})
     end
     if last.content == 'Hold for queue restoration' then

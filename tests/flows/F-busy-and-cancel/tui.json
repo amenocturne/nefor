@@ -100,7 +100,7 @@
     {"kind":"wait_regex","regex":"MAG [0-9]+s second-target [(]0/2[)]","timeout_ms":10000},
     {"kind":"paste","text":"Hold a lead for gesture testing"},
     {"kind":"key","key":"Enter"},
-    {"kind":"wait_regex","regex":"● [0-9]+s lead [(]","timeout_ms":10000},
+    {"kind":"wait_text","text":"Gesture test turn started","timeout_ms":10000},
     {"kind":"type","text":"\u001b[27u"},
     {"kind":"type","text":"\u001b[27u"},
     {"kind":"type","text":"\u001b[27u"},
