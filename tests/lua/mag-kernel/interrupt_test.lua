@@ -194,7 +194,6 @@ do
   assert_eq(h.inv.state_of("rt"), "alive", "run-tool is not killed by the interrupt")
   assert_eq(h.inv.state_of("tr"), "alive", "tool-result is not killed by the interrupt")
 
-  -- 4. the correlation is now closed: a second interrupt settles nothing.
   assert_eq(h.work:interrupt("interrupted by user"), 0,
     "the settled correlation is closed; a re-interrupt is a clean no-op")
 end

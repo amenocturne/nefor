@@ -110,14 +110,14 @@ local function apply(label, msg)
   step = step + 1
   local next_legacy, legacy_effects = legacy.update(copy(msg), legacy_state)
   local next_current, current_effects = current(copy(msg), current_state)
-  -- Accepted startup input now displays activity before a provider turn exists.
-  -- The rendered pending/error contract is covered by the startup catalog test.
+  -- The startup catalog test covers this intentional difference: accepted input
+  -- shows activity before a provider turn starts.
   if msg.kind == "chat.input.submit" and msg._event_source == "startup"
       and #(msg.text or "") > 0 then
     next_legacy.pending = true
   end
-  -- /compact now names its submission so the loop's refusal can settle it.
-  -- Settlement is covered by the chat and frontend compaction tests.
+  -- The compaction tests cover this intentional difference: a refusal settles
+  -- the submission it names.
   if msg.kind == "input.submit" and msg.value == "/compact" then
     local submission_id = next_current.entries[#next_current.entries].submission_id
     next_legacy.entries[#next_legacy.entries].submission_id = submission_id

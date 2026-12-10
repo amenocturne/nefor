@@ -297,9 +297,7 @@ do
     "no terminal result when tool calls are present")
 end
 
--- ==================================================================
 -- malformed tool arguments are quarantined and corrected in-model
--- ==================================================================
 
 local function count_kind(messages, kind)
   local count = 0

@@ -171,7 +171,6 @@ do
     "a tool without context yields no folders")
 end
 
--- ── emit_reminders_for_tool_call: emit once, dedup thereafter ─────────
 do
   local S = IF.new()
   S.record_tool_contexts_from_advertise({

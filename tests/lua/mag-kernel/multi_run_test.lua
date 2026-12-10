@@ -238,9 +238,7 @@ assert_eq(kernel.state_of("run-B", "agent"), "alive", "run-B agent constructs in
 assert_eq(#by_kind(b_wire, "mag.actor_spawned"), 1, "run-B spawns its own constellation")
 assert_eq(#by_kind(b_wire, "mag.actor_killed"), 0, "run-B start kills nothing")
 
--- ==================================================================
 -- (b cont.) responses resolve to the right run, out of order: answer B first
--- ==================================================================
 
 local owner = kernel.bus_response({ id = b_invoke.id, result = { text = "answer-B" } })
 assert_eq(owner, "run-B", "run-B's correlation resolves to run-B's context")

@@ -1007,9 +1007,6 @@ do
   assert_eq(nodes[3].id, "expand.worker.1", "second materialization keeps its runtime identity")
 end
 
--- ------------------------------------------------------------------
--- dependency module roots
--- ------------------------------------------------------------------
 
 local function latest_mag_load()
   local loads = find_calls(decode_calls(), function(c)
@@ -1130,7 +1127,6 @@ end
 
 -- Fresh mag apply: the load handshake — mag.load first, internal mag.execute only
 -- after the mag.loaded reply validates the modification.
--- ------------------------------------------------------------------
 
 do
   fresh()
@@ -1500,10 +1496,8 @@ local function has_relayed_lead_turn()
   end) ~= nil
 end
 
--- ------------------------------------------------------------------
 -- File-based MAG application completion grace. Tests drive the deadline
 -- callback explicitly (no wall clock).
--- ------------------------------------------------------------------
 
 local function controlled_grace()
   local timers = {}
@@ -2053,7 +2047,7 @@ do
   _test.calls_clear()
   execute_mag("firing-sink-orphan", "orphan-sink.mag")
   local m = read_only_modification()
-  m.result = nil -- remove the structural terminal selection
+  m.result = nil
   feed_loaded(m)
   local err = find_call(decode_calls(), function(c)
     return c.body.kind == "tool.result"
@@ -2403,9 +2397,7 @@ do
   end), nil, "worker live modification is rejected before compilation or dispatch")
 end
 
--- ------------------------------------------------------------------
 -- double-Esc interrupts DETACHED dispatched runs (the tag-blocking incident)
--- ------------------------------------------------------------------
 --
 -- A fresh `mag apply` is FIRE-AND-FORGET: it acks "executing" at dispatch
 -- and the lead's turn completes and goes idle while the sub-run churns. When
@@ -4467,7 +4459,7 @@ do
   declare(first, 2, impostor, nil, "frontend")
   declare(first, 2, impostor, nil, nil, "scope-elsewhere")
   declare(first, 2, { { path = { "authored" }, members = {} } })
-  declare(first, 2, impostor) -- duplicate sequence
+  declare(first, 2, impostor)
   declare(first, 3, { { path = { "authored", "child" }, members = { "internal-runtime" } } })
   spawn(first, 4, "internal-runtime")
   event("mag", "mag.actor_killed", { run_id = first, observation_seq = 5, id = "internal-runtime", reason = "modification" })

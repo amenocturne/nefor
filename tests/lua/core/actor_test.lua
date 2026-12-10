@@ -79,7 +79,7 @@ do
   _test.calls_clear()
   local spec = actor.identity_spec("p", { "x" })
   spec.from_plugin({
-    { type = "event", body = { kind = "k" } }, -- no `from`
+    { type = "event", body = { kind = "k" } },
   })
   local calls = _test.calls()
   assert_eq(#calls, 1, "one publish")

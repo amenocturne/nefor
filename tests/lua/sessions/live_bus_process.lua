@@ -27,7 +27,6 @@ function invoke_from_plugin_batch(source, lines)
       emit("fixture", nil, protocol.resume_ended { session_id = sessions.current_id() })
       emit("sessions", "fixture", protocol.resume_ended { session_id = sessions.current_id() })
       emit("fixture", nil, { kind = "action.request", id = "durable-action" })
-      -- Previously these public events could swap the writer even without a frontend.
       emit("fixture", nil, { kind = "sessions.new_request" })
       emit("fixture", nil, { kind = "sessions.resume_request", session_id = opened_id })
       emit("fixture", nil, { kind = "chat.input.submit", submission_id = "first-input", text = "test" })

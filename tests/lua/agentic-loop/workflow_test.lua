@@ -2921,9 +2921,8 @@ do
   assert(settled, "interrupting the old session settles its queued input")
 end
 
--- Retained trace shape: three older root results plus chat-local-entry-3
--- after Esc. FIFO remains results FIRST, but the admitted task/cause must not
--- be the autonomous completion-only task formerly attributed to entry-1.
+-- An interrupted chat leaves older results in the queue. They must not be
+-- confused with the new task’s submission.
 do
   fresh_loop()
   local exec = begin_bound_turn("original task", nil, "chat-local-entry-1")

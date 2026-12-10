@@ -110,9 +110,7 @@ do
   assert_eq(outcomes[5].noops[1].flavor, "already-dead", "kill-on-dead no-op flavor recorded")
 end
 
--- ==================================================================
 -- 2. lifecycle events — observed in order across fold + delivery
--- ==================================================================
 
 do
   local events = {}

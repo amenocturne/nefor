@@ -447,7 +447,7 @@ local function prepare_with(kind, failure)
     return connector.prepare(frame, encode, admit)
   end)
 end
-local fact_line = 5 -- header, saved start, run, saved completion, first fact
+local fact_line = 5
 local notice_line
 for i, row in ipairs(rows) do
   local row_body = payloads[row.payload].body

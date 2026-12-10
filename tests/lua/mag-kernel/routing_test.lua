@@ -465,11 +465,9 @@ do
   assert_eq(#final, 1, "an unknown-id reply changes nothing")
 end
 
--- ==================================================================
 -- product-input actor: one activation per complete sender-bound set,
 -- per-slot FIFO — (Unit + Unit) from two distinct upstreams needs one
 -- from EACH; a second arrival from the same sender queues.
--- ==================================================================
 
 do
   local h = harness({
@@ -538,10 +536,8 @@ do
   assert_eq(dep_fired[1].from, "t", "the mag.Unit is signed with the completing actor's id")
 end
 
--- ==================================================================
 -- kill consumes and cancels only the dying requester's correlations before
 -- local actor removal; late replies cannot settle or re-fire it.
--- ==================================================================
 
 do
   local h = harness({

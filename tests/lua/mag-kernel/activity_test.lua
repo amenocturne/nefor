@@ -234,10 +234,8 @@ do
   assert_eq(#wk2, 6, "w: exactly one busy/idle pair per activation")
 end
 
--- ==================================================================
 -- (b) async capability actor: busy at activation, pending emits no idle, the
 -- bus_response settle emits idle spanning the whole wait
--- ==================================================================
 
 do
   local h = harness({
@@ -304,10 +302,8 @@ do
   assert_eq(d[#d].busy_ms, 70, "busy_ms spans the deferred window")
 end
 
--- ==================================================================
 -- (d) failed settles still emit idle — both the routed-failure path and the
 -- unrouted escalation (mag.run_failed)
--- ==================================================================
 
 do
   local h = harness({

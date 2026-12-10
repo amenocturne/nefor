@@ -15,9 +15,8 @@ return function(sessions)
     -- Drive the persistence path directly without pumping the bus.
     _persist_envelope = i.persist_envelope,
 
-    -- Match the legacy entry-points exactly. Tests pass `nil` for the
-    -- entry where the legacy callbacks didn't validate it; the resume
-    -- variant decodes the envelope to extract `session_id`.
+    -- The resume helper reads the session identity from the envelope; the other
+    -- test callbacks do not require an entry.
     _on_resume_request = function(entry)
       if type(entry) ~= "table" or type(entry.payload) ~= "string" then return end
       local ok, decoded = pcall(json.decode, entry.payload)

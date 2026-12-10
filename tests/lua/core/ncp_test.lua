@@ -500,9 +500,7 @@ local function test_kind_prefix_self_announces_to_all_peers()
   assert_eq(targets["nefor-tui"] or 0, 0, "sender excluded from broadcast")
 end
 
--- ------------------------------------------------------------------
 -- openai-provider wrapper: static_token injects auth.set on ready
--- ------------------------------------------------------------------
 --
 -- The wrapper's `from_plugin` is now a side-effecting callback, not a
 -- transform. We exercise it by calling the callback directly with a
@@ -764,26 +762,6 @@ local function test_spawn_accepts_the_four_valid_fields_without_error()
 end
 
 
--- ------------------------------------------------------------------
--- Bug 2 regression — tool.permission_response wire-side delivery
--- ------------------------------------------------------------------
---
--- The chat unit-test (nefor-tui chat_test.rs) verifies that pressing
--- the approve key emits `{kind=tool.permission_response, decision="approve"}`
--- on the egress queue. The Rust unit-test in plugins/tool-gate/src/main.rs
--- verifies that the binary's `handle_permission_response` calls
--- forward_to_source when decision="approve". The wire between them —
--- ncp.lua's dispatch + tool-gate's wrapper to_plugin — has no
--- intermediate transform: the response must round-trip from the chat's
--- bus emission to tool-gate's stdin verbatim, with the `decision` field
--- intact. This test locks that contract.
---
--- Two paths matter independently:
---   * the chat's approve emission lands at tool-gate's stdin with
---     `decision = "approve"`.
---   * the chat's deny emission lands with `decision = "deny"`. (Pinning
---     both stops a future "swap approve/deny somewhere" regression
---     from passing this test by accident.)
 
 local tools_mod = require("libs.compositors.tools")
 

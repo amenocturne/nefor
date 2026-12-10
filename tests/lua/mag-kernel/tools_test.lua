@@ -363,10 +363,8 @@ do
   assert_true(count_kind(msgs, "capability.invoke") == 0, "an empty batch makes no invocations")
 end
 
--- ==================================================================
 -- run-tool: kill drops in-flight batch state; a voided reply produces nothing
 -- (bash finishes server-side, the answer is voided — signal choice)
--- ==================================================================
 
 do
   local msgs, emit = capture()
@@ -593,10 +591,8 @@ do
     "agent/worker relay marker retains its canonical path")
 end
 
--- ==================================================================
 -- JSON null from host-decoded tool replies remains observable on both tool
 -- nodes. It is mlua's dedicated userdata sentinel, but it is valid JSON data.
--- ==================================================================
 
 do
   local null = nefor.json.decode("null")
@@ -620,11 +616,9 @@ do
     "tool-result adapts the null-bearing result without a projection side channel")
 end
 
--- ==================================================================
 -- pinned ToolCalls payload round-trips llm → run-tool
 -- (llm emits the canonical batch in value; run-tool reads
 -- it with no alias fallbacks and fans out one invoke per call)
--- ==================================================================
 
 do
   -- Drive an llm to a tool-calls reply so it emits a real ToolCalls message.
