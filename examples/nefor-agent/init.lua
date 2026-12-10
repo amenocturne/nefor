@@ -108,23 +108,7 @@ local function configured_providers(cfg, usage_ids)
           request_kind = "chatgpt.usage.requested",
           updated_kind = "chatgpt.usage.updated",
           error_kind = "chatgpt.usage.error",
-          extract = function(snapshot)
-            local windows = {}
-            for _, entry in ipairs({
-              { key = "primary_window", id = "primary" },
-              { key = "secondary_window", id = "secondary" },
-            }) do
-              local window = snapshot.rate_limit and snapshot.rate_limit[entry.key]
-              if type(window) == "table" then
-                windows[#windows + 1] = { id = entry.id,
-                  used_percent = window.used_percent,
-                  window_seconds = window.limit_window_seconds,
-                  reset_at = window.reset_at }
-              end
-            end
-            return { kind = "subscription", plan = snapshot.plan_type,
-              windows = windows, credits = snapshot.credits }
-          end,
+          extract = require("chatgpt-provider").usage_reading,
         },
       },
     }

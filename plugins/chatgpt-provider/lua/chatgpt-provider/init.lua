@@ -478,4 +478,24 @@ local function translator(name, options)
   return t
 end
 
-return { translator = translator }
+-- The provider's account snapshot (`chatgpt.usage.updated`) as a usage
+-- reading: the plan, each rate-limit window, and the credits.
+local function usage_reading(snapshot)
+  local windows = {}
+  for _, entry in ipairs({
+    { key = "primary_window", id = "primary" },
+    { key = "secondary_window", id = "secondary" },
+  }) do
+    local window = snapshot.rate_limit and snapshot.rate_limit[entry.key]
+    if type(window) == "table" then
+      windows[#windows + 1] = { id = entry.id,
+        used_percent = window.used_percent,
+        window_seconds = window.limit_window_seconds,
+        reset_at = window.reset_at }
+    end
+  end
+  return { kind = "subscription", plan = snapshot.plan_type,
+    windows = windows, credits = snapshot.credits }
+end
+
+return { translator = translator, usage_reading = usage_reading }
