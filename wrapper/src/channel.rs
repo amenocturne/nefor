@@ -96,9 +96,8 @@ where
 {
     let (read, mut write) = tokio::io::split(engine);
     let mut engine_in = BufReader::new(read);
-    // One frame per direction, plus the fixed BufReader buffers. A peek while
-    // the slot is occupied can see immediate EOF, but cannot see EOF behind
-    // unread bytes. Never consume those bytes just to hunt for EOF.
+    // Peeking while a frame waits to be written can detect immediate EOF, but
+    // not EOF behind unread bytes. Consuming those bytes would overrun the slot.
     let mut engine_line = Vec::new();
     let mut engine_buffered = false;
     let mut frontend_buffered = false;

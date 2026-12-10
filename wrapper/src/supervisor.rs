@@ -386,7 +386,6 @@ mod tests {
             0o700
         );
         std::os::unix::net::UnixListener::bind(&path).unwrap();
-        // A root that fits keeps the socket there.
         let (directory, _) = socket_directory(short.path(), &long).unwrap();
         assert!(directory.path().starts_with(short.path()));
     }

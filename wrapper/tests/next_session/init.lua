@@ -99,8 +99,7 @@ local function request_next(session_id)
   local spawned, err = pcall(nefor.process.spawn, {
     cmd = data .. "/bin/nefor-connector",
     args = { channel },
-    -- Send the one request and close stdin. The connector half-closes the
-    -- socket's write side on EOF, but keeps reading the ACK.
+    -- Close stdin before reading the ACK to exercise the connector’s half-close.
     stdin = json.encode({ next_session = { resume = session_id, permission_mode = mode } }) .. "\n",
     on_stdout = function(line)
       local ok, ack = pcall(json.decode, line)
@@ -255,7 +254,6 @@ actor.spawn {
   end,
 }
 
--- The quiet peer witnesses live dispatch after the resume prefix.
 nefor.plugins.spawn {
   name = "fixture-idle",
   command = resume and large and not corrupt and { "/bin/sh", "-c", [[
@@ -269,7 +267,6 @@ nefor.plugins.spawn {
     done
   ]] } or { "/bin/sh", "-c", "while IFS= read -r line; do :; done" },
 }
--- Replacement imports before any live publication (including plugin readiness).
 local function snapshot(source, destination)
   local copy = assert(nefor.engine.exec { "/bin/cp", source, destination })
   assert(copy.code == 0, copy.stderr)
