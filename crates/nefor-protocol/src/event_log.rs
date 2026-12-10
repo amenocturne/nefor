@@ -1,8 +1,7 @@
-//! In-memory event-entry types passed between the broker and Lua.
+//! In-memory event-entry types stored by the broker and read by bus clients.
 //!
-//! The broker stamps inbound and outbound lines without interpreting payloads.
-//! These generic entries feed dispatch and bus subscribers; storage policy lives
-//! entirely outside the engine.
+//! Bus clients construct and publish these opaque entries; storage policy lives
+//! outside the engine.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -51,7 +50,7 @@ impl<'de> Deserialize<'de> for Origin {
 /// event log and surfaced to Lua subscribers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogEntry {
-    /// Engine-stamped wall clock (ISO-8601 UTC, ms precision).
+    /// Wall-clock timestamp (ISO-8601 UTC, ms precision).
     pub ts: String,
     /// Who produced the line.
     pub origin: Origin,
@@ -138,9 +137,6 @@ mod tests {
 
     #[test]
     fn plugin_name_reserves_step() {
-        // Pin the assumption that `"step"` cannot be spawned as a plugin
-        // name, so `Origin::Plugin(...)` and `Origin::Step` cannot collide
-        // at runtime.
         assert!(PluginName::new("step").is_err());
     }
 }

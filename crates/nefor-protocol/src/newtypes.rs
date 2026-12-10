@@ -71,11 +71,8 @@ impl Serialize for PluginName {
 impl<'de> Deserialize<'de> for PluginName {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(d)?;
-        // Accept "engine" on the wire — the engine stamps its own messages
-        // with from:"engine", and plugin receivers need to parse those.
-        // Plugin-name construction via `PluginName::new` still rejects it
-        // for any caller that's deciding whether to accept a spawn-time
-        // name (Lua bindings, spawn registry).
+        // Accept "engine" on the wire so receivers can parse engine-stamped
+        // envelopes; spawn-name callers validate with `PluginName::new`.
         if raw.is_empty() {
             return Err(serde::de::Error::custom(PluginNameError::Empty));
         }
@@ -100,9 +97,7 @@ impl Timestamp {
     pub fn from_offset(dt: OffsetDateTime) -> Self {
         let ns = dt.nanosecond();
         let truncated_ns = (ns / 1_000_000) * 1_000_000;
-        // Replacing nanoseconds with a value in [0, 1e9) cannot overflow a
-        // valid OffsetDateTime — fall back to the original on the
-        // theoretically-impossible error to avoid panicking.
+        // Truncating nanoseconds stays in [0, 1e9); fallback avoids panicking.
         let dt = dt.replace_nanosecond(truncated_ns).unwrap_or(dt);
         Self(dt)
     }
@@ -203,10 +198,6 @@ mod tests {
 
     #[test]
     fn plugin_name_deserialize_accepts_engine() {
-        // The wire-level deserializer accepts "engine" because that's what
-        // the engine stamps on its own messages; plugin-level name
-        // validation happens when we construct a `PluginName` from spawn
-        // config (via `PluginName::new`), before any wire traffic flows.
         let n: PluginName =
             serde_json::from_str(r#""engine""#).expect("engine is valid on the wire");
         assert!(n.is_engine());

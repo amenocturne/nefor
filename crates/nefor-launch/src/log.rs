@@ -1,17 +1,10 @@
 //! Tracing setup.
 //!
-//! File logging keeps output from painting over a plugin that may have taken
-//! over the terminal (alternate-screen buffer, raw mode, etc.). Explicit
-//! stderr mode remains available for headless runs and terminal-visible
-//! debugging.
-//!
-//! Filter comes from `RUST_LOG` via `EnvFilter`, defaulting to `info`.
-//!
-//! File mode never writes live log records to stderr. A terminal UI may own
-//! the same terminal through `/dev/tty`; writing through inherited stderr
-//! would then scroll its alternate-screen buffer behind the renderer's back.
-//! User-facing fatal and abnormal-exit diagnostics are emitted explicitly by
-//! the process boundary after terminal-owning plugins have shut down.
+//! File mode never writes live log records to stderr, so output cannot scroll
+//! a terminal UI's alternate-screen buffer behind its renderer. Fatal and
+//! abnormal-exit diagnostics are printed at the process boundary after
+//! terminal-owning plugins shut down; stderr mode remains for headless runs
+//! and debugging.
 
 use std::fs::OpenOptions;
 use std::path::PathBuf;
@@ -47,10 +40,8 @@ pub enum LogInitError {
     Init(#[from] TryInitError),
 }
 
-/// Initialize the global tracing subscriber for the selected destination.
-///
-/// File destinations are used exactly as selected. Their parent directories
-/// are created if needed, and existing files are appended to.
+/// Initialize the global tracing subscriber, creating parent directories and
+/// appending to existing files in file mode.
 pub fn init(destination: &LogDestination) -> Result<(), LogInitError> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 

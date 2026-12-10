@@ -279,11 +279,7 @@ fn extract_envelope_parts(
         if s.is_empty() {
             return Err(ParseError::EmptyFrom);
         }
-        // Route through the deserializer so "engine" is accepted on the
-        // wire (the engine stamps from:"engine" on its own messages).
-        // The deserializer only rejects empty strings, which we've already
-        // screened out above — so any error here is a defensive fallback
-        // and maps cleanly to EmptyFrom.
+        // Deserialize through PluginName so "engine" is accepted; empty strings are checked above.
         Some(
             serde_json::from_value::<PluginName>(Value::String(s))
                 .map_err(|_| ParseError::EmptyFrom)?,
@@ -420,11 +416,7 @@ fn parse_offending(mut obj: Map<String, Value>) -> Result<Offending, InvalidBody
     let from_raw = take_string(&mut obj, "from")?.ok_or(InvalidBodyReason::MissingField("from"))?;
     let ts_raw = take_string(&mut obj, "ts")?.ok_or(InvalidBodyReason::MissingField("ts"))?;
     reject_extras(obj)?;
-    // Offending.from uses the same wire-level `PluginName` deserializer as
-    // envelope.from: accepts "engine", rejects empty. An invalid shape
-    // here surfaces as a wrong-field-type body error; that's the right
-    // fit because `offending` is structural diagnostics rather than a
-    // real identity check.
+    // Accept "engine" and map invalid shapes to WrongFieldType since `offending` is diagnostic metadata.
     let from = serde_json::from_value::<PluginName>(Value::String(from_raw)).map_err(|_| {
         InvalidBodyReason::WrongFieldType {
             field: "from",
@@ -454,9 +446,7 @@ fn take_string(
 }
 
 fn reject_extras(obj: Map<String, Value>) -> Result<(), InvalidBodyReason> {
-    // Document order is preserved by serde_json's preserve-order-by-default
-    // object representation; return the first extra so the diagnostic is
-    // stable and small.
+    // Workspace enables serde_json's preserve_order, so the first extra field is deterministic.
     if let Some(name) = obj.into_iter().next().map(|(k, _)| k) {
         return Err(InvalidBodyReason::ExtraField(name));
     }

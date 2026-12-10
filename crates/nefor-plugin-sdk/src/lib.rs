@@ -2,15 +2,14 @@
 
 //! Shared NCP stdio transport for nefor plugins.
 //!
-//! Every NCP plugin needs the same three primitives:
+//! Core primitives for NCP plugins:
 //!
 //! - [`spawn_stdin_reader`] — background task that reads `\n`-terminated
 //!   JSON lines from stdin, parses each as an [`Envelope`], and forwards
 //!   `Result<Envelope, TransportError>` on an mpsc.
 //! - [`spawn_stdout_writer`] — background task that owns stdout and
 //!   serializes [`PluginOutgoing`] values one JSON line per message.
-//! - [`await_ready_ok`] — blocks on the NCP ready handshake, returning
-//!   the engine version string on success.
+//! - [`await_ready_ok`] — blocks on the NCP ready handshake until `ready_ok`.
 //!
 //! Plugins use `#[error(transparent)] Transport(#[from] TransportError)`
 //! in their own error enums to integrate these into their error hierarchy.
@@ -25,7 +24,6 @@ use tokio::sync::mpsc;
 /// Transport-level errors shared by all NCP plugins.
 #[derive(Debug, thiserror::Error)]
 pub enum TransportError {
-    /// I/O error on stdio or inside a transport task.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
@@ -38,19 +36,15 @@ pub enum TransportError {
     #[error("invalid UTF-8 in stdin frame")]
     InvalidUtf8,
 
-    /// Engine rejected our ready handshake.
     #[error("ready handshake rejected: {0}")]
     ReadyFailed(String),
 
-    /// Stdin closed before we saw `ready_ok`.
     #[error("stdin closed before ready_ok")]
     ReadyClosed,
 
-    /// Wire-format decode failure.
     #[error("protocol parse error: {0}")]
     Parse(#[from] nefor_protocol::ParseError),
 
-    /// The stdout writer task exited before the outgoing message was delivered.
     #[error("stdout writer closed")]
     WriterClosed,
 }
@@ -177,7 +171,6 @@ async fn read_frame<R: tokio::io::AsyncBufRead + Unpin>(
         .map_err(|_| TransportError::InvalidUtf8)
 }
 
-/// Write a single `\n`-terminated line to an async writer.
 async fn write_line<W>(w: &mut W, line: &str) -> std::io::Result<()>
 where
     W: tokio::io::AsyncWrite + Unpin,

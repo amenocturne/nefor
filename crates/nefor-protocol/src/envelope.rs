@@ -77,8 +77,7 @@ impl Envelope {
     /// the `\n` frame boundary).
     pub fn to_line(&self) -> String {
         let v = encode_envelope(self);
-        // serde_json::to_string on a serde_json::Value cannot fail: all
-        // values are representable as JSON by construction.
+        // Value is valid JSON by construction; fallback avoids panicking.
         serde_json::to_string(&v).unwrap_or_else(|_| String::from("{}"))
     }
 }
@@ -112,11 +111,7 @@ impl PluginOutgoing {
 
 fn encode_body(body: &Body) -> Value {
     match body {
-        Body::System(sys) => {
-            // SystemBody derives Serialize with #[serde(tag = "kind")], so
-            // it already encodes to a JSON object with a `kind` key.
-            serde_json::to_value(sys).unwrap_or(Value::Object(Map::new()))
-        }
+        Body::System(sys) => serde_json::to_value(sys).unwrap_or(Value::Object(Map::new())),
         Body::Event(map) => Value::Object(map.clone()),
     }
 }

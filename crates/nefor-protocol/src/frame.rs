@@ -70,7 +70,7 @@ mod io {
     pub struct ConnectionId(u64);
 
     impl ConnectionId {
-        /// Construct from the atomic generator below.
+        /// Allocate the next unique connection ID.
         pub fn next() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(1);
             Self(NEXT.fetch_add(1, Ordering::Relaxed))
@@ -86,12 +86,9 @@ mod io {
     /// Inbound signal a connection's reader sends to the broker.
     #[derive(Debug)]
     pub enum ConnectionInbound {
-        /// A raw line read from the plugin, with the trailing newline stripped.
-        /// The broker does not parse; it timestamps and hands off to step.
+        /// A raw line read from the connection, with trailing line endings stripped.
         Line(String),
-        /// Reader loop ended — EOF, framing cap exceeded, or a transport IO
-        /// error. Broker logs the departure; peers that care about peer
-        /// liveness rely on plugin-authored conventions.
+        /// Reader loop stopped due to EOF, framing error, invalid UTF-8, or read I/O error.
         Closed {
             /// Why the reader stopped.
             reason: ReaderEnd,
@@ -133,11 +130,9 @@ mod io {
                     if n == 0 || (require_lf && !line.ends_with('\n')) {
                         ReaderEnd::Eof
                     } else {
-                        // Strip trailing newline(s).
                         while line.ends_with('\n') || line.ends_with('\r') {
                             line.pop();
                         }
-                        // Empty line after trim — ignore and continue.
                         if line.is_empty() {
                             continue;
                         }
@@ -175,9 +170,7 @@ mod io {
         out: &mut String,
         max: usize,
     ) -> std::io::Result<ReadLine> {
-        // Inspect the BufReader's bounded chunks before copying them. `read_until`
-        // only checks the cap after it has allocated the complete line, which lets
-        // an unterminated peer-controlled frame grow without bound.
+        // Check length per BufReader chunk; `read_until` allocates the full line before any cap can run.
         let mut bytes = Vec::with_capacity(256);
         loop {
             let available = reader.fill_buf().await?;

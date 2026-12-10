@@ -18,8 +18,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=NEFOR_BUILD_REVISION");
 
     let version = if let Ok(v) = std::env::var("NEFOR_VERSION_OVERRIDE") {
-        // Workflow escape hatch: lets a release job stamp an exact
-        // version string without relying on git state in the runner.
+        // Lets release jobs stamp an exact version without git state.
         v
     } else {
         git_describe().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
@@ -72,10 +71,8 @@ fn git_output(args: &[&str]) -> Option<String> {
     (!value.is_empty()).then(|| value.to_owned())
 }
 
-/// Run `git describe --tags --always --dirty --match v*` and return the
-/// stripped output. The `v` prefix on tags (matching the release tag
-/// shape `vX.Y.Z`) is dropped so `nefor --version` reports a
-/// SemVer-shaped string. Returns `None` on any failure.
+/// Describe the checkout against release tags (`vX.Y.Z`), stripping the leading
+/// `v` so `nefor --version` stays SemVer-shaped.
 fn git_describe() -> Option<String> {
     let description = git_output(&[
         "describe",

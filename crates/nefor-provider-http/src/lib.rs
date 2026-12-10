@@ -51,9 +51,8 @@ pub struct NativeRootReport {
 
 /// Builds a provider HTTP client with bundled public roots plus the platform trust store.
 ///
-/// Loading stays here, in the network-owning provider layer. Invalid individual native
-/// entries are reported and ignored by `rustls-native-certs`; an entirely unusable native
-/// store is a startup error rather than a silent fallback to public roots only.
+/// Invalid individual native entries are ignored by `rustls-native-certs`; an entirely
+/// unusable native store fails startup instead of falling back to public roots only.
 pub fn client_builder() -> Result<(ClientBuilder, NativeRootReport), ProviderHttpError> {
     builder_from_native_roots(rustls_native_certs::load_native_certs())
 }

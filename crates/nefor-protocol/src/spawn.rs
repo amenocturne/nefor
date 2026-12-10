@@ -14,8 +14,7 @@ use crate::PluginName;
 /// A single plugin launch config.
 #[derive(Debug, Clone)]
 pub struct PluginSpec {
-    /// Validated plugin name. The engine stamps `from = name` on every
-    /// envelope this connection emits.
+    /// Validated plugin name identifying this connection's observations and deliveries.
     pub name: PluginName,
     /// Relationship between a subprocess and the engine's controlling terminal.
     pub terminal: TerminalMode,
@@ -36,13 +35,10 @@ pub enum TerminalMode {
 /// Failure modes from [`PluginRegistry::register`].
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RegisterError {
-    /// Another spec with the same name was already registered. Catching
-    /// duplicates at config time gives a clearer error than a spawn-time
-    /// failure once two processes would share an identity on the wire.
+    /// Another spec with the same name was already registered.
     #[error("plugin {0:?} is already registered")]
     DuplicateName(String),
-    /// The command array was present but empty. The first element is the
-    /// binary to exec; an empty array can't spawn anything.
+    /// The command array was empty, leaving no binary to execute.
     #[error("plugin {name:?} has an empty command array")]
     EmptyCommand {
         /// The offending plugin name.
@@ -109,7 +105,7 @@ impl PluginRegistry {
         self.specs.iter().find(|s| s.name.as_str() == name)
     }
 
-    /// Drain the registry, returning the specs and leaving it empty.
+    /// Drain and return all registered specs (retains any recorded foreground owner).
     pub fn drain(&mut self) -> Vec<PluginSpec> {
         std::mem::take(&mut self.specs)
     }
