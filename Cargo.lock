@@ -1662,6 +1662,7 @@ dependencies = [
  "nefor-plugin-sdk",
  "nefor-protocol",
  "pulldown-cmark",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",

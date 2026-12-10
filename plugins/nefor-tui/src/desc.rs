@@ -4,6 +4,7 @@
 //! instance tree to decide create / reuse / drop.
 
 use mlua::{String as LuaString, Table, Value};
+use serde::{Deserialize, Serialize};
 
 use crate::error::TuiError;
 
@@ -15,7 +16,8 @@ fn lua_string_lossy(s: &LuaString) -> String {
     String::from_utf8_lossy(s.as_bytes().as_ref()).into_owned()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WidgetDescription {
     Text {
         content: String,
@@ -223,7 +225,8 @@ pub enum WidgetDescription {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Alignment {
     TopLeft,
     Top,
@@ -239,7 +242,8 @@ pub enum Alignment {
 /// Anchor positions for `tui.anchored`. Mirrors [`Alignment`] but stays a
 /// distinct type so future divergence (e.g. anchor-only "follow-cursor"
 /// variants) doesn't leak into the alignment switch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Anchor {
     TopLeft,
     Top,
@@ -256,14 +260,16 @@ pub enum Anchor {
 /// against the parent's loose bounds and uses its measured size; `Cells`
 /// pins to an absolute cell count; `Percent` resolves against the parent's
 /// max on that axis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Dimension {
     Intrinsic,
     Cells(u16),
     Percent(u8),
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FlexFit {
     #[default]
     Tight,
@@ -319,7 +325,7 @@ impl WidgetDescription {
 /// Style record for `tui.scrollable`. Mirrors the spec's
 /// `{ scrollbar_fg, scrollbar_bg, thumb }` shape. `None` entries fall
 /// through to neutral cells (per the no-default-styling rule).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct ScrollableStyle {
     pub scrollbar_fg: Option<Color>,
     pub scrollbar_bg: Option<Color>,
@@ -329,7 +335,7 @@ pub struct ScrollableStyle {
 /// Style record for `tui.text_input`. Mirrors the spec's
 /// `{ fg, bg, cursor, selection_bg, placeholder }` shape; each entry is
 /// optional so Lua can override piecemeal.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct TextInputStyle {
     pub fg: Option<Color>,
     pub bg: Option<Color>,
@@ -338,7 +344,7 @@ pub struct TextInputStyle {
     pub placeholder: Option<Color>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Style {
     pub fg: Option<Color>,
     pub bg: Option<Color>,
@@ -349,14 +355,16 @@ pub struct Style {
     pub strikethrough: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Color {
     Reset,
     Indexed(u8),
     Rgb(u8, u8, u8),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum WrapMode {
     Word,
     Char,
@@ -369,7 +377,7 @@ pub enum WrapMode {
 /// One styled run inside a `tui.spans`. The markdown walker (phase 5b)
 /// produces these too; future primitives that emit pre-styled inline
 /// content can reuse the type.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Span {
     pub text: String,
     pub style: Style,
@@ -379,7 +387,7 @@ pub struct Span {
 /// when Lua omits it; the renderer falls back to neutral styling for
 /// any missing entry. **No bundled defaults** — `theme = nil` renders
 /// every element as plain text.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct MarkdownTheme {
     pub bold: Option<Style>,
     pub italic: Option<Style>,
@@ -401,7 +409,7 @@ pub struct MarkdownTheme {
 /// glyph. The walker emits `<prefix> ` before heading text using the
 /// same style, so Lua can compose Emacs-org-bullets-style level
 /// markers (●, ◉, ◎, ○, ◌, ·) without changing Style for everyone.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct HeadingStyle {
     pub style: Style,
     pub prefix: Option<char>,
@@ -409,7 +417,8 @@ pub struct HeadingStyle {
 
 /// One frame entry in `tui.animation`. Either a plain string (rendered
 /// as neutral text) or a sequence of styled spans.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AnimationFrame {
     Text(String),
     Spans(Vec<Span>),
@@ -419,7 +428,8 @@ pub enum AnimationFrame {
 /// - `forward`: 0..N-1 then wrap.
 /// - `reverse`: N-1..0 then wrap.
 /// - `alternate`: 0..N-1 then N-1..0, period 2*duration_ms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AnimationDirection {
     Forward,
     Reverse,

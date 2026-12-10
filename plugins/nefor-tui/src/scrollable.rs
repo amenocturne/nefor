@@ -82,7 +82,8 @@ impl ScrollableState {
 }
 
 /// Scrollbar visibility policy from the description.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ScrollbarMode {
     Auto,
     Always,
@@ -90,7 +91,8 @@ pub enum ScrollbarMode {
 }
 
 /// Stick-to behavior from the description.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StickTo {
     Start,
     End,

@@ -27,3 +27,4 @@ pub mod scrollable;
 pub mod text_input;
 pub mod transport;
 pub mod tty;
+pub mod view_protocol;
