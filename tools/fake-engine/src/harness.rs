@@ -45,7 +45,6 @@ pub(crate) async fn run(plugin_path: &Path, script: Option<Vec<ScriptStep>>) -> 
 
     let mut reader = BufReader::new(stdout).lines();
 
-    // --- Handshake: read first line, expect ready, respond with ready_ok.
     let ready_line = reader
         .next_line()
         .await
@@ -83,7 +82,6 @@ pub(crate) async fn run(plugin_path: &Path, script: Option<Vec<ScriptStep>>) -> 
         let _ = reader_done_tx.send(()).await;
     });
 
-    // --- Optional script playback task.
     let mut script_done_rx = if let Some(steps) = script {
         let (tx, rx) = mpsc::channel::<()>(1);
         let stdin_for_script = Arc::clone(&stdin);
@@ -235,9 +233,8 @@ async fn play_script(steps: Vec<ScriptStep>, stdin: &Arc<Mutex<Option<ChildStdin
 /// Exposed for unit tests; callers inside the harness use it via
 /// [`play_script`].
 pub(crate) fn stamp(out: PluginOutgoing) -> Envelope {
-    // The fake-engine is impersonating an engine; §3 reserves
-    // from:"engine" for engine-authored messages, which is exactly the
-    // role we're playing from the plugin's perspective.
+    // This harness stamps the reserved sender identity because it impersonates
+    // the engine on the plugin’s stdio.
     Envelope {
         kind: out.kind,
         from: PluginName::engine(),
