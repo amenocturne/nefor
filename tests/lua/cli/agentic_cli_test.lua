@@ -367,7 +367,7 @@ end
 -- Keep processing peer exits and journal callbacks after a stop intent.
 do
   local calls, finish_journal, actors_stopped = {}, nil, nil
-  local stop = require("config.shutdown").new {
+  local stop = require("runtime.shutdown").new {
     graph_host = "mag",
     stop_actors = function(done) calls[#calls + 1] = "cancel"; actors_stopped = done end,
     close_input = function(peer) calls[#calls + 1] = "eof:" .. peer end,

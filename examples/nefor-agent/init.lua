@@ -89,7 +89,7 @@ local settings = {
   compaction_policy = { kind = "Disabled" },
   -- MAG skips writing a tool-feedback snapshot that would repeat what the
   -- session writer already saved, when the writer can prove it
-  -- (config/mag-writer-evidence.lua). NEFOR_DEFER_STOCK_TOOL_FEEDBACK=0 writes
+  -- (runtime/mag-writer-evidence.lua). NEFOR_DEFER_STOCK_TOOL_FEEDBACK=0 writes
   -- every snapshot; the MAG process reads the same switch.
   writer_evidence = {
     enabled = os.getenv("NEFOR_DEFER_STOCK_TOOL_FEEDBACK") == nil
@@ -254,7 +254,7 @@ end
 -- Package preparation is a one-shot launch that installs packages and exits.
 local prepare_packages = #argv == 1 and argv[1] == "--prepare-packages"
 
-local bootstrap = dofile(EXAMPLE_ROOT .. "/config/bootstrap.lua")(EXAMPLE_ROOT)
+local bootstrap = dofile(EXAMPLE_ROOT .. "/runtime/bootstrap.lua")(EXAMPLE_ROOT)
 local specs = dofile(EXAMPLE_ROOT .. "/config/packages.lua")(PACKAGE_CHECKOUTS)
 -- The engine and the nefor package run at the same commit; if they differ,
 -- startup stops and says what to rebuild or reinstall.
@@ -418,7 +418,7 @@ local tui_channel = startup.frontend == "tui" and private_channel or nil
 -- The TUI imports even a new session's opening, so its screen comes from the
 -- same rows as a resumed one.
 local import_opening = tui_channel ~= nil or resuming
-local writer_evidence = require("config.mag-writer-evidence").new(settings.writer_evidence)
+local writer_evidence = require("runtime.mag-writer-evidence").new(settings.writer_evidence)
 local sessions, sessions_err = sessions_factory.new {
   root = settings.sessions_root,
   allow_empty_handoff = tui_channel ~= nil,
@@ -741,8 +741,8 @@ local startup_actors = {
 
 -- Stopping: the lead and workflows are cancelled first, then MAG's input is
 -- closed so it settles with its dependencies still running, then the rest;
--- the engine exits once the journal has flushed (config/shutdown.lua).
-local shutdown = require("config.shutdown").new {
+-- the engine exits once the journal has flushed (runtime/shutdown.lua).
+local shutdown = require("runtime.shutdown").new {
   graph_host = mag.name,
   stop_actors = function(done)
     agentic_loop.cancel_all()
@@ -770,8 +770,8 @@ local shutdown = require("config.shutdown").new {
 --                                       after its last output was read.
 
 -- File approval and private tool replies are ordered deliveries between
--- named processes; everything else goes to everyone (config/file-approval-route.lua).
-dispatch = require("config.file-approval-route").new {
+-- named processes; everything else goes to everyone (runtime/file-approval-route.lua).
+dispatch = require("runtime.file-approval-route").new {
   gate = TOOL_GATE, file_source = basic_tools.name, graph_host = mag.name,
   conversation_reader = "conversation-manager", screen = "nefor-tui",
 }

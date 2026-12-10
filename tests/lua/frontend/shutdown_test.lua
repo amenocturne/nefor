@@ -1,6 +1,6 @@
 local root = assert(arg[1])
 package.path = root .. '/examples/nefor-agent/?.lua;' .. package.path
-local shutdown_module = require('config.shutdown')
+local shutdown_module = require('runtime.shutdown')
 
 -- Builds a shutdown with fake effects; `refuse` names peers whose close fails.
 local function setup(refuse)

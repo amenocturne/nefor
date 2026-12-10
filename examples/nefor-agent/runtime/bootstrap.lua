@@ -8,7 +8,7 @@
 -- nefor checkout when one is named, otherwise cloned at the pinned commit into
 -- nefor's data directory if it is missing.
 return function(root)
-  local host = dofile(root .. "/config/package-host.lua")
+  local host = dofile(root .. "/runtime/package-host.lua")
   local M = {}
 
   -- The engine and the nefor package run at the same commit: the pinned one,
