@@ -284,16 +284,14 @@ pub(crate) enum Dropped {
 /// What output observation decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Observed {
-    /// The output stops here: no persistence, no publication, no routing.
+    /// The output stops here: no publication, no routing.
     Rejected,
-    /// The output continues; a terminal output reached the result boundary.
-    Accepted { terminal: bool },
+    /// The output continues.
+    Accepted,
 }
 
 pub(crate) type EventSink = Box<dyn FnMut(RunEvent)>;
 pub(crate) type LogSink = Box<dyn FnMut(LogLevel, &str)>;
-/// `(node, observed output, arrival ordinal) -> persisted artifact`.
-pub(crate) type PersistOutput = Box<dyn FnMut(&str, &Map<String, Value>, u64) -> Option<Value>>;
 pub(crate) type ObserveOutput = Box<dyn FnMut(&mut Topology, &mut Occurrence<'_>) -> Observed>;
 pub(crate) type DroppedSink = Box<dyn FnMut(Dropped)>;
 pub(crate) type Clock = Box<dyn FnMut() -> i64>;
@@ -303,7 +301,6 @@ pub(crate) type Clock = Box<dyn FnMut() -> i64>;
 pub(crate) struct RunHooks {
     pub(crate) events: EventSink,
     pub(crate) log: LogSink,
-    pub(crate) persist_output: PersistOutput,
     pub(crate) observe_output: ObserveOutput,
     pub(crate) dropped: DroppedSink,
     /// Stamps the busy windows (`mag.actor_idle`'s `busy_ms`).
@@ -315,8 +312,7 @@ impl Default for RunHooks {
         Self {
             events: Box::new(|_| {}),
             log: Box::new(|_, _| {}),
-            persist_output: Box::new(|_, _, _| None),
-            observe_output: Box::new(|_, _| Observed::Accepted { terminal: false }),
+            observe_output: Box::new(|_, _| Observed::Accepted),
             dropped: Box::new(|_| {}),
             now_ms: Box::new(|| 0),
         }
@@ -342,9 +338,6 @@ pub(crate) struct Occurrence<'a> {
     pub(super) wire: &'a str,
     pub(super) observed: &'a Map<String, Value>,
     pub(super) arrival: &'a mut TypedArrival,
-    pub(super) ordinal: u64,
-    pub(super) persist_output: &'a mut PersistOutput,
-    pub(super) persisted: &'a mut Option<Option<Value>>,
     pub(super) published: &'a mut HashSet<String>,
     pub(super) events: &'a mut EventSink,
     pub(super) arrival_seq: &'a mut u64,
@@ -374,31 +367,13 @@ impl Occurrence<'_> {
         self.arrival
     }
 
-    /// Persists the occurrence on the first call.
-    pub(crate) fn persist(&mut self) -> Option<&Value> {
-        if self.persisted.is_none() {
-            *self.persisted = Some((self.persist_output)(
-                self.sender,
-                self.observed,
-                self.ordinal,
-            ));
-        }
-        self.persisted.as_ref().and_then(Option::as_ref)
-    }
-
     pub(crate) fn publish_arrival(&mut self) {
         publish(self.published, self.events, self.arrival);
     }
 
     /// Publishes a reshaped result as the boundary's own arrival, before
     /// routing resumes.
-    pub(crate) fn synthesize_result(&mut self, result: ResultArrival) -> (Option<Value>, String) {
-        super::synthesize(
-            self.arrival_seq,
-            self.persist_output,
-            self.published,
-            self.events,
-            result,
-        )
+    pub(crate) fn synthesize_result(&mut self, result: ResultArrival) -> String {
+        super::synthesize(self.arrival_seq, self.published, self.events, result)
     }
 }

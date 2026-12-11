@@ -103,11 +103,7 @@ return function(case, session, roots, gate, backend, agentic_loop)
       witness(b)
       if trigger(env) then stop() end
     elseif b.kind == "mag.run_complete" and b.run_id == run then
-      -- The fixture has no accepted chat submission; Sessions may clean it up.
-      local f = assert(io.open(b.output_path, "rb"))
-      witness { kind = b.kind, output_path = b.output_path, persisted = b.persisted,
-        artifact = nefor.json.decode(f:read("*a")) }
-      assert(f:close())
+      witness { kind = b.kind }
     elseif b.kind == "mag.run_result" and b.run_id == run then
       witness(b); terminal = true
       if case == "result-first" then

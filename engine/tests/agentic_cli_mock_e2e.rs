@@ -1001,7 +1001,7 @@ fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
     if strict {
         verify_exact_one_copy(&raw_live, &fixtures);
         verify_exact_one_copy(&original_session, &fixtures);
-        verify_stock_artifact_inventory(&raw_live, &original_session, session, &fixtures);
+        verify_no_disk_copy(&original_session, session, &fixtures);
     }
     if native_inspector {
         verify_native_inspector_transport(&dir, &original_session, true, 4);
@@ -1052,49 +1052,14 @@ fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
     }
 }
 
-fn verify_stock_artifact_inventory(
-    tape: &Path,
-    session_log: &Path,
-    session: &str,
-    fixtures: &[(String, String, String)],
-) {
-    use serde_json::Value;
-    let mut matching = Vec::new();
-    let raw = std::fs::read_to_string(tape).unwrap();
-    for line in raw.lines() {
-        let row: Value = serde_json::from_str(line).unwrap();
-        let env: Value = serde_json::from_str(row["payload"].as_str().unwrap()).unwrap();
-        let body = &env["body"];
-        if env["from"] == "mag"
-            && body["kind"] == "mag.arrival"
-            && body["wire"] == "generic-tool.ToolHandle"
-        {
-            let run = body["run_id"].as_str().unwrap();
-            let ordinal: u64 = body["arrival_id"]
-                .as_str()
-                .unwrap()
-                .strip_prefix("arrival:")
-                .unwrap()
-                .parse()
-                .unwrap();
-            matching.push((run.to_owned(), ordinal));
-        }
-    }
-    assert_eq!(
-        matching.len(),
-        1,
-        "observe the actual original tool batch arrival"
-    );
-    let (run, ordinal) = &matching[0];
+fn verify_no_disk_copy(session_log: &Path, session: &str, fixtures: &[(String, String, String)]) {
     let root = session_log.parent().unwrap().join(session);
-    let eager = root
-        .join("mag/runs")
-        .join(run)
-        .join(format!("@arrival-{ordinal}.output"));
-    let mut matches: Vec<Vec<PathBuf>> = vec![vec![]; fixtures.len()];
     let mut dirs = vec![root];
     while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(dir).unwrap() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries {
             let entry = entry.unwrap();
             let kind = entry.file_type().unwrap();
             if kind.is_dir() {
@@ -1105,33 +1070,14 @@ fn verify_stock_artifact_inventory(
             }
             let data = std::fs::read(entry.path()).unwrap();
             let text = String::from_utf8_lossy(&data);
-            for (index, (_, signature, _)) in fixtures.iter().enumerate() {
-                let count = text.matches(signature).count();
+            for (_, signature, _) in fixtures {
                 assert!(
-                    count <= 1,
-                    "unexpected repetitions in {}",
+                    !text.contains(signature.as_str()),
+                    "tool output stored again in {}",
                     entry.path().display()
                 );
-                if count == 1 {
-                    matches[index].push(entry.path());
-                }
             }
         }
-    }
-    for (index, paths) in matches.iter().enumerate() {
-        assert_eq!(
-            paths,
-            std::slice::from_ref(&eager),
-            "exact disk inventory for stock call {}",
-            index + 1
-        );
-    }
-    let artifact: Value = serde_json::from_slice(&std::fs::read(&eager).unwrap()).unwrap();
-    assert_eq!(artifact["arrival_id"], format!("arrival:{ordinal}"));
-    let slots = artifact["value"]["results"].as_array().unwrap();
-    assert_eq!(slots.len(), fixtures.len());
-    for (slot, (_, _, exact)) in slots.iter().zip(fixtures) {
-        assert_eq!(slot["output"], *exact);
     }
 }
 
@@ -1590,7 +1536,7 @@ fn headless_example_request_resume_tools_and_failures() {
     );
     // The provider script answers only after the combining node wrote and
     // compiled its own source and was refused the lead's file by name. Its
-    // workspace sits in its run's folder, beside the runtime's output files.
+    // workspace sits in its run's folder.
     let authoring_runs: Vec<_> = std::fs::read_dir(session_mag.join("runs"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -1604,22 +1550,6 @@ fn headless_example_request_resume_tools_and_failures() {
         run_dir.join("combine/combine-notes.mag").is_file()
             && run_dir.join("combine/mag.toml").is_file(),
         "a workspace is its run and node path, and is its own project"
-    );
-    let combined_output = std::fs::read_dir(run_dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            let name = path.file_name().unwrap().to_string_lossy();
-            name.starts_with("@arrival-") && name.ends_with(".output")
-        })
-        .any(|path| {
-            std::fs::read_to_string(path)
-                .unwrap()
-                .contains("steadfast lighthouse")
-        });
-    assert!(
-        combined_output,
-        "the run's folder holds both its outputs and its nodes' source"
     );
     assert!(
         !session_mag.join("agents").exists(),
@@ -3254,9 +3184,6 @@ end }}
     assert_eq!(result["error"]["code"], "mag_run_failed");
     assert_eq!(terminals[0]["status"], "failed");
     assert!(terminals[0]["result"].is_null());
-    assert_eq!(terminals[0]["persisted"], true);
-    let output_path = terminals[0]["output_path"].as_str().unwrap();
-    assert!(std::fs::metadata(output_path).unwrap().len() >= 9 * 1024 * 1024);
     let failed_index = bodies
         .iter()
         .position(|body| body["kind"] == "mag.run_result" && body["run_id"] == *run_id)
@@ -4749,18 +4676,6 @@ end
         let complete = one("mag.run_complete");
         assert!(complete < result, "{trace}");
         assert_eq!(rows[result]["status"], "completed", "{trace}");
-        assert_eq!(rows[result]["persisted"], true, "{trace}");
-        let artifact = rows[result]["output_path"].as_str().unwrap();
-        assert_eq!(rows[complete]["output_path"], artifact);
-        assert_eq!(rows[complete]["persisted"], true);
-        assert_eq!(
-            rows[complete]["artifact"]["value"],
-            rows[result]["result"]["value"]
-        );
-        assert_eq!(
-            rows[complete]["artifact"]["arrival_id"],
-            rows[result]["result"]["arrival_id"]
-        );
         assert!(
             positions("actor.handler_failed").is_empty(),
             "{case}: {trace}"
@@ -5813,11 +5728,8 @@ fn assert_standalone_image_terminal(direct: bool) {
             read.call((lua.to_value(rows).unwrap(), index + 1)).unwrap();
         (lua.from_value(body).unwrap(), err)
     };
-    // The source file and the graph artifact are not needed by the reader.
+    // The source file is not needed by the reader.
     fs::remove_file(dir.join("witness.png")).unwrap();
-    if let Some(path) = raw["output_path"].as_str() {
-        fs::remove_file(path).unwrap();
-    }
     let (decoded, problem) = decode(&rows, terminal);
     assert_eq!(problem, None);
     let mut expected = raw.clone();
@@ -5947,9 +5859,6 @@ fn assert_standalone_image_terminal(direct: bool) {
     }
     for name in new_files {
         fs::remove_file(dir.join(name)).unwrap();
-    }
-    if let Some(path) = fresh["output_path"].as_str() {
-        fs::remove_file(path).unwrap();
     }
     assert_eq!(
         decode(&all, terminal),
@@ -8040,7 +7949,7 @@ fn terminal_mag_file_only_witness() {
                 summary["logical_nodes"], expected_logical,
                 "{phase}: authored paths, outcomes and display counts"
             );
-            for private in ["nodes", "result", "error", "cancel_reason", "output_path"] {
+            for private in ["nodes", "result", "error", "cancel_reason"] {
                 assert!(
                     summary.get(private).is_none(),
                     "{phase}: unexpected {private}"

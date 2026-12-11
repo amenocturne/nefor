@@ -498,13 +498,12 @@ do
   } }, relay_emit)
   relay.deliver(single("worker.llm", "nefor.agent.Result", {
     value = { content = string.rep("r", 40000) },
-    output_path = "/runs/r1/nodes/worker/output.json",
   }))
   local relayed = find_kind(relay_msgs, "generic-provider.ProviderOut")
   assert_true(#relayed.messages[1].content <= 32768,
     "agent/worker relay is bounded at the shared provider-input boundary")
-  assert_true(relayed.messages[1].content:find("/runs/r1/nodes/worker/output.json", 1, true) ~= nil,
-    "agent/worker relay marker retains its canonical path")
+  assert_true(relayed.messages[1].content:find("Full output is unavailable", 1, true) ~= nil,
+    "agent/worker relay marker names no output file")
 end
 
 -- JSON null from host-decoded tool replies remains observable on both tool

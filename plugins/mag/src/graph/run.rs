@@ -28,7 +28,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
-use event::{publish, EventSink, PersistOutput};
+use event::{publish, EventSink};
 pub(crate) use event::{
     Done, Dropped, Fire, FiringArrival, Observed, Occurrence, Output, RunEvent, RunHooks, Status,
     WorkHost,
@@ -239,13 +239,12 @@ impl<'r, H: WorkHost> Run<'r, H> {
             .apply_completion(&mut self.topology, id, status)
     }
 
-    /// Persists and publishes the result node's output, which has only the
-    /// terminal consumer. Returns the artifact and the arrival id.
-    pub(crate) fn synthesize_result(&mut self, result: ResultArrival) -> (Option<Value>, String) {
+    /// Publishes the result node's output, which has only the terminal
+    /// consumer. Returns the arrival id.
+    pub(crate) fn synthesize_result(&mut self, result: ResultArrival) -> String {
         let routing = &mut self.routing;
         synthesize(
             &mut routing.arrival_seq,
-            &mut routing.hooks.persist_output,
             &mut routing.published,
             &mut routing.hooks.events,
             result,
@@ -285,12 +284,12 @@ fn next_arrival_id(arrival_seq: &mut u64) -> (String, u64) {
     (format!("arrival:{arrival_seq}"), *arrival_seq)
 }
 
-/// A fresh arrival from `fields`, its observed output and its ordinal.
+/// A fresh arrival from `fields` and its observed output.
 fn output_arrival(
     arrival_seq: &mut u64,
     mut fields: ArrivalFields,
-) -> (TypedArrival, Map<String, Value>, u64) {
-    let (arrival_id, ordinal) = next_arrival_id(arrival_seq);
+) -> (TypedArrival, Map<String, Value>) {
+    let (arrival_id, _) = next_arrival_id(arrival_seq);
     fields.arrival_id = arrival_id;
     let source = TypedArrival::factory(fields);
     let mut observed = source.payload.as_object().cloned().unwrap_or_default();
@@ -301,17 +300,16 @@ fn output_arrival(
         None => observed.remove("constructor_id"),
     };
     observed.insert("arrival_id".into(), json!(source.arrival_id));
-    (source, observed, ordinal)
+    (source, observed)
 }
 
-/// Persists and publishes a synthetic result arrival.
+/// Publishes a synthetic result arrival.
 fn synthesize(
     arrival_seq: &mut u64,
-    persist_output: &mut PersistOutput,
     published: &mut HashSet<String>,
     events: &mut EventSink,
     result: ResultArrival,
-) -> (Option<Value>, String) {
+) -> String {
     let ResultArrival {
         id,
         wire,
@@ -321,7 +319,7 @@ fn synthesize(
         payload,
         observation,
     } = result;
-    let (arrival, observed, ordinal) = output_arrival(
+    let (arrival, _) = output_arrival(
         arrival_seq,
         ArrivalFields {
             from: Some(id.clone()),
@@ -335,9 +333,8 @@ fn synthesize(
             ..ArrivalFields::default()
         },
     );
-    let artifact = persist_output(&id, &observed, ordinal);
     publish(published, events, &arrival);
-    (artifact, arrival.arrival_id)
+    arrival.arrival_id
 }
 
 /// What an activation hands the node: an assembled firing, or its owner's
@@ -528,12 +525,10 @@ impl<H: WorkHost> Routing<'_, H> {
                 }
             }
         };
-        let (mut source, observed, ordinal) = output_arrival(&mut self.arrival_seq, fields);
-        let mut persisted: Option<Option<Value>> = None;
+        let (mut source, observed) = output_arrival(&mut self.arrival_seq, fields);
         let observed_outcome = {
             let RunHooks {
                 observe_output,
-                persist_output,
                 events,
                 ..
             } = &mut self.hooks;
@@ -542,38 +537,14 @@ impl<H: WorkHost> Routing<'_, H> {
                 wire: tag,
                 observed: &observed,
                 arrival: &mut source,
-                ordinal,
-                persist_output,
-                persisted: &mut persisted,
                 published: &mut self.published,
                 events,
                 arrival_seq: &mut self.arrival_seq,
             };
             observe_output(topology, &mut occurrence)
         };
-        let terminal = match observed_outcome {
-            Observed::Rejected => return Ok(()),
-            Observed::Accepted { terminal } => terminal,
-        };
-        if persisted.is_none() {
-            persisted = Some((self.hooks.persist_output)(sender_id, &observed, ordinal));
-        }
-        let output_path = persisted
-            .as_ref()
-            .and_then(Option::as_ref)
-            .and_then(|artifact| artifact.get("output_path"))
-            .filter(|path| path.is_string())
-            .cloned();
-        if let (false, Some(path)) = (terminal, output_path) {
-            // Nonterminal outputs carry the path of the whole arrival artifact.
-            if let Some(payload) = source.payload.as_object_mut() {
-                payload.insert("output_path".into(), path.clone());
-            }
-            if let Some(observation) = &source.observation {
-                let mut fields = observation.fields().clone();
-                fields.insert("output_path".into(), path);
-                source.observation = Some(Observation::new(fields));
-            }
+        if observed_outcome == Observed::Rejected {
+            return Ok(());
         }
         publish(&mut self.published, &mut self.hooks.events, &source);
         topology.route(self, sender_id, tag, source)

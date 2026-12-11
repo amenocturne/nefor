@@ -22,14 +22,13 @@
 //!   2. Load → initial modification → constellation registers, actors
 //!      construct + ready at their first firing.
 //!   3. Both agents run their provider loops against the deterministic
-//!      provider; every surviving-agent node output persists to its per-node
-//!      file, typed per the declared contracts.
+//!      provider; every surviving-agent node emits its typed outputs.
 //!   4. One agent (`a2`) is killed mid-flight: its in-flight provider request
 //!      aborts (the `<provider>.completion.cancel` envelope observably reaches
-//!      the wire), its late terminal event is voided (no output file), and the
+//!      the wire), its late terminal event is voided (no output), and the
 //!      other agent is unaffected.
 //!   5. The structural result boundary receives the surviving agent's typed
-//!      result (asserted inline and on the persisted actor output).
+//!      result (asserted inline and on its output arrival).
 //!   6. The kernel speaks only its own wire vocabulary: no legacy `dag.*` /
 //!      `graph.*` event appears on the wire.
 //!
@@ -587,34 +586,28 @@ async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
 
 #[tokio::test]
 async fn two_agents_one_killed_mid_flight_the_other_completes() {
-    assert_persisted_survivor(true, ResultShape::Direct).await;
+    assert_survivor(ResultShape::Direct).await;
 }
 
 #[tokio::test]
-async fn standalone_mag_persists_to_the_environment_selected_root() {
-    assert_persisted_survivor(false, ResultShape::Direct).await;
-}
-
-#[tokio::test]
-async fn transformed_terminal_keeps_node_bytes_and_hands_off_the_projection() {
-    assert_persisted_survivor(true, ResultShape::Unwrap).await;
+async fn transformed_terminal_hands_off_the_projection() {
+    assert_survivor(ResultShape::Unwrap).await;
 }
 
 #[tokio::test]
 async fn tuple_terminal_has_its_own_output_arrival() {
-    assert_persisted_survivor(true, ResultShape::Tuple).await;
+    assert_survivor(ResultShape::Tuple).await;
 }
 
 #[tokio::test]
 async fn list_terminal_has_its_own_output_arrival() {
-    assert_persisted_survivor(true, ResultShape::List).await;
+    assert_survivor(ResultShape::List).await;
 }
 
 #[tokio::test]
 async fn actor_free_result_has_an_output_arrival() {
     let scratch = tempfile::tempdir().expect("temp data dir");
-    let sessions_root = scratch.path().join("sessions");
-    let mut child = spawn_mag(scratch.path(), Some(&sessions_root)).await;
+    let mut child = spawn_mag(scratch.path(), None).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
     let ready = read_outgoing(&mut reader, "system ready").await;
@@ -662,22 +655,10 @@ async fn actor_free_result_has_an_output_arrival() {
             }
             Some("mag.run_result") => {
                 let arrival = arrival.expect("output arrival precedes the run result");
-                let ordinal = arrival.as_str().unwrap().strip_prefix("arrival:").unwrap();
-                let dir = sessions_root
-                    .join(SESSION_ID)
-                    .join("mag/runs")
-                    .join(RUN_NAME);
-                let path = dir.join(format!("@arrival-{ordinal}.output"));
                 assert_eq!(body["status"], "completed");
-                assert_eq!(body["output_path"], path.to_str().unwrap());
                 assert_eq!(body["result"]["arrival_id"], arrival);
                 assert_eq!(body["result"]["kind"], "mag.Unit");
                 assert_eq!(body["result"]["value"], json!([]));
-                assert_eq!(
-                    serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap(),
-                    body["result"]
-                );
-                assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
                 break;
             }
             _ => {}
@@ -685,22 +666,12 @@ async fn actor_free_result_has_an_output_arrival() {
     }
 }
 
-async fn assert_persisted_survivor(explicit_root: bool, shape: ResultShape) {
+async fn assert_survivor(shape: ResultShape) {
     let scratch = tempfile::tempdir().expect("temp data dir");
-    let data_dir = scratch.path();
-    let sessions_root = data_dir.join(if explicit_root {
-        "custom sessions"
-    } else {
-        "inherited sessions"
-    });
-    let output_dir = sessions_root
-        .join(SESSION_ID)
-        .join("mag/runs")
-        .join(RUN_NAME);
-    let mut node_outputs = std::collections::BTreeMap::<String, Vec<_>>::new();
+    let mut node_outputs = std::collections::BTreeMap::<String, Vec<Value>>::new();
 
     let mut synthetic_result = None;
-    let mut child = spawn_mag(data_dir, explicit_root.then_some(sessions_root.as_path())).await;
+    let mut child = spawn_mag(scratch.path(), None).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
 
@@ -778,17 +749,10 @@ async fn assert_persisted_survivor(explicit_root: bool, shape: ResultShape) {
                 .is_some_and(|edge| edge.starts_with("factory:"))
         {
             let node = body["from"].as_str().unwrap();
-            let ordinal = body["arrival_id"]
-                .as_str()
-                .unwrap()
-                .strip_prefix("arrival:")
-                .unwrap();
-            let path = output_dir.join(format!("@arrival-{ordinal}.output"));
-            let bytes = std::fs::read(&path).unwrap_or_else(|err| panic!("{node} artifact: {err}"));
             node_outputs
                 .entry(node.to_owned())
                 .or_default()
-                .push((path, bytes));
+                .push(Value::Object(body.clone()));
         }
 
         if kind == "mag.arrival" && body["from"] == "mag.result" {
@@ -1059,7 +1023,6 @@ async fn assert_persisted_survivor(explicit_root: bool, shape: ResultShape) {
             "mag.run_result" => {
                 let completion = completion.expect("run completion precedes execute reply");
                 assert_eq!(body["result"], completion["result"]);
-                assert_eq!(body["output_path"], completion["output_path"]);
                 run_result = body;
                 break;
             }
@@ -1102,26 +1065,15 @@ async fn assert_persisted_survivor(explicit_root: bool, shape: ResultShape) {
         );
     }
 
-    // ── SIX STEPS #3: the survivor's every node output persisted, typed per
-    //    the declared contracts (llm ToolCalls/Result, run-tool ToolHandle,
-    //    tool-result ProviderInput). ─────────────────────────────────────────────
+    // ── SIX STEPS #3: the survivor's nodes emitted their outputs (llm
+    //    ToolCalls/Result, run-tool ToolHandle, tool-result ProviderInput). ──
     let model = &node_outputs["a1.llm"];
     assert!(
         model.len() >= 2,
         "ordinary built-in LLM emitted more than once"
     );
-    let mut paths = std::collections::BTreeSet::new();
-    for (path, bytes) in node_outputs.values().flatten() {
-        assert!(paths.insert(path), "one file per emission");
-        assert_eq!(std::fs::read(path).unwrap(), *bytes, "reopen earlier bytes");
-    }
     assert!(node_outputs.contains_key("a1.run-tool"));
-    let tool_output = std::str::from_utf8(&node_outputs["a1.tool-result"][0].1).unwrap();
-    assert_eq!(tool_output.matches("echo-ran").count(), 1);
-    assert!(
-        !tool_output.contains("\"output\""),
-        "persisted ProviderOut has no raw result"
-    );
+    assert!(node_outputs.contains_key("a1.tool-result"));
 
     // ── SIX STEPS #4: a2 killed mid-flight; cancellation correlated by the
     //    exact request_id; late terminal error voided (no a2 node output). ───
@@ -1167,53 +1119,19 @@ async fn assert_persisted_survivor(explicit_root: bool, shape: ResultShape) {
     let inline = &run_result["result"];
     assert_eq!(inline["kind"], "out");
     assert_eq!(inline["value"], expected);
-    let result_path = run_result
-        .get("output_path")
-        .and_then(Value::as_str)
-        .expect("run_result carries the result actor output PATH");
-    assert_eq!(run_result.get("persisted"), Some(&Value::Bool(true)));
-    assert!(std::path::Path::new(result_path).starts_with(&sessions_root));
-    let (node_path, node_bytes) = model.last().unwrap();
-    let node_payload: Value = serde_json::from_slice(node_bytes).unwrap();
-    assert_eq!(node_payload["kind"], "nefor.agent.Result");
-    assert_eq!(
-        node_payload["value"],
-        json!({"constructor":"Ok", "value":"final-a1"})
-    );
-    let result_path = std::path::Path::new(result_path);
-    let result_bytes = std::fs::read(result_path).expect("read terminal occurrence");
+    let node = model.last().unwrap();
+    assert_eq!(node["wire"], "nefor.agent.Result");
     match shape {
         ResultShape::Direct => {
             assert!(synthetic_result.is_none());
-            assert_eq!(result_path, node_path);
-            assert_eq!(&result_bytes, node_bytes);
-            assert_eq!(inline["arrival_id"], node_payload["arrival_id"]);
+            assert_eq!(inline["arrival_id"], node["arrival_id"]);
         }
         _ => {
             let arrival = synthetic_result.expect("kernel result published its own arrival");
-            let ordinal = arrival["arrival_id"]
-                .as_str()
-                .unwrap()
-                .strip_prefix("arrival:")
-                .unwrap();
-            assert_eq!(
-                result_path,
-                output_dir.join(format!("@arrival-{ordinal}.output"))
-            );
-            assert_ne!(result_path, node_path);
-            assert_ne!(arrival["arrival_id"], node_payload["arrival_id"]);
+            assert_ne!(arrival["arrival_id"], node["arrival_id"]);
             assert_eq!(arrival["arrival_id"], inline["arrival_id"]);
             assert_eq!(arrival["value"]["value"], expected);
-            assert_eq!(
-                serde_json::from_slice::<Value>(&result_bytes).unwrap(),
-                *inline
-            );
         }
-    }
-    assert!(!output_dir.join("@result.output").exists());
-    assert!(!data_dir.join("sessions").exists());
-    if explicit_root {
-        assert!(!data_dir.join("inherited sessions").exists());
     }
 
     // ── SIX STEPS #6: only the kernel's own wire vocabulary appears — the
@@ -2395,11 +2313,7 @@ async fn check_authored_model(case: ModelCase) {
         ModelCase::SplitPorts { staged, .. } => split_ports_program(*staged),
     };
     std::fs::write(project.join("main.mag"), program).unwrap();
-    let sessions_root = temp.path().join("sessions");
-    let mut child = spawn_mag(temp.path(), Some(&sessions_root)).await;
-    let output_dir = sessions_root
-        .join(SESSION_ID)
-        .join("mag/runs/standalone-model");
+    let mut child = spawn_mag(temp.path(), None).await;
     let structured = json!({"nested":[true,null,{"text":"reply-1"}]});
     let image = json!({"type":"media","media_type":"image/png","data":"AA=="});
     let provider_image = image.clone();
@@ -2613,32 +2527,10 @@ async fn check_authored_model(case: ModelCase) {
             && matches!(body["from"].as_str(), Some("model" | "execute"))
         {
             let source = body["from"].as_str().unwrap();
-            let path = PathBuf::from(
-                body["value"]["output_path"]
-                    .as_str()
-                    .expect("published output path"),
-            );
-            let bytes = std::fs::read(&path).unwrap();
-            let stored: Value = serde_json::from_slice(&bytes).unwrap();
             if source == "execute" {
-                assert_eq!(stored["kind"], "generic-tool.ToolHandle");
-                let results = &stored["value"]["results"];
-                if raw_batches == 0 {
-                    assert_eq!(results[0]["output"], structured);
-                    assert_eq!(results[1]["output"], image);
-                } else {
-                    assert_eq!(results[0]["error"], "tool failed");
-                }
-                assert_eq!(stored["arrival_id"], body["arrival_id"]);
-            } else {
-                assert_eq!(stored["value"], body["value"]["value"]);
+                assert_eq!(body["wire"], "generic-tool.ToolHandle");
             }
-            published_outputs.push((
-                source.to_owned(),
-                path,
-                bytes,
-                body["arrival_id"].as_str().unwrap().to_owned(),
-            ));
+            published_outputs.push(source.to_owned());
         }
         match body_kind(body).unwrap() {
             "mag.firing" if body["id"] == "model" && requests < 2 => accepted_prompts += 1,
@@ -2826,9 +2718,9 @@ async fn check_authored_model(case: ModelCase) {
             "mag.arrival" if body["from"] == "project-answer" => {
                 let answer = answers.last().expect("source publication precedes routing");
                 if answer["constructor"] == "Ok" {
-                    let (_, path, ..) = published_outputs.last().unwrap();
                     let projected = body["value"]["messages"][0]["content"].as_str().unwrap();
-                    assert!(projected.contains(&format!("Full output: {}", path.display())));
+                    assert!(projected.contains("[output truncated:"), "{projected}");
+                    assert!(!projected.contains("Full output:"), "{projected}");
                     projected_answers += 1;
                 }
             }
@@ -2851,27 +2743,18 @@ async fn check_authored_model(case: ModelCase) {
     assert_eq!(
         published_outputs
             .iter()
-            .filter(|(source, ..)| source == "model")
+            .filter(|source| *source == "model")
             .count(),
         if prompt_only { 3 } else { 5 }
     );
     assert_eq!(
         published_outputs
             .iter()
-            .filter(|(source, ..)| source == "execute")
+            .filter(|source| *source == "execute")
             .count(),
         raw_batches
     );
     assert_eq!(projected_answers, if project_answer { 2 } else { 0 });
-    // Reopen the original publications after all later model and tool outputs.
-    for (source, path, original, arrival_id) in published_outputs {
-        assert!(
-            std::fs::read(&path).unwrap() == original,
-            "{source} overwrote {path:?}"
-        );
-        let sequence = arrival_id.strip_prefix("arrival:").unwrap();
-        assert_eq!(path, output_dir.join(format!("@arrival-{sequence}.output")));
-    }
 }
 
 #[tokio::test]

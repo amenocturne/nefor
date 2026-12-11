@@ -6,7 +6,7 @@
 // `mag.execute` (run an inline immutable program artifact —
 // register the constellation, deliver its initial messages (actors construct
 // lazily at first firing), stream lifecycle events, and reply
-// `mag.run_result` with the sink's final result + output path).
+// `mag.run_result` with the sink's final result).
 //
 // Layering mirrors the sibling plugins (`reasoner-graph`, `tool-gate`):
 // - `main.rs` — entry, handshake, dispatch loop, execute drive, bus encoding.
@@ -75,11 +75,9 @@ const ERROR_KIND: &str = "mag.error";
 /// the run's terminal status.
 const EXECUTE_KIND: &str = "mag.execute";
 
-/// Terminal reply for a run: status, the sink's final result INLINE, and the
-/// persisted output path. Mid-run events stay paths-and-statuses-only
-/// (docs/ir.md, architecture.md §Control plane); the terminal reply is the
-/// one envelope whose consumer (the lead) relays the result itself, so it
-/// carries the sink's result rather than forcing a read-back through the path.
+/// Terminal reply for a run: status and the sink's final result INLINE. The
+/// terminal reply is the one envelope whose consumer (the lead) relays the
+/// result itself.
 const RUN_RESULT_KIND: &str = "mag.run_result";
 
 async fn handle_host_input(
@@ -498,7 +496,7 @@ async fn flush_emits(
             let id = body.get("id").and_then(Value::as_str).map(str::to_owned);
             let run_id = body.get("run_id").and_then(Value::as_str).map(str::to_owned);
             if let Some(run_id) = &run_id {
-                if host.output_failed(run_id)? && kind != "tool.cancel" && kind != "conversation.context.compact.cancel" && kind != "mag.actor_killed" && kind != "mag.arrival_artifact" {
+                if host.output_failed(run_id)? && kind != "tool.cancel" && kind != "conversation.context.compact.cancel" && kind != "mag.actor_killed" {
                     continue;
                 }
             }
@@ -514,7 +512,6 @@ async fn flush_emits(
             for envelope in envelopes {
                 if let Err(error) = send_event(out_tx, envelope).await {
                     if !admission_rejection(&error) || kind == "tool.cancel" || kind == "conversation.context.compact.cancel" { return Err(error); }
-                    if kind == "mag.arrival_artifact" { continue; }
                     if kind == "tool.invoke" {
                         if let Some(id) = &id {
                             bridge.forget(id);
@@ -537,7 +534,7 @@ async fn flush_emits(
 
 /// If the named run signalled a terminal state, send its terminal reply,
 /// drop its in-flight slot, and end its run context: completion carries the
-/// sink's final result plus its output PATH; an unhandled actor failure (the
+/// sink's final result; an unhandled actor failure (the
 /// kernel's `mag.run_failed` escalation) fails the run with the failure
 /// detail surfaced. Ending the context reaps the run's remaining live actors
 /// through the fold — kill handlers run, so a still-open provider request on
@@ -564,11 +561,11 @@ async fn settle_run(
     let output_failed = host.output_failed(run_id)?;
     let (mut reply, reason) = if let Some(rc) = host.take_run_complete(run_id)? {
         (
-            if output_failed { delivery_failure_reply(None, run_id, Some(&rc), duration_ms) } else { run_result_ok(None, run_id, &rc, duration_ms) },
+            if output_failed { delivery_failure_reply(None, run_id, duration_ms) } else { run_result_ok(None, run_id, &rc, duration_ms) },
             TeardownReason::RunComplete,
         )
     } else if output_failed {
-        (delivery_failure_reply(None, run_id, Some(&host.output_evidence(run_id)?), duration_ms), TeardownReason::RunFailed)
+        (delivery_failure_reply(None, run_id, duration_ms), TeardownReason::RunFailed)
     } else if let Some(error) = host.take_run_failed(run_id)? {
         (
             run_result_failed(None, run_id, &error, duration_ms),
@@ -1290,8 +1287,8 @@ fn parse_model_snapshot(
 /// Creates the run's own kernel context (begin_run), registers the
 /// constellation, delivers the initial messages (each actor constructs lazily
 /// at its first firing), streams lifecycle events, and — for a synchronous
-/// program — replies `mag.run_result` with the sink's final result + output
-/// path in the same turn. An async program (a provider round-trip pending)
+/// program — replies `mag.run_result` with the sink's final result in the
+/// same turn. An async program (a provider round-trip pending)
 /// defers the reply until `mag.run_complete`. Concurrent executes are
 /// accepted within a session. A successful begin_run commits session handover
 /// before bootstrap, which can fail without restoring the reaped runs.
@@ -2418,9 +2415,7 @@ fn artifact_delta(artifact: &Value) -> Result<Value, String> {
 
 /// Terminal run reply on success: status, the declared boundary result INLINE
 /// (`result` — text/kind/structured payload, not the projection that may appear
-/// on `mag.run_complete`), and the persisted output PATH when the kernel's
-/// writer landed one. `persisted` reflects an actual write (an output path
-/// exists), not merely a wired writer.
+/// on `mag.run_complete`).
 fn run_result_ok(
     in_reply_to: Option<&str>,
     run_id: &str,
@@ -2435,10 +2430,6 @@ fn run_result_ok(
     m.insert("run_id".into(), Value::String(run_id.to_owned()));
     m.insert("status".into(), Value::String("completed".into()));
     m.insert("duration_ms".into(), Value::from(duration_ms));
-    m.insert("persisted".into(), Value::Bool(rc.persisted));
-    if let Some(path) = &rc.output_path {
-        m.insert("output_path".into(), Value::String(path.clone()));
-    }
     if let Some(references) = &rc.image_references {
         m.insert("image_references".into(), references.clone());
     }
@@ -2573,21 +2564,16 @@ fn admission_rejection(error: &MagError) -> bool {
     matches!(error, MagError::Transport(TransportError::FrameTooLarge { .. } | TransportError::InvalidFraming))
 }
 
-fn delivery_failure_reply(id: Option<&str>, run_id: &str, completion: Option<&RunCompletion>, duration: u64) -> Map<String, Value> {
+fn delivery_failure_reply(id: Option<&str>, run_id: &str, duration: u64) -> Map<String, Value> {
     let mut reply = run_result_failed(id, run_id, OUTPUT_FAILURE, duration);
     reply.insert("failure".into(), Value::String("output_delivery".into()));
-    if let Some(completion) = completion {
-        reply.insert("persisted".into(), Value::Bool(completion.persisted));
-        if let Some(path) = &completion.output_path { reply.insert("output_path".into(), Value::String(path.clone())); }
-    }
     reply
 }
 
 async fn send_terminal(out_tx: &mpsc::Sender<PluginOutgoing>, reply: Map<String, Value>) -> Result<(), MagError> {
     match send_event(out_tx, reply.clone()).await {
         Err(error) if admission_rejection(&error) => {
-            let mut fallback = delivery_failure_reply(reply.get("in_reply_to").and_then(Value::as_str), reply.get("run_id").and_then(Value::as_str).unwrap_or(""), None, reply.get("duration_ms").and_then(Value::as_u64).unwrap_or(0));
-            for key in ["persisted", "output_path"] { if let Some(value) = reply.get(key) { fallback.insert(key.into(), value.clone()); } }
+            let fallback = delivery_failure_reply(reply.get("in_reply_to").and_then(Value::as_str), reply.get("run_id").and_then(Value::as_str).unwrap_or(""), reply.get("duration_ms").and_then(Value::as_u64).unwrap_or(0));
             send_event(out_tx, fallback).await
         }
         result => result,

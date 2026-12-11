@@ -3713,25 +3713,9 @@ do
   assert_eq(select(1, encode(string.rep("A", 100))), nil,
     "the limit applies to the encoded directory name")
 
-  -- A workspace shares its run's folder with the runtime's `<actor>.output`
-  -- files, so no directory name may end in that suffix.
-  for _, case in ipairs({
-    { "worker.output", "worker%2Eoutput" }, { "task.output", "task%2Eoutput" },
-    { ".output", "%2Eoutput" }, { "a.output.b", "a.output.b" }, { "output", "output" },
-    { "x.OUTPUT", "x.%4F%55%54%50%55%54" },
-  }) do
-    assert_eq(encode(case[1]), case[2], "segment encoding of " .. case[2])
-    assert_true(case[2]:lower():sub(-7) ~= ".output", "a folder never takes an output file's name")
-    assert_eq(seen[case[2]:lower()], nil, "the suffix rule shares no folder either")
-    seen[case[2]:lower()] = case[1]
-  end
-  assert_true(assert(workspace_store.node_workspace("s", "mag-run-x", { "worker.output" }))
-    :match("/s/mag/runs/mag%-run%-x/worker%%2Eoutput$") ~= nil)
-
   -- The run folder is the runtime's too, so a run id is used as given or not
   -- at all.
-  for _, run_id in ipairs({ "Mag-run", "mag/run", "mag run", ".mag-run", "-mag-run", "mag-run-",
-      "mag-run.output", "" }) do
+  for _, run_id in ipairs({ "Mag-run", "mag/run", "mag run", ".mag-run", "-mag-run", "mag-run-", "" }) do
     local dir, run_error = workspace_store.node_workspace("s", run_id, { "a" })
     assert_eq(dir, nil, "run id " .. run_id .. " is rejected rather than rewritten")
     assert_true(run_error:find("not usable as a folder name", 1, true) ~= nil)

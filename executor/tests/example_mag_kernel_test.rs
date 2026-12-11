@@ -269,6 +269,6 @@ fn example_mag_kernel_inspector_refresh() {
 }
 
 #[test]
-fn example_mag_kernel_output_persistence_capture() {
-    run_lua_test("tests/lua/mag-kernel/output_persistence_capture_test.lua");
+fn example_mag_kernel_output_persistence_tool_slot() {
+    run_lua_test("tests/lua/mag-kernel/output_persistence_tool_slot_test.lua");
 }

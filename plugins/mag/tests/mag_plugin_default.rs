@@ -2066,12 +2066,10 @@ compile_graph(left &&& right)"#,
     }
 
     #[tokio::test]
-    async fn rejected_terminal_fallback_is_once_only_and_preserves_path_evidence() {
+    async fn rejected_terminal_fallback_is_once_only() {
         let (tx, mut rx) = mpsc::channel(4);
         let rc = RunCompletion {
             image_references: None,
-            output_path: Some("retained.output".into()),
-            persisted: true,
             result: Some(json!("x".repeat(16 * 1024 * 1024))),
         };
         send_terminal(&tx, run_result_ok(Some("execute"), "run", &rc, 1))
@@ -2081,8 +2079,6 @@ compile_graph(left &&& right)"#,
             panic!("event")
         };
         assert_eq!(body["status"], "failed");
-        assert_eq!(body["persisted"], true);
-        assert_eq!(body["output_path"], "retained.output");
         assert!(rx.try_recv().is_err());
         let long_id = "x".repeat(16 * 1024 * 1024);
         assert!(

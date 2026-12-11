@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value};
 
 use crate::error::MagError;
-use crate::graph::kernel::{FsSink, Kernel, Persistence};
+use crate::graph::kernel::Kernel;
 use crate::graph::registry::Registry;
 use crate::graph::run::RunError;
 use crate::kernel::{ApplyOutcome, BeginRunOutcome, RunCompletion, RunMetadata, TeardownReason};
@@ -49,7 +49,7 @@ pub(crate) struct RustRuntime {
 
 impl RustRuntime {
     /// Loads the work host at `entry` (`lua/mag-kernel/work-host.lua`).
-    /// Arrival artifacts land under `sessions_root` when one is given.
+    /// Unused tool results land under `sessions_root` when one is given.
     pub(crate) fn load(
         entry: &Path,
         lua_trees: &[PathBuf],
@@ -79,16 +79,12 @@ impl RustRuntime {
         sessions_root: Option<String>,
         registry: &'static Registry,
     ) -> Result<Self, MagError> {
-        let bridge = WorkBridge::load(entry, lua_trees, data_root, sessions_root.clone())?;
+        let bridge = WorkBridge::load(entry, lua_trees, data_root, sessions_root)?;
         let name = bridge.name();
         tracing::info!(entry = %name.as_deref().unwrap_or("<unnamed>"), "mag work host loaded");
         #[cfg(test)]
         let lua = bridge.lua().clone();
-        let persistence = Persistence {
-            sink: Box::new(FsSink),
-            sessions_root,
-        };
-        let kernel = Kernel::new(registry, bridge, Rc::new(now_ms), Some(persistence));
+        let kernel = Kernel::new(registry, bridge, Rc::new(now_ms));
         Ok(Self {
             name,
             kernel: RefCell::new(kernel),
@@ -226,11 +222,6 @@ impl RustRuntime {
 
     pub(crate) fn fail_output(&self, run_id: &str) -> Result<bool, MagError> {
         Ok(self.kernel.borrow_mut().fail_output(run_id))
-    }
-
-    /// The run's newest persisted output.
-    pub(crate) fn output_evidence(&self, run_id: &str) -> Result<RunCompletion, MagError> {
-        Ok(self.kernel.borrow_mut().output_evidence(run_id))
     }
 
     pub(crate) fn output_failed(&self, run_id: &str) -> Result<bool, MagError> {

@@ -159,7 +159,7 @@ impl LuaWorkRun {
             let forwarded = (|| {
                 if let LuaValue::Table(body) = entry.get::<LuaValue>("event")? {
                     self.services
-                        .host_event(json_map(&self.lua, LuaValue::Table(body))?);
+                        .observe(json_map(&self.lua, LuaValue::Table(body))?);
                 } else if let LuaValue::Table(body) = entry.get::<LuaValue>("bus")? {
                     self.services
                         .bus(json_map(&self.lua, LuaValue::Table(body))?);

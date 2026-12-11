@@ -150,7 +150,7 @@ do
     local overhead = #nefor.json.encode(envelope)
     value.prompt = string.rep("x", target_size - overhead)
     assert_eq(#nefor.json.encode(envelope), target_size, "fixture reaches the exact projected size")
-    local canonical = { value = value, output_path = "/runs/task/output.json" }
+    local canonical = { value = value }
     local msgs, emit = capture()
     local inst = adapter.construct("lead.entry", { schema = task_schema }, emit)
     inst.deliver(single("lead.source", "nefor.agent.Input", canonical))

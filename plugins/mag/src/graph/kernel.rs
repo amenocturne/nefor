@@ -4,8 +4,7 @@
 //! A run context is created at `begin_run` and dropped at `end_run`. Each has
 //! its own inventory, topology and routing ([`Run`]), its own work host and
 //! the services they share ([`RunServices`]): run-stamped lifecycle events,
-//! arrival-artifact persistence, terminal settlement, the operation queue and
-//! host ports. Nothing crosses contexts.
+//! terminal settlement, the operation queue and host ports. Nothing crosses contexts.
 //!
 //! Every lifecycle event carries the run id, the run's observation sequence
 //! and a clock stamp. Events and bus envelopes land on one queue the host
@@ -38,9 +37,7 @@ use super::work::{Answer, RunMeta, Settled, WorkRun, WorkRuns};
 use crate::kernel::{ApplyOutcome, BeginRunOutcome, RunCompletion, RunMetadata, TeardownReason};
 
 use apply::{event, validate_logical_nodes};
-#[cfg(test)]
-pub(crate) use services::OutputSink;
-pub(crate) use services::{Clock, FsSink, Persistence, RunServices};
+pub(crate) use services::{Clock, RunServices};
 
 pub(crate) use services::{Outbox, RunState};
 use settle::{settle_quiescent, settle_result, synthetic};
@@ -234,7 +231,6 @@ where
     runs: BTreeMap<String, RunContext<'r, F::Run>>,
     run_seq: u64,
     outbox: Rc<Outbox>,
-    persistence: Rc<RefCell<Option<Persistence>>>,
 }
 
 fn unknown_run(run_id: &str) -> String {
@@ -268,12 +264,7 @@ impl<'r, F: WorkRuns> Kernel<'r, F>
 where
     F::Run: 'static,
 {
-    pub(crate) fn new(
-        registry: &'r Registry,
-        hosts: F,
-        clock: Clock,
-        persistence: Option<Persistence>,
-    ) -> Self {
+    pub(crate) fn new(registry: &'r Registry, hosts: F, clock: Clock) -> Self {
         Self {
             registry,
             hosts,
@@ -283,7 +274,6 @@ where
                 queue: RefCell::new(Vec::new()),
                 clock,
             }),
-            persistence: Rc::new(RefCell::new(persistence)),
         }
     }
 
@@ -309,7 +299,6 @@ where
                 ..RunState::default()
             })),
             outbox: self.outbox.clone(),
-            persistence: self.persistence.clone(),
         };
         let host = Rc::new(RefCell::new(self.hosts.open(&meta, services.clone())?));
         let hooks = settle::hooks(&services, &host, &meta.scope);
@@ -668,20 +657,6 @@ where
         }
     }
 
-    /// The run's newest persisted output.
-    pub(crate) fn output_evidence(&mut self, run_id: &str) -> RunCompletion {
-        let path = self
-            .runs
-            .get(run_id)
-            .and_then(|context| context.services.state.borrow().last_output_path.clone());
-        RunCompletion {
-            persisted: path.is_some(),
-            output_path: path,
-            result: None,
-            image_references: None,
-        }
-    }
-
     pub(crate) fn output_failed(&self, run_id: &str) -> bool {
         self.runs
             .get(run_id)
@@ -824,8 +799,6 @@ where
         let completion = state.run_complete.clone()?;
         state.run_complete_taken = true;
         Some(RunCompletion {
-            output_path: completion.output_path,
-            persisted: completion.persisted,
             result: Some(completion.result),
             image_references: completion.image_references,
         })

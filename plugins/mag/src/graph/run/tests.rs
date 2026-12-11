@@ -1693,9 +1693,7 @@ fn kernel_status_outputs_observe_terminal_boundaries_once() {
                         let expected = failure.then(|| json!("interrupted"));
                         assert_eq!(settlement.result.get("value").cloned(), expected);
                     }
-                    Observed::Accepted {
-                        terminal: !settlements.is_empty(),
-                    }
+                    Observed::Accepted
                 },
             );
         }

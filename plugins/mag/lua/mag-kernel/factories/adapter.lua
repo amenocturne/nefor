@@ -118,10 +118,7 @@ local function to_provider_input(activation, schema)
     local input_schema = activation.whole and schema or component_schema(schema, position)
     local message = turn_message(input.message, input_schema, input.arrival)
     messages[position] = message
-    projectable[position] = {
-      value = message.content,
-      output_path = type(input.message) == "table" and input.message.output_path or nil,
-    }
+    projectable[position] = { value = message.content }
   end
   local projected = model_context.project(projectable, true)
   for position, content in ipairs(projected) do messages[position].content = content end

@@ -6,7 +6,7 @@
 //! The program is hand-built: one model node, optionally feeding a run-tool
 //! executor.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{json, Map, Value};
 
@@ -518,10 +518,6 @@ fn interrupting_a_feedback_batch_is_not_a_disposition() {
         .exists());
 }
 
-fn read_json(path: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
-}
-
 #[test]
 fn a_wrapped_terminal_never_echoes_the_live_tool_body() {
     let fixture = host();
@@ -569,21 +565,6 @@ fn a_wrapped_terminal_never_echoes_the_live_tool_body() {
     assert_eq!(result["constructor_id"], terminal["constructor_id"]);
     assert_eq!(result["value"]["constructor"], "Wrapped");
     assert_eq!(result["value"]["value"]["results"][0]["output"], body);
-    let output_path = live.output_path.expect("a persisted output");
-    assert_eq!(complete["output_path"], output_path);
-    let source_file = format!(
-        "@{}.output",
-        source["arrival_id"].as_str().unwrap().replace(':', "-")
-    );
-    let directory = Path::new(&output_path).parent().unwrap();
-    assert_eq!(
-        read_json(&directory.join(source_file))["value"]["results"][0]["output"],
-        body
-    );
-    assert_eq!(
-        read_json(Path::new(&output_path))["value"]["value"]["results"][0]["output"],
-        body
-    );
     for event in &events {
         let encoded = serde_json::to_string(event).unwrap();
         assert!(

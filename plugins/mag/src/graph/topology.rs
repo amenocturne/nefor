@@ -694,7 +694,7 @@ impl Derivation {
     }
 }
 
-const TRANSPORT_FIELDS: [&str; 4] = ["messages", "calls", "dynamic", "output_path"];
+const TRANSPORT_FIELDS: [&str; 3] = ["messages", "calls", "dynamic"];
 
 fn derived(arrival: &TypedArrival, derivation: Derivation) -> Result<TypedArrival, TopologyError> {
     let wire = arrival.protocol_wire.clone();

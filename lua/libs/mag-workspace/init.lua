@@ -276,24 +276,20 @@ end
 --   <sessions root>/<session id>/mag/
 --     lead/                             the lead (exception, see lead_workspace)
 --     runs/<key>/<node>/.../<node>/     one workspace per calling node
---     runs/<run id>/<actor>.output      written by the runtime
+--     runs/<run id>/tool-results/       unused tool results, written by the runtime
 local function session_dir(root, session_id)
   return root .. "/" .. session_id .. "/mag"
 end
 
 local LEAD_DIR = "lead"
 local RUNS_DIR = "runs"
-local OUTPUT_SUFFIX = ".output"
 local MAX_SEGMENT_BYTES = 255
 
 -- One node name as one directory name. Lowercase letters, digits, `_`, `-`
 -- and a non-leading `.` stay as written; every other byte becomes `%XX`. `%`
 -- is itself encoded, so two different names never share a directory,
--- including on a filesystem that folds case or normalizes Unicode. The dot of
--- a trailing `.output` is encoded too: the runtime names its output files
--- `<actor>.output` in the run folder, and a directory must never take one of
--- those names. A name too long for one directory entry is rejected, not
--- truncated.
+-- including on a filesystem that folds case or normalizes Unicode. A name too
+-- long for one directory entry is rejected, not truncated.
 function M.encode_segment(name)
   if type(name) ~= "string" or name == "" then
     return nil, "workspace path segment must be a non-empty string"
@@ -302,9 +298,6 @@ function M.encode_segment(name)
     return string.format("%%%02X", char:byte())
   end)
   if encoded:sub(1, 1) == "." then encoded = "%2E" .. encoded:sub(2) end
-  if encoded:sub(-#OUTPUT_SUFFIX) == OUTPUT_SUFFIX then
-    encoded = encoded:sub(1, -#OUTPUT_SUFFIX - 1) .. "%2E" .. OUTPUT_SUFFIX:sub(2)
-  end
   if #encoded > MAX_SEGMENT_BYTES then
     return nil, "workspace path segment is too long: " .. name
   end
@@ -321,8 +314,8 @@ local function lead_workspace(root, session_id)
 end
 
 -- The folder a workspace key names. Today the key is a run id, and this is
--- that run's folder, shared with the runtime, which writes the run's outputs
--- into it under the run id as given. A key is therefore used unencoded and
+-- that run's folder, shared with the runtime, which writes the run's unused
+-- tool results into it under the run id. A key is therefore used unencoded and
 -- must already be a plain folder name; any other key is rejected.
 local function run_dir(root, session_id, run_id)
   local dir = session_dir(root, session_id)

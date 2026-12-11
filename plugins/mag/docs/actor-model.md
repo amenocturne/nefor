@@ -331,8 +331,8 @@ provider instance retains intrinsic settlements in private slots. The tool-resul
 actor emits one prepared live batch in ProviderOut's value, not a copy of the
 raw ToolHandle. It retains image content and, for oversized text, only the
 usable ends, original byte count and persisted path. ToolHandle and the
-prepared batch still go to graph consumers and to the immutable output file
-for that occurrence. Their additional arrival observations carry only ordered
+prepared batch still go to graph consumers. Their additional arrival
+observations carry only ordered
 call identities, status and any per-call output path: a prepared batch is not
 a canonical conversation settlement, and session resume does not restore live
 MAG node inputs. The provider merges these
@@ -555,8 +555,8 @@ summary as a substitute. Otherwise the executor writes a create-only file per
 slot. These files never participate in resume. The executor's status-only
 observation follows structural result transforms into the terminal arrival
 and `mag.run_complete`. Only inputs with a factory-supplied observation are
-projected; opaque sibling values are unchanged. The `mag.run_result` reply and
-arrival artifacts still carry the real graph values.
+projected; opaque sibling values are unchanged. The `mag.run_result` reply
+still carries the real graph values.
 
 In `provider-boundary.lua`, `deliver_input` validates the entire batch before
 calling `state:append`; it does not transfer disposal authority to

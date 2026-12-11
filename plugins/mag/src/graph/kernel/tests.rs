@@ -255,30 +255,6 @@ impl WorkRuns for FakeRuns {
     }
 }
 
-#[derive(Clone, Default)]
-struct Files(Rc<RefCell<BTreeMap<String, Vec<u8>>>>);
-
-impl OutputSink for Files {
-    fn mkdir_p(&mut self, _dir: &str) -> bool {
-        true
-    }
-
-    fn write_new(&mut self, path: &str, bytes: &[u8], _atomic: bool) -> Result<(), String> {
-        let mut files = self.0.borrow_mut();
-        if files.contains_key(path) {
-            return Err("already_exists".into());
-        }
-        files.insert(path.to_owned(), bytes.to_vec());
-        Ok(())
-    }
-}
-
-impl Files {
-    fn read(&self, path: &str) -> Value {
-        serde_json::from_slice(&self.0.borrow()[path]).unwrap()
-    }
-}
-
 // ---- fixtures ---------------------------------------------------------------
 
 fn approval() -> Value {
@@ -371,13 +347,11 @@ fn emit(firing_id: &str, outputs: Vec<Value>) -> Vec<Done> {
 struct Harness {
     kernel: Kernel<'static, FakeRuns>,
     world: World,
-    files: Files,
     emitted: Vec<Map<String, Value>>,
 }
 
 fn harness() -> Harness {
     let world = World::default();
-    let files = Files::default();
     let now = Rc::new(RefCell::new(1000_i64));
     let clock: Clock = {
         let now = now.clone();
@@ -386,19 +360,10 @@ fn harness() -> Harness {
             *now.borrow()
         })
     };
-    let kernel = Kernel::new(
-        registry(),
-        FakeRuns(world.clone()),
-        clock,
-        Some(Persistence {
-            sink: Box::new(files.clone()),
-            sessions_root: Some("/sessions".into()),
-        }),
-    );
+    let kernel = Kernel::new(registry(), FakeRuns(world.clone()), clock);
     Harness {
         kernel,
         world,
-        files,
         emitted: Vec::new(),
     }
 }
@@ -467,7 +432,7 @@ fn asking(world: &World) {
 // ---- lifecycle events and settlement ----------------------------------------
 
 #[test]
-fn a_run_stamps_every_lifecycle_event_and_settles_with_its_persisted_output() {
+fn a_run_stamps_every_lifecycle_event_and_settles_with_its_result() {
     let mut h = harness();
     answering(&h.world);
     let events = h.launch("run-A", "s1", &program());
@@ -506,24 +471,16 @@ fn a_run_stamps_every_lifecycle_event_and_settles_with_its_persisted_output() {
     assert_eq!(events[3]["killed"], json!({}), "an empty Lua list");
 
     let complete = events[9].as_object().unwrap();
-    let path = "/sessions/s1/mag/runs/run-A/@arrival-1.output";
     assert_eq!(complete["from"], "agent");
-    assert_eq!(complete["persisted"], true);
-    assert_eq!(complete["output_path"], path);
     assert_eq!(complete["result"]["value"], "done:go");
     assert_eq!(complete["result"]["kind"], "out");
-    assert_eq!(h.files.read(path)["value"], "done:go");
 
     let taken = h.kernel.take_run_complete("run-A").unwrap();
-    assert_eq!(taken.output_path.as_deref(), Some(path));
-    assert!(taken.persisted);
     assert_eq!(taken.result.unwrap()["arrival_id"], "arrival:1");
     assert!(
         h.kernel.take_run_complete("run-A").is_none(),
         "the completion is taken once"
     );
-    let evidence = h.kernel.output_evidence("run-A");
-    assert_eq!(evidence.output_path.as_deref(), Some(path));
 }
 
 #[test]
@@ -608,15 +565,6 @@ fn a_reshaped_terminal_value_is_published_from_mag_result_before_completion() {
     assert_eq!(result["arrival_id"], terminal["arrival_id"]);
     assert_eq!(result["value"]["constructor"], "Wrapped");
     assert_eq!(result["value"]["value"], "done:go");
-    let path = live.output_path.unwrap();
-    assert_eq!(complete["output_path"], path);
-    assert_eq!(h.files.read(&path)["value"]["value"], "done:go");
-    assert_eq!(
-        h.files
-            .read("/sessions/s1/mag/runs/run-W/@arrival-1.output")["value"],
-        "done:go",
-        "the source output keeps its own artifact"
-    );
 }
 
 #[test]

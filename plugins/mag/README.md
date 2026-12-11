@@ -151,8 +151,7 @@ actors (including parallel capability cancellation) and drops the run context.
 Exactly one execute-correlated `mag.run_result` has `status = "failed"`,
 `failure = "output_delivery"`, and a bounded error explaining that earlier or
 external effects may have occurred. A rejected oversized terminal result uses
-that same small terminal instead of publishing success. Persisted output files
-are not removed; `persisted` and `output_path` evidence are retained when available.
+that same small terminal instead of publishing success.
 This is failure to deliver output, not proof that completed execution effects
 failed or never happened. No execution is retried.
 
