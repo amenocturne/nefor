@@ -62,6 +62,13 @@ assert(#delivered == 2 and delivered[1].watermark == 2 and delivered[2].watermar
   'legacy prefix/retirement parity: ' .. json.encode({ delivered = delivered, events = sent }))
 assert(require('libs.conversation-manager.domain').equal(delivered[1], delivered[2]), 'senderless legacy row changed the lowered request')
 
+local shared_missing = spec({ conversations = { context = function()
+  return nil, { code = 'reader_specific_error' }
+end } })
+invoke(shared_missing, 'missing-shared-context', 2)
+assert(#delivered == 2 and sent[#sent].request_id == 'missing-shared-context')
+assert(sent[#sent].error.code == 'conversation_not_found')
+
 local pending = spec({ conversations = require('libs.provider-history').new { import_opening = 'resume' } })
 for _, entry in ipairs({ seed[1], seed[2], started, acquisition }) do pending.fold_before_egress(entry) end
 invoke(pending, 'still-opening', 2)

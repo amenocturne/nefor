@@ -268,7 +268,7 @@ function M.spawn_spec(name, command, opts)
     local context, read_error = read_context(body.conversation_id)
     if not context then
       local fold_error = type(read_error) == "table" and read_error.code
-      if fold_error and fold_error ~= "conversation_not_found" then
+      if conversations.observe and fold_error and fold_error ~= "conversation_not_found" then
         fail_request(body, "provider_history_unavailable", "Provider history is unavailable: " .. fold_error)
       else
         fail_request(body, "conversation_not_found", "conversation context is unavailable")
