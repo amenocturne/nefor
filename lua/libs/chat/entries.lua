@@ -304,17 +304,6 @@ local function graph_result_expanded(entry)
         wrap    = "word",
       }
     end
-  else
-    rows[#rows + 1] = tui.text { content = "  output:", style = STYLE.footer, wrap = "none" }
-    local out = entry.output
-    if type(out) == "string" and #out > 0 then
-      local indented = "  " .. out:gsub("\n", "\n  ")
-      rows[#rows + 1] = tui.text {
-        content = pad_block(indented),
-        style   = { fg = C.md_code_fg, bg = C.md_code_block_bg },
-        wrap    = "word",
-      }
-    end
   end
   return tui.column { gap = 0, children = rows }
 end

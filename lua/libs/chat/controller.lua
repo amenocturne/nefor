@@ -904,7 +904,6 @@ local function handle_graph_result_append(msg, state)
       msg.run_id or "",
       msg.status or "success",
       msg.nodes or {},
-      msg.output,
       msg.error,
       msg.duration_ms,
       msg.run_name,

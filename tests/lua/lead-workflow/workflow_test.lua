@@ -1781,18 +1781,14 @@ do
   assert_true(reply ~= nil and reply.body.output ~= nil, "execute replies executing")
 
   -- Terminal mag.run_result closes the run AND relays a fresh model turn
-  -- carrying the sink output content read from the path.
-  local out_path = os.tmpname()
-  local ofh = io.open(out_path, "w")
+  -- carrying the sink output content.
   local oversized_output = string.rep("S", 40000)
-  ofh:write(oversized_output)
-  ofh:close()
   _test.calls_clear()
   feed("mag", {
     kind        = "mag.run_result",
     run_id      = reply.body.output.run_id,
     status      = "completed",
-    output_path = out_path,
+    result      = { text = oversized_output },
   })
   assert_eq(lw._internals.state.active_runs[reply.body.output.run_id], nil,
     "run archived after mag.run_result closes it")
@@ -1805,12 +1801,10 @@ do
     "the relayed turn carries the oversized sink output content")
   assert_eq(#prompt:match("S+"), #oversized_output,
     "the async relay constructs the full canonical Task before model-context projection")
-  assert_true(prompt:find(out_path, 1, true) == nil,
-    "the relayed turn does not duplicate the sink output path")
 
   -- The visible run-result block is appended to the chat surface. It carries
-  -- status + run id + the sink output PATH, but NOT the output content (that
-  -- rides the relayed turn above; no double-render).
+  -- status + run id, but NOT the output content (that rides the relayed turn
+  -- above; no double-render).
   local block = find_call(decode_calls(), function(c)
     return c.body.kind == "chat.graph_result.append" and c.target == "nefor-tui"
   end)
@@ -1819,19 +1813,12 @@ do
   assert_eq(block.body.run_id, reply.body.output.run_id,
     "result block names the run id")
   assert_eq(block.body.status, "success", "result block status is success")
-  assert_true(type(block.body.output) == "string"
-              and block.body.output:find(out_path, 1, true) ~= nil,
-    "result block surfaces the sink output path")
-  assert_true(block.body.output:find(string.rep("S", 1000), 1, true) == nil,
-    "result block must NOT duplicate the relayed output content")
-
-  os.remove(out_path)
+  assert_eq(block.body.output, nil, "result block must NOT duplicate the relayed output content")
 end
 
 -- A successful run can still arrive without usable result content when the
--- sink did not inline a result and its persisted output is unreadable. Relay
--- that condition explicitly: the lead must not infer findings from success,
--- while the visible graph result continues to expose the artifact location.
+-- sink did not inline a result. Relay that condition explicitly: the lead must
+-- not infer findings from success.
 do
   fresh()
   write_mag_file("firing-kernel-missing-write", "kernel-missing.mag", READ_ONLY_MAG)
@@ -1843,16 +1830,11 @@ do
   end)
   assert_true(reply ~= nil and reply.body.output ~= nil, "execute replies executing")
 
-  local missing_path = os.tmpname()
-  os.remove(missing_path)
-  local _, open_error = io.open(missing_path, "r")
-  assert_true(type(open_error) == "string", "fixture output file is absent")
   _test.calls_clear()
   feed("mag", {
     kind        = "mag.run_result",
     run_id      = reply.body.output.run_id,
     status      = "completed",
-    output_path = missing_path,
   })
 
   local prompt = relayed_lead_prompt()
@@ -1862,26 +1844,19 @@ do
     "the relayed turn names the missing-content condition")
   assert_true(prompt:find("do not infer or fabricate findings", 1, true) ~= nil,
     "the relayed turn forbids fabricating a result from successful status")
-  assert_true(prompt:find("Could not read result output at " .. string.format("%q", missing_path),
-    1, true) ~= nil, "the relayed turn names the attempted path")
-  assert_true(prompt:find(open_error, 1, true) ~= nil,
-    "the relayed turn carries the actual open error")
   assert_eq(lw._internals.state.active_runs[reply.body.output.run_id], nil,
-    "the missing artifact does not prevent completion")
+    "missing content does not prevent completion")
 
   local block = find_call(decode_calls(), function(c)
     return c.body.kind == "chat.graph_result.append" and c.target == "nefor-tui"
   end)
-  assert_true(block ~= nil and type(block.body.output) == "string"
-              and block.body.output:find(missing_path, 1, true) ~= nil,
-    "the visible graph result retains the missing artifact path")
-  assert_eq(block.body.status, "success", "artifact read failure does not fail the run")
+  assert_true(block ~= nil, "the visible graph result is appended")
+  assert_eq(block.body.status, "success", "missing content does not fail the run")
 end
 
 -- The kernel's lifecycle stream drives node statuses (every kernel event
 -- carries its run_id — runs are concurrent, the tracker keys by it), and a
--- mag.run_result carrying the sink's result INLINE relays its text without
--- any file read.
+-- mag.run_result carrying the sink's result INLINE relays its text.
 do
   fresh()
   write_mag_file("firing-kernel-inline-write", "kernel-inline.mag", READ_ONLY_MAG)
@@ -1917,30 +1892,17 @@ do
   feed("mag", { kind = "mag.actor_killed", run_id = "some-other-run", id = "worker.llm" })
   feed("mag", {
     kind = "mag.run_complete", run_id = run_id, from = "sink",
-    result = { text = "INLINE RESULT TEXT" }, persisted = false,
+    result = { text = "INLINE RESULT TEXT" },
   })
 
-  local missing_path = os.tmpname()
-  os.remove(missing_path)
-  local open = io.open
-  local attempts = 0
-  io.open = function(path, mode)
-    if path == missing_path then attempts = attempts + 1 end
-    return open(path, mode)
-  end
   _test.calls_clear()
   feed("mag", {
     kind      = "mag.run_result",
     run_id    = run_id,
     status    = "completed",
-    output_path = missing_path,
-    persisted = false,
     result    = { from = "worker.llm", kind = "generic-provider.TextAnswer",
                   text = "INLINE RESULT TEXT" },
   })
-
-  io.open = open
-  assert_eq(attempts, 0, "inline result never probes the advertised missing file")
 
   -- The relayed fresh turn carries the inline result text, without a read diagnostic.
   local prompt = relayed_lead_prompt()
@@ -1948,8 +1910,6 @@ do
     "inline mag.run_result relays a fresh lead turn; got " .. json.encode(_test.calls()))
   assert_true(prompt:find("INLINE RESULT TEXT", 1, true) ~= nil,
     "the relayed turn carries the inline result text; got " .. tostring(prompt))
-  assert_true(prompt:find("Could not read result output", 1, true) == nil,
-    "no read diagnostic when the file was not attempted")
 
   -- The result block carries the actors' final statuses, not dispatch-time
   -- pending: killed stays killed, everything else is done.
@@ -2645,26 +2605,18 @@ do
     "retained completed run returns immediately")
 end
 
--- Keep the artifact path in the await result without making it part of the status summary.
+-- Keep the canonical terminal metadata in the await result.
 do
   local run_id = dispatch_awaitable("status-compat")
-  local terminal = lw._internals.state.active_runs[run_id].terminal
   _test.calls_clear()
   invoke_tool("status-compat-wait", "mag-await", { run_id = run_id })
   feed("mag", { kind = "mag.run_result", run_id = run_id, status = "completed",
-    output_path = "/tmp/status-compat.txt", metadata = { canonical = true } })
+    metadata = { canonical = true } })
   local waiter = find_call(decode_calls(), function(c)
     return c.body.kind == "tool.result" and c.body.id == "status-compat-wait"
   end)
-  assert_eq(waiter.body.output.output_path, "/tmp/status-compat.txt",
-    "await receives the canonical output_path payload")
   assert_eq(waiter.body.output.metadata.canonical, true,
     "await retains canonical terminal metadata")
-  local summary = lw._internals.summarize_run(lw._internals.state.completed_runs[#lw._internals.state.completed_runs])
-  assert_eq(summary.result[terminal].output.output_path, "/tmp/status-compat.txt",
-    "mag-status keeps the prior structural terminal result projection")
-  assert_eq(summary.output_path, nil,
-    "mag-status does not leak canonical-only top-level output_path")
 
   run_id = dispatch_awaitable("status-failure-fallback")
   _test.calls_clear()
@@ -3297,7 +3249,7 @@ do
 end
 
 -- A terminal delivery failure comes from surviving run authority, not a
--- process-death guess. It settles waiters once and retains persisted files.
+-- process-death guess. It settles waiters once.
 do
   fresh()
   local registry = lw._internals.run_registry
@@ -3307,11 +3259,10 @@ do
   feed("mag", { kind = "mag.run_started", run_id = run_id })
   invoke_tool("output-waiter", "mag-await", { run_id = run_id })
   local terminal = { kind = "mag.run_result", run_id = run_id, status = "failed",
-    failure = "output_delivery", error = "output rejected; effects unknown",
-    persisted = true, output_path = "/retained/output.json" }
+    failure = "output_delivery", error = "output rejected; effects unknown" }
   feed("mag", terminal)
   assert_true(tool_result("output-waiter") ~= nil)
-  assert_eq(registry:get(run_id).canonical_body.output_path, terminal.output_path)
+  assert_eq(registry:get(run_id).canonical_body.failure, terminal.failure)
   _test.calls_clear()
   feed("mag", terminal)
   assert_eq(tool_result("output-waiter"), nil, "duplicate terminal is inert")
@@ -4210,7 +4161,7 @@ do
         terminal = { kind = "mag.error", in_reply_to = run_id, message = "execute rejected" }
       else
         terminal = { kind = "mag.run_result", run_id = run_id, status = status,
-          persisted = true, output_path = "/operator/output.json", result = { text = "operator result" } }
+          result = { text = "operator result" } }
       end
       local registry = lw._internals.run_registry
       local phase = registry:get(run_id).phase
@@ -4227,9 +4178,7 @@ do
         return c.body.kind == "chat.graph_result.append" and c.body.run_id == run_id
       end))
       assert_eq(block.body.status, status == "completed" and "success" or "failed")
-      if status == "completed" then
-        assert_eq(block.body.output, "output_path: /operator/output.json")
-      end
+      assert_eq(block.body.output, nil)
       invoke_tool("operator-await", "mag-await", { run_id = run_id })
       local awaited = assert(tool_result("operator-await")).body
       if status == "completed" then
@@ -4398,7 +4347,7 @@ do
   end
   local function terminal(id, status, from, target, origin, reply)
     event(from or "mag", "mag.run_result", { run_id = id, in_reply_to = reply or id, status = status,
-      result = "private", error = "private", output_path = "private" }, target, origin)
+      result = "private", error = "private" }, target, origin)
   end
   local function recent(live_count)
     return fold.recent("session", live_count or 0)

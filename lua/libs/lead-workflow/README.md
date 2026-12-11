@@ -198,11 +198,8 @@ authored, so names are chosen to keep them apart:
   letters and `%` itself, is written as `%XX`. Two different names therefore
   never share a directory, also on a filesystem that ignores case or
   normalizes Unicode. A name longer than 255 bytes after encoding is rejected.
-- The runtime's files in a run folder are all named `<actor>.output`. The dot
-  of a node name ending in `.output` is written `%2E` (`task.output` becomes
-  `task%2Eoutput`), so no directory can take an output file's name.
-- The run id is used as given, because the runtime writes into the same
-  folder under that id. A run id that is not already a plain folder name by
+- The run id is used as given, because the runtime writes unused tool
+  results into the same folder under that id. A run id that is not already a plain folder name by
   the rule above, or that starts or ends with `-`, is rejected.
 
 A workspace is created by its first write, together with a minimal `mag.toml`

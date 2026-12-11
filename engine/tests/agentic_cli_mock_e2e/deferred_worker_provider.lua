@@ -29,7 +29,7 @@ local function respond(request)
       return mock.text("Unpublished candidate", {delay_ms = 2500})
     elseif text:find("[mag_run(", 1, true) then
       if not text:find("[output truncated: original ", 1, true)
-          or not text:find("Full output: ", 1, true) or not text:find(":child-end", 1, true) then
+          or not text:find("Full output is unavailable", 1, true) or not text:find(":child-end", 1, true) then
         return mock.text("Worker received an invalid child preview.")
       end
       return mock.text("Worker consumed deferred child.")

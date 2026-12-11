@@ -31,7 +31,7 @@ local function display_fact(fact)
 end
 
 -- The workflow emitted this receipt for the screen, not as a raw MAG terminal.
--- Copy only what the result block renders; never read the artifact it names.
+-- Copy only what the result block renders.
 local function saved_graph_result(row, message, correlation)
   local b = message.body
   if row.target ~= screen or message.decoded.from ~= "engine"
@@ -50,7 +50,6 @@ local function saved_graph_result(row, message, correlation)
   for _, key in ipairs { "run_name", "invocation_label", "invocation_kind", "error" } do
     if type(b[key]) == "string" then body[key] = b[key] end
   end
-  if type(b.output) == "string" and b.output:sub(1, 13) == "output_path: " then body.output = b.output end
   return body
 end
 

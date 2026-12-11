@@ -287,7 +287,6 @@ function M:settle(run_id, body)
   run.canonical_body = copy(body)
   run.canonical = canonical_outcome(body, run)
   run.result = nil
-  run.output_path = nil
   run.error = nil
   run.duration_ms = body.duration_ms
   local waiters = {}

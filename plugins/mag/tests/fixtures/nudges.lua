@@ -22,7 +22,7 @@ end
 local function person(item, text)
   return item.constructor == "Person" and item.value.text == text
 end
-local workflow = {before="[child] ", text="workflow", after="", output_path={present=false, value=""}}
+local workflow = {before="[child] ", text="workflow", after=""}
 local answer = {constructor="Ok", value="done"}
 local batch = {results={{call_id="one", output="first"}, {call_id="two", output="second"}}}
 local projected = {content="B"}

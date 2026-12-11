@@ -606,8 +606,6 @@ local function new(opts, test_hooks)
           last_tool = node.last_tool,
           last_tool_args = node.last_tool_args,
           chat_id = node.chat_id,
-          output_path = node.output_path,
-          output_relpath = node.output_relpath,
           error = node.error,
         }
       end
@@ -626,7 +624,6 @@ local function new(opts, test_hooks)
       updated_at = run.updated_at,
       terminal = run.terminal,
       nodes = ordered_node_summaries(run),
-      result = run.result,
       error = run.error,
       cancel_reason = run.cancel_reason,
     }
@@ -757,23 +754,9 @@ local function new(opts, test_hooks)
     end
   end
 
-  -- The lead reads paths; the model needs content. Read the sink's output file so
-  -- the run-completion turn carries the actual result, not just a path. Best
-  -- effort — an unreadable path yields an empty relayed result while the visible
-  -- graph-result block still retains the artifact location.
-  local function read_output_file(path)
-    if type(path) ~= "string" or path == "" then return nil end
-    local fh, err = io.open(path, "r")
-    if not fh then return nil, err end
-    local content, read_err = fh:read("*a")
-    fh:close()
-    return content, read_err
-  end
-
   -- The relay text for a run result's inline `result` (the sink's final answer
   -- riding mag.run_result): its text when it carries one, the encoded payload
-  -- otherwise. nil when there is no usable result — the caller falls back to
-  -- reading the persisted output file.
+  -- otherwise. nil when there is no usable result.
   local function mag_result_text(result)
     if type(result) ~= "table" then return nil end
     local semantic = result.semantic_type
@@ -871,12 +854,12 @@ local function new(opts, test_hooks)
   end
 
   -- Append the transcript run-result block (`chat.graph_result.append`) for a
-  -- closed kernel run. Carries status + run id/name + the sink's output
-  -- PATH; the output CONTENT is deliberately omitted — it arrives separately as
-  -- the relayed fresh turn (relay_kernel_completion), so duplicating it here
-  -- would double-render it. `run` is read after the registry's canonical
-  -- transition and node finalization, exactly the state the block should show.
-  local function emit_mag_result_block(run, status, output_path, err)
+  -- closed kernel run. Carries status + run id/name; the output CONTENT is
+  -- deliberately omitted — it arrives separately as the relayed fresh turn
+  -- (relay_kernel_completion), so duplicating it here would double-render it.
+  -- `run` is read after the registry's canonical transition and node
+  -- finalization, exactly the state the block should show.
+  local function emit_mag_result_block(run, status, err)
     local block = chat_protocol.graph_result_appended {
       run_id   = run.run_id,
       run_name = run.run_name,
@@ -885,11 +868,7 @@ local function new(opts, test_hooks)
       invocation_label = run.invocation_label,
       invocation_kind = run.invocation_kind,
     }
-    if status == "success" then
-      if type(output_path) == "string" and #output_path > 0 then
-        block.output = "output_path: " .. output_path
-      end
-    elseif type(err) == "string" and #err > 0 then
+    if status ~= "success" and type(err) == "string" and #err > 0 then
       block.error = err
     end
     if type(run.duration_ms) == "number" then block.duration_ms = run.duration_ms end
@@ -897,11 +876,9 @@ local function new(opts, test_hooks)
   end
 
   -- Close a kernel run on its terminal mag.run_result. Updates run/mag-status
-  -- state with the sink's output PATH, appends the visible run-result block,
-  -- then relays the completion to the model as a fresh turn (item 2 parity).
-  -- The relayed content is the sink's final result carried INLINE on the reply
-  -- (`body.result` — the model needs the answer, not a path); the persisted
-  -- output file is the fallback when the reply predates the inline result.
+  -- state, appends the visible run-result block, then relays the completion to
+  -- the model as a fresh turn. The relayed content is the sink's final result
+  -- carried INLINE on the reply (`body.result`).
   local function handle_mag_run_result(body)
     local run_id = body.run_id or body.in_reply_to
     if type(run_id) ~= "string" then return end
@@ -929,25 +906,7 @@ local function new(opts, test_hooks)
     local err = body.error
       or (body.status == "killed" and "run killed" or "mag run failed")
     if failed and #run.request_ids > 0 then record_request_run_failure(run, body, err) end
-    local results = {}
-    if not failed and type(run.terminal) == "string" and body.output_path ~= nil then
-      results[run.terminal] = { output = { output_path = body.output_path } }
-    end
-    run.result = failed and nil or results
     run.error = failed and err or nil
-    if type(results) == "table" then
-      for node_id, value in pairs(results) do
-        local node = run.nodes and run.nodes[node_id]
-        if node then
-          node.status = "done"
-          node.completed_at = node.completed_at or ts
-          if type(value.output) == "table" then
-            node.output_path = value.output.output_path
-            node.output_relpath = value.output.output_relpath
-          end
-        end
-      end
-    end
     for _, id in ipairs(run.nodes_order or {}) do
       local node = run.nodes and run.nodes[id]
       if node and (node.status == "pending" or node.status == "running"
@@ -983,8 +942,7 @@ local function new(opts, test_hooks)
     if not run_registry:claim_delivery(run_id) then return end
     local root_owned = run.dispatcher_id == nil
     if root_owned and not grace_waiter and not termination_waiters then
-      emit_mag_result_block(run, failed and "failed" or "success",
-        failed and nil or body.output_path, failed and err or nil)
+      emit_mag_result_block(run, failed and "failed" or "success", failed and err or nil)
     end
     -- Operator results remain visible and awaitable, but are not lead input.
     if run.operator_owned then return end
@@ -1002,41 +960,20 @@ local function new(opts, test_hooks)
       settle_request_run(run)
       return
     end
-    local content, read_error, artifact_content
-    if not failed then
-      content = mag_result_text(body.result)
-      if content == nil then
-        content, read_error = read_output_file(body.output_path)
-        artifact_content = content
-        if read_error then
-          read_error = string.format("Could not read result output at %q: %s", body.output_path, read_error)
-        end
-      end
-    end
+    local content = not failed and mag_result_text(body.result) or nil
     if not root_owned then
       local completion = completion_payload(run_id, run.run_name, not failed, content,
-        failed and err or read_error)
+        failed and err or nil)
       local owner = run.owner_resume and state.active_runs[run.owner_resume.run_id] or nil
       if run.deferred_call_id then
         owner = state.active_runs[run.deferred_parent_run_id]
         if owner then
           owner.owner_delivery_from[#owner.owner_delivery_from + 1] = run
           state.deferred_receipts[run.deferred_call_id] = run
-          local path
-          if completion.content_available and type(body.output_path) == "string" and body.output_path ~= "" then
-            -- Render the canonical artifact bytes on this route. An inline
-            -- TextAnswer, for example, can omit the persisted typed envelope.
-            artifact_content = artifact_content or read_output_file(body.output_path)
-            if artifact_content then
-              path = body.output_path
-              completion.output = artifact_content
-            end
-          end
           local before, text, after = result_text.deferred_parts(completion)
           emit_as(SOURCE_NAME, "mag", graph_protocol.deferred_reply {
             id = run.deferred_call_id, disposition = "deliver",
-            value = {before = before, text = text, after = after,
-              output_path = {present = path ~= nil, value = path or ""}},
+            value = {before = before, text = text, after = after},
           })
           return
         end
@@ -1070,7 +1007,7 @@ local function new(opts, test_hooks)
       settle_request_run(run)
       return
     end
-    relay_kernel_completion(run, true, content, read_error)
+    relay_kernel_completion(run, true, content)
     settle_request_run(run)
   end
 
@@ -1092,7 +1029,7 @@ local function new(opts, test_hooks)
       emit_tool_result_err(waiter.firing_id, message)
     end
     if not grace and #rejected.waiters == 0 then
-      emit_mag_result_block(run, "failed", nil, message)
+      emit_mag_result_block(run, "failed", message)
       if not run.operator_owned then
         relay_kernel_completion(run, false, nil, "Execute rejected before starting: " .. message)
       end

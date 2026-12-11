@@ -24,8 +24,7 @@ local function project_feedback(nudges, tools)
   for i, nudge in ipairs(nudges or {}) do
     if nudge.constructor == "InternalAsyncCompletion" then
       local result = nudge.value
-      entries[#entries + 1] = {value = result.text,
-        output_path = result.output_path.present and result.output_path.value or nil}
+      entries[#entries + 1] = {value = result.text}
       slots[i], has_workflows = #entries, true
     end
   end

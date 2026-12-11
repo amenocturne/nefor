@@ -30,7 +30,7 @@ local function receipt(id)
   return chat.graph_result_appended { run_id = id, run_name = 'saved workflow', status = 'success',
     invocation_label = 'Saved invocation', invocation_kind = 'workflow',
     nodes = { { id = 'node-1', role = 'llm', last_tool_args = 'not display data' } },
-    duration_ms = 25, output = 'output_path: /unused/result.output', result = 'never on the display wire' }
+    duration_ms = 25, result = 'never on the display wire' }
 end
 local function fixture(mode, omit_block)
   local rows, store = {}, manager.new()
@@ -136,7 +136,7 @@ end
 local state, order, blocks = restore('interrupted')
 assert(order == 'first prompt | partial answer | graph:actual | recorded interruption | next prompt', order)
 local block = assert(blocks.actual)
-assert(block.output == 'output_path: /unused/result.output' and block.duration_ms == 25)
+assert(block.output == nil and block.duration_ms == 25)
 assert(block.invocation_label == 'Saved invocation' and block.nodes[1].id == 'node-1')
 assert(not state.pending and not state.in_flight and not state.active_turn_id)
 state, order = restore('unfinished')

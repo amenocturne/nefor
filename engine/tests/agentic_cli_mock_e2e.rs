@@ -4368,14 +4368,10 @@ fn verify_deferred_worker(overtake: bool) {
                 .as_str()
                 .is_some_and(|text| text.contains("child-start:"))
     }));
-    let raw = relay["value"]["text"].as_str().unwrap();
-    let envelope: serde_json::Value = serde_json::from_str(raw).unwrap();
     assert_eq!(
-        envelope["value"],
+        relay["value"]["text"],
         format!("child-start:{}:child-end", "⛰é🙂".repeat(5000))
     );
-    let path = relay["value"]["output_path"]["value"].as_str().unwrap();
-    assert_eq!(std::fs::read_to_string(path).unwrap(), raw);
 }
 
 #[test]
