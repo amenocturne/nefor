@@ -2,7 +2,7 @@
 -- at the TUI host boundary so whole strings can be compared before wrapping.
 return function()
   local sentinel = {}
-  package.preload["nefor-tui"] = function()
+  package.preload["libs.tui"] = function()
     return { util = { NIL = sentinel, shallow_merge = function(a, b)
       local merged = {}
       for k, v in pairs(a or {}) do merged[k] = v end
