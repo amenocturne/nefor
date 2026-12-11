@@ -481,7 +481,7 @@ fn image_media_output_is_not_dumped() {
     let should_dump: bool = lua
         .load(
             r#"
-            local d = require("tool-gate.tool_output_dump")
+            local d = require("libs.tool.output-dump")
             return d.should_dump({
               type = "media",
               media_type = "image/jpeg",
@@ -505,7 +505,7 @@ fn image_media_json_string_output_is_not_dumped() {
     let should_dump: bool = lua
         .load(
             r#"
-            local d = require("tool-gate.tool_output_dump")
+            local d = require("libs.tool.output-dump")
             return d.should_dump(nefor.json.encode({
               type = "media",
               media_type = "image/jpeg",

@@ -11,7 +11,7 @@ export function localLoaderGit(repo: string) {
   };
 }
 
-// The example's fixture hook (config/fixture.lua) installs da from a local
+// The example's fixture hook (runtime/fixture.lua) installs da from a local
 // directory instead of its pinned release.
 export function localClassifierFixture(classifier: string) {
   return `return function(phase, value)

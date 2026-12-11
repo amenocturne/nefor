@@ -1,4 +1,4 @@
--- Drive the real example agent through its fixture hook (config/fixture.lua)
+-- Drive the real example agent through its fixture hook (runtime/fixture.lua)
 -- from the session it actually opens. The hook reloads this file for every
 -- phase, so state shared between phases lives in globals.
 local fixture = assert(os.getenv("NEFOR_STARTUP_FIXTURE"))

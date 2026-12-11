@@ -3,7 +3,7 @@
 
 local tool_protocol = require("nefor.tool_protocol")
 local envelope         = require("core.envelope")
-local tool_output_dump = require("tool-gate.tool_output_dump")
+local tool_output_dump = require("libs.tool.output-dump")
 
 local M = {}
 

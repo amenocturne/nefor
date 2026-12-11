@@ -139,7 +139,7 @@ fn shipped_role_prompts_contain_no_personal_references() {
         )
         .expect("set example and shared Lua module paths");
     let load: mlua::Function = lua
-        .load("return require('config.prompts').load")
+        .load("return require('runtime.prompts').load")
         .eval()
         .expect("load the example's prompt assembler");
     let prompts: mlua::Table = load

@@ -3,7 +3,7 @@ package.path = table.concat({ ROOT .. "/examples/nefor-agent/?.lua", ROOT .. "/l
 local actor = require("core.actor")
 local ncp = require("core.ncp")
 ncp.set_protocol_name("fixture-config")
-local example_dispatch = require("runtime.file-approval-route").new {
+local example_dispatch = require("runtime.delivery-route").new {
   gate = "tool-gate", file_source = "basic-tools", graph_host = "mag",
   conversation_reader = "conversation-manager", screen = "nefor-tui",
 }

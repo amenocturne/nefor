@@ -14,7 +14,7 @@ local function check(argv)
     }, { __index = function(_, k) unexpected(k) end }),
     ipairs = ipairs,
     dofile = function(path)
-      if path ~= config .. "/config/usage.lua" then unexpected(path) end
+      if path ~= config .. "/runtime/usage.lua" then unexpected(path) end
       return dofile(path)
     end,
     io = { stdout = {

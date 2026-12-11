@@ -16,7 +16,7 @@
 //! still falls back to `OPENAI_PROVIDER_API_KEY` so users can keep
 //! secrets out of init.lua.
 //!
-//! The example agent assembles explicit per-instance arguments in `config.provider-command`.
+//! The example agent assembles explicit per-instance arguments in `runtime.provider-command`.
 //!
 //! # Example
 //!
@@ -248,7 +248,7 @@ mod tests {
         // The example's argv builder, given a descriptor shaped like the ones
         // init.lua declares, must produce argv the native parser accepts.
         let command: Vec<String> = lua.load(r#"
-            return require("config.provider-command").openai("openai-provider", {
+            return require("runtime.provider-command").openai("openai-provider", {
                 name="custom", base_url="http://local", transport_retry={max_attempts=2,max_rounds=3,
                     backoff_multiplier = 1.5, initial_delay_ms =0,max_delay_ms=0,round_cooldown_ms=9,jitter_bps=0,response_headers_timeout_ms=30}})
         "#).eval().and_then(|value| lua.from_value(value)).unwrap();

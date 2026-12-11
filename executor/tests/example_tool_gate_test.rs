@@ -42,7 +42,7 @@ fn small_string_output_does_not_dump() {
     let should_dump: bool = lua
         .load(
             r#"
-            local d = require("tool-gate.tool_output_dump")
+            local d = require("libs.tool.output-dump")
             return d.should_dump("small string")
             "#,
         )
@@ -52,7 +52,7 @@ fn small_string_output_does_not_dump() {
 
     // Empty / nil also never dumps.
     let nil_dump: bool = lua
-        .load(r#"return require("tool-gate.tool_output_dump").should_dump(nil)"#)
+        .load(r#"return require("libs.tool.output-dump").should_dump(nil)"#)
         .eval()
         .expect("nil should_dump");
     assert!(!nil_dump, "nil output must not trigger dump");
@@ -78,7 +78,7 @@ fn large_output_writes_full_contents_to_file_and_returns_summary() {
     let setup: Table = lua
         .load(
             r#"
-            local d = require("tool-gate.tool_output_dump")
+            local d = require("libs.tool.output-dump")
             local payload = string.rep("ABCDE\n", 10240)
             local summary, path, err = d.dump("chat-1", "call-42", payload, { tool = "read_file" })
             return { summary = summary, path = path, err = err, payload_len = #payload }
@@ -174,7 +174,7 @@ fn large_output_preview_stays_json_encodable_when_cutting_multibyte_text() {
     let result: Table = lua
         .load(
             r#"
-            local d = require("tool-gate.tool_output_dump")
+            local d = require("libs.tool.output-dump")
             local payload = string.rep("A", d.PREVIEW_BYTES - 1)
               .. "€"
               .. string.rep("tail", 9000)
@@ -221,7 +221,7 @@ fn missing_chat_id_falls_back_to_unscoped_directory() {
     let path: String = lua
         .load(
             r#"
-            local d = require("tool-gate.tool_output_dump")
+            local d = require("libs.tool.output-dump")
             local big = string.rep("X", 64 * 1024)
             local _, path, _ = d.dump(nil, "call-99", big, nil)
             return path
@@ -257,7 +257,7 @@ fn table_output_is_json_encoded_for_disk_write() {
     let setup: Table = lua
         .load(
             r#"
-            local d = require("tool-gate.tool_output_dump")
+            local d = require("libs.tool.output-dump")
             -- Build a table whose JSON encoding exceeds the budget.
             local entries = {}
             for i = 1, 4000 do
@@ -865,7 +865,7 @@ fn read_only_discover_instruction_files_returns_no_found_message() {
     let payload: String = lua
         .load(format!(
             r#"
-            local actor = require("skill-tools").build({{}}, "tool-gate", "{empty}", 32 * 1024)
+            local actor = require("read-only-tools").build({{}}, "tool-gate", "{empty}", 32 * 1024)
             actor.receive_msg({{
               origin = "agent",
               payload = nefor.json.encode({{

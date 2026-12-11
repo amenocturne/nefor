@@ -142,7 +142,7 @@ function M.new(cfg, opening)
     },
   }
   reduce = require("chat.private_switch").wrap(reduce, slash)
-  local fixture = require("config.fixture")
+  local fixture = require("runtime.fixture")
   reduce = fixture.run("chat-update", reduce)
   local view = require("libs.chat.view").build { statusline = statusline, slash = slash }
   return {

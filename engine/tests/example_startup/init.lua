@@ -36,8 +36,8 @@ if fixture == "provider-retry" then
   end
   package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
   local commands = {}
-  package.preload["config.provider-command"] = function()
-    local command = dofile(NEFOR_CONFIG_DIR .. "/config/provider-command.lua")
+  package.preload["runtime.provider-command"] = function()
+    local command = dofile(NEFOR_CONFIG_DIR .. "/runtime/provider-command.lua")
     for _, kind in ipairs({ "openai", "chatgpt" }) do
       local build = command[kind]
       command[kind] = function(binary, p)

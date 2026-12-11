@@ -27,7 +27,7 @@ fn example_chatgpt_command_has_no_web_search_bypass_and_compositor_advertises_ro
     set_package_path(&lua).expect("set package.path");
     lua.load(
         r#"
-        local command = require("config.provider-command")
+        local command = require("runtime.provider-command")
         local argv = command.chatgpt("/bin/chatgpt-provider", {
           name = "chatgpt", base_url = "http://localhost",
           web_search = "cached", extra_args = { "--future", "value" },
@@ -1237,7 +1237,7 @@ fn example_openai_command_encodes_a_custom_policy_once() {
     set_package_path(&lua).unwrap();
     lua.load(
         r#"
-      local command = require("config.provider-command")
+      local command = require("runtime.provider-command")
       local p = {name="custom",base_url="http://local",model="m",extra_args={"--future","v"},
         transport_retry={max_attempts=1,max_rounds=2,backoff_multiplier = 2, initial_delay_ms =0,max_delay_ms=0,
           round_cooldown_ms=9,jitter_bps=0,response_headers_timeout_ms=30}}
