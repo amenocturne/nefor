@@ -6,7 +6,8 @@ local function check(argv, expect_startup)
   local function unexpected(name)
     error("help touched startup: " .. tostring(name), 2)
   end
-  local env = setmetatable({
+  local env
+  env = setmetatable({
     table = table, os = { getenv = function() return nil end },
     NEFOR_CONFIG_DIR = config,
     nefor = setmetatable({ runtime = { argv = argv },
@@ -15,8 +16,10 @@ local function check(argv, expect_startup)
     }, { __index = function(_, k) unexpected(k) end }),
     dofile = function(path)
       if expect_startup and path == config .. "/runtime/bootstrap.lua" then error(started) end
-      if path ~= config .. "/runtime/usage.lua" then unexpected(path) end
-      return dofile(path)
+      if path ~= config .. "/runtime/usage.lua" and path ~= config .. "/runtime/launch-arguments.lua" then
+        unexpected(path)
+      end
+      return assert(loadfile(path, "t", env))()
     end,
     io = { stdout = {
       write = function(_, text) stdout = stdout .. text end,

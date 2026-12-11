@@ -25,51 +25,28 @@
 -- see what it does; the explanations here are about why we need it.
 
 local EXAMPLE_ROOT = NEFOR_CONFIG_DIR or "."
-local argv = nefor.runtime.argv
+local launch_arguments = dofile(EXAMPLE_ROOT .. "/runtime/launch-arguments.lua")
+local launch_argv = nefor.runtime.argv
 
--- `nefor run --help` prints fixed text and starts nothing. The wrapper keeps
--- bare `nefor --help` for itself. Skip option values here as the startup
--- parser isn't available until packages are loaded.
-do
-  local takes_value = {
-    ["--frontend"] = true, ["--prompt"] = true, ["--format"] = true,
-    ["--session"] = true, ["--resume"] = true, ["--mode"] = true,
-  }
-  local i = argv[1] == "--channel" and 3 or 1
-  while i <= #argv do
-    local arg = argv[i]
-    if arg == "--help" then
-      io.stdout:write(dofile(EXAMPLE_ROOT .. "/runtime/usage.lua"))
-      io.stdout:flush()
-      return nefor.engine.exit(0)
-    end
-    i = i + (takes_value[arg] and 2 or 1)
-  end
+-- `nefor run --help` works even before dependencies are installed. The
+-- wrapper handles bare `nefor --help` itself.
+if launch_arguments.wants_help(launch_argv) then
+  io.stdout:write(dofile(EXAMPLE_ROOT .. "/runtime/usage.lua"))
+  io.stdout:flush()
+  return nefor.engine.exit(0)
 end
 
--- The one place a startup error becomes a stop: it prints the error and ends
--- the engine. After startup, errors are reported to the person instead.
+-- Before there is a frontend to report errors, print them to stderr and
+-- stop the engine.
 local function stop_startup(err, status)
-  local message = err.message
-  if err.code ~= "invalid_startup_arguments" then
-    message = err.code .. ": " .. message
-  elseif err.location then
-    message = ("%s:%d: %s"):format(err.location.short_src, err.location.currentline, message)
-  end
-  io.stderr:write("nefor: " .. message .. "\n")
+  io.stderr:write(launch_arguments.format_error(err))
   io.stderr:flush()
   nefor.engine.exit(status or 2)
 end
 
--- The nefor program passes its private channel first, before the run argv.
-local private_channel
-if argv[1] == "--channel" then
-  private_channel = argv[2]
-  if not private_channel or private_channel == "" or private_channel:sub(1, 2) == "--" then
-    return stop_startup { code = "private_frontend", message = "Missing wrapper channel path" }
-  end
-  argv = { table.unpack(argv, 3) }
-end
+-- The wrapper passes its private TUI channel before the public run options.
+local argv, private_channel, channel_err = launch_arguments.split_wrapper_channel(launch_argv)
+if channel_err then return stop_startup(channel_err) end
 -- Package preparation is a one-shot launch that installs packages and exits.
 local prepare_packages = #argv == 1 and argv[1] == "--prepare-packages"
 
@@ -263,11 +240,35 @@ local SHELL_CLASSIFIER = classifier.roots.bin .. "/da"
 local classifier_args = require("config.classifier")
 local instruction_cwd = nefor.engine.cwd()
 
--- MAG authoring: what the lead and its workflow agents are told about MAG,
--- and where the compiler finds modules. The compiler and the authoring prompt
--- use the same ordered roots.
+local MAG_PROJECT_BUILD = { cache_dir = nefor.fs.data_root() .. "/mag/cache" }
+local prompts_lib = require("runtime.prompts")
+-- A missing authoring intro is a pre-session startup error.
+local reasoner_intro = prompts_lib.fragment(EXAMPLE_ROOT, "reasoners")
+
+local ncp            = require("core.ncp")
+ncp.set_protocol_name("nefor-agent")
+local actor          = require("core.actor")
+
+-- Save the conversation facts so providers can rebuild context on resume.
+-- The full private tool reply is for this round; the recorded result is the
+-- bounded text that can be reconstructed without reading an output file.
+local sessions_factory = require("libs.sessions")
+local conversation_manager = require("libs.conversation-manager.runtime")
+local resuming = startup.session_id ~= nil
+local tui_channel = startup.frontend == "tui" and private_channel or nil
+-- The TUI imports even a new session's opening, so its screen comes from the
+-- same rows as a resumed one.
+local import_opening = tui_channel ~= nil or resuming
+local sessions, sessions_err = sessions_factory.new {
+  root = settings.sessions_root,
+  allow_empty_handoff = tui_channel ~= nil,
+}
+local resume_id = startup.session_id and sessions_factory.new_resume_id()
+if sessions_err then return stop_startup(sessions_err) end
+
+-- Shared prompt context for the lead and workflow agents. The compiler and
+-- the MAG authoring prompt use the same ordered module roots.
 local NEFOR_MAG_ROOT = runtime.roots.mag
-local MAG_BOOK = packages.mag.path .. "/book/01. core"
 local mag_module_roots = {
   { name = "mag", path = packages.mag.path .. "/lib" },
   { name = "nefor-mag", path = NEFOR_MAG_ROOT .. "/lib" },
@@ -275,21 +276,16 @@ local mag_module_roots = {
 }
 local MAG_MODULE_ROOTS = {}
 for i, root in ipairs(mag_module_roots) do MAG_MODULE_ROOTS[i] = root.path end
-local MAG_PROJECT_BUILD = { cache_dir = nefor.fs.data_root() .. "/mag/cache" }
-local prompts_lib = require("runtime.prompts")
+
+local read_only_tools = require("read-only-tools")
+local project_skills, prepare_project_skills = read_only_tools.deferred_project_notice(skills_folders, instruction_cwd)
+local prompts = prompts_lib.load(EXAMPLE_ROOT, model_context)
+local mag_prompt = require("runtime.mag-prompt")
+local book = mag_prompt.book(packages.mag.path, NEFOR_MAG_ROOT)
 local mag_authoring = {
-  reasoner_intro = prompts_lib.fragment(EXAMPLE_ROOT, "reasoners"),
-  guides = {
-    {
-      title = "MAG in Five Minutes",
-      path = MAG_BOOK .. "/00. MAG in Five Minutes.md",
-    },
-    {
-      title = "Nefor MAG in Five Minutes",
-      path = NEFOR_MAG_ROOT .. "/book/02. nefor/00. Nefor MAG in Five Minutes.md",
-    },
-  },
-  book_path = MAG_BOOK .. "/README.md",
+  reasoner_intro = reasoner_intro,
+  guides = { book.core_quick_guide, book.nefor_quick_guide },
+  book_path = book.index,
   module_roots = mag_module_roots,
   -- Embedded in the prompt: what every workflow is written against (this
   -- config's agent module, the data types agents and commands exchange, and
@@ -317,11 +313,24 @@ local mag_authoring = {
       { key = "lead", name = "lead", ambient = false },
     },
   },
+  trailing_sections = {
+    "Nefor MAG Book: `" .. NEFOR_MAG_ROOT .. "/book/02. nefor/README.md`",
+    mag_prompt.working_directory(nefor.engine.cwd()),
+  },
 }
 
-local ncp            = require("core.ncp")
-ncp.set_protocol_name("nefor-agent")
-local actor          = require("core.actor")
+-- A malformed toolsets manifest raises; it stops startup like any other error.
+local mag_ok, mag_docs, mag_docs_err = pcall(require("libs.mag-context").new, mag_authoring)
+if not mag_ok then return stop_startup { code = "invalid_mag_context", message = tostring(mag_docs) } end
+if mag_docs_err then return stop_startup(mag_docs_err) end
+
+local compose_context = mag_prompt.with_skills(mag_docs, function()
+  local here = nefor.engine.cwd()
+  return here and read_only_tools.context(skills_folders, here) or ""
+end)
+
+-- What each agent's model runs with (runtime/model-snapshot.lua).
+local model_snapshot = require("runtime.model-snapshot")(settings.compaction_policy)
 
 -- Build the pieces now so the frontend and shutdown can use these same actor
 -- specs. Attaching them to the bus is a separate step, below.
@@ -329,58 +338,7 @@ local actors = {}
 local function include(spec)
   actors[#actors + 1] = spec
 end
-
--- Save the conversation facts so providers can rebuild context on resume.
--- The full private tool reply is for this round; the recorded result is the
--- bounded text that can be reconstructed without reading an output file.
-local sessions_factory = require("libs.sessions")
-local conversation_manager = require("libs.conversation-manager.runtime")
-local resuming = startup.session_id ~= nil
-local tui_channel = startup.frontend == "tui" and private_channel or nil
--- The TUI imports even a new session's opening, so its screen comes from the
--- same rows as a resumed one.
-local import_opening = tui_channel ~= nil or resuming
-local sessions, sessions_err = sessions_factory.new {
-  root = settings.sessions_root,
-  allow_empty_handoff = tui_channel ~= nil,
-}
-local resume_id = startup.session_id and sessions_factory.new_resume_id()
-if sessions_err then return stop_startup(sessions_err) end
 include(sessions)
-local read_only_tools = require("read-only-tools")
-local project_skills, prepare_project_skills = read_only_tools.deferred_project_notice(skills_folders, instruction_cwd)
-local prompts        = prompts_lib.load(EXAMPLE_ROOT, model_context)
-
--- The lead's system prompt ends with where the agent is working.
-local cwd = nefor.engine.cwd()
-mag_authoring.trailing_sections = {
-  "Nefor MAG Book: `" .. NEFOR_MAG_ROOT .. "/book/02. nefor/README.md`",
-  cwd and ("\n\n# Runtime Context\n\n## Working directory\n\n`" .. cwd .. "`") or "",
-}
--- A malformed toolsets manifest raises; it stops startup like any other error.
-local mag_ok, mag_docs, mag_docs_err = pcall(require("libs.mag-context").new, mag_authoring)
-if not mag_ok then return stop_startup { code = "invalid_mag_context", message = tostring(mag_docs) } end
-if mag_docs_err then return stop_startup(mag_docs_err) end
-
--- Every agent's context: the MAG authoring text plus the skills available in
--- the working directory.
-local function compose_context(base, opts)
-  opts = opts or {}
-  local here = nefor.engine.cwd()
-  local skills = here and read_only_tools.context(skills_folders, here) or ""
-  if skills ~= "" then
-    local composed_opts = {}
-    for key, value in pairs(opts) do composed_opts[key] = value end
-    local trailing = { table.unpack(opts.trailing_sections or {}) }
-    trailing[#trailing + 1] = skills
-    composed_opts.trailing_sections = trailing
-    opts = composed_opts
-  end
-  return mag_docs:compose(base, opts)
-end
-
--- What each agent's model runs with (runtime/model-snapshot.lua).
-local model_snapshot = require("runtime.model-snapshot")(settings.compaction_policy)
 
 -- agentic-loop: hosts the lead graph across turns. The graph declares the
 -- lead's tool scope; each turn carries the selected model and the context the
