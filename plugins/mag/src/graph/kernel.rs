@@ -16,7 +16,7 @@
 //! the program's own.
 
 mod apply;
-mod feedback;
+mod images;
 mod services;
 mod settle;
 
@@ -220,7 +220,6 @@ impl<'r, W: WorkRun + 'static> RunContext<'r, W> {
             // A kill-only modification of live ids always validates.
             let _ = self.fold(&json!({"kills": leftovers}), &HashMap::new(), None, reason);
         }
-        self.host.borrow_mut().close();
         self.run.topology_mut().clear();
     }
 }
@@ -669,13 +668,12 @@ where
         }
     }
 
-    /// The run's newest persisted output, after the host flushed deferred
-    /// feedback.
+    /// The run's newest persisted output.
     pub(crate) fn output_evidence(&mut self, run_id: &str) -> RunCompletion {
-        let path = self.runs.get_mut(run_id).and_then(|context| {
-            context.host.borrow_mut().flush_feedback();
-            context.services.state.borrow().last_output_path.clone()
-        });
+        let path = self
+            .runs
+            .get(run_id)
+            .and_then(|context| context.services.state.borrow().last_output_path.clone());
         RunCompletion {
             persisted: path.is_some(),
             output_path: path,
@@ -841,26 +839,11 @@ where
     }
 
     /// A conversation or compaction event: the runs whose work claimed it.
-    /// A session boundary is the work hosts' alone.
     pub(crate) fn canonical_event(
         &mut self,
         from: &str,
         body: &Map<String, Value>,
     ) -> Result<Vec<String>, RunError> {
-        let boundary = {
-            let mut hosts: Vec<_> = self
-                .runs
-                .values()
-                .map(|context| context.host.borrow_mut())
-                .collect();
-            let mut runs: Vec<&mut F::Run> = hosts.iter_mut().map(|host| &mut **host).collect();
-            self.hosts
-                .session_boundary(from, body, &mut runs)
-                .map_err(RunError::Host)?
-        };
-        if boundary {
-            return Ok(Vec::new());
-        }
         let mut claimed = Vec::new();
         for (run_id, context) in self.runs.iter_mut() {
             let mut answers = Vec::new();
@@ -871,16 +854,6 @@ where
             }
         }
         Ok(claimed)
-    }
-
-    pub(crate) fn pump_feedback_artifacts(&mut self) -> bool {
-        let mut any = false;
-        for context in self.runs.values() {
-            if context.host.borrow_mut().pump_feedback() {
-                any = true;
-            }
-        }
-        any
     }
 
     /// Moves every run's compaction forward, then hands over everything

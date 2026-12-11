@@ -507,17 +507,14 @@ fn an_unconsumed_standalone_batch_reports_its_results() {
 }
 
 #[test]
-fn closing_a_run_settles_nothing_further() {
+fn an_idle_run_pumps_nothing() {
     let bridge = bridge();
     let (mut run, _emits) = run(&bridge);
     open(&mut run, &run_tool("rt", json!({})));
     let mut answers = Vec::new();
     run.pump(&mut answers);
     assert_eq!(answers, Vec::new());
-    assert!(!run.pump_feedback());
     assert_eq!(run.image_bindings(), json!({}));
-    run.flush_feedback();
-    run.close();
     assert_eq!(run.take_failure(), None);
 }
 

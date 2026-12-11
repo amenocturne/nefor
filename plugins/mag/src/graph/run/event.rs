@@ -6,11 +6,9 @@ use std::collections::HashSet;
 use serde_json::{json, Map, Value};
 
 use super::super::firing::Activation;
-use super::super::inventory::{ActorRecord, Inventory, LogLevel};
+use super::super::inventory::{ActorRecord, LogLevel};
 use super::super::topology::Topology;
-use super::super::value::{
-    DiscardToken, FeedbackToken, Observation, PrivateFeedback, TypedArrival,
-};
+use super::super::value::{DiscardToken, Observation, TypedArrival};
 use super::ResultArrival;
 
 /// One assembled activation on its way to a node: the input port that
@@ -297,21 +295,7 @@ pub(crate) type LogSink = Box<dyn FnMut(LogLevel, &str)>;
 /// `(node, observed output, arrival ordinal) -> persisted artifact`.
 pub(crate) type PersistOutput = Box<dyn FnMut(&str, &Map<String, Value>, u64) -> Option<Value>>;
 pub(crate) type ObserveOutput = Box<dyn FnMut(&mut Topology, &mut Occurrence<'_>) -> Observed>;
-/// `(topology, inventory, node, wire, observed output, arrival, ordinal) ->
-/// feedback hand-off`.
-pub(crate) type DeferFeedback = Box<
-    dyn FnMut(
-        &Topology,
-        &Inventory<'_>,
-        &str,
-        &str,
-        &Map<String, Value>,
-        &TypedArrival,
-        u64,
-    ) -> Option<PrivateFeedback>,
->;
 pub(crate) type DroppedSink = Box<dyn FnMut(Dropped)>;
-pub(crate) type RoutedSink = Box<dyn FnMut(FeedbackToken)>;
 pub(crate) type Clock = Box<dyn FnMut() -> i64>;
 
 /// The sinks routing is wired to. Each defaults to doing nothing, the clock
@@ -321,9 +305,7 @@ pub(crate) struct RunHooks {
     pub(crate) log: LogSink,
     pub(crate) persist_output: PersistOutput,
     pub(crate) observe_output: ObserveOutput,
-    pub(crate) defer_feedback: Option<DeferFeedback>,
     pub(crate) dropped: DroppedSink,
-    pub(crate) arrival_routed: RoutedSink,
     /// Stamps the busy windows (`mag.actor_idle`'s `busy_ms`).
     pub(crate) now_ms: Clock,
 }
@@ -335,9 +317,7 @@ impl Default for RunHooks {
             log: Box::new(|_, _| {}),
             persist_output: Box::new(|_, _, _| None),
             observe_output: Box::new(|_, _| Observed::Accepted { terminal: false }),
-            defer_feedback: None,
             dropped: Box::new(|_| {}),
-            arrival_routed: Box::new(|_| {}),
             now_ms: Box::new(|| 0),
         }
     }

@@ -1,6 +1,5 @@
 //! Run-lifecycle cases ported from `tests/lua/mag-kernel/multi_run_test.lua`,
-//! `observability_test.lua` (the observer half) and
-//! `feedback_persistence_predicate_test.lua`, plus the run-lifecycle paths the
+//! `observability_test.lua` (the observer half), plus the run-lifecycle paths the
 //! Lua suites reached only through the real work host: settlement, operations,
 //! host ports, deferred replies, resume and interrupts. A fake work host
 //! stands in for work.lua: each factory's behavior answers a firing.
@@ -11,11 +10,10 @@ use std::rc::Rc;
 
 use serde_json::{json, Map, Value};
 
-use super::feedback::{image_references, stock_right_destination};
+use super::images::image_references;
 use super::*;
 use crate::graph::run::{Output, Status};
-use crate::graph::topology::{Port, Preflight, Route, Transform};
-use crate::graph::value::{DiscardToken, FeedbackToken, TypedArrival};
+use crate::graph::value::DiscardToken;
 use crate::graph::work::Admission;
 
 // ---- fake work host ---------------------------------------------------------
@@ -132,25 +130,6 @@ impl WorkRun for FakeWork {
         self.record(&format!("discard:{}:{reason}", token.0));
     }
 
-    fn arrival_routed(&mut self, token: FeedbackToken, _: &mut Vec<Answer>) {
-        self.record(&format!("routed:{}", token.0));
-    }
-
-    fn claim_arrival(
-        &mut self,
-        sender: &str,
-        _wire: &str,
-        _output: &Map<String, Value>,
-        _arrival: &TypedArrival,
-        _ordinal: u64,
-        destination: Option<&str>,
-    ) -> Option<FeedbackToken> {
-        destination.map(|destination| {
-            self.record(&format!("claim:{sender}:{destination}"));
-            FeedbackToken(7)
-        })
-    }
-
     fn consumed_outputs(&mut self, consumed: &BTreeSet<(String, String)>) {
         self.world.consumed.borrow_mut().push(consumed.clone());
     }
@@ -246,24 +225,12 @@ impl WorkRun for FakeWork {
 
     fn pump(&mut self, _answers: &mut Vec<Answer>) {}
 
-    fn pump_feedback(&mut self) -> bool {
-        false
-    }
-
-    fn flush_feedback(&mut self) {
-        self.record("flush");
-    }
-
     fn image_bindings(&self) -> Value {
         self.world.bindings.borrow().clone()
     }
 
     fn take_failure(&mut self) -> Option<String> {
         None
-    }
-
-    fn close(&mut self) {
-        self.record("close");
     }
 }
 
@@ -285,19 +252,6 @@ impl WorkRuns for FakeRuns {
             },
             factories: HashMap::new(),
         })
-    }
-
-    fn session_boundary(
-        &mut self,
-        from: &str,
-        body: &Map<String, Value>,
-        runs: &mut [&mut FakeWork],
-    ) -> Result<bool, String> {
-        if body.get("kind").and_then(Value::as_str) != Some("sessions.session_start") {
-            return Ok(false);
-        }
-        self.0.record(format!("boundary:{from}:{}", runs.len()));
-        Ok(true)
     }
 }
 
@@ -570,7 +524,6 @@ fn a_run_stamps_every_lifecycle_event_and_settles_with_its_persisted_output() {
     );
     let evidence = h.kernel.output_evidence("run-A");
     assert_eq!(evidence.output_path.as_deref(), Some(path));
-    assert!(h.world.calls().contains(&"run-A:flush".to_owned()));
 }
 
 #[test]
@@ -739,7 +692,6 @@ fn concurrent_runs_stay_isolated_and_replies_resolve_to_their_run() {
         json!({})
     );
     assert_eq!(h.kernel.run_ids(), ["run-A"]);
-    assert!(h.world.calls().contains(&"run-B:close".to_owned()));
     assert_eq!(h.kernel.state_of("run-A", "agent"), Lifecycle::Alive);
 
     let c_wire = h.launch("run-C", "s1", &asker);
@@ -1440,13 +1392,6 @@ fn host_facing_calls_find_their_run() {
             .unwrap(),
         ["run-A"]
     );
-    let boundary = Map::from_iter([("kind".to_owned(), json!("sessions.session_start"))]);
-    assert!(h
-        .kernel
-        .canonical_event("sessions", &boundary)
-        .unwrap()
-        .is_empty());
-    assert!(h.world.calls().contains(&"boundary:sessions:1".to_owned()));
 
     assert!(h.kernel.fail_output("run-A"));
     assert!(h.kernel.output_failed("run-A"));
@@ -1485,134 +1430,6 @@ fn every_applied_modification_reports_the_consumed_outputs() {
     let consumed = h.world.consumed.borrow().last().cloned().unwrap();
     assert!(!consumed.contains(&("tool".to_owned(), "generic-tool.ToolHandle".to_owned())));
     assert!(!consumed.is_empty());
-}
-
-// ---- feedback_persistence_predicate_test.lua ----------------------------------
-
-fn named(name: &str) -> Value {
-    json!({"name": name})
-}
-
-fn raw_port(id: &str, wire: &str, name: &str, hash: &str) -> Port {
-    Port {
-        actor: id.into(),
-        wire: wire.into(),
-        r#type: named(name),
-        type_id: hash.into(),
-    }
-}
-
-#[test]
-fn stock_feedback_has_one_exclusive_model_destination() {
-    let raw = raw_port(
-        "executor",
-        "generic-tool.ToolHandle",
-        "nefor.wire.ToolHandle",
-        "handle",
-    );
-    let target = raw_port(
-        "model",
-        "nefor.model.Input",
-        "nefor.turn.ModelInput",
-        "input",
-    );
-    let edge = |constructor: &str| Route {
-        id: "edge".into(),
-        from: raw.clone(),
-        to: target.clone(),
-        transforms: vec![
-            Transform::EmptyNudgeRound {
-                feedback: raw.r#type.clone(),
-                round: named("nefor.turn.Round"),
-            },
-            Transform::Pack {
-                owner: target.r#type.clone(),
-                payload: named("nefor.turn.Round"),
-                constructor: constructor.into(),
-            },
-        ],
-    };
-    let topology = |routes: Vec<Route>| {
-        let mut topology = Topology::new();
-        topology.install(&Preflight {
-            routes,
-            messages: Vec::new(),
-            result: None,
-        });
-        topology
-    };
-    let mut inventory = Inventory::new(None);
-    let spec = |id: &str, factory: &str, input: Option<&Port>| {
-        let mut spec = json!({"id": id, "factory": factory, "type_arguments": []});
-        if let Some(input) = input {
-            spec["input"] = input.to_json();
-        }
-        spec
-    };
-    inventory
-        .apply(
-            &json!({"actors": [spec("executor", "nefor.factory.run-tool", None),
-                spec("model", "nefor.factory.model-turn", Some(&target)),
-                spec("host", "nefor.factory.host-outcome", Some(&target))]}),
-            &HashMap::new(),
-            &mut crate::graph::inventory::NoHooks,
-            || {},
-        )
-        .unwrap();
-    let destination = |topology: &Topology, operations: &[Value], type_id: &str| {
-        stock_right_destination(topology, &inventory, operations, "executor", type_id)
-    };
-    let single = topology(vec![edge("Right")]);
-    assert_eq!(
-        destination(&single, &[], "handle").as_deref(),
-        Some("model")
-    );
-    assert_eq!(
-        destination(&topology(vec![edge("Right"), edge("Right")]), &[], "handle"),
-        None
-    );
-    assert_eq!(
-        destination(&single, &[json!({"on": raw.to_json()})], "handle"),
-        None,
-        "an operation observing the handle"
-    );
-    assert_eq!(destination(&single, &[], "other"), None);
-    assert_eq!(
-        destination(&topology(vec![edge("Left")]), &[], "handle"),
-        None
-    );
-    assert_eq!(destination(&topology(Vec::new()), &[], "handle"), None);
-    let mut to_host = edge("Right");
-    to_host.to.actor = "host".into();
-    assert_eq!(destination(&topology(vec![to_host]), &[], "handle"), None);
-    let mut leaf = topology(vec![edge("Right")]);
-    leaf.set_result(Some(crate::graph::topology::ResultBoundary {
-        r#type: named("nefor.wire.ToolHandle"),
-        type_id: "handle".into(),
-        leaves: vec![crate::graph::topology::ResultLeaf {
-            port: raw.clone(),
-            steps: Vec::new(),
-        }],
-        through: Vec::new(),
-    }));
-    assert_eq!(
-        destination(&leaf, &[], "handle"),
-        None,
-        "a result leaf observes it"
-    );
-    inventory
-        .apply(
-            &json!({"kills": ["model"]}),
-            &HashMap::new(),
-            &mut crate::graph::inventory::NoHooks,
-            || {},
-        )
-        .unwrap();
-    assert_eq!(
-        stock_right_destination(&single, &inventory, &[], "executor", "handle"),
-        None,
-        "a dead receiver"
-    );
 }
 
 #[test]

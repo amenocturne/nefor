@@ -491,8 +491,6 @@ async fn flush_emits(
     loop {
         let emits = host.drain_emits()?;
         if emits.is_empty() {
-            // Canonical/provider output was enqueued before optional fallback I/O.
-            if host.pump_feedback_artifacts()? { continue; }
             break;
         }
         for body in emits {
@@ -711,8 +709,6 @@ async fn handle_event(
             | "conversation.context.compact.rejected"
             | "conversation.context.compact.cancelled"
             | "conversation.compaction.prepared"
-            | "sessions.session_start"
-            | "sessions.session_end"
     )
     {
         let runs = host.canonical_event(source, body)?;

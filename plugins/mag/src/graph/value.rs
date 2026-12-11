@@ -11,24 +11,11 @@ use serde_json::{Map, Value};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct DiscardToken(pub(crate) u64);
 
-/// Identifies a private-feedback claim the host holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct FeedbackToken(pub(crate) u64);
-
-/// Feedback that only one destination may consume privately.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PrivateFeedback {
-    pub(crate) token: FeedbackToken,
-    /// The actor that may claim the feedback.
-    pub(crate) destination: String,
-}
-
 /// Host-owned handles an arrival carries through routing. They are opaque to
 /// the runtime: topology decides which transformed arrival keeps them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Transport {
     pub(crate) discard_tool_batch: Option<DiscardToken>,
-    pub(crate) private_feedback: Option<PrivateFeedback>,
 }
 
 /// A factory's status projection of an output (`{kind, value, ...}`),
@@ -212,7 +199,6 @@ impl TypedArrival {
             collection_seq: fields.collection_seq,
             transport: Transport {
                 discard_tool_batch: fields.discard_tool_batch,
-                ..Transport::default()
             },
         }
     }

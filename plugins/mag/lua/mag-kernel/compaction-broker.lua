@@ -30,44 +30,6 @@ function M.new(opts)
   local pending, writes, queue, watermarks, cancellations = {}, {}, {}, {}, {}
   local serial = 0
   local broker = {}
-  local watchers = {}
-  local function cancel_watch(watch)
-    if not watchers[watch] then return end
-    watchers[watch] = nil
-    for id in pairs(watch.ids) do
-      local w = writes[id]
-      if w and w.watch == watch then w.watch = nil end
-    end
-    local aborted = pcall(watch.abort)
-    if not aborted and opts.observer_failed then pcall(opts.observer_failed) end
-  end
-
-  local function abort_watches(owner)
-    local selected = {}
-    for watch in pairs(watchers) do
-      if owner == nil or rawequal(owner, watch.owner) then selected[#selected + 1] = watch end
-    end
-    for _, watch in ipairs(selected) do cancel_watch(watch) end
-  end
-
-  -- A post-emission observer may only bind to known writes that are still
-  -- pending. It is not a barrier and does not change write settlement.
-  function broker.watch_feedback(owner, event_ids, receipt, abort, keep_for_writer)
-    if #event_ids == 0 or #event_ids > 64 then return end
-    local ids, conversation_id = {}, nil
-    for _, id in ipairs(event_ids) do
-      local w = writes[id]
-      if not w or w.status ~= "pending" or w.watch or ids[id] then return end
-      if conversation_id and conversation_id ~= w.conversation_id then return end
-      conversation_id, ids[id] = w.conversation_id, true
-    end
-    local watch = { owner = owner, ids = ids, receipt = receipt, abort = abort,
-      keep_for_writer = keep_for_writer == true, exact_ids = copy(event_ids), conversation_id = conversation_id }
-
-    watchers[watch] = true
-    for id in pairs(ids) do writes[id].watch = watch end
-    return function() cancel_watch(watch) end
-  end
   local function settle(id, outcome)
     local p = pending[id]
     if not p then return end
@@ -143,30 +105,6 @@ function M.new(opts)
       else
         if op == "append_notice" or op == "bind_notice" or op == "acknowledge_notice" then input.command_id = id
         elseif op ~= "cancel_compaction" then input.request_id = id end
-        if op == "read" then
-          local selected, selected_ids, selected_array = {}, {}, {}
-          for watch in pairs(watchers) do
-            if watch.keep_for_writer and not watch.carrier and not next(watch.ids)
-                and watch.owner == owner and watch.conversation_id == input.conversation_id
-                and #selected_array + #watch.exact_ids <= 64 then
-              selected[#selected + 1] = watch
-              for _, event_id in ipairs(watch.exact_ids) do
-                if not selected_ids[event_id] then
-                  selected_ids[event_id] = true
-                  selected_array[#selected_array + 1] = event_id
-                end
-              end
-            end
-          end
-          if #selected_array > 0 then
-            for _, watch in ipairs(selected) do watch.carrier = id end
-            pending[id].writer_event_ids = selected_ids
-            -- Example agent consumes this hint from the native wire only; manager
-            -- queries do not publish or depend on it.
-            table.sort(selected_array)
-            input.writer_event_ids = selected_array
-          end
-        end
         opts.emit(commands[op](input))
       end
       return { id = id }
@@ -198,7 +136,6 @@ function M.new(opts)
       end
     end
     for _, entry in ipairs(queue) do if entry.owner == owner then entry.done = nil end end
-    abort_watches(owner)
   end
   function broker.interrupt(reason)
     for _, entry in ipairs(queue) do entry.outcome = failure("compaction_interrupted", { reason = reason }) end
@@ -212,7 +149,6 @@ function M.new(opts)
       end
       if p then settle(id, failure("compaction_interrupted", { reason = reason })) end
     end
-    abort_watches(nil)
   end
   function broker.pump()
     while #queue > 0 do
@@ -235,18 +171,7 @@ function M.new(opts)
           w.status = "accepted"
           watermarks[w.conversation_id] = math.max(watermarks[w.conversation_id] or 0, event.sequence or 0)
         else w.status = "rejected"; w.error = body end
-        local watch = w.watch
-        if watch then w.watch, watch.ids[event_id] = nil, nil end
         check_barriers()
-        if watch then
-          local delivered = pcall(watch.receipt, body)
-          if not delivered then
-            cancel_watch(watch)
-            if opts.observer_failed then pcall(opts.observer_failed) end
-          elseif not next(watch.ids) and not watch.keep_for_writer then
-            watchers[watch] = nil
-          end
-        end
       end
       if kind == conversation_protocol.fact_rejected.kind then return w ~= nil end
       if not event or (event.kind ~= "context_compaction_completed" and event.kind ~= "context_compaction_failed") then return w ~= nil end
@@ -288,14 +213,6 @@ function M.new(opts)
       if not body.found or type(body.context) ~= "table" then settle(id, failure("conversation_not_found"))
       elseif (body.context.watermark or 0) < (p.args.min_watermark or 0) then settle(id, failure("conversation_watermark_stale"))
       else
-        local evidence = body.writer_flush_receipts
-        if p.writer_event_ids and opts.writer_evidence and type(evidence) == "table" and #evidence <= 64 then
-          for _, row in ipairs(evidence) do
-            if type(row) == "table" and type(row.event_id) == "string" and p.writer_event_ids[row.event_id] then
-              pcall(opts.writer_evidence, row)
-            end
-          end
-        end
         local view = copy(body.context); view.context = body.context
         settle(id, ok(view))
       end

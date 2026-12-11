@@ -895,40 +895,17 @@ fn verify_advertised_artifact_log(path: &Path) {
 
 #[test]
 fn fresh_resume_reconstructs_exact_tool_result_bytes() {
-    run_canonical_tool_result_resume(true, true, StockFeedbackWitness::Eager);
+    run_canonical_tool_result_resume(true, true);
 }
 
 #[test]
 fn example_live_settlement_appends_are_body_free_and_cold_resume_exact() {
-    run_canonical_tool_result_resume(false, false, StockFeedbackWitness::Eager);
+    run_canonical_tool_result_resume(false, false);
 }
 
 #[test]
 fn example_private_inspector_native_peer_keeps_order_and_text_off_log() {
-    run_canonical_tool_result_resume(true, false, StockFeedbackWitness::Eager);
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StockFeedbackWitness {
-    Eager,
-    Confirmed,
-    OversizeHint,
-    Interleaved,
-}
-
-#[test]
-fn example_stock_writer_confirmation_removes_only_the_generic_arrival_copy() {
-    run_canonical_tool_result_resume(true, true, StockFeedbackWitness::Confirmed);
-}
-
-#[test]
-fn example_stock_unenrichable_context_snapshot_delivers_and_retains_feedback() {
-    run_canonical_tool_result_resume(true, true, StockFeedbackWitness::OversizeHint);
-}
-
-#[test]
-fn example_stock_unrelated_near_limit_reply_cannot_spend_matched_writer_proof() {
-    run_canonical_tool_result_resume(true, true, StockFeedbackWitness::Interleaved);
+    run_canonical_tool_result_resume(true, false);
 }
 
 fn stage_private_inspector_bridge(dir: &Path) {
@@ -947,11 +924,7 @@ fn stage_raw_append_tap(dir: &Path) {
     );
 }
 
-fn run_canonical_tool_result_resume(
-    native_inspector: bool,
-    strict: bool,
-    feedback: StockFeedbackWitness,
-) {
+fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
     let dir = isolated_example("canonical-tool-resume-");
     let config = dir.join("fixture-config");
     std::fs::write(
@@ -983,13 +956,6 @@ fn run_canonical_tool_result_resume(
         std::fs::write(provider, before.replace(needle, &format!("{wait}{needle}"))).unwrap();
         stage_private_inspector_bridge(&dir);
     }
-    if feedback != StockFeedbackWitness::Eager {
-        add_fixture_layer(
-            &dir,
-            "writer-carrier-probe",
-            include_str!("agentic_cli_mock_e2e/writer_carrier_probe.lua"),
-        );
-    }
     stage_raw_append_tap(&dir);
     let fixtures: Vec<_> = (1..=4)
         .map(|i| {
@@ -1011,19 +977,10 @@ fn run_canonical_tool_result_resume(
         })
         .collect();
     // Do not let workspace discovery treat the enclosing checkout as the fixture.
-    let mut env = vec![(
+    let env = [(
         "GIT_CEILING_DIRECTORIES",
         dir.parent().unwrap().to_str().unwrap(),
     )];
-    if feedback == StockFeedbackWitness::Eager {
-        env.push(("NEFOR_DEFER_STOCK_TOOL_FEEDBACK", "0"));
-    }
-    if feedback == StockFeedbackWitness::OversizeHint {
-        env.push(("NEFOR_TEST_REFUSE_WRITER_HINT", "1"));
-    }
-    if feedback == StockFeedbackWitness::Interleaved {
-        env.push(("NEFOR_TEST_INTERLEAVE_WRITER_READ", "1"));
-    }
     let live = run_with_env(
         &dir,
         &["--frontend", "cli", "--prompt", "call fixture tool"],
@@ -1044,69 +1001,7 @@ fn run_canonical_tool_result_resume(
     if strict {
         verify_exact_one_copy(&raw_live, &fixtures);
         verify_exact_one_copy(&original_session, &fixtures);
-        verify_stock_artifact_inventory(
-            &raw_live,
-            &original_session,
-            session,
-            &fixtures,
-            matches!(
-                feedback,
-                StockFeedbackWitness::Eager | StockFeedbackWitness::OversizeHint
-            ),
-        );
-        if feedback != StockFeedbackWitness::Eager {
-            let preflights = std::fs::read_to_string(dir.join("writer-carrier.preflight")).unwrap();
-            assert!(!preflights.is_empty());
-            let native = std::fs::read_to_string(dir.join("writer-carrier.egress")).unwrap();
-            let native: Vec<serde_json::Value> = native
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect();
-            let snapshots: Vec<_> = native
-                .iter()
-                .filter(|e| e["kind"] == "conversation.context.snapshot")
-                .collect();
-            assert!(!snapshots.is_empty());
-            assert!(native.iter().all(|e| {
-                !e["kind"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .starts_with("conversation.feedback_writer.")
-            }));
-            if feedback == StockFeedbackWitness::Confirmed {
-                assert!(snapshots
-                    .iter()
-                    .any(|e| e["evidence"].as_u64().unwrap() >= 8));
-            } else if feedback == StockFeedbackWitness::Interleaved {
-                let other = "fixture-unrelated-writer-context";
-                let unrelated: Vec<_> = snapshots
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, row)| row["request_id"] == other)
-                    .collect();
-                let matched: Vec<_> = snapshots
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, row)| row["matched"] == true)
-                    .collect();
-                assert_eq!(
-                    unrelated.len(),
-                    1,
-                    "required unrelated reply: {snapshots:?}"
-                );
-                assert_eq!(matched.len(), 1, "required matched reply: {snapshots:?}");
-                let (before, unrelated) = unrelated[0];
-                let (after, matched) = matched[0];
-                assert!(before < after, "unrelated reply did not interleave");
-                assert_eq!(unrelated["conversation_id"], matched["conversation_id"]);
-                assert_eq!(unrelated["bytes"], 16 * 1024 * 1024);
-                assert_eq!(unrelated["evidence"], 0);
-                assert!(!preflights.lines().any(|line| line == other));
-                assert!(matched["evidence"].as_u64().unwrap() >= 8);
-            } else {
-                assert!(snapshots.iter().all(|e| e["evidence"] == 0));
-            }
-        }
+        verify_stock_artifact_inventory(&raw_live, &original_session, session, &fixtures);
     }
     if native_inspector {
         verify_native_inspector_transport(&dir, &original_session, true, 4);
@@ -1162,7 +1057,6 @@ fn verify_stock_artifact_inventory(
     session_log: &Path,
     session: &str,
     fixtures: &[(String, String, String)],
-    expect_eager: bool,
 ) {
     use serde_json::Value;
     let mut matching = Vec::new();
@@ -1223,17 +1117,6 @@ fn verify_stock_artifact_inventory(
                 }
             }
         }
-    }
-    if !expect_eager {
-        assert!(
-            !eager.exists(),
-            "eligible arrival must not retain generic file"
-        );
-        assert!(
-            matches.iter().all(Vec::is_empty),
-            "unexpected second disk copy: {matches:?}"
-        );
-        return;
     }
     for (index, paths) in matches.iter().enumerate() {
         assert_eq!(

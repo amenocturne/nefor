@@ -11,13 +11,13 @@ use std::rc::Rc;
 
 use serde_json::{json, Map, Value};
 
-use super::super::inventory::{Inventory, LogLevel};
+use super::super::inventory::LogLevel;
 use super::super::run::{Observed, Occurrence, ResultArrival, Run, RunHooks};
 use super::super::semantic;
 use super::super::topology::Topology;
-use super::super::value::{PrivateFeedback, TypedArrival};
-use super::super::work::{Answer, WorkRun};
-use super::feedback::{image_references, stock_right_destination, TOOL_HANDLE};
+use super::super::value::TypedArrival;
+use super::super::work::WorkRun;
+use super::images::image_references;
 use super::services::{RunServices, Trigger};
 use super::HostCell;
 
@@ -355,9 +355,7 @@ pub(crate) fn hooks<W: WorkRun + 'static>(
     let events = services.clone();
     let persist = services.clone();
     let (observe_services, observe_host) = (services.clone(), host.clone());
-    let (defer_services, defer_host) = (services.clone(), host.clone());
     let (dropped_services, dropped_host) = (services.clone(), host.clone());
-    let (routed_services, routed_host) = (services.clone(), host.clone());
     let clock = services.outbox.clock.clone();
     RunHooks {
         events: Box::new(move |event| {
@@ -372,40 +370,6 @@ pub(crate) fn hooks<W: WorkRun + 'static>(
         observe_output: Box::new(move |topology, occurrence| {
             observe_output(&observe_services, &observe_host, topology, occurrence)
         }),
-        defer_feedback: Some(Box::new(
-            move |topology: &Topology,
-                  inventory: &Inventory<'_>,
-                  sender: &str,
-                  wire: &str,
-                  output: &Map<String, Value>,
-                  arrival: &TypedArrival,
-                  ordinal: u64| {
-                let destination = if wire == TOOL_HANDLE {
-                    let state = defer_services.state.borrow();
-                    stock_right_destination(
-                        topology,
-                        inventory,
-                        &state.operations,
-                        sender,
-                        &arrival.type_id,
-                    )
-                } else {
-                    None
-                };
-                let token = defer_host.borrow_mut().claim_arrival(
-                    sender,
-                    wire,
-                    output,
-                    arrival,
-                    ordinal,
-                    destination.as_deref(),
-                )?;
-                Some(PrivateFeedback {
-                    token,
-                    destination: destination.unwrap_or_default(),
-                })
-            },
-        )),
         dropped: Box::new(move |dropped| {
             let super::super::run::Dropped::ToolBatch(token, reason) = dropped;
             let mut answers = Vec::new();
@@ -413,15 +377,6 @@ pub(crate) fn hooks<W: WorkRun + 'static>(
                 .borrow_mut()
                 .discard_tool_batch(token, reason, &mut answers);
             dropped_services
-                .state
-                .borrow_mut()
-                .pending_answers
-                .extend(answers);
-        }),
-        arrival_routed: Box::new(move |token| {
-            let mut answers: Vec<Answer> = Vec::new();
-            routed_host.borrow_mut().arrival_routed(token, &mut answers);
-            routed_services
                 .state
                 .borrow_mut()
                 .pending_answers

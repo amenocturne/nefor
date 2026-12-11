@@ -228,7 +228,7 @@ impl RustRuntime {
         Ok(self.kernel.borrow_mut().fail_output(run_id))
     }
 
-    /// The run's newest persisted output, after deferred feedback flushed.
+    /// The run's newest persisted output.
     pub(crate) fn output_evidence(&self, run_id: &str) -> Result<RunCompletion, MagError> {
         Ok(self.kernel.borrow_mut().output_evidence(run_id))
     }
@@ -332,12 +332,6 @@ impl RustRuntime {
             .borrow_mut()
             .canonical_event(source, body)
             .map_err(graph)
-    }
-
-    /// Writes deferred feedback whose hand-off fell back; true when any was
-    /// pending.
-    pub(crate) fn pump_feedback_artifacts(&self) -> Result<bool, MagError> {
-        Ok(self.kernel.borrow_mut().pump_feedback_artifacts())
     }
 
     /// Moves compaction forward, then hands over everything emitted since the

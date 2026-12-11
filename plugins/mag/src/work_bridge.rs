@@ -5,8 +5,8 @@
 //! lands in its run's answer queue and becomes an [`Answer`] when the call
 //! returns. Observation events and bus envelopes land, in emission order, in
 //! the run's emit queue; when the call returns they go through the run's
-//! [`RunServices`], ahead of anything the run emits in answer. Persistence of
-//! deferred feedback and conversation facts stay inside Lua.
+//! [`RunServices`], ahead of anything the run emits in answer. Conversation
+//! facts stay inside Lua.
 //!
 //! Values cross as JSON through mlua's serde bridge, as in `kernel.rs`: JSON
 //! `null` becomes mlua's null sentinel, an absent optional field stays `nil`.
@@ -24,7 +24,7 @@ use crate::error::MagError;
 use crate::graph::inventory::ActorRecord;
 use crate::graph::kernel::RunServices;
 use crate::graph::run::{Done, Fire, Output, Status, WorkHost};
-use crate::graph::value::{DiscardToken, FeedbackToken, Observation, TypedArrival};
+use crate::graph::value::{DiscardToken, Observation, TypedArrival};
 use crate::graph::work::{Admission, Answer, RunMeta, Settled, WorkRun, WorkRuns};
 use crate::kernel::load_entry;
 
@@ -119,25 +119,6 @@ impl WorkRuns for WorkBridge {
     fn open(&mut self, meta: &RunMeta, services: RunServices) -> Result<LuaWorkRun, String> {
         self.new_run(meta, services)
             .map_err(|error| error.to_string())
-    }
-
-    /// A sessions boundary (`sessions.session_start` / `session_end`): a new
-    /// writer opening revokes every run's deferred feedback. True when the
-    /// event was one.
-    fn session_boundary(
-        &mut self,
-        from: &str,
-        body: &Map<String, Value>,
-        runs: &mut [&mut LuaWorkRun],
-    ) -> Result<bool, String> {
-        let boundary = (|| {
-            let boundary: Function = self.entry.get("session_boundary")?;
-            Ok::<bool, MagError>(boundary.call((from, self.lua.to_value(body)?))?)
-        })();
-        for run in runs.iter() {
-            run.forward_emits();
-        }
-        boundary.map_err(|error| error.to_string())
     }
 }
 
@@ -311,33 +292,6 @@ impl WorkRun for LuaWorkRun {
         answers.extend(self.take_answers());
     }
 
-    fn arrival_routed(&mut self, token: FeedbackToken, answers: &mut Vec<Answer>) {
-        let routed = self.call::<()>("arrival_routed", token.0);
-        self.settle(routed);
-        answers.extend(self.take_answers());
-    }
-
-    fn claim_arrival(
-        &mut self,
-        sender: &str,
-        wire: &str,
-        output: &Map<String, Value>,
-        arrival: &TypedArrival,
-        ordinal: u64,
-        destination: Option<&str>,
-    ) -> Option<FeedbackToken> {
-        let claimed = (|| {
-            let output = self.lua.to_value(output)?;
-            let payload = self.lua.to_value(&arrival.payload)?;
-            let arrival = arrival_table(&self.lua, arrival, payload)?;
-            self.call::<Option<u64>>(
-                "claim_arrival",
-                (sender, wire, output, arrival, ordinal, destination),
-            )
-        })();
-        self.settle(claimed).map(FeedbackToken)
-    }
-
     fn consumed_outputs(&mut self, consumed: &BTreeSet<(String, String)>) {
         let passed = (|| {
             let list = self.lua.create_table()?;
@@ -421,16 +375,6 @@ impl WorkRun for LuaWorkRun {
         answers.extend(self.take_answers());
     }
 
-    fn pump_feedback(&mut self) -> bool {
-        let pumped = self.call::<bool>("pump_feedback", ());
-        self.settle(pumped)
-    }
-
-    fn flush_feedback(&mut self) {
-        let flushed = self.call::<()>("flush_feedback", ());
-        self.settle(flushed);
-    }
-
     fn image_bindings(&self) -> Value {
         let bindings = self
             .call::<LuaValue>("image_bindings", ())
@@ -449,11 +393,6 @@ impl WorkRun for LuaWorkRun {
 
     fn take_failure(&mut self) -> Option<String> {
         self.failure.borrow_mut().take()
-    }
-
-    fn close(&mut self) {
-        let closed = self.call::<()>("close", ());
-        self.settle(closed);
     }
 }
 
@@ -634,12 +573,6 @@ fn arrival_table(lua: &Lua, arrival: &TypedArrival, payload: LuaValue) -> mlua::
     table.set("collection_seq", arrival.collection_seq)?;
     if let Some(token) = arrival.transport.discard_tool_batch {
         table.set("discard_tool_batch", token.0)?;
-    }
-    if let Some(feedback) = &arrival.transport.private_feedback {
-        let handoff = lua.create_table()?;
-        handoff.set("id", feedback.token.0)?;
-        handoff.set("destination", feedback.destination.as_str())?;
-        table.set("private_feedback", handoff)?;
     }
     Ok(table)
 }

@@ -17,9 +17,8 @@
 -- the node returns.
 
 -- Values that travel through the graph sometimes carry a way back to the node
--- that produced them (a tool batch that is discarded, feedback someone
--- claims). The runtime carries those as opaque integer
--- tokens; the host turns them back into callbacks when it hands an input to a
+-- that produced them (a tool batch that is discarded). The runtime carries
+-- those as opaque integer tokens; the host turns them back into callbacks when it hands an input to a
 -- node, and runs them when the runtime reports the value was dropped.
 --
 -- A node is live from the moment the host starts constructing it until the
@@ -56,7 +55,7 @@ local function shallow_copy(value)
   return copy
 end
 
-local TOKEN_FIELDS = { "discard_tool_batch", "private_feedback" }
+local TOKEN_FIELDS = { "discard_tool_batch" }
 
 -- opts:
 --   construct(record, emit) -> instance | nil, err
@@ -96,34 +95,24 @@ end
 
 -- ---- tokens ----------------------------------------------------------------
 
--- A callback becomes an integer token. A feedback hand-off becomes
--- `{ id, destination }`: routing gives it only to the node it names. A token
--- that is already one passes through.
+-- A callback becomes an integer token. A token that is already one passes
+-- through.
 function M:token(target)
-  if type(target) ~= "function" and type(target) ~= "table" then return target end
+  if type(target) ~= "function" then return target end
   self.token_seq = self.token_seq + 1
   local id = self.token_seq
   self.tokens[id] = target
-  if type(target) == "table" then return { id = id, destination = target.destination } end
   return id
 end
 
 local function token_target(self, token)
-  local id = type(token) == "table" and token.id or token
-  return id ~= nil and self.tokens[id] or nil
+  return token ~= nil and self.tokens[token] or nil
 end
 
 -- The runtime reports that a value carrying `token` was dropped.
 function M:dropped(token, ...)
   local callback = token_target(self, token)
   if type(callback) == "function" then callback(...) end
-end
-
--- The runtime reports a feedback hand-off whose value was routed; one nobody
--- claimed falls back to eager persistence.
-function M:arrival_routed(token)
-  local handoff = token_target(self, token)
-  if type(handoff) == "table" and not handoff.claimed then handoff.fallback() end
 end
 
 local function bind_tokens(self, arrival)
@@ -133,11 +122,7 @@ local function bind_tokens(self, arrival)
     local target = token_target(self, arrival[field])
     if target ~= nil then
       bound = bound or shallow_copy(arrival)
-      if type(target) == "function" then
-        bound[field] = function(...) return target(...) end
-      else
-        bound[field] = target
-      end
+      bound[field] = function(...) return target(...) end
     end
   end
   return bound or arrival

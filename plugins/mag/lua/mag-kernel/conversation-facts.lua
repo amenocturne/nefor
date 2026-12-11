@@ -241,7 +241,7 @@ function M.new(options)
     })
   end
 
-  function recorder:message(message, completion, allocation, capture_tool_identity)
+  function recorder:message(message, completion, allocation)
     if type(message) ~= "table" or type(message.role) ~= "string" then return nil end
     local message_id = self:start_message(message.role, {
       tool_call_id = message.tool_call_id,
@@ -252,19 +252,13 @@ function M.new(options)
       authored_prompt = message.authored_prompt,
       visibility = visibility_of(message),
     })
-    local result_event_id, exchange_id
     if message.role == "tool" then
-      result_event_id, exchange_id = settle_tool(message, turn_id, allocation)
+      settle_tool(message, turn_id, allocation)
     else
       local chunk = content_chunk(message.content)
       if chunk then self:content(message_id, chunk.kind, chunk.data) end
     end
-    local _, message_event_id = self:finish_message(message_id, message, completion)
-    if capture_tool_identity and allocation == "continuation" and result_event_id and message_event_id then
-      -- Merely names the actual emitted writes. It is not a storage receipt.
-      return message_id, { exchange_id = exchange_id, message_id = message_id,
-        result_event_id = result_event_id, message_event_id = message_event_id }
-    end
+    self:finish_message(message_id, message, completion)
     return message_id
   end
 

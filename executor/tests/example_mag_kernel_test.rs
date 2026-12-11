@@ -272,13 +272,3 @@ fn example_mag_kernel_inspector_refresh() {
 fn example_mag_kernel_output_persistence_capture() {
     run_lua_test("tests/lua/mag-kernel/output_persistence_capture_test.lua");
 }
-
-#[test]
-fn example_mag_kernel_feedback_slots() {
-    run_lua_test("tests/lua/mag-kernel/feedback_slots_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_feedback_acceptance() {
-    run_lua_test("tests/lua/mag-kernel/feedback_acceptance_test.lua");
-}

@@ -67,16 +67,6 @@ impl Port {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn to_json(&self) -> Value {
-        json!({
-            "endpoint": {"constructor": "ActorEndpoint", "value": {"id": self.actor}},
-            "wire": self.wire,
-            "type": self.r#type,
-            "type_id": self.type_id,
-        })
-    }
-
     /// The unambiguous key of an actor port: `actor:<id length>:<id>:<wire>`.
     pub(crate) fn address(&self) -> String {
         format!("actor:{}:{}:{}", self.actor.len(), self.actor, self.wire)
@@ -823,6 +813,7 @@ impl Topology {
         Self::default()
     }
 
+    #[cfg(test)]
     pub(crate) fn routes(&self) -> &[Route] {
         &self.routes
     }
@@ -1349,7 +1340,6 @@ impl Topology {
     /// The arrival's tool batch stays rejectable only by a single selected
     /// consumer reached through batch-preserving steps; with no consumer and
     /// no result leaf the host rejects it as `feedback_without_route`.
-    /// Private feedback goes only to a single route whose destination it names.
     pub(crate) fn route<H: RouteHost>(
         &mut self,
         host: &mut H,
@@ -1358,7 +1348,6 @@ impl Topology {
         mut arrival: TypedArrival,
     ) -> Result<(), H::Error> {
         let mut discard = arrival.transport.discard_tool_batch.take();
-        let feedback = arrival.transport.private_feedback.take();
         let raw_constructor = constructor_of(arrival.payload_values().0).map(str::to_owned);
         let dynamic = arrival.dynamic().is_some();
         let selected: Vec<Route> = self
@@ -1380,7 +1369,6 @@ impl Topology {
         if let (Some(token), true) = (discard, selected.is_empty()) {
             host.discard_tool_batch(token, "feedback_without_route");
         }
-        let single = selected.len() == 1;
         for route in &selected {
             let transformed =
                 self.transform(&route.to.address(), arrival.clone(), &route.transforms)?;
@@ -1389,11 +1377,6 @@ impl Topology {
             };
             if batch_preserved(&route.transforms) {
                 transformed.transport.discard_tool_batch = discard;
-            }
-            if let Some(feedback) = feedback.as_ref() {
-                if single && route.to.actor == feedback.destination {
-                    transformed.transport.private_feedback = Some(feedback.clone());
-                }
             }
             transformed.edge_id = Some(route.id.clone());
             transformed.protocol_wire = route.to.wire.clone();
@@ -1524,7 +1507,6 @@ impl super::operations::TemplateTopology for Topology {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graph::value::{FeedbackToken, PrivateFeedback};
 
     fn string() -> Value {
         json!({"kind": "primitive", "name": "String"})
@@ -1883,12 +1865,7 @@ mod tests {
         let mut topology = installed(&modification);
         let mut host = Recorder::default();
         let mut arrival = status_arrival("out", &string(), Some("v"));
-        let feedback = PrivateFeedback {
-            token: FeedbackToken(2),
-            destination: "sink".into(),
-        };
         arrival.transport.discard_tool_batch = Some(DiscardToken(1));
-        arrival.transport.private_feedback = Some(feedback.clone());
         topology.route(&mut host, "worker", "out", arrival).unwrap();
         assert!(host.discards.is_empty());
         let delivered = host.take("sink");
@@ -1896,7 +1873,6 @@ mod tests {
             delivered.transport.discard_tool_batch,
             Some(DiscardToken(1))
         );
-        assert_eq!(delivered.transport.private_feedback, Some(feedback));
         assert_eq!(delivered.edge_id.as_deref(), Some("r"));
     }
 

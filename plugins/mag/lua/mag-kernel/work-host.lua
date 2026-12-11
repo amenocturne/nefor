@@ -3,12 +3,11 @@
 --
 -- The Rust runtime owns routing, topology, the inventory and operations; this
 -- entry loads only what runs node work: the factory registry and one
--- work-run.lua per run (hosts, compaction broker, feedback bank, capability
--- provenance, persistence).
+-- work-run.lua per run (hosts, compaction broker, capability provenance).
 --
 -- Nothing here reads run state. What the runtime knows about the graph comes
--- in as arguments: the node's record at open, the stock feedback destination
--- at claim_arrival, the consumed outputs after each modification. What the
+-- in as arguments: the node's record at open, the consumed outputs after each
+-- modification. What the
 -- host decides goes back as data: `done` answers through the run's callback,
 -- admissions from the bus_* calls, tokens as integers.
 --
@@ -22,51 +21,23 @@
 -- run (plain functions, no self):
 --   open(record) -> true | nil, err      fire(id, activation) -> bool
 --   kill(id)                             dropped(token, reason)
---   arrival_routed(token)
---   claim_arrival(sender, wire, output, arrival, ordinal, destination) -> token?
 --   steer(id, message) -> bool           interrupt(failure) -> settled
 --   bus_observation(observation) -> bool
 --   bus_response(response) -> claimed, admissions
 --   bus_deferred_reply(reply) -> claimed, admissions
 --   record_prepared_write(id, output) -> event?
 --   event(from, body) -> bool            pump()
---   pump_feedback() -> bool              flush_feedback()
 --   image_bindings() -> table
---   consumed_outputs({ { id, wire } })   close()
---
--- session_boundary(from, body) -> bool: a sessions boundary, for every run.
+--   consumed_outputs({ { id, wire } })
 
 local WorkRun = require("work-run")
 
-local ok_persist, persistence = pcall(require, "output-persistence")
-if not ok_persist then persistence = nil end
-
 local registry = require("shipped-registry")
-
--- Live runs, for session boundaries that revoke every run's feedback cohorts.
-local runs = {}
 
 -- `name` is the kernel identity `mag.hello` advertises.
 local M = { name = "mag-kernel", registry = registry }
 
 function M.new_run(meta, callbacks)
-  local sessions_root = nefor.fs and nefor.fs.sessions_root and nefor.fs.sessions_root()
-  -- Deferred tool feedback lands in the session layout run outputs persist
-  -- in (sessions/<id>/mag/runs/<run>/@arrival-<ordinal>.output).
-  local function capture(node_id, output, ordinal)
-    if not persistence then return end
-    return persistence.capture(sessions_root, {
-      run_id = meta.run_id, run_name = meta.run_id,
-      session_id = meta.session_id, node_id = node_id,
-    }, output, ordinal)
-  end
-  local function persist_captured(captured, _, atomic)
-    if not captured then return end
-    local persisted, reason = persistence.persist_captured(captured, atomic)
-    if type(persisted) ~= "table" or type(persisted.output_path) ~= "string" then return nil, reason end
-    return persisted
-  end
-
   local work_run = WorkRun.new({
     run_id = meta.run_id, scope = meta.scope, session_id = meta.session_id,
     principal = meta.principal, model_snapshot = meta.model_snapshot,
@@ -76,10 +47,7 @@ function M.new_run(meta, callbacks)
     done = callbacks.done,
     observe = callbacks.event,
     bus = callbacks.bus,
-    capture = capture,
-    persist_captured = persist_captured,
   })
-  runs[work_run] = work_run
   local host = work_run.host
 
   local run = {}
@@ -87,11 +55,6 @@ function M.new_run(meta, callbacks)
   function run.fire(id, activation) return work_run.fire(id, activation) end
   function run.kill(id) work_run.kill(id) end
   function run.dropped(token, reason) host:dropped(token, reason) end
-  function run.arrival_routed(token) host:arrival_routed(token) end
-  function run.claim_arrival(sender, wire, output, arrival, ordinal, destination)
-    local token = work_run.claim_arrival(sender, wire, output, arrival, ordinal, destination)
-    return token and token.id or nil
-  end
   function run.steer(id, message) return host:signal(id, "steer", message) end
   function run.interrupt(failure)
     work_run.compaction.interrupt(failure)
@@ -107,19 +70,9 @@ function M.new_run(meta, callbacks)
   function run.record_prepared_write(id, output) return host:record_prepared_write(id, output) end
   function run.event(from, body) return work_run.compaction.event(from, body) == true end
   function run.pump() work_run.compaction.pump() end
-  function run.pump_feedback() return work_run.pump_feedback() end
-  function run.flush_feedback() work_run.flush_feedback() end
   function run.image_bindings() return host.image_bindings end
   function run.consumed_outputs(outputs) work_run.consumed_outputs(outputs) end
-  function run.close()
-    work_run.close()
-    runs[work_run] = nil
-  end
   return run
-end
-
-function M.session_boundary(from, body)
-  return WorkRun.session_boundary(from, body, runs)
 end
 
 return M

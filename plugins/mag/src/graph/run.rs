@@ -19,8 +19,7 @@
 //! outputs, in order, and the status it reported.
 //!
 //! Values may carry opaque tokens from the work host. Routing never
-//! interprets them; it reports a dropped value through `dropped` and a routed
-//! feedback hand-off through `arrival_routed`.
+//! interprets them; it reports a dropped value through `dropped`.
 
 pub(crate) mod event;
 mod output;
@@ -556,21 +555,7 @@ impl<H: WorkHost> Routing<'_, H> {
             Observed::Rejected => return Ok(()),
             Observed::Accepted { terminal } => terminal,
         };
-        let mut feedback = None;
-        if !terminal && persisted.is_none() {
-            if let Some(defer) = self.hooks.defer_feedback.as_mut() {
-                feedback = defer(
-                    topology,
-                    &self.inventory,
-                    sender_id,
-                    tag,
-                    &observed,
-                    &source,
-                    ordinal,
-                );
-            }
-        }
-        if feedback.is_none() && persisted.is_none() {
+        if persisted.is_none() {
             persisted = Some((self.hooks.persist_output)(sender_id, &observed, ordinal));
         }
         let output_path = persisted
@@ -591,12 +576,7 @@ impl<H: WorkHost> Routing<'_, H> {
             }
         }
         publish(&mut self.published, &mut self.hooks.events, &source);
-        source.transport.private_feedback = feedback.clone();
-        topology.route(self, sender_id, tag, source)?;
-        if let Some(feedback) = feedback {
-            (self.hooks.arrival_routed)(feedback.token);
-        }
-        Ok(())
+        topology.route(self, sender_id, tag, source)
     }
 
     /// A dead target drops the value with a log entry: the sender computed
