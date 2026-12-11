@@ -91,6 +91,50 @@ local function row(body, from, flags)
   entry.payload = encode({ type = entry.message_type or 'event', from = from, ts = 'stamp', body = body })
   return entry
 end
+do
+  local startup = require('frontend.instruction_startup')
+  local peer = 'git-worktree'
+  local hello = { kind = peer .. '.hello' }
+  local on_event = nefor.bus.on_event
+  local pattern, receive
+  nefor.bus.on_event = function(kind, handler) pattern, receive = kind, handler end
+  local function deliver_hello(from, flags, before_attachment)
+    if pattern == '*' or pattern == hello.kind then
+      receive(row(hello, from, flags), before_attachment)
+    end
+  end
+
+  local prepared, opened, resolve_reply = 0, 0, nil
+  local resolve = function() end
+  local readiness = startup.install {
+    peer = peer,
+    resolve = resolve,
+    prepare = function(resolver, reply)
+      assert(resolver == resolve)
+      prepared = prepared + 1
+      resolve_reply = reply
+    end,
+    failed = error,
+  }
+  nefor.bus.on_event = on_event
+  readiness.then_activate(function() opened = opened + 1 end, function() error('unexpected startup discard') end)
+
+  deliver_hello(peer, { historical = true }, true)
+  deliver_hello(peer, { historical = true }, false)
+  deliver_hello(peer, { origin = peer }, true)
+  deliver_hello(peer, { target = 'private' }, true)
+  deliver_hello('other-peer', nil, true)
+  assert(prepared == 0 and opened == 0, 'only a current-launch peer broadcast can resolve instruction scope')
+
+  deliver_hello(peer, nil, true)
+  assert(prepared == 1, 'a current-launch hello already on the bus must start instruction preparation')
+  assert(opened == 0, 'activation must wait for the Git root reply')
+  deliver_hello(peer, nil, false)
+  assert(prepared == 1 and opened == 0, 'a duplicate hello must not restart pending preparation')
+  resolve_reply(true)
+  deliver_hello(peer, nil, false)
+  assert(prepared == 1 and opened == 1, 'successful preparation must activate exactly once')
+end
 local function event(body, from, flags) fold(row(body, from, flags)) end
 local function input(frame)
   if frame.next_session then frame = { input = { kind = 'fixture.switch', request = frame.next_session } } end

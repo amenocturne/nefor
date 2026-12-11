@@ -34,12 +34,12 @@ function M.install(opts)
       if state then cancel = nefor.process.after(math.max(1, math.floor(opts.timeout_ms)), timeout) end
     end)
   end
-  nefor.bus.on_event("*", function(entry, before_attachment)
-    if not state or before_attachment then return end
+  -- A hello announces readiness for this launch even if it preceded attachment.
+  -- Imported rows cannot establish readiness for the current process.
+  nefor.bus.on_event(hello, function(entry)
+    if not state or state == reply or not replay.original_broadcast_step(entry) then return end
     local msg = event.decode(entry)
-    if not msg or entry.historical then return end
-    if msg.kind == hello and state ~= reply and msg.decoded.from == opts.peer
-        and msg.decoded.type == "event" and replay.original_broadcast_step(entry) then
+    if msg and msg.kind == hello and msg.decoded.from == opts.peer and msg.decoded.type == "event" then
       state = reply
       opts.prepare(opts.resolve, function(ok, err)
         if ok then finish() else finish(err.message) end
