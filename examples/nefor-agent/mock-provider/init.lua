@@ -12,9 +12,8 @@ local mock = require("libs.mock-provider")
 local fast = os.getenv("NEFOR_TEST_FAST_MOCK") == "1" or os.getenv("NEFOR_TEST_FAST_MOCK") == "true"
 local function delay(ms) if fast then return nil end return ms end
 
--- The demo's MAG program: a chain sx -> sy -> combine. The demo authors the
--- agents' system instructions and result types here, so it recognises its own
--- agents by those instructions and writes their typed results directly.
+-- The demo keeps the first summary while the second worker runs. It recognises
+-- its agents by their system instructions and writes their typed results directly.
 local MAG_FILE = "octo-lighthouse.mag"
 local PROCESS_PROGRAM = [=[
 import nefor.{ProcessExecParams, Timeout, compile_graph, exec}
@@ -44,7 +43,7 @@ local COMBINE_SYSTEM = "Combine the two summaries above into one paragraph."
 local MAG_PROGRAM = [=[
 import core.types.{}
 import nefor.actors.{}
-import nefor.artifact.{}
+import nefor.{&&&, >>>, compile_graph, identity}
 import nefor.contracts.{}
 import nefor.graph.{}
 
@@ -58,10 +57,12 @@ let resolved_model_value = nefor.actors.ResolvedModel {compaction_policy: nefor.
 let start = nefor.graph.source("task", InvestigationInput {prompt: "<initial task text>"})
 let sx = nefor.actors.agent<nefor.actors.ResolvedModel, InvestigationInput, OctopusSummary>("sx", exact_model, nefor.actors.WorkerConfig<nefor.actors.ResolvedModel> {workflow_start: nefor.actors.WorkflowStart.Disabled, agent: nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Summarise octopuses in one sentence.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: ["discover_instruction_files"]}}})
 let sy = nefor.actors.agent<nefor.actors.ResolvedModel, core.types.Result<nefor.contracts.AgentError, OctopusSummary>, LighthouseSummary>("sy", exact_model, nefor.actors.WorkerConfig<nefor.actors.ResolvedModel> {workflow_start: nefor.actors.WorkflowStart.Disabled, agent: nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Summarise lighthouses in one sentence.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: ["discover_instruction_files"]}}})
-let combine = nefor.actors.agent<nefor.actors.ResolvedModel, core.types.Result<nefor.contracts.AgentError, LighthouseSummary>, nefor.contracts.TextAnswer>("combine", exact_model, nefor.actors.WorkerConfig<nefor.actors.ResolvedModel> {workflow_start: nefor.actors.WorkflowStart.Disabled, agent: nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Combine the two summaries above into one paragraph.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: ["discover_instruction_files"]}}})
-let result = nefor.graph.output<core.types.Result<nefor.contracts.AgentError, nefor.contracts.TextAnswer>>("result")
-let topology: fn(nefor.graph.Graph) -> nefor.graph.Graph = |graph| => nefor.graph.add_edges(graph, [nefor.graph.edge(start, sx), nefor.graph.edge(sx, sy), nefor.graph.edge(sy, combine), nefor.graph.edge(combine, result)])
-nefor.artifact.compile(topology)
+type OctopusResult = core.types.Result<nefor.contracts.AgentError, OctopusSummary>
+type LighthouseResult = core.types.Result<nefor.contracts.AgentError, LighthouseSummary>
+
+let combine = nefor.actors.agent<nefor.actors.ResolvedModel, (OctopusResult, LighthouseResult), nefor.contracts.TextAnswer>("combine", exact_model, nefor.actors.WorkerConfig<nefor.actors.ResolvedModel> {workflow_start: nefor.actors.WorkflowStart.Disabled, agent: nefor.actors.AgentConfig<nefor.actors.ResolvedModel> {model: resolved_model_value, system: "Combine the two summaries above into one paragraph.", toolset: nefor.contracts.Toolset {policy: nefor.contracts.ToolApprovalPolicy.Default, tools: ["discover_instruction_files"]}}})
+let summaries = identity<OctopusResult>("keep-octopus") &&& sy
+compile_graph(start >>> sx >>> summaries >>> combine)
 ]=]
 
 local OCTOPUS_TEXT = "Octopuses are highly intelligent invertebrate cephalopods known for problem-solving, dynamic camouflage, and eight prehensile arms lined with chemosensitive suckers."
@@ -213,7 +214,20 @@ local function demo_agent(request)
   local last = request.messages[#request.messages]
   if contains(request.system, OCTOPUS_SYSTEM) then return typed_result(last, { content = OCTOPUS_TEXT }) end
   if contains(request.system, LIGHTHOUSE_SYSTEM) then return typed_result(last, { content = LIGHTHOUSE_TEXT }) end
-  if contains(request.system, COMBINE_SYSTEM) then return mock.text(COMBINED_TEXT, { delay_ms = delay(5000) }) end
+  if contains(request.system, COMBINE_SYSTEM) then
+    local has_octopus, has_lighthouse = false, false
+    for _, message in ipairs(request.messages) do
+      if message.role == "user" then
+        local input = text_of(message.content)
+        has_octopus = has_octopus or contains(input, OCTOPUS_TEXT)
+        has_lighthouse = has_lighthouse or contains(input, LIGHTHOUSE_TEXT)
+      end
+    end
+    if not (has_octopus and has_lighthouse) then
+      return mock.error("demo combine prompt is missing one or both worker summaries")
+    end
+    return mock.text(COMBINED_TEXT, { delay_ms = delay(5000) })
+  end
 end
 
 local function process_answer(result, process)
