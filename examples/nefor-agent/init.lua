@@ -280,9 +280,7 @@ local provider_kinds = {
 -- Find the binaries this config starts before any actor exists; a missing
 -- provider is a startup error too.
 local required = { "tool-gate", "basic-tools", "git-worktree", "mag-plugin" }
-local selected_is_enabled = false
 for _, p in ipairs(provider_settings) do
-  selected_is_enabled = selected_is_enabled or p.name == cfg.default_provider
   local kind = provider_kinds[p.kind]
   if not kind then
     return stop_startup({
@@ -291,9 +289,6 @@ for _, p in ipairs(provider_settings) do
     }, 1)
   end
   required[#required + 1] = kind.binary
-end
-if not selected_is_enabled then
-  return stop_startup({ code = "unknown_provider", message = "No configured provider named " .. cfg.default_provider }, 1)
 end
 local executables, executables_err = packages.executables(required)
 if executables_err then return stop_startup(executables_err) end

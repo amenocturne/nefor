@@ -35,7 +35,7 @@ local effects_at_submission, native_work_at_submission
 local finish_observation
 local context_request_id, manager_reply, rewind_sequence
 local submitted = 0
-local latest_history
+local constructed_histories = {}
 local loop_projection
 if compact or edited then
   local projection = require('libs.agentic-loop.conversation_projection')
@@ -85,15 +85,18 @@ local function query_context(label)
 end
 local new_history = provider_history.new
 provider_history.new = function(...)
-  latest_history = new_history(...)
-  return latest_history
+  local reader = new_history(...)
+  constructed_histories[reader] = true
+  return reader
 end
 local spawn_provider = providers.spawn_spec
-providers.spawn_spec = function(name, ...)
-  latest_history = nil
-  local spec, err = spawn_provider(name, ...)
+providers.spawn_spec = function(name, command, options)
+  local spec, err = spawn_provider(name, command, options)
   if spec then
-    history[name] = assert(latest_history, 'provider did not create its own fold')
+    local reader = options.conversations
+    assert(constructed_histories[reader], 'provider did not receive a distinct private fold')
+    constructed_histories[reader] = nil
+    history[name] = reader
     local to_plugin = spec.to_plugin
     spec.to_plugin = function(envs)
       to_plugin(envs)

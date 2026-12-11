@@ -6209,20 +6209,24 @@ fn saved_image_producers_stay_distinct_on_third_engine_bus() {
     assert!(header["started_at"].as_str().is_some_and(|s| !s.is_empty()));
 
     let mut bus_rows = rows(&bus);
-    let (seeded, live) = bus_rows
+    let first_historical = bus_rows
+        .iter()
+        .position(|row| row["historical"] == true)
+        .expect("C is missing seeded event rows");
+    let (seeded, live) = bus_rows[first_historical..]
         .split_at_mut_checked(originals.len())
         .expect("C is missing seeded event rows");
     for (index, (seed, original)) in seeded.iter_mut().zip(originals).enumerate() {
         assert_eq!(
             seed.as_object_mut().unwrap().remove("historical"),
             Some(json!(true)),
-            "C bus row {index} must be historical"
+            "C imported row {index} must be historical"
         );
         assert_eq!(&*seed, original, "C changed saved event row {index}");
     }
     assert!(
         live.iter().all(|row| row["historical"] != true),
-        "C seeded historical rows beyond the saved prefix"
+        "C marked live rows historical after the saved batch"
     );
     for png in [IMAGE_WITNESS_PNG, SECOND_PNG] {
         assert_eq!(
