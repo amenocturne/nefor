@@ -3,7 +3,8 @@ import nefor.contracts as contracts
 
 type PersonNudge {text: String}
 // Keep the raw body separate from its presentation so truncation byte ranges name the result text, not the frame.
-type WorkflowResult {before: String, text: String, after: String}
+// A result too long for the model's context names the file holding it whole.
+type WorkflowResult {before: String, text: String, after: String, output_path: contracts.OptionalIdentifier}
 type TurnNudge = Person(PersonNudge) | InternalAsyncCompletion(WorkflowResult)
 type Round {feedback: wire.ToolHandle, following: List<TurnNudge>}
 // Already resolved by the author-wired source. Compaction policy belongs to

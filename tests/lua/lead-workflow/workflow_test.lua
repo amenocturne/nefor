@@ -5,7 +5,8 @@
 
 -- Load Lua files from this checkout; keep the explicit mock preload below.
 package.path = _repo_root .. "/lua/?.lua;" .. _repo_root .. "/lua/?/init.lua;"
-  .. _repo_root .. "/examples/nefor-agent/?.lua;" .. _repo_root .. "/examples/nefor-agent/?/init.lua"
+  .. _repo_root .. "/examples/nefor-agent/?.lua;" .. _repo_root .. "/examples/nefor-agent/?/init.lua;"
+  .. _repo_root .. "/plugins/tool-gate/lua/?.lua"
 package.searchers = { package.searchers[1], package.searchers[2] }
 
 local workflow_factory = require("libs.lead-workflow")
@@ -1799,8 +1800,12 @@ do
     "mag.run_result relays a fresh lead turn; got " .. json.encode(_test.calls()))
   assert_true(prompt:find(string.rep("S", 1000), 1, true) ~= nil,
     "the relayed turn carries the oversized sink output content")
-  assert_eq(#prompt:match("S+"), #oversized_output,
-    "the async relay constructs the full canonical Task before model-context projection")
+  assert_true(#prompt <= 32768, "the relayed turn fits one model-context item")
+  local full_path = prompt:match("Full output: ([^%]]+)%]")
+  assert_true(full_path ~= nil, "the truncation marker names the full result file; got " .. prompt:sub(-600))
+  local full = assert(io.open(full_path, "rb"))
+  assert_eq(full:read("*a"), oversized_output, "the named file holds the whole result")
+  full:close()
 
   -- The visible run-result block is appended to the chat surface. It carries
   -- status + run id, but NOT the output content (that rides the relayed turn

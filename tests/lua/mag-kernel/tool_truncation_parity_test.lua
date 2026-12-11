@@ -332,20 +332,22 @@ if not baseline then
   peers[3].error, peers[3].output = peers[3].output, nil
   local workflow_a = result("workflow-a", 1800).output
   local workflow_b = result("workflow-b", 1700).output
-  local function workflow(text)
-    return { constructor = "InternalAsyncCompletion", value = { before = "[[", text = text, after = "]]" } }
+  local function workflow(text, path)
+    return { constructor = "InternalAsyncCompletion", value = {
+      before = "[[", text = text, after = "]]", output_path = { present = true, value = path },
+    } }
   end
   local following = nefor.json.mark_array({
-    workflow(workflow_a),
+    workflow(workflow_a, "fixture/workflow-a"),
     { constructor = "Person", value = { text = "person outside the budget" } },
-    workflow(workflow_b),
+    workflow(workflow_b, "fixture/workflow-b"),
   })
   local entries = {}
   for i, peer in ipairs(peers) do
     entries[i] = require("conversation-facts").tool_context_entry(assert(tool_result.prepare_raw(peer)))
   end
-  entries[4] = { value = workflow_a }
-  entries[5] = { value = workflow_b }
+  entries[4] = { value = workflow_a, output_path = "fixture/workflow-a" }
+  entries[5] = { value = workflow_b, output_path = "fixture/workflow-b" }
   local expected, budgets = model_context.project_tool_contents_with_budgets(entries)
   local outbound, facts, _, retained, id = continuation_request(peers, "typed mixed round", nil, following)
   assert(budgets[1] < model_context.ITEM_LIMIT and #outbound == 8)

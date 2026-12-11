@@ -39,6 +39,8 @@ local chat_emitter   = require("libs.chat-emitter")
 local envelope       = require("core.envelope")
 local replay = require("libs.sessions.replay")
 local result_text    = require("nefor.mag_result_text")
+local model_context  = require("libs.model-context")
+local tool_output_dump = require("tool-gate.tool_output_dump")
 local tool_display   = require("nefor.tool_display")
 local tool           = require("libs.tool")
 local approval       = require("nefor.tool_approval")
@@ -797,12 +799,43 @@ local function new(opts, test_hooks)
     }
   end
 
+  -- A result too long for one model-context item is written once, whole, to
+  -- a file beside the tool gate's oversized outputs, with the same limit; the
+  -- truncation marker the model sees names it. A shorter result gets no file.
+  local function result_file(run, content)
+    if type(content) ~= "string" or not tool_output_dump.should_dump(content) then return nil end
+    if run.result_file == nil then
+      local _, path, dump_error = tool_output_dump.dump(run.session_id or current_session_id(), run.run_id, content)
+      if not path then
+        nefor.log.warn("lead-workflow: could not write the full workflow result", {
+          run_id = run.run_id, error = dump_error,
+        })
+      end
+      run.result_file = path or false
+    end
+    return run.result_file or nil
+  end
+
+  -- A relayed message carries the result inside its framing, so the result is
+  -- bounded here to what fits one item beside that framing, naming its file.
+  local function bound_relayed_output(run, completion)
+    local path = completion.content_available and result_file(run, completion.output)
+    if not path then return completion end
+    local before, _, after = result_text.deferred_parts(completion)
+    local budget = model_context.ITEM_LIMIT - #before - #after
+    if budget > 0 then
+      completion.output = model_context.render_tool_text_at_budget(
+        { value = completion.output, output_path = path }, budget)
+    end
+    return completion
+  end
+
   local function relay_kernel_completion(run, ok, content, err)
     if type(al.relay_run_completion) ~= "function" then return false end
     local completion = completion_payload(run.run_id, run.run_name, ok, content, err)
     completion.workflow_tree = run.terminal_workflow_tree
     completion.request_ids = run.request_ids
-    return al.relay_run_completion(completion)
+    return al.relay_run_completion(bound_relayed_output(run, completion))
   end
 
   local function settle_request_run(run)
@@ -846,7 +879,7 @@ local function new(opts, test_hooks)
       conversation_id = owner.conversation_id,
       message = {
         role = "user",
-        content = result_text.format_deferred(completion),
+        content = result_text.format_deferred(bound_relayed_output(run, completion)),
         input_cause = "internal_async_completion",
       },
     })
@@ -971,9 +1004,11 @@ local function new(opts, test_hooks)
           owner.owner_delivery_from[#owner.owner_delivery_from + 1] = run
           state.deferred_receipts[run.deferred_call_id] = run
           local before, text, after = result_text.deferred_parts(completion)
+          local path = completion.content_available and result_file(run, content) or nil
           emit_as(SOURCE_NAME, "mag", graph_protocol.deferred_reply {
             id = run.deferred_call_id, disposition = "deliver",
-            value = {before = before, text = text, after = after},
+            value = {before = before, text = text, after = after,
+              output_path = {present = path ~= nil, value = path or ""}},
           })
           return
         end

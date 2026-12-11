@@ -953,7 +953,7 @@ pub mod kernel {
         }
 
         fn workflow_result(text: &str) -> JsonValue {
-            serde_json::json!({"before":"", "text":text, "after":""})
+            serde_json::json!({"before":"", "text":text, "after":"", "output_path":{"present":false,"value":""}})
         }
 
         #[test]
@@ -1002,14 +1002,20 @@ pub mod kernel {
                 None,
             );
             let dispatched = drain();
+            let artifact = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
             let bodies: Vec<_> = children
                 .iter()
                 .map(|label| format!("{label}:{}:end-{label}", "⛰é🙂".repeat(5000)))
                 .collect();
+            let path = artifact.path().join("child.output");
+            std::fs::write(&path, &bodies[0]).unwrap();
             let terminal = |index: usize, call: &Map<String, JsonValue>| {
                 let mut value = workflow_result(&bodies[index]);
                 value["before"] = json!("--- output ---\n");
                 value["after"] = json!("\n--- end ---");
+                if index == 0 {
+                    value["output_path"] = json!({"present":true,"value":path});
+                }
                 let reply = json!({"id":call["id"],"disposition":"deliver","value":value});
                 assert_eq!(
                     host.bus_deferred_reply(reply.as_object().unwrap())
@@ -1068,7 +1074,7 @@ pub mod kernel {
                     .unwrap()
                     .clone()
             };
-            let check_preview = |preview: &str, raw: &str| {
+            let check_preview = |preview: &str, raw: &str, artifact: Option<&std::path::Path>| {
                 let (head, rest) = preview
                     .split_once("\n\n[output truncated: original ")
                     .unwrap();
@@ -1084,10 +1090,20 @@ pub mod kernel {
                 assert_eq!(count.parse::<usize>().unwrap(), end - start);
                 assert_eq!(head, &raw[..start]);
                 assert_eq!(tail, &raw[end..]);
-                assert_eq!(
-                    location,
-                    "Full output is unavailable (no persisted output path)."
-                );
+                if let Some(path) = artifact {
+                    assert_eq!(location, format!("Full output: {}", path.display()));
+                    let bytes = std::fs::read(path).unwrap();
+                    assert_eq!(bytes, raw.as_bytes());
+                    assert_eq!(
+                        [head.as_bytes(), &bytes[start..end], tail.as_bytes()].concat(),
+                        bytes
+                    );
+                } else {
+                    assert_eq!(
+                        location,
+                        "Full output is unavailable (no persisted output path)."
+                    );
+                }
             };
             let messages = view(&round);
             let assistant = messages
@@ -1106,7 +1122,7 @@ pub mod kernel {
             assert_eq!(feedback[5]["role"], "user");
             assert_eq!(feedback[5]["content"], "From a person");
             let tool_preview = feedback[4]["content"].as_str().unwrap();
-            check_preview(tool_preview, &tool);
+            check_preview(tool_preview, &tool, None);
             let child_preview = |message: &JsonValue| -> String {
                 assert_eq!(message["role"], "user");
                 assert_eq!(message["input_cause"], "internal_async_completion");
@@ -1125,7 +1141,7 @@ pub mod kernel {
                 .sum();
             for (i, message) in feedback[6..].iter().enumerate() {
                 let body = child_preview(message);
-                check_preview(&body, &bodies[i]);
+                check_preview(&body, &bodies[i], (i == 0).then_some(path.as_path()));
                 assert!(body.len() < 32 * 1024);
                 used += body.len();
             }
@@ -1141,7 +1157,7 @@ pub mod kernel {
             let followup = drain();
             let messages = view(&followup);
             let body = child_preview(messages.last().unwrap());
-            check_preview(&body, &bodies[3]);
+            check_preview(&body, &bodies[3], None);
             assert!(
                 (32 * 1024 - 10..=32 * 1024).contains(&body.len()),
                 "later preview was {} bytes",
