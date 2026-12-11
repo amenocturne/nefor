@@ -190,7 +190,8 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
   elseif b.kind == "tool-gate.tool.cancel" or b.kind == "action.request"
       or b.kind == "tool-gate.tool.invoke" or b.kind == "basic-tools.tool.prepare"
       or b.kind == "alternate-files.tool.prepare" or b.kind == "alternate-files.tool.invoke"
-      or b.kind == "action.result" or b.kind == "tool.permission_response" or b.kind == "mag.kill_run" then
+      or b.kind == "action.result" or b.kind == require("nefor.action_protocol").pending_result_kind
+      or b.kind == "tool.permission_response" or b.kind == "mag.kill_run" then
     witness(b)
   elseif b.kind == "tool.result" then
     witness(b)
