@@ -9,7 +9,7 @@ cp -R "$NEFOR_CONFIG_DIR" "$fixture/installed"
 cp -R "$NEFOR_CONFIG_DIR" "$fixture/mismatch"
 "$repo/tools/stamp-example-packages.sh" "$fixture/installed/config/packages.lua" "$pin"
 sed 's/^local compatible_engine = .*/local compatible_engine = "99.0.0"/' \
-  "$fixture/installed/init.lua" > "$fixture/mismatch/init.lua"
+  "$fixture/installed/stock-init.lua" > "$fixture/mismatch/stock-init.lua"
 unset NEFOR_DEV_DIR
 
 prepare() {

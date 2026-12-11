@@ -1,7 +1,7 @@
 use std::{fs, path::Path};
 
 // Only the scratch copy gets a test entry point; leave the checkout untouched.
-pub fn install(config: &Path) {
+pub(crate) fn install(config: &Path) {
     let stock = config.join("stock-init.lua");
     let init = config.join("init.lua");
     if !stock.exists() {
