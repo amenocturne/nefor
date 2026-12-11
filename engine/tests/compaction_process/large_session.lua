@@ -60,7 +60,6 @@ function M.start(reader, resumed_sessions, resume_id)
       module_roots = { ROOT .. "/mag/lib", example .. "/mag/lib" },
     },
   })
-  loop.install()
   actor.spawn(loop)
   actor.spawn(sessions)
 

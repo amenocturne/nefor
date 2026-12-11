@@ -2,7 +2,7 @@
 --
 -- Owns session knowledge: id, on-disk jsonl path, persistence of bus
 -- traffic, and cold startup resume. A resume reads the journal once and
--- publishes it as the start of the log (`init_import`); actors fold those rows
+-- publishes it to the bus (`init_import`); actors fold those rows
 -- themselves, and nothing is sent again or written again.
 --
 -- The explicit test-only escape-hatch module (`require("sessions.test")`)
@@ -428,7 +428,7 @@ local function new(options, test_hooks)
       reject(tostring(err))
       return nil
     end
-    local saved_count = #snapshot.rows
+    local saved_count, before_saved = #snapshot.rows, 0
     if saved_count > 0 then
       local ok, position = pcall(nefor.engine.publish, snapshot.rows)
       if not ok then
@@ -436,10 +436,7 @@ local function new(options, test_hooks)
         reject("Session import failed: " .. tostring(position))
         return nil
       end
-      if position ~= saved_count then
-        fh:close()
-        error("Session resume must publish to an empty bus", 0)
-      end
+      before_saved = position - saved_count
     end
     local function activate()
       state.current_session_id = target_session_id
@@ -463,7 +460,7 @@ local function new(options, test_hooks)
     else
       activate()
     end
-    return target_session_id, saved_count
+    return target_session_id, saved_count, before_saved
   end
 
   local function do_shutdown()
@@ -505,9 +502,9 @@ local function new(options, test_hooks)
     state.initialised = true
 
     if resuming then
-      local resumed, saved_count = open_saved(target_session_id, request_id, resume_id, validate_import, prepare_import, defer_activation)
+      local resumed, saved_count, before_saved = open_saved(target_session_id, request_id, resume_id, validate_import, prepare_import, defer_activation)
       if not resumed then state.initialised = false end
-      return resumed, saved_count
+      return resumed, saved_count, before_saved
     end
 
     local id = uuid_v4()
@@ -603,7 +600,7 @@ local function new(options, test_hooks)
     -- public Lua API
     init             = do_init,
     check_import     = check_import,
-    -- On success return the session ID and the number of saved bus rows.
+    -- Returns the session ID, saved row count, and position before the saved rows.
     init_import      = function(id, request_id, resume_id, validate_import, prepare_import, defer_activation)
       assert(type(validate_import) == "function", "init_import requires a session import validator")
       return do_init(id, request_id, resume_id, validate_import, prepare_import, defer_activation)

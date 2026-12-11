@@ -68,10 +68,8 @@ local function install(mag, gate)
 end
 
 local function actor(steps, name)
-  for _, step in ipairs(steps) do
-    for _, spec in ipairs(step.actors or {}) do
-      if spec.name == name then return spec end
-    end
+  for _, spec in ipairs(steps) do
+    if spec.name == name then return spec end
   end
   error("overtake fixture cannot find actor: " .. name, 0)
 end

@@ -4516,8 +4516,7 @@ return function(phase, value)
     dispatch = function(log) return (FIXTURE_ROUTING.held or FIXTURE_ROUTING.stock)(log) end
   end
   if phase ~= "actor-start" then return value end
-  for _, step in ipairs(value) do
-    for _, spec in ipairs(step.actors or {{}}) do
+  for _, spec in ipairs(value) do
       if spec.name == "basic-tools" then
         local native_ingress = spec.from_plugin
         spec.from_plugin = function(envs)
@@ -4539,7 +4538,6 @@ return function(phase, value)
           end
         end
       end
-    end
   end
   return value
 end

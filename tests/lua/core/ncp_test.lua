@@ -514,7 +514,6 @@ local agentic_loop_mod = assert(require("libs.agentic-loop").new({
   login_message = "Sign in to the configured provider before retrying.",
   lead_program = { source_dir = NEFOR_CONFIG_DIR or ".", entry = "agentic-loop/lead.mag" },
 }, true))
-agentic_loop_mod.install()
 local openai_provider  = require("libs.compositors.provider")
 
 local function build_provider_chain(name, opts)

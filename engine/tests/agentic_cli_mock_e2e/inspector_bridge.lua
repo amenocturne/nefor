@@ -21,10 +21,8 @@ return function(phase, value)
     end
   elseif phase == "actor-start" then
     local mock
-    for _, step in ipairs(value) do
-      for _, spec in ipairs(step.actors or {}) do
-        if spec.name == "mock-plugin" then mock = spec.command end
-      end
+    for _, spec in ipairs(value) do
+      if spec.name == "mock-plugin" then mock = spec.command end
     end
     local lua_root
     for i, arg in ipairs(mock) do if arg == "--lua-root" then lua_root = mock[i + 1] end end
@@ -59,7 +57,7 @@ return function(phase, value)
       to_plugin_readonly = true,
       receive_msg = function() end,
     }
-    value[#value + 1] = { actors = { peer } }
+    value[#value + 1] = peer
     local sequence = 0
     nefor.bus.on_event(protocol.inspector_request_pending.kind, function(row, attached)
       if attached or row.historical then return end

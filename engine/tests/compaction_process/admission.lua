@@ -128,7 +128,6 @@ return function(service)
       module_roots = { ROOT .. "/mag/lib", example .. "/mag/lib" },
     },
   })
-  loop.install()
   if terminal_case then
     -- Force the real fallback query while leaving MAG, the recorded facts and
     -- manager replies intact. Exercise it once on either side of the cap.

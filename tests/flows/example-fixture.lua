@@ -1,38 +1,16 @@
 -- Change only the staged flow example at its explicit fixture hook. Real actor
 -- registration, provider replies, and frontend reduction still run normally.
-local function actor_step(steps, name)
-  for i, step in ipairs(steps) do
-    if step.actors and #step.actors == 1 and step.actors[1].name == name then
-      return i, step
-    end
+local function find_actor(actors, name)
+  for i, spec in ipairs(actors) do
+    if spec.name == name then return i, spec end
   end
-  error("flow fixture cannot find actor step: " .. name, 0)
+  error("flow fixture cannot find actor: " .. name, 0)
 end
 
-local function gate_first(steps)
-  local function take(name)
-    local index, step = actor_step(steps, name)
-    assert(step.before == nil, "flow fixture cannot move a step with an install hook")
-    table.remove(steps, index)
-    return step
-  end
-  local lead = take("lead-workflow")
-  local reads = take("read-only-tools")
-  local basic = take("basic-tools")
-  local worktrees = take("git-worktree")
-  local gate_index, gate = actor_step(steps, "tool-gate")
-  table.insert(steps, gate_index, { before = function()
-    local started = false
-    nefor.bus.on_event(gate.actors[1].name .. ".hello", function()
-      if started then return end
-      started = true
-      local actor = require("core.actor")
-      actor.spawn(lead.actors[1])
-      actor.spawn(reads.actors[1])
-    end)
-  end })
-  table.insert(steps, gate_index + 2, basic)
-  table.insert(steps, gate_index + 3, worktrees)
+local function gate_first(actors)
+  local index, gate = find_actor(actors, "tool-gate")
+  table.remove(actors, index)
+  table.insert(actors, 1, gate)
 end
 
 -- The mock provider lowers requests with the ChatGPT translator, which
@@ -76,8 +54,8 @@ return function(phase, value)
     if cancel_hooks[id] then dofile(dir .. "/cancel-hook.lua") end
   elseif phase == "actor-start" then
     if id == "F-busy-and-cancel/in-flight-tool" then
-      local _, basic = actor_step(value, "basic-tools")
-      dofile(dir .. "/cancel-hook.lua")(basic.actors[1])
+      local _, basic = find_actor(value, "basic-tools")
+      dofile(dir .. "/cancel-hook.lua")(basic)
     end
     if id == "F-sessions/private-file-only" and os.getenv("NEFOR_FLOW_REOPEN") == "1" then
       dispatch = dofile(dir .. "/selection-engine.lua")(dispatch)

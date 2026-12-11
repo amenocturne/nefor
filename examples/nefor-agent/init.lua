@@ -28,30 +28,11 @@
 -- The TUI is the nefor program's own: it reaches this config over a private
 -- channel and works with the same actors as the CLI.
 --
--- The file reads top-down: the actors below, then
+-- The file reads top-down:
 --   Settings  every choice the agent runs with (its limits: config/limits.lua);
 --   Packages  install and load nefor and the `da` command classifier;
 --   Actors    build each actor from those settings;
---   Start     open the session and start the actors.
-
--- The actors, in the order they start. Each is built under Actors with the
--- same name. The lead's and the workflows' install steps run right before
--- they start: they register handlers or put rows on the log.
-local START_ORDER = {
-  "sessions",             -- the session journal: saves the log, resumes it
-  "conversation-manager", -- the conversation reader: each conversation's context
-  "shared types",         -- the provider and tool types plugins translate to
-  "agentic-loop",         -- hosts the lead graph across turns (installs first)
-  "providers",            -- the model providers, one process each
-  "mag",                  -- runs the lead graph and every workflow
-  "lead-workflow",        -- the MAG workflow tools (installs first)
-  "read-only-tools",      -- the skill tools: instruction files and skills
-  "tool-validator",       -- classifies commands with `da`
-  "tool-gate",            -- judges and routes every tool call
-  "actions",              -- carries out actions such as shell scripts
-  "git-worktree",         -- creates and opens Git worktrees
-  "basic-tools",          -- reads and writes files
-}
+--   Start     start the actors, then open the session.
 
 local EXAMPLE_ROOT = NEFOR_CONFIG_DIR or "."
 local argv = nefor.runtime.argv
@@ -393,6 +374,11 @@ local actor          = require("core.actor")
 local _, composition_fixture_err = fixture("composition-start")
 if composition_fixture_err then return stop_startup(composition_fixture_err) end
 
+local actors = {}
+local function include(spec)
+  actors[#actors + 1] = spec
+end
+
 -- sessions: the session journal.
 local sessions_factory = require("libs.sessions")
 local conversation_manager = require("libs.conversation-manager.runtime")
@@ -407,6 +393,7 @@ local sessions, sessions_err = sessions_factory.new {
 }
 local resume_id = startup.session_id and sessions_factory.new_resume_id()
 if sessions_err then return stop_startup(sessions_err) end
+include(sessions)
 local skill_tools    = require("skill-tools")
 local project_skills, prepare_project_skills = skill_tools.deferred_project_notice(skills_folders, instruction_cwd)
 local prompts        = prompts_lib.load(EXAMPLE_ROOT, limits.model_context)
@@ -468,6 +455,7 @@ local agentic_loop, loop_err = require("libs.agentic-loop").new {
   },
 }
 if loop_err then return stop_startup(loop_err) end
+include(agentic_loop)
 
 local tools = require("libs.compositors.tools")
 -- tool-gate decides each call from the caller's approval policy, the tool's
@@ -488,6 +476,7 @@ local tool_validator_ok, tool_validator = pcall(require("libs.tool-validator").b
 if not tool_validator_ok then
   return stop_startup { code = "invalid_classifier_settings", message = tostring(tool_validator) }
 end
+include(tool_validator)
 
 -- actions: carries out actions for workflows and tools, such as a shell
 -- script or a Git worktree. When the process behind an action is lost, the
@@ -502,11 +491,13 @@ local actions = require("libs.actions.actor").new {
     lead_workflow.interrupt_active_runs()
   end,
 }
+include(actions)
 local git_worktree_tools, git_worktree_err = tools.git_worktree_actor_spec {
   binary = executables["git-worktree"],
   actions = actions,
 }
 if git_worktree_err then return stop_startup(git_worktree_err) end
+include(git_worktree_tools)
 
 -- basic-tools: reads and writes files. Its replies to MAG go over a private
 -- transport, in the order of the calls, rather than through the log.
@@ -528,13 +519,13 @@ local basic_tools, basic_tools_err = tools.basic_actor_spec {
   publish_private_file_failure = function(id) return ncp.report_private_tool_terminal_failure("mag", id) end,
 }
 if basic_tools_err then return stop_startup(basic_tools_err) end
+include(basic_tools)
 tool_gate_argv[#tool_gate_argv + 1] = "--file-tool-source"
 tool_gate_argv[#tool_gate_argv + 1] = basic_tools.name
 
 -- lead-workflow: the MAG workflow tools. Starting a workflow is decided node
 -- by node: a Git worktree step by approval_settings.worktree, and a shell or
--- process step by the command classifier. It is built before the gate
--- starts, since the gate's first hello can advertise the workflow tools.
+-- process step by the command classifier.
 local review = require("libs.git-worktree").review(approval_settings.worktree)
 review["shell.script"] = function(policy, args) return tool_validator.classify_command(policy, args.script) end
 review["process.exec"] = function(policy, args) return tool_validator.classify_argv(policy, args.argv) end
@@ -554,11 +545,13 @@ lead_workflow, workflow_err = require("libs.lead-workflow").new {
   end,
 }
 if workflow_err then return stop_startup(workflow_err) end
+include(lead_workflow)
 
 -- The skill tools (skill-tools/): instruction files and skills.
 local read_tools, read_tools_err = skill_tools.build(skills_folders, TOOL_GATE, instruction_cwd,
   limits.model_context.item_limit)
 if read_tools_err then return stop_startup(read_tools_err) end
+include(read_tools)
 local gate_spec, gate_err = tools.gate_spec(TOOL_GATE, tool_gate_argv, {
   instruction_cwd = instruction_cwd,
   instruction_actions = ACTIONS,
@@ -569,6 +562,7 @@ local gate_spec, gate_err = tools.gate_spec(TOOL_GATE, tool_gate_argv, {
   },
 })
 if gate_err then return stop_startup(gate_err) end
+include(gate_spec)
 observe_action_scope = gate_spec.observe_action_scope
 
 -- The providers. Each follows the person's selection, keeps its own copy of
@@ -600,6 +594,7 @@ for _, p in ipairs(provider_settings) do
   })
   if err then return stop_startup(err) end
   provider_specs[#provider_specs + 1] = spec
+  include(spec)
 end
 
 -- mag: the MAG runtime, which runs the persistent lead graph and every
@@ -623,6 +618,7 @@ local mag = actor.identity_spec("mag", {
   "--data-root=" .. nefor.fs.data_root(),
   "--sessions-root", settings.sessions_root,
 })
+include(mag)
 -- How MAG's traffic is shaped on its way in and out (runtime/mag-transport.lua).
 require("runtime.mag-transport")(mag, {
   settlement_ingress = settlement_ingress, private_tool_transport = private_tool_transport,
@@ -645,6 +641,7 @@ local conversation_reader = conversation_manager.build({
   settlement_ingress = settlement_ingress,
   inspector_transport = inspector_transport,
 })
+include(conversation_reader)
 
 -- Stopping: the lead and workflows are cancelled first, then MAG's input is
 -- closed so it settles with its dependencies still running, then the rest;
@@ -674,31 +671,6 @@ local shutdown = require("runtime.shutdown").new {
 local function declare_types()
   require("libs.generic-provider").declare()
   require("libs.generic-tool").declare()
-end
-
--- What starting each name in START_ORDER does. A new session declares the
--- shared types with its actors; a resumed one only once it is released, after
--- its saved rows (see activate).
-local start_steps = {
-  ["sessions"] = { { actors = { sessions } } },
-  ["conversation-manager"] = { { actors = { conversation_reader } } },
-  ["shared types"] = { { before = function() if not resuming then declare_types() end end } },
-  ["agentic-loop"] = { { before = agentic_loop.install, actors = { agentic_loop } } },
-  ["providers"] = { { actors = provider_specs } },
-  ["mag"] = { { actors = { mag } } },
-  ["lead-workflow"] = { { before = lead_workflow.install }, { actors = { lead_workflow } } },
-  ["read-only-tools"] = { { actors = { read_tools } } },
-  ["tool-validator"] = { { actors = { tool_validator } } },
-  ["tool-gate"] = { { actors = { gate_spec } } },
-  ["actions"] = { { actors = { actions } } },
-  ["git-worktree"] = { { actors = { git_worktree_tools } } },
-  ["basic-tools"] = { { actors = { basic_tools } } },
-}
-local startup_actors = {}
-for _, name in ipairs(START_ORDER) do
-  for _, step in ipairs(assert(start_steps[name], "no actor named " .. name)) do
-    startup_actors[#startup_actors + 1] = step
-  end
 end
 
 local git_startup, cli_startup_failure, cli_process_exit, cli_interrupt
@@ -756,16 +728,13 @@ _G.dispatch = require("runtime.file-approval-route").new {
 _G.invoke_from_plugin = function(source, payload) ncp.invoke_from_plugin(source, payload) end
 _G.on_process_observation = function(observation) on_process_observation(observation) end
 
-local _, actor_fixture_err = fixture("actor-start", startup_actors)
+local _, actor_fixture_err = fixture("actor-start", actors)
 if actor_fixture_err then return stop_startup(actor_fixture_err) end
 local function start_actors()
   actor.install()
-  for _, step in ipairs(startup_actors) do
-    if step.before then step.before() end
-    for _, spec in ipairs(step.actors or {}) do
-      actor.spawn(spec)
-      if spec.command then shutdown.started(spec.name) end
-    end
+  for _, spec in ipairs(actors) do
+    actor.spawn(spec)
+    if spec.command then shutdown.started(spec.name) end
   end
 end
 
@@ -876,9 +845,8 @@ local function activate(session_id)
   if resuming then
     -- A resumed session's prompt goes to the lead directly, which queues it
     -- behind the resume; the replayed screen already shows how the session
-    -- got here. Its shared types are declared now, after its saved rows.
+    -- got here.
     if boot_prompt then agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() }) end
-    declare_types()
     startup_args.apply_mode(startup, agentic_loop)
   else
     -- A new session's prompt is submitted like one the person typed.
@@ -901,12 +869,8 @@ local function activate(session_id)
   end
 end
 
--- How a session opens, new (saved_id is nil) or saved:
---   1. The frontend is set up and started.
---   2. A saved session's rows are published, then every actor starts, so a
---      resumed session's actors read those rows as their past.
---   3. Once the live Git instruction scope is known, a new session opens (a
---      saved one is released), and it is activated.
+-- Subscribe every actor before importing or publishing session rows. Keep
+-- activation behind instruction discovery so the first prompt gets that scope.
 local function open_session(saved_id)
   local opening, opening_err = prepare_frontend()
   if opening_err then return stop_startup(opening_err) end
@@ -919,18 +883,21 @@ local function open_session(saved_id)
   })
   if fixture_err then return stop_startup(fixture_err) end
 
+  start_actors()
+  declare_types()
+
   local session_id, release, discard
   if saved_id then
-    local saved_count
-    session_id, saved_count = sessions.init_import(saved_id, opening.request_id, resume_id,
+    local saved_count, before_saved
+    session_id, saved_count, before_saved = sessions.init_import(saved_id, opening.request_id, resume_id,
       conversation_manager.validate_import, opening.frontend and opening.frontend.prepare_import,
       function(release_import, abort) release, discard = release_import, abort end)
     if saved_count then
-      nefor.bus.set_resumed_predicate(function(position) return position <= saved_count end)
+      nefor.bus.set_resumed_predicate(function(position)
+        return position > before_saved and position <= before_saved + saved_count
+      end)
     end
   end
-  start_actors()
-
   local function open()
     if shutdown.stopping() then return end
     if saved_id then

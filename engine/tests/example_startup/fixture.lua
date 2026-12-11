@@ -106,9 +106,7 @@ return function(phase, value)
     require("libs.cli").start = function() return "fixture-frontend" end
   elseif phase == "actor-start" then
     FIXTURE_SPECS = {}
-    for _, step in ipairs(value) do
-      for _, spec in ipairs(step.actors or {}) do FIXTURE_SPECS[spec.name] = spec end
-    end
+    for _, spec in ipairs(value) do FIXTURE_SPECS[spec.name] = spec end
   elseif phase == "session-open" then
     driver(value.session_id, value.agentic_loop)
   end

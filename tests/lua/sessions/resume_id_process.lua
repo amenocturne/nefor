@@ -36,7 +36,6 @@ local loop = assert(require("libs.agentic-loop").new {
   login_message = "fixture",
   lead_program = { source_dir = lua_root, entry = "unused.mag" },
 })
-loop.install()
 runtime.spawn(loop)
 
 local context_requests = 0

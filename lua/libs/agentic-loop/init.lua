@@ -2126,7 +2126,6 @@ local function new(opts, test_hooks)
 
 
   -- Lifecycle is consumed at the same position as ordinary intake.
-  function M.install() end
 
   M.name        = "agentic-loop"
   M.receive_msg = receive_msg

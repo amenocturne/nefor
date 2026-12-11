@@ -2507,7 +2507,6 @@ local function new(opts, test_hooks)
     end
   end
 
-  local function install() end
 
   local function cancel_request(request_id, _err)
     local count = 0
@@ -2553,7 +2552,6 @@ local function new(opts, test_hooks)
     when_terminal_projection_ready = terminal_history.when_ready,
     send_msg    = function(_) end,
 
-    install = install,
     cancel_request = cancel_request,
     reconcile_mag_authority_loss = reconcile_mag_authority_loss,
 
