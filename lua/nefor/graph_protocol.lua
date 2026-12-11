@@ -14,7 +14,6 @@ return {
   kill_all_runs = message_type.new("mag.kill_all_runs"),
   interrupt_run = message_type.new("mag.interrupt_run"),
   steer_run = message_type.new("mag.steer_run"),
-  run_steered = message_type.new("mag.run_steered"),
   resume_actor = message_type.new("mag.resume_actor"),
   deferred_reply = message_type.new("mag.deferred_reply"),
   deferred_reply_received = message_type.new("mag.deferred_reply_received"),

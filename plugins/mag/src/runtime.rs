@@ -128,7 +128,7 @@ const APPLIED_KIND: &str = "mag.applied";
 const KILL_RUN_KIND: &str = "mag.kill_run";
 const KILL_ALL_RUNS_KIND: &str = "mag.kill_all_runs";
 const STEER_RUN_KIND: &str = "mag.steer_run";
-const RUN_STEERED_KIND: &str = "mag.run_steered";
+const RUN_STEER_REJECTED_KIND: &str = "mag.run_steer_rejected";
 const DEFERRED_REPLY_KIND: &str = "mag.deferred_reply";
 const RESUME_ACTOR_KIND: &str = "mag.resume_actor";
 const ACTOR_RESUMED_KIND: &str = "mag.actor_resumed";
@@ -1806,14 +1806,16 @@ async fn handle_steer_run(
     let accepted = active.contains_key(run_id)
         && !actor_id.is_empty()
         && host.steer_run(run_id, actor_id, &message)?;
-    let mut ack = Map::new();
-    ack.insert("kind".into(), Value::String(RUN_STEERED_KIND.into()));
-    if let Some(id) = in_reply_to {
-        ack.insert("in_reply_to".into(), Value::String(id.to_owned()));
+    if !accepted {
+        let mut rejection = Map::new();
+        rejection.insert("kind".into(), Value::String(RUN_STEER_REJECTED_KIND.into()));
+        if let Some(id) = in_reply_to {
+            rejection.insert("in_reply_to".into(), Value::String(id.to_owned()));
+        }
+        rejection.insert("run_id".into(), Value::String(run_id.to_owned()));
+        send_event(out_tx, rejection).await?;
     }
-    ack.insert("run_id".into(), Value::String(run_id.to_owned()));
-    ack.insert("accepted".into(), Value::Bool(accepted));
-    send_event(out_tx, ack).await
+    Ok(())
 }
 
 async fn handle_resume_actor(
