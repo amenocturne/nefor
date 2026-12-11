@@ -417,7 +417,7 @@ opening markers.
 The readers return detached values or `nil, error` for missing, ambiguous,
 forward, or mismatched references. The terminal reader preserves the result
 type, correlation, and status and also accepts legacy inline results.
-Neither reader emits messages, opens the image or output artifact, or runs
+Neither reader emits messages, opens the image, or runs
 the tool again.
 
 ## Session handover and modification rejection

@@ -2,7 +2,7 @@
 -- model context or is unconsumed input in a run that session resume continues.
 -- Current resume does not restore live MAG runs. The conversation owns the
 -- bounded model settlement; even a prepared feedback batch is not that fact.
--- This record is neither the routed value nor the immutable output artifact.
+-- This record is not the routed value.
 local tool_protocol = require("nefor.tool_protocol")
 local M = {}
 

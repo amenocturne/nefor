@@ -153,7 +153,7 @@ read, overwrite, or run another's source through them.
 
 ```text
 <sessions root>/<session id>/mag/
-  runs/<run id>/<actor>.output        node outputs, written by the runtime
+  runs/<run id>/tool-results/         unused tool results, written by the runtime
   runs/<run id>/<node>/.../<node>/    one workspace per calling node
   lead/                               the lead's workspace (exception, see below)
 ```

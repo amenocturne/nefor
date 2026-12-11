@@ -3258,7 +3258,7 @@ end }}
     );
     std::fs::write(dir.join("resume.stdout.json"), &resumed.stdout).unwrap();
     std::fs::write(dir.join("resume.stderr.log"), &resumed.stderr).unwrap();
-    println!("retained accepted MAG output artifacts: {}", dir.display());
+    println!("retained the accepted MAG run's fixture: {}", dir.display());
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&success(&resumed)).unwrap()["status"],
         "success"
