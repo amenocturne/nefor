@@ -1,7 +1,7 @@
 -- Stage a saved journal for replay without opening its writer until startup is ready.
 local M = {}
 
-function M.stage(opts)
+local function prepare(opts)
   local journal = opts.sessions
   if not opts.saved_id then
     return { open = function()
@@ -22,6 +22,17 @@ function M.stage(opts)
     if release then release() end
     return id
   end, discard = discard }
+end
+
+function M.stage(opts)
+  local journal = prepare(opts)
+  local function open_when_ready(instructions, on_open)
+    local function open()
+      if not opts.stopping() then on_open(journal.open()) end
+    end
+    if instructions then instructions.then_activate(open, journal.discard) else open() end
+  end
+  return { open_when_ready = open_when_ready }
 end
 
 return M

@@ -3,21 +3,12 @@ local M = {}
 
 function M.prepare(opts)
   local startup, sessions, loop = opts.startup, opts.sessions, opts.loop
-  local instruction_startup, cli_startup_failure, cli_process_exit, cli_interrupt
-  -- The instruction scope: which project the skill notices are relative to.
-  -- The session waits for it before it opens.
-  if opts.prepare_instructions then
-    instruction_startup = require("frontend.instruction_startup").install {
-      peer = opts.git_peer, prepare = opts.prepare_instructions,
-      resolve = opts.resolve_instructions,
-      timeout_ms = startup.frontend == "tui" and opts.timeout_ms or nil,
-      failed = function(message)
-        if cli_startup_failure then return cli_startup_failure(message) end
-        io.stderr:write("nefor: " .. message:gsub("%c", " ") .. "\n")
-        io.stderr:flush()
-        opts.shutdown.stop(1)
-      end,
-    }
+  local cli_startup_failure, cli_process_exit, cli_interrupt
+  local function fail_startup(message)
+    if cli_startup_failure then return cli_startup_failure(message) end
+    io.stderr:write("nefor: " .. message:gsub("%c", " ") .. "\n")
+    io.stderr:flush()
+    opts.shutdown.stop(1)
   end
 
   -- The headless CLI submits its one prompt once every process it needs is
@@ -30,7 +21,7 @@ function M.prepare(opts)
       is_ready = loop.is_ready,
       fail_request = loop.fail_request,
       interrupt_request = loop.interrupt_request,
-      prompt = startup.prompt, format = startup.format, shutdown = opts.shutdown.stop,
+      prompt = opts.prompt, format = startup.format, shutdown = opts.shutdown.stop,
       readiness = {
         required_plugins = opts.required_plugins,
         required_provider = opts.selected_provider,
@@ -38,7 +29,7 @@ function M.prepare(opts)
         tool_gate = opts.tool_gate,
         tool_sources = opts.tool_readiness.tool_sources,
         timeout_ms = opts.timeout_ms,
-        before_timeout = instruction_startup and instruction_startup.timeout,
+        before_timeout = opts.instructions and opts.instructions.timeout,
       },
     }
     if cli_err then return nil, cli_err end
@@ -57,7 +48,7 @@ function M.prepare(opts)
     }
   end
   local frontend
-  if opts.tui_channel then
+  if startup.frontend == "tui" then
     -- What the screen shows while the session opens: a new session or the
     -- one being resumed, when the nefor program asked for one.
     local opening = (startup.session_id or opts.replacement_request_id) and {
@@ -67,7 +58,7 @@ function M.prepare(opts)
     frontend = require("frontend.example_agent").new {
       model = require("frontend.model").new(opts.preferences, opening),
       open_link = require("runtime.open-link"),
-      channel = opts.tui_channel, sessions = sessions,
+      channel = opts.channel, sessions = sessions,
       provider_peers = opts.provider_peers, tool_gate = opts.tool_gate, inspector = opts.inspector,
       validate_import = opts.validate_import,
       when_terminal_projection_ready = opts.when_terminal_projection_ready,
@@ -78,13 +69,14 @@ function M.prepare(opts)
       shutdown = opts.shutdown.stop,
     }
   end
-  return { request_id = request_id, frontend = frontend, instructions = instruction_startup,
-    cli_process_exit = cli_process_exit }
+  return { request_id = request_id, frontend = frontend, fail_startup = fail_startup,
+    cli_process_exit = cli_process_exit, fail_open = opts.fail_open, is_replacement = opts.replacement_request_id ~= nil,
+    prompt = opts.prompt }
 end
 
 -- An initial TUI prompt uses the same input as typed text, unless the lead
 -- must queue it behind a replay. The CLI submits independently once ready.
-function M.submit_initial_prompt(text, loop, resuming)
+local function submit_initial_prompt(text, loop, resuming)
   local envelope = require("core.envelope")
   local submission_id = "request-" .. envelope.uuid_lite()
   if resuming then
@@ -94,6 +86,20 @@ function M.submit_initial_prompt(text, loop, resuming)
       text = text, submission_id = submission_id,
     })
   end
+end
+
+function M.begin(opening, session_id, args, startup, loop)
+  local resuming = startup.session_id ~= nil
+  if opening.frontend and not session_id and not resuming and not opening.is_replacement then
+    return opening.fail_open("Could not open a new session")
+  end
+  if session_id and opening.frontend then
+    require("core.envelope").emit_as("nefor-tui", nil, require("nefor.chat_protocol").surface_ready {})
+  end
+  local first_prompt = session_id and opening.frontend and opening.prompt
+  if resuming and first_prompt then submit_initial_prompt(first_prompt, loop, true) end
+  args.apply_mode(startup, loop)
+  if not resuming and first_prompt then submit_initial_prompt(first_prompt, loop, false) end
 end
 
 return M

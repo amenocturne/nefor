@@ -61,163 +61,6 @@ local function stop_startup(err, status)
   nefor.engine.exit(status or 2)
 end
 
--- ============================================================================
--- Choose the agent
--- ============================================================================
-
-local function env_value(name)
-  local value = os.getenv(name)
-  if value ~= "" then return value end
-end
-
-local limits = dofile(EXAMPLE_ROOT .. "/config/limits.lua")
-
-local settings = {
-  -- Where packages come from (config/packages.lua). A package named here is
-  -- used from that local directory as it is, instead of its pinned remote.
-  package_checkouts = {
-    nefor = env_value("NEFOR_DEV_DIR"),
-    -- Test/dev-only: offline tests reuse Cargo's checkout of the pinned MAG dependency.
-    mag = env_value("NEFOR_TEST_MAG_DIR"),
-  },
-  startup_timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or limits.startup_timeout_ms,
-  -- Where session journals are saved.
-  sessions_root = env_value("NEFOR_SESSIONS_DIR") or (nefor.fs.data_root() .. "/sessions"),
-  -- Where the skill tools look for skills; config/local.lua can replace the
-  -- list. Relative folders are looked up in each project the agent works in.
-  skills_folders = { ".claude/skills", ".codex/skills", ".nefor/skills" },
-  -- The mock provider's behaviour script. Relative paths resolve against this
-  -- folder; a test can name its own scenario.
-  mock_script = os.getenv("NEFOR_MOCK_PROVIDER_SCRIPT") or "mock-provider/init.lua",
-  -- What every agent's model runs with besides the person's choice of
-  -- provider, model and effort. The example's providers do no automatic
-  -- compaction.
-  compaction_policy = { kind = "Disabled" },
-  -- The lead graph, and what the lead says when the ChatGPT provider needs a
-  -- sign-in.
-  lead_entry = "agentic-loop/lead.mag",
-  login_message = "Sign in to the ChatGPT provider before retrying this request.",
-}
-
--- How the OpenAI-compatible providers retry a request that failed in transit.
-local transport_retry = {
-  max_attempts = 8,
-  max_rounds = 6,
-  backoff_multiplier = 2,
-  initial_delay_ms = 500,
-  max_delay_ms = 30000,
-  round_cooldown_ms = 60000,
-  jitter_bps = 1000,
-  response_headers_timeout_ms = 120000,
-}
-
--- Providers. Mock is always there; each live provider starts only when it is
--- the default, enabled in config/local.lua, or enabled by its environment
--- variable. `kind` selects the binary and the message translator.
-local function configured_providers(cfg, usage_ids)
-  local function enabled(name, env_name)
-    local v = os.getenv(env_name)
-    return cfg.default_provider == name or cfg.local_options[name]
-      or v == "1" or v == "true" or v == "TRUE" or v == "yes" or v == "YES"
-  end
-  -- The status line follows both paid providers' usage.
-  local function statusline_subscription()
-    return { subscription_id = "example-statusline", usage_ids = { usage_ids.chatgpt, usage_ids.openrouter } }
-  end
-
-  local providers = {
-    { kind = "mock", name = "mock-plugin", mock_script = settings.mock_script },
-  }
-
-  if enabled("chatgpt", "NEFOR_ENABLE_CHATGPT") then
-    providers[#providers + 1] = {
-      kind = "chatgpt",
-      name = "chatgpt",
-      usage = {
-        subscribe = statusline_subscription(),
-        exposures = {
-          { usage_id = usage_ids.chatgpt, initial = { kind = "unknown" } },
-        },
-        -- The plan's rate-limit windows, read from the provider's account.
-        subscription = {
-          usage_id = usage_ids.chatgpt,
-          request_kind = "chatgpt.usage.requested",
-          updated_kind = "chatgpt.usage.updated",
-          error_kind = "chatgpt.usage.error",
-          extract = require("chatgpt-provider").usage_reading,
-        },
-      },
-    }
-  end
-
-  if enabled("openrouter", "NEFOR_ENABLE_OPENROUTER") then
-    providers[#providers + 1] = {
-      kind = "openai",
-      transport_retry = transport_retry,
-      name = "openrouter",
-      base_url = "https://openrouter.ai/api",
-      -- The provider reads OPENAI_PROVIDER_API_KEY; set it to the OpenRouter
-      -- key when this instance is enabled.
-      request_additions = { usage = { include = true } }, -- OpenRouter cost opt-in
-      usage = {
-        subscribe = statusline_subscription(),
-        exposures = {
-          { usage_id = usage_ids.openrouter, initial = { kind = "unknown" } },
-        },
-        -- The session's total cost, added up from each reply.
-        contributions = {
-          {
-            usage_id = usage_ids.openrouter,
-            extension = "cost",
-            byok_extension = "is_byok",
-            currency = "USD",
-            event_kind = "openrouter.usage.cost_contribution.recorded",
-          },
-        },
-      },
-    }
-  end
-
-  if enabled("ollama", "NEFOR_ENABLE_OLLAMA") then
-    providers[#providers + 1] = {
-      kind         = "openai",
-      transport_retry = transport_retry,
-      name         = "ollama",
-      static_token = "ollama-local",
-      base_url     = "http://localhost:11434",
-    }
-  end
-  return providers
-end
-
--- Approval choices for commands, file writes and Git worktrees. What each
--- choice means under the current permission mode is the gate's call.
-local approval_settings = {
-  -- Commands no classifier is asked about; none here.
-  command_fastpaths = {},
-  -- Writes are allowed in the working directory and in these folders,
-  -- compared after resolving links (runtime/write-folders.lua).
-  additional_write_folders = {},
-  -- Both worktree operations ask the person, in modes that ask.
-  worktree = {
-    decide_create = { "unsure", "it creates a Git worktree and a branch" },
-    decide_open = { "unsure", "it opens a Git worktree outside the session" },
-  },
-  -- A command is judged in the folder its action names as `cwd`.
-  command_context = { folders = { { from = "cwd", arg = "cwd" } } },
-}
-
--- The names the actors share. Tool sources register with the gate, MAG and
--- the providers send tool calls to it; basic-tools is the file source the
--- gate and MAG route file calls to; actions carries out workflow actions.
-local TOOL_GATE = "tool-gate"
-local FILE_SOURCE = "basic-tools"
-local ACTIONS = "actions"
-
--- ============================================================================
--- Load dependencies
--- ============================================================================
-
 -- The nefor program passes its private channel first, before the run argv.
 local private_channel
 if argv[1] == "--channel" then
@@ -230,11 +73,26 @@ end
 -- Package preparation is a one-shot launch that installs packages and exits.
 local prepare_packages = #argv == 1 and argv[1] == "--prepare-packages"
 
+-- ============================================================================
+-- Load dependencies
+-- ============================================================================
+
 local compatible_engine = "0.4.0"
 if nefor.engine.release_version ~= compatible_engine then
   return stop_startup { code = "engine_version", message = ("This example needs engine %s; running %s. Build and run the example from this checkout.")
     :format(compatible_engine, nefor.engine.version()) }
 end
+
+local function env_value(name)
+  local value = os.getenv(name)
+  if value ~= "" then return value end
+end
+
+local settings = {
+  -- NEFOR_DEV_DIR uses a local nefor checkout instead of the remote pinned in
+  -- config/packages.lua. Other packages stay pinned.
+  package_checkouts = { nefor = env_value("NEFOR_DEV_DIR"), mag = env_value("NEFOR_TEST_MAG_DIR") },
+}
 
 -- Let the package manager install the libraries and the command classifier
 -- rather than asking everyone who tries the example to find matching copies.
@@ -260,11 +118,86 @@ if startup.frontend == "tui" then
   end
 end
 
+local limits = dofile(EXAMPLE_ROOT .. "/config/limits.lua")
+settings.startup_timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or limits.startup_timeout_ms
+-- Where session journals are saved.
+settings.sessions_root = env_value("NEFOR_SESSIONS_DIR") or (nefor.fs.data_root() .. "/sessions")
+-- config/local.lua can replace this list. Relative folders are looked up in
+-- each project the agent works in.
+settings.skills_folders = { ".claude/skills", ".codex/skills", ".nefor/skills" }
+settings.lead_entry = "agentic-loop/lead.mag"
+
+-- ============================================================================
+-- Choose models and providers
+-- ============================================================================
+
+-- Relative mock-script paths resolve against this example's folder.
+local mock_script = os.getenv("NEFOR_MOCK_PROVIDER_SCRIPT") or "mock-provider/init.lua"
+
 -- The stock defaults, overridden by config/local.lua and the environment.
 local defaults = require("config.defaults")
 local cfg, config_err = require("runtime.preferences").resolve(defaults)
 if config_err then return stop_startup(config_err, 1) end
-local provider_settings = configured_providers(cfg, defaults.usage_ids)
+-- The example's providers do no automatic compaction.
+settings.compaction_policy = { kind = "Disabled" }
+settings.login_message = "Sign in to the ChatGPT provider before retrying this request."
+
+-- How the OpenAI-compatible providers retry a request that failed in transit.
+local transport_retry = {
+  max_attempts = 8,
+  max_rounds = 6,
+  backoff_multiplier = 2,
+  initial_delay_ms = 500,
+  max_delay_ms = 30000,
+  round_cooldown_ms = 60000,
+  jitter_bps = 1000,
+  response_headers_timeout_ms = 120000,
+}
+
+-- Mock is always there; each live provider starts only when it is the default,
+-- enabled in config/local.lua, or enabled by its environment variable.
+local function provider_enabled(name, env_name)
+  local v = os.getenv(env_name)
+  return cfg.default_provider == name or cfg.local_options[name]
+    or v == "1" or v == "true" or v == "TRUE" or v == "yes" or v == "YES"
+end
+
+local provider_usage = require("runtime.provider-usage")
+local provider_settings = {
+  {
+    kind = "mock",
+    name = "mock-plugin",
+    mock_script = mock_script,
+  },
+}
+if provider_enabled("chatgpt", "NEFOR_ENABLE_CHATGPT") then
+  provider_settings[#provider_settings + 1] = {
+    kind = "chatgpt",
+    name = "chatgpt",
+    usage = provider_usage.chatgpt(defaults.usage_ids),
+  }
+end
+if provider_enabled("openrouter", "NEFOR_ENABLE_OPENROUTER") then
+  local accounting = provider_usage.openrouter(defaults.usage_ids)
+  provider_settings[#provider_settings + 1] = {
+    kind = "openai",
+    name = "openrouter",
+    -- Set OPENAI_PROVIDER_API_KEY to the OpenRouter key for this instance.
+    base_url = "https://openrouter.ai/api",
+    transport_retry = transport_retry,
+    request_additions = accounting.request_additions,
+    usage = accounting.usage,
+  }
+end
+if provider_enabled("ollama", "NEFOR_ENABLE_OLLAMA") then
+  provider_settings[#provider_settings + 1] = {
+    kind = "openai",
+    name = "ollama",
+    static_token = "ollama-local",
+    base_url = "http://localhost:11434",
+    transport_retry = transport_retry,
+  }
+end
 for _, provider in ipairs(cfg.extra_providers or {}) do provider_settings[#provider_settings + 1] = provider end
 
 -- What each provider kind runs: its binary, and the translator between its
@@ -293,6 +226,30 @@ for _, p in ipairs(provider_settings) do
 end
 local executables, executables_err = packages.executables(required)
 if executables_err then return stop_startup(executables_err) end
+
+-- Approval choices for commands, file writes and Git worktrees. What each
+-- choice means under the current permission mode is the gate's call.
+local approval_settings = {
+  -- Commands no classifier is asked about; none here.
+  command_fastpaths = {},
+  -- Writes are allowed in the working directory and in these folders,
+  -- compared after resolving links (runtime/write-folders.lua).
+  additional_write_folders = {},
+  -- Both worktree operations ask the person, in modes that ask.
+  worktree = {
+    decide_create = { "unsure", "it creates a Git worktree and a branch" },
+    decide_open = { "unsure", "it opens a Git worktree outside the session" },
+  },
+  -- A command is judged in the folder its action names as `cwd`.
+  command_context = { folders = { { from = "cwd", arg = "cwd" } } },
+}
+
+-- The names the actors share. Tool sources register with the gate, MAG and
+-- the providers send tool calls to it; basic-tools is the file source the
+-- gate and MAG route file calls to; actions carries out workflow actions.
+local TOOL_GATE = "tool-gate"
+local FILE_SOURCE = "basic-tools"
+local ACTIONS = "actions"
 
 -- ============================================================================
 -- Build the actors
@@ -362,7 +319,6 @@ local mag_authoring = {
   },
 }
 
-local chat_protocol = require("nefor.chat_protocol")
 local ncp            = require("core.ncp")
 ncp.set_protocol_name("nefor-agent")
 local actor          = require("core.actor")
@@ -689,12 +645,12 @@ _G.dispatch = require("runtime.delivery-route").new {
   conversation_reader = conversation_manager_actor.name, screen = "nefor-tui",
 }
 _G.invoke_from_plugin = function(source, payload) ncp.invoke_from_plugin(source, payload) end
-local opening
+local opening, instructions
 _G.on_process_observation = require("runtime.process-loss") {
   basic_tools = basic_tools, actions = actions, lead_workflow = lead_workflow,
   providers = provider_specs, gate = gate_spec, tool_gate = TOOL_GATE,
   file_source = FILE_SOURCE, mag = mag.name, shutdown = shutdown,
-  instructions = function() return opening and opening.instructions end,
+  instructions = function() return instructions end,
   cli_process_exit = function() return opening and opening.cli_process_exit end,
 }
 
@@ -706,15 +662,33 @@ local function start_actors()
   end
 end
 
+-- Discover repository instructions before the agent sees its first prompt.
+if prepare_project_skills then
+  instructions = require("frontend.instruction_startup").install {
+    peer = git_worktree_tools.name, prepare = prepare_project_skills,
+    resolve = gate_spec.resolve_instruction_scope,
+    timeout_ms = tui_channel and settings.startup_timeout_ms or nil,
+    failed = function(message) opening.fail_startup(message) end,
+  }
+end
+
 local saved_id = startup.session_id
 local frontend_startup = require("frontend.startup")
+-- A terminal can keep drawing across a session switch. A CLI run instead
+-- submits this prompt when the new session and its provider are ready.
 local opening_err
 opening, opening_err = frontend_startup.prepare {
-  startup = startup, channel = private_channel, tui_channel = tui_channel,
+  startup = startup, prompt = startup.prompt, channel = private_channel,
   replacement_request_id = replacement_request_id, resume_id = resume_id,
   preferences = cfg, sessions = sessions, loop = agentic_loop, shutdown = shutdown,
-  git_peer = git_worktree_tools.name, timeout_ms = settings.startup_timeout_ms,
-  prepare_instructions = prepare_project_skills, resolve_instructions = gate_spec.resolve_instruction_scope,
+  instructions = instructions, timeout_ms = settings.startup_timeout_ms,
+  fail_open = function(message)
+    if instructions then
+      io.stderr:write("nefor: " .. message .. "\n")
+      return shutdown.stop(1)
+    end
+    return stop_startup({ code = "private_session_open_failed", message = message }, 1)
+  end,
   required_plugins = { mag.name, TOOL_GATE, git_worktree_tools.name, FILE_SOURCE },
   selected_provider = selected_provider, tool_readiness = tool_readiness,
   tool_gate = TOOL_GATE, provider_peers = provider_peers, inspector = inspector_transport,
@@ -734,25 +708,13 @@ local journal = require("runtime.session-opening").stage {
   sessions = sessions, saved_id = saved_id, resume_id = resume_id, request_id = opening.request_id,
   validate = conversation_manager.validate_import,
   prepare_screen = opening.frontend and opening.frontend.prepare_import,
+  stopping = shutdown.stopping,
 }
-local function begin_session()
-  if shutdown.stopping() then return end
-  local session_id = journal.open()
-  if tui_channel and not session_id and not resuming and not replacement_request_id then
-    local message = "Could not open a new session"
-    if not opening.instructions then return stop_startup({ code = "private_session_open_failed", message = message }, 1) end
-    io.stderr:write("nefor: " .. message .. "\n")
-    return shutdown.stop(1)
-  end
-
-  -- Give the screen its opening before it accepts input. The headless CLI
-  -- submits its one prompt when the session and its selected provider are ready.
-  if tui_channel and session_id then
-    require("core.envelope").emit_as("nefor-tui", nil, chat_protocol.surface_ready {})
-  end
-  local first_prompt = session_id and tui_channel and startup.prompt
-  if resuming and first_prompt then frontend_startup.submit_initial_prompt(first_prompt, agentic_loop, true) end
-  startup_args.apply_mode(startup, agentic_loop)
-  if not resuming and first_prompt then frontend_startup.submit_initial_prompt(first_prompt, agentic_loop, false) end
+local function submit_first_prompt(session_id)
+  -- The CLI listens for the journal opening; the TUI can also be given a
+  -- first prompt by the wrapper instead of waiting for the person to type.
+  frontend_startup.begin(opening, session_id, startup_args, startup, agentic_loop)
 end
-if opening.instructions then opening.instructions.then_activate(begin_session, journal.discard) else begin_session() end
+journal.open_when_ready(instructions, function(session_id)
+  submit_first_prompt(session_id)
+end)

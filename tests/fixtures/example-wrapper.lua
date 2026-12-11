@@ -91,7 +91,7 @@ local _, opening_fixture_err = run_fixture("session-opening", {
 })
 if opening_fixture_err then return stop_startup(opening_fixture_err) end
 ]])
-after([[  if not resuming and first_prompt then frontend_startup.submit_initial_prompt(first_prompt, agentic_loop, false) end]], [[
+after([[  submit_first_prompt(session_id)]], [[
   if session_id then
     local _, err = run_fixture("session-open", {
       session_id = session_id, module_roots = MAG_MODULE_ROOTS, gate = TOOL_GATE,
