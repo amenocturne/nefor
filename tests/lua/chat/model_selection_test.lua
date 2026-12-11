@@ -1,23 +1,6 @@
 -- Selection laws for the cross-provider model switch. One primitive serves the
 -- picker and every `/model` argument form; acknowledgements are correlated
 -- against the pending pair so a stale ack can never move the surface.
-package.preload["nefor-tui"] = function()
-  local nil_sentinel = {}
-  return {
-    util = {
-      NIL = nil_sentinel,
-      shallow_merge = function(base, patch)
-        local merged = {}
-        for k, v in pairs(base) do merged[k] = v end
-        for k, v in pairs(patch) do
-          if v == nil_sentinel then merged[k] = nil else merged[k] = v end
-        end
-        return merged
-      end,
-    },
-  }
-end
-
 local selection = require("libs.chat.model_selection")
 
 local function eq(actual, expected, message)

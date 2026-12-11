@@ -2905,18 +2905,6 @@ end
 
 -- Stub the TUI host only; use the shared chat controller for the transcript.
 tui = { now_ms = function() return 1000 end }
-package.preload["nefor-tui"] = function()
-  local nil_sentinel = {}
-  return { widget = {}, util = { NIL = nil_sentinel, shallow_merge = function(base, patch)
-    local result = {}
-    for key, value in pairs(base) do result[key] = value end
-    for key, value in pairs(patch) do
-      result[key] = value
-      if value == nil_sentinel then result[key] = nil end
-    end
-    return result
-  end } }
-end
 local chat = require("libs.chat.controller").default_handlers()
 
 -- Show one error if the owner is gone at completion or the delivery receipt

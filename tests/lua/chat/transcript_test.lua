@@ -1,21 +1,4 @@
 tui = { now_ms = function() return 1000 end }
-package.preload["nefor-tui"] = function()
-  local nil_sentinel = {}
-  return {
-    util = {
-      NIL = nil_sentinel,
-      shallow_merge = function(base, patch)
-        local merged = {}
-        for k, v in pairs(base) do merged[k] = v end
-        for k, v in pairs(patch) do
-          if v == nil_sentinel then merged[k] = nil else merged[k] = v end
-        end
-        return merged
-      end,
-    },
-  }
-end
-
 local transcript = require("libs.chat.transcript")
 
 local function eq(actual, expected, message)

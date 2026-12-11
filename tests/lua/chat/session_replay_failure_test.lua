@@ -1,18 +1,4 @@
-tui = {}
-package.preload["nefor-tui"] = function()
-  local sentinel = {}
-  return { widget = {}, util = { NIL = sentinel,
-    shallow_merge = function(base, patch)
-      local result = {}
-      for k, v in pairs(base) do result[k] = v end
-      for k, v in pairs(patch) do
-        if v == sentinel then result[k] = nil else result[k] = v end
-      end
-      return result
-    end,
-    bordered_box = function() end,
-  } }
-end
+tui = { scroll_to = function() end, scroll_into_view = function() end }
 local controller = require("libs.chat.controller")
 local handlers = controller.default_handlers()
 local function apply(kind, body, state) return handlers["sessions." .. kind](body, state) end

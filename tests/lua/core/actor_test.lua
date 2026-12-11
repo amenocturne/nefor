@@ -193,16 +193,6 @@ do
   assert_eq(received[3], "ncp.delivery_failed")
 
   local function identity(value) return value end
-  package.preload["nefor-tui"] = function()
-    return { widget = {}, bordered_box = identity, util = {
-      NIL = {}, shallow_merge = function(base, patch)
-        local result = {}
-        for k, v in pairs(base) do result[k] = v end
-        for k, v in pairs(patch) do result[k] = v end
-        return result
-      end,
-    } }
-  end
   tui = { text = identity, column = identity }
   local body = report.body
   local handlers = require("libs.chat.controller").default_handlers()

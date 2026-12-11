@@ -1,17 +1,3 @@
-package.preload["nefor-tui"] = function()
-  local nil_sentinel = {}
-  local function shallow_merge(left, right)
-    local out = {}
-    for key, value in pairs(left or {}) do out[key] = value end
-    for key, value in pairs(right or {}) do
-      if value == nil_sentinel then out[key] = nil else out[key] = value end
-    end
-    return out
-  end
-  return { util = { shallow_merge = shallow_merge, NIL = nil_sentinel,
-    bordered_box = function() end } }
-end
-
 tui = { now_ms = function() return 0 end }
 
 local manager = require("libs.conversation-manager")
