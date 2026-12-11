@@ -3,55 +3,28 @@ set -euo pipefail
 source "$NEFOR_FLOW_ASSERTIONS"
 repo=$NEFOR_DEV_DIR
 pin=$(git -C "$repo" rev-parse HEAD)
-wrong="${pin%?}0"
-if [[ $wrong == "$pin" ]]; then wrong="${pin%?}1"; fi
-
 fixture=$(mktemp -d "${TMPDIR:?package fixture requires TMPDIR}/package startup.XXXXXX")
-mkdir -p "$fixture/bin" "$fixture/other"
-git -C "$fixture/other" init -q
-git -C "$fixture/other" -c user.name=fixture -c user.email=fixture@localhost commit -qm 'Different checkout' --allow-empty
-other=$(git -C "$fixture/other" rev-parse HEAD)
+mkdir -p "$fixture/bin"
+cp -R "$NEFOR_CONFIG_DIR" "$fixture/installed"
+cp -R "$NEFOR_CONFIG_DIR" "$fixture/mismatch"
+"$repo/tools/stamp-example-packages.sh" "$fixture/installed/config/packages.lua" "$pin"
+sed 's/^local compatible_engine = .*/local compatible_engine = "99.0.0"/' \
+  "$fixture/installed/init.lua" > "$fixture/mismatch/init.lua"
+unset NEFOR_DEV_DIR
 
 prepare() {
   "$NEFOR_FLOW_BIN" run --prepare-packages
 }
-reject() {
-  local status=0
-  prepare > "$fixture/stdout" 2> "$fixture/stderr" || status=$?
-  test "$status" -eq 2 && test ! -s "$fixture/stdout" && test ! -e "$NEFOR_DATA_DIR/package-loader" &&
-    ! grep -Fq 'Installing package loader' "$fixture/stderr"
-}
 
-export NEFOR_DATA_DIR="$fixture/dev-mismatch"
-NEFOR_DEV_DIR="$fixture/other" flow_assert F-startup-05 reject
-flow_assert F-startup-05 grep -Fq "nefor package commit $other. Rebuild the engine from $fixture/other" "$fixture/stderr"
-flow_assert F-startup-05 grep -Fq "$pin" "$fixture/stderr"
+export NEFOR_CONFIG_DIR="$fixture/mismatch" NEFOR_DATA_DIR="$fixture/mismatch-data"
+status=0
+prepare > "$fixture/stdout" 2> "$fixture/stderr" || status=$?
+flow_assert F-startup-05 test "$status" -eq 2
+flow_assert F-startup-05 test ! -s "$fixture/stdout"
+flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/package-loader"
+flow_assert F-startup-05 grep -Eq '^nefor: engine_version: This example needs engine 99\.0\.0; running .+\. Build and run the example from this checkout\.$' "$fixture/stderr"
 
-# A named checkout is used as it is: one that is not a Git checkout stops
-# startup before anything else, and says how to fix it.
-export NEFOR_DATA_DIR="$fixture/missing-checkout"
-NEFOR_DEV_DIR="$fixture/missing" flow_assert F-startup-05 reject
-flow_assert F-startup-05 grep -Fxq "nefor: package_checkout: $fixture/missing is not a Git checkout of nefor ($fixture/missing/.git: not a Git directory or link). Point NEFOR_DEV_DIR at a nefor checkout, or unset it to use the pinned package." "$fixture/stderr"
-
-# Missing and abbreviated stamps must give rebuild guidance. Override only the
-# engine's version binding.
-export NEFOR_DATA_DIR="$fixture/unstamped-data"
-for version in 0.0.0 0.0.0-1-gabcdef; do
-  NEFOR_FLOW_ENGINE_VERSION="$version" NEFOR_DEV_DIR="$fixture/other" flow_assert F-startup-05 reject
-  flow_assert F-startup-05 grep -Fxq "nefor: engine_commit_missing: Engine $version has no exact build commit. Rebuild the engine from the Git checkout at $fixture/other to stamp its commit." "$fixture/stderr"
-done
-
-cp -R "$NEFOR_CONFIG_DIR" "$fixture/installed"
-cp -R "$NEFOR_CONFIG_DIR" "$fixture/mismatch"
-"$repo/tools/stamp-example-packages.sh" "$fixture/installed/config/packages.lua" "$pin"
-"$repo/tools/stamp-example-packages.sh" "$fixture/mismatch/config/packages.lua" "$wrong"
-unset NEFOR_DEV_DIR
-export NEFOR_DATA_DIR="$fixture/installed-mismatch" NEFOR_CONFIG_DIR="$fixture/mismatch"
-flow_assert F-startup-05 reject
-flow_assert F-startup-05 grep -Fq "nefor package commit $wrong. Install the matching engine and example agent together." "$fixture/stderr"
-flow_assert F-startup-05 grep -Fq "$pin" "$fixture/stderr"
-
-export NEFOR_DATA_DIR="$fixture/clone-failure" NEFOR_CONFIG_DIR="$fixture/installed"
+export NEFOR_DATA_DIR="$fixture/clone-failure" NEFOR_CONFIG_DIR="$fixture/installed" NEFOR_CONFIG_DIR="$fixture/installed"
 status=0
 GIT_CONFIG_KEY_0="url.$fixture/missing.insteadOf" prepare > "$fixture/stdout" 2> "$fixture/stderr" || status=$?
 flow_assert F-startup-05 test "$status" -eq 2

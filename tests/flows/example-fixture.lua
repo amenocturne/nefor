@@ -70,9 +70,6 @@ return function(phase, value)
   if phase == "package-checkouts" then
     -- Install da from the flow's local directory, not its pinned release.
     value.da = assert(os.getenv("NEFOR_FLOW_LOCAL_DA"))
-    -- A disposable checkout or a missing stamp: report this engine version.
-    local version = os.getenv("NEFOR_FLOW_ENGINE_VERSION")
-    if version then nefor.engine.version = function() return version end end
   elseif phase == "composition-start" then
     if id == "F-busy-and-cancel/automatic-compaction" then compaction_translator() end
     if os.getenv("NEFOR_FLOW_DROP_PROVIDER_SELECTION") == "1" then drop_provider_selection() end

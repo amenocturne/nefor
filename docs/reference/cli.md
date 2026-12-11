@@ -98,3 +98,5 @@ already ends in `-g<full commit>` or is the exact full hash. Builds without a
 full revision use the existing version label.
 In Lua, `nefor.engine.version()` returns the same full version without the
 `nefor ` prefix; `nefor.version` is the version label alone.
+`nefor.engine.release_version` is the workspace release version without build
+metadata, for configs that declare engine compatibility.

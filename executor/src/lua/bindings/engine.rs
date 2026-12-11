@@ -165,6 +165,7 @@ pub(crate) fn install_local_engine(
     super::exec::install_exec(lua, engine)?;
     let version = lua.create_function(|_, _: ()| Ok(nefor_launch::version::FULL_VERSION))?;
     engine.set("version", version)?;
+    engine.set("release_version", env!("CARGO_PKG_VERSION"))?;
     engine.set(
         "executable",
         lua.create_function(move |_, _: ()| match engine_executable() {

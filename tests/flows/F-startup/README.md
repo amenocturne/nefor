@@ -4,8 +4,7 @@
   config, local model precedence, help, invalid mode, and both headless
   safe-mode outcomes. The CLI overhaul will replace `12`–`13` with an earlier
   safe-mode refusal.
-- `F-startup/dev-loader`: a CLI turn from a disposable, unpublished checkout
-  with only the engine version binding set to its commit. The runner stages
+- `F-startup/dev-loader`: a CLI turn from a disposable local source tree without Git metadata. The runner stages
   `da` separately; startup has no URL rewrite and allows read-only Git
   queries but no clone. The scenario also checks diagnostics for a missing or invalid
   loader and missing runtime paths.
@@ -32,8 +31,8 @@ startup runs with disposable HOME and XDG roots and with Cargo, rustc and
 rustup replaced by failing tripwires.
 
 The trial makes two disposable copies of the packaged example agent and changes only
-the stamped pin in the mismatch copy. Expect that copy to exit 2 with both
-commits and install guidance before Git runs. The matching copy must clone the
+the declared engine version in the mismatch copy. Expect that copy to exit 2
+with the required and running versions before Git runs. The matching copy must clone the
 pinned loader and Lua sources, install the pinned `da`, and complete a mock CLI
 turn with the shipped processes and no Rust toolchain calls. Artifacts and logs
 remain under `tmp/`.

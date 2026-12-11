@@ -44,16 +44,8 @@ engine="$bundle/bin/nefor"
 test -x "$engine"
 cp -R "$bundle/share/nefor/examples/nefor-agent" "$trial/match"
 cp -R "$trial/match" "$trial/mismatch"
-marker="local nefor_commit = \"$pin\" -- installed nefor commit"
-packages="$trial/mismatch/config/packages.lua"
-if [[ $(grep -Fxc "$marker" "$packages") != 1 ]]; then
-  echo "Missing or duplicate bundled example agent commit marker in $packages" >&2
-  exit 1
-fi
-wrong="${pin%?}0"
-if [[ $wrong == "$pin" ]]; then wrong="${pin%?}1"; fi
-sed "s/^$marker\$/local nefor_commit = \"$wrong\" -- installed nefor commit/" "$packages" > "$packages.changed"
-mv "$packages.changed" "$packages"
+sed 's/^local compatible_engine = .*/local compatible_engine = "99.0.0"/' \
+  "$trial/match/init.lua" > "$trial/mismatch/init.lua"
 
 # The producer above may use Cargo; startup below cannot. Keep a tripwire
 # even on hosts where the system tool directories contain the Rust toolchain.
@@ -90,8 +82,7 @@ start mismatch 30s || status=$?
 test "$status" -eq 2
 test ! -e "$trial/mismatch-data/package-loader"
 test ! -s "$trial/mismatch-git.log"
-grep -F 'nefor: engine_and_package_differ:' "$trial/mismatch.err" | grep -F "$pin" | \
-  grep -F "nefor package commit $wrong. Install the matching engine and example agent together."
+grep -F 'nefor: engine_version: This example needs engine 99.0.0; running ' "$trial/mismatch.err"
 
 start match 3m
 grep -Fq '**MOCK PROVIDER**' "$trial/match.out"

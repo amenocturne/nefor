@@ -258,9 +258,12 @@ local prepare_packages = #argv == 1 and argv[1] == "--prepare-packages"
 
 local package_checkouts, checkouts_err = fixture("package-checkouts", settings.package_checkouts)
 if checkouts_err then return stop_startup(checkouts_err) end
--- Check that the engine was built from the nefor package's commit (if not,
--- startup stops and says what to rebuild or reinstall), install what is
--- missing, and load the packages (runtime/bootstrap.lua).
+local compatible_engine = "0.4.0"
+if nefor.engine.release_version ~= compatible_engine then
+  return stop_startup { code = "engine_version", message = ("This example needs engine %s; running %s. Build and run the example from this checkout.")
+    :format(compatible_engine, nefor.engine.version()) }
+end
+
 local packages, package_err = dofile(EXAMPLE_ROOT .. "/runtime/bootstrap.lua")(EXAMPLE_ROOT,
   package_checkouts, prepare_packages)
 if package_err then return stop_startup(package_err) end

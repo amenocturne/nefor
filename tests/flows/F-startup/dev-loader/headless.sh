@@ -2,9 +2,8 @@
 set -euo pipefail
 source "$NEFOR_FLOW_ASSERTIONS"
 
-# The flow runner stages da separately. Do not redirect Nefor's URL. The config
-# reads the checkout's HEAD from Git's files, so only the read-only Git-root
-# query may run during startup; record any other attempt.
+# The flow runner stages da separately. The config
+# uses the local sources directly, without a Git checkout or a clone.
 unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
 export GIT_ALLOW_PROTOCOL=
 real_git=$(command -v git)
@@ -12,14 +11,6 @@ repo=$NEFOR_DEV_DIR
 checkout="$PWD/local-checkout"
 mkdir -p "$checkout" "$PWD/bin"
 git -C "$repo" archive HEAD lua mag plugins package-loader | tar -xf - -C "$checkout"
-git -C "$checkout" init -q
-git -C "$checkout" add .
-git -C "$checkout" -c user.name=fixture -c user.email=fixture@localhost commit -qm 'Local-only Nefor fixture'
-pin=$(git -C "$checkout" rev-parse HEAD)
-
-# The disposable commit was never sent anywhere. Match the already built
-# engine to it at the version binding, leaving the real HEAD check intact.
-export NEFOR_FLOW_ENGINE_VERSION="$pin"
 export NEFOR_DEV_DIR="$checkout"
 export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_DIR/../provider.lua"
 export REAL_GIT="$real_git" GIT_CALLS="$PWD/git.calls" UNEXPECTED_GIT="$PWD/git.unexpected" PATH="$PWD/bin:$PATH"
@@ -42,14 +33,6 @@ flow_assert F-startup-05 start > answer.json 2> startup.err
 flow_assert F-startup-05 jq -e '.answer == "Startup turn answered."' answer.json
 flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/package-loader"
 flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/packages/nefor"
-# The commit the config compares is the checkout's own HEAD: an engine built
-# at another commit is told the checkout's commit, read without running git.
-wrong="${pin%?}0"
-if [[ $wrong == "$pin" ]]; then wrong="${pin%?}1"; fi
-status=0
-NEFOR_FLOW_ENGINE_VERSION="$wrong" start > mismatch.json 2> mismatch.err || status=$?
-flow_assert F-startup-05 test "$status" -ne 0
-flow_assert F-startup-05 grep -Fxq "nefor: engine_and_package_differ: Engine $wrong; nefor package commit $pin. Rebuild the engine from $checkout." mismatch.err
 flow_assert F-startup-05 test ! -e "$UNEXPECTED_GIT"
 
 reject() {

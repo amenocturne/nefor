@@ -1,46 +1,14 @@
 -- Startup that runs before any library can be required, as one call:
---   1. check that the engine was built from the nefor package's commit;
---   2. install what config/packages.lua declares and is missing;
---   3. stop there for `--prepare-packages`; otherwise make the nefor
+--   1. install what config/packages.lua declares and is missing;
+--   2. stop there for `--prepare-packages`; otherwise make the nefor
 --      package's Lua libraries requirable;
---   4. hand back the packages and a way to find nefor's native binaries.
+--   3. hand back the packages and a way to find nefor's native binaries.
 -- It returns `packages, err`; init.lua decides what an error means.
 --
 -- The package manager is bootstrapped the way lazy.nvim is: from a local
 -- nefor checkout when one is named, otherwise cloned at the pinned commit into
 -- nefor's data directory if it is missing.
 local host
-
--- The engine and the nefor package run at the same commit: the pinned one,
--- or a local checkout's own.
-local function check_engine_commit(specs)
-  local commit, advice
-  local checkout = specs.nefor.path
-  if checkout then
-    local head, head_err = host.head(checkout)
-    if not head then
-      return { code = "package_checkout", message = ("%s is not a Git checkout of nefor (%s). "
-        .. "Point NEFOR_DEV_DIR at a nefor checkout, or unset it to use the pinned package."):format(checkout, head_err) }
-    end
-    commit, advice = head, "Rebuild the engine from " .. checkout .. "."
-  else
-    commit, advice = specs.nefor.pin.value, "Install the matching engine and example agent together."
-    if not commit then
-      return { code = "package_pin_missing", message = "Set NEFOR_DEV_DIR to the checkout or install a stamped example." }
-    end
-  end
-  local version = nefor.engine.version()
-  local built_at = version:match("%-g(%x+)$") or version:match("^(%x+)$")
-  if not built_at or (#built_at ~= 40 and #built_at ~= 64) then
-    local detail = checkout and (". Rebuild the engine from the Git checkout at " .. checkout .. " to stamp its commit.")
-      or ("; nefor package commit " .. commit .. ". Install a commit-stamped engine and its matching example agent together.")
-    return { code = "engine_commit_missing", message = "Engine " .. version .. " has no exact build commit" .. detail }
-  end
-  if built_at ~= commit then
-    return { code = "engine_and_package_differ",
-      message = ("Engine %s; nefor package commit %s. %s"):format(version, commit, advice) }
-  end
-end
 
 -- Install what is missing and load the packages. Every launch installs a
 -- missing package with git and its build step, and stops with their output
@@ -112,8 +80,6 @@ end
 return function(root, checkouts, prepare_only)
   host = dofile(root .. "/runtime/package-host.lua")
   local specs = dofile(root .. "/config/packages.lua")(checkouts)
-  local commit_err = check_engine_commit(specs)
-  if commit_err then return nil, commit_err end
   local packages, err = install(specs)
   if err then return nil, err end
   if prepare_only then return { prepared = true } end
