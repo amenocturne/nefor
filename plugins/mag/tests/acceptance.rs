@@ -2210,6 +2210,9 @@ async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader, c
                     _ => panic!("unexpected provider request: {body:?}"),
                 }
             }
+            "mag.actor_resumed" | "mag.host.admitted" | "mag.host.rejected" => {
+                panic!("routed options must not produce a control-plane receipt: {body:?}")
+            }
             "mag.arrival" if body["from"] == "model" && body["wire"] == "nefor.options.Applied" => {
                 assert_eq!(body["value"]["value"]["model"], "new-model");
                 assert_eq!(requests, 1, "selection must not generate");

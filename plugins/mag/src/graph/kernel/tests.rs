@@ -134,11 +134,6 @@ impl WorkRun for FakeWork {
         self.world.consumed.borrow_mut().push(consumed.clone());
     }
 
-    fn steer(&mut self, id: &str, message: &Value, _: &mut Vec<Answer>) -> bool {
-        self.record(&format!("steer:{id}:{message}"));
-        true
-    }
-
     fn interrupt(&mut self, failure: &str, answers: &mut Vec<Answer>) -> u64 {
         let requests = std::mem::take(&mut self.state.requests);
         for (id, (actor, firing_id, _)) in &requests {
@@ -1229,10 +1224,7 @@ fn an_admitted_deferred_reply_enters_its_input_node_and_is_receipted() {
         Some("run-D")
     );
     let events = h.drain();
-    let receipt = by_kind(&events, "mag.deferred_reply_received")[0];
-    assert_eq!(receipt["id"], "reply-1");
-    assert_eq!(receipt["accepted"], true);
-    assert_eq!(receipt["run_id"], "run-D");
+    assert!(by_kind(&events, "mag.deferred_reply_received").is_empty());
     assert_eq!(by_kind(&events, "mag.run_complete").len(), 1);
     assert_eq!(
         by_kind(&events, "mag.arrival")[0]["value"]["value"],
@@ -1324,15 +1316,6 @@ fn host_facing_calls_find_their_run() {
             .as_deref(),
         Some("run-A")
     );
-    assert!(h
-        .kernel
-        .steer_run("run-A", "agent", &json!("left"))
-        .unwrap());
-    assert!(!h
-        .kernel
-        .steer_run("ghost", "agent", &json!("left"))
-        .unwrap());
-
     let claim = Map::from_iter([("run_id".to_owned(), json!("run-A"))]);
     assert_eq!(
         h.kernel

@@ -207,7 +207,6 @@ local function new(opts, test_hooks)
     -- exact run_id. Timeout emits the unchanged async acknowledgment;
     -- terminal settlement claims the same slot for sync delivery.
     completion_grace_waiters = {},
-    deferred_receipts = {},
 
     -- Exact-run synchronous terminate calls, keyed by run_id. Each entry owns
     -- its firing and defensive timeout until canonical terminal settlement.
@@ -871,7 +870,9 @@ local function new(opts, test_hooks)
         or type(owner.actor_id) ~= "string" then
       return false
     end
+    run.owner_delivery_id = run.run_id
     emit_as(SOURCE_NAME, "mag", graph_protocol.resume_actor {
+      id = run.owner_delivery_id,
       run_id = owner.run_id,
       actor_id = owner.actor_id,
       conversation_id = owner.conversation_id,
@@ -918,12 +919,8 @@ local function new(opts, test_hooks)
     local terminal_ms = monotonic_now_ms() or 0
     run.active_at_terminal = run_projection.active_groups(run, run.nodes)
 
-    -- A parent terminal settles admitted completions, but cannot stand in for
-    -- a typed delivery receipt still in flight.
-    for _, child_run in ipairs(run.owner_delivery_from or {}) do
-      if not child_run.deferred_call_id or child_run.deferred_accepted then
-        settle_request_run(child_run)
-      end
+    for _, child_run in ipairs(run.owner_delivery_from) do
+      settle_request_run(child_run)
     end
     run.owner_delivery_from = {}
 
@@ -1000,7 +997,7 @@ local function new(opts, test_hooks)
         owner = state.active_runs[run.deferred_parent_run_id]
         if owner then
           owner.owner_delivery_from[#owner.owner_delivery_from + 1] = run
-          state.deferred_receipts[run.deferred_call_id] = run
+          run.owner_delivery_id = run.deferred_call_id
           local before, text, after = result_text.deferred_parts(completion)
           local path = completion.content_available and result_file(run, content) or nil
           emit_as(SOURCE_NAME, "mag", graph_protocol.deferred_reply {
@@ -1011,13 +1008,9 @@ local function new(opts, test_hooks)
           return
         end
       end
-      if owner then
-        -- Install the pending receipt before routing; a kernel rejection must
-        -- settle this obligation explicitly rather than leave it on a dead actor.
+      if owner and resume_run_owner(run, completion) then
         owner.owner_delivery_from[#owner.owner_delivery_from + 1] = run
-        run.owner_delivery_acked = false
-      end
-      if not owner or not resume_run_owner(run, completion) then
+      else
         nefor.log.warn("lead-workflow: detached result owner is no longer resumable", {
           run_id = run_id,
           owner_run_id = run.owner_resume and run.owner_resume.run_id,
@@ -1409,7 +1402,6 @@ local function new(opts, test_hooks)
     state.mag_authority_generation = state.mag_authority_generation + 1
     if state.mag_authority_lost then return 0 end
     state.mag_authority_lost = true
-    state.deferred_receipts = {}
     local message = tostring(reason or "MAG execution authority was lost")
     if type(al.mag_authority_lost) == "function" then
       -- Force the request-level unknown outcome before any obligation release can
@@ -2429,27 +2421,13 @@ local function new(opts, test_hooks)
       handle_mag_run_result(body)
       return
     end
-    if kind == graph_protocol.deferred_reply_received.kind then
-      local delivered = state.deferred_receipts[body.id]
-      if not delivered then return end
-      state.deferred_receipts[body.id] = nil
-      if body.accepted ~= true then
-        settle_undeliverable_completion(delivered, "Kernel rejected detached completion delivery")
-      else
-        delivered.deferred_accepted = true
-        if not state.active_runs[delivered.deferred_parent_run_id] then settle_request_run(delivered) end
-      end
-      return
-    end
-    if kind == graph_protocol.actor_resumed.kind then
-      local owner = run_registry:get(body.run_id)
-      for _, delivered in ipairs(owner and owner.owner_delivery_from or {}) do
-        if not delivered.owner_delivery_acked and delivered.owner_resume.actor_id == body.actor_id then
-          -- The kernel serializes resume receipts for each run/actor pair.
-          delivered.owner_delivery_acked = true
-          if body.accepted ~= true then
-            settle_undeliverable_completion(delivered, "Kernel rejected detached completion delivery to its owner")
-          end
+    if kind == graph_protocol.deferred_reply_received.kind or kind == graph_protocol.actor_resumed.kind then
+      local id = kind == graph_protocol.deferred_reply_received.kind and body.id or body.in_reply_to
+      if body.accepted ~= false or type(id) ~= "string" then return end
+      for _, delivered in ipairs(state.completed_runs) do
+        if delivered.owner_delivery_id == id then
+          delivered.owner_delivery_id = nil
+          settle_undeliverable_completion(delivered, "Kernel rejected detached completion delivery")
           break
         end
       end
@@ -2612,7 +2590,6 @@ local function new(opts, test_hooks)
             cancel_completion_grace(run_id)
           end
           state.completion_grace_waiters = {}
-          state.deferred_receipts = {}
           grace_scheduler = nil
           for run_id in pairs(state.termination_waiters) do
             take_termination_waiters(run_id)

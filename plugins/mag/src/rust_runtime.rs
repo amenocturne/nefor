@@ -184,18 +184,6 @@ impl RustRuntime {
             .map_err(graph)
     }
 
-    pub(crate) fn steer_run(
-        &self,
-        run_id: &str,
-        actor_id: &str,
-        message: &Value,
-    ) -> Result<bool, MagError> {
-        self.kernel
-            .borrow_mut()
-            .steer_run(run_id, actor_id, message)
-            .map_err(graph)
-    }
-
     /// Hands a live actor its owner's result as a firing of its own.
     pub(crate) fn resume_actor(
         &self,

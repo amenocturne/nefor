@@ -21,7 +21,7 @@
 -- run (plain functions, no self):
 --   open(record) -> true | nil, err      fire(id, activation) -> bool
 --   kill(id)                             dropped(token, reason)
---   steer(id, message) -> bool           interrupt(failure) -> settled
+--   interrupt(failure) -> settled
 --   bus_observation(observation) -> bool
 --   bus_response(response) -> claimed, admissions
 --   bus_deferred_reply(reply) -> claimed, admissions
@@ -55,7 +55,6 @@ function M.new_run(meta, callbacks)
   function run.fire(id, activation) return work_run.fire(id, activation) end
   function run.kill(id) work_run.kill(id) end
   function run.dropped(token, reason) host:dropped(token, reason) end
-  function run.steer(id, message) return host:signal(id, "steer", message) end
   function run.interrupt(failure)
     work_run.compaction.interrupt(failure)
     return host:interrupt(failure)

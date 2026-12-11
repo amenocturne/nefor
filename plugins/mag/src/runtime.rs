@@ -88,23 +88,45 @@ async fn handle_host_input(
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
-    let field = |key| body.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let field = |key| {
+        body.get(key)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
     let (Some(run_id), Some(session_id), Some(binding), Some(port), Some(packet), Some(request_id)) = (
-        field("run_id"), field("session_id"), field("host_binding"), field("port"), body.get("packet"), in_reply_to,
+        field("run_id"),
+        field("session_id"),
+        field("host_binding"),
+        field("port"),
+        body.get("packet"),
+        in_reply_to,
     ) else {
-        return send_event(out_tx, error_body(in_reply_to, "mag.host.input requires id, run_id, session_id, host_binding, port and packet")).await;
+        return send_event(
+            out_tx,
+            error_body(
+                in_reply_to,
+                "mag.host.input requires id, run_id, session_id, host_binding, port and packet",
+            ),
+        )
+        .await;
     };
     let outcome = host.host_input(run_id, session_id, binding, port, packet)?;
-    let mut reply = Map::from_iter([
-        ("kind".into(), Value::from("mag.host.admitted")),
-        ("in_reply_to".into(), Value::from(request_id)),
-        ("run_id".into(), Value::from(run_id)),
-        ("ok".into(), Value::Bool(outcome.ok)),
-    ]);
-    if let Some(error) = outcome.error { reply.insert("error".into(), Value::from(error)); }
-    send_event(out_tx, reply).await?;
-    if outcome.ok { settle_run(out_tx, host, active, bridge, run_id).await?; }
-    Ok(())
+    if outcome.ok {
+        return settle_run(out_tx, host, active, bridge, run_id).await;
+    }
+    send_event(
+        out_tx,
+        Map::from_iter([
+            ("kind".into(), Value::from("mag.host.rejected")),
+            ("in_reply_to".into(), Value::from(request_id)),
+            ("run_id".into(), Value::from(run_id)),
+            (
+                "error".into(),
+                Value::from(outcome.error.as_deref().unwrap_or("host input rejected")),
+            ),
+        ]),
+    )
+    .await
 }
 
 /// Apply one graph modification directly to the kernel — the
@@ -127,8 +149,6 @@ const APPLIED_KIND: &str = "mag.applied";
 /// not live is a logged no-op (monotone lifecycles: kill on dead, no-op).
 const KILL_RUN_KIND: &str = "mag.kill_run";
 const KILL_ALL_RUNS_KIND: &str = "mag.kill_all_runs";
-const STEER_RUN_KIND: &str = "mag.steer_run";
-const RUN_STEER_REJECTED_KIND: &str = "mag.run_steer_rejected";
 const DEFERRED_REPLY_KIND: &str = "mag.deferred_reply";
 const RESUME_ACTOR_KIND: &str = "mag.resume_actor";
 const ACTOR_RESUMED_KIND: &str = "mag.actor_resumed";
@@ -812,7 +832,6 @@ async fn handle_event(
         }
         KILL_RUN_KIND => handle_kill_run(out_tx, body, host, active, bridge).await,
         KILL_ALL_RUNS_KIND => handle_kill_all_runs(out_tx, host, active, bridge).await,
-        STEER_RUN_KIND => handle_steer_run(out_tx, body, host, active).await,
         DEFERRED_REPLY_KIND => {
             if body.get("id").and_then(Value::as_str).is_none() {
                 return Ok(());
@@ -1793,31 +1812,6 @@ async fn handle_kill_all_runs(
     Ok(())
 }
 
-async fn handle_steer_run(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    body: &Map<String, Value>,
-    host: &RustRuntime,
-    active: &ActiveExecutes,
-) -> Result<(), MagError> {
-    let in_reply_to = body.get("id").and_then(Value::as_str);
-    let run_id = body.get("run_id").and_then(Value::as_str).unwrap_or("");
-    let actor_id = body.get("actor_id").and_then(Value::as_str).unwrap_or("");
-    let message = body.get("message").cloned().unwrap_or(Value::Null);
-    let accepted = active.contains_key(run_id)
-        && !actor_id.is_empty()
-        && host.steer_run(run_id, actor_id, &message)?;
-    if !accepted {
-        let mut rejection = Map::new();
-        rejection.insert("kind".into(), Value::String(RUN_STEER_REJECTED_KIND.into()));
-        if let Some(id) = in_reply_to {
-            rejection.insert("in_reply_to".into(), Value::String(id.to_owned()));
-        }
-        rejection.insert("run_id".into(), Value::String(run_id.to_owned()));
-        send_event(out_tx, rejection).await?;
-    }
-    Ok(())
-}
-
 async fn handle_resume_actor(
     out_tx: &mpsc::Sender<PluginOutgoing>,
     body: &Map<String, Value>,
@@ -1832,15 +1826,18 @@ async fn handle_resume_actor(
         && !actor_id.is_empty()
         && host.resume_actor(run_id, actor_id, &message)?;
     if accepted {
-        flush_emits(out_tx, host, bridge).await?;
-        settle_run(out_tx, host, active, bridge, run_id).await?;
+        return settle_run(out_tx, host, active, bridge, run_id).await;
     }
-    let mut ack = Map::new();
-    ack.insert("kind".into(), Value::String(ACTOR_RESUMED_KIND.into()));
-    ack.insert("run_id".into(), Value::String(run_id.to_owned()));
-    ack.insert("actor_id".into(), Value::String(actor_id.to_owned()));
-    ack.insert("accepted".into(), Value::Bool(accepted));
-    send_event(out_tx, ack).await
+    let mut rejection = Map::from_iter([
+        ("kind".into(), Value::from(ACTOR_RESUMED_KIND)),
+        ("run_id".into(), Value::from(run_id)),
+        ("actor_id".into(), Value::from(actor_id)),
+        ("accepted".into(), Value::Bool(false)),
+    ]);
+    if let Some(id) = body.get("id").and_then(Value::as_str) {
+        rejection.insert("in_reply_to".into(), Value::from(id));
+    }
+    send_event(out_tx, rejection).await
 }
 
 /// Interrupt one live run. `mag.interrupt_run` carries an optional `terminate`

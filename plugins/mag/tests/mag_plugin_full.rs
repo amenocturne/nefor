@@ -1389,8 +1389,10 @@ pub mod kernel {
                 .iter()
                 .filter(|e| e["kind"] == "mag.deferred_reply_received" && e["id"] == apply["id"])
                 .collect();
-            assert_eq!(receipts.len(), 1);
-            assert_eq!(receipts[0]["accepted"], true);
+            assert!(
+                receipts.is_empty(),
+                "successful deferred input sends no reply"
+            );
             assert!(!events.iter().any(|e| e["kind"] == "tool.invoke"));
 
             mock_reply(

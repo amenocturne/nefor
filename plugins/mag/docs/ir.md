@@ -506,8 +506,10 @@ routing determines who can send. There is one contiguous occurrence sequence
 per run, starting at one across all its input ports. Invalid, stale and
 duplicate packets do not advance the sequence or fire the graph.
 
-`mag.host.admitted` replies by `in_reply_to` with `ok` and optional `error`.
-Admission says only that the graph received the packet. `mag.host.outcome`
+A successful host input produces no receipt. `mag.host.rejected` reports a
+rejected input by `run_id` and `in_reply_to`, with an `error`. Compositions
+advance the occurrence on send and reconcile rejected commands by request ID
+before reusing an occurrence. `mag.host.outcome`
 reports `session_id`, `run_id`, `host_binding`, the outcome `port`, the packet
 and its MAG product `semantic_type` and `semantic_type_id`. The graph explicitly
 carries the occurrence in its outputs; it may report more than one observation

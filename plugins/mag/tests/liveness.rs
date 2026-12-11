@@ -259,8 +259,8 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         )
         .await;
         let reply = receive(&mut reader, &mut seen, "in_reply_to", id).await;
-        assert_eq!(reply["kind"], "mag.host.admitted", "{reply}");
-        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(reply["kind"], "mag.host.rejected", "{reply}");
+        assert!(reply["error"].is_string(), "{reply}");
     }
     for (id, seq, number, port, expected_outcome) in [
         ("first", 1, 17, "commands", "outcomes"),
@@ -268,20 +268,17 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
     ] {
         let body = command(id, "a", "one", "bind-a", port, seq, "Pulse", json!(number));
         send(&mut stdin, body.clone()).await;
-        assert_eq!(
-            receive(&mut reader, &mut seen, "in_reply_to", id).await["ok"],
-            true
-        );
         let outcome = receive(&mut reader, &mut seen, "kind", "mag.host.outcome").await;
         assert_eq!(outcome["run_id"], "one");
         assert_eq!(outcome["port"], expected_outcome);
         assert_eq!(outcome["host_binding"], "bind-a");
         assert_eq!(outcome["semantic_type_id"], type_id);
         assert_eq!(outcome["packet"], body["packet"]);
+        assert!(!seen.iter().any(|e| e["in_reply_to"] == id));
         send(&mut stdin, body).await;
         assert_eq!(
-            receive(&mut reader, &mut seen, "in_reply_to", id).await["ok"],
-            false
+            receive(&mut reader, &mut seen, "in_reply_to", id).await["kind"],
+            "mag.host.rejected"
         );
     }
     assert_eq!(
@@ -358,10 +355,6 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         json!(29),
     );
     send(&mut stdin, still_live.clone()).await;
-    assert_eq!(
-        receive(&mut reader, &mut seen, "in_reply_to", "still-live").await["ok"],
-        true
-    );
     let outcome = receive(&mut reader, &mut seen, "kind", "mag.host.outcome").await;
     assert_eq!(outcome["port"], "outcomes");
     assert_eq!(outcome["packet"], still_live["packet"]);
@@ -410,8 +403,8 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
     )
     .await;
     assert_eq!(
-        receive(&mut reader, &mut seen, "in_reply_to", "late").await["ok"],
-        false
+        receive(&mut reader, &mut seen, "in_reply_to", "late").await["kind"],
+        "mag.host.rejected"
     );
     send(&mut stdin, start("replacement", "b", "two", "bind-c")).await;
     for _ in 0..2 {
@@ -420,6 +413,17 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         assert_eq!(ready["host_binding"], "bind-c");
         assert_eq!(ready["packet"]["occurrence"], 0);
     }
+    send(
+        &mut stdin,
+        json!({"kind":"mag.resume_actor", "id":"resume-missing", "run_id":"two", "actor_id":"missing"}),
+    )
+    .await;
+    let rejected = receive(&mut reader, &mut seen, "in_reply_to", "resume-missing").await;
+    assert_eq!(rejected["kind"], "mag.actor_resumed");
+    assert_eq!(rejected["run_id"], "two");
+    assert_eq!(rejected["actor_id"], "missing");
+    assert_eq!(rejected["accepted"], false);
+
     let replay = command(
         "old-binding",
         "b",
@@ -432,7 +436,7 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
     );
     send(&mut stdin, replay).await;
     let refused = receive(&mut reader, &mut seen, "in_reply_to", "old-binding").await;
-    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["kind"], "mag.host.rejected", "{refused}");
     assert_eq!(refused["error"], "stale host binding", "{refused}");
 
     send(
@@ -449,13 +453,10 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         ),
     )
     .await;
-    assert_eq!(
-        receive(&mut reader, &mut seen, "in_reply_to", "fatal").await["ok"],
-        true
-    );
     let terminal = receive(&mut reader, &mut seen, "in_reply_to", "replacement").await;
     assert_eq!(terminal["kind"], "mag.run_result", "{terminal}");
     assert_eq!(terminal["result"]["value"], "authority lost", "{terminal}");
+    assert!(!seen.iter().any(|e| e["in_reply_to"] == "fatal"));
     send(
         &mut stdin,
         command(
@@ -471,8 +472,8 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
     )
     .await;
     assert_eq!(
-        receive(&mut reader, &mut seen, "in_reply_to", "after").await["ok"],
-        false
+        receive(&mut reader, &mut seen, "in_reply_to", "after").await["kind"],
+        "mag.host.rejected"
     );
     assert_eq!(
         seen.iter()

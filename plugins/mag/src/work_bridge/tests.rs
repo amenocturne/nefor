@@ -432,40 +432,6 @@ fn a_kill_cancels_open_requests_and_forgets_them() {
 }
 
 #[test]
-fn steering_reaches_only_steerable_nodes() {
-    let bridge = bridge();
-    let (mut run, _emits) = run(&bridge);
-    let llm = record(
-        "agent",
-        "nefor.factory.llm",
-        json!({"model": "mock-model", "provider": "mock",
-            "compaction_policy": {"constructor": "Disabled", "value": null},
-            "tool_approval_policy": {"constructor": "Default"},
-            "output_type": "out", "error_type": "err", "provider_error_type": "provider-err"}),
-        "generic-provider.ProviderOut",
-        &["generic-tool.ToolCalls", "nefor.agent.Result"],
-    );
-    open(&mut run, &llm);
-    let stub = record(
-        "stub",
-        "nefor.factory.stub",
-        json!({}),
-        "stub.In",
-        &["stub.Out"],
-    );
-    open(&mut run, &stub);
-
-    let mut answers = Vec::new();
-    let message = json!({"role": "user", "content": "also check the tests"});
-    assert!(run.steer("agent", &message, &mut answers));
-    assert!(!run.steer("stub", &message, &mut answers));
-    assert!(!run.steer("nobody", &message, &mut answers));
-    assert!(!run.steer("agent", &json!({"content": "no role"}), &mut answers));
-    assert_eq!(answers, Vec::new());
-    assert_eq!(run.take_failure(), None);
-}
-
-#[test]
 fn an_unconsumed_standalone_batch_reports_its_results() {
     let bridge = bridge();
     let (mut run, emits) = run(&bridge);

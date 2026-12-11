@@ -1809,8 +1809,6 @@ async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
                     "input_cause": missing, "authored_prompt": {"present": true, "value": prompt}}],
             }}},
         }))).await;
-        let admitted = next_event_of_kind(&mut reader, "mag.host.admitted").await;
-        assert_eq!(admitted["ok"], true, "{admitted:?}");
         let request = next_provider_request(&mut reader, PROVIDER).await;
         assert_eq!(request["model"], model, "{request:?}");
         assert_eq!(request["reasoning_effort"], effort, "{request:?}");
@@ -1975,7 +1973,7 @@ const PROVIDER: &str = "mock-provider";
 const RUN: &str = "hosted-model-cancel-fifo";
 const INVOKE: &str = "conversation.provider.invoke.request";
 const CANCEL: &str = "conversation.provider.cancel.request";
-const ADMITTED: &str = "mag.host.admitted";
+const REJECTED: &str = "mag.host.rejected";
 const OUTCOME: &str = "mag.host.outcome";
 
 // Don't filter out unexpected invocations, cancellations, or outcomes.
@@ -1991,7 +1989,8 @@ async fn expect_one_of(reader: &mut ProcessReader, kinds: &[&str]) -> Map<String
                         | "tool-gate.tool.invoke"
                         | "tool-gate.tool.cancel"
                         | "mag.run_started"
-                        | ADMITTED
+                        | REJECTED
+                        | "mag.host.admitted"
                         | OUTCOME
                         | "mag.pong"
                         | "mag.error"
@@ -2039,14 +2038,6 @@ fn begin(turn_id: &str, occurrence: i32, model: &str, effort: &str) -> Map<Strin
     )
 }
 
-async fn admit(stdin: &mut ChildStdin, reader: &mut ProcessReader, input: Map<String, Value>) {
-    let id = input["id"].clone();
-    send_event(stdin, input).await;
-    let event = expect(reader, ADMITTED).await;
-    assert_eq!(event["in_reply_to"], id);
-    assert_eq!(event["ok"], true, "{event:?}");
-}
-
 async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
     let scratch = example_dir().join("../../tmp");
     std::fs::create_dir_all(&scratch).unwrap();
@@ -2084,20 +2075,10 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
     handshake(&mut reader, &mut stdin).await;
     start_lead(&mut reader, &mut stdin, RUN).await;
 
-    admit(
-        &mut stdin,
-        &mut reader,
-        begin("turn-a", 1, "model-a", "low"),
-    )
-    .await;
+    send_event(&mut stdin, begin("turn-a", 1, "model-a", "low")).await;
     let a = expect(&mut reader, INVOKE).await;
     assert_eq!(a["model"], "model-a");
-    admit(
-        &mut stdin,
-        &mut reader,
-        begin("turn-b", 2, "model-b", "high"),
-    )
-    .await;
+    send_event(&mut stdin, begin("turn-b", 2, "model-b", "high")).await;
 
     let a_usage = json!({"kind": "completed_response", "total_tokens": 119});
     send_event(
@@ -2128,24 +2109,7 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
     // Control packets have their own occurrences; neither becomes B's report occurrence.
     let stop = json!({"turn_id": "turn-a", "reason": "stop-a"});
     send_event(&mut stdin, command("stop-a", 3, "Cancel", stop.clone())).await;
-    // Host admission and the in-flight provider cancellation can interleave.
-    let first = expect_one_of(&mut reader, &[cancel_kind, ADMITTED]).await;
-    let second = expect(
-        &mut reader,
-        if first["kind"] == cancel_kind {
-            ADMITTED
-        } else {
-            cancel_kind
-        },
-    )
-    .await;
-    let (admitted, cancel) = if first["kind"] == cancel_kind {
-        (second, first)
-    } else {
-        (first, second)
-    };
-    assert_eq!(admitted["in_reply_to"], "stop-a");
-    assert_eq!(admitted["ok"], true);
+    let cancel = expect(&mut reader, cancel_kind).await;
     if let Some(id) = &gate {
         assert_eq!(cancel["id"].as_str(), Some(id.as_str()));
     } else {
@@ -2209,12 +2173,7 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
     assert_eq!(b["provider"], PROVIDER);
     assert_eq!(b["model"], "model-b");
     assert_eq!(b["reasoning_effort"], "high");
-    admit(
-        &mut stdin,
-        &mut reader,
-        command("stale-stop-a", 4, "Cancel", stop),
-    )
-    .await;
+    send_event(&mut stdin, command("stale-stop-a", 4, "Cancel", stop)).await;
     let b_usage =
         b_tokens.map(|tokens| json!({"kind": "completed_response", "total_tokens": tokens}));
     if let Some(usage) = &b_usage {
@@ -2349,12 +2308,7 @@ async fn check_lead_teardown(terminate: bool) {
     ));
     handshake(&mut reader, &mut stdin).await;
     start_lead(&mut reader, &mut stdin, RUN).await;
-    admit(
-        &mut stdin,
-        &mut reader,
-        begin("turn-a", 1, "model-a", "low"),
-    )
-    .await;
+    send_event(&mut stdin, begin("turn-a", 1, "model-a", "low")).await;
     let request = expect(&mut reader, INVOKE).await;
     let id = request["request_id"].as_str().unwrap();
     let late = if terminate {

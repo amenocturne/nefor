@@ -306,17 +306,6 @@ impl WorkRun for LuaWorkRun {
         self.settle(passed);
     }
 
-    fn steer(&mut self, id: &str, message: &Value, answers: &mut Vec<Answer>) -> bool {
-        let steered = self
-            .lua
-            .to_value(message)
-            .map_err(MagError::from)
-            .and_then(|message| self.call::<bool>("steer", (id, message)));
-        let accepted = self.settle(steered);
-        answers.extend(self.take_answers());
-        accepted
-    }
-
     fn interrupt(&mut self, failure: &str, answers: &mut Vec<Answer>) -> u64 {
         let interrupted = self.call::<u64>("interrupt", failure);
         let settled = self.settle(interrupted);

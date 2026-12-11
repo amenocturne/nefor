@@ -28,13 +28,12 @@ end
 -- The graph is already open and idle; admission is not under test here.
 local lead = loop._internals.state.lead_program
 lead.run_id, lead.binding, lead.scope, lead.occurrence = "lead-run", "binding", "scope", 0
-lead.artifact = {}
+lead.artifact, lead.commands = {}, {}
 loop.submit("first prompt")
 local root = assert(sent("conversation.fact.append")).fact.conversation_id
 event("conversation-manager", { kind = "conversation.projection.delta", conversation_id = root, sequence = 1,
   change = { kind = "conversation_created", conversation = { provenance = {surface = "lead"} } } })
 local first = assert(sent("mag.host.input")).packet.value
-event("mag", { kind = "mag.host.admitted", in_reply_to = first.value.turn_id, run_id = lead.run_id, ok = true })
 assert(first.constructor == "Begin" and first.value.selection.model == "first-model")
 assert(first.value.selection.reasoning_effort.value == "high")
 
@@ -74,7 +73,7 @@ assert(next_turn.value.selection.provider == "next-provider" and next_turn.value
 assert(next_turn.value.selection.reasoning_effort.value == "low")
 assert(next_turn.value.selection.provider_options.selected == "next-model")
 
--- A late admission or transport error for A cannot poison B on this host.
+-- A late rejection or transport error for A cannot poison B on this host.
 local function failed_input(sender, id, run_id)
   event(sender, { kind = 'ncp.delivery_failed', peer = 'mag', extent = 'none',
     correlations = {{kind = 'mag.host.input', id = id, run_id = run_id}}, message = 'not delivered' })
@@ -83,7 +82,7 @@ local b = loop._internals.state.current_turn
 failed_input('engine', first.value.turn_id, lead.run_id)
 failed_input('unrelated', next_input.id, lead.run_id)
 failed_input('engine', next_input.id, 'other-opening')
-event('mag', { kind = 'mag.host.admitted', ok = false, in_reply_to = first.value.turn_id, run_id = lead.run_id })
+event('mag', { kind = 'mag.host.rejected', in_reply_to = first.value.turn_id, run_id = lead.run_id })
 assert(loop._internals.state.current_turn == b and not lead.failed)
 failed_input('engine', next_input.id, lead.run_id)
 assert(loop._internals.state.current_turn == nil and not lead.failed, 'matching transport failure rejects only B')

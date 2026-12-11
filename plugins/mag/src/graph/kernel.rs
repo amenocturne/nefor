@@ -122,11 +122,12 @@ impl<'r, W: WorkRun + 'static> RunContext<'r, W> {
     fn settled(&mut self, settled: Settled) -> Result<(), RunError> {
         self.answer(settled.answers)?;
         for admission in settled.admissions {
-            let accepted = self.admit(&admission.actor, &admission.value)?;
-            self.services.bus(event(
-                "mag.deferred_reply_received",
-                json!({"id": admission.reply_id, "accepted": accepted}),
-            ));
+            if !self.admit(&admission.actor, &admission.value)? {
+                self.services.bus(event(
+                    "mag.deferred_reply_received",
+                    json!({"id": admission.reply_id, "accepted": false}),
+                ));
+            }
         }
         Ok(())
     }
@@ -591,24 +592,6 @@ where
         Ok(applied)
     }
 
-    pub(crate) fn steer_run(
-        &mut self,
-        run_id: &str,
-        actor_id: &str,
-        message: &Value,
-    ) -> Result<bool, RunError> {
-        let Some(context) = self.runs.get_mut(run_id) else {
-            return Ok(false);
-        };
-        let mut answers = Vec::new();
-        let steered = context
-            .host
-            .borrow_mut()
-            .steer(actor_id, message, &mut answers);
-        context.answer(answers)?;
-        Ok(steered)
-    }
-
     /// Hands a live actor its owner's result as a firing of its own.
     pub(crate) fn resume_actor(
         &mut self,
@@ -772,8 +755,7 @@ where
         Ok(None)
     }
 
-    /// A deferred workflow reply. Unclaimed, a delivered reply is receipted
-    /// as not accepted.
+    /// A deferred workflow reply. An unclaimed delivery is reported as rejected.
     pub(crate) fn bus_deferred_reply(
         &mut self,
         reply: &Map<String, Value>,

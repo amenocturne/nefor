@@ -1,4 +1,4 @@
--- Host the example agent lead's live MAG program and coordinate each admission
+-- Host the example agent lead's live MAG program and coordinate turn delivery
 -- with conversation-manager's authoritative commit and delivery fence.
 
 local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
@@ -393,7 +393,7 @@ local function new(opts, test_hooks)
 
   local function release_lead_program()
     local p = state.lead_program
-    p.admission = nil
+    p.commands = nil
     p.tool_turns = nil
     p.artifact = nil
     p.run_id, p.binding, p.scope, p.failed, p.occurrence = nil, nil, nil, nil, nil
@@ -467,7 +467,7 @@ local function new(opts, test_hooks)
     end
     p.run_id = ids.mint_chat_run_id()
     p.binding = "lead-opening-" .. envelope.uuid_lite()
-    p.occurrence = 0
+    p.occurrence, p.commands = 0, {}
     -- The lead program is a root; only a dispatched child has a parent_run_id.
     local ok, failure = envelope.checked_emit_as("agentic-loop", "mag", graph_protocol.execute {
       id = p.run_id, run_id = p.run_id, run_name = "lead",
@@ -491,31 +491,31 @@ local function new(opts, test_hooks)
     return result
   end
 
-  local handle_host_admission
-  local function publish_command(id, constructor, value)
+  local handle_host_rejection
+  local function send_to_lead(id, constructor, value)
     local p = state.lead_program
-    assert(not p.admission, "host command already awaiting admission")
     local occurrence = p.occurrence + 1
-    if constructor == "Begin" then value.occurrence = occurrence end
-    p.admission = { id = id, command = constructor, turn_id = value.turn_id }
-    local admitted, err = envelope.checked_emit_as("agentic-loop", "mag", graph_protocol.host_input {
+    if constructor == "Begin" then
+      value.occurrence = occurrence
+      state.current_turn.occurrence = occurrence
+    end
+    p.occurrence = occurrence
+    p.commands[id] = { occurrence = occurrence, constructor = constructor,
+      turn_id = value.turn_id, retry_value = constructor ~= "Steer" and value or nil }
+    local sent, err = envelope.checked_emit_as("agentic-loop", "mag", graph_protocol.host_input {
       id = id, run_id = p.run_id, session_id = current_session_id(), host_binding = p.binding,
       port = "person", packet = { occurrence = occurrence, value = { constructor = constructor, value = value } },
     })
-    if not admitted then
-      handle_host_admission({ in_reply_to = id, run_id = p.run_id, ok = false, error = tostring(err) })
+    if not sent then
+      handle_host_rejection({ in_reply_to = id, run_id = p.run_id, error = tostring(err) })
     end
-    return admitted
+    return sent
   end
 
-  local function send_to_lead(id, constructor, value)
-    if not state.lead_program.admission then return publish_command(id, constructor, value) end
-    -- Begin waits in intake. A live turn can queue only one awaiting-ack
-    -- Steer and one stopping Cancel; neither belongs to a successor turn.
-    local turn = state.current_turn
-    turn.commands = turn.commands or {}
-    turn.commands[#turn.commands + 1] = { id, constructor, value }
-    return true
+  local function confirm_host_prefix(occurrence)
+    for id, command in pairs(state.lead_program.commands or {}) do
+      if command.occurrence <= occurrence then state.lead_program.commands[id] = nil end
+    end
   end
 
   local function submit_orchestrator_run(user_text, submission_ids, _input_cause, release_obligations, _delivery_id, intake, initial_messages)
@@ -540,7 +540,6 @@ local function new(opts, test_hooks)
     state.current_turn = {
       run_id    = run_id,
       turn_id   = turn_id,
-      occurrence = p.occurrence + 1,
       started = true,
       user_text = user_text or "",
       manager_terminal = false,
@@ -557,13 +556,13 @@ local function new(opts, test_hooks)
     emit_runtime_state("agentic_loop.run_start", { run_id = run_id })
 
     local snapshot = run_model_snapshot
-    local admitted = send_to_lead(turn_id, "Begin", {
+    local sent = send_to_lead(turn_id, "Begin", {
       turn_id = turn_id, messages = prompt_messages(initial_messages),
       selection = { provider = snapshot.provider, model = snapshot.model,
         reasoning_effort = optional_identifier(snapshot.reasoning_effort),
         provider_options = snapshot.provider_options or {} },
     })
-    if not admitted then return nil end
+    if not sent then return nil end
     return run_id
   end
 
@@ -635,7 +634,7 @@ local function new(opts, test_hooks)
     end
     if state.pending_steer or conversation_commit_pending() or not conversation_ready() then return end
     local p = state.lead_program
-    if p.admission or p.artifact == nil or p.failed or not provider_ready() then return end
+    if p.artifact == nil or p.failed or not provider_ready() then return end
     if p.scope == nil then start_lead_program(); return end
     local groups, messages, request_ids, obligations = {}, {}, {}, {}
     local task, human_task
@@ -741,8 +740,7 @@ local function new(opts, test_hooks)
 
   steer_pending_inputs = function()
     local turn = state.current_turn
-    if turn == nil or turn.stopping or turn.steer_rejected
-        or (state.pending_steer and state.pending_steer.awaiting_ack) then return false end
+    if not turn or turn.stopping or turn.manager_terminal or turn.steer_rejected then return false end
     local groups, messages = {}, {}
     while true do
       local group = take_prefix()
@@ -756,37 +754,25 @@ local function new(opts, test_hooks)
     end
     if #groups == 0 then return false end
     local pending = state.pending_steer or { run_id = turn.run_id, groups = {} }
-    pending.id = "lead-steer-" .. envelope.uuid_lite()
-    pending.awaiting_ack = true
+    local id = "lead-steer-" .. envelope.uuid_lite()
     for _, group in ipairs(groups) do
-      group.batch_id = pending.id
+      group.batch_id = id
       pending.groups[#pending.groups + 1] = group
     end
     state.pending_steer = pending
-    send_to_lead(pending.id, "Steer", { turn_id = turn.turn_id, messages = prompt_messages(messages) })
-    return true
+    return send_to_lead(id, "Steer", { turn_id = turn.turn_id, messages = prompt_messages(messages) })
   end
 
-  -- MAG's steer ack means volatile acceptance, NOT canonical insertion. Retain
-  -- every obligation until the manager projects that exact completed message.
-  local function handle_run_steered(body)
+  local function restore_rejected_steer(turn, id)
     local pending = state.pending_steer
-    if pending == nil or body.in_reply_to ~= pending.id then return end
-    pending.awaiting_ack = false
-    if body.accepted == true and body.run_id == pending.run_id then
-      if #pending.groups == 0 then state.pending_steer = nil end
-      flush_intake()
-      return
-    end
+    if not pending then return end
     local retained = {}
     for _, group in ipairs(pending.groups) do
-      if group.batch_id == pending.id then restore_prefix(group) else retained[#retained + 1] = group end
+      if group.batch_id == id then restore_prefix(group) else retained[#retained + 1] = group end
     end
     pending.groups = retained
     if #retained == 0 then state.pending_steer = nil end
-    if state.current_turn then state.current_turn.steer_rejected = true end
-    -- Do not retry against the same ended/not-yet-live actor. run_started or
-    -- terminal commitment will retry the preserved prefix.
+    turn.steer_rejected = true
   end
 
   settle_pending_steer = function(turn)
@@ -798,8 +784,11 @@ local function new(opts, test_hooks)
 
   local function commit_initial_message(turn, message)
     local groups = turn.intake and turn.intake.groups
-    if not groups or not groups[1] or groups[1].delivery_id ~= message.delivery_id then return end
+    if message.turn_id ~= turn.turn_id or not groups or not groups[1]
+        or groups[1].delivery_id ~= message.delivery_id then return end
+    turn.begin_observed = true
     -- The manager's completed message is also the UI's canonical echo.
+    confirm_host_prefix(turn.occurrence)
     table.remove(groups, 1)
     if #groups == 0 then turn.intake = nil end
   end
@@ -810,6 +799,8 @@ local function new(opts, test_hooks)
     if not pending or not turn or type(message) ~= "table" or message.turn_id ~= turn.turn_id then return end
     local group = pending.groups[1]
     if not group or message.delivery_id ~= group.delivery_id then return end
+    local command = (state.lead_program.commands or {})[group.batch_id]
+    if command then confirm_host_prefix(command.occurrence) end
     table.remove(pending.groups, 1)
     if not group.dropped then
       request_lifecycle:acquire_all(group.request_ids, turn_obligation_id(turn))
@@ -819,7 +810,7 @@ local function new(opts, test_hooks)
         request_lifecycle:release_all(obligation.request_ids, obligation.id)
       end
     end
-    if #pending.groups == 0 and not pending.awaiting_ack then state.pending_steer = nil end
+    if #pending.groups == 0 then state.pending_steer = nil end
     flush_intake()
   end
 
@@ -1215,16 +1206,19 @@ local function new(opts, test_hooks)
     end
 
     -- failed (and anything else terminal we don't recognize).
-    local failure = turn.context_failure or {
+    local unobserved_host_loss = turn.host_loss and not turn.begin_observed and not turn.manager_terminal
+    local failure = turn.context_failure or (unobserved_host_loss and turn.host_loss) or {
       code = tostring(body.status or "failed"),
       message = tostring(body.error or "agent run failed"),
     }
-    local display = error_display(failure.message)
-    emit("nefor-tui", chat_protocol.error_appended {
-      title = display.title,
-      message = display.message,
-      retryable = display.retryable,
-    })
+    if not unobserved_host_loss then
+      local display = error_display(failure.message)
+      emit("nefor-tui", chat_protocol.error_appended {
+        title = display.title,
+        message = display.message,
+        retryable = display.retryable,
+      })
+    end
     -- Durable failed-turn context was committed by conversation-manager before
     -- this local settlement path became eligible.
     nefor.log.warn("agentic-loop: lead turn failed", {
@@ -1300,7 +1294,7 @@ local function new(opts, test_hooks)
   local function handle_mag_run_result(body)
     local p = state.lead_program
     if not p.run_id or body.run_id ~= p.run_id or p.failed then return end
-    p.failed, p.scope, p.admission = true, nil, nil
+    p.failed, p.scope, p.commands = true, nil, nil
     local loss = { code = "lead_run_ended", message = tostring(body.error or body.status) }
     local turn = state.current_turn
     if not turn then fail_open_requests(loss); return end
@@ -1317,36 +1311,49 @@ local function new(opts, test_hooks)
         or body.packet.occurrence ~= turn.occurrence then return end
     local report = body.packet.value
     if report.constructor == "Settled" then
+      confirm_host_prefix(turn.occurrence)
       join_turn_result({ run_id = p.run_id, status = "completed", result = report.value })
     elseif report.constructor == "Cancelled" then
+      confirm_host_prefix(turn.occurrence)
       join_turn_result({ run_id = p.run_id, status = "killed" })
     end
   end
 
-  -- Publication reserves the next occurrence. Only MAG acceptance consumes it,
-  -- even when the generating turn has already settled canonically.
-  handle_host_admission = function(body)
+  handle_host_rejection = function(body)
     local p, turn = state.lead_program, state.current_turn
-    local receipt = p.admission
-    if not receipt or body.in_reply_to ~= receipt.id or body.run_id ~= p.run_id
-        or (body.host_binding ~= nil and body.host_binding ~= p.binding) or type(body.ok) ~= "boolean" then return false end
-    p.admission = nil
-    if body.ok then p.occurrence = p.occurrence + 1 end
-    if not turn or turn.turn_id ~= receipt.turn_id then
-      flush_intake()
-      return true
+    local rejected = p.commands and p.commands[body.in_reply_to]
+    if not rejected or body.run_id ~= p.run_id
+        or (body.host_binding ~= nil and body.host_binding ~= p.binding) then return false end
+
+    -- The wire is FIFO and MAG requires contiguous occurrences. Any commands
+    -- already sent beyond the hole cannot be admitted. Retire their wire IDs
+    -- before reusing the slots, so their eventual rejections cannot rewind us.
+    p.occurrence = rejected.occurrence - 1
+    local retry_begin, retry_cancel
+    for id, command in pairs(p.commands) do
+      if command.occurrence >= rejected.occurrence then
+        p.commands[id] = nil
+        if turn and turn.turn_id == command.turn_id then
+          if command.constructor == "Steer" then
+            restore_rejected_steer(turn, id)
+          elseif command ~= rejected then
+            if command.constructor == "Begin" then retry_begin = command else retry_cancel = command end
+          end
+        end
+      end
     end
-    if receipt.command == "Steer" then
-      handle_run_steered({ in_reply_to = body.in_reply_to, run_id = body.run_id, accepted = body.ok })
-    elseif not body.ok and receipt.command == "Begin" then
-      handle_execute_rejection({ in_reply_to = body.in_reply_to, message = body.error })
-    elseif not body.ok and not turn.result_body and not turn.manager_terminal then
+    if not turn or turn.result_body or turn.manager_terminal then
+      flush_intake()
+    elseif rejected.turn_id == turn.turn_id and rejected.constructor == "Begin" then
+      handle_execute_rejection({ in_reply_to = turn.turn_id, message = body.error })
+    elseif rejected.turn_id == turn.turn_id and rejected.constructor == "Cancel" then
       turn.stopping = false
       emit("nefor-tui", chat_protocol.error_appended { title = "Stop rejected", message = tostring(body.error), retryable = true })
-    end
-    if state.current_turn == turn and not turn.result_body and not turn.manager_terminal
-        and turn.commands and #turn.commands > 0 then
-      publish_command(table.unpack(table.remove(turn.commands, 1)))
+    else
+      if retry_begin then send_to_lead("lead-begin-" .. envelope.uuid_lite(), "Begin", retry_begin.retry_value) end
+      if retry_cancel and state.current_turn == turn then
+        send_to_lead("lead-cancel-" .. envelope.uuid_lite(), "Cancel", retry_cancel.retry_value)
+      end
     end
     return true
   end
@@ -1463,6 +1470,7 @@ local function new(opts, test_hooks)
             and detail.code == "conversation_context_too_large" then
           turn.context_failure = error_value.normalize(detail)
         end
+        confirm_host_prefix(turn.occurrence)
         turn.manager_terminal = true
         if turn.result_body ~= nil then finish_fenced_turn(turn) end
       end
@@ -1998,15 +2006,23 @@ local function new(opts, test_hooks)
     end
 
     if kind == ncp_protocol.delivery_failed.kind and decoded.from == "engine" and body.peer == "mag" and body.extent == "none" then
+      local p, first, first_occurrence = state.lead_program, nil, nil
       for _, correlation in ipairs(body.correlations or {}) do
         local rejection = { in_reply_to = correlation.id, message = body.message }
         if correlation.kind == graph_protocol.execute.kind and correlation.id == state.lead_program.run_id then
           handle_execute_rejection(rejection)
         elseif correlation.kind == graph_protocol.host_input.kind then
-          handle_host_admission({ run_id = correlation.run_id, in_reply_to = correlation.id, ok = false, error = body.message })
+          local command = p.commands and p.commands[correlation.id]
+          if command and correlation.run_id == p.run_id
+              and (not first_occurrence or command.occurrence < first_occurrence) then
+            first, first_occurrence = correlation, command.occurrence
+          end
         elseif correlation.kind == graph_protocol.load.kind or correlation.kind == graph_protocol.build.kind then
           handle_lead_program_error(rejection)
         end
+      end
+      if first then
+        handle_host_rejection({ run_id = first.run_id, in_reply_to = first.id, error = body.message })
       end
       return
     end
@@ -2014,14 +2030,14 @@ local function new(opts, test_hooks)
     -- Turn-program load handshake.
     if kind == graph_protocol.loaded.kind and decoded.from == "mag" then handle_lead_program_loaded(body); return end
     if kind == graph_protocol.error.kind and decoded.from == "mag" then
-      if handle_host_admission({ run_id = state.lead_program.run_id, in_reply_to = body.in_reply_to, ok = false, error = body.message }) then return end
+      if handle_host_rejection({ run_id = state.lead_program.run_id, in_reply_to = body.in_reply_to, error = body.message }) then return end
       if body.in_reply_to == state.lead_program.run_id then handle_execute_rejection(body) else handle_lead_program_error(body) end
       return
     end
 
     -- Turn lifecycle.
     if kind == graph_protocol.run_started.kind and decoded.from == "mag" then handle_mag_run_started(body); return end
-    if kind == graph_protocol.host_admitted.kind and decoded.from == "mag" then handle_host_admission(body); return end
+    if kind == graph_protocol.host_rejected.kind and decoded.from == "mag" then handle_host_rejection(body); return end
     if kind == graph_protocol.host_outcome.kind and decoded.from == "mag" then handle_host_outcome(body); return end
     if kind == graph_protocol.run_result.kind and decoded.from == "mag" then handle_mag_run_result(body); return end
 

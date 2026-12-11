@@ -2899,8 +2899,11 @@ for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
     end) ~= nil, "completion uses the issuing invocation")
     _test.calls_clear()
     if order == "parent-first" then feed("mag", parent_terminal) else feed("mag", receipt) end
-    assert_eq(find_call(decode_calls(), function(c) return c.body.kind == "agentic_loop.request_completed" end), nil,
-      "neither the receipt nor the parent terminal alone completes the request")
+    local terminal_before_rejection = find_call(decode_calls(), function(c)
+      return c.body.kind == "agentic_loop.request_completed"
+    end)
+    assert_eq(terminal_before_rejection ~= nil, order == "parent-first",
+      "a parent terminal does not wait for an acknowledgement")
     if order == "parent-first" then feed("mag", receipt) else feed("mag", parent_terminal) end
   end
   relay_completion = original_relay
@@ -2911,10 +2914,14 @@ for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
     "rejected delivery does not cancel other request work")
   local completions = find_calls(calls, function(c) return c.body.kind == "agentic_loop.request_completed" end)
   assert_eq(#completions, 1, "the request settles once")
-  assert_eq(completions[1].body.status, "error")
   assert_eq(completions[1].body.answer, "lead answer")
-  assert_eq(completions[1].body.error.code, "completion_undeliverable")
-  assert_eq(completions[1].body.error.run_id, child_id)
+  if order == "parent-first" then
+    assert_eq(completions[1].body.status, "success", "a later rejection does not replace a published terminal")
+  else
+    assert_eq(completions[1].body.status, "error")
+    assert_eq(completions[1].body.error.code, "completion_undeliverable")
+    assert_eq(completions[1].body.error.run_id, child_id)
+  end
 
   local notices = find_calls(calls, function(c) return c.body.kind == "chat.error.append" end)
   assert_eq(#notices, 1, "one visible error even after repeating the receipt and terminal")
@@ -4274,12 +4281,17 @@ do
     assert_eq(body.run_id, parent)
     assert_eq(body.actor_id, "opaque-owner-" .. i)
     assert_eq(body.conversation_id, "owner-conversation-" .. i)
-    feed("mag", { kind = "mag.actor_resumed", run_id = parent, actor_id = body.actor_id, accepted = true })
-    feed("mag", { kind = "mag.actor_resumed", run_id = parent, actor_id = body.actor_id, accepted = true })
+    assert_eq(body.id, children[i], "each resume carries its own rejection identity")
   end
   assert_eq(root_deliveries, 0, "neither sibling may spill into root context")
   assert_eq(find_call(decode_calls(), function(c) return c.body.kind == "chat.error.append" end), nil,
     "accepted owner deliveries do not show errors")
+  local rejection = { kind = "mag.actor_resumed", run_id = parent,
+    actor_id = resumes[1].body.actor_id, in_reply_to = resumes[1].body.id, accepted = false }
+  feed("mag", rejection)
+  feed("mag", rejection)
+  assert_eq(#find_calls(decode_calls(), function(c) return c.body.kind == "chat.error.append" end), 1,
+    "only the rejected delivery produces a notice, even if its rejection is repeated")
   relay_completion = original_relay
 end
 

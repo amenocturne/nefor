@@ -4304,9 +4304,11 @@ fn verify_deferred_worker(overtake: bool) {
             .enumerate()
             .filter(|(_, row)| row["kind"] == "mag.deferred_reply_received" && row["id"] == cap)
             .collect();
-        assert_eq!(receipts.len(), 1);
-        assert_eq!(receipts[0].1["accepted"], true);
-        assert!(terminal < early_relay && early_relay < barrier && barrier < receipts[0].0);
+        assert!(
+            receipts.is_empty(),
+            "successful deferred input sends no reply"
+        );
+        assert!(terminal < early_relay && early_relay < barrier);
         let started: Vec<_> = bodies
             .iter()
             .enumerate()

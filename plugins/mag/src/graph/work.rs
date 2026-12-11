@@ -32,8 +32,7 @@ pub(crate) struct Answer {
 /// an outside-fed input node (a deferred workflow reply).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Admission {
-    /// The deferred reply this admits. The run receipts it with
-    /// `mag.deferred_reply_received` once it knows whether the node took it.
+    /// The deferred reply this admits, for correlation if the node rejects it.
     pub(crate) reply_id: String,
     pub(crate) actor: String,
     pub(crate) value: Value,
@@ -58,8 +57,6 @@ pub(crate) trait WorkRun: WorkHost {
     /// before its initial messages; a node asking whether its output is unused
     /// reads it.
     fn consumed_outputs(&mut self, consumed: &BTreeSet<(String, String)>);
-
-    fn steer(&mut self, id: &str, message: &Value, answers: &mut Vec<Answer>) -> bool;
 
     /// Graceful interrupt of in-flight work, compaction included. Returns the
     /// number of requests settled.

@@ -344,7 +344,7 @@ function M:kill(id)
   local requests = self.correlation:take_requester(id)
   for _, request in ipairs(requests) do
     self.bus_emit(tool_protocol.cancel { id = request.id })
-    if request.entry.early_reply then self:deferred_receipt(request.entry.early_reply, false) end
+    if request.entry.early_reply then self:reject_deferred_reply(request.entry.early_reply) end
   end
   local instance = self.instances[id]
   if instance and type(instance.handle_kill) == "function" then
@@ -440,7 +440,7 @@ function M:bus_response(response)
     return false
   end
   if not self.live(entry.requester) then
-    if entry.early_reply then self:deferred_receipt(entry.early_reply, false) end
+    if entry.early_reply then self:reject_deferred_reply(entry.early_reply) end
     self.log.info(string.format("capability reply dropped: requester '%s' is dead", tostring(entry.requester)))
     return true
   end
@@ -468,16 +468,16 @@ function M:bus_response(response)
     self.deferred_replies[response.id] = entry
     if entry.early_reply then self:bus_deferred_reply(entry.early_reply) end
   elseif entry.early_reply then
-    self:deferred_receipt(entry.early_reply, false)
+    self:reject_deferred_reply(entry.early_reply)
   end
   return true
 end
 
 -- A deferred reply is a separate occurrence, never a second firing settlement.
 -- Its output and descriptor were chosen when the original invocation left.
-function M:deferred_receipt(reply, accepted)
+function M:reject_deferred_reply(reply)
   if reply.disposition == "deliver" then
-    self.bus_emit(graph_protocol.deferred_reply_received { id = reply.id, accepted = accepted })
+    self.bus_emit(graph_protocol.deferred_reply_received { id = reply.id, accepted = false })
   end
 end
 
@@ -494,13 +494,13 @@ function M:bus_deferred_reply(reply)
   self.deferred_replies[reply.id] = nil
   if reply.disposition == "discard" then return true end
   -- The reply enters the graph through the input node the requester named;
-  -- the runtime admits it and reports the receipt.
+  -- the runtime reports a rejection if that input cannot take it.
   if self.live(entry.requester) and reply.disposition == "deliver" then
     self.admissions[#self.admissions + 1] = {
       id = reply.id, actor = entry.deferred_input, value = reply.value,
     }
   else
-    self:deferred_receipt(reply, false)
+    self:reject_deferred_reply(reply)
   end
   return true
 end
