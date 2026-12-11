@@ -29,6 +29,14 @@ do
 end
 
 do
+  local opts, err = startup.parse({ "--frontend", "cli", "--prompt", "--help", "--format", "json" })
+  assert_eq(err, nil, "flag-like text is a valid prompt")
+  assert_eq(opts.help, nil, "consumed values cannot select help")
+  assert_eq(opts.prompt, "--help", "prompt is preserved verbatim")
+  assert_eq(opts.format, "json", "options after the prompt still parse")
+end
+
+do
   local opts = startup.parse({ "--mode", "safe", "--yolo", "--mode", "auto" })
   assert_eq(opts.mode, "auto", "last mode control wins")
   opts = startup.parse({ "--mode", "auto", "--yolo" })

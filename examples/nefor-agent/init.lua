@@ -28,22 +28,23 @@ local EXAMPLE_ROOT = NEFOR_CONFIG_DIR or "."
 local argv = nefor.runtime.argv
 
 -- `nefor run --help` prints fixed text and starts nothing. The wrapper keeps
--- bare `nefor --help` for itself.
-for _, arg in ipairs(argv) do
-  if arg == "--help" then
-    io.stdout:write(dofile(EXAMPLE_ROOT .. "/runtime/usage.lua"))
-    io.stdout:flush()
-    return nefor.engine.exit(0)
+-- bare `nefor --help` for itself. Skip option values here as the startup
+-- parser isn't available until packages are loaded.
+do
+  local takes_value = {
+    ["--frontend"] = true, ["--prompt"] = true, ["--format"] = true,
+    ["--session"] = true, ["--resume"] = true, ["--mode"] = true,
+  }
+  local i = argv[1] == "--channel" and 3 or 1
+  while i <= #argv do
+    local arg = argv[i]
+    if arg == "--help" then
+      io.stdout:write(dofile(EXAMPLE_ROOT .. "/runtime/usage.lua"))
+      io.stdout:flush()
+      return nefor.engine.exit(0)
+    end
+    i = i + (takes_value[arg] and 2 or 1)
   end
-end
-
--- Repository tests can observe or adjust the composition at a few named
--- moments through runtime/fixture.lua. Without a test fixture, each moment
--- returns its value unchanged.
-local function fixture(moment, value)
-  local ok, result = pcall(dofile(EXAMPLE_ROOT .. "/runtime/fixture.lua").run, moment, value)
-  if not ok then return nil, { code = "example_fixture_failed", message = tostring(result) } end
-  return result
 end
 
 -- The one place a startup error becomes a stop: it prints the error and ends

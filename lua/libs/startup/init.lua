@@ -14,7 +14,7 @@ function M.parse(argv)
   local format_selected = false
   local function value(flag, description)
     local v = argv[i + 1]
-    if type(v) ~= "string" or not v:find("%S") or v:sub(1, 2) == "--" then
+    if type(v) ~= "string" or not v:find("%S") or (flag ~= "--prompt" and v:sub(1, 2) == "--") then
       return nil, invalid(flag .. " requires " .. description)
     end
     i = i + 2

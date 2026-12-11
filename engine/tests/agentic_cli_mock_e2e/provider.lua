@@ -282,6 +282,7 @@ local function respond(request)
   end
   if prompt == "read readme" then return mock.tool_call("read_file", { path = "README.md" }) end
   if prompt == "hello" then return mock.text("hello") end
+  if prompt == "--help" then return mock.text("received the literal --help prompt") end
   if prompt == "fail" then return mock.error("scripted provider failure") end
   if contains(prompt, DISPATCH_PROMPT) then
     return mock.tool_call("mag-write-file", { file = MAG_FILE, new_string = MAG_PROGRAM })

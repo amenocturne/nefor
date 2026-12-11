@@ -165,12 +165,26 @@ pub fn launch_installed() -> Result<ExitCode> {
 // The terminal frontend is the wrapper's; the config parses and validates the
 // same argv. Package preparation, help and the CLI frontend never take the terminal.
 fn wants_terminal(argv: &[String]) -> bool {
-    if argv == ["--prepare-packages"] || argv.iter().any(|arg| arg == "--help") {
+    if argv == ["--prepare-packages"] {
         return false;
     }
-    argv.windows(2)
-        .rfind(|pair| pair[0] == "--frontend")
-        .is_none_or(|pair| pair[1] == "tui")
+    let mut args = argv.iter().map(String::as_str);
+    let mut frontend = "tui";
+    while let Some(arg) = args.next() {
+        match arg {
+            "--help" => return false,
+            "--frontend" => {
+                if let Some(value) = args.next() {
+                    frontend = value;
+                }
+            }
+            "--prompt" | "--session" | "--resume" | "--mode" | "--format" => {
+                args.next();
+            }
+            _ => {}
+        }
+    }
+    frontend == "tui"
 }
 
 fn resolve(flag: Option<PathBuf>, env_key: &str, xdg: &str, fallback: &str) -> Result<PathBuf> {
@@ -237,5 +251,16 @@ mod tests {
         ])));
         assert!(!wants_terminal(&argv(&["--prepare-packages"])));
         assert!(!wants_terminal(&argv(&["--help"])));
+    }
+
+    #[test]
+    fn terminal_routing_distinguishes_options_from_values() {
+        let terminal = |args: &[&str]| {
+            wants_terminal(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
+        };
+        assert!(terminal(&["--prompt", "--help"]));
+        assert!(!terminal(&["--prompt", "--help", "--help"]));
+        assert!(!terminal(&["--prompt", "--help", "--frontend", "cli"]));
+        assert!(terminal(&["--prompt", "--frontend", "--yolo"]));
     }
 }

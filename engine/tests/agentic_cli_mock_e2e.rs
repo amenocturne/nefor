@@ -3051,6 +3051,16 @@ end
 }
 
 #[test]
+fn literal_help_prompt_runs_a_headless_turn() {
+    let dir = isolated_example("literal-help-prompt-");
+    let output = run(&dir, &["--frontend", "cli", "--prompt", "--help"]);
+    assert_eq!(
+        success(&output).trim(),
+        "received the literal --help prompt"
+    );
+}
+
+#[test]
 fn resume_reader_fault_closes_cli_and_reader_without_submission() {
     if deadline::supervise() {
         return;
