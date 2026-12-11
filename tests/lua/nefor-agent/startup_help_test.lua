@@ -7,13 +7,14 @@ local function check(argv, expect_startup)
     error("help touched startup: " .. tostring(name), 2)
   end
   local env = setmetatable({
+    table = table, os = { getenv = function() return nil end },
     NEFOR_CONFIG_DIR = config,
     nefor = setmetatable({ runtime = { argv = argv },
-      engine = setmetatable({ exit = function(code) status = code; error(exited) end },
+      engine = setmetatable({ release_version = "0.4.0", exit = function(code) status = code; error(exited) end },
         { __index = function(_, k) unexpected("engine." .. k) end }),
     }, { __index = function(_, k) unexpected(k) end }),
     dofile = function(path)
-      if expect_startup and path == config .. "/config/limits.lua" then error(started) end
+      if expect_startup and path == config .. "/runtime/bootstrap.lua" then error(started) end
       if path ~= config .. "/runtime/usage.lua" then unexpected(path) end
       return dofile(path)
     end,
