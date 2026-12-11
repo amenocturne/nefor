@@ -110,7 +110,7 @@ local transport_retry = {
 
 -- Providers. Mock is always there; each live provider starts only when it is
 -- the default, enabled in config/local.lua, or enabled by its environment
--- variable. `kind` says how it is started (provider_kinds, under Packages).
+-- variable. `kind` selects the binary and the message translator.
 local function configured_providers(cfg, usage_ids)
   local function enabled(name, env_name)
     local v = os.getenv(env_name)
@@ -280,7 +280,9 @@ local provider_kinds = {
 -- Find the binaries this config starts before any actor exists; a missing
 -- provider is a startup error too.
 local required = { "tool-gate", "basic-tools", "git-worktree", "mag-plugin" }
+local selected_is_enabled = false
 for _, p in ipairs(provider_settings) do
+  selected_is_enabled = selected_is_enabled or p.name == cfg.default_provider
   local kind = provider_kinds[p.kind]
   if not kind then
     return stop_startup({
@@ -290,6 +292,9 @@ for _, p in ipairs(provider_settings) do
   end
   required[#required + 1] = kind.binary
 end
+if not selected_is_enabled then
+  return stop_startup({ code = "unknown_provider", message = "No configured provider named " .. cfg.default_provider }, 1)
+end
 local executables, executables_err = packages.executables(required)
 if executables_err then return stop_startup(executables_err) end
 
@@ -297,9 +302,9 @@ if executables_err then return stop_startup(executables_err) end
 -- Build the actors
 -- ============================================================================
 
--- The provider of the person's selection; an empty name selects Ollama.
-local lead_provider = type(cfg.default_provider) == "string" and cfg.default_provider ~= ""
-  and cfg.default_provider or "ollama"
+-- The model and the enabled providers were resolved from this same choice.
+local lead_provider = cfg.default_provider
+local model_context = require("libs.model-context-policy")
 local skills_folders = cfg.local_options.skills_folders or settings.skills_folders
 local SHELL_CLASSIFIER = classifier.roots.bin .. "/da"
 local classifier_args = require("config.classifier")
@@ -373,7 +378,9 @@ local function include(spec)
   actors[#actors + 1] = spec
 end
 
--- Put the conversation on disk so the next run can pick up where we left off.
+-- Save the conversation facts so providers can rebuild context on resume.
+-- The full private tool reply is for this round; the recorded result is the
+-- bounded text that can be reconstructed without reading an output file.
 local sessions_factory = require("libs.sessions")
 local conversation_manager = require("libs.conversation-manager.runtime")
 local resuming = startup.session_id ~= nil
@@ -390,7 +397,7 @@ if sessions_err then return stop_startup(sessions_err) end
 include(sessions)
 local read_only_tools = require("read-only-tools")
 local project_skills, prepare_project_skills = read_only_tools.deferred_project_notice(skills_folders, instruction_cwd)
-local prompts        = prompts_lib.load(EXAMPLE_ROOT, limits.model_context)
+local prompts        = prompts_lib.load(EXAMPLE_ROOT, model_context)
 
 -- The lead's system prompt ends with where the agent is working.
 local cwd = nefor.engine.cwd()
@@ -511,7 +518,7 @@ local basic_tools, basic_tools_err = tools.basic_actor_spec {
   gate = TOOL_GATE,
   on_capability_lost = agentic_loop.capability_lost,
   observe_file_dispatch = function(env, done) observe_action_scope(env, done) end,
-  max_read_bytes = limits.model_context.item_limit,
+  max_read_bytes = model_context.item_limit,
   prepared_writes = require("runtime.write-folders").new(nefor.engine.cwd(), approval_settings.additional_write_folders),
   private_file_result_transport = private_tool_transport,
   publish_private_file_failure = function(id) return ncp.report_private_tool_terminal_failure("mag", id) end,
@@ -547,7 +554,7 @@ include(lead_workflow)
 
 -- Let models discover instructions and skills without granting write access.
 local read_only_tools_actor, read_only_tools_err = read_only_tools.build(skills_folders, TOOL_GATE, instruction_cwd,
-  limits.model_context.item_limit)
+  model_context.item_limit)
 if read_only_tools_err then return stop_startup(read_only_tools_err) end
 include(read_only_tools_actor)
 local gate_spec, gate_err = tools.gate_spec(TOOL_GATE, tool_gate_argv, {
@@ -598,7 +605,7 @@ end
 -- Both the lead and its workflows use the same MAG runtime, so the same
 -- tool policy applies whether a call comes from the lead or another graph.
 local settlement_ingress = require("libs.conversation-manager.settlement-ingress").new(with_transport {
-  item_limit = limits.model_context.item_limit,
+  item_limit = model_context.item_limit,
 })
 local inspector_transport = startup.frontend == "tui"
   and require("libs.conversation-manager.inspector-transport").new(transport)
@@ -797,15 +804,7 @@ local function prepare_frontend()
     } or nil
     frontend = require("frontend.example_agent").new {
       model = require("frontend.model").new(cfg, opening),
-      -- A clicked web link opens in the system browser.
-      open_link = function(url)
-        if not url:match("^https?://") then return end
-        local ok, err = pcall(nefor.process.spawn, {
-          cmd = "/bin/sh", args = { "-c", 'if [ "$(uname -s)" = Darwin ]; then exec open "$1"; else exec xdg-open "$1"; fi', "open-link", url },
-          on_stderr = nefor.log.error,
-        })
-        if not ok then nefor.log.error(tostring(err)) end
-      end,
+      open_link = require("runtime.open-link"),
       channel = tui_channel, sessions = sessions,
       provider_peers = provider_peers, tool_gate = TOOL_GATE, inspector = inspector_transport,
       validate_import = conversation_manager.validate_import,
@@ -863,48 +862,45 @@ local function activate(session_id)
   end
 end
 
--- Subscribe every actor before importing or publishing session rows. Keep
--- activation behind instruction discovery so the first prompt gets that scope.
-local function open_session(saved_id)
-  local opening, opening_err = prepare_frontend()
-  if opening_err then return stop_startup(opening_err) end
-  if opening.frontend then opening.frontend.start() end
-  local _, fixture_err = fixture("session-opening", {
-    session_id = saved_id, producer_id = sessions.producer_id(),
-    request_id = opening.request_id, resume_id = resume_id,
-    sessions_root = settings.sessions_root, current_session_id = sessions.current_id,
-    agentic_loop = agentic_loop, basic_tools = FILE_SOURCE,
-  })
-  if fixture_err then return stop_startup(fixture_err) end
+local saved_id = startup.session_id
+local opening, opening_err = prepare_frontend()
+if opening_err then return stop_startup(opening_err) end
+if opening.frontend then opening.frontend.start() end
+local _, fixture_err = fixture("session-opening", {
+  session_id = saved_id, producer_id = sessions.producer_id(),
+  request_id = opening.request_id, resume_id = resume_id,
+  sessions_root = settings.sessions_root, current_session_id = sessions.current_id,
+  agentic_loop = agentic_loop, basic_tools = FILE_SOURCE,
+})
+if fixture_err then return stop_startup(fixture_err) end
 
-  start_actors()
-  declare_types()
+-- Attach the whole set before publishing anything the actors need to fold.
+start_actors()
+declare_types()
 
-  local session_id, release, discard
-  if saved_id then
-    local saved_count, before_saved
-    session_id, saved_count, before_saved = sessions.init_import(saved_id, opening.request_id, resume_id,
-      conversation_manager.validate_import, opening.frontend and opening.frontend.prepare_import,
-      function(release_import, abort) release, discard = release_import, abort end)
-    if saved_count then
-      nefor.bus.set_resumed_predicate(function(position)
-        return position > before_saved and position <= before_saved + saved_count
-      end)
-    end
+local session_id, release, discard
+if saved_id then
+  local saved_count, before_saved
+  session_id, saved_count, before_saved = sessions.init_import(saved_id, opening.request_id, resume_id,
+    conversation_manager.validate_import, opening.frontend and opening.frontend.prepare_import,
+    function(release_import, abort) release, discard = release_import, abort end)
+  if saved_count then
+    nefor.bus.set_resumed_predicate(function(position)
+      return position > before_saved and position <= before_saved + saved_count
+    end)
   end
-  local function open()
-    if shutdown.stopping() then return end
-    if saved_id then
-      if release then release() end
-    elseif opening.frontend then
-      session_id = sessions.init_import(nil, opening.request_id, nil,
-        conversation_manager.validate_import, opening.frontend.prepare_import)
-    else
-      session_id = sessions.init(nil, opening.request_id)
-    end
-    activate(session_id)
-  end
-  if instruction_startup then instruction_startup.then_activate(open, discard) else open() end
 end
-
-open_session(startup.session_id)
+-- Resolve instructions before admitting the first prompt so its model sees them.
+local function open()
+  if shutdown.stopping() then return end
+  if saved_id then
+    if release then release() end
+  elseif opening.frontend then
+    session_id = sessions.init_import(nil, opening.request_id, nil,
+      conversation_manager.validate_import, opening.frontend.prepare_import)
+  else
+    session_id = sessions.init(nil, opening.request_id)
+  end
+  activate(session_id)
+end
+if instruction_startup then instruction_startup.then_activate(open, discard) else open() end

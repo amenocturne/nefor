@@ -46,6 +46,9 @@ function M.resolve(defaults)
   end
 
   local provider = local_options.provider or os.getenv("NEFOR_DEFAULT_PROVIDER") or defaults.provider
+  if type(provider) ~= "string" or provider == "" then
+    return nil, { code = "invalid_local_config", message = "Choose a non-empty default provider name" }
+  end
   return {
     default_provider = provider,
     default_model = local_options.model or os.getenv("NEFOR_DEFAULT_MODEL")
