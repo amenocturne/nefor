@@ -8,6 +8,17 @@ use std::path::PathBuf;
 
 use mlua::Lua;
 
+#[test]
+fn example_agent_declares_the_workspace_engine_version() {
+    let init = include_str!("../../examples/nefor-agent/init.lua");
+    let declaration = concat!(
+        "local compatible_engine = \"",
+        env!("CARGO_PKG_VERSION"),
+        "\""
+    );
+    assert!(init.lines().any(|line| line == declaration));
+}
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
