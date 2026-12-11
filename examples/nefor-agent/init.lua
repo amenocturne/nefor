@@ -399,6 +399,8 @@ local actions = require("libs.actions.actor").new {
   settle_loss = function(peer) return peer == FILE_SOURCE end,
   before_dispatch = function(env, proceed) observe_action_scope(env, proceed) end,
   on_loss = function(peer, message)
+    -- Mark the open requests before interrupting their workflows; otherwise
+    -- a workflow terminal could complete a request whose outcome is unknown.
     agentic_loop.capability_lost(peer, message)
     lead_workflow.interrupt_active_runs()
   end,
@@ -411,18 +413,9 @@ local git_worktree_tools, git_worktree_err = tools.git_worktree_actor_spec {
 if git_worktree_err then return stop_startup(git_worktree_err) end
 include(git_worktree_tools)
 
--- Give agents file access through the tool gate. Keep the full read reply
--- between the file tool and MAG rather than copying it into the journal.
-local transport = {
-  now = nefor.engine.now, encode = nefor.json.encode,
-  check_frame = nefor.engine.check_frame, try_send = nefor.engine.try_send,
-  mint = require("core.envelope").uuid_lite,
-}
-local function with_transport(options)
-  return setmetatable(options, { __index = transport })
-end
-local private_tool_replies = require("libs.compositors.private-tool-replies")
-local private_tool_transport = private_tool_replies.new(with_transport { source = FILE_SOURCE })
+-- Give agents file access through the tool gate; only MAG sees the full read reply.
+local private_results = require("runtime.private-results").new()
+local private_tool_transport = private_results.file_reply { source = FILE_SOURCE }
 local basic_tools, basic_tools_err = tools.basic_actor_spec {
   binary = executables["basic-tools"],
   actions = actions,
@@ -515,11 +508,8 @@ end
 
 -- Both the lead and its workflows use the same MAG runtime, so the same
 -- tool policy applies whether a call comes from the lead or another graph.
-local settlement_ingress = require("libs.conversation-manager.settlement-ingress").new(with_transport {
-  item_limit = model_context.item_limit,
-})
-local inspector_transport = startup.frontend == "tui"
-  and require("libs.conversation-manager.inspector-transport").new(transport)
+local settlement_ingress = private_results.settlement { item_limit = model_context.item_limit }
+local inspector_transport = startup.frontend == "tui" and private_results.inspector()
 -- The runtime exports this same registry to the compiler and announces
 -- its contracts and approval rules to lead-workflow in mag.hello.
 local config_root = EXAMPLE_ROOT:sub(1, 1) == "/" and EXAMPLE_ROOT or nefor.engine.cwd() .. "/" .. EXAMPLE_ROOT
@@ -656,7 +646,7 @@ opening, opening_err = frontend_startup.prepare {
 if opening_err then return stop_startup(opening_err) end
 if opening.frontend then opening.frontend.start() end
 
--- Attach the whole set before publishing anything the actors need to fold.
+-- Attach the whole set so replay and live input reach the same readers.
 start_actors()
 declare_types()
 
