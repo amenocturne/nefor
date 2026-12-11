@@ -63,7 +63,7 @@ def matched_flush(records, session_id):
     (opened,) = [row for row in records if row['kind'] == 'sessions.session_start']
     (requested,) = [row for row in records if row['kind'] == 'sessions.flush_request']
     (done,) = [row for row in records if row['kind'] == 'sessions.flush_done']
-    assert opened['session_id'] == session_id and opened['writer_opening_id'], opened
+    assert opened['session_id'] == session_id, opened
     assert opened['producer_id'] == requested['producer_id'] == done['producer_id']
     assert requested['session_id'] == done['session_id'] == session_id
     assert requested['request_id'] and done['request_id'] == requested['request_id'] and not done.get('error')

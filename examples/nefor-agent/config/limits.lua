@@ -14,13 +14,4 @@ return {
   -- How long one command classification may take before it counts as failed
   -- (the classifier is a local process; `da --ml` loads a model).
   classifier_timeout_ms = 5000,
-  -- MAG's writer evidence (runtime/mag-writer-evidence.lua). Longer IDs carry
-  -- no evidence; the two counts are how many context reads and flushed rows
-  -- are remembered at once.
-  writer_evidence = {
-    max_id_bytes = 512,
-    max_ids_per_read = 64,
-    remembered_reads = 32,
-    remembered_receipts = 256,
-  },
 }

@@ -27,7 +27,6 @@
 -- The composition supplies the selected root to `new` before
 -- activating the returned actor. Path: `<sessions-root>/<id>.jsonl`.
 
-local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
 local json = nefor.json
@@ -63,9 +62,6 @@ local function new(options, test_hooks)
     return nil, { code = "invalid_sessions_config", message = "sessions.new: root must be a non-empty string" }
   end
 
-  local observe_flushed_tool_row = options.observe_flushed_tool_row
-  if type(observe_flushed_tool_row) ~= "function" then observe_flushed_tool_row = nil end
-  local identify_opening = observe_flushed_tool_row
   local allow_empty_handoff = options.allow_empty_handoff == true
 
   local state = {
@@ -203,23 +199,8 @@ local function new(options, test_hooks)
     return { type = "event", from = "sessions", ts = nefor.engine.now(), body = body }
   end
 
-  local function encode_control(env, writer_opening_id)
-    local body = env.body
-    if body.kind == session_protocol.session_start.kind and writer_opening_id then
-      body.writer_opening_id = writer_opening_id
-      local ok, enriched = pcall(function()
-        local wire = json.encode(env)
-        if nefor.engine.check_frame(wire) then return wire end
-      end)
-      if ok and enriched then return enriched end
-      -- Never increase the required start frame beyond the admission limit.
-      body.writer_opening_id = nil
-    end
-    return json.encode(env)
-  end
-
   local function send_control(body)
-    nefor.engine.send(encode_control(control_envelope(body), state.writer_opening_id))
+    nefor.engine.send(json.encode(control_envelope(body)))
   end
 
   persistence_failed = function(message)
@@ -239,33 +220,6 @@ local function new(options, test_hooks)
     })
     if not ok then return nil, line end
     return fh:write(line .. "\n")
-  end
-
-  -- Emit evidence for the exact rows just written, not the current logical
-  -- conversation or an independently requested generic flush. This callback
-  -- is private composition code; it cannot change the writer's outcome.
-  local function observe_flushed_rows(rows, session_id, opening_id)
-    if not observe_flushed_tool_row or not opening_id then return end
-    for _, row in ipairs(rows) do
-      if row.origin == "step" and row.target == nil and not row.historical then
-        local saved = event.decode(row)
-        local env = saved and saved.decoded
-        local body = env and env.body
-        local fact = body and body.event
-        if env and env.from == "conversation-manager" and env.replay ~= true
-            and body.kind == conversation_protocol.fact_recorded.kind and body.duplicate == false
-            and body.session_id == session_id and type(fact) == "table"
-            and (fact.kind == "tool_result_recorded" and fact.allocation == "continuation"
-              or fact.kind == "message_completed")
-            and type(fact.event_id) == "string" and fact.event_id ~= ""
-            and math.type(fact.sequence) == "integer" and fact.sequence > 0 then
-          pcall(observe_flushed_tool_row, {
-            session_id = session_id, opening_id = opening_id,
-            event_id = fact.event_id, sequence = fact.sequence, conversation_id = fact.conversation_id,
-          })
-        end
-      end
-    end
   end
 
   local function write_rows(fh, rows)
@@ -300,7 +254,6 @@ local function new(options, test_hooks)
       return
     end
     state.should_prune_session = false
-    observe_flushed_rows(pending, state.current_session_id, state.writer_opening_id)
   end
 
   local function file_size(fh)
@@ -446,7 +399,6 @@ local function new(options, test_hooks)
       reject("Failed to acquire session reader: " .. tostring(read_error))
       return nil
     end
-    local writer_opening_id = identify_opening and uuid_v4() or nil
     resume_id = resume_id or uuid_v4()
     local import_start, import_done
     local snapshot, import_error = read_import(reader, total, target_session_id, function(rows)
@@ -458,8 +410,8 @@ local function new(options, test_hooks)
       local done = control_envelope(session_protocol.resume_ended {
         session_id = target_session_id, request_id = request_id, replayed = #rows, resume_id = resume_id,
       })
-      import_start = encode_control(opening, writer_opening_id)
-      import_done = encode_control(done)
+      import_start = json.encode(opening)
+      import_done = json.encode(done)
       if prepare_import then prepare_import(rows, opening, done, json.decode("null")) end
     end, true)
     reader:close()
@@ -492,7 +444,6 @@ local function new(options, test_hooks)
     local function activate()
       state.current_session_id = target_session_id
       state.current_session_path = acquired.path
-      state.writer_opening_id = writer_opening_id
       state.current_session_file = fh
       state.should_prune_session = false
       -- Live rows that preceded activation belong to this opening, in log
@@ -500,11 +451,7 @@ local function new(options, test_hooks)
       local prefix = take_boot_prefix()
       if #prefix > 0 and not persistence_error then
         local written, write_error = write_rows(fh, prefix)
-        if written then
-          observe_flushed_rows(prefix, target_session_id, writer_opening_id)
-        else
-          persistence_failed(write_error)
-        end
+        if not written then persistence_failed(write_error) end
       end
       nefor.engine.send(import_start)
       nefor.engine.send(import_done)
@@ -574,7 +521,6 @@ local function new(options, test_hooks)
     end
     state.current_session_id = id
     state.current_session_path = acquired.path
-    state.writer_opening_id = identify_opening and uuid_v4() or nil
     state.current_session_file = nil
     state.should_prune_session = true
     -- Written with the first submit, like every row before it.
@@ -664,7 +610,6 @@ local function new(options, test_hooks)
     end,
     ready            = function() return state.initialised and state.current_session_path ~= nil end,
     producer_id      = function() return producer_id end,
-    writer_opening     = function() return state.writer_opening_id end,
     current_id       = function() return state.current_session_id end,
     current_path     = function() return state.current_session_path end,
     finish_after_flush = finish_after_flush,
@@ -691,7 +636,6 @@ local function new(options, test_hooks)
         state.pending = {}
         state.current_session_id    = nil
         state.current_session_path  = nil
-        state.writer_opening_id     = nil
         state.should_prune_session  = true
         state.initialised           = false
         state.shutting_down         = false

@@ -119,12 +119,6 @@ local settings = {
   -- provider, model and effort. The example's providers do no automatic
   -- compaction.
   compaction_policy = { kind = "Disabled" },
-  -- MAG skips writing a tool-feedback snapshot that would repeat what the
-  -- session writer already saved, when the writer can prove it
-  -- (runtime/mag-writer-evidence.lua). NEFOR_DEFER_STOCK_TOOL_FEEDBACK=0 writes
-  -- every snapshot; the MAG process reads the same switch.
-  defer_tool_feedback = os.getenv("NEFOR_DEFER_STOCK_TOOL_FEEDBACK") == nil
-    or os.getenv("NEFOR_DEFER_STOCK_TOOL_FEEDBACK") == "1",
   -- The lead graph, and what the lead says when the ChatGPT provider needs a
   -- sign-in.
   lead_entry = "agentic-loop/lead.mag",
@@ -404,11 +398,9 @@ local tui_channel = startup.frontend == "tui" and private_channel or nil
 -- The TUI imports even a new session's opening, so its screen comes from the
 -- same rows as a resumed one.
 local import_opening = tui_channel ~= nil or resuming
-local writer_evidence = require("runtime.mag-writer-evidence").new(settings.defer_tool_feedback, limits.writer_evidence)
 local sessions, sessions_err = sessions_factory.new {
   root = settings.sessions_root,
   allow_empty_handoff = tui_channel ~= nil,
-  observe_flushed_tool_row = writer_evidence.observe_flushed_row,
 }
 local resume_id = startup.session_id and sessions_factory.new_resume_id()
 if sessions_err then return stop_startup(sessions_err) end
@@ -634,7 +626,6 @@ local mag = actor.identity_spec("mag", {
 })
 -- How MAG's traffic is shaped on its way in and out (runtime/mag-transport.lua).
 require("runtime.mag-transport")(mag, {
-  sessions = sessions, writer_evidence = writer_evidence,
   settlement_ingress = settlement_ingress, private_tool_transport = private_tool_transport,
 })
 

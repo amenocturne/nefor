@@ -1,10 +1,8 @@
 -- How the MAG actor's traffic is shaped between the log and the `mag`
--- process. Three layers wrap its spec, innermost first:
+-- process. Two layers wrap its spec:
 --
---   process <-> writer evidence <-> settlement ingress / private replies <-> log
+--   process <-> settlement ingress / private replies <-> log
 --
---   - writer evidence (runtime/mag-writer-evidence.lua) takes the row IDs off
---     MAG's context requests and adds receipts to what MAG receives;
 --   - the tool results MAG records reach the conversation reader through its
 --     settlement ingress, with only a small marker on the log; everything else
 --     MAG says goes on the log;
@@ -28,10 +26,8 @@ local provider_messages_not_for_mag = {
   [provider_protocol.context_usage.kind] = true,
 }
 
--- opts: { sessions, writer_evidence, settlement_ingress, private_tool_transport }.
+-- opts: { settlement_ingress, private_tool_transport }.
 return function(mag, opts)
-  opts.writer_evidence.wrap(mag, opts.sessions)
-
   local publish_from_mag = mag.from_plugin
   mag.from_plugin = function(envs)
     for _, env in ipairs(envs) do
