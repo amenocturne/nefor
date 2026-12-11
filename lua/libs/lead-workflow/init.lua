@@ -86,8 +86,6 @@ local function new(opts, test_hooks)
     return invalid("current_session_id must be a function")
   end
   local tool_gate = opts.tool_gate
-  local ordered_gate_loss = opts.ordered_gate_loss
-  local async_assessment = opts.async_assessment
   if type(tool_gate) ~= "string" or tool_gate == "" then
     return invalid("tool_gate must be a non-empty string")
   end
@@ -1850,13 +1848,8 @@ local function new(opts, test_hooks)
     return true
   end
 
-  -- Only the standalone composition selects a yielding classifier. Resume the
-  -- same fold on the owner's completion turn; never pump the bus from Lua.
+  -- A classifier may yield for an action result; resume on its completion turn.
   local function assess_loaded(load_id, pending, decoded, approvals, finish)
-    if not async_assessment then
-      finish(assess_workflow(pending.creator_policy, decoded, approvals))
-      return
-    end
     local thread = coroutine.create(function()
       return assess_workflow(pending.creator_policy, decoded, approvals)
     end)
@@ -2367,7 +2360,7 @@ local function new(opts, test_hooks)
       local peer = body.peer
       -- Select the failed destination, not the actor reporting failure.
       -- The surviving MAG loop gets gate loss directly after the folded prefix.
-      if ordered_gate_loss and peer == tool_gate then
+      if peer == tool_gate then
         -- A closed writer is followed by the ordered process observation.
         -- The egress diagnostic may describe an already-admitted prefix.
         if body.error_kind == "unavailable"
@@ -2550,7 +2543,7 @@ local function new(opts, test_hooks)
       local peer = observation.peer
       if peer == "mag" then
         reconcile_mag_authority_loss("MAG transport capability was lost; accepted outcomes are unknown")
-      elseif tool_delivery_invocations[peer] and not (ordered_gate_loss and peer == tool_gate) then
+      elseif tool_delivery_invocations[peer] and peer ~= tool_gate then
         al.capability_lost(peer, "Capability delivery failed; accepted outcomes are unknown")
         interrupt_active_runs()
       end

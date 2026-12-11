@@ -487,7 +487,6 @@ do
   local ordered = assert(tools.basic_actor_spec {
     gate = "tool-gate", binary = "/bin/basic-tools", actions = ordered_actions,
     max_read_bytes = 1024, on_capability_lost = function(_, message) error(message) end,
-    ordered_file_approval = true,
     prepared_writes = { cwd = "/fixture", decide = function(resolved)
       eq(resolved, "/fixture/ordered.txt", "Default decides on the prepared destination")
       return "unsure", "fixture review"
@@ -854,9 +853,9 @@ do
   local function loss() loss_count = loss_count + 1 end
   local private_actions = require("libs.actions.actor").new { name = "actions", on_loss = loss }
   local source = tools.basic_actor_spec { binary = "/bin/basic-tools", actions = private_actions,
-    gate = "gate", max_read_bytes = 1024, ordered_file_approval = true,
+    gate = "gate", max_read_bytes = 1024,
     prepared_writes = { cwd = "/fixture", decide = function() return "safe" end },
-    private_ordered_read_replies = true, private_file_result_transport = stage, on_capability_lost = loss }
+    private_file_result_transport = stage, on_capability_lost = loss }
   source.from_plugin { { body = { kind = "basic-tools.hello" } } }
   source.receive_msg(raw("mag", { kind = "basic-tools.file.execute", sequence = 1, id = "private",
     from = "read-node", name = "read_file", subscribed = true, args = { path = "fixture" },

@@ -343,8 +343,7 @@ function M.capability_tools_spec(opts)
     end
   end
   local by_action, by_call, private_calls = {}, {}, {}
-  local private = opts.private_ordered_read_replies and opts.ordered_file_approval
-    and actions.private_reply_binding(envelope.next_id(name .. "-private-read-source"))
+  local private = actions.private_reply_binding(envelope.next_id(name .. "-private-read-source"))
   local function detach(call)
     local id = by_call[call.id]
     if not id then return end
@@ -393,7 +392,7 @@ function M.capability_tools_spec(opts)
       image_reference = operation == "read_image" or nil,
       tool_source = operation == "read_image" and { name = name, id = call.id } or nil,
     }
-    if private and operation == "read_file" and file_subscribers[call.id] ~= nil then
+    if operation == "read_file" and file_subscribers[call.id] ~= nil then
       private_calls[id] = true
       local subscribed = file_subscribers[call.id] ~= false
       if private.request(request, subscribed) then return end
@@ -490,7 +489,7 @@ function M.capability_tools_spec(opts)
       if body.kind == 'tool.file_allowed' then writes.allowed(body.id) end
       if body.kind == tool_protocol.result.kind then writes.terminal(body.id) end
     end
-    if opts.ordered_file_approval and from == 'mag' then
+    if from == 'mag' then
       if writes and body.kind == name .. '.file.abandon' then writes.abandon(body.id); return end
       if body.kind == name .. ".file.detach" then
         local id = body.id
@@ -540,7 +539,7 @@ function M.capability_tools_spec(opts)
       end
     end
     if from == gate then
-      if opts.ordered_file_approval and body.kind == name .. ".tool.prepare" and body.file_approval_id then
+      if body.kind == name .. ".tool.prepare" and body.file_approval_id then
         source.prepare(body)
         -- The gate replies under the outer id instead of canceling this assessment.
         -- Only a continuation that owns it can release it later.
@@ -553,7 +552,7 @@ function M.capability_tools_spec(opts)
     end
     if from ~= actions.name then return end
     if body.kind == private_replies.marker then
-      if not private or type(body.token) ~= "string" then return end
+      if type(body.token) ~= "string" then return end
       body = private.take(entry, body.token)
       if not body or not private_calls[body.id] then return end
     elseif body.caller ~= requester or private_calls[body.id] then return end
@@ -613,15 +612,12 @@ function M.basic_actor_spec(options)
   if gate_err then return nil, gate_err end
   local command = { binary, '--read-file-max-bytes', tostring(max_read_bytes) }
   if options.prepared_writes then
-    assert(options.ordered_file_approval, 'Prepared writes require ordered file approval')
     command[#command + 1] = '--prepared-writes-only'
   end
   return M.capability_tools_spec {
     name = 'basic-tools', command = command,
     prepared_writes = options.prepared_writes,
     gate = gate,
-    ordered_file_approval = options.ordered_file_approval,
-    private_ordered_read_replies = options.private_ordered_read_replies,
     private_file_result_transport = options.private_file_result_transport,
     publish_private_file_failure = options.publish_private_file_failure,
     observe_file_dispatch = options.observe_file_dispatch,

@@ -48,7 +48,7 @@ local acquisition = control('transition_failed', { operation = 'resume', before_
   resume_id = 'resume', request_id = 'open', message = 'acquisition failed' })
 runtime.validate_import(seed)
 local manager = runtime.build({ resume_id = 'resume', read_imported = true, emit = function() end })
-local owned = spec({ own_history = true, import_opening = 'resume' })
+local owned = spec({ conversations = require('libs.provider-history').new { import_opening = 'resume' } })
 local shared = spec({ conversations = manager._internals.reader() })
 for _, entry in ipairs({ seed[1], seed[2], started, ended }) do
   manager.receive_msg(entry)
@@ -62,7 +62,7 @@ assert(#delivered == 2 and delivered[1].watermark == 2 and delivered[2].watermar
   'legacy prefix/retirement parity: ' .. json.encode({ delivered = delivered, events = sent }))
 assert(require('libs.conversation-manager.domain').equal(delivered[1], delivered[2]), 'senderless legacy row changed the lowered request')
 
-local pending = spec({ own_history = true, import_opening = 'resume' })
+local pending = spec({ conversations = require('libs.provider-history').new { import_opening = 'resume' } })
 for _, entry in ipairs({ seed[1], seed[2], started, acquisition }) do pending.fold_before_egress(entry) end
 invoke(pending, 'still-opening', 2)
 assert(#delivered == 3, 'a before-activation failure must not retire an active opening')
@@ -86,7 +86,7 @@ pending.fold_before_egress(create)
 invoke(pending, 'fresh-after-fault', 1)
 assert(#delivered == 4 and delivered[4].watermark == 1, 'fresh start must clear the fold fault')
 
-local handled = spec({ own_history = true, hooks = { intercept_to_plugin = function(env)
+local handled = spec({ conversations = require('libs.provider-history').new {}, hooks = { intercept_to_plugin = function(env)
   if env.body.request_id == 'middle' then error('provider callback failed before pending registration') end
 end } })
 handled.fold_before_egress(fresh)

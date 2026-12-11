@@ -17,7 +17,7 @@ return function(phase, value)
   local reader
   provider.spawn_spec = function(name, command, options)
     local opening = options.import_opening
-    options.own_history, options.import_opening = nil, nil
+    options.import_opening = nil
     reader = reader or service:reader()
     options.conversations = reader
     local shadow = dofile(NEFOR_CONFIG_DIR .. "/provider-stock-shadow.lua")(stock, NEFOR_CONFIG_DIR, opening, is_resume)

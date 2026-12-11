@@ -524,8 +524,6 @@ local basic_tools, basic_tools_err = tools.basic_actor_spec {
   observe_file_dispatch = function(env, done) observe_action_scope(env, done) end,
   max_read_bytes = limits.model_context.item_limit,
   prepared_writes = require("config.write-folders").new(nefor.engine.cwd(), approval_settings.additional_write_folders),
-  ordered_file_approval = true,
-  private_ordered_read_replies = true,
   private_file_result_transport = private_tool_transport,
   publish_private_file_failure = function(id) return ncp.report_private_tool_terminal_failure("mag", id) end,
 }
@@ -543,8 +541,6 @@ review["process.exec"] = function(policy, args) return tool_validator.classify_a
 local workflow_err
 lead_workflow, workflow_err = require("libs.lead-workflow").new {
   tool_gate = TOOL_GATE,
-  ordered_gate_loss = true,
-  async_assessment = true,
   sessions_root = settings.sessions_root,
   current_session_id = sessions.current_id,
   project_build = MAG_PROJECT_BUILD,
@@ -596,8 +592,8 @@ for _, p in ipairs(provider_settings) do
     tool_gate = kind.sends_tools and TOOL_GATE or nil,
     static_token = p.static_token,
     selected_provider = selected_provider,
-    derive_transport_retry_notices = true,
-    own_history = true, import_opening = import_opening and resume_id,
+    conversations = require("libs.provider-history").new { import_opening = import_opening and resume_id },
+    import_opening = import_opening and resume_id,
     project_skill_notice = project_skills,
     request_additions = p.request_additions,
     usage = p.usage,
@@ -648,7 +644,6 @@ local conversation_reader = conversation_manager.build({
   resume_id = resume_id,
   settlement_ingress = settlement_ingress,
   inspector_transport = inspector_transport,
-  private_tool_result_lookup_only = true,
 })
 
 -- Stopping: the lead and workflows are cancelled first, then MAG's input is

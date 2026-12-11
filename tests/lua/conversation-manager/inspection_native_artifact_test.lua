@@ -11,6 +11,13 @@ assert(nefor.fs.exists(path))
 local preview = "provider bytes only • café"
 local out, retained, serial = {}, {}, 0
 local manager = runtime.build {
+  inspector_transport = {
+    take_request = function(_, env) return env.body.request, "test-opening" end,
+    publish_reply = function(reply, opening)
+      assert(opening == "test-opening")
+      out[#out + 1] = reply
+    end,
+  },
   now = function() return "at" end, emit = function(payload)
     local body = json.decode(payload).body
     out[#out + 1] = body
@@ -37,7 +44,9 @@ append("tool_result_recorded", { exchange_id = "read", allocation = "continuatio
 append("message_completed", { message_id = "result" })
 local function lookup(id, unavailable)
   local n = #out
-  receive(protocol.tool_result_request { request_id = id, conversation_id = "c", tool_call_id = "call" })
+  receive(protocol.inspector_request_pending { request = protocol.tool_result_request {
+    request_id = id, conversation_id = "c", tool_call_id = "call",
+  } })
   local body = assert(out[n + 1])
   assert(#out == n + 1 and body.kind == protocol.tool_result_reply.kind)
   assert(body.request_id == id and body.conversation_id == "c" and body.tool_call_id == "call")

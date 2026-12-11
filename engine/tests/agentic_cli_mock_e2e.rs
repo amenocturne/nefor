@@ -737,16 +737,7 @@ mock.serve { respond = function() return mock.text("alias startup ok") end }"#,
 }
 
 #[test]
-fn example_inspection_artifact_unlink_keeps_live_and_cold_provider_bytes() {
-    run_inspection_artifact_unlink(false);
-}
-
-#[test]
 fn example_stock_private_inspector_observes_advertised_artifact_unlink() {
-    run_inspection_artifact_unlink(true);
-}
-
-fn run_inspection_artifact_unlink(native: bool) {
     let dir = isolated_example("inspection-artifact-");
     let config = dir.join("fixture-config");
     std::fs::write(
@@ -755,25 +746,12 @@ fn run_inspection_artifact_unlink(native: bool) {
     )
     .unwrap();
     std::fs::write(
-        config.join("inspection_artifact_observer.lua"),
-        include_str!("agentic_cli_mock_e2e/inspection_artifact_observer.lua"),
+        config.join("private_inspector_peer.lua"),
+        include_str!("agentic_cli_mock_e2e/private_inspection_artifact_peer.lua"),
     )
     .unwrap();
-    if native {
-        std::fs::write(
-            config.join("private_inspector_peer.lua"),
-            include_str!("agentic_cli_mock_e2e/private_inspection_artifact_peer.lua"),
-        )
-        .unwrap();
-        stage_private_inspector_bridge(&dir);
-        stage_raw_append_tap(&dir);
-    } else {
-        add_fixture_layer(
-            &dir,
-            "shared-tool-result-lookup",
-            include_str!("agentic_cli_mock_e2e/shared_tool_result_lookup.lua"),
-        );
-    }
+    stage_private_inspector_bridge(&dir);
+    stage_raw_append_tap(&dir);
     let start = "visible-artifact-prefix\n";
     let tail = "\nonly-in-dump-tail\n";
     let data = format!(
@@ -806,26 +784,21 @@ fn run_inspection_artifact_unlink(native: bool) {
         .join("data/nefor/sessions")
         .join(format!("{session}.jsonl"));
     let raw = dir.join("raw-append-bus.jsonl");
-    let mut live_bytes = 0;
-    if native {
-        verify_native_inspector_transport(&dir, &session_log, true, 2);
-        assert_eq!(
-            std::fs::read(dir.join("native-artifact-present.bin")).unwrap(),
-            preview
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join("live-inspector.receipts")).unwrap(),
-            "artifact-present\nartifact-unlinked\n"
-        );
-        verify_advertised_artifact_log(&raw);
-        verify_advertised_artifact_log(&session_log);
-        live_bytes = std::fs::metadata(&raw).unwrap().len() as usize;
-    }
+    verify_native_inspector_transport(&dir, &session_log, true, 2);
+    assert_eq!(
+        std::fs::read(dir.join("native-artifact-present.bin")).unwrap(),
+        preview
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("live-inspector.receipts")).unwrap(),
+        "artifact-present\nartifact-unlinked\n"
+    );
+    verify_advertised_artifact_log(&raw);
+    verify_advertised_artifact_log(&session_log);
+    let live_bytes = std::fs::metadata(&raw).unwrap().len() as usize;
     std::fs::remove_file(input).unwrap();
     let mut resume_env = env.to_vec();
-    if native {
-        resume_env.push(("NEFOR_PRIVATE_INSPECTOR_PHASE", "cold"));
-    }
+    resume_env.push(("NEFOR_PRIVATE_INSPECTOR_PHASE", "cold"));
     let resumed = run_with_env(
         &dir,
         &[
@@ -843,20 +816,18 @@ fn run_inspection_artifact_unlink(native: bool) {
         std::fs::read(dir.join("cold-inspection-preview.bin")).unwrap(),
         preview
     );
-    if native {
-        verify_native_inspector_transport(&dir, &session_log, false, 2);
-        verify_advertised_artifact_log(&session_log);
-        let bytes = std::fs::read(&raw).unwrap();
-        for line in std::str::from_utf8(&bytes[live_bytes..]).unwrap().lines() {
-            let row: serde_json::Value = serde_json::from_str(line).unwrap();
-            let env: serde_json::Value =
-                serde_json::from_str(row["payload"].as_str().unwrap()).unwrap();
-            let body = &env["body"];
-            assert!(
-                body["kind"] != "action.request" || body["operation"] != "read_file",
-                "cold provider preview must not admit another read"
-            );
-        }
+    verify_native_inspector_transport(&dir, &session_log, false, 2);
+    verify_advertised_artifact_log(&session_log);
+    let bytes = std::fs::read(&raw).unwrap();
+    for line in std::str::from_utf8(&bytes[live_bytes..]).unwrap().lines() {
+        let row: serde_json::Value = serde_json::from_str(line).unwrap();
+        let env: serde_json::Value =
+            serde_json::from_str(row["payload"].as_str().unwrap()).unwrap();
+        let body = &env["body"];
+        assert!(
+            body["kind"] != "action.request" || body["operation"] != "read_file",
+            "cold provider preview must not admit another read"
+        );
     }
 }
 

@@ -4,7 +4,6 @@
 local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local ncp_protocol = require("nefor.ncp_protocol")
-local chat_protocol = require("nefor.chat_protocol")
 local provider_protocol = require("nefor.provider_protocol")
 local replay = require("libs.sessions.replay")
 local session_protocol = require("nefor.session_protocol")
@@ -42,11 +41,10 @@ local tool_approval = require("nefor.tool_approval")
 --   selected_provider (required) — a function returning the currently
 --     selected provider name for providerless effort changes.
 --
---   own_history = true — build a provider-private conversation history from
---     the ordered bus prefix. import_opening may name this instance's cold
---     seed opening. Mutually exclusive with the transitional reader.
---   conversations — transitional conversation-manager read facet, before
---     a composition opts into provider-owned history.
+--   conversations — a context reader. Supply libs.provider-history to fold
+--     the ordered bus prefix into a private history, or another reader with
+--     context and, if needed, an observe callback.
+--   import_opening — a cold opening whose saved accounting to restore.
 function M.spawn_spec(name, command, opts)
   if type(name) ~= "string" or #name == 0 then
     error("provider.spawn_spec: name required, got " .. type(name))
@@ -61,14 +59,8 @@ function M.spawn_spec(name, command, opts)
     return nil, require("core.settings").invalid("provider.spawn_spec: opts.selected_provider must be a function")
   end
   local conversations = opts.conversations
-  local owned_history
-  if opts.own_history == true then
-    if conversations ~= nil then error("provider.spawn_spec: choose provider history or an external reader, not both") end
-    owned_history = require("libs.provider-history").new { import_opening = opts.import_opening }
-    conversations = owned_history
-  end
   if type(conversations) ~= "table" or type(conversations.context) ~= "function" then
-    error("provider.spawn_spec: choose own_history or a conversations read facet")
+    error("provider.spawn_spec: a conversations context reader is required")
   end
 
   -- The gate's public tool registry by tool name, kept for the per-policy
@@ -106,7 +98,7 @@ function M.spawn_spec(name, command, opts)
   local usage_contributions = {}
   -- Imported rows are not peer egress. Stage only this provider's saved
   -- accounting records until the matching live cold opening activates them.
-  local accounting_opening = owned_history and opts.import_opening
+  local accounting_opening = opts.import_opening
   local imported_accounting = accounting_opening and {}
   local poisoned_usage = {}
   local contribution_rules_by_kind = {}
@@ -276,7 +268,7 @@ function M.spawn_spec(name, command, opts)
     local context, read_error = read_context(body.conversation_id)
     if not context then
       local fold_error = type(read_error) == "table" and read_error.code
-      if opts.own_history and fold_error and fold_error ~= "conversation_not_found" then
+      if fold_error and fold_error ~= "conversation_not_found" then
         fail_request(body, "provider_history_unavailable", "Provider history is unavailable: " .. fold_error)
       else
         fail_request(body, "conversation_not_found", "conversation context is unavailable")
@@ -955,9 +947,7 @@ function M.spawn_spec(name, command, opts)
         env.body.message = env.body.message or env.body.error or "provider error"
       end
 
-      -- The example derives notices from our admitted reports, not from a
-      -- native peer's already translated lookalike.
-      if opts.derive_transport_retry_notices and type(env.body) == "table"
+      if type(env.body) == "table"
           and env.body.kind == provider_protocol.event_reported.kind then goto continue end
       local translated = translator.outbound(env)
       -- Hello is process liveness, not a model-selection event. Preserve the
@@ -1000,20 +990,6 @@ function M.spawn_spec(name, command, opts)
                 status = translated.status,
                 failure_kind = translated.failure_kind or translated.category,
                 error = translated.failure_message,
-              })
-            end
-            -- Only the explicit transport-round notice contract guarantees a
-            -- safe message. Other providers keep their own progress vocabulary.
-            -- An opting-in example projects the notice from the report instead.
-            if not opts.derive_transport_retry_notices and translated.event == "retry"
-                and (translated.phase == "attempt" or translated.phase == "round") then
-              emit_synthetic(name, chat_protocol.toast {
-                id = request_id,
-                request_id = request_id,
-                provider = name,
-                text = translated.message,
-                level = "warn",
-                ttl_ms = translated.delay_ms + 1500,
               })
             end
           end
@@ -1336,7 +1312,7 @@ function M.spawn_spec(name, command, opts)
   if #exposed_ids > 0 then pending_usage_exposure = exposed_ids end
 
   local function fold_provider_prefix(entry)
-    owned_history.observe(entry)
+    if conversations.observe then conversations.observe(entry) end
     if not imported_accounting or not entry.historical or not replay.broadcast_step(entry)
         or next(contribution_rules_by_kind) == nil then return end
     local ok, env = pcall(json_decode.owned, entry.payload or "")
@@ -1351,7 +1327,7 @@ function M.spawn_spec(name, command, opts)
     from_plugin = from_plugin,
     to_plugin   = to_plugin,
     to_plugin_readonly = true,
-    fold_before_egress = owned_history and fold_provider_prefix,
+    fold_before_egress = (conversations.observe or opts.import_opening) and fold_provider_prefix,
     -- These diagnostics are not physical egress. The Lua compositor still
     -- owns the pending operations after its provider's pipe is gone.
     receive_msg = function(entry)

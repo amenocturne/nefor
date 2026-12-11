@@ -5,7 +5,6 @@ local model_context = require("libs.model-context")
 local json = nefor.json
 local emitted, serial = {}, 0
 local tape
-local reject_text_frame = false
 local function emit(payload)
   emitted[#emitted + 1] = json.decode(payload).body
   if tape then tape[#tape + 1] = { origin = "fixture", payload = payload } end
@@ -14,13 +13,13 @@ local actor = runtime.build({
   service = service,
   now = function() return "t" end,
   emit = emit,
-  try_emit = function(payload)
-    if reject_text_frame and json.decode(payload).body.text ~= nil then
-      return nil, { code = "frame_too_large" }
-    end
-    emit(payload)
-    return true
-  end,
+  inspector_transport = {
+    take_request = function(_, env) return env.body.request, "test-opening" end,
+    publish_reply = function(reply, opening)
+      assert(opening == "test-opening")
+      emitted[#emitted + 1] = reply
+    end,
+  },
 })
 local function receive(body, from)
   local row = { origin = "fixture", payload = json.encode({ type = "event", from = from or "fixture", body = body }) }
@@ -41,7 +40,9 @@ end
 local function lookup(conversation_id, call_id, expected_error)
   serial = serial + 1
   local id, before = "lookup:" .. serial, #emitted
-  receive(protocol.tool_result_request { request_id = id, conversation_id = conversation_id, tool_call_id = call_id })
+  receive(protocol.inspector_request_pending { request = protocol.tool_result_request {
+    request_id = id, conversation_id = conversation_id, tool_call_id = call_id,
+  } })
   assert(#emitted == before + 1, "each live request settles once")
   local reply = emitted[before + 1]
   assert(reply.kind == protocol.tool_result_reply.kind)
@@ -105,13 +106,10 @@ end
 local reader = service:reader()
 local function context() return reader:context("actual") end
 local before = context()
--- Confirm private lookups still work without publishing a copy of the result to the bus.
-local private_only = runtime.build({ service = service, now = function() return "t" end,
-  private_tool_result_lookup_only = true,
-  emit = function() error("stock manager emitted a raw lookup reply") end })
-assert(type(reader:tool_result_text("actual", "first")) == "string")
-private_only.receive_msg({ origin = "fixture", payload = json.encode({ type = "event", from = "trusted-lua",
-  body = protocol.tool_result_request { request_id = "raw-denied", conversation_id = "actual", tool_call_id = "first" } }) })
+-- Public requests never cause the manager to publish another copy of a result.
+local before_public_request = #emitted
+receive(protocol.tool_result_request { request_id = "raw-denied", conversation_id = "actual", tool_call_id = "first" })
+assert(#emitted == before_public_request)
 
 local last_text, first_text = lookup("actual", "last"), lookup("actual", "first")
 local share = (model_context.TURN_LIMIT - 1) // 4
@@ -137,9 +135,6 @@ add("context_compaction_completed", { request_id = compaction.request_id, provid
   compatibility = { provider = "p", model = "m", format = "fixture" } })
 assert(context().compaction.request_id == "compacted" and #context().tail_messages == 0)
 assert(lookup("actual", "last") == last_text and lookup("actual", "first") == first_text)
-reject_text_frame = true
-lookup("actual", "first", "tool_result_reply_too_large")
-reject_text_frame = false
 
 start_batch("extras", { "image", "error", "empty" })
 start_result("image")

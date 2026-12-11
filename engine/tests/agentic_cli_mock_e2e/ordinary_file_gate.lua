@@ -1,5 +1,4 @@
--- Route file tools through the ordinary gate: no ordered file approval, and
--- neither the gate nor MAG names a file tool source.
+-- Exercise MAG without a designated file source: file tools go through the ordinary gate.
 local function strip(argv)
   for i = #argv - 1, 1, -1 do
     if argv[i] == "--file-tool-source" then
@@ -11,11 +10,7 @@ end
 return function(phase, value)
   if phase ~= "composition-start" then return value end
   local tools = require("libs.compositors.tools")
-  local basic, gate = tools.basic_actor_spec, tools.gate_spec
-  tools.basic_actor_spec = function(options)
-    options.ordered_file_approval = nil
-    return basic(options)
-  end
+  local gate = tools.gate_spec
   tools.gate_spec = function(name, argv, options)
     strip(argv)
     return gate(name, argv, options)

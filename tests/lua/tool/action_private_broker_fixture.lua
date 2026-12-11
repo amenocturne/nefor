@@ -27,7 +27,7 @@ end
 local actions = require("libs.actions.actor").new { name = "actions", on_loss = function() check(false, "unexpected action loss") end }
 local adapter = assert(require("libs.compositors.tools").basic_actor_spec {
   binary = "/bin/sh", actions = actions, gate = "gate", max_read_bytes = 1024,
-  decide_write = "safe", ordered_file_approval = true, private_ordered_read_replies = true,
+  decide_write = "safe",
   on_capability_lost = function() check(false, "unexpected source loss") end,
 })
 adapter.command = { "/bin/sh", "-c", [=[

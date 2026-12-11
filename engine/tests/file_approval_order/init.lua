@@ -57,7 +57,6 @@ actor.spawn(actions)
 local prepared = CASE ~= 'mixed' and CASE ~= 'read-only' and CASE ~= 'alternate-owner'
 local basic = assert(require("libs.compositors.tools").basic_actor_spec {
   binary = BIN .. "/basic-tools", actions = actions, gate = "tool-gate", max_read_bytes = 1024,
-  ordered_file_approval = true,
   decide_write = { 'unsure', 'fixture review' }, on_capability_lost = function() end,
   prepared_writes = prepared and { cwd = nefor.engine.cwd(), decide = function() return 'unsure', 'fixture review' end } or nil,
 })

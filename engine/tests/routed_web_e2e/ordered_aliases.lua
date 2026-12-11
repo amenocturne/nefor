@@ -16,7 +16,7 @@ local shared = not OWNED and require('libs.conversation-manager.service').new()
 local selected, model, cid, seq = 'alias-a', 'gpt-test', 'ordered-conversation', 0
 for _, name in ipairs({ 'alias-a', 'alias-b' }) do
   actor.spawn(assert(agent.spawn_spec(name, { PROVIDER_BINARY, '--name', name, '--base-url', ENDPOINT }, {
-    own_history = OWNED, conversations = shared and shared:reader() or nil,
+    conversations = shared and shared:reader() or require('libs.provider-history').new {},
     selected_provider = function() return selected end,
     translator = adapter.translator, tool_gate = 'unused-gate', static_token = 'witness-' .. name,
   })))

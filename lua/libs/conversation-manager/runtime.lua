@@ -346,13 +346,7 @@ function M.build(options)
         end
       end
     end
-    if private_opening then options.inspector_transport.publish_reply(reply, private_opening); return end
-    local sent, err = try_emit(encode(reply))
-    if sent then return end
-    if err.code ~= "frame_too_large" or reply.text == nil then error(err.message, 0) end
-    reply.text, reply.full_tool_output_unavailable = nil, nil
-    reply.error = { code = "tool_result_reply_too_large" }
-    send(reply)
+    options.inspector_transport.publish_reply(reply, private_opening)
   end
 
   local function handle_context(body)
@@ -1043,11 +1037,6 @@ function M.build(options)
     [conversation_protocol.get_request] = handle_get,
     [conversation_protocol.list_request] = handle_list,
     [conversation_protocol.context_request] = handle_context,
-    [conversation_protocol.tool_result_request] = function(body)
-      -- Ignore bus lookups when the mode uses private replies, so the result
-      -- is not published a second time.
-      if not options.private_tool_result_lookup_only then handle_tool_result(body) end
-    end,
     [conversation_protocol.active_set] = handle_active_set,
     [conversation_protocol.rewind_request] = handle_rewind_request,
     [conversation_protocol.context_notice_append] = function(body) handle_notice(body, "context_notice_appended") end,
