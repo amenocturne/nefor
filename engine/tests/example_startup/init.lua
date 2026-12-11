@@ -1,6 +1,5 @@
 -- Exercise the shipped init and checkout loader without downloading packages.
--- Fixtures that need a running session drive it through fixture.lua, the
--- example's fixture hook.
+-- The scratch config uses the shared test wrapper for running-session fixtures.
 local root = assert(os.getenv("NEFOR_DEV_DIR"))
 local fixture = assert(os.getenv("NEFOR_STARTUP_FIXTURE"))
 NEFOR_CONFIG_DIR = assert(os.getenv("NEFOR_STARTUP_EXAMPLE"))

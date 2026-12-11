@@ -4,6 +4,9 @@ use std::path::PathBuf;
 
 use mlua::Lua;
 
+#[path = "support/example_wrapper.rs"]
+mod example_wrapper;
+
 fn repo_root() -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     manifest
@@ -63,6 +66,7 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         .status()
         .unwrap()
         .success());
+    example_wrapper::install(&example);
     let local_options = match fixture {
         "prepare" | "bad-config" => Some("error('fixture: malformed config', 0)"),
         "unknown-provider" => {

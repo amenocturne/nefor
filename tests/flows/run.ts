@@ -1,4 +1,4 @@
-import { localLoaderGit, magCheckout } from "../../tools/example-package-fixtures";
+import { installExampleWrapper, localLoaderGit, magCheckout } from "../../tools/example-package-fixtures";
 import { createHash } from "node:crypto";
 import {
   accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
@@ -224,6 +224,7 @@ function prepareExample(root: string, files: string[], da: string) {
   mkdirSync(join(localDa, "bin"), { recursive: true });
   symlinkSync(da, join(localDa, "bin/da"));
   stageExample(config, files);
+  installExampleWrapper(repo, config);
   return { config, localDa };
 }
 

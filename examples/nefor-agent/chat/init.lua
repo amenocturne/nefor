@@ -30,40 +30,7 @@ local presentation = {
   },
 }
 
-local function sidebar_fixture_runs()
-  if os.getenv("NEFOR_TEST_SIDEBAR_OVERFLOW") ~= "1" then return {} end
-  local nodes = {}
-  for i = 1, 20 do
-    nodes[string.format("fixture-%02d.member", i)] = {
-      reasoner = "test-fixture",
-      status = "pending",
-      started_at_ms = 0,
-      finished_at_ms = nil,
-      seq = i,
-    }
-  end
-  return {
-    ["sidebar-overflow-fixture"] = {
-      run_id = "sidebar-overflow-fixture",
-      run_name = "sidebar-overflow-fixture",
-      principal = "test",
-      total_nodes = 20,
-      started_at_ms = 0,
-      nodes = nodes,
-      completed_at_ms = nil,
-      status = nil,
-      rejected = 0,
-      noops = 0,
-      actor_seq = 20,
-    },
-  }
-end
-
 local function initial_state(cfg, slash, opening)
-  local fixture_runs = sidebar_fixture_runs()
-  if os.getenv("NEFOR_TEST_SIDEBAR_OVERFLOW") == "1" and next(fixture_runs) == nil then
-    error("sidebar overflow fixture environment was visible but fixture construction failed")
-  end
   return {
     inspector_result_timeout_ms = cfg.local_options.inspector_result_timeout_ms or presentation.inspector_result_timeout_ms,
     entries          = {},
@@ -79,7 +46,7 @@ local function initial_state(cfg, slash, opening)
     -- prompt widget's `focused` flag derives from this in view.lua.
     focus            = "prompt",
     sidebar_cursor   = 1,
-    runs             = fixture_runs,
+    runs             = {},
     sidebar_folds    = {},
     -- TUI-local projection of canonical MAG/capability facts.
     scope_to_run     = {},
@@ -142,13 +109,11 @@ function M.new(cfg, opening)
     },
   }
   reduce = require("chat.private_switch").wrap(reduce, slash)
-  local fixture = require("runtime.fixture")
-  reduce = fixture.run("chat-update", reduce)
   local view = require("libs.chat.view").build { statusline = statusline, slash = slash }
   return {
     initial_state = initial_state(cfg, slash, opening),
     update = function(model, event) return reduce(event, model) end,
-    view = fixture.run("chat-view", view),
+    view = view,
   }
 end
 

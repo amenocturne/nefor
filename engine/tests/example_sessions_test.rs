@@ -5,6 +5,8 @@ use std::sync::Mutex;
 
 use mlua::{Function, Lua, Table, Value};
 
+#[path = "support/example_wrapper.rs"]
+mod example_wrapper;
 mod support;
 
 use support::ScopedEnvVar;
@@ -1363,6 +1365,7 @@ async fn example_openrouter_settings() -> String {
     .unwrap();
     let da = scratch.path().join("da");
     std::fs::create_dir_all(da.join("bin")).unwrap();
+    example_wrapper::install(&example);
     let settings = scratch.path().join("openrouter-settings.json");
     let fixture = scratch.path().join("fixture.lua");
     std::fs::write(

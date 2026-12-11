@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 #[path = "agentic_cli_mock_e2e/deadline.rs"]
 mod deadline;
+#[path = "support/example_wrapper.rs"]
+mod example_wrapper;
 #[path = "../../executor/tests/agentic_cli_mock_e2e/stock_mag.rs"]
 mod stock_mag;
 
@@ -179,6 +181,7 @@ end
         .map(|path| root().join(path))
         .unwrap_or_else(|| root().join("target/lua-dependencies"));
     let fixture_config = dir.join("fixture-config");
+    example_wrapper::install(&fixture_config);
     let mut cmd = Command::new(binaries().join("nefor"));
     cmd.env_clear()
         .env("NEFOR_LUA_DEPENDENCIES_ROOT", lua_dependencies)
@@ -3052,6 +3055,9 @@ end
 
 #[test]
 fn literal_help_prompt_runs_a_headless_turn() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("literal-help-prompt-");
     let output = run(&dir, &["--frontend", "cli", "--prompt", "--help"]);
     assert_eq!(

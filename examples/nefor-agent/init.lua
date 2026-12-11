@@ -230,8 +230,6 @@ end
 -- Package preparation is a one-shot launch that installs packages and exits.
 local prepare_packages = #argv == 1 and argv[1] == "--prepare-packages"
 
-local package_checkouts, checkouts_err = fixture("package-checkouts", settings.package_checkouts)
-if checkouts_err then return stop_startup(checkouts_err) end
 local compatible_engine = "0.4.0"
 if nefor.engine.release_version ~= compatible_engine then
   return stop_startup { code = "engine_version", message = ("This example needs engine %s; running %s. Build and run the example from this checkout.")
@@ -241,7 +239,7 @@ end
 -- Let the package manager install the libraries and the command classifier
 -- rather than asking everyone who tries the example to find matching copies.
 local packages, package_err = dofile(EXAMPLE_ROOT .. "/runtime/bootstrap.lua")(EXAMPLE_ROOT,
-  package_checkouts, prepare_packages)
+  settings.package_checkouts, prepare_packages)
 if package_err then return stop_startup(package_err) end
 if packages.prepared then return nefor.engine.exit(0) end
 local runtime, classifier = packages.runtime, packages.classifier
@@ -368,8 +366,6 @@ local chat_protocol = require("nefor.chat_protocol")
 local ncp            = require("core.ncp")
 ncp.set_protocol_name("nefor-agent")
 local actor          = require("core.actor")
-local _, composition_fixture_err = fixture("composition-start")
-if composition_fixture_err then return stop_startup(composition_fixture_err) end
 
 -- Build the pieces now so the frontend and shutdown can use these same actor
 -- specs. Attaching them to the bus is a separate step, below.
@@ -682,48 +678,6 @@ local function declare_types()
   require("libs.generic-tool").declare()
 end
 
-local instruction_startup, cli_startup_failure, cli_process_exit, cli_interrupt
-
--- When a process stops, every actor that depends on it hears so, and a
--- plugin that stops uncleanly is reported to the person. Outside shutdown,
--- the CLI decides what a stopped process means for its request. With the TUI,
--- any plugin but basic-tools and the gate ends the session; those two are
--- reported to MAG, and the session carries on without them.
-local function on_process_observation(observation)
-  local peer = observation.peer
-  basic_tools.dependency_lost(peer)
-  actions.on_process_observation(observation)
-  lead_workflow.on_process_observation(observation)
-  for _, spec in ipairs(provider_specs) do spec.on_process_observation(observation) end
-
-  if peer == FILE_SOURCE or peer == TOOL_GATE then
-    ncp.deliver_event("mag", { kind = "mag.tool_dependency_lost", dependency = peer })
-  end
-  if peer == FILE_SOURCE then
-    -- Queue the notice behind the gate's inputs held for instruction discovery.
-    gate_spec.to_plugin { { type = "event", from = "nefor-agent", ts = nefor.engine.now(),
-      body = { kind = "tool.file_source_lost", dependency = peer } } }
-  end
-  if instruction_startup then instruction_startup.on_process_observation(observation) end
-  if observation.kind ~= "exit" then return end
-  local outcome = observation.outcome
-  if outcome.kind ~= "clean_exit" then
-    local detail = outcome.reason or outcome.code or outcome.signal or outcome.kind
-    ncp.chat_popup(chat_protocol.popup {
-      level = "error", title = "plugin stopped", source = "nefor-agent",
-      message = string.format("%s stopped (%s)", peer, tostring(detail)),
-    })
-  end
-  if not shutdown.stopping() then
-    if cli_process_exit then cli_process_exit(peer)
-    elseif peer ~= FILE_SOURCE and peer ~= TOOL_GATE then
-      shutdown.exited(peer)
-      shutdown.stop(outcome.kind == "clean_exit" and 0 or 1)
-    end
-  end
-  shutdown.exited(peer)
-end
-
 -- The executor calls these three globals:
 --   dispatch(log)                       delivers new log rows to the processes,
 --                                       by the route in runtime/delivery-route.lua;
@@ -735,10 +689,15 @@ _G.dispatch = require("runtime.delivery-route").new {
   conversation_reader = conversation_manager_actor.name, screen = "nefor-tui",
 }
 _G.invoke_from_plugin = function(source, payload) ncp.invoke_from_plugin(source, payload) end
-_G.on_process_observation = function(observation) on_process_observation(observation) end
+local opening
+_G.on_process_observation = require("runtime.process-loss") {
+  basic_tools = basic_tools, actions = actions, lead_workflow = lead_workflow,
+  providers = provider_specs, gate = gate_spec, tool_gate = TOOL_GATE,
+  file_source = FILE_SOURCE, mag = mag.name, shutdown = shutdown,
+  instructions = function() return opening and opening.instructions end,
+  cli_process_exit = function() return opening and opening.cli_process_exit end,
+}
 
-local _, actor_fixture_err = fixture("actor-start", actors)
-if actor_fixture_err then return stop_startup(actor_fixture_err) end
 local function start_actors()
   actor.install()
   for _, spec in ipairs(actors) do
@@ -747,168 +706,53 @@ local function start_actors()
   end
 end
 
--- The frontend: the CLI's one request, or the TUI's screen. Returns the ID
--- of the request that opens the session, and the TUI frontend if there is one.
-local function prepare_frontend()
-  -- The instruction scope: which project the skill notices are relative to.
-  -- The session waits for it before it opens.
-  if prepare_project_skills then
-    instruction_startup = require("frontend.instruction_startup").install {
-      peer = git_worktree_tools.name, prepare = prepare_project_skills,
-      resolve = gate_spec.resolve_instruction_scope,
-      timeout_ms = startup.frontend == "tui" and settings.startup_timeout_ms or nil,
-      failed = function(message)
-        if cli_startup_failure then return cli_startup_failure(message) end
-        io.stderr:write("nefor: " .. message:gsub("%c", " ") .. "\n")
-        io.stderr:flush()
-        shutdown.stop(1)
-      end,
-    }
-  end
-
-  -- The headless CLI submits its one prompt once every process it needs is
-  -- ready, prints the answer and exits after the journal has flushed.
-  local request_id = replacement_request_id
-  if startup.frontend == "cli" then
-    local cli_err
-    request_id, cli_err, cli_startup_failure, cli_process_exit, cli_interrupt = require("libs.cli").start {
-      resume_id = resume_id, initial_session_id = startup.session_id, producer_id = sessions.producer_id(),
-      is_ready = agentic_loop.is_ready,
-      fail_request = agentic_loop.fail_request,
-      interrupt_request = agentic_loop.interrupt_request,
-      prompt = startup.prompt, format = startup.format, shutdown = shutdown.stop,
-      readiness = {
-        required_plugins = { "mag", TOOL_GATE, git_worktree_tools.name, FILE_SOURCE },
-        required_provider = selected_provider,
-        required_tools = tool_readiness.required_tools,
-        tool_gate = TOOL_GATE,
-        tool_sources = tool_readiness.tool_sources,
-        timeout_ms = settings.startup_timeout_ms,
-        before_timeout = instruction_startup and instruction_startup.timeout,
-      },
-    }
-    if cli_err then return nil, cli_err end
-    if private_channel then
-      require("frontend.cli_interrupt").listen(private_channel, cli_interrupt)
-    end
-  end
-
-  if startup.frontend == "tui" and resuming then
-    request_id = request_id or ("startup-resume-" .. require("core.envelope").uuid_lite())
-  end
-  if resume_id then
-    agentic_loop.expect_startup_resume {
-      session_id = startup.session_id, producer_id = sessions.producer_id(),
-      resume_id = resume_id, request_id = request_id,
-    }
-  end
-  local frontend
-  if tui_channel then
-    -- What the screen shows while the session opens: a new session or the
-    -- one being resumed, when the nefor program asked for one.
-    local opening = (startup.session_id or replacement_request_id) and {
-      operation = startup.session_id and "resume" or "new", session_id = startup.session_id,
-      request_id = request_id, startup = replacement_request_id == nil,
-    } or nil
-    frontend = require("frontend.example_agent").new {
-      model = require("frontend.model").new(cfg, opening),
-      open_link = require("runtime.open-link"),
-      channel = tui_channel, sessions = sessions,
-      provider_peers = provider_peers, tool_gate = TOOL_GATE, inspector = inspector_transport,
-      validate_import = conversation_manager.validate_import,
-      when_terminal_projection_ready = lead_workflow.when_terminal_projection_ready,
-      replacement = replacement_request_id ~= nil,
-      startup_mode = startup.mode or "safe",
-      expected_opening = { session_id = startup.session_id, producer_id = sessions.producer_id(),
-        resume_id = resume_id, request_id = request_id },
-      shutdown = shutdown.stop,
-    }
-  end
-  return { request_id = request_id, frontend = frontend }
-end
-
--- The session is open: apply the startup mode and admit the TUI's first
--- prompt, if the nefor program passed one.
-local function activate(session_id)
-  if shutdown.stopping() then return end
-  if tui_channel and not session_id and not resuming and not replacement_request_id then
-    local message = "Could not open a new session"
-    if not instruction_startup then return stop_startup({ code = "private_session_open_failed", message = message }, 1) end
-    io.stderr:write("nefor: " .. message .. "\n")
-    return shutdown.stop(1)
-  end
-  local envelope = require("core.envelope")
-  -- The screen is told the session is open before any prompt is admitted.
-  if tui_channel and session_id then
-    envelope.emit_as("nefor-tui", nil, chat_protocol.surface_ready {})
-  end
-  local boot_prompt = session_id and startup.frontend == "tui" and startup.prompt or nil
-  if resuming then
-    -- A resumed session's prompt goes to the lead directly, which queues it
-    -- behind the resume; the replayed screen already shows how the session
-    -- got here.
-    if boot_prompt then agentic_loop.submit(boot_prompt, { submission_id = "request-" .. envelope.uuid_lite() }) end
-    startup_args.apply_mode(startup, agentic_loop)
-  else
-    -- A new session's prompt is submitted like one the person typed.
-    startup_args.apply_mode(startup, agentic_loop)
-    if boot_prompt then
-      envelope.emit_as("startup", nil, chat_protocol.submitted {
-        text = boot_prompt, submission_id = "request-" .. envelope.uuid_lite(),
-      })
-    end
-  end
-  if session_id then
-    local _, opened_err = fixture("session-open", {
-      session_id = session_id, module_roots = MAG_MODULE_ROOTS, gate = TOOL_GATE,
-      basic_tools = FILE_SOURCE, agentic_loop = agentic_loop,
-    })
-    if opened_err then
-      io.stderr:write("nefor: example fixture failed: " .. tostring(opened_err.message):gsub("%c", " ") .. "\n")
-      shutdown.stop(1)
-    end
-  end
-end
-
 local saved_id = startup.session_id
-local opening, opening_err = prepare_frontend()
+local frontend_startup = require("frontend.startup")
+local opening_err
+opening, opening_err = frontend_startup.prepare {
+  startup = startup, channel = private_channel, tui_channel = tui_channel,
+  replacement_request_id = replacement_request_id, resume_id = resume_id,
+  preferences = cfg, sessions = sessions, loop = agentic_loop, shutdown = shutdown,
+  git_peer = git_worktree_tools.name, timeout_ms = settings.startup_timeout_ms,
+  prepare_instructions = prepare_project_skills, resolve_instructions = gate_spec.resolve_instruction_scope,
+  required_plugins = { mag.name, TOOL_GATE, git_worktree_tools.name, FILE_SOURCE },
+  selected_provider = selected_provider, tool_readiness = tool_readiness,
+  tool_gate = TOOL_GATE, provider_peers = provider_peers, inspector = inspector_transport,
+  validate_import = conversation_manager.validate_import,
+  when_terminal_projection_ready = lead_workflow.when_terminal_projection_ready,
+}
 if opening_err then return stop_startup(opening_err) end
 if opening.frontend then opening.frontend.start() end
-local _, fixture_err = fixture("session-opening", {
-  session_id = saved_id, producer_id = sessions.producer_id(),
-  request_id = opening.request_id, resume_id = resume_id,
-  sessions_root = settings.sessions_root, current_session_id = sessions.current_id,
-  agentic_loop = agentic_loop, basic_tools = FILE_SOURCE,
-})
-if fixture_err then return stop_startup(fixture_err) end
 
 -- Attach the whole set before publishing anything the actors need to fold.
 start_actors()
 declare_types()
 
-local session_id, release, discard
-if saved_id then
-  local saved_count, before_saved
-  session_id, saved_count, before_saved = sessions.init_import(saved_id, opening.request_id, resume_id,
-    conversation_manager.validate_import, opening.frontend and opening.frontend.prepare_import,
-    function(release_import, abort) release, discard = release_import, abort end)
-  if saved_count then
-    nefor.bus.set_resumed_predicate(function(position)
-      return position > before_saved and position <= before_saved + saved_count
-    end)
-  end
-end
--- Resolve instructions before admitting the first prompt so its model sees them.
-local function open()
+-- Restore the saved history while the instruction scope is being resolved.
+-- The first turn must see both the saved conversation and today's instructions.
+local journal = require("runtime.session-opening").stage {
+  sessions = sessions, saved_id = saved_id, resume_id = resume_id, request_id = opening.request_id,
+  validate = conversation_manager.validate_import,
+  prepare_screen = opening.frontend and opening.frontend.prepare_import,
+}
+local function begin_session()
   if shutdown.stopping() then return end
-  if saved_id then
-    if release then release() end
-  elseif opening.frontend then
-    session_id = sessions.init_import(nil, opening.request_id, nil,
-      conversation_manager.validate_import, opening.frontend.prepare_import)
-  else
-    session_id = sessions.init(nil, opening.request_id)
+  local session_id = journal.open()
+  if tui_channel and not session_id and not resuming and not replacement_request_id then
+    local message = "Could not open a new session"
+    if not opening.instructions then return stop_startup({ code = "private_session_open_failed", message = message }, 1) end
+    io.stderr:write("nefor: " .. message .. "\n")
+    return shutdown.stop(1)
   end
-  activate(session_id)
+
+  -- Give the screen its opening before it accepts input. The headless CLI
+  -- submits its one prompt when the session and its selected provider are ready.
+  if tui_channel and session_id then
+    require("core.envelope").emit_as("nefor-tui", nil, chat_protocol.surface_ready {})
+  end
+  local first_prompt = session_id and tui_channel and startup.prompt
+  if resuming and first_prompt then frontend_startup.submit_initial_prompt(first_prompt, agentic_loop, true) end
+  startup_args.apply_mode(startup, agentic_loop)
+  if not resuming and first_prompt then frontend_startup.submit_initial_prompt(first_prompt, agentic_loop, false) end
 end
-if instruction_startup then instruction_startup.then_activate(open, discard) else open() end
+if opening.instructions then opening.instructions.then_activate(begin_session, journal.discard) else begin_session() end

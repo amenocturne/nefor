@@ -1,4 +1,4 @@
--- Change only the staged flow example at its explicit fixture hook. Real actor
+-- Instrument only the staged example through the test wrapper. Real actor
 -- registration, provider replies, and frontend reduction still run normally.
 local function find_actor(actors, name)
   for i, spec in ipairs(actors) do

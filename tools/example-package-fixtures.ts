@@ -1,4 +1,5 @@
-import { dirname } from "node:path";
+import { copyFileSync, renameSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 let checkout: string | undefined;
 export function magCheckout(repo: string): string {
@@ -19,6 +20,12 @@ export function magCheckout(repo: string): string {
   return checkout;
 }
 
+export function installExampleWrapper(repo: string, config: string) {
+  const init = join(config, "init.lua");
+  renameSync(init, join(config, "stock-init.lua"));
+  copyFileSync(join(repo, "tests/fixtures/example-wrapper.lua"), init);
+}
+
 // Leave the production coordinate and pin untouched; Git uses the local object
 // database as a clone source. --no-local in the loader still uses upload-pack.
 export function localLoaderGit(repo: string) {
@@ -32,7 +39,7 @@ export function localLoaderGit(repo: string) {
   };
 }
 
-// The example's fixture hook (runtime/fixture.lua) installs da from a local
+// The staged example wrapper installs da from a local
 // directory instead of its pinned release.
 export function localClassifierFixture(classifier: string) {
   return `return function(phase, value)

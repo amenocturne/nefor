@@ -27,13 +27,13 @@ scenarios=(
   tests/tui/example-mock-process.json
 )
 export NEFOR_LUA_DEPENDENCIES_ROOT="${NEFOR_LUA_DEPENDENCIES_ROOT:-$repo/target/lua-dependencies}"
-config_dir="$repo/examples/nefor-agent"
+bun tools/stage-tui-local-package.ts "$repo" "$suite_dir" "${NEFOR_TEST_DA_BINARY:-}"
+config_dir="$suite_dir/config"
+unset NEFOR_TEST_EXAMPLE_FIXTURE
 NEFOR_TEST_MAG_DIR=$(bun tools/example-package-fixtures.ts "$repo")
 export NEFOR_TEST_MAG_DIR
 fixture_env=()
 if [ -n "${NEFOR_TEST_DA_BINARY:-}" ]; then
-  bun tools/stage-tui-local-package.ts "$repo" "$suite_dir" "$NEFOR_TEST_DA_BINARY"
-  config_dir="$suite_dir/config"
   export NEFOR_TEST_EXAMPLE_FIXTURE="$suite_dir/local-da-fixture.lua"
   fixture_env=(--env "NEFOR_TEST_EXAMPLE_FIXTURE=$NEFOR_TEST_EXAMPLE_FIXTURE")
   export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$repo.insteadOf"
@@ -66,6 +66,5 @@ for scenario in "${scenarios[@]}"; do
     --env NEFOR_ENABLE_OLLAMA=0 \
     ${fixture_env[@]+"${fixture_env[@]}"} \
     --env NEFOR_USE_REPO_PLUGIN_BINS=0 \
-    --env "NEFOR_TEST_FAST_MOCK=$fast_mock" \
-    --env "NEFOR_TEST_SIDEBAR_OVERFLOW=$([ "$scenario_name" = "example-sidebar-overflow" ] && echo 1 || echo 0)"
+    --env "NEFOR_TEST_FAST_MOCK=$fast_mock"
 done

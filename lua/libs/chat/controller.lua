@@ -574,25 +574,6 @@ local function handle_session_start(msg, state, account_ids)
     return state, {}
   end
   run_bindings = mag_run_bindings.new()
-  local runs = state.runs
-  if os.getenv("NEFOR_TEST_SIDEBAR_OVERFLOW") == "1" and next(runs or {}) == nil then
-    local nodes = {}
-    for i = 1, 20 do
-      nodes[string.format("fixture-%02d.member", i)] = {
-        reasoner = "test-fixture", status = "pending", started_at_ms = 0,
-        finished_at_ms = nil, seq = i,
-      }
-    end
-    runs = {
-      ["sidebar-overflow-fixture"] = {
-        run_id = "sidebar-overflow-fixture", run_name = "sidebar-overflow-fixture",
-        principal = "test", total_nodes = 20, started_at_ms = 0, nodes = nodes,
-        completed_at_ms = nil, status = nil, rejected = 0, noops = 0, actor_seq = 20,
-      },
-    }
-  elseif os.getenv("NEFOR_TEST_SIDEBAR_OVERFLOW") ~= "1" then
-    runs = {}
-  end
   return shallow_merge(state, {
     session_id = msg.session_id,
     -- A resume shows a loading indicator until its resume_done arrives.
@@ -602,7 +583,7 @@ local function handle_session_start(msg, state, account_ids)
     session_producer_id = msg.producer_id,
     resume_opening = resuming and { request_id = msg.request_id, resume_id = msg.resume_id } or NIL_SENTINEL,
     replay_mode = msg.from_resume and true or NIL_SENTINEL,
-    runs = runs,
+    runs = {},
     node_previews = {}, mag_arrivals = {}, mag_firings = {}, capability_owners = {}, scope_to_run = {},
     conversation_id = NIL_SENTINEL,
     conversation_projection = conversation_projection.new(),
