@@ -41,6 +41,10 @@ local function continuation_request(results, label, history, following)
     end,
   }
   local manager = runtime.build {
+    inspector_transport = {
+      take_request = function(_, env) return env.body.request, "test-opening" end,
+      publish_reply = function(reply) replies[#replies + 1] = reply end,
+    },
     service = service, now = now,    emit = function(payload)
       local event = json.decode(payload)
       if event.body.kind == conversation_protocol.fact_recorded.kind then
@@ -57,6 +61,9 @@ local function continuation_request(results, label, history, following)
     end,
   }
   local function send(body)
+    if body.kind == conversation_protocol.tool_result_request.kind then
+      body = conversation_protocol.inspector_request_pending { request = body }
+    end
     manager.receive_msg { origin = "mag", payload = json.encode({
       type = "event", from = "mag", ts = now(), body = body,
     }) }

@@ -2988,7 +2988,7 @@ end
 -- A gate write can fail before the OS exit is observed. This must fail the
 -- whole request as unknown, while retaining the surviving MAG authority's
 -- obligation until its real terminal arrives.
-for _, kind in ipairs({ "ncp.delivery_failed", "transport_error", "exit" }) do
+do
   fresh()
   local registry = lw._internals.run_registry
   local run_id = registry:mint_run_id()
@@ -2997,7 +2997,12 @@ for _, kind in ipairs({ "ncp.delivery_failed", "transport_error", "exit" }) do
     "gate-delivery-run", sessions.current_id(), nil, nil, { request_id })
   feed("mag", { kind = "mag.run_started", run_id = run_id })
   _test.calls_clear()
-  observe_loss(kind, "tool-gate")
+  -- Native loss is routed to MAG by the composition after its ordered prefix.
+  for _, signal in ipairs({ "transport_error", "exit" }) do
+    observe_loss(signal, "tool-gate")
+    assert_eq(#decode_calls(), 0, "native gate loss must not interrupt MAG out of band")
+  end
+  observe_loss("ncp.delivery_failed", "tool-gate")
   local calls = decode_calls()
   assert_true(find_call(calls, function(c)
     return c.body.kind == "mag.interrupt_run" and c.body.run_id == run_id

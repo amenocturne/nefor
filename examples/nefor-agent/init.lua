@@ -619,7 +619,7 @@ require("runtime.mag-transport")(mag, {
 
 -- Check the toolsets against the tools the sources actually define before
 -- anything starts. A provider whose translator declares tools adds its own.
-local sources = { basic_tools.source, read_tools.source, lead_workflow.source }
+local sources = { basic_tools.source, read_only_tools_actor.source, lead_workflow.source }
 for _, spec in ipairs(provider_specs) do
   if spec.source then sources[#sources + 1] = spec.source end
 end

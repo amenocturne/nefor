@@ -1434,9 +1434,18 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
         let config = root.join("example/config");
         fs::create_dir_all(&config).unwrap();
         fs::write(config.join("provider_settings.lua"), settings).unwrap();
-        for name in ["defaults.lua", "preferences.lua"] {
-            fs::copy(example_dir().join("config").join(name), config.join(name)).unwrap();
-        }
+        fs::copy(
+            example_dir().join("config/defaults.lua"),
+            config.join("defaults.lua"),
+        )
+        .unwrap();
+        let runtime = root.join("example/runtime");
+        fs::create_dir_all(&runtime).unwrap();
+        fs::copy(
+            example_dir().join("runtime/preferences.lua"),
+            runtime.join("preferences.lua"),
+        )
+        .unwrap();
         fs::write(
             config.join("local.lua"),
             "return { provider = 'openrouter' }\n",
