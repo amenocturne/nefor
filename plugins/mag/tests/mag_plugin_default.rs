@@ -445,6 +445,37 @@ mod error {
 pub mod kernel {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/kernel.rs"));
 
+    #[test]
+    fn typed_json_validation_distinguishes_invalid_json_from_type_mismatch() {
+        let lua = Lua::new();
+        let data = tempfile::tempdir().unwrap();
+        install_nefor(&lua, data.path().to_str().unwrap().to_owned(), None).unwrap();
+        lua.load(
+            r#"
+            local validate = nefor.typed_json.validate
+            local schema = {version = 2, root = {kind = "string"}}
+            local valid = validate(schema, '"hello"')
+            assert(valid.ok == true and valid.value == "hello")
+
+            local mismatch = validate(schema, '42')
+            assert(mismatch.ok == false and not mismatch.error)
+            local violation = mismatch.violations[1]
+            assert(violation.path == "$" and violation.code == "wrong_type")
+            assert(violation.expected == "String" and violation.actual == "int")
+            assert(#violation.message > 0)
+
+            local malformed = validate(schema, '{')
+            assert(malformed.ok == false)
+            local err = malformed.error
+            assert(err.kind == "invalid_json" and err.code == "invalid_json")
+            assert(#err.message > 0 and err.line == 1 and err.column == 1)
+            assert(err.excerpt == "{" and err.excerpt_start_column == 1)
+        "#,
+        )
+        .exec()
+        .unwrap();
+    }
+
     fn check_invalid_utf8_draft(operation: &str) {
         let data = tempfile::tempdir().unwrap();
         let data_root = data.path().to_str().unwrap();
