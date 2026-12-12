@@ -76,7 +76,7 @@ local settings = {
   -- used from that local directory as it is, instead of its pinned remote.
   package_checkouts = {
     nefor = env_value("NEFOR_DEV_DIR"),
-    -- Offline tests reuse Cargo's checkout of the pinned MAG dependency.
+    -- Test/dev-only: offline tests reuse Cargo's checkout of the pinned MAG dependency.
     mag = env_value("NEFOR_TEST_MAG_DIR"),
   },
   startup_timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or limits.startup_timeout_ms,

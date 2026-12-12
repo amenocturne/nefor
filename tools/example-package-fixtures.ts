@@ -4,7 +4,9 @@ let checkout: string | undefined;
 export function magCheckout(repo: string): string {
   if (checkout) return checkout;
   const result = Bun.spawnSync(["cargo", "metadata", "--format-version=1", "--locked", "--offline"], { cwd: repo });
-  if (!result.success) throw new Error(result.stderr.toString());
+  if (!result.success) {
+    throw new Error(`cargo metadata --offline failed; run cargo fetch --locked and retry:\n${result.stderr.toString()}`);
+  }
   const { packages } = JSON.parse(result.stdout.toString());
   const mag = packages.find((p: { name: string; source?: string }) => p.name === "mag" && p.source?.startsWith("git+"));
   if (!mag) throw new Error("missing locked MAG git dependency");
