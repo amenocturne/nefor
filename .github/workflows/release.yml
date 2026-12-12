@@ -303,7 +303,7 @@ jobs:
               r'\n  def install\n.*?\n  end\n',
               (
                   '\n  def install\n'
-                  '    bin.install "bin/nefor", "bin/mag"\n'
+                  '    bin.install "bin/nefor"\n'
                   '    (share/"nefor/plugins").install Dir["share/nefor/plugins/*"]\n'
                   '    (share/"nefor/runtime").install Dir["share/nefor/runtime/*"]\n'
                   '    (share/"nefor/examples/nefor-agent").install Dir["share/nefor/examples/nefor-agent/*"]\n'

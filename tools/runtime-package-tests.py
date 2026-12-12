@@ -152,7 +152,7 @@ class ProducerTests(unittest.TestCase):
                                  if host == (producer.platform.system(), producer.platform.machine()))
             c_source = root / "fixture.c"
             c_source.write_text('#include <stdio.h>\nint main(void) { puts("nefor fixture-g' + pin + '"); }\n')
-            for name in ["nefor", "mag", "nefor-engine", "nefor-lua-executor", *plugins]:
+            for name in ["nefor", "nefor-engine", "nefor-lua-executor", *plugins]:
                 binary = binaries / name
                 subprocess.run(["cc", str(c_source), "-o", str(binary)], check=True)
                 if native_target == producer.TARGET:
@@ -203,7 +203,7 @@ class ProducerTests(unittest.TestCase):
                 self.assertEqual((extracted / "RUNTIME.json").read_bytes(), (stage / "RUNTIME.json").read_bytes())
                 with self.assertRaisesRegex(ValueError, "provenance"):
                     consumer.validate(archive, digest, "0" * 40, metadata["target"], root / "wrong-pin")
-                (stage / "bin/mag").write_text("changed")
+                (stage / "share/nefor/plugins/mag-plugin").write_text("changed")
                 damaged = root / "damaged.tar.gz"
                 with tarfile.open(damaged, "w:gz") as handle:
                     handle.add(stage, arcname=stage.name)
@@ -240,8 +240,7 @@ class ProducerTests(unittest.TestCase):
             (root / "share/nefor/plugins").mkdir(parents=True)
             (root / "bin").mkdir()
             header = b"\x7fELF\x02\x01" + b"\0" * 12 + (62).to_bytes(2, "little")
-            for name in ("nefor", "mag"):
-                (root / "bin" / name).write_bytes(header)
+            (root / "bin/nefor").write_bytes(header)
             producer.verify_elf(root, "x86_64-unknown-linux-gnu")
             with self.assertRaisesRegex(ValueError, "ELF architecture"):
                 producer.verify_elf(root, "aarch64-unknown-linux-gnu")

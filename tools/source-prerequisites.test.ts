@@ -78,7 +78,7 @@ test('source recipes preflight before preparation, Cargo or installed-binary mut
  const env={...process.env,PATH:f.bin+':'+process.env.PATH,PREFIX:f.root+'/prefix',HOME:f.root+'/home'};
  const r=Bun.spawnSync([just,'install-nefor','source'],{env});expect(r.exitCode).not.toBe(0);expect(r.stderr.toString()).toContain('missing native prerequisite');expect(readFileSync(`${f.root}/prefix/bin/mag-plugin`,'utf8')).toBe('keep');
  const revision=Bun.spawnSync(['git','rev-parse','HEAD']).stdout.toString().trim();
- expect(Bun.spawnSync([just,'install-source',revision,'nefor',f.root+'/engine',f.root+'/mag',f.root+'/plugins',f.root+'/target'],{env}).exitCode).not.toBe(0);
+ expect(Bun.spawnSync([just,'install-source',revision,'nefor',f.root+'/engine',f.root+'/plugins',f.root+'/target'],{env}).exitCode).not.toBe(0);
  expect(readFileSync(`${f.root}/just.log`,'utf8')).toBe('preflight-source-install\npreflight-source-install\n');
 });
 

@@ -12,7 +12,6 @@ case "$name" in
   *) echo "unsupported release root: $name" >&2; exit 2 ;;
 esac
 test -x "$directory/bin/nefor"
-test -x "$directory/bin/mag"
 test ! -e "$parent/$name.tar.gz"
 # The package operation closes metadata before creating any archive.
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)

@@ -40,18 +40,21 @@ stub "$root/bin/cargo" <<'STUB'
 set -eu
 mkdir -p target/release
 printf '#!/usr/bin/env bash\necho "nefor 0.4.0 commit-g%s"\n' "$NEFOR_BUILD_REVISION" > target/release/nefor
-for name in mag mock-plugin nefor-engine nefor-lua-executor; do
+for name in mock-plugin nefor-engine nefor-lua-executor; do
   cp target/release/nefor "target/release/$name"
 done
 chmod +x target/release/*
 STUB
 assert_pin() { grep -Fxq "local nefor_commit = \"$1\" -- installed nefor commit" "$XDG_CONFIG_HOME/nefor/$packages"; }
 assert_layout() { grep -Fxq "local nefor_layout = \"$1\" -- installed executable layout" "$XDG_CONFIG_HOME/nefor/$packages"; }
+mkdir -p "$PREFIX/bin"
+echo independent > "$PREFIX/bin/mag"
 just install source
 assert_pin "$source_pin"
 assert_layout user-install
 test -x "$HOME/.local/share/nefor/bin/mock-plugin"
 assert_launcher() {
+  grep -Fxq independent "$PREFIX/bin/mag"
   test "$(readlink "$PREFIX/bin/nefor")" = "$HOME/.local/share/nefor/bin/nefor"
   for name in nefor nefor-engine nefor-lua-executor; do
     test -x "$HOME/.local/share/nefor/bin/$name"
@@ -75,7 +78,6 @@ STUB
 for name in mock-plugin nefor-engine nefor-lua-executor; do
   cp "$bundle/share/nefor/plugins/nefor" "$bundle/share/nefor/plugins/$name"
 done
-cp "$bundle/share/nefor/plugins/nefor" "$bundle/bin/mag"
 ln -s ../share/nefor/plugins/nefor "$bundle/bin/nefor"
 tar -czf "$root/bad.tar.gz" -C "$root" "nefor-$target"
 tools/stamp-example-packages.sh "$example/$packages" "$artifact_pin"

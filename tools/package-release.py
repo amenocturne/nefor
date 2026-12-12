@@ -122,7 +122,7 @@ def finalize(stage):
     launch = ["nefor", "nefor-engine", "nefor-lua-executor"]
     if os.readlink(stage / "bin/nefor") != LAUNCHER_LINK:
         raise ValueError("bin/nefor must link to the launcher beside its executor")
-    for binary in [stage / "bin/nefor", stage / "bin/mag",
+    for binary in [stage / "bin/nefor",
                    *(stage / "share/nefor/plugins" / name for name in [*plugins, *launch])]:
         if not binary.is_file() or not os.access(binary, os.X_OK):
             raise ValueError(f"missing release executable: {binary}")
@@ -164,7 +164,7 @@ LAUNCHER_LINK = "../share/nefor/plugins/nefor"
 def verify_elf(root, target):
     # Check header bytes rather than executing or trusting a metadata label.
     machine = {"x86_64-unknown-linux-gnu": 62, "aarch64-unknown-linux-gnu": 183}[target]
-    required = {root / "bin/nefor", root / "bin/mag"}
+    required = {root / "bin/nefor"}
     required.update((root / "share/nefor/plugins").iterdir())
     for path in root.rglob("*"):
         if not path.is_file():

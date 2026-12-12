@@ -305,13 +305,13 @@ prepare-distribution-lua-dependencies tree="target/lua-dependencies":
 
 # Build this checkout and copy a channel-neutral runtime without pruning sibling distributions.
 # `expected_commit` lets an installer prove it is building the pm-resolved checkout.
-install-source expected_commit command engine_dir mag_dir plugin_root build_target="target":
+install-source expected_commit command engine_dir plugin_root build_target="target":
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{justfile_directory()}}"
     if [ -z "{{expected_commit}}" ]; then echo "expected_commit is required" >&2; exit 1; fi
-    if [ "{{engine_dir}}" = "{{mag_dir}}" ] || [ "{{engine_dir}}" = "{{plugin_root}}" ] || [ "{{mag_dir}}" = "{{plugin_root}}" ]; then
-      echo "engine_dir, mag_dir, and plugin_root must be distinct" >&2; exit 1
+    if [ "{{engine_dir}}" = "{{plugin_root}}" ]; then
+      echo "engine_dir and plugin_root must be distinct" >&2; exit 1
     fi
     if [ -n "{{expected_commit}}" ]; then
       actual_commit="$(git rev-parse --verify 'HEAD^{commit}')"
@@ -325,19 +325,17 @@ install-source expected_commit command engine_dir mag_dir plugin_root build_targ
     just prepare-distribution-lua-dependencies "{{build_target}}/lua-dependencies"
     cargo build --workspace --release --locked --target-dir "{{build_target}}"
     release_dir="{{build_target}}/release"
-    mkdir -p "{{engine_dir}}" "{{mag_dir}}" "{{plugin_root}}"
+    mkdir -p "{{engine_dir}}" "{{plugin_root}}"
     install -m 0755 "$release_dir/nefor" "{{engine_dir}}/{{command}}"
     # The public nefor launches only the matched siblings next to it.
     for name in nefor-engine nefor-lua-executor; do
       install -m 0755 "$release_dir/$name" "{{engine_dir}}/$name"
     done
-    install -m 0755 "$release_dir/mag" "{{mag_dir}}/mag"
     plugins="$(tools/plugin-binaries.sh)"
     for name in $plugins; do
       install -m 0755 "$release_dir/$name" "{{plugin_root}}/$name"
     done
     echo "  {{engine_dir}}/{{command}}"
-    echo "  {{mag_dir}}/mag"
     echo "  plugins -> {{plugin_root}}"
 
 # Measure an explicit ref in a clean detached checkout; always runs cold then immediate warm and writes JSONL.
@@ -348,25 +346,9 @@ bench-build ref="HEAD" component="workspace" profile="dev" output="tmp/build-ben
 test-build-version:
     tools/test-build-version.sh
 
-# Opt-in optimized MAG compiler benchmark; writes a metadata-rich JSON report to stdout.
-bench-mag *args:
-    NEFOR_MAG_BENCH_BUILD_SOURCE_ROOT="$PWD" \
-    NEFOR_MAG_BENCH_BUILD_SOURCE_REF="$(git rev-parse HEAD)" \
-    NEFOR_MAG_BENCH_BUILD_SOURCE_TREE="$(git rev-parse 'HEAD^{tree}')" \
-    NEFOR_MAG_BENCH_BUILD_SOURCE_DIRTY="$(if test -n "$(git status --porcelain)"; then echo true; else echo false; fi)" \
-      cargo bench -p nefor-mag --bench mag_compile -- {{args}}
-
-# MAG language/compiler tests, optionally filtered by ordinary Cargo test arguments.
-test-mag *args:
-    cargo test -p nefor-mag {{args}}
-
 # Focused shipped-kernel tests, including graph lowering and deterministic capability execution.
 test-mag-kernel *args:
     cargo test -p mag-plugin --features full-tests --test mag_plugin_full {{args}}
-
-# Build the MAG command-line compiler used for focused workflow replays.
-build-mag:
-    cargo build -p nefor-mag --bin mag
 
 # Browse aggregate byte anatomy for sessions in the resolved Nefor data directory.
 inspect-sessions host="127.0.0.1" port="3939":
@@ -412,7 +394,7 @@ install-nefor channel="source" source_config="":
       local name
       for name in openai-provider tool-gate basic-tools git-worktree reasoner-graph \
                   nefor-tui mock-plugin generic-provider generic-tool \
-                  nefor-combinators chatgpt-provider mag mag-plugin; do
+                  nefor-combinators chatgpt-provider mag-plugin; do
         if [ -e "$PREFIX/bin/$name" ]; then
           rm -f "$PREFIX/bin/$name"
           echo "  removed stale $PREFIX/bin/$name (old install layout)"
@@ -472,8 +454,6 @@ install-nefor channel="source" source_config="":
         "$bundle/share/nefor/runtime/examples/nefor-agent/config/packages.lua"
       remove_old_layout_bins
       mkdir -p "$PREFIX/bin" "$LIBEXEC_BIN"
-      install -m 0755 "$tmp/nefor-${target}/bin/mag" "$PREFIX/bin/mag"
-      echo "  $PREFIX/bin/mag"
       rm -rf "$LIBEXEC_ROOT/runtime"
       cp -R "$tmp/nefor-${target}/share/nefor/runtime" "$LIBEXEC_ROOT/runtime"
       local installed=""
@@ -503,8 +483,6 @@ install-nefor channel="source" source_config="":
         tools/stamp-example-packages.sh --user-install "$stage/nefor-agent/config/packages.lua"
         remove_old_layout_bins
         mkdir -p "$PREFIX/bin" "$LIBEXEC_BIN"
-        install -m 0755 "target/release/mag" "$PREFIX/bin/mag"
-        echo "  $PREFIX/bin/mag"
         # Derive runtime plugins from packages physically under plugins/.
         # Target names, not crate directories, are authoritative: the MAG
         # runtime directory is `mag`, while its binary is `mag-plugin`.

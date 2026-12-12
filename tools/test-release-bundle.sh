@@ -52,7 +52,7 @@ test "$(readlink "$dist_dir/bin/nefor")" = ../share/nefor/plugins/nefor
 for name in nefor nefor-engine nefor-lua-executor nefor-tui; do
   test -x "$dist_dir/share/nefor/plugins/$name"
 done
-test -x "$dist_dir/bin/mag"
+test ! -e "$dist_dir/bin/mag"
 test -f "$dist_dir/share/nefor/examples/nefor-agent/init.lua"
 commit=$(git -C "$repo_root" rev-parse --verify HEAD)
 grep -Fxq "local nefor_commit = \"$commit\" -- installed nefor commit" \
@@ -74,7 +74,7 @@ test -f "$dist_dir/share/nefor/runtime/plugins/mag/lua/mag-kernel/work-host.lua"
 test -f "$dist_dir/share/nefor/runtime/examples/nefor-agent/agentic-loop/lead.mag"
 test -f "$dist_dir/share/nefor/runtime/mag/lib/nefor/actors.mag"
 test -f "$dist_dir/share/nefor/runtime/mag/book/README.md"
-test -f "$dist_dir/share/nefor/runtime/mag/book/01. core/00. MAG in Five Minutes.md"
+test ! -e "$dist_dir/share/nefor/runtime/mag/book/01. core"
 test -f "$dist_dir/share/nefor/runtime/mag/book/02. nefor/00. Nefor MAG in Five Minutes.md"
 test ! -e "$dist_dir/share/nefor/runtime/examples/nefor-agent/mag/lib/nefor/actors.mag"
 diff -qr "$repo_root/mag" "$dist_dir/share/nefor/runtime/mag"

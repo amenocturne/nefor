@@ -88,8 +88,6 @@
             map (
               name:
               let
-                # The MAG runtime crate directory is mag; mag is also the
-                # compiler CLI, not the subprocess the example agent launches.
                 binary = if name == "mag" then "mag-plugin" else name;
               in
               ''
