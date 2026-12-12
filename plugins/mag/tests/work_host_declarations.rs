@@ -8,6 +8,8 @@
 
 #[path = "../src/graph/mod.rs"]
 mod graph;
+#[path = "../../../tests/mag_checkout.rs"]
+mod mag_checkout;
 
 mod error {
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/error.rs"));

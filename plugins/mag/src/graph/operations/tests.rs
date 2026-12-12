@@ -157,9 +157,6 @@ fn manifest() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-#[path = "../../../../../tests/mag_checkout.rs"]
-mod mag_checkout;
-
 fn compile_dynamic_tasks(registry: &Registry) -> Value {
     let root = manifest().join("tests/fixtures/lead-turn");
     let source = std::fs::read_to_string(root.join("dynamic-tasks.mag")).unwrap();
@@ -168,7 +165,7 @@ fn compile_dynamic_tasks(registry: &Registry) -> Value {
         &root,
         json!({"factory_contracts": registry.contracts()}),
         &[
-            mag_checkout::root().join("lib"),
+            crate::mag_checkout::root().join("lib"),
             manifest().join("../../mag/lib"),
             manifest().join("../../examples/nefor-agent/mag/lib"),
         ],
