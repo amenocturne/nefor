@@ -2,7 +2,7 @@ local actor = require("core.actor")
 local function emit(body)
   nefor.engine.send(nefor.json.encode{type="event",from="test-driver",ts=nefor.engine.now(),body=body})
 end
-local roots = {ROOT.."/mag/lib", ROOT.."/examples/nefor-agent/mag/lib"}
+local roots = {MAG .. "/lib", ROOT.."/mag/lib", ROOT.."/examples/nefor-agent/mag/lib"}
 local events = {}
 local assistant_id
 local function finish(result, code)

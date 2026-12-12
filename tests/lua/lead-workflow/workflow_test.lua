@@ -698,11 +698,12 @@ do
   local context = require("libs.mag-context").new {
     reasoner_intro = "# Reasoner mental model\n\nFixture introduction.",
     guides = {
-      { title = "MAG in Five Minutes", path = mag_root .. "/book/01. core/00. MAG in Five Minutes.md" },
+      { title = "MAG in Five Minutes", path = _mag_checkout .. "/book/01. core/00. MAG in Five Minutes.md" },
       { title = "Nefor MAG in Five Minutes", path = mag_root .. "/book/02. nefor/00. Nefor MAG in Five Minutes.md" },
     },
-    book_path = mag_root .. "/book/README.md",
+    book_path = _mag_checkout .. "/book/01. core/README.md",
     module_roots = {
+      { name = "mag", path = _mag_checkout .. "/lib" },
       { name = "nefor-mag", path = mag_root .. "/lib" },
       { name = "config", path = _repo_root .. "/examples/nefor-agent/mag/lib" },
     },
@@ -752,7 +753,7 @@ do
     "nested agents receive authored system first, then reasoner model, both guides, references, inventory, and trailing context")
   local _, reasoner_titles = system:gsub("# Reasoner mental model", "")
   assert_eq(reasoner_titles, 1, "nested reasoner mental model is injected exactly once")
-  assert_true(system:find(mag_root .. "/book/README.md", 1, true) ~= nil,
+  assert_true(system:find(_mag_checkout .. "/book/01. core/README.md", 1, true) ~= nil,
     "nested agents receive the resolved full-book path")
   assert_true(system:find("### Module `agents` — `", 1, true) ~= nil,
     "nested agents receive the configured public modules")
@@ -768,8 +769,8 @@ do
   local mag_root = _repo_root .. "/mag"
   local context = require("libs.mag-context").new {
     reasoner_intro = "# Reasoner mental model\n\nFixture introduction.",
-    guides = { { title = "MAG in Five Minutes", path = mag_root .. "/book/01. core/00. MAG in Five Minutes.md" } },
-    book_path = mag_root .. "/book/README.md",
+    guides = { { title = "MAG in Five Minutes", path = _mag_checkout .. "/book/01. core/00. MAG in Five Minutes.md" } },
+    book_path = _mag_checkout .. "/book/01. core/README.md",
     trailing_sections = { "NESTED TRAILING CONTEXT" },
   }
   lw._internals.configure({

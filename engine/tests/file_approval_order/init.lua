@@ -236,6 +236,6 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
   if ready and registered and mode_ready and not started then
     started = true
     emit { kind = "mag.load", id = "load", source_dir = DIR, entry = "program.mag",
-      module_roots = { ROOT .. "/mag/lib", ROOT .. "/examples/nefor-agent/mag/lib" } }
+      module_roots = { MAG .. "/lib", ROOT .. "/mag/lib", ROOT .. "/examples/nefor-agent/mag/lib" } }
   end
 end }

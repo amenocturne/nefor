@@ -40,7 +40,7 @@ actor.spawn { name = 'test-driver', receive_msg = function(entry)
       provenance = { surface = 'lead', provider = 'gpt', model = 'gpt-test' } } })
   elseif b.kind == 'conversation.fact.recorded' and b.event.event_id == 'authored-conversation-created' then
     emit('test-driver', nil, { kind = 'mag.load', id = 'load', source_dir = DIR, entry = 'program.mag',
-      module_roots = { ROOT .. '/mag/lib', ROOT .. '/examples/nefor-agent/mag/lib' } })
+      module_roots = { MAG .. "/lib", ROOT .. '/mag/lib', ROOT .. '/examples/nefor-agent/mag/lib' } })
   elseif b.kind == 'mag.loaded' then
     local selection = { provider = 'gpt', model = 'gpt-test', compaction_policy = { soft_percent = 60, step_percent = 10, hard_percent = 90 } }
     emit('test-driver', nil, { kind = 'mag.execute', id = 'authored-host', run_id = 'authored-host', run_name = 'authored-host',

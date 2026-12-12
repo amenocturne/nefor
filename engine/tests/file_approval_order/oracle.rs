@@ -19,7 +19,8 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
     let dir = scratch.path();
     let json = |p: &std::path::Path| serde_json::to_string(p).unwrap();
     let preamble = format!(
-        "ROOT={}\nBIN={}\nDIR={}\nCASE={case:?}\nMODE={mode:?}\n",
+        "MAG={}\nROOT={}\nBIN={}\nDIR={}\nCASE={case:?}\nMODE={mode:?}\n",
+        json(mag_checkout::root()),
         json(&root),
         json(&bin),
         json(dir)
@@ -431,3 +432,6 @@ fn check_alternate_owner(dir: &std::path::Path, events: &[Value], trace: &str) {
 async fn alternate_advertised_file_owner_keeps_legacy_route() {
     check("alternate-owner", 0, true, "safe").await;
 }
+
+#[path = "../../../tests/mag_checkout.rs"]
+mod mag_checkout;

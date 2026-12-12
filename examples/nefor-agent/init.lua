@@ -74,9 +74,11 @@ local limits = dofile(EXAMPLE_ROOT .. "/config/limits.lua")
 local settings = {
   -- Where packages come from (config/packages.lua). A package named here is
   -- used from that local directory as it is, instead of its pinned remote.
-  -- NEFOR_DEV_DIR names a nefor checkout to develop against; every other
-  -- package stays pinned.
-  package_checkouts = { nefor = env_value("NEFOR_DEV_DIR") },
+  package_checkouts = {
+    nefor = env_value("NEFOR_DEV_DIR"),
+    -- Offline tests reuse Cargo's checkout of the pinned MAG dependency.
+    mag = env_value("NEFOR_TEST_MAG_DIR"),
+  },
   startup_timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or limits.startup_timeout_ms,
   -- Where session journals are saved.
   sessions_root = env_value("NEFOR_SESSIONS_DIR") or (nefor.fs.data_root() .. "/sessions"),
@@ -308,9 +310,11 @@ local instruction_cwd = nefor.engine.cwd()
 -- MAG authoring: what the lead and its workflow agents are told about MAG,
 -- and where the compiler finds modules. The compiler and the authoring prompt
 -- use the same ordered roots.
-local MAG_PACKAGE_ROOT = runtime.roots.mag
+local NEFOR_MAG_ROOT = runtime.roots.mag
+local MAG_BOOK = packages.mag.path .. "/book/01. core"
 local mag_module_roots = {
-  { name = "nefor-mag", path = MAG_PACKAGE_ROOT .. "/lib" },
+  { name = "mag", path = packages.mag.path .. "/lib" },
+  { name = "nefor-mag", path = NEFOR_MAG_ROOT .. "/lib" },
   { name = "config", path = EXAMPLE_ROOT .. "/mag/lib" },
 }
 local MAG_MODULE_ROOTS = {}
@@ -322,14 +326,14 @@ local mag_authoring = {
   guides = {
     {
       title = "MAG in Five Minutes",
-      path = MAG_PACKAGE_ROOT .. "/book/01. core/00. MAG in Five Minutes.md",
+      path = MAG_BOOK .. "/00. MAG in Five Minutes.md",
     },
     {
       title = "Nefor MAG in Five Minutes",
-      path = MAG_PACKAGE_ROOT .. "/book/02. nefor/00. Nefor MAG in Five Minutes.md",
+      path = NEFOR_MAG_ROOT .. "/book/02. nefor/00. Nefor MAG in Five Minutes.md",
     },
   },
-  book_path = MAG_PACKAGE_ROOT .. "/book/README.md",
+  book_path = MAG_BOOK .. "/README.md",
   module_roots = mag_module_roots,
   -- Embedded in the prompt: what every workflow is written against (this
   -- config's agent module, the data types agents and commands exchange, and
@@ -337,16 +341,16 @@ local mag_authoring = {
   -- only, for a task that needs them.
   public_modules = {
     EXAMPLE_ROOT .. "/mag/lib/agents.mag",
-    MAG_PACKAGE_ROOT .. "/lib/nefor/contracts.mag",
-    MAG_PACKAGE_ROOT .. "/lib/nefor/shell.mag",
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/workflow.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/process.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/path.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/worktree.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/collections.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/retry.mag", embed = false },
-    { path = MAG_PACKAGE_ROOT .. "/lib/nefor/actors.mag", embed = false },
+    NEFOR_MAG_ROOT .. "/lib/nefor/contracts.mag",
+    NEFOR_MAG_ROOT .. "/lib/nefor/shell.mag",
+    { path = NEFOR_MAG_ROOT .. "/lib/nefor.mag", embed = false },
+    { path = NEFOR_MAG_ROOT .. "/lib/nefor/workflow.mag", embed = false },
+    { path = NEFOR_MAG_ROOT .. "/lib/nefor/process.mag", embed = false },
+    { path = NEFOR_MAG_ROOT .. "/lib/nefor/path.mag", embed = false },
+    { path = NEFOR_MAG_ROOT .. "/lib/nefor/worktree.mag", embed = false },
+    { path = NEFOR_MAG_ROOT .. "/lib/nefor/collections.mag", embed = false },
+    { path = NEFOR_MAG_ROOT .. "/lib/nefor/retry.mag", embed = false },
+    { path = NEFOR_MAG_ROOT .. "/lib/nefor/actors.mag", embed = false },
   },
   -- The toolsets agents can be given, from mag/lib/nefor/toolsets.json.
   toolsets = {
@@ -397,6 +401,7 @@ local prompts        = prompts_lib.load(EXAMPLE_ROOT, model_context)
 -- The lead's system prompt ends with where the agent is working.
 local cwd = nefor.engine.cwd()
 mag_authoring.trailing_sections = {
+  "Nefor MAG Book: `" .. NEFOR_MAG_ROOT .. "/book/02. nefor/README.md`",
   cwd and ("\n\n# Runtime Context\n\n## Working directory\n\n`" .. cwd .. "`") or "",
 }
 -- A malformed toolsets manifest raises; it stops startup like any other error.

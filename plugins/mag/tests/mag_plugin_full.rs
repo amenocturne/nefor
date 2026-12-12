@@ -302,7 +302,10 @@ pub mod kernel {
                 include_str!("fixtures/idle-typed-run.mag"),
                 &root,
                 json!({"factory_contracts": host.registry_contracts().unwrap()}),
-                &[root.join("mag/lib")],
+                &[
+                    crate::mag_checkout::root().join("lib"),
+                    root.join("mag/lib"),
+                ],
                 mag::CompilerOptions::default(),
                 mag::SyntaxMode::New,
             )
@@ -382,7 +385,11 @@ pub mod kernel {
                     source,
                     &example_root,
                     contracts.clone(),
-                    &[root.join("mag/lib"), example_root.join("mag/lib")],
+                    &[
+                        crate::mag_checkout::root().join("lib"),
+                        root.join("mag/lib"),
+                        example_root.join("mag/lib"),
+                    ],
                     mag::CompilerOptions::default(),
                     mag::SyntaxMode::New,
                 )
@@ -2673,6 +2680,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 "main.mag",
                 serde_json::json!({"factory_contracts": host.registry_contracts().unwrap()}),
                 &[
+                    crate::mag_checkout::root().join("lib"),
                     manifest.join("../../mag/lib"),
                     manifest.join("../../examples/nefor-agent/mag/lib"),
                 ],
@@ -2803,6 +2811,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 "main.mag",
                 serde_json::json!({"factory_contracts": contracts}),
                 &[
+                    crate::mag_checkout::root().join("lib"),
                     manifest.join("../../mag/lib"),
                     manifest.join("../../examples/nefor-agent/mag/lib"),
                 ],
@@ -2823,7 +2832,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 &manifest,
                 serde_json::json!({"factory_contracts": host.registry_contracts().expect("runtime contracts")}),
                 &[
-                    manifest.join("../../mag/lib"),
+                    crate::mag_checkout::root().join("lib"), manifest.join("../../mag/lib"),
                     manifest.join("../../examples/nefor-agent/mag/lib"),
                 ],
                 mag::CompilerOptions::default(),
@@ -2929,7 +2938,11 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 source,
                 &example,
                 serde_json::json!({"factory_contracts": host.registry_contracts().expect("runtime contracts")}),
-                &[repository.join("mag/lib"), example.clone()],
+                &[
+                    crate::mag_checkout::root().join("lib"),
+                    repository.join("mag/lib"),
+                    example.clone(),
+                ],
                 mag::CompilerOptions::default(),
                 mag::SyntaxMode::New,
             )
@@ -3111,7 +3124,7 @@ nefor.artifact.compile_graph(contextual)
                     "main.mag",
                     serde_json::json!({"factory_contracts": host.registry_contracts().expect("runtime contracts")}),
                     &[
-                        manifest.join("../../mag/lib"),
+                        crate::mag_checkout::root().join("lib"), manifest.join("../../mag/lib"),
                         manifest.join("../../examples/nefor-agent/mag/lib"),
                     ],
                     mag::CompilerOptions::default(),
@@ -3211,6 +3224,7 @@ nefor.artifact.compile_graph(contextual)
                 data.path(),
                 json!({"factory_contracts": host.registry_contracts().unwrap()}),
                 &[
+                    crate::mag_checkout::root().join("lib"),
                     manifest.join("../../mag/lib"),
                     manifest.join("../../examples/nefor-agent/mag/lib"),
                 ],
@@ -4683,7 +4697,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
         let body = serde_json::json!({
             "id": "load-nested-output",
             "source_dir": root,
-            "module_roots": [module_root, config_module_root],
+            "module_roots": [crate::mag_checkout::root().join("lib"), module_root, config_module_root],
             "entry": "main.mag"
         });
         let (out_tx, mut out_rx) = mpsc::channel(CHANNEL_CAP);
@@ -4725,3 +4739,6 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
         fs::remove_dir_all(root).ok();
     }
 }
+
+#[path = "../../../tests/mag_checkout.rs"]
+mod mag_checkout;

@@ -192,7 +192,7 @@ fn example_prompts_defer_mag_reference_material_to_ambient_context() {
     }
 
     let mut canonical_teaching = vec![
-        root.join("mag/book/01. core/00. MAG in Five Minutes.md"),
+        crate::mag_checkout::root().join("book/01. core/00. MAG in Five Minutes.md"),
         root.join("mag/book/02. nefor/00. Nefor MAG in Five Minutes.md"),
         root.join("examples/nefor-agent/mock-provider/init.lua"),
     ];
@@ -256,18 +256,17 @@ fn shipped_mag_sources_use_canonical_snake_case_identifiers() {
         assert_only_necessary_backticks(&path.display().to_string(), &source);
     }
 
-    for relative in [
-        "mag/book/01. core/00. MAG in Five Minutes.md",
-        "mag/book/02. nefor/00. Nefor MAG in Five Minutes.md",
+    for path in [
+        crate::mag_checkout::root().join("book/01. core/00. MAG in Five Minutes.md"),
+        root.join("mag/book/02. nefor/00. Nefor MAG in Five Minutes.md"),
     ] {
-        let path = root.join(relative);
         let guide = fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("read MAG guide {}: {error}", path.display()));
         let source = guide
             .split_once("```mag\n")
             .and_then(|(_, rest)| rest.split_once("\n```").map(|(source, _)| source))
             .unwrap_or_else(|| panic!("{} has no complete MAG fence", path.display()));
-        assert_only_necessary_backticks(relative, source);
+        assert_only_necessary_backticks(&path.display().to_string(), source);
     }
 }
 
@@ -277,7 +276,11 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     let example = root.join("examples/nefor-agent");
     let lib_root = root.join("mag/lib");
     let config_lib_root = example.join("mag/lib");
-    let module_roots = vec![lib_root.clone(), config_lib_root.clone()];
+    let module_roots = vec![
+        crate::mag_checkout::root().join("lib"),
+        lib_root.clone(),
+        config_lib_root.clone(),
+    ];
     let fixture_root = root.join("plugins/mag/tests/fixtures/invalid");
     let book_root = root.join("mag/examples");
     let all_mag = mag_files(&root);
@@ -1371,3 +1374,6 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
     shutdown(stdin, child).await;
     let _ = fs::remove_dir_all(temp_root);
 }
+
+#[path = "../../../tests/mag_checkout.rs"]
+mod mag_checkout;

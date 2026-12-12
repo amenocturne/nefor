@@ -272,5 +272,11 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     );
     lua.load(&script).exec()?;
     lua.globals()
+        .set("_mag_checkout", mag_checkout::root().display().to_string())
+        .unwrap();
+    lua.globals()
         .set("_repo_root", repo_root().display().to_string())
 }
+
+#[path = "../../tests/mag_checkout.rs"]
+mod mag_checkout;

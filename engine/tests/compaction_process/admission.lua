@@ -125,7 +125,7 @@ return function(service)
     end,
     lead_program = {
       source_dir = example, entry = "agentic-loop/lead.mag",
-      module_roots = { ROOT .. "/mag/lib", example .. "/mag/lib" },
+      module_roots = { MAG .. "/lib", ROOT .. "/mag/lib", example .. "/mag/lib" },
     },
   })
   if terminal_case then

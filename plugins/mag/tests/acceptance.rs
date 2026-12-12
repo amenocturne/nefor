@@ -489,7 +489,7 @@ async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
     send_event(&mut stdin, object(json!({
         "kind": "mag.build", "id": "build-interrupted", "project_root": scratch.path(),
         "cache_dir": scratch.path().join("cache"), "entry": "main.mag",
-        "module_roots": [manifest.join("../../mag/lib"), manifest.join("../../examples/nefor-agent/mag/lib")],
+        "module_roots": [crate::mag_checkout::root().join("lib"), manifest.join("../../mag/lib"), manifest.join("../../examples/nefor-agent/mag/lib")],
     }))).await;
     let artifact = loop {
         let event = read_outgoing(&mut reader, "mag.loaded").await;
@@ -1211,7 +1211,7 @@ async fn load_worktree_program(
             "id": id,
             "source_dir": source_dir,
             "entry": entry,
-            "module_roots": [lib_root, config_lib_root],
+            "module_roots": [crate::mag_checkout::root().join("lib"), lib_root, config_lib_root],
         })
         .as_object()
         .expect("load body")
@@ -1619,7 +1619,7 @@ async fn run_authored_tools(
             "kind": "mag.build", "id": "build-tools", "project_root": project,
             "cache_dir": temp.path().join("cache"), "entry": "batch.mag",
             "module_roots": [
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib"),
+            crate::mag_checkout::root().join("lib"), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib"),
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nefor-agent/mag/lib"),
         ],
         })),
@@ -2449,7 +2449,7 @@ async fn check_authored_model(case: ModelCase) {
     let object = |v: Value| v.as_object().unwrap().clone();
     send_event(&mut stdin, object(json!({
         "kind":"mag.build", "id":"build-model", "project_root":project, "cache_dir":temp.path().join("cache"),
-        "entry":"main.mag", "module_roots":[PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib"), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nefor-agent/mag/lib")],
+        "entry":"main.mag", "module_roots":[crate::mag_checkout::root().join("lib"), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib"), PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nefor-agent/mag/lib")],
     }))).await;
     let artifact = loop {
         let outgoing = read_outgoing(&mut reader, "compiled model").await;
@@ -2798,3 +2798,6 @@ async fn check_typed_prompt(stdin: &mut ChildStdin, reader: &mut ProcessReader) 
         }
     }
 }
+
+#[path = "../../../tests/mag_checkout.rs"]
+mod mag_checkout;

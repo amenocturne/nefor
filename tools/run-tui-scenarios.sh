@@ -28,6 +28,8 @@ scenarios=(
 )
 export NEFOR_LUA_DEPENDENCIES_ROOT="${NEFOR_LUA_DEPENDENCIES_ROOT:-$repo/target/lua-dependencies}"
 config_dir="$repo/examples/nefor-agent"
+NEFOR_TEST_MAG_DIR=$(bun tools/example-package-fixtures.ts "$repo")
+export NEFOR_TEST_MAG_DIR
 fixture_env=()
 if [ -n "${NEFOR_TEST_DA_BINARY:-}" ]; then
   bun tools/stage-tui-local-package.ts "$repo" "$suite_dir" "$NEFOR_TEST_DA_BINARY"
@@ -51,6 +53,7 @@ for scenario in "${scenarios[@]}"; do
   tui-driver run-script "$scenario" \
     --repo-root "${repo}" \
     --artifacts-dir "${repo}/tmp/tui-driver-artifacts" \
+    --env "NEFOR_TEST_MAG_DIR=$NEFOR_TEST_MAG_DIR" \
     --env "NEFOR_DEV_DIR=${repo}" \
     --env "NEFOR_CONFIG_DIR=$config_dir" \
     --env "NEFOR_DATA_DIR=$data_dir" \

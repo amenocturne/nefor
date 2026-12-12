@@ -30,17 +30,17 @@ local function install(specs)
     loader, err = host.bootstrap(data .. "/package-loader", specs.nefor.repo, specs.nefor.pin.value)
     if not loader then return nil, { code = "package_bootstrap", message = err } end
   end
-  local packages, package_err = loader(data .. "/packages", { specs.nefor, specs.da }, host)
+  local packages, package_err = loader(data .. "/packages", { specs.nefor, specs.da, specs.mag }, host)
   if package_err then return nil, package_err end
   if not packages then
     return nil, { code = "package_bootstrap", message = "Package loader returned no packages or error." }
   end
-  local runtime, classifier = table.unpack(packages)
-  if not runtime or not classifier then
-    local missing = not runtime and "nefor" or "da"
+  local runtime, classifier, mag = table.unpack(packages)
+  if not runtime or not classifier or not mag then
+    local missing = not runtime and "nefor" or not classifier and "da" or "mag"
     return nil, { code = "package_bootstrap", message = "Required example package missing: " .. missing }
   end
-  return { runtime = runtime, classifier = classifier }
+  return { runtime = runtime, classifier = classifier, mag = mag }
 end
 
 
@@ -75,7 +75,7 @@ end
 -- root: the example's folder. checkouts: local directories to use instead
 -- of pinned packages. prepare_only: install and stop.
 -- packages: { prepared = true } after `prepare_only`, otherwise { runtime,
--- classifier, executables(names) }; `executables` returns the paths of the
+-- classifier, mag, executables(names) }; `executables` returns the paths of the
 -- named binaries, keyed by name, or the error for the first one missing.
 return function(root, checkouts, prepare_only)
   host = dofile(root .. "/runtime/package-host.lua")

@@ -281,7 +281,7 @@ nefor.artifact.compile(topology)
         object(json!({
             "kind": "mag.load", "id": "load", "source_dir": temp.path(),
             "module_roots": [
-                repo_root().join("mag/lib"),
+                crate::mag_checkout::root().join("lib"), repo_root().join("mag/lib"),
                 repo_root().join("examples/nefor-agent/mag/lib")
             ], "entry": "tool.mag"
         })),
@@ -555,7 +555,7 @@ nefor.artifact.compile(topology)
         object(json!({
             "kind": "mag.load", "id": "load-native", "source_dir": temp.path(),
             "module_roots": [
-                repo_root().join("mag/lib"),
+                crate::mag_checkout::root().join("lib"), repo_root().join("mag/lib"),
                 repo_root().join("examples/nefor-agent/mag/lib")
             ], "entry": "native.mag"
         })),
@@ -668,3 +668,6 @@ nefor.artifact.compile(topology)
 
     mag.kill().await.ok();
 }
+
+#[path = "../../../tests/mag_checkout.rs"]
+mod mag_checkout;

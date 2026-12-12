@@ -17,7 +17,12 @@ fn nefor_book_graph_example_compiles() {
     let entry = "05-dynamic-workflow.mag";
     let module_root = repo.join("mag/lib");
     let example = repo.join("examples/nefor-agent/mag/lib");
-    let roots = [root.clone(), module_root, example];
+    let roots = [
+        crate::mag_checkout::root().join("lib"),
+        root.clone(),
+        module_root,
+        example,
+    ];
     compile_file_with_inputs_and_module_roots_and_options_and_syntax(
         &root,
         entry,
@@ -68,7 +73,11 @@ fn fences(markdown: &str) -> impl Iterator<Item = (usize, &str, &str)> {
 fn nefor_book_fences_match_compiler() {
     let repo = repo_root();
     let source_dir = repo.join("examples/nefor-agent/mag/lib");
-    let roots = [source_dir.clone(), repo.join("mag/lib")];
+    let roots = [
+        crate::mag_checkout::root().join("lib"),
+        source_dir.clone(),
+        repo.join("mag/lib"),
+    ];
     let chapter_dir = repo.join("mag/book/02. nefor");
     let mut paths: Vec<_> = std::fs::read_dir(chapter_dir)
         .unwrap()

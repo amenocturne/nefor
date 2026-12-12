@@ -212,7 +212,7 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
     send(
         &mut stdin,
         json!({"kind":"mag.load", "id":"load", "source_dir":manifest.join("tests/fixtures"),
-        "module_roots":[manifest.join("../../mag/lib")], "entry":"host-ports.mag"}),
+        "module_roots":[crate::mag_checkout::root().join("lib"), manifest.join("../../mag/lib")], "entry":"host-ports.mag"}),
     )
     .await;
     let loaded = receive(&mut reader, &mut seen, "in_reply_to", "load").await;
@@ -488,3 +488,6 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         .unwrap()
         .success());
 }
+
+#[path = "../../../tests/mag_checkout.rs"]
+mod mag_checkout;

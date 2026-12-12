@@ -353,11 +353,12 @@ local function fresh_loop()
   local context = require("libs.mag-context").new {
     reasoner_intro = "# Reasoner mental model\n\nFixture introduction.",
     guides = {
-      { title = "MAG in Five Minutes", path = mag_root .. "/book/01. core/00. MAG in Five Minutes.md" },
+      { title = "MAG in Five Minutes", path = _mag_checkout .. "/book/01. core/00. MAG in Five Minutes.md" },
       { title = "Nefor MAG in Five Minutes", path = mag_root .. "/book/02. nefor/00. Nefor MAG in Five Minutes.md" },
     },
-    book_path = mag_root .. "/book/README.md",
+    book_path = _mag_checkout .. "/book/01. core/README.md",
     module_roots = {
+      { name = "mag", path = _mag_checkout .. "/lib" },
       { name = "nefor-mag", path = mag_root .. "/lib" },
       { name = "config", path = _example_dir .. "/mag/lib" },
     },
@@ -381,7 +382,7 @@ local function fresh_loop()
     end,
     lead_program = {
       source_dir = _example_dir,
-      module_roots = { mag_root .. "/lib", _example_dir .. "/mag/lib" },
+      module_roots = { _mag_checkout .. "/lib", mag_root .. "/lib", _example_dir .. "/mag/lib" },
     },
   }
   _test.set_plugins({ "mock", "mag", "nefor-tui" })
@@ -513,6 +514,7 @@ do
   local load = find_kind(decode_calls(), "mag.load")
   assert(load ~= nil, "default-root submit emits mag.load")
   assert_list_eq(load.body.module_roots, {
+    _mag_checkout .. "/lib",
     _example_dir .. "/../../mag/lib",
     _example_dir .. "/mag/lib",
   }, "standard module roots")

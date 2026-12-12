@@ -36,7 +36,8 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
         .unwrap()
         .keep();
     let preamble = format!(
-        "ROOT={}\nBIN={}\nDIR={}\nCASE={}\n",
+        "MAG={}\nROOT={}\nBIN={}\nDIR={}\nCASE={}\n",
+        serde_json::to_string(mag_checkout::root()).unwrap(),
         serde_json::to_string(&root).unwrap(),
         serde_json::to_string(&bin).unwrap(),
         serde_json::to_string(&dir).unwrap(),
@@ -999,6 +1000,7 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
 "#;
     fs::write(dir.path().join("main.mag"), source).unwrap();
     let roots = [
+        crate::mag_checkout::root().join("lib"),
         root.join("mag/lib"),
         root.join("examples/nefor-agent/mag/lib"),
     ];
@@ -1129,3 +1131,6 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
         "duplicate or abandoned compile reply"
     );
 }
+
+#[path = "../../tests/mag_checkout.rs"]
+mod mag_checkout;

@@ -274,5 +274,11 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     // Expose the example agent tree so the test can point the lead-program /
     // mag-lib source dir at it (the ambient MAG-context block reads
     // mag/lib from there).
+    lua.globals()
+        .set("_mag_checkout", mag_checkout::root().display().to_string())
+        .unwrap();
     lua.globals().set("_example_dir", example_str)
 }
+
+#[path = "../../tests/mag_checkout.rs"]
+mod mag_checkout;

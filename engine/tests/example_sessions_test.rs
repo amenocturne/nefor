@@ -1400,6 +1400,7 @@ end
         .env_clear()
         .current_dir(scratch.path())
         .env("HOME", scratch.path())
+        .env("NEFOR_TEST_MAG_DIR", mag_checkout::root())
         .env("NEFOR_DEV_DIR", repo_root())
         .env("PATH", std::env::var_os("PATH").expect("Git on PATH"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -1562,3 +1563,6 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
         );
     }
 }
+
+#[path = "../../tests/mag_checkout.rs"]
+mod mag_checkout;

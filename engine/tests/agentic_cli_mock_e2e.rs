@@ -182,6 +182,7 @@ end
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env("XDG_DATA_HOME", dir.join("data"))
         .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("NEFOR_TEST_MAG_DIR", mag_checkout::root())
         .env("NEFOR_DEV_DIR", root())
         .env("NEFOR_TEST_PROMPT_CONFIG_ROOT", &fixture_config)
         .env("CARGO_TARGET_DIR", binaries().parent().unwrap())
@@ -7930,3 +7931,6 @@ fn terminal_mag_file_only_witness() {
         fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[path = "../../tests/mag_checkout.rs"]
+mod mag_checkout;

@@ -1,4 +1,4 @@
-import { localLoaderGit } from "../../tools/example-package-fixtures";
+import { localLoaderGit, magCheckout } from "../../tools/example-package-fixtures";
 import { createHash } from "node:crypto";
 import {
   accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
@@ -192,6 +192,7 @@ function flowEnv(flow: Flow, root: string, staged: { config: string; localDa: st
     XDG_STATE_HOME: join(home, ".local/state"),
     ...settings.git,
     NEFOR_DEV_DIR: repo,
+    NEFOR_TEST_MAG_DIR: magCheckout(repo),
     CARGO_TARGET_DIR: settings.target,
     NEFOR_CONFIG_DIR: config,
     NEFOR_DATA_DIR: data,
@@ -299,7 +300,7 @@ function cloneSeed(source: string, dest: string) {
 function observeLeadBuilds(env: FlowEnv, openings: readonly number[], seedHash?: string) {
   const expected = seedHash === undefined ? "miss" : "hit";
   const cache = join(env.NEFOR_FLOW_DATA, "mag/cache");
-  const roots = JSON.stringify([join(repo, "mag/lib"), join(env.NEFOR_CONFIG_DIR, "mag/lib")]);
+  const roots = JSON.stringify([join(env.NEFOR_TEST_MAG_DIR, "lib"), join(repo, "mag/lib"), join(env.NEFOR_CONFIG_DIR, "mag/lib")]);
   const producers = new Set<string>();
   const builds = new Set<string>();
   const observed: number[] = [];

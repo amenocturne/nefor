@@ -86,7 +86,8 @@ local function source(path)
   return content
 end
 
-local core_guide = source(root .. "/mag/book/01. core/00. MAG in Five Minutes.md")
+local book = assert(os.getenv("NEFOR_TEST_MAG_DIR")) .. "/book/01. core"
+local core_guide = source(book .. "/00. MAG in Five Minutes.md")
 local nefor_guide = source(root .. "/mag/book/02. nefor/00. Nefor MAG in Five Minutes.md")
 local embedded_modules = {
   { name = "agents", path = config_root .. "/mag/lib/agents.mag" },
@@ -101,7 +102,7 @@ local function mag_prompt_problem(request, role, authored_system)
   local system = request.system
   if not system then return role .. " has no system prompt" end
   local markers = { authored_system, "# Reasoner mental model", core_guide, nefor_guide,
-    "# MAG references", "Full MAG Book: `" .. root .. "/mag/book/README.md`", "## Public modules" }
+    "# MAG references", "Full MAG Book: `" .. book .. "/README.md`", "## Public modules" }
   for _, module in ipairs(embedded_modules) do
     markers[#markers + 1] = "- `" .. module.name .. "` — `" .. module.path .. "` (source below)"
   end

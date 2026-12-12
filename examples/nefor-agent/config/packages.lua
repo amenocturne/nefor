@@ -9,6 +9,7 @@
 local nefor_commit = nil -- installed nefor commit
 local nefor_layout = "distribution" -- installed executable layout
 local nefor_repo = "https://github.com/amenocturne/nefor.git"
+local mag_commit = "297e8dcb8f9ae0e77ea080480adacbef08d5f2c7"
 local da_version = "0.3.0"
 local checksums = {
   ["Darwin/arm64"] = { "aarch64-apple-darwin", "04fd66aba05497c954e729b8e48c5eaf87d6319292bbf75cc3b4f7967078e053" },
@@ -54,6 +55,7 @@ return function(checkouts)
   return {
     executable_layout = nefor_layout,
     nefor = package({ name = "nefor", repo = nefor_repo, pin = { kind = "commit", value = nefor_commit } }, checkouts.nefor),
+    mag = package({ name = "mag", repo = "https://github.com/amenocturne/mag.git", pin = { kind = "commit", value = mag_commit } }, checkouts.mag),
     da = package({ name = "da", repo = "https://github.com/amenocturne/da.git", pin = { kind = "tag", value = "v" .. da_version }, build = build_da }, checkouts.da),
   }
 end

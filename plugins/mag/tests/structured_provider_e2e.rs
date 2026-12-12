@@ -604,7 +604,7 @@ nefor.artifact.compile(topology)
             "kind": "mag.load",
             "id": "structured-load",
             "source_dir": source_dir,
-            "module_roots": [repo_root().join("mag/lib"), example_dir().join("mag/lib")],
+            "module_roots": [crate::mag_checkout::root().join("lib"), repo_root().join("mag/lib"), example_dir().join("mag/lib")],
             "entry": "final-answer.mag"
         })),
     )
@@ -885,3 +885,6 @@ async fn adt_envelope_through_openai_dispatcher_preserves_nominal_value() {
 async fn adt_envelope_through_chatgpt_dispatcher_preserves_nominal_value() {
     run_case(ProviderKind::ChatGpt, AnswerCase::Adt).await;
 }
+
+#[path = "../../../tests/mag_checkout.rs"]
+mod mag_checkout;

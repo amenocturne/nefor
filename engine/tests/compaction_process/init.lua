@@ -82,7 +82,7 @@ actor.spawn{name="test-driver",receive_msg=function(entry)
   events[#events+1]={from=entry.origin,body=b}
   local f=assert(io.open(DIR.."/trace.jsonl","a")); f:write(nefor.json.encode(events[#events]),"\n"); f:close()
   if b.kind=="mag.hello" then
-    emit{kind="mag.load",id="load",source_dir=DIR,entry="program.mag",module_roots={ROOT.."/mag/lib",ROOT.."/examples/nefor-agent/mag/lib"}}
+    emit{kind="mag.load",id="load",source_dir=DIR,entry="program.mag",module_roots={MAG .. "/lib", ROOT.."/mag/lib",ROOT.."/examples/nefor-agent/mag/lib"}}
   elseif b.kind=="mag.loaded" then
     local policy=not (CASE=="disabled" or CASE=="unsupported") and {soft_percent=60,step_percent=10,hard_percent=90} or {kind="Disabled"}
     emit{kind="mag.execute",id="execute",run_id="acceptance",run_name="acceptance",session_id="test-session",principal="lead",artifact=b.artifact,model_snapshot={provider="gpt",model="gpt-test",compaction_policy={kind="Disabled"},profiles={worker={provider="gpt",model="gpt-test",compaction_policy=policy}}}}

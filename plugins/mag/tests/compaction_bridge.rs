@@ -105,7 +105,11 @@ compile_graph(source("task", "begin") >>> sequence(workers))"#
             &source,
             &root,
             serde_json::json!({"factory_contracts":host.registry_contracts().unwrap()}),
-            &[root.join("../../mag/lib"), module_root],
+            &[
+                crate::mag_checkout::root().join("lib"),
+                root.join("../../mag/lib"),
+                module_root,
+            ],
             mag::CompilerOptions::default(),
             mag::SyntaxMode::New,
         )
@@ -470,3 +474,6 @@ fn context_receipts_require_the_open_matching_provider_edge() {
     bridge.forget("native-1");
     assert_eq!(bridge.context_inclusion_request_id("p", kind, body), None);
 }
+
+#[path = "../../../tests/mag_checkout.rs"]
+mod mag_checkout;

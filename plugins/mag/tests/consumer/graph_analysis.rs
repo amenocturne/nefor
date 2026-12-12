@@ -40,7 +40,11 @@ fn run(name: &str, source: &str, inputs: Value) -> Value {
         &root,
         "main.mag",
         inputs,
-        &[root.clone(), mag_lib],
+        &[
+            crate::mag_checkout::root().join("lib"),
+            root.clone(),
+            mag_lib,
+        ],
         CompilerOptions::default(),
         SyntaxMode::New,
     )
@@ -61,7 +65,11 @@ fn run_error(name: &str, source: &str) -> String {
         &root,
         "main.mag",
         json!({}),
-        &[root.clone(), mag_lib],
+        &[
+            crate::mag_checkout::root().join("lib"),
+            root.clone(),
+            mag_lib,
+        ],
         CompilerOptions::default(),
         SyntaxMode::New,
     )
@@ -830,7 +838,10 @@ artifact(empty)
 fn exact_unit_root_cache_preserves_actual_activation_evidence() {
     use mag::project_cache::{build_with_syntax, CachePolicy, CacheStatus};
     let root = workspace("exact-unit-cache");
-    let roots = [std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib")];
+    let roots = [
+        crate::mag_checkout::root().join("lib"),
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib"),
+    ];
     fs::write(
         root.join("main.mag"),
         r#"
@@ -1656,7 +1667,11 @@ artifact(nefor.shell.script("script", nefor.shell.ShellScriptParams {script: "tr
             &root,
             "main.mag",
             json!({}),
-            &[root.clone(), mag_lib.clone()],
+            &[
+                crate::mag_checkout::root().join("lib"),
+                root.clone(),
+                mag_lib.clone(),
+            ],
             CompilerOptions::default(),
             SyntaxMode::New,
         );
@@ -2249,7 +2264,7 @@ artifact {read_only: read_only_tools, general: general_tools}
             &root,
             "main.mag",
             json!({}),
-            &[root.clone(), mag_lib],
+            &[crate::mag_checkout::root().join("lib"), root.clone(), mag_lib],
             CompilerOptions::default(),
             SyntaxMode::New,
         )
@@ -2284,7 +2299,7 @@ artifact(composed)
         &root,
         "main.mag",
         json!({}),
-        std::slice::from_ref(&mag_lib),
+        &[crate::mag_checkout::root().join("lib"), mag_lib],
         CompilerOptions::default(),
         SyntaxMode::New,
     )

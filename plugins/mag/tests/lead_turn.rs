@@ -75,8 +75,9 @@ fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/lead-turn")
 }
 
-fn module_roots() -> [PathBuf; 2] {
+fn module_roots() -> [PathBuf; 3] {
     [
+        crate::mag_checkout::root().join("lib"),
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../mag/lib"),
         example_dir().join("mag/lib"),
     ]
@@ -1462,9 +1463,11 @@ async fn retained_dynamic_program_survives_source_disposal_and_process_restart()
     )
     .expect("copy operation-bearing source");
     let core_modules = root.join("modules/core");
+    let nefor_modules = root.join("modules/nefor");
     let config_modules = root.join("modules/config");
     copy_tree(&module_roots()[0], &core_modules);
-    copy_tree(&module_roots()[1], &config_modules);
+    copy_tree(&module_roots()[1], &nefor_modules);
+    copy_tree(&module_roots()[2], &config_modules);
     let data_dir = root.join("data");
     std::fs::create_dir_all(&data_dir).expect("create data dir");
 
@@ -1485,7 +1488,7 @@ async fn retained_dynamic_program_survives_source_disposal_and_process_restart()
                 "kind":"mag.build", "id":"retained-load",
                 "project_root":root.join("source"),
                 "cache_dir":root.join("cache"), "no_cache":status == "bypass",
-                "module_roots":[core_modules, config_modules],
+                "module_roots":[core_modules, nefor_modules, config_modules],
                 "entry":"agentic-loop/dynamic-tasks.mag"
             })),
         )
@@ -2353,3 +2356,6 @@ async fn check_lead_teardown(terminate: bool) {
     );
     shutdown(stdin, child).await;
 }
+
+#[path = "../../../tests/mag_checkout.rs"]
+mod mag_checkout;

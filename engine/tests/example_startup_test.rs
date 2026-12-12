@@ -115,6 +115,7 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         .env_clear()
         .current_dir(scratch.path())
         .env("HOME", scratch.path())
+        .env("NEFOR_TEST_MAG_DIR", mag_checkout::root())
         .env("NEFOR_DEV_DIR", &root)
         .env("PATH", std::env::var_os("PATH").expect("Git on PATH"))
         .env("CARGO_TARGET_DIR", &target)
@@ -287,3 +288,6 @@ async fn missing_cli_resume_preserves_acquisition_error_without_submit_or_flush(
     assert!(!stderr.contains("No session transcript"), "{stderr}");
     assert!(!stderr.contains("unexpected startup event"), "{stderr}");
 }
+
+#[path = "../../tests/mag_checkout.rs"]
+mod mag_checkout;

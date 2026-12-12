@@ -40,6 +40,9 @@ fn worker_first_request_carries_mag_context_only_when_selected() {
     let lua_root = format!("{root}/lua");
     let kernel = format!("{root}/plugins/mag/lua/mag-kernel");
     lua.globals()
+        .set("_mag_checkout", mag_checkout::root().display().to_string())
+        .unwrap();
+    lua.globals()
         .set("_repo_root", root)
         .expect("set repo root");
     lua.load(format!(
@@ -62,3 +65,6 @@ fn run(lua: &Lua, name: &str) {
         panic!("{name} failed:\n{error}");
     }
 }
+
+#[path = "../../tests/mag_checkout.rs"]
+mod mag_checkout;
