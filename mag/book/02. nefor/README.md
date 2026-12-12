@@ -5,7 +5,7 @@ construct higher-level nodes from lower-level actors, validate the result, and
 return an immutable program or delta artifact.
 
 This section describes that application in terms of the
-[core language](<../01. core/README.md>). Graphs, nodes, agents, reasoners,
+[core language](https://github.com/amenocturne/mag/blob/main/book/01.%20core/README.md). Graphs, nodes, agents, reasoners,
 worktrees, and development cycles are Nefor vocabulary implemented with MAG
 values, types, functions, and artifacts.
 

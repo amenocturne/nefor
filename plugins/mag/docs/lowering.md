@@ -130,7 +130,7 @@ run; it does not retrieve or mutate a stored graph.
 
 ## Module resolution
 
-`core/types.mag` has identity `core.types` and is imported with
-`import core.types.{}`. Imports are transitive, definitions remain in their canonical
-namespace, and each module evaluates once. `mag.load.module_roots` is the
+With the MAG package's `lib/` as a module root, `core/types.mag` has identity
+`core.types`. Use `import core.types.{}` for qualified access. Each module
+must import its dependencies directly; each evaluates once. `mag.load.module_roots` is the
 complete ordered search path; ambiguous identities across roots are errors.

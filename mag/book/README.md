@@ -1,21 +1,17 @@
-# The MAG Book
+# The Nefor MAG Book
 
 Start with [Reasoners Is All You Need](<Reasoners Is All You Need.md>) for the
 small composition model used throughout the Nefor chapters: anything with a
 typed context input and output can be composed as a reasoner, and a graph of
 reasoners is itself a reasoner.
 
-The book then has two parts:
+If you're new to the language, read [Core MAG](https://github.com/amenocturne/mag/blob/main/book/01.%20core/README.md)
+for values, types, functions, modules, file inputs and artifacts.
 
-- [Core MAG](<01. core/README.md>) introduces the strictly typed, pure functional
-  language on its own: values, types, functions, modules, immutable file inputs,
-  and artifacts.
-- [MAG inside Nefor](<02. nefor/README.md>) is a live application of the language. It
-  shows how Nefor's MAG libraries construct typed graphs, compose high-level
-  nodes, and produce artifacts for the actor runtime.
+[MAG inside Nefor](<02. nefor/README.md>) shows how to build typed graphs
+and produce artifacts for the Nefor runtime. See the [complete workflows](../examples/)
+for examples.
 
-Nefor is what we use MAG for today, not a boundary on what MAG can be used for.
-Future applications can sit beside it without changing the core language path.
-
-Complete examples live in
-[`mag/examples`](../examples/).
+Imports come from separate module roots: `core.types` comes from the MAG
+package's `lib/`, `nefor` from [Nefor's `mag/lib`](../lib/), and `agents`
+from the [example configuration](../../examples/nefor-agent/mag/lib/).

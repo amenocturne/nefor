@@ -33,10 +33,8 @@ interfaces, providers, and tools are composition or plugin concerns.
   reusable composition mechanisms.
 - [nefor-pm](../lua/nefor-pm/README.md) — package, checkout, lock, and runtime
   generation reference.
-- [The MAG Book](../mag/book/README.md) — core MAG and its
-  current application inside Nefor.
-- [MAG compiler](../crates/nefor-mag/README.md) — compiler entry point and
-  reference links.
+- [The Nefor MAG Book](../mag/book/README.md) — building workflows with Nefor.
+- [MAG](https://github.com/amenocturne/mag) — language guide, core library, compiler and CLI.
 - [MAG runtime plugin](../plugins/mag/README.md) — actor kernel, lowering, and
   canonical runtime patterns.
 - [TUI plugin](../plugins/nefor-tui/README.md) — generic declarative terminal UI

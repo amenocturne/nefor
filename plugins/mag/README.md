@@ -1,6 +1,6 @@
 # mag (plugin)
 
-Hosts the MAG runtime: compiles `.mag` programs (via `crates/nefor-mag`) into
+Hosts the MAG runtime: compiles `.mag` programs (via the [MAG compiler](https://github.com/amenocturne/mag) pinned in [Cargo.toml](../../Cargo.toml)) into
 immutable versioned inline envelopes and runs them as constellations of
 lightweight in-memory actors, folding graph modifications over an initially
 empty graph. The lead
@@ -83,7 +83,7 @@ additive opt-in request; neither request starts actors. Both reply with
   "id": "compile-1",
   "project_root": "/installed/config",
   "entry": "agentic-loop/lead.mag",
-  "module_roots": ["/installed/runtime/mag/lib", "mag/lib"],
+  "module_roots": ["/installed/mag/lib", "/installed/nefor/mag/lib", "mag/lib"],
   "cache_dir": "/writable/data/mag/cache",
   "no_cache": false
 }
