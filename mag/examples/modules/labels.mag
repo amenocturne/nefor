@@ -1,3 +1,0 @@
-let title = "Modules are immutable namespaces"
-
-let number_label: fn(Int) -> String = |value| => str("number-", value)

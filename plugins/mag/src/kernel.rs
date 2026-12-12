@@ -254,8 +254,7 @@ fn install_nefor(
     nefor.set("log", log)?;
 
     install_json(lua, &nefor)?;
-    nefor_mag_lua::install_typed_json(lua, &nefor)?;
-    nefor_mag_lua::install_semantic_type(lua, &nefor)?;
+    install_mag_validation(lua, &nefor)?;
     install_fs(lua, &nefor, data_root, sessions_root)?;
 
     let now_ms = lua.create_function(|_, _: ()| {
@@ -272,6 +271,59 @@ fn install_nefor(
 
     lua.globals().set("nefor", nefor)?;
     Ok(())
+}
+
+fn mag_schema(lua: &Lua, value: Value) -> mlua::Result<mag::schema::TypeSchema> {
+    serde_json::from_value(lua.from_value(value)?)
+        .map_err(|error| mlua::Error::runtime(format!("invalid MAG type schema: {error}")))
+}
+
+fn install_mag_validation(lua: &Lua, nefor: &Table) -> mlua::Result<()> {
+    let semantic_type = lua.create_table()?;
+    let validate_value = lua.create_function(|lua, (descriptor, value): (Value, Value)| {
+        let descriptor: JsonValue = lua.from_value(descriptor)?;
+        let descriptor = mag::json::concrete_type_from_json(&descriptor)
+            .map_err(|error| mlua::Error::runtime(error.to_string()))?;
+        let schema = mag::schema::TypeSchema::from_concrete(&descriptor)
+            .map_err(|error| mlua::Error::runtime(error.to_string()))?;
+        let value: JsonValue = lua.from_value(value)?;
+        lua.to_value(&schema.validate_value(value))
+    })?;
+    semantic_type.set("validate_value", validate_value)?;
+
+    nefor.set("semantic_type", semantic_type)?;
+
+    let typed_json = lua.create_table()?;
+    typed_json.set(
+        "schema",
+        lua.create_function(|lua, schema: Value| {
+            lua.to_value(&mag_schema(lua, schema)?.to_json_schema())
+        })?,
+    )?;
+    let validate = lua.create_function(|lua, (schema, source): (Value, String)| {
+        let schema = mag_schema(lua, schema)?;
+        match serde_json::from_str::<JsonValue>(&source) {
+            Ok(value) => lua.to_value(&schema.validate_value(value)),
+            Err(error) => {
+                let line = source
+                    .lines()
+                    .nth(error.line().saturating_sub(1))
+                    .unwrap_or("");
+                let mut start = error.column().saturating_sub(81).min(line.len());
+                while !line.is_char_boundary(start) {
+                    start += 1;
+                }
+                let excerpt = line[start..].chars().take(240).collect::<String>();
+                lua.to_value(&serde_json::json!({"ok": false, "error": {
+                    "kind": "invalid_json", "code": "invalid_json",
+                    "message": error.to_string(), "line": error.line(), "column": error.column(),
+                    "excerpt": excerpt, "excerpt_start_column": start + 1,
+                }}))
+            }
+        }
+    })?;
+    typed_json.set("validate", validate)?;
+    nefor.set("typed_json", typed_json)
 }
 
 /// `nefor.json.{encode, decode}` over serde_json (mlua serialize bridge).

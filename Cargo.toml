@@ -40,9 +40,6 @@ debug = false
 [profile.dev.package.mag]
 opt-level = 3
 
-[profile.dev.package.nefor-mag]
-opt-level = 3
-
 # A resume seeds the whole session journal into the broker's log and the
 # executor reads it back, as JSON both ways. Unoptimized, that JSON work
 # alone (about 4 s for a 90 MB journal) pushes a large history past the

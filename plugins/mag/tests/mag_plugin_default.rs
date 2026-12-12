@@ -478,7 +478,7 @@ pub mod kernel {
     fn host_draft_validator_reports_locations_and_preserves_canonical_schema() {
         let lua = Lua::new();
         let nefor = lua.create_table().unwrap();
-        nefor_mag_lua::install_typed_json(&lua, &nefor).unwrap();
+        install_mag_validation(&lua, &nefor).unwrap();
         lua.globals().set("nefor", nefor).unwrap();
         lua.load(r#"
           local schema = {version=2,root={kind='record',fields={{name='value',schema={kind='int'}}}}}
@@ -1566,6 +1566,7 @@ mod project_build_tests {
             "main.mag",
             json!({"factory_contracts": full.registry_contracts().unwrap()}),
             &[
+                crate::mag_checkout::root().join("lib"),
                 manifest.join("../../mag/lib"),
                 manifest.join("../../examples/nefor-agent/mag/lib"),
             ],
@@ -1723,6 +1724,7 @@ mod output_admission_tests {
             &root,
             json!({"factory_contracts": host.registry_contracts().unwrap()}),
             &[
+                crate::mag_checkout::root().join("lib"),
                 root.join("../../mag/lib"),
                 root.join("../../examples/nefor-agent/mag/lib"),
             ],
@@ -2370,3 +2372,6 @@ mod contract_snapshot {
         );
     }
 }
+
+#[path = "../../../tests/mag_checkout.rs"]
+mod mag_checkout;
