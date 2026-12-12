@@ -78,7 +78,7 @@
     {"kind":"wait_regex","regex":"MAG [0-9]+s survivor [(]0/2[)]","timeout_ms":10000},
     {"kind":"paste","text":"Hold the lead before collecting"},
     {"kind":"key","key":"Enter"},
-    {"kind":"wait_regex","regex":"● [0-9]+s lead [(]","timeout_ms":10000},
+    {"kind":"wait_regex","regex":"(?sm)^│Hold the lead before collecting[^\\n]*\\n╰[^\\n]*\\n.*?\\[thinking","timeout_ms":10000},
     {"kind":"type","text":"\u001b[27u"},
     {"kind":"type","text":"\u001b[27u"},
     {"kind":"wait_regex","regex":"(?sm)^│Hold the lead before collecting[^\\n]*\\n╰[^\\n]*\\n[^\\n]*\\n\\[interrupted by user\\]","timeout_ms":10000},
