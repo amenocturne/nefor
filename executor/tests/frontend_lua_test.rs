@@ -9,6 +9,41 @@ use std::path::PathBuf;
 use mlua::Lua;
 
 #[test]
+fn example_agent_mag_pin_matches_the_locked_mag_commit() {
+    let packages = include_str!("../../examples/nefor-agent/config/packages.lua");
+    let lua = Lua::new();
+    let configure = lua.load(packages).eval::<mlua::Function>().unwrap();
+    let configured: mlua::Table = configure.call(lua.create_table().unwrap()).unwrap();
+    let mag: mlua::Table = configured.get("mag").unwrap();
+    let pin: mlua::Table = mag.get("pin").unwrap();
+    assert_eq!(pin.get::<String>("kind").unwrap(), "commit");
+
+    let lock = include_str!("../../Cargo.lock");
+    let mag_package = lock
+        .split("[[package]]")
+        .find(|package| package.lines().any(|line| line.trim() == "name = \"mag\""))
+        .expect("Cargo.lock contains the mag package");
+    let source = mag_package
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("source = \"git+")?
+                .strip_suffix('"')
+        })
+        .expect("locked mag package comes from the MAG Git repository");
+    let commit = source
+        .split_once('#')
+        .expect("locked MAG source includes its resolved commit")
+        .1;
+
+    assert_eq!(
+        pin.get::<String>("value").unwrap(),
+        commit,
+        "example MAG pin must match Cargo.lock"
+    );
+}
+
+#[test]
 fn example_agent_declares_the_workspace_engine_version() {
     let init = include_str!("../../examples/nefor-agent/init.lua");
     let declaration = concat!(
