@@ -26,6 +26,7 @@
 
 local EXAMPLE_ROOT = NEFOR_CONFIG_DIR or "."
 local launch_arguments = dofile(EXAMPLE_ROOT .. "/runtime/launch-arguments.lua")
+local stop_startup = launch_arguments.stop_startup
 local launch_argv = nefor.runtime.argv
 
 -- `nefor run --help` works even before dependencies are installed. The
@@ -36,18 +37,10 @@ if launch_arguments.wants_help(launch_argv) then
   return nefor.engine.exit(0)
 end
 
--- Before there is a frontend to report errors, print them to stderr and
--- stop the engine.
-local function stop_startup(err, status)
-  io.stderr:write(launch_arguments.format_error(err))
-  io.stderr:flush()
-  nefor.engine.exit(status or 2)
-end
-
--- The wrapper passes its private TUI channel before the public run options.
+-- Separate the wrapper's private channel from run options before loading
+-- dependencies. Package preparation is a one-shot launch, not a session.
 local argv, private_channel, channel_err = launch_arguments.split_wrapper_channel(launch_argv)
 if channel_err then return stop_startup(channel_err) end
--- Package preparation is a one-shot launch that installs packages and exits.
 local prepare_packages = #argv == 1 and argv[1] == "--prepare-packages"
 
 -- ============================================================================
@@ -95,23 +88,36 @@ if startup.frontend == "tui" then
   end
 end
 
+-- ============================================================================
+-- Choose what runs
+-- ============================================================================
+
 local limits = dofile(EXAMPLE_ROOT .. "/config/limits.lua")
 settings.startup_timeout_ms = tonumber(os.getenv("NEFOR_STARTUP_TIMEOUT_MS")) or limits.startup_timeout_ms
--- Where session journals are saved.
 settings.sessions_root = env_value("NEFOR_SESSIONS_DIR") or (nefor.fs.data_root() .. "/sessions")
 -- config/local.lua can replace this list. Relative folders are looked up in
 -- each project the agent works in.
 settings.skills_folders = { ".claude/skills", ".codex/skills", ".nefor/skills" }
 settings.lead_entry = "agentic-loop/lead.mag"
 
--- ============================================================================
--- Choose models and providers
--- ============================================================================
+-- Approval choices for commands, file writes and Git worktrees. What each
+-- choice means under the current permission mode is the gate's call.
+local approval_settings = {
+  -- Commands no classifier is asked about; none here.
+  command_fastpaths = {},
+  -- Writes are allowed in the working directory and in these folders,
+  -- compared after resolving links (runtime/write-folders.lua).
+  additional_write_folders = {},
+  -- Both worktree operations ask the person, in modes that ask.
+  worktree = {
+    decide_create = { "unsure", "it creates a Git worktree and a branch" },
+    decide_open = { "unsure", "it opens a Git worktree outside the session" },
+  },
+  -- A command is judged in the folder its action names as `cwd`.
+  command_context = { folders = { { from = "cwd", arg = "cwd" } } },
+}
 
--- Relative mock-script paths resolve against this example's folder.
-local mock_script = os.getenv("NEFOR_MOCK_PROVIDER_SCRIPT") or "mock-provider/init.lua"
-
--- The stock defaults, overridden by config/local.lua and the environment.
+-- The stock model defaults, overridden by config/local.lua and the environment.
 local defaults = require("config.defaults")
 local cfg, config_err = require("runtime.preferences").resolve(defaults)
 if config_err then return stop_startup(config_err, 1) end
@@ -131,8 +137,27 @@ local transport_retry = {
   response_headers_timeout_ms = 120000,
 }
 
--- Mock is always there; each live provider starts only when it is the default,
--- enabled in config/local.lua, or enabled by its environment variable.
+-- Each kind names its binary and wire translator here; runtime/provider-command.lua
+-- only turns the matching launch options into argv. Mock speaks OpenAI's wire
+-- protocol, and the ChatGPT translator declares provider tools to the gate.
+local mock_wire = { kind = "mock", binary = "mock-plugin", translator = "openai-provider" }
+local chatgpt_wire = { kind = "chatgpt", binary = "chatgpt-provider", translator = "chatgpt-provider", sends_tools = true }
+local openai_wire = { kind = "openai", binary = "openai-provider", translator = "openai-provider" }
+
+-- This order is both binary discovery order and provider actor order.
+local providers = {}
+local function add_provider(wire, options)
+  providers[#providers + 1] = { wire = wire, options = options }
+end
+
+-- Mock is always there; relative mock-script paths resolve against this example.
+add_provider(mock_wire, {
+  name = "mock-plugin",
+  mock_script = os.getenv("NEFOR_MOCK_PROVIDER_SCRIPT") or "mock-provider/init.lua",
+})
+
+-- A stock live provider starts only when it is the default, enabled in
+-- config/local.lua, or enabled by its environment variable.
 local function provider_enabled(name, env_name)
   local v = os.getenv(env_name)
   return cfg.default_provider == name or cfg.local_options[name]
@@ -140,86 +165,49 @@ local function provider_enabled(name, env_name)
 end
 
 local provider_usage = require("runtime.provider-usage")
-local provider_settings = {
-  {
-    kind = "mock",
-    name = "mock-plugin",
-    mock_script = mock_script,
-  },
-}
 if provider_enabled("chatgpt", "NEFOR_ENABLE_CHATGPT") then
-  provider_settings[#provider_settings + 1] = {
-    kind = "chatgpt",
+  add_provider(chatgpt_wire, {
     name = "chatgpt",
+    -- ChatGPT uses its binary's default endpoint.
     usage = provider_usage.chatgpt(defaults.usage_ids),
-  }
+  })
 end
 if provider_enabled("openrouter", "NEFOR_ENABLE_OPENROUTER") then
   local accounting = provider_usage.openrouter(defaults.usage_ids)
-  provider_settings[#provider_settings + 1] = {
-    kind = "openai",
+  add_provider(openai_wire, {
     name = "openrouter",
     -- Set OPENAI_PROVIDER_API_KEY to the OpenRouter key for this instance.
     base_url = "https://openrouter.ai/api",
     transport_retry = transport_retry,
     request_additions = accounting.request_additions,
     usage = accounting.usage,
-  }
+  })
 end
 if provider_enabled("ollama", "NEFOR_ENABLE_OLLAMA") then
-  provider_settings[#provider_settings + 1] = {
-    kind = "openai",
+  add_provider(openai_wire, {
     name = "ollama",
     static_token = "ollama-local",
     base_url = "http://localhost:11434",
     transport_retry = transport_retry,
-  }
+  })
 end
-for _, provider in ipairs(cfg.extra_providers or {}) do provider_settings[#provider_settings + 1] = provider end
 
--- What each provider kind runs: its binary, and the translator between its
--- wire messages and the shared ones. Its argv comes from
--- runtime/provider-command.lua. mock-plugin speaks the openai-provider's wire
--- protocol. The ChatGPT translator declares the provider's own tools to the
--- gate.
-local provider_kinds = {
-  mock = { binary = "mock-plugin", translator = "openai-provider" },
-  openai = { binary = "openai-provider", translator = "openai-provider" },
-  chatgpt = { binary = "chatgpt-provider", translator = "chatgpt-provider", sends_tools = true },
+-- Extra providers keep their authored options and are appended in list order.
+local extra_provider_wires = {
+  [mock_wire.kind] = mock_wire,
+  [chatgpt_wire.kind] = chatgpt_wire,
+  [openai_wire.kind] = openai_wire,
 }
-
--- Find the binaries this config starts before any actor exists; a missing
--- provider is a startup error too.
-local required = { "tool-gate", "basic-tools", "git-worktree", "mag-plugin" }
-for _, p in ipairs(provider_settings) do
-  local kind = provider_kinds[p.kind]
-  if not kind then
+for _, options in ipairs(cfg.extra_providers or {}) do
+  local wire = extra_provider_wires[options.kind]
+  if not wire then
     return stop_startup({
       code = "unknown_provider_kind",
-      message = "examples/nefor-agent/init.lua: unknown provider kind: " .. tostring(p.kind),
+      message = "examples/nefor-agent/init.lua: unknown provider kind: " .. tostring(options.kind),
     }, 1)
   end
-  required[#required + 1] = kind.binary
+  add_provider(wire, options)
 end
-local executables, executables_err = packages.executables(required)
-if executables_err then return stop_startup(executables_err) end
-
--- Approval choices for commands, file writes and Git worktrees. What each
--- choice means under the current permission mode is the gate's call.
-local approval_settings = {
-  -- Commands no classifier is asked about; none here.
-  command_fastpaths = {},
-  -- Writes are allowed in the working directory and in these folders,
-  -- compared after resolving links (runtime/write-folders.lua).
-  additional_write_folders = {},
-  -- Both worktree operations ask the person, in modes that ask.
-  worktree = {
-    decide_create = { "unsure", "it creates a Git worktree and a branch" },
-    decide_open = { "unsure", "it opens a Git worktree outside the session" },
-  },
-  -- A command is judged in the folder its action names as `cwd`.
-  command_context = { folders = { { from = "cwd", arg = "cwd" } } },
-}
 
 -- The names the actors share. Tool sources register with the gate, MAG and
 -- the providers send tool calls to it; basic-tools is the file source the
@@ -227,6 +215,14 @@ local approval_settings = {
 local TOOL_GATE = "tool-gate"
 local FILE_SOURCE = "basic-tools"
 local ACTIONS = "actions"
+
+-- Find every binary before building actors, including each enabled provider.
+local required = { "tool-gate", "basic-tools", "git-worktree", "mag-plugin" }
+for _, descriptor in ipairs(providers) do
+  required[#required + 1] = descriptor.wire.binary
+end
+local executables, executables_err = packages.executables(required)
+if executables_err then return stop_startup(executables_err) end
 
 -- ============================================================================
 -- Build the actors
@@ -485,14 +481,14 @@ local provider_peers = {}
 local function selected_provider()
   return agentic_loop.model_snapshot().provider
 end
-for _, p in ipairs(provider_settings) do
+local provider_command = require("runtime.provider-command")
+for _, descriptor in ipairs(providers) do
+  local wire, p = descriptor.wire, descriptor.options
   provider_peers[p.name] = true
-  local kind = provider_kinds[p.kind]
-  local argv_for = require("runtime.provider-command")[p.kind]
-  local command = argv_for(executables[kind.binary], p, { root = EXAMPLE_ROOT, lua_root = LUA_ROOT })
+  local command = provider_command[wire.kind](executables[wire.binary], p, { root = EXAMPLE_ROOT, lua_root = LUA_ROOT })
   local spec, err = provider.spawn_spec(p.name, command, {
-    translator = require(kind.translator).translator,
-    tool_gate = kind.sends_tools and TOOL_GATE or nil,
+    translator = require(wire.translator).translator,
+    tool_gate = wire.sends_tools and TOOL_GATE or nil,
     static_token = p.static_token,
     selected_provider = selected_provider,
     conversations = require("libs.provider-history").new { import_opening = import_opening and resume_id },
@@ -575,42 +571,21 @@ local shutdown = require("runtime.shutdown").new {
 -- Start a session
 -- ============================================================================
 
--- Give providers and tools shared types so graphs can use either without
--- depending on a particular plugin's message format.
-local function declare_types()
-  require("libs.generic-provider").declare()
-  require("libs.generic-tool").declare()
-end
-
--- The executor calls these three globals:
---   dispatch(log)                       delivers new log rows to the processes,
---                                       by the route in runtime/delivery-route.lua;
---   invoke_from_plugin(source, payload) takes a line a process wrote;
---   on_process_observation(observation) reports a process that stopped,
---                                       after its last output was read.
-_G.dispatch = require("runtime.delivery-route").new {
+-- Install these before anything can publish or start. Keep routing and
+-- process-loss participants explicit here; the executor only calls the hooks.
+local opening, instructions
+require("runtime.executor-hooks")(ncp, {
   gate = TOOL_GATE, file_source = FILE_SOURCE, graph_host = mag.name,
   conversation_reader = conversation_manager_actor.name, screen = "nefor-tui",
-}
-_G.invoke_from_plugin = function(source, payload) ncp.invoke_from_plugin(source, payload) end
-local opening, instructions
-_G.on_process_observation = require("runtime.process-loss") {
+}, {
   basic_tools = basic_tools, actions = actions, lead_workflow = lead_workflow,
   providers = provider_specs, gate = gate_spec, tool_gate = TOOL_GATE,
   file_source = FILE_SOURCE, mag = mag.name, shutdown = shutdown,
   instructions = function() return instructions end,
   cli_process_exit = function() return opening and opening.cli_process_exit end,
-}
+})
 
-local function start_actors()
-  actor.install()
-  for _, spec in ipairs(actors) do
-    actor.spawn(spec)
-    if spec.command then shutdown.started(spec.name) end
-  end
-end
-
--- Discover repository instructions before the agent sees its first prompt.
+-- Listen for live Git readiness before starting the process that announces it.
 if prepare_project_skills then
   instructions = require("frontend.instruction_startup").install {
     peer = git_worktree_tools.name, prepare = prepare_project_skills,
@@ -622,21 +597,15 @@ end
 
 local saved_id = startup.session_id
 local frontend_startup = require("frontend.startup")
--- A terminal can keep drawing across a session switch. A CLI run instead
--- submits this prompt when the new session and its provider are ready.
+-- Choose the requested TUI or CLI and listen before any opening rows arrive.
+-- The TUI can keep drawing across a switch; the CLI waits for a ready provider.
 local opening_err
 opening, opening_err = frontend_startup.prepare {
-  startup = startup, prompt = startup.prompt, channel = private_channel,
+  startup = startup, channel = private_channel,
   replacement_request_id = replacement_request_id, resume_id = resume_id,
   preferences = cfg, sessions = sessions, loop = agentic_loop, shutdown = shutdown,
   instructions = instructions, timeout_ms = settings.startup_timeout_ms,
-  fail_open = function(message)
-    if instructions then
-      io.stderr:write("nefor: " .. message .. "\n")
-      return shutdown.stop(1)
-    end
-    return stop_startup({ code = "private_session_open_failed", message = message }, 1)
-  end,
+  stop_startup = stop_startup, apply_mode = startup_args.apply_mode,
   required_plugins = { mag.name, TOOL_GATE, git_worktree_tools.name, FILE_SOURCE },
   selected_provider = selected_provider, tool_readiness = tool_readiness,
   tool_gate = TOOL_GATE, provider_peers = provider_peers, inspector = inspector_transport,
@@ -644,25 +613,27 @@ opening, opening_err = frontend_startup.prepare {
   when_terminal_projection_ready = lead_workflow.when_terminal_projection_ready,
 }
 if opening_err then return stop_startup(opening_err) end
-if opening.frontend then opening.frontend.start() end
+if opening.listen then opening.listen() end
 
 -- Attach the whole set so replay and live input reach the same readers.
-start_actors()
-declare_types()
+actor.install()
+for _, spec in ipairs(actors) do
+  actor.spawn(spec)
+  if spec.command then shutdown.started(spec.name) end
+end
+-- Graphs depend on shared types, not on a particular plugin's wire format.
+require("libs.generic-provider").declare()
+require("libs.generic-tool").declare()
 
--- Restore the saved history while the instruction scope is being resolved.
--- The first turn must see both the saved conversation and today's instructions.
+-- Stage saved history without opening the journal for writes yet.
 local journal = require("runtime.session-opening").stage {
   sessions = sessions, saved_id = saved_id, resume_id = resume_id, request_id = opening.request_id,
   validate = conversation_manager.validate_import,
-  prepare_screen = opening.frontend and opening.frontend.prepare_import,
+  prepare_screen = opening.prepare_import,
   stopping = shutdown.stopping,
 }
-local function submit_first_prompt(session_id)
-  -- The CLI listens for the journal opening; the TUI can also be given a
-  -- first prompt by the wrapper instead of waiting for the person to type.
-  frontend_startup.begin(opening, session_id, startup_args, startup, agentic_loop)
-end
+-- Open only after instruction discovery, so the first turn sees both the
+-- restored conversation and today's instructions.
 journal.open_when_ready(instructions, function(session_id)
-  submit_first_prompt(session_id)
+  opening.admit_first_input(session_id)
 end)

@@ -78,11 +78,11 @@ after([[local actor          = require("core.actor")]], [[
 local _, composition_err = run_fixture("composition-start")
 if composition_err then return stop_startup(composition_err) end
 ]])
-before([[local function start_actors()]], [[
+before([[if prepare_project_skills then]], [[
 local _, actor_err = run_fixture("actor-start", actors)
 if actor_err then return stop_startup(actor_err) end
 ]])
-after([[if opening.frontend then opening.frontend.start() end]], [[
+after([[if opening.listen then opening.listen() end]], [[
 local _, opening_fixture_err = run_fixture("session-opening", {
   session_id = saved_id, producer_id = sessions.producer_id(),
   request_id = opening.request_id, resume_id = resume_id,
@@ -91,7 +91,7 @@ local _, opening_fixture_err = run_fixture("session-opening", {
 })
 if opening_fixture_err then return stop_startup(opening_fixture_err) end
 ]])
-after([[  submit_first_prompt(session_id)]], [[
+after([[  opening.admit_first_input(session_id)]], [[
   if session_id then
     local _, err = run_fixture("session-open", {
       session_id = session_id, module_roots = MAG_MODULE_ROOTS, gate = TOOL_GATE,

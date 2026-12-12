@@ -37,4 +37,11 @@ function M.format_error(err)
   return "nefor: " .. message .. "\n"
 end
 
+-- Before the frontend exists, startup diagnostics go straight to stderr.
+function M.stop_startup(err, status)
+  io.stderr:write(M.format_error(err))
+  io.stderr:flush()
+  nefor.engine.exit(status or 2)
+end
+
 return M

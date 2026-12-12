@@ -1,6 +1,20 @@
 -- Prepare the chosen frontend to observe the session before its first rows arrive.
 local M = {}
 
+-- An initial TUI prompt uses the same input as typed text, unless the lead
+-- must queue it behind a replay. The CLI submits independently once ready.
+local function submit_initial_prompt(text, loop, resuming)
+  local envelope = require("core.envelope")
+  local submission_id = "request-" .. envelope.uuid_lite()
+  if resuming then
+    loop.submit(text, { submission_id = submission_id })
+  else
+    envelope.emit_as("startup", nil, require("nefor.chat_protocol").submitted {
+      text = text, submission_id = submission_id,
+    })
+  end
+end
+
 function M.prepare(opts)
   local startup, sessions, loop = opts.startup, opts.sessions, opts.loop
   local cli_startup_failure, cli_process_exit, cli_interrupt
@@ -21,7 +35,7 @@ function M.prepare(opts)
       is_ready = loop.is_ready,
       fail_request = loop.fail_request,
       interrupt_request = loop.interrupt_request,
-      prompt = opts.prompt, format = startup.format, shutdown = opts.shutdown.stop,
+      prompt = startup.prompt, format = startup.format, shutdown = opts.shutdown.stop,
       readiness = {
         required_plugins = opts.required_plugins,
         required_provider = opts.selected_provider,
@@ -69,37 +83,29 @@ function M.prepare(opts)
       shutdown = opts.shutdown.stop,
     }
   end
-  return { request_id = request_id, frontend = frontend, fail_startup = fail_startup,
-    cli_process_exit = cli_process_exit, fail_open = opts.fail_open, is_replacement = opts.replacement_request_id ~= nil,
-    prompt = opts.prompt }
-end
-
--- An initial TUI prompt uses the same input as typed text, unless the lead
--- must queue it behind a replay. The CLI submits independently once ready.
-local function submit_initial_prompt(text, loop, resuming)
-  local envelope = require("core.envelope")
-  local submission_id = "request-" .. envelope.uuid_lite()
-  if resuming then
-    loop.submit(text, { submission_id = submission_id })
-  else
-    envelope.emit_as("startup", nil, require("nefor.chat_protocol").submitted {
-      text = text, submission_id = submission_id,
-    })
+  local function admit_first_input(session_id)
+    local resuming = startup.session_id ~= nil
+    if frontend and not session_id and not resuming and opts.replacement_request_id == nil then
+      local message = "Could not open a new session"
+      if opts.instructions then
+        io.stderr:write("nefor: " .. message .. "\n")
+        return opts.shutdown.stop(1)
+      end
+      return opts.stop_startup({ code = "private_session_open_failed", message = message }, 1)
+    end
+    if session_id and frontend then
+      require("core.envelope").emit_as("nefor-tui", nil, require("nefor.chat_protocol").surface_ready {})
+    end
+    local first_prompt = session_id and frontend and startup.prompt
+    if resuming and first_prompt then submit_initial_prompt(first_prompt, loop, true) end
+    opts.apply_mode(startup, loop)
+    if not resuming and first_prompt then submit_initial_prompt(first_prompt, loop, false) end
   end
-end
-
-function M.begin(opening, session_id, args, startup, loop)
-  local resuming = startup.session_id ~= nil
-  if opening.frontend and not session_id and not resuming and not opening.is_replacement then
-    return opening.fail_open("Could not open a new session")
-  end
-  if session_id and opening.frontend then
-    require("core.envelope").emit_as("nefor-tui", nil, require("nefor.chat_protocol").surface_ready {})
-  end
-  local first_prompt = session_id and opening.frontend and opening.prompt
-  if resuming and first_prompt then submit_initial_prompt(first_prompt, loop, true) end
-  args.apply_mode(startup, loop)
-  if not resuming and first_prompt then submit_initial_prompt(first_prompt, loop, false) end
+  return {
+    request_id = request_id, fail_startup = fail_startup, cli_process_exit = cli_process_exit,
+    listen = frontend and frontend.start, prepare_import = frontend and frontend.prepare_import,
+    admit_first_input = admit_first_input,
+  }
 end
 
 return M
