@@ -5,7 +5,7 @@ use std::{
     sync::OnceLock,
 };
 
-pub fn root() -> &'static Path {
+pub(crate) fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
         let output = Command::new(env!("CARGO"))
