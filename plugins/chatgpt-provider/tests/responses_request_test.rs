@@ -728,7 +728,7 @@ async fn list_models_sends_advertised_codex_client_version() {
     let headers = server.await.expect("server");
     assert_eq!(
         headers.lines().next(),
-        Some("GET /models?client_version=0.170.0 HTTP/1.1"),
+        Some("GET /models?client_version=0.177.3 HTTP/1.1"),
     );
 }
 
