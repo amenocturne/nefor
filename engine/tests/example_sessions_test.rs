@@ -1380,7 +1380,9 @@ return function(phase, value)
     command.openai = function(binary, p)
       if p.name == "openrouter" then
         local f = assert(io.open({settings:?}, "w"))
-        assert(f:write(nefor.json.encode(p))); assert(f:close())
+        local observed = {{ kind = "openai" }}
+        for key, value in pairs(p) do observed[key] = value end
+        assert(f:write(nefor.json.encode(observed))); assert(f:close())
       end
       return openai(binary, p)
     end
