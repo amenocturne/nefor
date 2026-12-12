@@ -7,6 +7,9 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "agentic_cli_mock_e2e/deadline.rs"]
+mod deadline;
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -213,6 +216,7 @@ end
     for (key, value) in extra_env {
         cmd.env(key, value);
     }
+    deadline::waiting_for(format!("nefor startup in {}", dir.display()));
     let mut child = cmd.spawn().expect("spawn headless engine");
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
@@ -230,6 +234,21 @@ end
         .find_map(|pair| (pair[0] == "--prompt").then_some(pair[1]))
         .unwrap_or_default();
     let deadline = Instant::now() + Duration::from_secs(45);
+    let process = format!("nefor process {} to exit in {}", child.id(), dir.display());
+    let mut waiting = match intervention {
+        Intervention::None => process.clone(),
+        Intervention::Sigint { started_runs } | Intervention::KillWrapper { started_runs } => {
+            format!(
+                "mag.run_started marker {started_runs} for {prompt:?} in {}",
+                dir.display()
+            )
+        }
+        Intervention::KillPlugin { executable, .. } => format!(
+            "mag.run_started and {executable} process for {prompt:?} in {}",
+            dir.display()
+        ),
+    };
+    deadline::waiting_for(&waiting);
     let mut intervened = false;
     let mut killed_process_groups = Vec::new();
     let mut orphaned = Vec::new();
@@ -237,7 +256,7 @@ end
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if !intervened {
+        if !intervened && !matches!(intervention, Intervention::None) {
             let persisted = accepted_session_text(dir, prompt);
             let started_runs = persisted.matches("mag.run_started").count();
             let target = match intervention {
@@ -281,19 +300,12 @@ end
                     .unwrap()
                     .success());
                 intervened = true;
+                waiting.clone_from(&process);
+                deadline::waiting_for(&waiting);
             }
         }
         if Instant::now() >= deadline {
-            let _ = Command::new("/bin/kill")
-                .env_clear()
-                .args(["-KILL", "--", &format!("-{}", child.id())])
-                .status();
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!(
-                "headless request timed out; retained artifacts: {}",
-                dir.display()
-            );
+            panic!("headless request timed out waiting for {waiting}");
         }
         thread::sleep(Duration::from_millis(10));
     };
@@ -304,6 +316,7 @@ end
     // this fixture.
     if matches!(intervention, Intervention::KillWrapper { .. }) {
         assert!(!orphaned.is_empty(), "the wrapper had no engine to orphan");
+        deadline::waiting_for("orphaned engine and plugins to exit");
         let alive = || {
             let table = processes();
             orphaned
@@ -329,6 +342,7 @@ end
         );
     }
     for group in killed_process_groups {
+        deadline::waiting_for(format!("process group {group} to exit"));
         let cleanup_deadline = Instant::now() + Duration::from_secs(2);
         while !group_is_empty(group) && Instant::now() < cleanup_deadline {
             thread::sleep(Duration::from_millis(10));
@@ -338,11 +352,18 @@ end
             "runtime left descendants in process group {group}"
         );
     }
-    Output {
+    deadline::waiting_for(format!(
+        "stdout/stderr EOF from nefor {} in {}",
+        child.id(),
+        dir.display()
+    ));
+    let output = Output {
         status,
         stdout: out.join().unwrap(),
         stderr: err.join().unwrap(),
-    }
+    };
+    deadline::waiting_for(format!("fixture checks in {}", dir.display()));
+    output
 }
 
 fn assert_canonical_settlement(dir: &Path, output: &Output, minimum_runs: usize) {
@@ -537,6 +558,9 @@ fn change_startup_toolsets(dir: &Path, change: impl FnOnce(&mut serde_json::Valu
 
 #[test]
 fn example_rejects_object_tool_lists_before_session_activation() {
+    if deadline::supervise() {
+        return;
+    }
     for set in ["lead", "read_only", "general"] {
         let dir = isolated_example("object-tool-list-");
         change_startup_toolsets(&dir, |sets| {
@@ -575,6 +599,9 @@ end)
 
 #[test]
 fn example_accepts_empty_tool_lists() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("empty-tool-list-");
     change_startup_toolsets(&dir, |sets| {
         for set in ["lead", "read_only", "general"] {
@@ -595,6 +622,9 @@ mock.serve { respond = function() return mock.text("empty tool lists accepted") 
 
 #[test]
 fn example_rejects_bad_toolset_membership_before_session_activation() {
+    if deadline::supervise() {
+        return;
+    }
     let cases = [
         (
             "general",
@@ -658,6 +688,9 @@ fn example_rejects_bad_toolset_membership_before_session_activation() {
 
 #[test]
 fn example_validates_and_waits_for_an_aliased_provider_tool_source() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("alias-toolset-");
     let alias = r#"
 if os.getenv("NEFOR_TEST_WITHHOLD_ALIAS_ADVERTISEMENT") then
@@ -739,6 +772,9 @@ mock.serve { respond = function() return mock.text("alias startup ok") end }"#,
 
 #[test]
 fn example_stock_private_inspector_observes_advertised_artifact_unlink() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("inspection-artifact-");
     let config = dir.join("fixture-config");
     std::fs::write(
@@ -867,16 +903,25 @@ fn verify_advertised_artifact_log(path: &Path) {
 
 #[test]
 fn fresh_resume_reconstructs_exact_tool_result_bytes() {
+    if deadline::supervise() {
+        return;
+    }
     run_canonical_tool_result_resume(true, true);
 }
 
 #[test]
 fn example_live_settlement_appends_are_body_free_and_cold_resume_exact() {
+    if deadline::supervise() {
+        return;
+    }
     run_canonical_tool_result_resume(false, false);
 }
 
 #[test]
 fn example_private_inspector_native_peer_keeps_order_and_text_off_log() {
+    if deadline::supervise() {
+        return;
+    }
     run_canonical_tool_result_resume(true, false);
 }
 
@@ -1366,6 +1411,9 @@ fn verify_settlement_append_rows(
 
 #[test]
 fn headless_example_request_resume_tools_and_failures() {
+    if deadline::supervise() {
+        return;
+    }
     std::fs::create_dir_all(root().join("tmp")).unwrap();
     let dir = tempfile::Builder::new()
         .prefix("headless-acceptance-")
@@ -1662,6 +1710,9 @@ fn headless_example_request_resume_tools_and_failures() {
 
 #[test]
 fn killed_wrapper_stops_the_engine_and_its_jobs() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("headless-killed-wrapper-");
     let killed = run_inner(
         &dir,
@@ -1693,6 +1744,9 @@ fn killed_wrapper_stops_the_engine_and_its_jobs() {
 
 #[test]
 fn headless_plugin_loss_settles_before_exit() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("headless-plugin-loss-");
     add_fixture_layer(
         &dir,
@@ -1731,6 +1785,9 @@ fn headless_plugin_loss_settles_before_exit() {
 
 #[test]
 fn materialized_template_worker_receives_mag_authoring_context() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("template-authoring-");
     let out = run(
         &dir,
@@ -1779,6 +1836,9 @@ fn materialized_template_worker_receives_mag_authoring_context() {
 
 #[test]
 fn shipped_mock_keeps_submission_receipts_within_activation() {
+    if deadline::supervise() {
+        return;
+    }
     use mlua::LuaSerdeExt;
     let lua = mlua::Lua::new();
     let nefor = lua.create_table().unwrap();
@@ -1835,6 +1895,9 @@ fn shipped_mock_keeps_submission_receipts_within_activation() {
 
 #[test]
 fn rejected_provider_frame_closes_whole_request_and_resume_remains_usable() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = tempfile::Builder::new()
         .prefix("owner-admission-")
         .tempdir_in(root().join("tmp"))
@@ -2019,6 +2082,9 @@ end
 
 #[test]
 fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("tool-output-admission-");
     add_fixture_layer(
         &dir,
@@ -2392,6 +2458,9 @@ end }
 
 #[test]
 fn authored_mag_is_unavailable_after_a_file_only_reopen() {
+    if deadline::supervise() {
+        return;
+    }
     use serde_json::Value;
     use std::fs;
 
@@ -2526,6 +2595,9 @@ compile_graph(script("authored-node", ShellScriptParams {
 
 #[test]
 fn terminating_mag_stops_a_real_action_and_settles_once() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("direct-action-stop-");
     std::fs::write(dir.join("fixture-config/mock-provider/acceptance.lua"), r#"
 local mock = require("libs.mock-provider")
@@ -2583,6 +2655,7 @@ end }
         .parse()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
+    deadline::waiting_for(format!("cancelled action process {pid} to exit"));
     while processes().iter().any(|(member, _, _, _)| *member == pid) {
         assert!(
             Instant::now() < deadline,
@@ -2632,6 +2705,9 @@ end }
 
 #[test]
 fn unusable_tool_call_answers_with_the_callers_available_tools() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("unknown-tool-");
     std::fs::copy(
         root().join("engine/tests/agentic_cli_mock_e2e/unknown_tool_provider.lua"),
@@ -2699,6 +2775,9 @@ fn unusable_tool_call_answers_with_the_callers_available_tools() {
 /// mentions a `.mag` suffix) and extension-only names are refused before writing or compiling.
 #[test]
 fn mag_apply_keeps_the_file_name_the_model_gave() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("mag-file-name-");
     let content =
         include_str!("../../plugins/openai-provider/tests/fixtures/mag_apply_locate_content.mag");
@@ -2831,6 +2910,9 @@ fn mag_apply_keeps_the_file_name_the_model_gave() {
 
 #[test]
 fn cold_cli_rejects_bad_jsonl_without_opening_a_session() {
+    if deadline::supervise() {
+        return;
+    }
     use serde_json::Value;
 
     let dir = isolated_example("cold-cli-invalid-");
@@ -2963,6 +3045,9 @@ end
 
 #[test]
 fn resume_reader_fault_closes_cli_and_reader_without_submission() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("resume-reader-fault-");
     let first = run(
         &dir,
@@ -3077,6 +3162,9 @@ end
 
 #[test]
 fn accepted_real_mag_giant_join_has_small_authoritative_terminal() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("mag-output-admission-");
     let branches = (0..18).map(|index| format!(
         "script(\"branch-{index}\", ShellScriptParams {{script: \"head -c 9437184 /dev/zero | tr '\\\\000' x\", cwd: \".\", timeout: Timeout.Seconds(10)}})"
@@ -3239,6 +3327,9 @@ end }}
 
 #[test]
 fn uncertain_workflow_is_not_prompted_or_dispatched_in_auto() {
+    if deadline::supervise() {
+        return;
+    }
     check_uncertain_call(
         "workflow",
         "lead-workflow.tool.prepare",
@@ -3249,6 +3340,9 @@ fn uncertain_workflow_is_not_prompted_or_dispatched_in_auto() {
 
 #[test]
 fn uncertain_file_write_is_not_prompted_or_dispatched_in_auto() {
+    if deadline::supervise() {
+        return;
+    }
     check_uncertain_call(
         "file",
         "basic-tools.tool.prepare",
@@ -3499,6 +3593,9 @@ fn assert_uncertain_native_write(dir: &Path, mode: &str, gate_id: &str, dispatch
 
 #[test]
 fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
+    if deadline::supervise() {
+        return;
+    }
     for mode in ["safe", "auto", "yolo"] {
         let dir = isolated_example("approval-policy-");
         std::fs::copy(
@@ -3742,6 +3839,9 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
 
 #[test]
 fn fresh_lead_gate_calls_use_reopened_instruction_memory() {
+    if deadline::supervise() {
+        return;
+    }
     use serde_json::Value;
 
     fn stage(dir: &Path) {
@@ -3912,6 +4012,9 @@ end}
 
 #[test]
 fn first_project_action_announces_skills_to_its_agent_only() {
+    if deadline::supervise() {
+        return;
+    }
     let project = isolated_example("project-skills-");
     let dir = project.join("launch");
     std::fs::create_dir(&dir).unwrap();
@@ -4032,6 +4135,9 @@ fn first_project_action_announces_skills_to_its_agent_only() {
 
 #[test]
 fn cold_resume_of_interrupted_lead_does_not_readmit_old_turn() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("cold-interrupted-lead-");
     let old_prompt = "INTERRUPTED_LEAD_PROBE";
     std::fs::write(
@@ -4164,6 +4270,9 @@ end
 
 #[test]
 fn example_relays_a_bounded_deferred_result_to_its_worker() {
+    if deadline::supervise() {
+        return;
+    }
     verify_deferred_worker(false);
 }
 
@@ -4172,6 +4281,9 @@ fn example_relays_a_bounded_deferred_result_to_its_worker() {
 /// still see Started first and then exactly one completion nudge.
 #[test]
 fn example_orders_a_deferred_result_that_overtakes_its_gate_response() {
+    if deadline::supervise() {
+        return;
+    }
     verify_deferred_worker(true);
 }
 
@@ -4350,6 +4462,9 @@ fn verify_deferred_worker(overtake: bool) {
 
 #[test]
 fn detached_worker_result_does_not_stop_the_lead() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("detached-worker-");
     std::fs::copy(
         root().join("engine/tests/agentic_cli_mock_e2e/detached_worker_provider.lua"),
@@ -4465,6 +4580,9 @@ fn stage_example_cold_import(dir: &Path) {
 
 #[test]
 fn example_dispatch_preserves_file_order_across_authentic_process_exit() {
+    if deadline::supervise() {
+        return;
+    }
     for case in [
         "verdict-first",
         "loss-first",
@@ -4727,6 +4845,9 @@ end
 
 #[test]
 fn example_cold_import_supplies_context_to_first_fresh_mock_turn() {
+    if deadline::supervise() {
+        return;
+    }
     use serde_json::{json, Value};
     use std::{fs, io::Write};
 
@@ -4865,6 +4986,9 @@ fn example_cold_import_supplies_context_to_first_fresh_mock_turn() {
 
 #[test]
 fn example_cold_import_rejects_bad_rows_before_activation() {
+    if deadline::supervise() {
+        return;
+    }
     use serde_json::{json, Value};
     use std::fs;
 
@@ -4975,21 +5099,33 @@ fn example_cold_import_rejects_bad_rows_before_activation() {
 
 #[test]
 fn example_file_image_is_recorded_once_and_restored_without_effects() {
+    if deadline::supervise() {
+        return;
+    }
     assert_example_file_image(true, "baseline");
 }
 
 #[test]
 fn example_shadow_provider_replays_real_image_history_at_native_lowering() {
+    if deadline::supervise() {
+        return;
+    }
     assert_example_file_image(true, "shadow");
 }
 
 #[test]
 fn example_owned_provider_replays_real_image_history_without_a_shared_reader() {
+    if deadline::supervise() {
+        return;
+    }
     assert_example_file_image(true, "owned");
 }
 
 #[test]
 fn ordinary_gate_file_image_is_recorded_once_and_restored_without_effects() {
+    if deadline::supervise() {
+        return;
+    }
     assert_example_file_image(false, "baseline");
 }
 
@@ -5584,11 +5720,17 @@ end }
 
 #[test]
 fn standalone_image_terminal_resolves_exact_png_from_bus() {
+    if deadline::supervise() {
+        return;
+    }
     assert_standalone_image_terminal(true);
 }
 
 #[test]
 fn ordinary_gate_standalone_image_terminal_resolves_exact_png_from_bus() {
+    if deadline::supervise() {
+        return;
+    }
     assert_standalone_image_terminal(false);
 }
 
@@ -6008,6 +6150,9 @@ fn install_linked_image_barrier(dir: &Path) {
 
 #[test]
 fn standalone_image_occurrence_survives_cold_reopen() {
+    if deadline::supervise() {
+        return;
+    }
     use serde_json::Value;
     use std::fs;
 
@@ -6054,6 +6199,9 @@ fn standalone_image_occurrence_survives_cold_reopen() {
 
 #[test]
 fn saved_image_producers_stay_distinct_on_third_engine_bus() {
+    if deadline::supervise() {
+        return;
+    }
     use serde_json::{json, Value};
     use std::fs;
 
@@ -6638,6 +6786,9 @@ fn assert_linked_image_effects(
 
 #[test]
 fn example_containment_uses_actual_cwd_and_never_replays_native_writes() {
+    if deadline::supervise() {
+        return;
+    }
     use serde_json::Value;
     use std::{fs, os::unix::fs::symlink};
 
@@ -6804,6 +6955,9 @@ fn example_containment_uses_actual_cwd_and_never_replays_native_writes() {
 
 #[test]
 fn example_explicit_caller_roots_select_writes_without_expanding_containment() {
+    if deadline::supervise() {
+        return;
+    }
     let dir = isolated_example("caller-root-");
     let outside = tempfile::tempdir().unwrap();
     let outside = outside.path().canonicalize().unwrap();
@@ -6997,6 +7151,9 @@ end
 
 #[test]
 fn example_engine_owners_compare_after_a_file_only_reopen() {
+    if deadline::supervise() {
+        return;
+    }
     use serde_json::Value;
     use std::fs;
 
@@ -7453,6 +7610,9 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
 
 #[test]
 fn accepted_compaction_checkpoint_survives_file_only_reopen() {
+    if deadline::supervise() {
+        return;
+    }
     use serde_json::Value;
 
     const PROMPT: &str = "Durable compaction checkpoint witness";
@@ -7630,6 +7790,9 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
 
 #[test]
 fn terminal_mag_status_compares_after_file_only_reopen() {
+    if deadline::supervise() {
+        return;
+    }
     terminal_mag_file_only_witness();
 }
 
