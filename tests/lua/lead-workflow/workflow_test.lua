@@ -766,7 +766,6 @@ end
 -- context; any one MAG tool brings the whole MAG context.
 do
   fresh()
-  local mag_root = _repo_root .. "/mag"
   local context = require("libs.mag-context").new {
     reasoner_intro = "# Reasoner mental model\n\nFixture introduction.",
     guides = { { title = "MAG in Five Minutes", path = _mag_checkout .. "/book/01. core/00. MAG in Five Minutes.md" } },
