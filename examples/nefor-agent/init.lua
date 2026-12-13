@@ -115,38 +115,22 @@ settings.compaction_policy = { kind = "Disabled" }
 settings.login_message = "Sign in to the ChatGPT provider before retrying this request."
 
 local provider_catalog = require("config.provider-catalog")
-local providers = {}
-local function add_provider(wire, options)
-  providers[#providers + 1] = { wire = wire, options = options }
-end
 
 -- A stock live provider starts only when it is the default, enabled in
 -- config/local.lua, or enabled by its environment variable.
-local function provider_enabled(name, env_name)
+local function provider_opted_in(name, env_name)
   local v = os.getenv(env_name)
   return cfg.default_provider == name or cfg.local_options[name]
     or v == "1" or v == "true" or v == "TRUE" or v == "yes" or v == "YES"
 end
 
-for _, choice in ipairs(provider_catalog.stock) do
-  if not choice.enable_env or provider_enabled(choice.name, choice.enable_env) then
-    local options = choice.options(os.getenv, defaults.usage_ids)
-    options.name = choice.name
-    add_provider(provider_catalog.wires[choice.kind], options)
-  end
-end
-
--- Extra providers keep their authored options and are appended in list order.
-for _, options in ipairs(cfg.extra_providers or {}) do
-  local wire = provider_catalog.wires[options.kind]
-  if not wire then
-    return stop_startup({
-      code = "unknown_provider_kind",
-      message = "examples/nefor-agent/init.lua: unknown provider kind: " .. tostring(options.kind),
-    }, 1)
-  end
-  add_provider(wire, options)
-end
+local providers, provider_err = provider_catalog.resolve {
+  opted_in = provider_opted_in,
+  getenv = os.getenv,
+  usage_ids = defaults.usage_ids,
+  extra_providers = cfg.extra_providers,
+}
+if provider_err then return stop_startup(provider_err, 1) end
 
 -- The names the actors share. Tool sources register with the gate, MAG and
 -- the providers send tool calls to it; basic-tools is the file source the
@@ -284,11 +268,11 @@ local agentic_loop, loop_err = require("libs.agentic-loop").new {
 if loop_err then return stop_startup(loop_err) end
 include(agentic_loop)
 
+-- Tool calls and workflow actions
+-- The sources define what each tool does; the gate decides whether it can
+-- run using the caller's policy, the source's assessment and permission mode.
+-- Workflow actions use the same command classifier for their review.
 local tools = require("libs.compositors.tools")
--- tool-gate decides each call from the caller's approval policy, the tool's
--- own assessment and the permission mode. What a call means is defined by
--- each tool, where the tools are built below.
-local tool_gate_argv = { executables["tool-gate"] }
 
 -- tool-validator: what running a command means under each approval policy,
 -- answered by `da` with that policy's flags (config/classifier.lua).
@@ -344,8 +328,6 @@ local basic_tools, basic_tools_err = tools.basic_actor_spec {
 }
 if basic_tools_err then return stop_startup(basic_tools_err) end
 include(basic_tools)
-tool_gate_argv[#tool_gate_argv + 1] = "--file-tool-source"
-tool_gate_argv[#tool_gate_argv + 1] = basic_tools.name
 
 -- lead-workflow: the MAG workflow tools. Starting a workflow is decided node
 -- by node: a Git worktree step by approval_settings.worktree, and a shell or
@@ -376,7 +358,12 @@ local read_only_tools_actor, read_only_tools_err = read_only_tools.build(skills_
   model_context.item_limit)
 if read_only_tools_err then return stop_startup(read_only_tools_err) end
 include(read_only_tools_actor)
-local gate_spec, gate_err = tools.gate_spec(TOOL_GATE, tool_gate_argv, {
+
+-- Give the gate the file actor's name so it can route file calls to it.
+local gate_spec, gate_err = tools.gate_spec(TOOL_GATE, {
+  executables["tool-gate"],
+  "--file-tool-source", basic_tools.name,
+}, {
   instruction_cwd = instruction_cwd,
   instruction_actions = ACTIONS,
   publish_action_scope = project_skills ~= nil,
