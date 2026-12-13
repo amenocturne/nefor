@@ -1626,7 +1626,10 @@ mod project_build_tests {
             assert_eq!(reply["build"]["status"], status);
         }
 
-        let declarations: Vec<Value> = serde_json::from_str(include_str!("../nodes.json")).unwrap();
+        let declarations: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../examples/nefor-agent/runtime/mag-nodes.json"
+        ))
+        .unwrap();
         let mut registry = crate::graph::registry::Registry::new();
         for declaration in declarations {
             if declaration["name"] != "stub" {
@@ -2073,6 +2076,140 @@ compile_graph(left &&& right)"#,
         assert!(host.drain_emits().unwrap().is_empty());
     }
 
+    fn stock_nodes() -> Vec<Value> {
+        serde_json::from_str(include_str!(
+            "../../../examples/nefor-agent/runtime/mag-nodes.json"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn configured_send_preserves_contract_bytes_and_approvals() {
+        use crate::graph::registry::Registry;
+        let stock = Registry::shipped().unwrap();
+        let mut nodes = stock_nodes();
+        let process = nodes
+            .iter_mut()
+            .find(|node| node["name"] == "process-exec")
+            .unwrap();
+        process["run"] = json!({"send":"test.process"});
+        let selected = Registry::from_json(&serde_json::to_string(&nodes).unwrap()).unwrap();
+        assert_eq!(selected.send("process-exec"), Some("test.process"));
+        assert_eq!(
+            selected.send("nefor.factory.process-exec"),
+            Some("test.process")
+        );
+        assert_eq!(selected.send("source"), None);
+        assert_eq!(selected.send("unknown"), None);
+        assert_eq!(
+            serde_json::to_vec(&selected.contracts()).unwrap(),
+            serde_json::to_vec(&stock.contracts()).unwrap()
+        );
+        assert_eq!(selected.approvals(), stock.approvals());
+    }
+
+    #[test]
+    fn config_only_factory_requires_dispatch_at_startup() {
+        let mut node = stock_nodes().remove(0);
+        node["name"] = json!("config-only");
+        let load = |node: Value| {
+            let registry =
+                crate::graph::registry::Registry::from_json(&json!([node]).to_string()).unwrap();
+            crate::rust_runtime::RustRuntime::load_with_registry(
+                &crate::work_host(),
+                &[PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lua")],
+                concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
+                Box::leak(Box::new(registry)),
+            )
+        };
+        let error = load(node.clone()).err().unwrap().to_string();
+        assert!(
+            error.contains("config-only") && error.contains("run.send"),
+            "{error}"
+        );
+        node["run"] = json!({"send":"test.config"});
+        assert_eq!(
+            load(node).unwrap().registry_names().unwrap(),
+            ["config-only"]
+        );
+    }
+
+    #[test]
+    fn malformed_run_does_not_select_embedded_work() {
+        for run in [
+            Value::Null,
+            json!({}),
+            json!({"send":""}),
+            json!({"send":42}),
+        ] {
+            let mut node = stock_nodes().remove(0);
+            node["run"] = run;
+            let error = crate::graph::registry::Registry::from_json(&json!([node]).to_string())
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("run.send"), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_downstream_declaration_rejects_before_first_dispatch() {
+        let artifact = compile(
+            &host(),
+            r#"import nefor.{compile_graph, script, source, ShellScriptParams, Timeout, *>}
+let first_step = script("first", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)})
+compile_graph(first_step *> source("last", "done"))"#,
+        );
+        let mut nodes = stock_nodes();
+        nodes.retain(|node| node["name"] != "source");
+        let shell = nodes
+            .iter_mut()
+            .find(|node| node["name"] == "shell-script")
+            .unwrap();
+        shell["run"] = json!({"send":"test.shell"});
+        let registry =
+            crate::graph::registry::Registry::from_json(&serde_json::to_string(&nodes).unwrap())
+                .unwrap();
+        let host = crate::rust_runtime::RustRuntime::load_with_registry(
+            &crate::work_host(),
+            &[PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lua")],
+            concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
+            Box::leak(Box::new(registry)),
+        )
+        .unwrap();
+        let (tx, mut rx) = mpsc::channel(128);
+        let mut active = ActiveExecutes::new();
+        let mut bridge = CapabilityBridge::new("gate", "actions");
+        let request = json!({
+            "artifact": artifact, "run_id": "missing", "session_id": "registry-test",
+            "principal": "lead", "conversation_id": "conversation",
+            "model_snapshot": {"provider":"mock", "model":"mock", "compaction_policy":{"kind":"Disabled"}}
+        });
+        handle_execute(
+            &tx,
+            "agentic-loop",
+            request.as_object().unwrap(),
+            Some("exec"),
+            (&host, &mut active, &mut bridge),
+        )
+        .await
+        .unwrap();
+        let Body::Event(body) = rx.try_recv().unwrap().body else {
+            panic!("expected rejection")
+        };
+        assert_eq!(body["kind"], "mag.error", "{body:?}");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .contains("nefor.factory.source"),
+            "{body:?}"
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(host.drain_emits().unwrap().is_empty());
+        assert!(host.run_ids().unwrap().is_empty());
+        assert!(active.is_empty());
+    }
+
     #[tokio::test]
     async fn pre_start_rejection_is_not_an_accepted_run_terminal() {
         let host = host();
@@ -2205,10 +2342,15 @@ async fn mag_data_root_precedence() {
         .unwrap();
     }
 
+    // The path probe has no factory constructors.
+    let nodes = temp.path().join("nodes.json");
+    fs::write(&nodes, "[]").unwrap();
     let observe = |args: &[&Path], data_env: &Path, xdg_env: &Path, session_env: &Path| {
         let mut command = Command::new(crate::PathBuf::from(env!("CARGO_BIN_EXE_mag-plugin")));
         let mut child = command
             .current_dir(temp.path())
+            .arg("--nodes")
+            .arg(&nodes)
             .args(args)
             .env("NEFOR_DATA_DIR", data_env)
             .env("XDG_DATA_HOME", xdg_env)

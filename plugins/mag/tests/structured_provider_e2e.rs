@@ -135,6 +135,11 @@ async fn spawn_mag(data_dir: &Path) -> Child {
             .get("mag-plugin")
             .expect("mag-plugin is in the declared prerequisite set"),
     )
+    .arg("--nodes")
+    .arg(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/nefor-agent/runtime/mag-nodes.json"
+    ))
     .arg("--kernel")
     .arg(kernel_path())
     .arg("--tool-gate")

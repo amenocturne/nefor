@@ -128,7 +128,7 @@ pub(crate) trait InventoryHooks {
     fn spawned(&mut self, _record: &ActorRecord) {}
 
     /// A live actor died. The router drops its instance and slots here.
-    fn killed(&mut self, _id: &str) {}
+    fn killed(&mut self, _record: &ActorRecord) {}
 }
 
 /// Hooks that ignore everything.
@@ -298,7 +298,7 @@ impl<'r> Inventory<'r> {
         }
         record.operation_collection_seq = None;
         record.state = Lifecycle::Dead;
-        hooks.killed(id);
+        hooks.killed(record);
     }
 }
 
@@ -364,8 +364,8 @@ mod tests {
         fn spawned(&mut self, record: &ActorRecord) {
             self.spawned.push(record.id.clone());
         }
-        fn killed(&mut self, id: &str) {
-            self.killed.push(id.to_owned());
+        fn killed(&mut self, record: &ActorRecord) {
+            self.killed.push(record.id.clone());
         }
     }
 

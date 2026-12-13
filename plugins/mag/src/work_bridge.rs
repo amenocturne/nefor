@@ -47,6 +47,11 @@ impl WorkBridge {
         Ok(Self { lua, entry })
     }
 
+    pub(crate) fn has_factory(&self, name: &str) -> Result<bool, MagError> {
+        let registry = self.entry.get::<Table>("registry")?;
+        Ok(registry.get::<Table>("factories")?.contains_key(name)?)
+    }
+
     /// The entry table's `name`, as `mag.hello` advertises it.
     pub(crate) fn name(&self) -> Option<String> {
         self.entry.get::<Option<String>>("name").ok().flatten()

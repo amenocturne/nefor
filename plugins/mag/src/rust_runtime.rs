@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+#[cfg(test)]
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,7 +18,8 @@ use crate::graph::run::RunError;
 use crate::kernel::{ApplyOutcome, BeginRunOutcome, RunCompletion, RunMetadata, TeardownReason};
 use crate::work_bridge::WorkBridge;
 
-/// The registry of `nodes.json`, built once per process.
+/// The example registry shared by tests.
+#[cfg(test)]
 fn shipped() -> Result<&'static Registry, MagError> {
     static SHIPPED: OnceLock<Registry> = OnceLock::new();
     if let Some(registry) = SHIPPED.get() {
@@ -50,6 +52,7 @@ pub(crate) struct RustRuntime {
 impl RustRuntime {
     /// Loads the work host at `entry` (`lua/mag-kernel/work-host.lua`).
     /// Unused tool results land under `sessions_root` when one is given.
+    #[cfg(test)]
     pub(crate) fn load(
         entry: &Path,
         lua_trees: &[PathBuf],
@@ -72,7 +75,7 @@ impl RustRuntime {
         Self::load_over(entry, lua_trees, data_root, None, registry)
     }
 
-    fn load_over(
+    pub(crate) fn load_over(
         entry: &Path,
         lua_trees: &[PathBuf],
         data_root: String,
@@ -80,6 +83,13 @@ impl RustRuntime {
         registry: &'static Registry,
     ) -> Result<Self, MagError> {
         let bridge = WorkBridge::load(entry, lua_trees, data_root, sessions_root)?;
+        for factory in registry.names() {
+            if registry.send(factory).is_none() && !bridge.has_factory(factory)? {
+                return Err(MagError::Graph(format!(
+                    "factory '{factory}' has no embedded implementation; declare run.send"
+                )));
+            }
+        }
         let name = bridge.name();
         tracing::info!(entry = %name.as_deref().unwrap_or("<unnamed>"), "mag work host loaded");
         #[cfg(test)]
@@ -182,6 +192,17 @@ impl RustRuntime {
             .borrow_mut()
             .host_input(run_id, session_id, binding, port, packet)
             .map_err(graph)
+    }
+
+    pub(crate) fn external_done(
+        &self,
+        body: &Map<String, Value>,
+    ) -> Result<Option<String>, MagError> {
+        self.kernel.borrow_mut().external_done(body).map_err(graph)
+    }
+
+    pub(crate) fn signal(&self, run_id: &str, node_id: &str, name: &str, message: &Value) {
+        self.kernel.borrow().signal(run_id, node_id, name, message);
     }
 
     /// Hands a live actor its owner's result as a firing of its own.
@@ -326,4 +347,18 @@ impl RustRuntime {
     pub(crate) fn work_lua(&self) -> &mlua::Lua {
         &self.lua
     }
+}
+
+#[test]
+fn example_registry_loads_with_the_work_host() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let data = tempfile::tempdir().unwrap();
+    let runtime = RustRuntime::load(
+        &manifest.join("lua/mag-kernel/work-host.lua"),
+        &[manifest.join("../../lua")],
+        data.path().display().to_string(),
+        None,
+    )
+    .unwrap();
+    assert!(!runtime.registry_names().unwrap().is_empty());
 }

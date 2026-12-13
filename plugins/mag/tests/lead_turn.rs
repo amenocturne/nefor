@@ -132,7 +132,12 @@ fn assert_typed_result(result: &Map<String, Value>) {
 
 async fn spawn_mag(data_dir: &std::path::Path) -> Child {
     let mut cmd = tokio::process::Command::new(binary_path());
-    cmd.arg("--kernel")
+    cmd.arg("--nodes")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/nefor-agent/runtime/mag-nodes.json"
+        ))
+        .arg("--kernel")
         .arg(kernel_path())
         .arg("--tool-gate")
         .arg(GATE)

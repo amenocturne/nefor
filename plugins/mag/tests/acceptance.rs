@@ -77,7 +77,12 @@ const RUN_NAME: &str = "acceptance-run";
 
 async fn spawn_mag(data_dir: &std::path::Path, sessions_root: Option<&std::path::Path>) -> Child {
     let mut cmd = tokio::process::Command::new(binary_path());
-    cmd.arg("--kernel")
+    cmd.arg("--nodes")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/nefor-agent/runtime/mag-nodes.json"
+        ))
+        .arg("--kernel")
         .arg(kernel_path())
         .arg("--tool-gate")
         .arg(GATE)

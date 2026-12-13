@@ -592,6 +592,30 @@ where
         Ok(applied)
     }
 
+    pub(crate) fn external_done(
+        &mut self,
+        body: &Map<String, Value>,
+    ) -> Result<Option<String>, RunError> {
+        let Some(id) = body.get("run_id").and_then(Value::as_str) else {
+            return Ok(None);
+        };
+        let Some(context) = self.runs.get_mut(id) else {
+            return Ok(None);
+        };
+        if !context.run.external_done(body)? {
+            return Ok(None);
+        }
+        context.settle_pending()?;
+        context.drain_operations()?;
+        Ok(Some(id.to_owned()))
+    }
+
+    pub(crate) fn signal(&self, run_id: &str, node_id: &str, name: &str, message: &Value) {
+        if let Some(context) = self.runs.get(run_id) {
+            context.run.signal(node_id, name, message);
+        }
+    }
+
     /// Hands a live actor its owner's result as a firing of its own.
     pub(crate) fn resume_actor(
         &mut self,
@@ -653,6 +677,7 @@ where
             return Ok(0);
         };
         let mut answers = Vec::new();
+        context.run.interrupt_external();
         let settled = context.host.borrow_mut().interrupt(failure, &mut answers);
         context.answer(answers)?;
         context.drain_operations()?;

@@ -230,7 +230,15 @@ async fn run() -> Result<(), MagError> {
     let sessions_root =
         arg_value("--sessions-root").unwrap_or_else(|| standalone_sessions_root(&data_root));
     let lua_trees = shared_lua_trees(&kernel_path, lua_root, &data_root);
-    let runtime = RustRuntime::load(&kernel_path, &lua_trees, data_root, Some(sessions_root))?;
+    let nodes = arg_value("--nodes").filter(|path| !path.is_empty())
+        .ok_or_else(|| MagError::Graph("--nodes <path> is required".into()))?;
+    let source = std::fs::read_to_string(&nodes)
+        .map_err(|error| MagError::Graph(format!("--nodes {nodes}: {error}")))?;
+    let registry = crate::graph::registry::Registry::from_json(&source)
+        .map_err(|error| MagError::Graph(format!("--nodes {nodes}: {error}")))?;
+    // One immutable registry for the lifetime of the plugin process.
+    static NODES: std::sync::OnceLock<crate::graph::registry::Registry> = std::sync::OnceLock::new();
+    let runtime = RustRuntime::load_over(&kernel_path, &lua_trees, data_root, Some(sessions_root), NODES.get_or_init(|| registry))?;
     let host = &runtime;
 
     // Advertise the registry's factory names on hello so the control plane has
@@ -278,7 +286,7 @@ fn resolve_data_root() -> Result<String, MagError> {
         }
         paired_value = matches!(
             arg,
-            "--kernel" | "-k" | "--lua-root" | "--sessions-root" | "--tool-gate" | "--actions"
+            "--nodes" | "--kernel" | "-k" | "--lua-root" | "--sessions-root" | "--tool-gate" | "--actions"
         );
         match arg.strip_prefix("--data-root=") {
             Some("") => return Err(MagError::MissingDataRoot),
@@ -516,7 +524,7 @@ async fn flush_emits(
             let id = body.get("id").and_then(Value::as_str).map(str::to_owned);
             let run_id = body.get("run_id").and_then(Value::as_str).map(str::to_owned);
             if let Some(run_id) = &run_id {
-                if host.output_failed(run_id)? && kind != "tool.cancel" && kind != "conversation.context.compact.cancel" && kind != "mag.actor_killed" {
+                if host.output_failed(run_id)? && kind != "graph.node.cancel" && kind != "tool.cancel" && kind != "conversation.context.compact.cancel" && kind != "mag.actor_killed" {
                     continue;
                 }
             }
@@ -531,7 +539,7 @@ async fn flush_emits(
             };
             for envelope in envelopes {
                 if let Err(error) = send_event(out_tx, envelope).await {
-                    if !admission_rejection(&error) || kind == "tool.cancel" || kind == "conversation.context.compact.cancel" { return Err(error); }
+                    if !admission_rejection(&error) || kind == "graph.node.cancel" || kind == "tool.cancel" || kind == "conversation.context.compact.cancel" { return Err(error); }
                     if kind == "tool.invoke" {
                         if let Some(id) = &id {
                             bridge.forget(id);
@@ -808,6 +816,24 @@ async fn handle_event(
     let in_reply_to = body.get("id").and_then(Value::as_str);
     match kind {
         "mag.host.input" => handle_host_input(out_tx, body, in_reply_to, host, active, bridge).await,
+        "graph.node.done" => {
+            if let Some(run_id) = host.external_done(body)? {
+                settle_run(out_tx, host, active, bridge, &run_id).await?;
+            }
+            Ok(())
+        }
+        "mag.signal_node" => {
+            if let (Some(run), Some(node), Some(name), Some(message)) = (
+                body.get("run_id").and_then(Value::as_str),
+                body.get("node_id").and_then(Value::as_str),
+                body.get("name").and_then(Value::as_str),
+                body.get("message"),
+            ) {
+                host.signal(run, node, name, message);
+                flush_emits(out_tx, host, bridge).await?;
+            }
+            Ok(())
+        }
         PING_KIND => send_event(out_tx, pong_body(in_reply_to)).await,
         EXECUTE_KIND => {
             handle_execute(

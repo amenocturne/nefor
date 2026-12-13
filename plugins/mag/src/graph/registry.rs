@@ -19,17 +19,14 @@ use super::plain::{dense, is_table, items, lua_tostring, quote, text};
 use super::semantic;
 use super::type_node;
 
-/// The declarations the plugin ships, in registration order.
-const NODES: &str = include_str!("../../nodes.json");
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum RegistryError {
     #[error("{0}")]
     Declaration(String),
-    #[error("nodes.json is not a list of declarations: {0}")]
+    #[error("expected a list of declarations: {0}")]
     Nodes(String),
     #[error("failed to register factory '{name}': {error}")]
-    Shipped { name: String, error: String },
+    Registration { name: String, error: String },
 }
 
 #[derive(Debug, Default)]
@@ -43,16 +40,22 @@ impl Registry {
         Self::default()
     }
 
-    /// The registry of every declaration in `plugins/mag/nodes.json`.
+    #[cfg(test)]
     pub(crate) fn shipped() -> Result<Self, RegistryError> {
+        Self::from_json(include_str!(
+            "../../../../examples/nefor-agent/runtime/mag-nodes.json"
+        ))
+    }
+
+    pub(crate) fn from_json(json: &str) -> Result<Self, RegistryError> {
         let declarations: Vec<Value> =
-            serde_json::from_str(NODES).map_err(|error| RegistryError::Nodes(error.to_string()))?;
+            serde_json::from_str(json).map_err(|error| RegistryError::Nodes(error.to_string()))?;
         let mut registry = Self::new();
         for declaration in declarations {
             let name = lua_tostring(declaration.get("name"));
             registry
                 .register(declaration)
-                .map_err(|error| RegistryError::Shipped {
+                .map_err(|error| RegistryError::Registration {
                     name,
                     error: error.to_string(),
                 })?;
@@ -110,6 +113,17 @@ impl Registry {
                 .get(name)
                 .and_then(|name| self.factories.get(name))
         })
+    }
+
+    /// The event kind for work performed outside the embedded host.
+    pub(crate) fn send(&self, factory: &str) -> Option<&str> {
+        self.declaration(factory)?.get("run")?.get("send")?.as_str()
+    }
+
+    pub(crate) fn accepts_signal(&self, factory: &str, name: &str) -> bool {
+        items(self.declaration(factory).and_then(|d| d.get("signals")))
+            .iter()
+            .any(|signal| signal == name)
     }
 
     /// The registered names, sorted.
@@ -416,6 +430,12 @@ fn validate_declaration(declaration: &Value) -> Result<(), String> {
     }
     if text(declaration.get("name")).is_none() {
         return Err("declaration.name must be a non-empty string".into());
+    }
+    if declaration
+        .get("run")
+        .is_some_and(|run| text(run.get("send")).is_none())
+    {
+        return Err("declaration.run.send must be a non-empty string".into());
     }
     let params = declaration.get("params");
     if params.is_some_and(|params| !is_table(params)) {

@@ -4,8 +4,8 @@
 -- A factory is a declaration (plain data: name, params, input shapes, output
 -- tags, type scheme, approval meaning) plus a constructor
 -- `fn(id, params, emit, deps) -> instance`. The Rust graph runtime validates
--- the declarations and serves their contracts from plugins/mag/nodes.json;
--- `tests/graph_runtime.rs` checks the factories' own declarations against it.
+-- the declarations and serves their contracts from the config’s --nodes file;
+-- `tests/work_host_declarations.rs` checks the factories' own declarations against it.
 -- This registry only finds a constructor by factory name or qualified
 -- identity (`nefor.factory.<name>` unless the declaration names one).
 

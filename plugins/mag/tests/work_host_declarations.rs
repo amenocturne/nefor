@@ -1,5 +1,5 @@
 //! The factories' own Lua declarations, as the work host registers them,
-//! against `nodes.json`, the declarations the graph runtime validates and
+//! against `mag-nodes.json`, the declarations the graph runtime validates and
 //! serves contracts and approvals from. Node work still runs in Lua, so the
 //! two copies must not drift.
 
@@ -68,22 +68,24 @@ fn work_host_factory_declarations_match_nodes_json() {
         .eval()
         .expect("the shipped registry's declarations");
 
-    let nodes: Vec<Value> =
-        serde_json::from_str(include_str!("../nodes.json")).expect("nodes.json parses");
-    graph::registry::Registry::shipped().expect("nodes.json registers");
+    let nodes: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../examples/nefor-agent/runtime/mag-nodes.json"
+    ))
+    .expect("mag-nodes.json parses");
+    graph::registry::Registry::shipped().expect("mag-nodes.json registers");
     let mut names: Vec<String> = Vec::new();
     for node in nodes {
         let name = node["name"].as_str().expect("named declaration").to_owned();
         let declaration: mlua::Value = registered.get(name.as_str()).expect("lookup");
         assert!(
             !declaration.is_nil(),
-            "{name} is in nodes.json but the work host does not register it"
+            "{name} is in mag-nodes.json but the work host does not register it"
         );
         let declaration: Value = lua.from_value(declaration).expect("plain declaration");
         assert_eq!(
             normalized(declaration),
             normalized(node),
-            "{name}: the Lua declaration differs from nodes.json"
+            "{name}: the Lua declaration differs from mag-nodes.json"
         );
         names.push(name);
     }
@@ -91,6 +93,6 @@ fn work_host_factory_declarations_match_nodes_json() {
     assert_eq!(
         registered_count,
         names.len(),
-        "the work host registers factories nodes.json does not declare"
+        "the work host registers factories mag-nodes.json does not declare"
     );
 }

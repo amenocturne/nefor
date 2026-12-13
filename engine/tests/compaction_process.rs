@@ -1009,6 +1009,8 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
         Command::new(Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("mag-plugin"))
             .arg("--lua-root")
             .arg(root.join("lua"))
+            .arg("--nodes")
+            .arg(root.join("examples/nefor-agent/runtime/mag-nodes.json"))
             .arg(format!("--data-root={}", dir.path().display()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

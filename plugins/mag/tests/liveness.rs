@@ -27,7 +27,12 @@ fn kernel_path() -> PathBuf {
 
 async fn spawn_mag() -> Child {
     let mut cmd = tokio::process::Command::new(binary_path());
-    cmd.arg("--kernel")
+    cmd.arg("--nodes")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/nefor-agent/runtime/mag-nodes.json"
+        ))
+        .arg("--kernel")
         .arg(kernel_path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -161,6 +166,11 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
     std::fs::create_dir_all(&scratch).unwrap();
     let scratch = tempfile::tempdir_in(scratch).unwrap();
     let mut child = tokio::process::Command::new(binary_path())
+        .arg("--nodes")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/nefor-agent/runtime/mag-nodes.json"
+        ))
         .arg("--kernel")
         .arg(kernel_path())
         .env("NEFOR_DATA_DIR", scratch.path())

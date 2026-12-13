@@ -66,7 +66,12 @@ fn module_name(lib_root: &Path, path: &Path) -> String {
 
 async fn spawn_mag(data_dir: &Path) -> Child {
     let mut cmd = tokio::process::Command::new(binary_path());
-    cmd.arg("--kernel")
+    cmd.arg("--nodes")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/nefor-agent/runtime/mag-nodes.json"
+        ))
+        .arg("--kernel")
         .arg(kernel_path())
         .env("NEFOR_DATA_DIR", data_dir)
         .stdin(Stdio::piped())

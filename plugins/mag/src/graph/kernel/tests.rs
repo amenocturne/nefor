@@ -1386,3 +1386,127 @@ fn image_references_name_bound_occurrences_by_path() {
         )
     );
 }
+
+fn external_harness() -> Harness {
+    let mut node = declaration("worker", "w.In", &["w.Out", "w.Mid"]);
+    node["signals"] = json!(["update"]);
+    node["run"] = json!({"send":"test.work"});
+    let declarations = json!([node]);
+    let mut h = harness();
+    h.kernel.registry = Box::leak(Box::new(
+        Registry::from_json(&declarations.to_string()).unwrap(),
+    ));
+    h
+}
+
+fn external_answer() -> Map<String, Value> {
+    event(
+        "graph.node.done",
+        json!({"run_id":"r","node_id":"agent","firing_id":"firing:1",
+        "output":{"wire":"w.Out","value":"answer"}}),
+    )
+}
+
+#[test]
+fn external_work_accepts_only_the_open_firing_once() {
+    let mut h = external_harness();
+    let events = h.launch("r", "s", &program());
+    assert_eq!(
+        by_kind(&events, "test.work"),
+        [
+            &json!({"kind":"test.work","run_id":"r","node_id":"agent","firing_id":"firing:1","input":"go","params":{}})
+        ]
+    );
+    let mut reply = external_answer();
+    reply.insert("firing_id".into(), json!("firing:2"));
+    assert_eq!(h.kernel.external_done(&reply).unwrap(), None);
+    let reply = external_answer();
+    assert_eq!(
+        h.kernel.external_done(&reply).unwrap().as_deref(),
+        Some("r")
+    );
+    assert_eq!(h.kernel.external_done(&reply).unwrap(), None);
+    assert!(h.kernel.take_run_complete("r").is_some());
+    assert_eq!(by_kind(&h.drain(), "mag.run_complete").len(), 1);
+}
+
+#[test]
+fn external_contradictory_completion_fails_only_the_open_firing() {
+    let mut h = external_harness();
+    h.launch("r", "s", &program());
+    let mut reply = external_answer();
+    reply.insert("status".into(), json!("failed"));
+    reply.insert("firing_id".into(), json!("firing:2"));
+    assert_eq!(h.kernel.external_done(&reply).unwrap(), None);
+    reply.insert("firing_id".into(), json!("firing:1"));
+    assert!(h.kernel.external_done(&reply).unwrap().is_some());
+    assert!(h.kernel.take_run_failed("r").is_some());
+    assert!(by_kind(&h.drain(), "mag.arrival").is_empty());
+}
+
+#[test]
+fn external_bad_output_fails_even_without_artifact_strictness() {
+    for output in [
+        json!({"wire":"w.Out","value":false}),
+        json!({"wire":"missing","value":"answer"}),
+        json!({"wire":"w.Out"}),
+    ] {
+        let mut h = external_harness();
+        h.launch("r", "s", &program());
+        let mut reply = external_answer();
+        reply.insert("output".into(), output);
+        assert!(h.kernel.external_done(&reply).unwrap().is_some());
+        assert!(h.kernel.take_run_failed("r").is_some());
+        assert_eq!(h.kernel.external_done(&external_answer()).unwrap(), None);
+        assert!(by_kind(&h.drain(), "mag.arrival").is_empty());
+    }
+}
+
+#[test]
+fn external_signal_and_cancel_reach_even_unfired_instances() {
+    let mut h = external_harness();
+    let mut idle = program();
+    idle["messages"] = json!([]);
+    h.launch("r", "s", &idle);
+    h.kernel.signal("r", "agent", "unknown", &json!(42));
+    h.kernel.signal("r", "agent", "update", &json!(42));
+    assert_eq!(
+        h.drain(),
+        [
+            json!({"kind":"graph.node.signal","run_id":"r","node_id":"agent","name":"update","message":42})
+        ]
+    );
+    h.kernel.interrupt_run("r", "stop").unwrap();
+    assert_eq!(
+        by_kind(&h.drain(), "graph.node.cancel")[0]["reason"],
+        "interrupt"
+    );
+    assert!(h.kernel.end_run("r", TeardownReason::Killed));
+    assert_eq!(
+        by_kind(&h.drain(), "graph.node.cancel")[0]["reason"],
+        "retired"
+    );
+    assert_eq!(h.kernel.external_done(&external_answer()).unwrap(), None);
+}
+
+#[test]
+fn external_interrupt_leaves_work_open_but_retirement_revokes_it() {
+    let mut h = external_harness();
+    h.launch("r", "s", &program());
+    h.kernel.interrupt_run("r", "stop").unwrap();
+    let mut failed = external_answer();
+    failed.remove("output");
+    failed.insert("error".into(), json!("stopped"));
+    assert!(h.kernel.external_done(&failed).unwrap().is_some());
+    assert_eq!(h.kernel.take_run_failed("r").as_deref(), Some("stopped"));
+    assert!(h
+        .kernel
+        .external_done(&external_answer())
+        .unwrap()
+        .is_none());
+    h.launch("other", "s", &program());
+    assert!(h.kernel.end_run("other", TeardownReason::Killed));
+    let mut late = external_answer();
+    late.insert("run_id".into(), json!("other"));
+    assert!(h.kernel.external_done(&late).unwrap().is_none());
+}

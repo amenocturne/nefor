@@ -37,7 +37,7 @@ local function kill()
   end
 end
 
-local mag = actor.identity_spec("mag", { BIN .. "/mag-plugin", "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate", "--file-tool-source", "basic-tools" })
+local mag = actor.identity_spec("mag", { BIN .. "/mag-plugin", "--nodes", ROOT .. "/examples/nefor-agent/runtime/mag-nodes.json", "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate", "--file-tool-source", "basic-tools" })
 local mag_delivery, delayed_approvals = mag.to_plugin, {}
 local canceled, detached = false, false
 mag.to_plugin = function(envs)

@@ -22,6 +22,7 @@
 //! interprets them; it reports a dropped value through `dropped`.
 
 pub(crate) mod event;
+mod external;
 mod output;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -173,6 +174,8 @@ impl<'r, H: WorkHost> Run<'r, H> {
         before_execute: impl FnOnce(),
     ) -> Result<BTreeSet<String>, Rejected> {
         struct Killing<'a, H: WorkHost> {
+            registry: &'a Registry,
+            hooks: &'a RunHooks,
             host: &'a mut H,
             nodes: &'a mut Nodes,
             inner: &'a mut dyn InventoryHooks,
@@ -184,13 +187,20 @@ impl<'r, H: WorkHost> Run<'r, H> {
             fn spawned(&mut self, record: &ActorRecord) {
                 self.inner.spawned(record);
             }
-            fn killed(&mut self, id: &str) {
-                kill_node(self.host, self.nodes, id);
-                self.inner.killed(id);
+            fn killed(&mut self, record: &ActorRecord) {
+                if self.registry.send(&record.factory).is_some() {
+                    external::cancel(self.hooks, &record.id, "retired");
+                    self.nodes.forget(&record.id);
+                } else {
+                    kill_node(self.host, self.nodes, &record.id);
+                }
+                self.inner.killed(record);
             }
         }
         let routing = &mut self.routing;
         let mut hooks = Killing {
+            registry: routing.registry,
+            hooks: &routing.hooks,
             host: &mut routing.host,
             nodes: &mut routing.nodes,
             inner: hooks,
@@ -680,6 +690,16 @@ impl<H: WorkHost> Routing<'_, H> {
         else {
             return Ok(false);
         };
+        if let Some(kind) = self.registry.send(&record.factory) {
+            let params = record.params.clone();
+            if self.nodes.ready.insert(id.to_owned()) {
+                self.emit(RunEvent::ActorReady { id: id.to_owned() });
+            }
+            let firing_id = self.publish_firing(id, &activation);
+            self.open_firing(id, &firing_id);
+            external::send(&self.hooks, kind, id, &firing_id, params, activation);
+            return Ok(true);
+        }
         if !self.nodes.ready.contains(id) {
             let factory = record.factory.clone();
             let mut answers = Vec::new();

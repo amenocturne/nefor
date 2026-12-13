@@ -79,7 +79,8 @@ impl InventoryHooks for Observer {
             .events
             .push(json!({"kind": "mag.actor_spawned", "id": record.id}));
     }
-    fn killed(&mut self, id: &str) {
+    fn killed(&mut self, record: &ActorRecord) {
+        let id = &record.id;
         self.0
             .borrow_mut()
             .events

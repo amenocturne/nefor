@@ -69,7 +69,7 @@ impl<H: WorkHost> Routing<'_, H> {
                 "actor '{id}' emitted undeclared typed output wire '{shown_wire}'"
             ));
         };
-        let semantic_strict = actor.semantic_strict;
+        let semantic_strict = actor.semantic_strict || self.registry.send(&actor.factory).is_some();
         let value = payload.get("value");
         let semantic_value = payload.get("semantic_value").or(value);
         let mut constructor_id = None;

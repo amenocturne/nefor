@@ -54,6 +54,11 @@ fn prepared_binary(name: &str) -> &PathBuf {
 
 async fn spawn_mag(data_dir: &Path) -> Child {
     tokio::process::Command::new(prepared_binary("mag-plugin"))
+        .arg("--nodes")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/nefor-agent/runtime/mag-nodes.json"
+        ))
         .arg("--kernel")
         .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel/work-host.lua"))
         .arg("--tool-gate")

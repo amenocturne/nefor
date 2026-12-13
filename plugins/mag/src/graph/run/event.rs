@@ -299,6 +299,7 @@ pub(crate) type Clock = Box<dyn FnMut() -> i64>;
 /// The sinks routing is wired to. Each defaults to doing nothing, the clock
 /// to zero, and observation to accepting every output as non-terminal.
 pub(crate) struct RunHooks {
+    pub(crate) send: Box<dyn Fn(Map<String, Value>)>,
     pub(crate) events: EventSink,
     pub(crate) log: LogSink,
     pub(crate) observe_output: ObserveOutput,
@@ -310,6 +311,7 @@ pub(crate) struct RunHooks {
 impl Default for RunHooks {
     fn default() -> Self {
         Self {
+            send: Box::new(|_| {}),
             events: Box::new(|_| {}),
             log: Box::new(|_, _| {}),
             observe_output: Box::new(|_, _| Observed::Accepted),

@@ -609,8 +609,10 @@ local settlement_ingress = require("libs.conversation-manager.settlement-ingress
 })
 local inspector_transport = startup.frontend == "tui"
   and require("libs.conversation-manager.inspector-transport").new(transport)
+local config_root = EXAMPLE_ROOT:sub(1, 1) == "/" and EXAMPLE_ROOT or nefor.engine.cwd() .. "/" .. EXAMPLE_ROOT
 local mag = actor.identity_spec("mag", {
   executables["mag-plugin"],
+  "--nodes", config_root .. "/runtime/mag-nodes.json",
   "--tool-gate", TOOL_GATE,
   "--actions", actions.name,
   "--file-tool-source", basic_tools.name,
