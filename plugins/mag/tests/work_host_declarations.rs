@@ -1,7 +1,5 @@
-//! The factories' own Lua declarations, as the work host registers them,
-//! against `mag-nodes.json`, the declarations the graph runtime validates and
-//! serves contracts and approvals from. Node work still runs in Lua, so the
-//! two copies must not drift.
+//! Stock nodes either dispatch to config actors or match the work host's
+//! embedded declarations, never both.
 
 // The runtime's modules compile in whole; this target uses little of them.
 #![allow(dead_code)]
@@ -72,11 +70,17 @@ fn work_host_factory_declarations_match_nodes_json() {
         "../../../examples/nefor-agent/runtime/mag-nodes.json"
     ))
     .expect("mag-nodes.json parses");
-    graph::registry::Registry::shipped().expect("mag-nodes.json registers");
-    let mut names: Vec<String> = Vec::new();
+    let registry = graph::registry::Registry::shipped().expect("mag-nodes.json registers");
+    let mut external = std::collections::BTreeMap::new();
+    let mut embedded = 0;
     for node in nodes {
         let name = node["name"].as_str().expect("named declaration").to_owned();
         let declaration: mlua::Value = registered.get(name.as_str()).expect("lookup");
+        if let Some(send) = registry.send(&name) {
+            assert!(declaration.is_nil(), "{name} also runs in the work host");
+            external.insert(name, send);
+            continue;
+        }
         assert!(
             !declaration.is_nil(),
             "{name} is in mag-nodes.json but the work host does not register it"
@@ -87,12 +91,18 @@ fn work_host_factory_declarations_match_nodes_json() {
             normalized(node),
             "{name}: the Lua declaration differs from mag-nodes.json"
         );
-        names.push(name);
+        embedded += 1;
     }
+    assert_eq!(
+        external,
+        std::collections::BTreeMap::from([
+            ("retry-gate".to_owned(), "graph.node.retry_gate"),
+            ("process-exec".to_owned(), "graph.node.process_exec"),
+        ])
+    );
     let registered_count = registered.pairs::<String, mlua::Value>().count();
     assert_eq!(
-        registered_count,
-        names.len(),
+        registered_count, embedded,
         "the work host registers factories mag-nodes.json does not declare"
     );
 }

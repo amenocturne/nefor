@@ -1,19 +1,17 @@
 local ceiling = require("libs.mag-workspace.creator-ceiling")
 local mag = require("libs.mag-workspace")
 
--- The approvals the runtime serves, by qualified factory identity, read from
--- the factories' own declarations (the Rust registry serves the same from
--- nodes.json; tests/work_host_declarations.rs keeps the two equal).
+local file = assert(io.open(_repo_root .. "/examples/nefor-agent/runtime/mag-nodes.json"))
+local declarations = nefor.json.decode(file:read("*a"))
+file:close()
 local approvals = {}
-for _, factory in ipairs({ require("factories.run-tool"), require("factories.worktree-create"),
-    require("factories.worktree-open"), require("factories.process").script, require("factories.process").exec,
-    (require("factories.stub")) }) do
-  local declaration = factory.declaration
+for _, declaration in ipairs(declarations) do
   approvals[declaration.identity or ("nefor.factory." .. declaration.name)] = declaration.approval
 end
 assert(approvals["run-tool"] == nil)
 assert(approvals["nefor.factory.run-tool"].judge.kind == "noop")
 assert(approvals["nefor.factory.shell-script"].judge.kind == "capability")
+assert(approvals["nefor.factory.process-exec"].judge.kind == "capability")
 assert(approvals["nefor.factory.stub"].permission.kind == "noop")
 for _, contract in pairs(approvals) do assert(contract.cancel.kind == "noop") end
 

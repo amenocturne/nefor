@@ -223,6 +223,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     semantic_type.set("validate_value", validate_value)?;
     nefor.set("semantic_type", semantic_type)?;
 
+    lua.globals().set("_repo_root", repo_root())?;
     lua.globals().set("nefor", nefor)?;
     Ok(())
 }
