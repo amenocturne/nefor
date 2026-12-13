@@ -3,6 +3,16 @@ use serde_json::{json, Value};
 use std::fs;
 
 fn apply(argv: Value) -> (String, Vec<Value>) {
+    let program = r#"import nefor.{>>>, ProcessExecParams, ProcessResult, RetryGateConfig, Timeout, compile_graph, exec, retry_gate}
+let command = exec("probe", ProcessExecParams {
+  argv: __ARGV__, cwd: ".", timeout: Timeout.Seconds(5),
+})
+compile_graph(command >>> retry_gate<ProcessResult>("again", RetryGateConfig {max_retries: 1}))
+"#;
+    apply_program(&program.replace("__ARGV__", &argv.to_string()))
+}
+
+fn apply_program(program: &str) -> (String, Vec<Value>) {
     let dir = isolated_example("stock-mag-");
     fs::write(dir.join("sample.txt"), "haystack\n").unwrap();
     fs::write(
@@ -10,11 +20,7 @@ fn apply(argv: Value) -> (String, Vec<Value>) {
         r#"
 local mock = require("libs.mock-provider")
 local program = [=[
-import nefor.{>>>, ProcessExecParams, ProcessResult, RetryGateConfig, Timeout, compile_graph, exec, retry_gate}
-let command = exec("probe", ProcessExecParams {
-  argv: __ARGV__, cwd: ".", timeout: Timeout.Seconds(5),
-})
-compile_graph(command >>> retry_gate<ProcessResult>("again", RetryGateConfig {max_retries: 1}))
+__PROGRAM__
 ]=]
 mock.serve { respond = function(request)
   local last = request.messages[#request.messages]
@@ -27,7 +33,7 @@ mock.serve { respond = function(request)
   return mock.error("Unexpected request after mag-apply")
 end }
 "#
-        .replace("__ARGV__", &argv.to_string()),
+        .replace("__PROGRAM__", program),
     )
     .unwrap();
     let output = run(
@@ -179,4 +185,30 @@ fn replay_after_retirement(fire: &Value, result: &Value) {
         receive(held)
         assert(#sent == 2)
     "#).exec().unwrap();
+}
+
+#[test]
+fn retry_preserves_explicit_null_for_unit_through_typed_completion() {
+    if deadline::supervise() {
+        return;
+    }
+    let (answer, events) = apply_program(
+        r#"import nefor.{RetryGateConfig, compile_graph, retry_gate}
+compile_graph(retry_gate<Unit>("again", RetryGateConfig {max_retries: 1}))"#,
+    );
+    let receipt: Value = serde_json::from_str(&answer).unwrap_or_else(|_| panic!("{answer}"));
+    assert_eq!(receipt["status"], "completed", "{receipt}");
+    let retry = one(&events, "graph.node.retry_gate", |_| true);
+    let fire = &events[retry]["body"];
+    assert_eq!(fire.get("input"), Some(&Value::Null));
+    assert_eq!(fire["run_id"], receipt["run_id"]);
+    let done = one(&events, "graph.node.done", |b| {
+        b["run_id"] == fire["run_id"]
+            && b["node_id"] == fire["node_id"]
+            && b["firing_id"] == fire["firing_id"]
+    });
+    assert!(retry < done);
+    let decision = json!({"constructor":"Continue", "value":null});
+    assert_eq!(events[done]["body"]["output"]["value"], decision);
+    assert_eq!(receipt["result"]["value"], decision);
 }
