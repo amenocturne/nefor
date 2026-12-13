@@ -1239,7 +1239,74 @@ local function test_positioned_middle_callback_failure_is_scoped()
   assert_eq(failures, 1)
 end
 
+local function mag_owner()
+  reset()
+  _test.set_plugins({ "mag" })
+  local spec = require("runtime.mag-transport")({ "mag-plugin" }, {
+    private_tool_transport = { wire_open = function() return true end },
+    settlement_ingress = { publish = function() return false end },
+  })
+  ncp._test_set_transforms("mag", spec)
+end
+
+local function test_mag_live_inputs()
+  mag_owner()
+  local function row(body)
+    return { origin = "step", payload = json.encode { from = "worker", type = "event", body = body } }
+  end
+  local done = { kind = "graph.node.done", node_id = "node", firing_id = "fire", run_id = "run",
+    output = { wire = "example", value = 42 } }
+  local log = { row(done), row { kind = "mag.execute" }, row { kind = "mag.host.input" } }
+  log[1].historical, log[2].historical = true, true
+  ncp.dispatch(log)
+  ncp.invoke_from_plugin("mag", make_ready("0.1"))
+  log[4] = row { kind = "graph.node.signal" }
+  log[5] = row(done)
+  log[6] = row { kind = "mag.interrupt_run" }
+  log[7] = row { kind = "mag.kill_run" }
+  log[8] = row(done)
+  log[8].historical = true
+  log[9] = row { kind = "mag.signal_node" }
+  ncp.dispatch(log)
+  ncp.dispatch(log)
+  local kinds = {}
+  for _, call in ipairs(_test.calls()) do
+    if call.target == "mag" then
+      local env = json.decode(call.payload)
+      if env.type == "event" then
+        assert_eq(env.from, "worker")
+        kinds[#kinds + 1] = env.body.kind
+        if env.body.kind == done.kind then assert_eq(env.body.output.value, 42) end
+      end
+    end
+  end
+  assert_eq(table.concat(kinds, ","), "mag.host.input,graph.node.done,mag.interrupt_run,mag.kill_run,mag.signal_node")
+end
+
+local function test_mag_publications()
+  mag_owner()
+  ready("mag")
+  _test.calls_clear()
+  drive_inbound("mag", make_event { kind = "mag.hello", factory_contracts = { { identity = "custom" } },
+    factory_approvals = { custom = "safe" } })
+  local kinds = { "mag.actor_spawned", "custom.fire", "graph.node.signal", "graph.node.cancel", "mag.actor_killed" }
+  for _, kind in ipairs(kinds) do drive_inbound("mag", make_event { kind = kind, node_id = "node" }) end
+  local log = _test.bus_log()
+  assert_eq(#log, #kinds + 1)
+  local hello = json.decode(log[1].payload).body
+  assert_eq(hello.factory_approvals[hello.factory_contracts[1].identity], "safe")
+  for i, kind in ipairs(kinds) do
+    local env = json.decode(log[i + 1].payload)
+    assert_eq(env.from, "mag")
+    assert_eq(env.body.kind, kind)
+    assert_eq(env.body.node_id, "node")
+  end
+  for _, call in ipairs(_test.calls()) do assert_true(call.target ~= "mag", "no echo") end
+end
+
 local tests = {
+  { name = "mag_live_inputs", fn = test_mag_live_inputs },
+  { name = "mag_publications", fn = test_mag_publications },
   { name = "positioned_middle_callback_failure_is_scoped", fn = test_positioned_middle_callback_failure_is_scoped },
   { name = "rejected_spawn_leaves_original_peer_and_cursor", fn = test_rejected_spawn_leaves_original_peer_and_cursor },
   { name = "fold_at_each_original_egress_position", fn = test_fold_at_each_original_egress_position },

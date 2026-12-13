@@ -349,7 +349,8 @@ local function call_to_plugin_for_batch(target, envs, entry_targets, encoded_cac
   local cb = t and t.to_plugin
   if cb then
     local ok, err = pcall(function()
-      if not t.fold_before_egress then return cb(envs) end
+      -- Positions belong to this log, never to the peer's wire protocol.
+      if not t.fold_before_egress then return cb(envs, positions) end
       -- An opted-in wrapper owns its ordered view at the original position
       -- of each routed envelope, not at the end of the broker's batch.
       -- Read prior/seeded broadcast facts as state, never as peer egress.
@@ -363,7 +364,7 @@ local function call_to_plugin_for_batch(target, envs, entry_targets, encoded_cac
           end
           t.fold_hwm = index
         end
-        local sent, failure = pcall(cb, { env })
+        local sent, failure = pcall(cb, { env }, { through })
         if not sent then
           -- A callback may already have sent this envelope. Do not retry it,
           -- but do not conflate it with other independently positioned calls.

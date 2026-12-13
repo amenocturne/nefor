@@ -609,8 +609,10 @@ local settlement_ingress = require("libs.conversation-manager.settlement-ingress
 })
 local inspector_transport = startup.frontend == "tui"
   and require("libs.conversation-manager.inspector-transport").new(transport)
+-- The runtime exports this same registry to the compiler and announces
+-- its contracts and approval rules to lead-workflow in mag.hello.
 local config_root = EXAMPLE_ROOT:sub(1, 1) == "/" and EXAMPLE_ROOT or nefor.engine.cwd() .. "/" .. EXAMPLE_ROOT
-local mag = actor.identity_spec("mag", {
+local mag = require("runtime.mag-transport")({
   executables["mag-plugin"],
   "--nodes", config_root .. "/runtime/mag-nodes.json",
   "--tool-gate", TOOL_GATE,
@@ -619,12 +621,10 @@ local mag = actor.identity_spec("mag", {
   "--lua-root", LUA_ROOT,
   "--data-root=" .. nefor.fs.data_root(),
   "--sessions-root", settings.sessions_root,
-})
-include(mag)
--- How MAG's traffic is shaped on its way in and out (runtime/mag-transport.lua).
-require("runtime.mag-transport")(mag, {
+}, {
   settlement_ingress = settlement_ingress, private_tool_transport = private_tool_transport,
 })
+include(mag)
 
 -- Check the toolsets against the tools the sources actually define before
 -- anything starts. A provider whose translator declares tools adds its own.

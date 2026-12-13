@@ -124,7 +124,7 @@ function M.mag_egress(opts)
             if not ok then close_egress(err) end
           end
         end
-      elseif not opts.not_for_mag[env.body.kind] then
+      else
         inputs[#inputs + 1] = env
       end
     end

@@ -796,7 +796,7 @@ do
     end
     local envs = { prefix = { body = { kind = "prefix" } }, ordinary = { body = { kind = "ordinary" } },
       a = marker("a"), b = marker("b") }
-    local wrapper = module.mag_egress { transport = stage, not_for_mag = {},
+    local wrapper = module.mag_egress { transport = stage,
       error_kind = function(err) return err end,
       ordinary = function(entries)
         for _, env in ipairs(entries) do
