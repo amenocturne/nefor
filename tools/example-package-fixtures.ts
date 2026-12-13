@@ -3,9 +3,14 @@ import { dirname } from "node:path";
 let checkout: string | undefined;
 export function magCheckout(repo: string): string {
   if (checkout) return checkout;
-  const result = Bun.spawnSync(["cargo", "metadata", "--format-version=1", "--locked", "--offline"], { cwd: repo });
+  const host = Bun.spawnSync(["rustc", "--print", "host-tuple"], { cwd: repo });
+  if (!host.success) throw new Error(`rustc --print host-tuple failed: ${host.stderr.toString()}`);
+  const platform = host.stdout.toString().trim();
+  const result = Bun.spawnSync([
+    "cargo", "metadata", "--format-version=1", "--locked", "--offline", "--filter-platform", platform,
+  ], { cwd: repo });
   if (!result.success) {
-    throw new Error(`cargo metadata --offline failed; run cargo fetch --locked and retry:\n${result.stderr.toString()}`);
+    throw new Error(`cargo metadata --offline failed; run cargo fetch --locked --target ${platform} and retry:\n${result.stderr.toString()}`);
   }
   const { packages } = JSON.parse(result.stdout.toString());
   const mag = packages.find((p: { name: string; source?: string }) => p.name === "mag" && p.source?.startsWith("git+"));

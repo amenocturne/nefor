@@ -8,9 +8,28 @@ use std::{
 pub(crate) fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
+        // A host build need not cache crates for other platforms.
+        let host = Command::new("rustc")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args(["--print", "host-tuple"])
+            .output()
+            .expect("run rustc --print host-tuple");
+        assert!(
+            host.status.success(),
+            "rustc --print host-tuple: {}",
+            String::from_utf8_lossy(&host.stderr)
+        );
+        let host = String::from_utf8(host.stdout).unwrap();
         let output = Command::new(env!("CARGO"))
             .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .args(["metadata", "--format-version=1", "--locked", "--offline"])
+            .args([
+                "metadata",
+                "--format-version=1",
+                "--locked",
+                "--offline",
+                "--filter-platform",
+                host.trim(),
+            ])
             .output()
             .expect("run cargo metadata");
         assert!(
