@@ -1,20 +1,5 @@
 local M = {}
 
-function M.book(mag_root, nefor_mag_root)
-  local core = mag_root .. "/book/01. core"
-  return {
-    index = core .. "/README.md",
-    core_quick_guide = {
-      title = "MAG in Five Minutes",
-      path = core .. "/00. MAG in Five Minutes.md",
-    },
-    nefor_quick_guide = {
-      title = "Nefor MAG in Five Minutes",
-      path = nefor_mag_root .. "/book/02. nefor/00. Nefor MAG in Five Minutes.md",
-    },
-  }
-end
-
 function M.working_directory(cwd)
   return cwd and ("\n\n# Runtime Context\n\n## Working directory\n\n`" .. cwd .. "`") or ""
 end

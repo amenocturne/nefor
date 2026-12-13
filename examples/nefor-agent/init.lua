@@ -114,36 +114,11 @@ if config_err then return stop_startup(config_err, 1) end
 settings.compaction_policy = { kind = "Disabled" }
 settings.login_message = "Sign in to the ChatGPT provider before retrying this request."
 
--- How the OpenAI-compatible providers retry a request that failed in transit.
-local transport_retry = {
-  max_attempts = 8,
-  max_rounds = 6,
-  backoff_multiplier = 2,
-  initial_delay_ms = 500,
-  max_delay_ms = 30000,
-  round_cooldown_ms = 60000,
-  jitter_bps = 1000,
-  response_headers_timeout_ms = 120000,
-}
-
--- Each kind names its binary and wire translator here; runtime/provider-command.lua
--- only turns the matching launch options into argv. Mock speaks OpenAI's wire
--- protocol, and the ChatGPT translator declares provider tools to the gate.
-local mock_wire = { kind = "mock", binary = "mock-plugin", translator = "openai-provider" }
-local chatgpt_wire = { kind = "chatgpt", binary = "chatgpt-provider", translator = "chatgpt-provider", sends_tools = true }
-local openai_wire = { kind = "openai", binary = "openai-provider", translator = "openai-provider" }
-
--- This order is both binary discovery order and provider actor order.
+local provider_catalog = require("config.provider-catalog")
 local providers = {}
 local function add_provider(wire, options)
   providers[#providers + 1] = { wire = wire, options = options }
 end
-
--- Mock is always there; relative mock-script paths resolve against this example.
-add_provider(mock_wire, {
-  name = "mock-plugin",
-  mock_script = os.getenv("NEFOR_MOCK_PROVIDER_SCRIPT") or "mock-provider/init.lua",
-})
 
 -- A stock live provider starts only when it is the default, enabled in
 -- config/local.lua, or enabled by its environment variable.
@@ -153,42 +128,17 @@ local function provider_enabled(name, env_name)
     or v == "1" or v == "true" or v == "TRUE" or v == "yes" or v == "YES"
 end
 
-local provider_usage = require("runtime.provider-usage")
-if provider_enabled("chatgpt", "NEFOR_ENABLE_CHATGPT") then
-  add_provider(chatgpt_wire, {
-    name = "chatgpt",
-    -- ChatGPT uses its binary's default endpoint.
-    usage = provider_usage.chatgpt(defaults.usage_ids),
-  })
-end
-if provider_enabled("openrouter", "NEFOR_ENABLE_OPENROUTER") then
-  local accounting = provider_usage.openrouter(defaults.usage_ids)
-  add_provider(openai_wire, {
-    name = "openrouter",
-    -- Set OPENAI_PROVIDER_API_KEY to the OpenRouter key for this instance.
-    base_url = "https://openrouter.ai/api",
-    transport_retry = transport_retry,
-    request_additions = accounting.request_additions,
-    usage = accounting.usage,
-  })
-end
-if provider_enabled("ollama", "NEFOR_ENABLE_OLLAMA") then
-  add_provider(openai_wire, {
-    name = "ollama",
-    static_token = "ollama-local",
-    base_url = "http://localhost:11434",
-    transport_retry = transport_retry,
-  })
+for _, choice in ipairs(provider_catalog.stock) do
+  if not choice.enable_env or provider_enabled(choice.name, choice.enable_env) then
+    local options = choice.options(os.getenv, defaults.usage_ids)
+    options.name = choice.name
+    add_provider(provider_catalog.wires[choice.kind], options)
+  end
 end
 
 -- Extra providers keep their authored options and are appended in list order.
-local extra_provider_wires = {
-  [mock_wire.kind] = mock_wire,
-  [chatgpt_wire.kind] = chatgpt_wire,
-  [openai_wire.kind] = openai_wire,
-}
 for _, options in ipairs(cfg.extra_providers or {}) do
-  local wire = extra_provider_wires[options.kind]
+  local wire = provider_catalog.wires[options.kind]
   if not wire then
     return stop_startup({
       code = "unknown_provider_kind",
@@ -266,40 +216,20 @@ local read_only_tools = require("read-only-tools")
 local project_skills, prepare_project_skills = read_only_tools.deferred_project_notice(skills_folders, instruction_cwd)
 local prompts = prompts_lib.load(EXAMPLE_ROOT, model_context)
 local mag_prompt = require("runtime.mag-prompt")
-local book = mag_prompt.book(packages.mag.path, NEFOR_MAG_ROOT)
+local catalog = require("config.mag-authoring") {
+  mag = packages.mag.path,
+  nefor = NEFOR_MAG_ROOT,
+  example = EXAMPLE_ROOT,
+}
 local mag_authoring = {
   reasoner_intro = reasoner_intro,
-  guides = { book.core_quick_guide, book.nefor_quick_guide },
-  book_path = book.index,
+  guides = catalog.guides,
+  book_path = catalog.book_path,
   module_roots = mag_module_roots,
-  -- Embedded in the prompt: what every workflow is written against (this
-  -- config's agent module, the data types agents and commands exchange, and
-  -- the shell step). The modules with `embed = false` are listed by path
-  -- only, for a task that needs them.
-  public_modules = {
-    EXAMPLE_ROOT .. "/mag/lib/agents.mag",
-    NEFOR_MAG_ROOT .. "/lib/nefor/contracts.mag",
-    NEFOR_MAG_ROOT .. "/lib/nefor/shell.mag",
-    { path = NEFOR_MAG_ROOT .. "/lib/nefor.mag", embed = false },
-    { path = NEFOR_MAG_ROOT .. "/lib/nefor/workflow.mag", embed = false },
-    { path = NEFOR_MAG_ROOT .. "/lib/nefor/process.mag", embed = false },
-    { path = NEFOR_MAG_ROOT .. "/lib/nefor/path.mag", embed = false },
-    { path = NEFOR_MAG_ROOT .. "/lib/nefor/worktree.mag", embed = false },
-    { path = NEFOR_MAG_ROOT .. "/lib/nefor/collections.mag", embed = false },
-    { path = NEFOR_MAG_ROOT .. "/lib/nefor/retry.mag", embed = false },
-    { path = NEFOR_MAG_ROOT .. "/lib/nefor/actors.mag", embed = false },
-  },
-  -- The toolsets agents can be given, from mag/lib/nefor/toolsets.json.
-  toolsets = {
-    manifest = EXAMPLE_ROOT .. "/mag/lib/nefor/toolsets.json",
-    names = {
-      { key = "read_only", name = "nefor.read_only_tools" },
-      { key = "general", name = "nefor.general_tools" },
-      { key = "lead", name = "lead", ambient = false },
-    },
-  },
+  public_modules = catalog.public_modules,
+  toolsets = catalog.toolsets,
   trailing_sections = {
-    "Nefor MAG Book: `" .. NEFOR_MAG_ROOT .. "/book/02. nefor/README.md`",
+    "Nefor MAG Book: `" .. catalog.nefor_book_path .. "`",
     mag_prompt.working_directory(nefor.engine.cwd()),
   },
 }
