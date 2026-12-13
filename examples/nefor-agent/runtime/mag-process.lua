@@ -33,12 +33,6 @@ function M.new(publish, executor)
       firing_id = fire.firing_id, output = output, error = err }
   end
 
-  local function forget(fire)
-    local nodes = runs[fire.run_id]
-    nodes[fire.node_id] = nil
-    if not next(nodes) then runs[fire.run_id] = nil end
-  end
-
   local function start(queue)
     local fire = queue[1]
     local params = fire.params
@@ -57,30 +51,34 @@ function M.new(publish, executor)
       local queue = pending[body.id]
       if not queue then return end
       pending[body.id] = nil
+      queue.id = nil
       local fire = table.remove(queue, 1)
       local output, err = result(body)
       done(fire, output, err)
       -- A failed firing ends the run; don't launch another effect while
       -- the graph is processing that failure.
-      if err or #queue == 0 then
-        forget(fire)
-        for _, waiting in ipairs(queue) do done(waiting, nil, "process.exec skipped after failure") end
-      else
+      if err then
+        for i, waiting in ipairs(queue) do
+          queue[i] = nil
+          done(waiting, nil, "process.exec skipped after failure")
+        end
+      elseif #queue > 0 then
         start(queue)
       end
     elseif body.kind == "graph.node.process_exec" then
+      local nodes = runs[body.run_id] or {}
+      runs[body.run_id] = nodes
+      local queue = nodes[body.node_id] or { seen = {} }
+      nodes[body.node_id] = queue
+      -- Remember only IDs once work leaves the queue. An interrupt
+      -- settles firings but does not end this node's lifetime.
+      if queue.seen[body.firing_id] then return end
+      queue.seen[body.firing_id] = true
       local params = body.params
       local valid, err = contracts.validate("process.exec", params)
       if not valid or params.cwd == "" or params.stdin ~= nil then
         done(body, nil, err or "process.exec: expected non-empty cwd and no stdin")
         return
-      end
-      local nodes = runs[body.run_id] or {}
-      runs[body.run_id] = nodes
-      local queue = nodes[body.node_id] or {}
-      nodes[body.node_id] = queue
-      for _, fire in ipairs(queue) do
-        if fire.firing_id == body.firing_id then return end
       end
       queue[#queue + 1] = body
       if #queue == 1 then start(queue) end
@@ -88,13 +86,21 @@ function M.new(publish, executor)
       local nodes = runs[body.run_id]
       local queue = nodes and nodes[body.node_id]
       if not queue then return end
+      if body.reason == "retired" then
+        nodes[body.node_id] = nil
+        if not next(nodes) then runs[body.run_id] = nil end
+      end
+      if not queue.id then return end
       pending[queue.id] = nil
-      forget(body)
       publish(action.cancel { executor = executor, id = queue.id })
       -- Retirement revokes all slots. Interrupt leaves them open, but
       -- action.cancel detaches the waiter so there won't be an exit reply.
       if body.reason == "interrupt" then
-        for _, fire in ipairs(queue) do done(fire, nil, "process.exec interrupted") end
+        queue.id = nil
+        for i, fire in ipairs(queue) do
+          queue[i] = nil
+          done(fire, nil, "process.exec interrupted")
+        end
       end
     end
   end

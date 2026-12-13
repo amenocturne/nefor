@@ -42,6 +42,17 @@ fn harness() -> Lua {
           assert(#replies == index)
         end
 
+        function repeat_gate(run, node, id, expected)
+          local count = #replies
+          receive({ kind = "graph.node.retry_gate", run_id = run, node_id = node,
+            firing_id = id, params = { max_retries = 2 }, input = id })
+          if expected then
+            assert(#replies == count + 1 and replies[count + 1].output.value.constructor == expected)
+          else
+            assert(#replies == count)
+          end
+        end
+
         function cancel(run, node, reason)
           local count = #replies
           receive({ kind = "graph.node.cancel", run_id = run, node_id = node, reason = reason })
@@ -89,6 +100,30 @@ fn retry_gate_keeps_budgets_across_interrupt_and_retires_only_one_instance() {
             fire("b", "gate", 1, "Exhausted")
             fire("a", "other", 1, "Exhausted")
             fire("a", "gate", 1, "Continue")
+            "#,
+        )
+        .exec()
+        .unwrap();
+}
+
+#[test]
+fn retry_gate_counts_a_firing_once_until_retirement() {
+    harness()
+        .load(
+            r#"
+            repeat_gate("a", "gate", "1", "Continue")
+            repeat_gate("a", "gate", "1")
+            repeat_gate("b", "gate", "1", "Continue")
+            repeat_gate("a", "other", "1", "Continue")
+            cancel("a", "gate", "interrupt")
+            repeat_gate("a", "gate", "1")
+            repeat_gate("a", "gate", "2", "Continue")
+            repeat_gate("a", "gate", "3", "Exhausted")
+            repeat_gate("a", "gate", "3")
+            cancel("a", "gate", "retired")
+            repeat_gate("a", "gate", "1", "Continue")
+            repeat_gate("b", "gate", "1")
+            repeat_gate("a", "other", "1")
             "#,
         )
         .exec()
