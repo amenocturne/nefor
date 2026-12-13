@@ -1,0 +1,15 @@
+import core.types.{Result}
+import nefor.{AgentConfig, AgentError, AuthoredModel, Graph, ModelPorts, ResolvedModel, TextAnswer, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, llm, output, reasoning_effort, source, subgraph, whole_input, whole_output}
+
+let resolve: fn(Unit) -> AuthoredModel = |unused| => AuthoredModel.ResolvedModel(ResolvedModel {
+  provider: "mock-plugin", model: "prompt-probe", reasoning_effort: reasoning_effort("medium"),
+  compaction_policy: disabled_compaction,
+})
+let question = source("question", "single question")
+let start = subgraph(question, [], [whole_output("text", question)])
+let model = llm<Unit, String, TextAnswer>("probe", resolve, AgentConfig<Unit> {
+  model: nil, system: "single instruction", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly},
+}, ModelPorts {options: false, completed: false, cancelled: false})
+let result = output<Result<AgentError, TextAnswer>>("result")
+let finish = subgraph(result, [whole_input("value", result)], [])
+compile_topology((|g| => add_edges(g, [edge(start, "text", model, "prompt"), edge(model, "answer", finish, "value")])): fn(Graph) -> Graph)

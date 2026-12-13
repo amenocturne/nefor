@@ -6,7 +6,7 @@
 
 local kinds = require("kinds")
 local input_causes = require("nefor.conversation_protocol").input_cause
-local conversation_facts = require("conversation-facts")
+local conversation_facts = require("libs.conversation-facts")
 local json_data = require("nefor.json_copy")
 local policy_api = require("nefor.compaction_policy")
 local approval = require("nefor.tool_approval")

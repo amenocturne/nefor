@@ -3593,7 +3593,7 @@ nefor.artifact.compile_graph(contextual)
                 (
                     "profile-direct",
                     direct.to_owned(),
-                    "nefor.factory.model-prompt",
+                    "nefor.factory.model-turn",
                 ),
                 (
                     "profile-structured",

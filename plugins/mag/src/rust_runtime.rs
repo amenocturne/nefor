@@ -346,6 +346,26 @@ impl RustRuntime {
 }
 
 #[test]
+fn work_host_declarations_leave_model_prompt_to_config() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let data = tempfile::tempdir().unwrap();
+    let bridge = WorkBridge::load(
+        &manifest.join("lua/mag-kernel/work-host.lua"),
+        &[manifest.join("../../lua")],
+        data.path().display().to_string(),
+        None,
+    )
+    .unwrap();
+    let registry = shipped().unwrap();
+    assert_eq!(
+        registry.send("model-prompt"),
+        Some("graph.node.model_prompt")
+    );
+    assert!(!bridge.has_factory("model-prompt").unwrap());
+    assert!(bridge.has_factory("model-turn").unwrap());
+}
+
+#[test]
 fn example_registry_loads_with_the_work_host() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let data = tempfile::tempdir().unwrap();

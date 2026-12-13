@@ -352,11 +352,14 @@ function M.construct(id, params, emit, deps)
 end
 
 local llm = require("factories.llm")
-local function structured_model(text_model, name, prompt_only)
-  local text = text_model.declaration
-  local outputs = {}
-  for i, port in ipairs(text.semantic.outputs) do
-    outputs[i] = port.wire == RESULT and M.declaration.semantic.outputs[2] or port
+local function structured_model(name, prompt_only)
+  local text = llm.full_turn.declaration
+  local outputs, wires = {}, {}
+  for _, port in ipairs(text.semantic.outputs) do
+    if not prompt_only or (port.wire ~= "nefor.tools.ToolCalls" and port.wire ~= "nefor.graph.Value") then
+      outputs[#outputs + 1] = port.wire == RESULT and M.declaration.semantic.outputs[2] or port
+      wires[#wires + 1] = port.wire
+    end
   end
   return {
     declaration = {
@@ -365,19 +368,19 @@ local function structured_model(text_model, name, prompt_only)
       type_variables = M.declaration.type_variables,
       semantic = {
         input = text.semantic.input, output = M.declaration.semantic.output,
-        inputs = text.semantic.inputs, outputs = outputs,
+        inputs = prompt_only and {{wire="nefor.model.Prompt", type=text.semantic.input}} or text.semantic.inputs, outputs = outputs,
       },
       params = M.declaration.params,
       template = M.declaration.template,
-      inputs = text.inputs,
-      outputs = text.outputs,
+      inputs = prompt_only and { prompt = "nefor.model.Prompt" } or text.inputs,
+      outputs = wires,
       signals = M.declaration.signals,
     },
     construct = function(id, params, emit, deps) return construct(id, params, emit, deps, true, prompt_only) end,
   }
 end
 
-M.full_turn = structured_model(llm.full_turn, "structured-turn", false)
-M.prompt_only = structured_model(llm.prompt_only, "structured-prompt", true)
+M.full_turn = structured_model("structured-turn", false)
+M.prompt_only = structured_model("structured-prompt", true)
 
 return M

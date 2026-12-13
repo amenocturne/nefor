@@ -433,6 +433,7 @@ include(mag)
 local node_actor = require("runtime.mag-node")
 include(node_actor(require("runtime.mag-retry")))
 include(node_actor(require("runtime.mag-process"), actions.name))
+include(node_actor(require("runtime.mag-model")))
 
 -- Check the toolsets against the tools the sources actually define before
 -- anything starts. A provider whose translator declares tools adds its own.

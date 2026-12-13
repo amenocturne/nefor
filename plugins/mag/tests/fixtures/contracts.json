@@ -727,10 +727,7 @@
         "tools": "table?",
         "turn_id": "string?"
       },
-      "signals": [
-        "kill",
-        "steer"
-      ],
+      "signals": [],
       "template": {
         "relocations": {}
       },
@@ -742,10 +739,7 @@
           "prompt": "nefor.model.Prompt"
         },
         "outputs": [
-          "nefor.agent.Result",
-          "nefor.options.Applied",
-          "nefor.turn.Completed",
-          "nefor.turn.Cancelled"
+          "nefor.agent.Result"
         ],
         "semantic": {
           "input": {
@@ -919,38 +913,11 @@
           },
           "outputs": [
             {
-              "required": false,
               "type": {
                 "kind": "variable",
                 "name": "R"
               },
               "wire": "nefor.agent.Result"
-            },
-            {
-              "required": false,
-              "type": {
-                "arguments": {},
-                "kind": "named",
-                "name": "nefor.turn.GenerationSelection"
-              },
-              "wire": "nefor.options.Applied"
-            },
-            {
-              "required": false,
-              "type": {
-                "kind": "primitive",
-                "name": "Unit"
-              },
-              "wire": "nefor.turn.Completed"
-            },
-            {
-              "required": false,
-              "type": {
-                "arguments": {},
-                "kind": "named",
-                "name": "nefor.turn.Cancelled"
-              },
-              "wire": "nefor.turn.Cancelled"
             }
           ]
         },

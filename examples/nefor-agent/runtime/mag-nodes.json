@@ -577,11 +577,9 @@
       "prompt": "nefor.model.Prompt"
     },
     "name": "model-prompt",
+    "run": { "send": "graph.node.model_prompt" },
     "outputs": [
-      "nefor.agent.Result",
-      "nefor.options.Applied",
-      "nefor.turn.Completed",
-      "nefor.turn.Cancelled"
+      "nefor.agent.Result"
     ],
     "params": {
       "authored_prompt": "string?",
@@ -777,45 +775,15 @@
       },
       "outputs": [
         {
-          "required": false,
           "type": {
             "kind": "variable",
             "name": "R"
           },
           "wire": "nefor.agent.Result"
-        },
-        {
-          "required": false,
-          "type": {
-            "arguments": {},
-            "kind": "named",
-            "name": "nefor.turn.GenerationSelection"
-          },
-          "wire": "nefor.options.Applied"
-        },
-        {
-          "required": false,
-          "type": {
-            "kind": "primitive",
-            "name": "Unit"
-          },
-          "wire": "nefor.turn.Completed"
-        },
-        {
-          "required": false,
-          "type": {
-            "arguments": {},
-            "kind": "named",
-            "name": "nefor.turn.Cancelled"
-          },
-          "wire": "nefor.turn.Cancelled"
         }
       ]
     },
-    "signals": [
-      "kill",
-      "steer"
-    ],
+    "signals": [],
     "template": {
       "relocations": {}
     },

@@ -1273,7 +1273,7 @@ artifact {
         artifact["ordinary_params"]["value"]["schema"]["root"]["name"],
         "main.Record"
     );
-    assert_eq!(artifact["text_factory"], "nefor.factory.model-prompt");
+    assert_eq!(artifact["text_factory"], "nefor.factory.model-turn");
 }
 
 #[test]

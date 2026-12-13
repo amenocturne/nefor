@@ -2,6 +2,9 @@ use super::{deadline, isolated_example, run, success};
 use serde_json::{json, Value};
 use std::fs;
 
+#[path = "model_prompt.rs"]
+mod model_prompt;
+
 fn apply(argv: Value) -> (String, Vec<Value>) {
     let program = r#"import nefor.{>>>, ProcessExecParams, ProcessResult, RetryGateConfig, Timeout, compile_graph, exec, retry_gate}
 let command = exec("probe", ProcessExecParams {

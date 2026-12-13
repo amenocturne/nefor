@@ -77,7 +77,7 @@ local function construct(id, params, emit, deps, mode)
     emit_turn_report = deps.outputs and deps.outputs["nefor.graph.Value"],
     emit_turn_completion = deps.outputs and deps.outputs[boundary.turn_completed.wire],
     emit_turn_cancellation = deps.outputs and deps.outputs[boundary.turn_cancelled.wire],
-    prompt_only = mode == "prompt",
+    prompt_only = mode == "tools" and #(params.tools or {}) == 0,
     on_steered_final = function(state, result)
       record_final_message(state, boundary.answer_text(result))
     end,
@@ -144,25 +144,6 @@ M.full_turn = {
     signals = M.declaration.signals,
   },
   construct = function(id, params, emit, deps) return construct(id, params, emit, deps, "tools") end,
-}
-
-M.prompt_only = {
-  declaration = {
-    name = "model-prompt",
-    approval = M.declaration.approval,
-    type_variables = M.declaration.type_variables,
-    semantic = {
-      input = turn_input, output = M.declaration.semantic.output,
-      inputs = {{wire="nefor.model.Prompt",type=turn_input}},
-      outputs = {M.declaration.semantic.outputs[2], applied, boundary.turn_completed, boundary.turn_cancelled},
-    },
-    params = M.declaration.params,
-    template = M.declaration.template,
-    inputs = { prompt = "nefor.model.Prompt" },
-    outputs = { RESULT, applied.wire, boundary.turn_completed.wire, boundary.turn_cancelled.wire },
-    signals = M.declaration.signals,
-  },
-  construct = function(id, params, emit, deps) return construct(id, params, emit, deps, "prompt") end,
 }
 
 return M

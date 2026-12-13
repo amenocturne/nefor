@@ -122,7 +122,7 @@ compile_graph(source("task", "begin") >>> sequence(workers))"#
         }
         // Observe parameters at the real factory constructor, retaining its implementation and async boundary.
         // The shipped registry holds each constructor since it was seeded.
-        host.work_lua().load("local factory=require('factories.llm'); local registry=require('shipped-registry'); captured={}; for _,variant in ipairs({factory,factory.full_turn,factory.prompt_only}) do local entry=registry.factories[variant.declaration.name]; local original=entry.construct; entry.construct=function(id,params,emit,deps) captured[id]={params=params,root=deps.conversation.is_root,facet=deps.compaction}; return original(id,params,emit,deps) end end").exec().unwrap();
+        host.work_lua().load("local registry=require('shipped-registry'); captured={}; local entry=registry.factories['model-turn']; local original=entry.construct; entry.construct=function(id,params,emit,deps) captured[id]={params=params,root=deps.conversation.is_root,facet=deps.compaction}; return original(id,params,emit,deps) end").exec().unwrap();
         let begin = |run_id: &str, snapshot: &ExecutionModelSnapshot| {
             let begun = host
                 .begin_run_with_metadata(RunMetadata {

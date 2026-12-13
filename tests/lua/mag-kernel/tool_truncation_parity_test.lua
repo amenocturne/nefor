@@ -351,7 +351,7 @@ if not baseline then
   })
   local entries = {}
   for i, peer in ipairs(peers) do
-    entries[i] = require("conversation-facts").tool_context_entry(assert(tool_result.prepare_raw(peer)))
+    entries[i] = require("libs.conversation-facts").tool_context_entry(assert(tool_result.prepare_raw(peer)))
   end
   entries[4] = { value = workflow_a, output_path = "fixture/workflow-a" }
   entries[5] = { value = workflow_b, output_path = "fixture/workflow-b" }
