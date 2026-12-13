@@ -45,6 +45,32 @@ local M = {}
 local run_bindings = mag_run_bindings.new()
 local transition_sequence = 0
 
+function M.initial_state(opening)
+  return {
+    entries = {},
+    conversation_projection = conversation_projection.new(),
+    input_value = "",
+    sidebar_cursor = 1,
+    runs = {},
+    sidebar_folds = {},
+    scope_to_run = {},
+    node_previews = {},
+    mag_arrivals = {},
+    capability_owners = {},
+    stats = {},
+    pending = false,
+    auth = {},
+    usage = {},
+    usage_request_seq = 0,
+    raw_selector = raw_selector.initial(),
+    tool_displays = {},
+    escape_token_seq = 0,
+    exit_token_seq = 0,
+    toasts = {},
+    pending_session_transition = opening,
+  }
+end
+
 local function clear_session_usage(state, account_ids)
   local kept = {}
   for usage_id, value in pairs(state.usage or {}) do

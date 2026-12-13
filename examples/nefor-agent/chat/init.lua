@@ -3,7 +3,6 @@
 local defaults = require("config.defaults")
 local usage_ids = defaults.usage_ids
 local history = require("libs.chat.history")
-local raw_selector = require("libs.chat.raw_selector")
 local presentation = {
   -- One centered line per entry. Use {} to hide the welcome banner.
   welcome_banner_lines = {
@@ -18,7 +17,7 @@ local presentation = {
     hide_dotfiles = true,
     excluded_names = {
       [".git"] = true, ["node_modules"] = true,
-      ["target"] = true, ["__pycache__"] = true,
+      ["target"] = true, ["__pycache"] = true,
     },
   },
   inspector_result_timeout_ms = 5000,
@@ -30,70 +29,6 @@ local presentation = {
   },
 }
 
-local function initial_state(cfg, slash, opening)
-  return {
-    inspector_result_timeout_ms = cfg.local_options.inspector_result_timeout_ms or presentation.inspector_result_timeout_ms,
-    entries          = {},
-    in_flight        = nil,
-    pending_graph_results = nil,
-    -- The selected conversation is a manager-owned identity. Provider request
-    -- and chat handles never cross into presentation state.
-    conversation_id = nil,
-    conversation_projection = require("libs.chat.conversation_projection").new(),
-    input_value      = "",
-    show_sidebar     = true,
-    -- Pane key focus: "prompt" | "sidebar" (Tab/Shift-Tab cycles). The
-    -- prompt widget's `focused` flag derives from this in view.lua.
-    focus            = "prompt",
-    sidebar_cursor   = 1,
-    runs             = {},
-    sidebar_folds    = {},
-    -- TUI-local projection of canonical MAG/capability facts.
-    scope_to_run     = {},
-    node_previews    = {},
-    mag_arrivals     = {},
-    capability_owners = {},
-    popup            = nil,
-    stats            = {},
-    current_context_tokens = nil,
-    pending          = false,
-    turn_started_at  = nil,
-    last_turn_duration_ms = nil,
-    model            = cfg.default_model,
-    provider         = cfg.default_provider,
-    mode             = "default",
-    reasoning_effort = cfg.default_reasoning_effort,
-    max_tokens       = nil,
-    gate_mode        = "safe",
-    auth             = {},
-    usage            = {},
-    usage_request_seq = 0,
-    expanded_details = false,
-    raw_tool_id     = nil,
-    raw_selector    = raw_selector.initial(),
-    tool_displays   = {},
-    completion       = nil,
-    last_esc_ms      = nil,
-    escape_token     = nil,
-    escape_token_seq = 0,
-    escape_count     = nil,
-    pending_rewind   = nil,
-    rewind_notice    = nil,
-    last_ctrl_c_ms   = nil,
-    exit_token       = nil,
-    exit_token_seq   = 0,
-    toasts           = {},
-    -- Hydrate from <data_root>/input-history so arrow-up in the chat
-    -- input recalls submissions from prior nefor processes. Empty on
-    -- first run / read failure.
-    prompt_history   = history.load(),
-    history_cursor   = nil,
-    command_completions = slash.completions(),
-    session_switch_supported = true,
-    pending_session_transition = opening,
-  }
-end
-
 local M = {}
 
 function M.new(cfg, opening)
@@ -101,7 +36,8 @@ function M.new(cfg, opening)
   local statusline = require("chat.statusline").build(usage, true, presentation.welcome_banner_lines)
   local slash = require("chat.slash").bind(usage, presentation.path_completion)
   local dispatch = require("libs.chat.dispatch")
-  local reduce = require("libs.chat.controller").build {
+  local controller = require("libs.chat.controller")
+  local reduce = controller.build {
     manager_preview = true,
     usage_policy = usage,
     handler_groups = {
@@ -110,8 +46,24 @@ function M.new(cfg, opening)
   }
   reduce = require("chat.private_switch").wrap(reduce, slash)
   local view = require("libs.chat.view").build { statusline = statusline, slash = slash }
+
+  local state = controller.initial_state(opening)
+  state.show_sidebar = true
+  state.focus = "prompt"
+  state.expanded_details = false
+  state.inspector_result_timeout_ms = cfg.local_options.inspector_result_timeout_ms or presentation.inspector_result_timeout_ms
+  state.model = cfg.default_model
+  state.provider = cfg.default_provider
+  state.reasoning_effort = cfg.default_reasoning_effort
+  state.mode = "default"
+  state.gate_mode = "safe"
+  state.session_switch_supported = true
+  -- Recall submissions from previous processes on arrow-up.
+  state.prompt_history = history.load()
+  state.command_completions = slash.completions()
+
   return {
-    initial_state = initial_state(cfg, slash, opening),
+    initial_state = state,
     update = function(model, event) return reduce(event, model) end,
     view = view,
   }

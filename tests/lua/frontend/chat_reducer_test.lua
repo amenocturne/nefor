@@ -25,6 +25,22 @@ local function surface(opening)
   return event, function() return state end, function() return spec.view(state) end
 end
 
+local function fresh_instances_do_not_share_mutable_state()
+  local opening = { operation = 'resume', session_id = 'saved', request_id = 'request' }
+  local _, current_first = surface(opening)
+  local _, current_second = surface()
+  local first, second = current_first(), current_second()
+  assert(first.pending_session_transition == opening and second.pending_session_transition == nil)
+
+  first.entries[1] = { kind = 'notice' }
+  first.runs.example = {}
+  first.conversation_projection.facts.conversations.example = {}
+  first.raw_selector.next_number = 2
+  assert(#second.entries == 0 and next(second.runs) == nil)
+  assert(next(second.conversation_projection.facts.conversations) == nil)
+  assert(second.raw_selector.next_number == 1)
+end
+
 local function contains(widget, text)
   if type(widget.content) == 'string' and widget.content:find(text, 1, true) then return true end
   if widget.child and contains(widget.child, text) then return true end
@@ -149,6 +165,7 @@ local function double_ctrl_c_exits_consistently_across_chat_contexts()
   end
 end
 
+fresh_instances_do_not_share_mutable_state()
 slash_compact_settles_pending_entry_when_the_loop_refuses_it()
 reopened_pending_compaction_without_terminal_is_not_in_progress()
 superseded_resume_events_cannot_mutate_acknowledged_replacement()
