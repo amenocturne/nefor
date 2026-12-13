@@ -39,22 +39,6 @@ local function validate_common(params, actor)
   return { timeout = params.timeout }
 end
 
-local function validate_exec(params)
-  local common, err = validate_common(params, "process-exec actor")
-  if err then return nil, err end
-  if type(params.argv) ~= "table" or #params.argv == 0 then
-    return nil, "process-exec actor requires a non-empty list params.argv"
-  end
-  for index, argument in ipairs(params.argv) do
-    if type(argument) ~= "string" then
-      return nil, string.format("process-exec actor params.argv[%d] must be a string", index)
-    end
-  end
-  return {
-    request = { argv = params.argv, cwd = params.cwd, timeout = common.timeout },
-  }
-end
-
 local function validate_script(params)
   local common, err = validate_common(params, "shell-script actor")
   if err then return nil, err end
@@ -192,29 +176,6 @@ local function factory(config)
 
   return factory_module
 end
-
-M.exec = factory({
-  name = "process-exec",
-  identity = "nefor.factory.process-exec",
-  params = { argv = "string[]", cwd = "string", timeout = "record" },
-  capability = "process.exec",
-  -- Means what the `process.exec` tool says its argument vector means. A
-  -- vector bound at run time cannot be classified before the run; the working
-  -- directory and the timeout are no part of what is classified.
-  approval = {
-    noun = "process",
-    permission = node_approval.noop(),
-    judge = {
-      kind = "capability", tool = "process.exec", arguments = { "argv" }, shown = "argv",
-      runtime_bound = {
-          argv = { "unsure", "its command is bound to a value known only at run time" },
-          cwd = "ignored", timeout = "ignored",
-      },
-    },
-    cancel = node_approval.noop(),
-  },
-  validate = validate_exec,
-})
 
 M.script = factory({
   name = "shell-script",

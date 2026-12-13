@@ -4181,11 +4181,132 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
             std::fs::remove_dir_all(&dir).ok();
         }
 
+        fn node_send<'a>(
+            emits: &'a [Map<String, JsonValue>],
+            kind: &str,
+            run: &str,
+            node: &str,
+        ) -> &'a Map<String, JsonValue> {
+            let mut sends = emits.iter().filter(|body| body["kind"] == kind);
+            let send = sends
+                .next()
+                .unwrap_or_else(|| panic!("missing {kind}: {emits:#?}"));
+            assert!(sends.next().is_none());
+            assert_eq!(send["run_id"], run);
+            assert_eq!(send["node_id"], node);
+            assert!(!send["firing_id"].as_str().unwrap().is_empty());
+            assert!(emits
+                .iter()
+                .all(|body| body["kind"] != "tool.invoke" && body["kind"] != "action.request"));
+            send
+        }
+
+        fn correlation(send: &Map<String, JsonValue>) -> Map<String, JsonValue> {
+            let mut reply = Map::new();
+            reply.insert("kind".into(), serde_json::json!("graph.node.done"));
+            for key in ["run_id", "node_id", "firing_id"] {
+                reply.insert(key.into(), send[key].clone());
+            }
+            reply
+        }
+
+        fn node_reply(
+            send: &Map<String, JsonValue>,
+            wire: &str,
+            value: JsonValue,
+        ) -> Map<String, JsonValue> {
+            let mut reply = correlation(send);
+            reply.insert(
+                "output".into(),
+                serde_json::json!({"wire":wire,"value":value}),
+            );
+            reply
+        }
+
         #[test]
-        fn process_capability_invocation_carries_authoritative_run_provenance() {
+        fn process_exec_rejects_untyped_termination() {
+            let host = shipped_host();
+            let expression = r#"nefor.process.exec("command", nefor.process.ProcessExecParams {argv: ["printf", "provenance"], cwd: nefor.process.cwd, timeout: nefor.contracts.Timeout.Unlimited})"#;
+            let emits = start_shell_expression(&host, "strict", expression);
+            let send = node_send(&emits, "graph.node.process_exec", "strict", "command");
+            assert_eq!(
+                send["params"]["argv"],
+                serde_json::json!(["printf", "provenance"])
+            );
+            let reply = node_reply(
+                send,
+                "nefor.process.Result",
+                serde_json::json!({
+                    "stdout":"provenance", "stderr":"", "termination":{"kind":"code","code":0}
+                }),
+            );
+            assert_eq!(
+                host.external_done(&reply).unwrap().as_deref(),
+                Some("strict")
+            );
+            assert!(host.take_run_failed("strict").unwrap().is_some());
+            assert!(host.take_run_complete("strict").unwrap().is_none());
+        }
+
+        #[test]
+        fn retry_gate_duplicate_cannot_answer_the_next_live_firing() {
+            use serde_json::json;
+            let host = shipped_host();
+            let program = compile_mag_source(
+                &host,
+                "loop",
+                r#"
+import nefor.artifact.{}
+import nefor.graph.{}
+import nefor.retry.{}
+let start = nefor.graph.source("start", "task")
+let gate = nefor.retry.retry_gate<String>("retry", nefor.retry.RetryGateConfig {max_retries: 1})
+let result = nefor.graph.output<String>("result")
+let branch: fn(String) -> List<nefor.graph.Transform> = |name| => [nefor.graph.Transform.Unpack(nefor.graph.AdtTransform {
+  owner: type_evidence(type_tag<nefor.retry.RetryDecision<String>>()), payload: type_evidence(type_tag<String>()), constructor: name
+})]
+nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [
+  nefor.graph.edge(start, gate),
+  nefor.graph.edge_with_steps(gate, gate, branch("Continue")),
+  nefor.graph.edge_with_steps(gate, result, branch("Exhausted")),
+])): fn(nefor.graph.Graph) -> nefor.graph.Graph)
+"#,
+            );
+            assert!(host.begin_run("loop", "loop", None).unwrap().ok);
+            let started = host.start("loop", &program).unwrap();
+            assert!(started.ok, "{:?}", started.error);
+            let sends = host.drain_emits().unwrap();
+            let first = node_send(&sends, "graph.node.retry_gate", "loop", "retry.retry-gate");
+            assert_eq!(first["input"], "task");
+            assert_eq!(first["params"]["max_retries"], 1);
+            let again = node_reply(
+                first,
+                "nefor.retry.Result",
+                json!({"constructor":"Continue","value":"task"}),
+            );
+            assert_eq!(host.external_done(&again).unwrap().as_deref(), Some("loop"));
+            let next = host.drain_emits().unwrap();
+            let second = node_send(&next, "graph.node.retry_gate", "loop", "retry.retry-gate");
+            assert_eq!(second["input"], "task");
+            assert_ne!(first["firing_id"], second["firing_id"]);
+            assert_eq!(host.external_done(&again).unwrap(), None);
+            assert!(host.drain_emits().unwrap().is_empty());
+            assert!(host.take_run_complete("loop").unwrap().is_none());
+            let done = node_reply(
+                second,
+                "nefor.retry.Result",
+                json!({"constructor":"Exhausted","value":"task"}),
+            );
+            assert_eq!(host.external_done(&done).unwrap().as_deref(), Some("loop"));
+            let completion = host.take_run_complete("loop").unwrap().unwrap();
+            assert_eq!(completion.result.unwrap()["value"], "task");
+        }
+
+        #[test]
+        fn shell_capability_invocation_carries_authoritative_run_provenance() {
             let host = shipped_host();
             let run_id = "provenance-run";
-            let expression = r#"nefor.process.exec("command", nefor.process.ProcessExecParams {argv: ["printf", "provenance"], cwd: nefor.process.cwd, timeout: nefor.contracts.Timeout.Unlimited})"#;
+            let expression = r#"nefor.shell.script("command", nefor.shell.ShellScriptParams {script: "printf provenance", cwd: nefor.process.cwd, timeout: nefor.contracts.Timeout.Unlimited})"#;
             let modification = compile_mag_eval_expression(&host, run_id, expression);
             let begun = host
                 .begin_run_with_metadata(crate::kernel::RunMetadata {
@@ -4203,11 +4324,8 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
             let outcome = host.start(run_id, &modification).expect("start run");
             assert!(outcome.ok, "start failed: {:?}", outcome.error);
             let emits = drain_canonical(&host).expect("drain start");
-            let invoke = tool_invoke(&emits, "process.exec");
-            assert_eq!(
-                invoke["args"]["argv"],
-                serde_json::json!(["printf", "provenance"])
-            );
+            let invoke = tool_invoke(&emits, "shell.script");
+            assert_eq!(invoke["args"]["script"], "printf provenance");
             let provenance = invoke["invocation"].as_object().expect("provenance");
             assert_eq!(provenance["session_id"], "session-1");
             assert_eq!(provenance["run_id"], run_id);
@@ -4257,23 +4375,31 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
 
             let expression = r#"nefor.process.exec("signaled", nefor.process.ProcessExecParams {argv: ["sleep", "5"], cwd: nefor.process.cwd, timeout: nefor.contracts.Timeout.Unlimited})"#;
             let emits = start_shell_expression(&host, "process-signaled", expression);
-            let invoke = tool_invoke(&emits, "process.exec");
-            assert_eq!(invoke["args"]["argv"], serde_json::json!(["sleep", "5"]));
-            assert!(invoke["args"].get("exited_type").is_none());
-            assert!(invoke["args"].get("signaled_type").is_none());
-            let id = invoke["id"].as_str().expect("correlation id");
+            let send = node_send(
+                &emits,
+                "graph.node.process_exec",
+                "process-signaled",
+                "signaled",
+            );
+            assert_eq!(send["params"]["argv"], serde_json::json!(["sleep", "5"]));
+            assert_eq!(send["params"]["cwd"], ".");
             assert_eq!(
-                host.bus_response(
-                    id,
-                    Some(&serde_json::json!({
-                        "stdout": "partial", "stderr": "terminated",
-                        "termination": {"kind": "signal", "signal": 15}
-                    })),
-                    None,
-                    Some("async")
-                )
-                .expect("structured response"),
-                Some("process-signaled".into())
+                send["params"]["timeout"],
+                serde_json::json!({"present":false,"milliseconds":0})
+            );
+            assert!(send["params"].get("exited_type").is_none());
+            assert!(send["params"].get("signaled_type").is_none());
+            let reply = node_reply(
+                send,
+                "nefor.process.Result",
+                serde_json::json!({
+                    "stdout": "partial", "stderr": "terminated",
+                    "termination": {"constructor": "ProcessSignaled", "value": {"signal": 15}}
+                }),
+            );
+            assert_eq!(
+                host.external_done(&reply).unwrap().as_deref(),
+                Some("process-signaled")
             );
             let completion = host
                 .take_run_complete("process-signaled")
@@ -4309,6 +4435,14 @@ nefor.artifact.compile_graph(operation)"#
             assert!(emits.iter().all(|event| {
                 event.get("kind").and_then(JsonValue::as_str) != Some("tool.invoke")
             }));
+            let send = node_send(&emits, "graph.node.process_exec", run_id, "invalid");
+            assert_eq!(send["params"]["argv"], serde_json::json!([]));
+            let mut reply = correlation(send);
+            reply.insert(
+                "error".into(),
+                serde_json::json!("requires a non-empty argv"),
+            );
+            assert_eq!(host.external_done(&reply).unwrap().as_deref(), Some(run_id));
             assert!(host
                 .take_run_failed(run_id)
                 .expect("invalid run failure")

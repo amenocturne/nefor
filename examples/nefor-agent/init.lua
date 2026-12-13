@@ -626,6 +626,12 @@ local mag = require("runtime.mag-transport")({
 })
 include(mag)
 
+-- The graph schedules these steps, but the config counts retries and asks
+-- actions to run commands after the gate has approved the workflow.
+local node_actor = require("runtime.mag-node")
+include(node_actor(require("runtime.mag-retry")))
+include(node_actor(require("runtime.mag-process"), actions.name))
+
 -- Check the toolsets against the tools the sources actually define before
 -- anything starts. A provider whose translator declares tools adds its own.
 local sources = { basic_tools.source, read_only_tools_actor.source, lead_workflow.source }

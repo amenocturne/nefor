@@ -33,8 +33,6 @@ end
 local function typed_params(params) return params end
 
 for _, case in ipairs({
-  { module = process.exec, name = "process-exec", capability = "process.exec",
-    params = typed_params({ argv = {"printf", "%s", "hello"}, cwd = "/repo", timeout = unbounded() }) },
   { module = process.script, name = "shell-script", capability = "shell.script",
     params = typed_params({ script = "printf hello", cwd = "/repo", timeout = unbounded() }) },
 }) do
@@ -80,8 +78,8 @@ end
 do
   local messages, emit = capture()
   local diagnostics = {}
-  local instance = process.exec.construct("signaled", typed_params({
-    argv = {"sleep", "5"}, cwd = "/repo", timeout = unbounded(),
+  local instance = process.script.construct("signaled", typed_params({
+    script = "sleep 5", cwd = "/repo", timeout = unbounded(),
   }), emit, {
     diagnostic = function(value) diagnostics[#diagnostics + 1] = value end,
   })
@@ -101,8 +99,8 @@ end
 
 do
   local messages, emit = capture()
-  local instance = process.exec.construct("piped", typed_params({
-    argv = {"cat"}, cwd = "/repo", timeout = {present=true, milliseconds=25},
+  local instance = process.script.construct("piped", typed_params({
+    script = "cat", cwd = "/repo", timeout = {present=true, milliseconds=25},
   }), emit)
   instance.deliver(input("mag.Text", {value={content="must not become stdin"}}))
   local invocation = find(messages, "capability.invoke")
@@ -113,7 +111,7 @@ do
   local failed = instance.deliver(reply(invocation.ref, nil, "provider unavailable"))
   assert_eq(failed.status, "failed", "capability error fails")
   assert_eq(failed.failure, "nefor.process.CapabilityFailed", "typed capability failure")
-  assert_eq(failed.value.operation, "process.exec", "failure identifies operation")
+  assert_eq(failed.value.operation, "shell.script", "failure identifies operation")
 end
 
 for _, malformed in ipairs({
@@ -138,33 +136,6 @@ for _, malformed in ipairs({
   assert_eq(#diagnostics, 0, "malformed result emits no process-exit diagnostic")
 end
 
-for _, bad in ipairs({
-  typed_params({argv={"true"}, cwd="/repo", timeout={present=true,milliseconds=0}}),
-  typed_params({argv={"true"}, cwd="/repo", timeout={present=true,milliseconds=-1}}),
-  typed_params({argv={"true"}, cwd="/repo", timeout={present=true,milliseconds=1.5}}),
-  typed_params({argv={"true"}, cwd="/repo", timeout={present=true,milliseconds="25"}}),
-  typed_params({argv={"true"}, cwd="/repo", timeout={present=false,milliseconds=1}}),
-  typed_params({argv={"true"}, cwd="/repo", timeout={present=true,milliseconds=1e20}}),
-  typed_params({argv={}, cwd="/repo", timeout=unbounded()}),
-  typed_params({argv={"true", 2}, cwd="/repo", timeout=unbounded()}),
-  typed_params({argv={"true"}, cwd="", timeout=unbounded()}),
-}) do
-  local messages, emit = capture()
-  local instance, error = process.exec.construct("invalid", bad, emit)
-  assert_true(instance == nil and error ~= nil, "malformed exec params rejected")
-  assert_true(find(messages, "capability.invoke") == nil, "invalid params never invoke")
-end
-
-do
-  local _, emit = capture()
-  local instance, error = process.exec.construct("invalid-timeout", typed_params({
-    argv={"true"}, cwd="/repo", timeout={present=true,milliseconds=0},
-  }), emit)
-  assert_eq(instance, nil, "invalid normalized timeout is rejected")
-  assert_true(error:find("normalized runtime timeout", 1, true) ~= nil,
-    "timeout diagnostics identify the normalized runtime boundary")
-end
-
 do
   local messages, emit = capture()
   local instance, error = process.script.construct("invalid", typed_params({
@@ -176,8 +147,8 @@ end
 
 do
   local messages, emit = capture()
-  local instance = process.exec.construct("killed", typed_params({
-    argv={"sleep", "5"}, cwd="/repo", timeout=unbounded(),
+  local instance = process.script.construct("killed", typed_params({
+    script="sleep 5", cwd="/repo", timeout=unbounded(),
   }), emit)
   instance.deliver(input("mag.Unit", {}))
   local invocation = find(messages, "capability.invoke")
@@ -187,12 +158,12 @@ do
 end
 
 
--- Preserve signed-i64 maxima through the actual JSON codec and both capability
+-- Preserve signed-i64 maxima through the actual JSON codec and the shell capability
 -- boundaries, not merely as Lua literals or compiler artifact assertions.
 for _, maximum in ipairs({9223372036854775807, 9223372036854775000, 9223372036854720000}) do
-  for _, factory in ipairs({process.exec, process.script}) do
+  for _, factory in ipairs({process.script}) do
     local params = nefor.json.decode(nefor.json.encode({
-      argv={"true"}, script="true", cwd="/repo",
+      script="true", cwd="/repo",
       timeout={present=true, milliseconds=maximum},
     }))
     local messages, emit = capture()

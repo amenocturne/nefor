@@ -129,19 +129,13 @@ local function make_entry(origin, body, from)
   }
 end
 
--- What each kind of node means for approval, taken from the kernel
--- factories' own declarations, as the MAG runtime publishes them with every
--- `mag.hello` and `mag.loaded`.
+-- Review the same declarations the stock config gives MAG.
 package.path = _repo_root .. "/plugins/mag/lua/mag-kernel/?.lua;" .. package.path
 local FACTORY_APPROVALS = {}
 do
-  local process = require("factories.process")
-  local declarations = { process.script.declaration, process.exec.declaration }
-  for _, name in ipairs({ "adapter", "llm", "structured-output", "run-tool", "source", "stub",
-      "tool-result", "worktree-create", "worktree-open", "retry-gate",
-      "dynamic-each", "dynamic-index", "dynamic-output", "dynamic-all" }) do
-    declarations[#declarations + 1] = require("factories." .. name).declaration
-  end
+  local file = assert(io.open(_repo_root .. "/examples/nefor-agent/runtime/mag-nodes.json"))
+  local declarations = json.decode(file:read("*a"))
+  file:close()
   local validate = require("node-approval").validate
   for _, declaration in ipairs(declarations) do
     assert(validate(declaration) == nil, declaration.name .. " declares what its nodes mean")

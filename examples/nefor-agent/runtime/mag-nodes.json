@@ -1816,6 +1816,7 @@
       "value": "nefor.retry.Input"
     },
     "name": "retry-gate",
+    "run": { "send": "graph.node.retry_gate" },
     "outputs": [
       "nefor.retry.Result"
     ],
@@ -2784,6 +2785,7 @@
       ]
     },
     "name": "process-exec",
+    "run": { "send": "graph.node.process_exec" },
     "outputs": [
       "nefor.process.Result",
       "nefor.process.CapabilityFailed"

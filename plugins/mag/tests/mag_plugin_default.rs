@@ -2087,25 +2087,25 @@ compile_graph(left &&& right)"#,
     fn configured_send_preserves_contract_bytes_and_approvals() {
         use crate::graph::registry::Registry;
         let stock = Registry::shipped().unwrap();
-        let mut nodes = stock_nodes();
-        let process = nodes
-            .iter_mut()
-            .find(|node| node["name"] == "process-exec")
-            .unwrap();
-        process["run"] = json!({"send":"test.process"});
-        let selected = Registry::from_json(&serde_json::to_string(&nodes).unwrap()).unwrap();
-        assert_eq!(selected.send("process-exec"), Some("test.process"));
+        assert_eq!(stock.send("process-exec"), Some("graph.node.process_exec"));
+        assert_eq!(stock.send("retry-gate"), Some("graph.node.retry_gate"));
+        assert_eq!(stock.send("shell-script"), None);
         assert_eq!(
-            selected.send("nefor.factory.process-exec"),
-            Some("test.process")
+            stock.send("nefor.factory.process-exec"),
+            Some("graph.node.process_exec")
         );
-        assert_eq!(selected.send("source"), None);
-        assert_eq!(selected.send("unknown"), None);
         assert_eq!(
-            serde_json::to_vec(&selected.contracts()).unwrap(),
-            serde_json::to_vec(&stock.contracts()).unwrap()
+            stock.send("nefor.factory.retry-gate"),
+            Some("graph.node.retry_gate")
         );
-        assert_eq!(selected.approvals(), stock.approvals());
+        assert_eq!(stock.send("source"), None);
+        assert_eq!(stock.send("unknown"), None);
+        let frozen: Value = serde_json::from_str(include_str!("fixtures/contracts.json")).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&stock.contracts()).unwrap(),
+            serde_json::to_vec(&frozen["contracts"]).unwrap()
+        );
+        assert_eq!(stock.approvals(), frozen["approvals"]);
     }
 
     #[test]

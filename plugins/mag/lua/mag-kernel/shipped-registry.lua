@@ -1,4 +1,4 @@
--- The factory registry shipped with the kernel: every factory seeded once. The
+-- The factory registry shipped with the kernel: embedded factories only. The
 -- registry is read-only after seeding and shared by every run in the work
 -- host's VM.
 
@@ -28,7 +28,6 @@ seed(require("factories.dynamic-each"))
 seed(require("factories.dynamic-index"))
 seed(require("factories.dynamic-output"))
 seed(require("factories.dynamic-all"))
-seed(require("factories.retry-gate"))
 seed(require("factories.workflow-results"))
 seed(nudges)
 seed(nudges.until_completion)
@@ -36,7 +35,6 @@ seed(require("factories.options"))
 seed(require("factories.run-tool"))
 seed(require("factories.tool-result"))
 seed(require("factories.adapter"))
-seed(process.exec)
 seed(process.script)
 seed(require("factories.worktree-create"))
 seed(require("factories.worktree-open"))

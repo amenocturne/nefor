@@ -1,0 +1,132 @@
+package.path = 'lua/?.lua;examples/nefor-agent/?.lua;' .. package.path
+local process = require('runtime.mag-process')
+local contracts = require('libs.actions.contracts')
+
+local function actor()
+  local sent = {}
+  return process.new(function(body) sent[#sent + 1] = body end, 'actions'), sent
+end
+
+local function fire(run, firing)
+  return { kind = 'graph.node.process_exec', run_id = run, node_id = 'step', firing_id = firing,
+    params = { argv = { '/usr/bin/printf', '%s', '$literal' }, cwd = '.',
+      timeout = { present = false, milliseconds = 0 } } }
+end
+
+local function reply(request, termination)
+  return { kind = 'action.result', caller = process.name, id = request.id,
+    output = { stdout = '$literal', stderr = 'warning', termination = termination } }
+end
+
+local function done(body, run, firing)
+  assert(body.kind == 'graph.node.done' and body.run_id == run and body.node_id == 'step')
+  assert(body.firing_id == firing)
+  local count = 0
+  for _ in pairs(body) do count = count + 1 end
+  assert(count == 5 and (body.output == nil) ~= (body.error == nil))
+end
+
+do
+  local receive, sent = actor()
+  receive(fire('a', '1'))
+  receive(fire('a', '2'))
+  receive(fire('a', '2'))
+  receive(fire('a', '3'))
+  assert(#sent == 1)
+  local first = sent[1]
+  assert(first.kind == 'action.request' and first.executor == 'actions' and first.operation == 'process.exec')
+  assert(contracts.validate(first.operation, first.args))
+  assert(first.args.argv[3] == '$literal' and first.args.cwd == '.' and first.args.timeout.present == false)
+  receive(fire('b', '1'))
+  assert(#sent == 2 and sent[2].id ~= first.id)
+  receive { kind = 'action.result', caller = 'other', id = first.id, error = 'foreign' }
+  receive { kind = 'action.result.pending', caller = process.name, id = first.id }
+  receive { kind = 'action.stream', caller = process.name, id = first.id }
+  assert(#sent == 2)
+  receive(reply(sent[2], { kind = 'signal', signal = 15 }))
+  done(sent[3], 'b', '1')
+  local signal = sent[3].output.value.termination
+  assert(signal.constructor == 'ProcessSignaled' and signal.value.signal == 15)
+  local exited = reply(first, { kind = 'code', code = 7 })
+  receive(exited)
+  done(sent[4], 'a', '1')
+  assert(sent[4].output.wire == 'nefor.process.Result')
+  local value = sent[4].output.value
+  assert(value.stdout == '$literal' and value.stderr == 'warning')
+  assert(value.termination.constructor == 'ProcessExited' and value.termination.value.code == 7)
+  assert(sent[5].kind == 'action.request' and sent[5].id ~= first.id)
+  receive(exited)
+  assert(#sent == 5)
+  receive(reply(sent[5], { kind = 'code', code = 0 }))
+  done(sent[6], 'a', '2')
+  assert(sent[6].output.value.termination.value.code == 0)
+  receive(reply(sent[7], { kind = 'code', code = 0 }))
+  done(sent[8], 'a', '3')
+  assert(#sent == 8)
+end
+
+for _, reason in ipairs({ 'retired', 'interrupt' }) do
+  local receive, sent = actor()
+  local cancel = { kind = 'graph.node.cancel', run_id = 'a', node_id = 'step', reason = reason }
+  receive(cancel)
+  receive(fire('a', '1'))
+  receive(fire('a', '2'))
+  receive(cancel)
+  receive(cancel)
+  assert(sent[2].kind == 'action.cancel' and sent[2].executor == 'actions' and sent[2].id == sent[1].id)
+  if reason == 'interrupt' then
+    done(sent[3], 'a', '1')
+    done(sent[4], 'a', '2')
+    assert(sent[3].error and sent[4].error and #sent == 4)
+  else
+    assert(#sent == 2)
+  end
+  receive(fire('a', '3'))
+  local n = #sent
+  assert(sent[n].kind == 'action.request' and sent[n].id ~= sent[1].id)
+  receive(reply(sent[1], { kind = 'code', code = 0 }))
+  assert(#sent == n)
+  receive(reply(sent[n], { kind = 'code', code = 0 }))
+  done(sent[n + 1], 'a', '3')
+end
+
+do
+  local receive, sent = actor()
+  receive(fire('a', '1'))
+  receive { kind = 'action.result', caller = process.name, id = sent[1].id, error = 'spawn failed' }
+  done(sent[2], 'a', '1')
+  assert(sent[2].error:find('spawn failed', 1, true))
+  receive(fire('b', '1'))
+  receive(reply(sent[3], { kind = 'code', code = 1.5 }))
+  done(sent[4], 'b', '1')
+  assert(sent[4].error:find('malformed', 1, true))
+end
+
+local function rejected(key, value)
+  local receive, sent = actor()
+  local invalid = fire('invalid', '1')
+  invalid.params[key] = value
+  receive(invalid)
+  assert(#sent == 1)
+  done(sent[1], 'invalid', '1')
+  assert(sent[1].error:find(key, 1, true))
+end
+rejected('argv', {})
+rejected('argv', {'true', 2})
+rejected('cwd', '')
+rejected('timeout', {present=false, milliseconds=1})
+for _, ms in ipairs({0, -1, 1.5, '25', 1e20}) do
+  rejected('timeout', {present=true, milliseconds=ms})
+end
+
+for _, ms in ipairs({25, 9223372036854775807, 9223372036854775000, 9223372036854720000}) do
+  local receive, sent = actor()
+  local input = fire('bounded', '1')
+  input.params.timeout = {present=true, milliseconds=ms}
+  input.input = {content='must not become stdin'}
+  receive(nefor.json.decode(nefor.json.encode(input)))
+  local request = nefor.json.decode(nefor.json.encode(sent[1]))
+  assert(request.kind == 'action.request' and request.args.stdin == nil)
+  assert(request.args.timeout.present and request.args.timeout.milliseconds == ms)
+  assert(math.type(request.args.timeout.milliseconds) == 'integer')
+end

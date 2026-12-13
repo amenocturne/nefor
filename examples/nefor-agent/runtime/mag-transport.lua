@@ -23,7 +23,6 @@ local requests = {
 local replies = {
   [private.marker] = true,
   ["tool.result"] = true, ["tool.stream"] = true, ["tool.file_allowed"] = true,
-  ["action.result"] = true, ["action.stream"] = true,
   [provider.context_included.kind] = true, [provider.event.kind] = true,
   ["conversation.fact.recorded"] = true, ["conversation.fact.rejected"] = true,
   ["conversation.context.snapshot"] = true, ["conversation.query.rejected"] = true,
@@ -55,7 +54,8 @@ return function(command, opts)
       local body = env.body
       if positions[i] > through and env.from ~= mag.name
           and (env.entry_target == nil or env.entry_target == mag.name)
-          and (requests[body.kind] or replies[body.kind] or body.file_approval_id) then
+          and (requests[body.kind] or replies[body.kind] or body.file_approval_id
+            or (body.caller == mag.name and (body.kind == "action.result" or body.kind == "action.stream"))) then
         inputs[#inputs + 1] = env
       end
       through = math.max(through, positions[i])

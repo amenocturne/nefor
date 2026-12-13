@@ -1,25 +1,56 @@
 use mlua::{Lua, Table};
-use std::path::PathBuf;
 
 fn harness() -> Lua {
     let lua = Lua::new();
-    let package: Table = lua.globals().get("package").unwrap();
-    let current: String = package.get("path").unwrap();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lua/mag-kernel");
-    package
-        .set(
-            "path",
-            format!(
-                "{0}/?.lua;{0}/?/init.lua;{1}/?.lua;{1}/?/init.lua;{current}",
-                root.display(),
-                // The shared Lua tree: factories declare their approval meaning
-                // with `nefor.tool_approval`.
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../lua")
-                    .display()
-            ),
-        )
+    let retry: Table = lua
+        .load(include_str!(
+            "../../../examples/nefor-agent/runtime/mag-retry.lua"
+        ))
+        .eval()
         .unwrap();
+    lua.globals().set("retry", retry).unwrap();
+    lua.load(
+        r#"
+        local replies = {}
+        local receive = retry.new(function(body) replies[#replies + 1] = body end)
+
+        local function size(t)
+          local n = 0
+          for _ in pairs(t) do n = n + 1 end
+          return n
+        end
+
+        function fire(run, node, maximum, expected)
+          local index = #replies + 1
+          local firing = "firing:" .. index
+          local input = { index = index }
+          receive({ kind = "graph.node.retry_gate", run_id = run, node_id = node,
+            firing_id = firing, params = { max_retries = maximum }, input = input })
+          assert(#replies == index)
+          local done = replies[index]
+          assert(size(done) == 5 and done.kind == "graph.node.done")
+          assert(done.run_id == run and done.node_id == node and done.firing_id == firing)
+          if expected then
+            assert(size(done.output) == 2 and done.output.wire == "nefor.retry.Result")
+            local decision = done.output.value
+            assert(size(decision) == 2 and decision.constructor == expected)
+            assert(rawequal(decision.value, input))
+          else
+            assert(done.error == "retry-gate '" .. node .. "': max_retries must be a non-negative integer")
+          end
+          receive(done)
+          assert(#replies == index)
+        end
+
+        function cancel(run, node, reason)
+          local count = #replies
+          receive({ kind = "graph.node.cancel", run_id = run, node_id = node, reason = reason })
+          assert(#replies == count)
+        end
+        "#,
+    )
+    .exec()
+    .unwrap();
     lua
 }
 
@@ -28,34 +59,15 @@ fn retry_gate_obeys_budgets_and_preserves_payload_identity() {
     harness()
         .load(
             r#"
-            local factory = require("factories.retry-gate")
-            local function exercise(maximum, count)
-              local emitted = {}
-              local actor = assert(factory.construct("gate", { max_retries = maximum },
-                function(message) emitted[#emitted + 1] = message end))
-              local payloads = {}
-              for index = 1, count do
-                payloads[index] = { index = index }
-                actor.deliver({ messages = {{ message = { value = payloads[index] } }} })
-              end
-              return emitted, payloads
+            for _, maximum in ipairs({0, 1, 3}) do
+              local run = "run:" .. maximum
+              for _ = 1, maximum do fire(run, "gate", maximum, "Continue") end
+              fire(run, "gate", maximum, "Exhausted")
+              fire(run, "gate", maximum, "Exhausted")
+              fire(run, "gate", maximum, "Exhausted")
             end
-
-            local zero, zero_payloads = exercise(0, 1)
-            assert(#zero == 2 and zero[2].kind == "nefor.retry.Result" and zero[2].value.constructor == "Exhausted")
-            assert(rawequal(zero[2].value.value, zero_payloads[1]))
-
-            local one, one_payloads = exercise(1, 2)
-            assert(one[2].kind == "nefor.retry.Result" and one[2].value.constructor == "Continue" and rawequal(one[2].value.value, one_payloads[1]))
-            assert(one[3].kind == "nefor.retry.Result" and one[3].value.constructor == "Exhausted" and rawequal(one[3].value.value, one_payloads[2]))
-
-            local three, three_payloads = exercise(3, 4)
-            for index = 1, 3 do
-              assert(three[index + 1].kind == "nefor.retry.Result" and three[index + 1].value.constructor == "Continue")
-              assert(rawequal(three[index + 1].value.value, three_payloads[index]))
-            end
-            assert(three[5].kind == "nefor.retry.Result" and three[5].value.constructor == "Exhausted")
-            assert(rawequal(three[5].value.value, three_payloads[4]))
+            fire("invalid", "negative", -1, nil)
+            fire("invalid", "fractional", 1.5, nil)
             "#,
         )
         .exec()
@@ -63,25 +75,20 @@ fn retry_gate_obeys_budgets_and_preserves_payload_identity() {
 }
 
 #[test]
-fn retry_gate_latches_and_diagnoses_late_input_without_branch_output() {
+fn retry_gate_keeps_budgets_across_interrupt_and_retires_only_one_instance() {
     harness()
         .load(
             r#"
-            local factory = require("factories.retry-gate")
-            local emitted, diagnostics = {}, {}
-            local actor = assert(factory.construct("gate", { max_retries = 0 },
-              function(message) emitted[#emitted + 1] = message end,
-              { diagnostic = function(value) diagnostics[#diagnostics + 1] = value end }))
-            actor.deliver({ messages = {{ message = { value = { first = true } } }} })
-            actor.deliver({ messages = {{ message = { value = { late = true } } }} })
-            actor.deliver({ messages = {{ message = { value = { later = true } } }} })
-            assert(#emitted == 2) -- ready + exactly one exhausted branch
-            assert(emitted[2].kind == "nefor.retry.Result" and emitted[2].value.constructor == "Exhausted")
-            assert(#diagnostics == 2)
-            assert(diagnostics[1].kind == "late_input_after_exhaustion")
-            assert(diagnostics[2].kind == "late_input_after_exhaustion")
-            assert(factory.construct("bad", { max_retries = -1 }, function() end) == nil)
-            assert(factory.construct("bad", { max_retries = 1.5 }, function() end) == nil)
+            cancel("unused", "gate", "retired")
+            fire("a", "gate", 1, "Continue")
+            fire("b", "gate", 1, "Continue")
+            fire("a", "other", 1, "Continue")
+            cancel("a", "gate", "interrupt")
+            fire("a", "gate", 1, "Exhausted")
+            cancel("a", "gate", "retired")
+            fire("b", "gate", 1, "Exhausted")
+            fire("a", "other", 1, "Exhausted")
+            fire("a", "gate", 1, "Continue")
             "#,
         )
         .exec()
