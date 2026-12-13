@@ -2089,46 +2089,49 @@ fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
     add_fixture_layer(
         &dir,
         "read-observers",
-        &format!(
-            "return function(phase, value)\n  if phase == \"session-opening\" then\n{}\n  end\n  return value\nend\n",
-            r#"
-nefor.bus.on_event("actor.handler_failed", function(entry)
-  local f = assert(io.open("read-actor-faults.jsonl", "a"))
-  f:write(entry.payload, "\n"); f:close()
-end)
-local function observe_read(phase, id, turn_id, output, failed)
-  local f = assert(io.open("read-observers.jsonl", "a"))
-  f:write(nefor.json.encode({phase=phase, id=id, turn_id=turn_id, output=output, failed=failed}), "\n"); f:close()
+        r#"return function(phase, value)
+  if phase == "session-opening" then
+    nefor.bus.on_event("actor.handler_failed", function(entry)
+      local f = assert(io.open("read-actor-faults.jsonl", "a"))
+      f:write(entry.payload, "\n"); f:close()
+    end)
+    local function observe_read(phase, id, turn_id, output, failed)
+      local f = assert(io.open("read-observers.jsonl", "a"))
+      f:write(nefor.json.encode({phase=phase, id=id, turn_id=turn_id, output=output, failed=failed}), "\n"); f:close()
+    end
+    local started_reads = {}
+    value.agentic_loop.on_tool_start(function(id, name, _, turn_id)
+      if name == "read_file" then
+        started_reads[id] = true
+        observe_read("start", id, turn_id)
+      end
+    end)
+    value.agentic_loop.on_tool_end(function(id, output, failed, turn_id)
+      if started_reads[id] then observe_read("end", id, turn_id, output, failed) end
+    end)
+  elseif phase == "composition-start" then
+    -- MAG captures deliver when the transport is constructed, before session opening.
+    local deliver = nefor.engine.deliver
+    nefor.engine.deliver = function(target, payload, ...)
+      local ok, decoded = pcall(nefor.json.decode, payload)
+      if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then
+        return deliver(target, payload, ...)
+      end
+      local body = decoded.body
+      local kind = body.kind
+      if kind == "basic-tools.file.execute" or kind == "basic-tools.file.detach"
+          or kind == "basic-tools.file.abandon" or kind == "action.result.pending" or kind == "tool.result.pending"
+          or (kind == "tool.result" and body.name == "read_file")
+          or (kind == "basic-tools.capability.invoke" and body.capability == "read_file") then
+        local f = assert(io.open("read-wire.jsonl", "a"))
+        f:write(nefor.json.encode({target=target, source=decoded.from, ts=decoded.ts, kind=kind, id=body.id, output=body.output}), "\n"); f:close()
+      end
+      return deliver(target, payload, ...)
+    end
+  end
+  return value
 end
-local started_reads = {}
-value.agentic_loop.on_tool_start(function(id, name, _, turn_id)
-  if name == "read_file" then
-    started_reads[id] = true
-    observe_read("start", id, turn_id)
-  end
-end)
-value.agentic_loop.on_tool_end(function(id, output, failed, turn_id)
-  if started_reads[id] then observe_read("end", id, turn_id, output, failed) end
-end)
-local deliver = nefor.engine.deliver
-nefor.engine.deliver = function(target, payload, ...)
-  local ok, decoded = pcall(nefor.json.decode, payload)
-  if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then
-    return deliver(target, payload, ...)
-  end
-  local body = decoded.body
-  local kind = body.kind
-  if kind == "basic-tools.file.execute" or kind == "basic-tools.file.detach"
-      or kind == "basic-tools.file.abandon" or kind == "action.result.pending" or kind == "tool.result.pending"
-      or (kind == "tool.result" and body.name == "read_file")
-      or (kind == "basic-tools.capability.invoke" and body.capability == "read_file") then
-    local f = assert(io.open("read-wire.jsonl", "a"))
-    f:write(nefor.json.encode({target=target, source=decoded.from, ts=decoded.ts, kind=kind, id=body.id, output=body.output}), "\n"); f:close()
-  end
-  return deliver(target, payload, ...)
-end
-"#
-        ),
+"#,
     );
     let read_wires = || {
         std::fs::read_to_string(dir.join("read-wire.jsonl"))
