@@ -34,14 +34,19 @@ source_luarocks_version() (
   grep -Eq "[[:space:]]3\.[0-9]+" "$probe/version" || { echo "source install requires LuaRocks 3.x" >&2; exit 1; }
 )
 source_prerequisites() {
-  local os tool prefix candidate probe
+  local os tool prefix candidate probe version
   os=$(uname -s)
   case "$os" in Linux|Darwin) ;; *) echo "unsupported source-install OS: $os" >&2; return 1;; esac
   for tool in bash cc make m4 pkg-config luarocks curl unzip tar gzip git just jq cargo rustc; do
     command -v "$tool" >/dev/null || { echo "source install requires $tool (see docs/source-install.md)" >&2; return 1; }
   done
-  make --version | grep -q 'GNU Make' || { echo 'source install requires GNU make' >&2; return 1; }
-  m4 --version | grep -q "GNU M4" || { echo "source install requires GNU m4" >&2; return 1; }
+  # grep -q can close the pipe before the version command finishes writing.
+  if ! version=$(make --version) || [[ $version != *'GNU Make'* ]]; then
+    echo 'source install requires GNU make' >&2; return 1
+  fi
+  if ! version=$(m4 --version) || [[ $version != *'GNU M4'* ]]; then
+    echo 'source install requires GNU m4' >&2; return 1
+  fi
   command -v sha256sum >/dev/null || command -v shasum >/dev/null || { echo 'source install requires sha256sum or shasum' >&2; return 1; }
   RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}" RUSTUP_AUTO_INSTALL=0 rustc --version >&2 || { echo "usable installed Rust toolchain required" >&2; return 1; }
   RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}" RUSTUP_AUTO_INSTALL=0 cargo --version >&2 || { echo "usable installed Cargo required" >&2; return 1; }

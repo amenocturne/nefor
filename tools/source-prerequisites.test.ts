@@ -24,7 +24,7 @@ function fixture(os="Linux") {
   for(const path of [`${lua}/include/lua5.4/lauxlib.h`,`${ssl}/include/openssl/ssl.h`,`${ssl}/include/openssl/crypto.h`]) writeFileSync(path,'');
   const env={...process.env, PATH:`${bin}:${process.env.PATH}`, SOURCE_PREREQUISITES_TMP:`${root}/scratch`, LUA_DEPENDENCIES_LUA_DIR:lua, LUA_DEPENDENCIES_OPENSSL_DIR:ssl};
   const run=(script:string, more:Record<string,string|undefined>={})=>Bun.spawnSync(['bash','-c',script],{env:{...env,...more}});
-  const preflight=(more:Record<string,string|undefined>={})=>run('source tools/source-prerequisites.sh; source_prerequisites',more);
+  const preflight=(more:Record<string,string|undefined>={})=>run('set -o pipefail; source tools/source-prerequisites.sh; source_prerequisites',more);
   writeFileSync(`${root}/tree/keep`,'unchanged');
   const digest=new Bun.CryptoHasher('sha256').update('payload').digest('hex');
   const row=`example 1-1 src ${digest} https://example.org/explicit.rock\n`;
@@ -36,6 +36,14 @@ test('Linux selects installed 5.4 despite default 5.5, with version-aware paths'
 });
 test('simulated Darwin discovers installed keg-only Lua and OpenSSL without overrides',()=>{
  const f=fixture('Darwin'); expect(f.preflight({LUA_DEPENDENCIES_LUA_DIR:undefined,LUA_DEPENDENCIES_OPENSSL_DIR:undefined}).exitCode).toBe(0);
+});
+test('GNU Make and M4 can finish writing version output under pipefail',()=>{
+ const f=fixture('Darwin');
+ // More than a pipe buffer after the matching line exposes early reader exit.
+ for (const [tool, banner] of [['make','GNU Make'],['m4','GNU M4']]) {
+   f.exe(`${f.bin}/${tool}`, `echo '${banner}'; printf '%1048576s' tail`);
+ }
+ expect(f.preflight().exitCode).toBe(0);
 });
 test('invalid overrides never fall back',()=>{
  const f=fixture(); for(const key of ['LUA_DEPENDENCIES_LUA_DIR','LUA_DEPENDENCIES_OPENSSL_DIR']) { const r=f.preflight({[key]:''});expect(r.exitCode).not.toBe(0);expect(r.stderr.toString()).toContain(`invalid ${key}`); }
