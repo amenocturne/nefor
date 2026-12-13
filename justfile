@@ -74,7 +74,7 @@ prune-worktrees *args:
 
 # Verify worktree cleanup against offline scratch repositories only.
 test-prune-worktrees:
-    bun test --no-env-file --timeout 60000 tools/prune-worktrees.test.ts
+    bun test --no-env-file --timeout 60000 ./tools/prune-worktrees.test.ts
 
 # Exercise the fail-closed checker against repository-owned negative fixtures.
 test-test-lanes-checker:
@@ -356,7 +356,7 @@ inspect-sessions host="127.0.0.1" port="3939":
 
 # Focused backend and persistence-boundary tests for the session inspector.
 test-session-inspector:
-    bun test tools/session-inspector/server.test.ts
+    bun test ./tools/session-inspector/server.test.ts
 
 # Print the workspace package version from Cargo.toml.
 version:
@@ -608,7 +608,7 @@ test-source-config config:
 
 # Bounded prerequisite/discovery/download failure coverage (no public network).
 test-source-prerequisites:
-    bun test --timeout 20000 tools/source-prerequisites.test.ts
+    bun test --timeout 20000 ./tools/source-prerequisites.test.ts
 
 # Opt-in actual source install with empty user settings/cache and private destinations.
 accept-source-install revision scratch:
