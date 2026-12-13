@@ -620,7 +620,6 @@ local mag = require("runtime.mag-transport")({
   "--file-tool-source", basic_tools.name,
   "--lua-root", LUA_ROOT,
   "--data-root=" .. nefor.fs.data_root(),
-  "--sessions-root", settings.sessions_root,
 }, {
   settlement_ingress = settlement_ingress, private_tool_transport = private_tool_transport,
 })

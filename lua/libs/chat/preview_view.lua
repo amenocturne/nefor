@@ -151,7 +151,7 @@ M.fact = fact_widget
 local function result_text(reply, ref)
   if reply and reply.status == "ready" then return reply.text end
   if ref.disposition == "never_model_facing" then
-    return "Full tool output unavailable: " .. (reply and reply.code or "not loaded")
+    return "Not sent to the model (" .. ref.status .. "): " .. ref.reason
   end
   if reply and reply.status == "error" then return "Model-facing tool result unavailable: " .. reply.code end
   return "Loading model-facing tool result…"
@@ -206,7 +206,8 @@ end
 
 local function result_widget(state, ref, name)
   local results = state.popup and state.popup.tool_results
-  local reply = results and results[preview_state.result_key(ref)]
+  local key = preview_state.result_key(ref)
+  local reply = key and results and results[key]
   local children = {
     tui.text { content = tostring(name or "tool") .. " · " .. ref.tool_call_id, style = STYLE.system },
     tui.text { content = result_text(reply, ref), style = STYLE.status, wrap = "word" },

@@ -421,13 +421,13 @@ end
 
 -- Trusted host call only. Do not deliver a reply or settle the firing. The
 -- returned event is the ordinary MAG diagnostic, not yet run-stamped.
-function M:record_prepared_write(id, output)
+function M:record_prepared_write(id)
   local entry = self.correlation:peek(id)
   if not entry or not entry.prepared_write_slot or entry.deferred_input then return nil end
   local instance = self.instances[entry.requester]
   if not self.live(entry.requester) or not instance or not instance.record_prepared_write then return nil end
   self.correlation:close(id)
-  return instance.record_prepared_write(entry.ref, output)
+  return instance.record_prepared_write(entry.ref)
 end
 
 -- A correlated response (tool.result-shaped: { id, result | error }) goes back

@@ -42,22 +42,20 @@ fn drain_canonical(host: &RustRuntime) -> Result<Vec<Body>, crate::error::MagErr
 
 struct Host {
     runtime: RustRuntime,
-    sessions: tempfile::TempDir,
+    _data: tempfile::TempDir,
 }
 
 fn host() -> Host {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let sessions = tempfile::tempdir().unwrap();
-    let root = sessions.path().display().to_string();
-    let runtime = RustRuntime::load(
-        &crate::work_host(),
-        &[manifest.join("../../lua")],
-        root.clone(),
-        Some(root),
-    )
-    .expect("the shipped runtime loads");
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path().display().to_string();
+    let runtime = RustRuntime::load(&crate::work_host(), &[manifest.join("../../lua")], root)
+        .expect("the shipped runtime loads");
     crate::canonical_conversation::install(runtime.work_lua());
-    Host { runtime, sessions }
+    Host {
+        runtime,
+        _data: data,
+    }
 }
 
 fn id(descriptor: &Value) -> String {
@@ -313,7 +311,8 @@ fn ending_a_run_reports_the_slots_a_partial_batch_already_got() {
     assert_eq!(slots.len(), 1);
     assert_eq!(slots[0]["index"], 1);
     assert_eq!(slots[0]["id"], "first");
-    assert_eq!(slots[0]["path"], "/fixture/full-output.txt");
+    assert!(slots[0].get("path").is_none());
+    assert!(slots[0].get("artifact_error").is_none());
     assert!(slots[0].get("output").is_none());
     assert_eq!(by_kind(&terminal, "tool.cancel")[0]["id"], second["id"]);
     assert_eq!(reply(host, &second["id"], json!("late")), None);
@@ -444,25 +443,21 @@ fn feedback_that_rejects_a_returned_batch_disposes_it() {
     assert_eq!(record["reason"], "feedback_rejected");
     let slots = record["slots"].as_array().unwrap();
     assert_eq!(slots.len(), 2);
-    assert_eq!(slots[0]["path"], "producer/full.txt");
+    assert_eq!(slots[0]["index"], 1);
+    assert_eq!(slots[0]["id"], "same");
+    for slot in slots {
+        assert_eq!(slot["name"], "read");
+        assert_eq!(slot["status"], "ok");
+        assert!(slot.get("output").is_none());
+        assert!(slot.get("path").is_none());
+        assert!(slot.get("artifact_error").is_none());
+    }
     assert_eq!(slots[1]["index"], 2);
     assert_eq!(
         slots[1]["id"], "returned",
         "the disposition names the executor's slot, not the expected call"
     );
-    let path = fixture
-        .sessions
-        .path()
-        .join("s2/mag/runs/feedback-rejected/tool-results/firing%3a2-2.txt");
-    assert_eq!(slots[1]["path"], path.display().to_string());
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "raw second slot");
-    assert!(slots[1].get("output").is_none());
     assert_eq!(reply(host, &requests[1]["id"], json!("duplicate")), None);
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        "raw second slot",
-        "a late reply cannot replace the file"
-    );
 }
 
 #[test]
@@ -511,11 +506,6 @@ fn interrupting_a_feedback_batch_is_not_a_disposition() {
         by_kind(&drain_canonical(host).unwrap(), "mag.diagnostic").is_empty(),
         "a failure after the append is not a disposition"
     );
-    assert!(!fixture
-        .sessions
-        .path()
-        .join("s2/mag/runs/feedback-ambiguous/tool-results")
-        .exists());
 }
 
 #[test]

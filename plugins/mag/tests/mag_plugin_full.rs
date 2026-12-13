@@ -94,7 +94,6 @@ pub mod kernel {
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
                 data.path().display().to_string(),
-                None,
             )
             .expect("load shipped kernel");
             crate::canonical_conversation::install(host.work_lua());
@@ -112,8 +111,7 @@ pub mod kernel {
             let host = crate::rust_runtime::RustRuntime::load(
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
-                root.clone(),
-                Some(root),
+                root,
             )
             .unwrap();
             crate::canonical_conversation::install(host.work_lua());
@@ -168,36 +166,16 @@ pub mod kernel {
                 let id = request["id"].as_str().unwrap();
                 let invocation = &request["invocation"];
                 let firing_id = &invocation["tool_slot"]["firing_id"];
-                let run_dir = scratch.path().join("mock-session/mag/runs").join(run);
                 let gate = bridge.translate_emit(request.clone()).unwrap();
                 assert_eq!(gate[0]["file_approval"], 1);
-                let result = |preparation, output| {
-                    object(json!({
-                        "kind":"basic-tools.write.result", "id":preparation, "output":output,
-                    }))
+                let record = |bridge: &mut CapabilityBridge, invocation, assessment| {
+                    let completion = PreparedWriteCompletion::new(invocation, assessment);
+                    bridge
+                        .record_prepared_write(completion, |id| host.record_prepared_write(id))
+                        .unwrap()
                 };
-                let native = result("assessment", json!(output));
-                // The composition hands back only a successful native result; its
-                // error/shape checks live in the Lua write continuation.
-                let record =
-                    |bridge: &mut CapabilityBridge,
-                     invocation,
-                     body: &serde_json::Map<String, serde_json::Value>| {
-                        let completion = PreparedWriteCompletion::new(
-                            invocation,
-                            body.get("id").and_then(serde_json::Value::as_str).unwrap(),
-                            body.get("output")
-                                .and_then(serde_json::Value::as_str)
-                                .unwrap(),
-                        );
-                        bridge
-                            .record_prepared_write(completion, |id, output| {
-                                host.record_prepared_write(id, &json!(output))
-                            })
-                            .unwrap()
-                    };
                 assert!(
-                    record(&mut bridge, invocation, &native).is_none(),
+                    record(&mut bridge, invocation, "assessment").is_none(),
                     "not dispatched"
                 );
                 bridge.select_file(
@@ -211,19 +189,17 @@ pub mod kernel {
                     .file_allowed("gate", &object(json!({"id":id,"args":args})))
                     .unwrap();
                 assert_eq!(execute["invocation"], *invocation);
-                assert_eq!(execute["preparation_id"], native["id"]);
+                assert_eq!(execute["preparation_id"], "assessment");
                 if cutoff {
                     let mut wrong = invocation.clone();
                     wrong["capability_id"] = json!("other");
-                    assert!(record(&mut bridge, &wrong, &native).is_none());
+                    assert!(record(&mut bridge, &wrong, "assessment").is_none());
                     let mut wrong = invocation.clone();
                     wrong["actor_id"] = json!("different actor");
-                    assert!(record(&mut bridge, &wrong, &native).is_none());
-                    let wrong_id = result(id, json!(output));
-                    assert!(record(&mut bridge, invocation, &wrong_id).is_none());
-                    assert!(!run_dir.join("tool-results").exists());
+                    assert!(record(&mut bridge, &wrong, "assessment").is_none());
+                    assert!(record(&mut bridge, invocation, id).is_none());
                     let event =
-                        record(&mut bridge, invocation, &native).expect("owned write result");
+                        record(&mut bridge, invocation, "assessment").expect("owned write result");
                     assert_eq!(event["kind"], "mag.diagnostic");
                     assert_eq!(event["run_id"], run);
                     assert_eq!(event["from"], invocation["actor_id"]);
@@ -237,10 +213,11 @@ pub mod kernel {
                     assert_eq!(slot["id"], "model-write");
                     assert_eq!(slot["name"], "write_file");
                     assert_eq!(slot["status"], "ok");
-                    let artifact = PathBuf::from(slot["path"].as_str().unwrap());
-                    assert!(artifact.starts_with(run_dir.join("tool-results")));
+                    assert!(slot.get("path").is_none());
+                    assert!(slot.get("artifact_error").is_none());
+                    assert!(slot.get("output").is_none());
                     assert!(
-                        record(&mut bridge, invocation, &native).is_none(),
+                        record(&mut bridge, invocation, "assessment").is_none(),
                         "already recorded"
                     );
                     assert!(
@@ -258,13 +235,6 @@ pub mod kernel {
                     assert!(host.take_run_complete(run).unwrap().is_none());
                     assert!(host.take_run_failed(run).unwrap().is_none());
                     assert!(host.end_run(run, TeardownReason::Killed).unwrap());
-                    assert_eq!(std::fs::read_to_string(&artifact).unwrap(), output);
-                    assert_eq!(
-                        std::fs::read_dir(artifact.parent().unwrap())
-                            .unwrap()
-                            .count(),
-                        1
-                    );
                     assert!(!host.drain_emits().unwrap().iter().any(|e| e
                         .get("diagnostic")
                         .is_some_and(|d| d["kind"] == "unused_tool_results")));
@@ -283,7 +253,7 @@ pub mod kernel {
                             == Some("generic-tool.ToolHandle")));
                     assert!(tool_invoke(&continued, "mock-provider").contains_key("id"));
                     assert!(
-                        record(&mut bridge, invocation, &native).is_none(),
+                        record(&mut bridge, invocation, "assessment").is_none(),
                         "already delivered live"
                     );
                     assert!(host.end_run(run, TeardownReason::Killed).unwrap());
@@ -1783,7 +1753,6 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
                 data.path().display().to_string(),
-                None,
             )
             .unwrap();
             crate::canonical_conversation::install(host.work_lua());
@@ -1879,7 +1848,6 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                     &crate::work_host(),
                     &[manifest.join("../../lua")],
                     data.path().display().to_string(),
-                    None,
                 )
                 .unwrap();
                 crate::canonical_conversation::install(host.work_lua());
@@ -2024,7 +1992,6 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
                 data.path().display().to_string(),
-                None,
             )
             .unwrap();
             crate::canonical_conversation::install(host.work_lua());
@@ -2110,7 +2077,6 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                     &crate::work_host(),
                     &[manifest.join("../../lua")],
                     data.path().display().to_string(),
-                    None,
                 )
                 .unwrap();
                 crate::canonical_conversation::install(host.work_lua());
@@ -2237,8 +2203,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let host = crate::rust_runtime::RustRuntime::load(
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
-                root.clone(),
-                Some(root),
+                root,
             )
             .unwrap();
             crate::canonical_conversation::install(host.work_lua());
@@ -2303,7 +2268,6 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
                 data.path().display().to_string(),
-                None,
             )
             .unwrap();
             crate::canonical_conversation::install(host.work_lua());
@@ -2377,7 +2341,6 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
                 data.path().display().to_string(),
-                None,
             )
             .unwrap();
             crate::canonical_conversation::install(host.work_lua());
@@ -2656,7 +2619,6 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
                 data.path().display().to_string(),
-                None,
             )
             .unwrap();
             crate::canonical_conversation::install(host.work_lua());
@@ -3214,7 +3176,6 @@ nefor.artifact.compile_graph(contextual)
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
                 data.path().display().to_string(),
-                None,
             )
             .unwrap();
             crate::canonical_conversation::install(host.work_lua());
@@ -4130,7 +4091,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
             let dir = std::env::temp_dir().join(format!("mag-kernel-{}", std::process::id()));
             std::fs::create_dir_all(&dir).expect("mkdir");
             let path = write_kernel(&dir, "nefor.log(\"hi\")\nreturn { name = \"k\" }");
-            let (_lua, entry) = load_entry(&path, &[], ".".into(), None).expect("load");
+            let (_lua, entry) = load_entry(&path, &[], ".".into()).expect("load");
             assert_eq!(entry.get::<String>("name").expect("name"), "k");
             std::fs::remove_dir_all(&dir).ok();
         }
@@ -4140,7 +4101,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
             let dir = std::env::temp_dir().join(format!("mag-kernel-nt-{}", std::process::id()));
             std::fs::create_dir_all(&dir).expect("mkdir");
             let path = write_kernel(&dir, "return 42");
-            let err = match load_entry(&path, &[], ".".into(), None) {
+            let err = match load_entry(&path, &[], ".".into()) {
                 Ok(_) => panic!("expected KernelNotTable error"),
                 Err(e) => e,
             };
@@ -4154,7 +4115,6 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
                 std::path::Path::new("/nonexistent/mag/kernel.lua"),
                 &[],
                 ".".into(),
-                None,
             ) {
                 Ok(_) => panic!("expected KernelRead error"),
                 Err(e) => e,
@@ -4177,7 +4137,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
                 return { name = "bindings" }
                 "#,
             );
-            load_entry(&path, &[], ".".into(), None).expect("load");
+            load_entry(&path, &[], ".".into()).expect("load");
             std::fs::remove_dir_all(&dir).ok();
         }
 
@@ -4825,7 +4785,6 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
             &crate::work_host(),
             &[manifest.join("../../lua")],
             manifest.display().to_string(),
-            None,
         )
         .expect("kernel");
         let body = serde_json::json!({

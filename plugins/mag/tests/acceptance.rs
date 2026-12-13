@@ -75,7 +75,7 @@ const GATE: &str = "tool-gate";
 const SESSION_ID: &str = "acceptance-session";
 const RUN_NAME: &str = "acceptance-run";
 
-async fn spawn_mag(data_dir: &std::path::Path, sessions_root: Option<&std::path::Path>) -> Child {
+async fn spawn_mag(data_dir: &std::path::Path) -> Child {
     let mut cmd = tokio::process::Command::new(binary_path());
     cmd.arg("--nodes")
         .arg(concat!(
@@ -87,14 +87,10 @@ async fn spawn_mag(data_dir: &std::path::Path, sessions_root: Option<&std::path:
         .arg("--tool-gate")
         .arg(GATE)
         .env("NEFOR_DATA_DIR", data_dir)
-        .env("NEFOR_SESSIONS_DIR", data_dir.join("inherited sessions"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    if let Some(root) = sessions_root {
-        cmd.arg("--sessions-root").arg(root);
-    }
     cmd.spawn().expect("spawn mag-plugin")
 }
 
@@ -476,7 +472,7 @@ async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
         include_str!("fixtures/interrupted-stream.mag"),
     )
     .unwrap();
-    let mut child = spawn_mag(scratch.path(), Some(&scratch.path().join("sessions"))).await;
+    let mut child = spawn_mag(scratch.path()).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, PROVIDER, None);
     let ready = read_outgoing(&mut reader, "system ready").await;
@@ -612,7 +608,7 @@ async fn list_terminal_has_its_own_output_arrival() {
 #[tokio::test]
 async fn actor_free_result_has_an_output_arrival() {
     let scratch = tempfile::tempdir().expect("temp data dir");
-    let mut child = spawn_mag(scratch.path(), None).await;
+    let mut child = spawn_mag(scratch.path()).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
     let ready = read_outgoing(&mut reader, "system ready").await;
@@ -676,7 +672,7 @@ async fn assert_survivor(shape: ResultShape) {
     let mut node_outputs = std::collections::BTreeMap::<String, Vec<Value>>::new();
 
     let mut synthetic_result = None;
-    let mut child = spawn_mag(scratch.path(), None).await;
+    let mut child = spawn_mag(scratch.path()).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
 
@@ -1346,7 +1342,7 @@ async fn worktree_create_persists_opens_and_rejects_implicit_reuse() {
     )
     .expect("open program");
 
-    let mut child = spawn_mag(&data_dir, None).await;
+    let mut child = spawn_mag(&data_dir).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
     let ready = read_outgoing(&mut reader, "system ready").await;
@@ -1458,7 +1454,7 @@ async fn project_build_process_restart_hit_and_cold_load_equivalence() {
     let mut previous = None;
     for status in ["miss", "hit"] {
         let data = tempfile::tempdir().unwrap();
-        let mut child = spawn_mag(data.path(), None).await;
+        let mut child = spawn_mag(data.path()).await;
         let (mut stdin, mut reader) =
             regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
         assert!(matches!(
@@ -1603,7 +1599,7 @@ async fn run_authored_tools(
             std::fs::write(project.join(file), contents).unwrap();
         }
     }
-    let mut child = spawn_mag(temp.path(), None).await;
+    let mut child = spawn_mag(temp.path()).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, PROVIDER, None);
     let ready = read_outgoing(&mut reader, "system ready").await;
@@ -2241,6 +2237,12 @@ async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader, c
                 assert_eq!(diagnostic["slots"][0]["id"], "first");
                 assert_eq!(diagnostic["slots"][1]["id"], "second");
                 assert_eq!(diagnostic["slots"][1]["status"], "error");
+                for (i, slot) in diagnostic["slots"].as_array().unwrap().iter().enumerate() {
+                    assert_eq!(slot["index"], i + 1);
+                    assert!(slot.get("output").is_none());
+                    assert!(slot.get("path").is_none());
+                    assert!(slot.get("artifact_error").is_none());
+                }
                 return;
             }
             "mag.error" | "mag.run_failed" | "mag.run_result" => {
@@ -2321,7 +2323,7 @@ async fn check_authored_model(case: ModelCase) {
         ModelCase::SplitPorts { staged, .. } => split_ports_program(*staged),
     };
     std::fs::write(project.join("main.mag"), program).unwrap();
-    let mut child = spawn_mag(temp.path(), None).await;
+    let mut child = spawn_mag(temp.path()).await;
     let structured = json!({"nested":[true,null,{"text":"reply-1"}]});
     let image = json!({"type":"media","media_type":"image/png","data":"AA=="});
     let provider_image = image.clone();

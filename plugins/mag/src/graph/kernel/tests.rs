@@ -206,7 +206,7 @@ impl WorkRun for FakeWork {
         }
     }
 
-    fn record_prepared_write(&mut self, id: &str, _output: &Value) -> Option<Map<String, Value>> {
+    fn record_prepared_write(&mut self, id: &str) -> Option<Map<String, Value>> {
         self.state
             .requests
             .contains_key(id)
@@ -1292,22 +1292,14 @@ fn host_facing_calls_find_their_run() {
     let mut asker = program();
     asker["actors"][0]["factory"] = json!("asker");
     h.launch("run-A", "s1", &asker);
-    let prepared = h
-        .kernel
-        .record_prepared_write("r1/cap-1", &json!("x"))
-        .unwrap()
-        .unwrap();
+    let prepared = h.kernel.record_prepared_write("r1/cap-1").unwrap().unwrap();
     assert_eq!(prepared["run_id"], "run-A");
     assert!(prepared["observation_seq"].is_u64());
     assert!(
         h.drain().is_empty(),
         "the stamped event is returned, not emitted"
     );
-    assert!(h
-        .kernel
-        .record_prepared_write("nobody", &json!("x"))
-        .unwrap()
-        .is_none());
+    assert!(h.kernel.record_prepared_write("nobody").unwrap().is_none());
 
     assert_eq!(
         h.kernel

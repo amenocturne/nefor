@@ -230,7 +230,10 @@ function M.diagnostic(state, msg, now_ms)
       local node = copy_map(prev)
       node.unused_tool_results = copy_map(prev.unused_tool_results)
       local slots = copy_map(node.unused_tool_results[d.firing_id])
-      for _, slot in ipairs(d.slots or {}) do slots[slot.index] = slot end
+      for _, slot in ipairs(d.slots or {}) do
+        slots[slot.index] = { disposition = "never_model_facing", tool_call_id = slot.id,
+          status = slot.status, reason = d.reason }
+      end
       node.unused_tool_results[d.firing_id] = slots
       return node
     end)
@@ -253,9 +256,7 @@ end
 
 function M.result_key(ref)
   local function part(id) return #id .. ":" .. id end
-  if ref.disposition == "never_model_facing" then
-    return "unused:" .. part(ref.run_id) .. part(ref.firing_id) .. part(tostring(ref.index))
-  end
+  if ref.disposition == "never_model_facing" then return nil end
   return part(ref.run_id) .. part(ref.firing_id) .. part(tostring(ref.index))
     .. part(ref.conversation_id) .. ref.tool_call_id
 end
@@ -264,10 +265,7 @@ function M.tool_result_ref(state, run_id, firing_id, index, actor_id)
   local node = M.node(state, run_id, actor_id)
   local unused = node and (node.unused_tool_results or {})[firing_id]
   local slot = unused and unused[index]
-  if slot then
-    return { disposition = "never_model_facing", run_id = run_id, firing_id = firing_id,
-      index = index, tool_call_id = slot.id, path = slot.path, artifact_error = slot.artifact_error }
-  end
+  if slot then return slot end
   local firing = ((state.mag_firings or {})[run_id] or {})[firing_id]
   local arrivals = (state.mag_arrivals or {})[run_id] or {}
   for _, input in ipairs(firing or {}) do
@@ -285,7 +283,6 @@ end
 
 -- The tool-result adapter keeps the handle's slot order in its prepared turn.
 -- Follow its input firing rather than guessing by a provider-local call ID.
--- This keyspace and ref are separate from conversation tool result lookups.
 function M.result_slots(state, run_id, arrival_id)
   local arrivals = (state.mag_arrivals or {})[run_id] or {}
   local arrival = arrivals[arrival_id]

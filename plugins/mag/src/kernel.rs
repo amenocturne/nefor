@@ -190,7 +190,6 @@ pub(crate) fn load_entry(
     path: &Path,
     lua_trees: &[PathBuf],
     data_root: String,
-    sessions_root: Option<String>,
 ) -> Result<(Lua, Table), MagError> {
     let source = std::fs::read_to_string(path).map_err(|source| MagError::KernelRead {
         path: path.display().to_string(),
@@ -198,7 +197,7 @@ pub(crate) fn load_entry(
     })?;
 
     let lua = Lua::new();
-    install_nefor(&lua, data_root, sessions_root)?;
+    install_nefor(&lua, data_root)?;
     if let Some(dir) = path.parent() {
         set_kernel_path(&lua, dir, lua_trees)?;
     }
@@ -240,11 +239,7 @@ fn set_kernel_path(lua: &Lua, dir: &Path, lua_trees: &[PathBuf]) -> Result<(), M
 
 /// Install the `nefor` global node code needs: `log`, `json`, `fs`, a
 /// millisecond clock, and opaque ids.
-fn install_nefor(
-    lua: &Lua,
-    data_root: String,
-    sessions_root: Option<String>,
-) -> Result<(), MagError> {
+fn install_nefor(lua: &Lua, data_root: String) -> Result<(), MagError> {
     let nefor = lua.create_table()?;
 
     let log = lua.create_function(|_, msg: String| {
@@ -255,7 +250,7 @@ fn install_nefor(
 
     install_json(lua, &nefor)?;
     install_mag_validation(lua, &nefor)?;
-    install_fs(lua, &nefor, data_root, sessions_root)?;
+    install_fs(lua, &nefor, data_root)?;
 
     let now_ms = lua.create_function(|_, _: ()| {
         let ms = SystemTime::now()
@@ -382,25 +377,16 @@ fn install_json(lua: &Lua, nefor_tbl: &Table) -> Result<(), MagError> {
 }
 
 /// `nefor.fs.*` — the subset the kernel's work needs: `data_root`,
-/// `sessions_root`, `mkdir_p`, `read`, `write_file`, `write_file_new`,
+/// `mkdir_p`, `read`, `write_file`,
 /// `write_file_atomic`, `exists`.
 /// Matches the engine filesystem conventions: reads return bytes or nil and an
 /// error string; mutations return status tables (`{ ok, error }`).
-fn install_fs(
-    lua: &Lua,
-    nefor_tbl: &Table,
-    data_root: String,
-    sessions_root: Option<String>,
-) -> Result<(), MagError> {
+fn install_fs(lua: &Lua, nefor_tbl: &Table, data_root: String) -> Result<(), MagError> {
     let fs_tbl = lua.create_table()?;
 
     fs_tbl.set(
         "data_root",
         lua.create_function(move |_, _: ()| Ok(data_root.clone()))?,
-    )?;
-    fs_tbl.set(
-        "sessions_root",
-        lua.create_function(move |_, _: ()| Ok(sessions_root.clone()))?,
     )?;
     fs_tbl.set(
         "mkdir_p",
@@ -414,15 +400,6 @@ fn install_fs(
         "write_file",
         lua.create_function(|lua, (path, content): (String, String)| {
             ok_or_err(lua, std::fs::write(&path, content))
-        })?,
-    )?;
-    fs_tbl.set(
-        "write_file_new",
-        lua.create_function(|lua, (path, content): (String, mlua::String)| {
-            use std::io::Write as _;
-            let result = std::fs::File::create_new(path)
-                .and_then(|mut file| file.write_all(&content.as_bytes()));
-            ok_or_err(lua, result)
         })?,
     )?;
     fs_tbl.set(

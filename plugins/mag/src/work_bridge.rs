@@ -41,9 +41,8 @@ impl WorkBridge {
         path: &Path,
         lua_trees: &[PathBuf],
         data_root: String,
-        sessions_root: Option<String>,
     ) -> Result<Self, MagError> {
-        let (lua, entry) = load_entry(path, lua_trees, data_root, sessions_root)?;
+        let (lua, entry) = load_entry(path, lua_trees, data_root)?;
         Ok(Self { lua, entry })
     }
 
@@ -339,14 +338,13 @@ impl WorkRun for LuaWorkRun {
         self.bus_call("bus_deferred_reply", reply)
     }
 
-    fn record_prepared_write(&mut self, id: &str, output: &Value) -> Option<Map<String, Value>> {
-        let recorded = (|| {
-            let output = self.lua.to_value(output)?;
-            match self.call::<LuaValue>("record_prepared_write", (id, output))? {
+    fn record_prepared_write(&mut self, id: &str) -> Option<Map<String, Value>> {
+        let recorded = self
+            .call::<LuaValue>("record_prepared_write", id)
+            .and_then(|event| match event {
                 LuaValue::Nil => Ok(None),
                 event => json_map(&self.lua, event).map(Some),
-            }
-        })();
+            });
         let event = self.settle(recorded);
         self.defer_answers();
         event

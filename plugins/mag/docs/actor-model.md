@@ -549,11 +549,14 @@ executor's original firing and ordered slots, including through the stock
 `tool-result` adapter; it does not look up slots by the rejecting model's call IDs.
 Fanout and transforms that can change the batch do not carry this disposal authority.
 
-The report carries an optional disposable full-output path. Reuse an absolute
-producer-owned full artifact even when it is no longer readable; do not write a
-summary as a substitute. Otherwise the executor writes a create-only file per
-slot. These files never participate in resume. The executor's status-only
-observation follows structural result transforms into the terminal arrival
+The diagnostic records the firing ID, reason and ordered slots. Each slot
+contains its index, call ID, tool name, conversation ID when known, and
+`ok` or `error` status. A prepared write cut off before delivery reports its
+slot with reason `prepared_write_cutoff` without settling the batch. The
+executor writes no inspection files and reports neither output nor paths,
+even when the producer saved oversized output.
+
+The executor's status-only observation follows structural result transforms into the terminal arrival
 and `mag.run_complete`. Only inputs with a factory-supplied observation are
 projected; opaque sibling values are unchanged. The `mag.run_result` reply
 still carries the real graph values.

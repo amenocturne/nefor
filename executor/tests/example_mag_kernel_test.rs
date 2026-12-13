@@ -268,8 +268,3 @@ fn example_mag_kernel_tool_truncation_parity() {
 fn example_mag_kernel_inspector_refresh() {
     run_lua_test("tests/lua/mag-kernel/inspector_refresh_test.lua");
 }
-
-#[test]
-fn example_mag_kernel_output_persistence_tool_slot() {
-    run_lua_test("tests/lua/mag-kernel/output_persistence_tool_slot_test.lua");
-}

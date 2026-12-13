@@ -227,8 +227,6 @@ async fn run() -> Result<(), MagError> {
     let lua_root = arg_value("--lua-root").map(PathBuf::from);
     let kernel_path = resolve_kernel_path(lua_root.as_deref())?;
     tracing::info!(path = %kernel_path.display(), "loading mag kernel");
-    let sessions_root =
-        arg_value("--sessions-root").unwrap_or_else(|| standalone_sessions_root(&data_root));
     let lua_trees = shared_lua_trees(&kernel_path, lua_root, &data_root);
     let nodes = arg_value("--nodes").filter(|path| !path.is_empty())
         .ok_or_else(|| MagError::Graph("--nodes <path> is required".into()))?;
@@ -238,7 +236,7 @@ async fn run() -> Result<(), MagError> {
         .map_err(|error| MagError::Graph(format!("--nodes {nodes}: {error}")))?;
     // One immutable registry for the lifetime of the plugin process.
     static NODES: std::sync::OnceLock<crate::graph::registry::Registry> = std::sync::OnceLock::new();
-    let runtime = RustRuntime::load_over(&kernel_path, &lua_trees, data_root, Some(sessions_root), NODES.get_or_init(|| registry))?;
+    let runtime = RustRuntime::load_over(&kernel_path, &lua_trees, data_root, NODES.get_or_init(|| registry))?;
     let host = &runtime;
 
     // Advertise the registry's factory names on hello so the control plane has
@@ -286,7 +284,7 @@ fn resolve_data_root() -> Result<String, MagError> {
         }
         paired_value = matches!(
             arg,
-            "--nodes" | "--kernel" | "-k" | "--lua-root" | "--sessions-root" | "--tool-gate" | "--actions"
+            "--nodes" | "--kernel" | "-k" | "--lua-root" | "--tool-gate" | "--actions"
         );
         match arg.strip_prefix("--data-root=") {
             Some("") => return Err(MagError::MissingDataRoot),
@@ -316,14 +314,6 @@ fn standalone_data_root() -> String {
         return format!("{}/.local/share/nefor", home.to_string_lossy());
     }
     String::from("/tmp/nefor")
-}
-
-/// Direct MAG launches without a composition still select their existing sessions root here.
-fn standalone_sessions_root(data_root: &str) -> String {
-    std::env::var_os("NEFOR_SESSIONS_DIR")
-        .filter(|value| !value.is_empty())
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_else(|| format!("{data_root}/sessions"))
 }
 
 /// The Lua entry the plugin loads: the work host the graph runtime drives.
@@ -481,17 +471,15 @@ async fn record_draining_write(
     bridge: &mut CapabilityBridge,
     body: &Map<String, Value>,
 ) -> Result<(), MagError> {
-    let (Some(invocation), Some(assessment), Some(output)) = (
+    let (Some(invocation), Some(assessment), Some(_)) = (
         body.get("invocation").filter(|v| v.is_object()),
         body.get("assessment").and_then(Value::as_str),
         body.get("output").and_then(Value::as_str).filter(|o| !o.is_empty()),
     ) else {
         return Ok(());
     };
-    let completion = bridge::PreparedWriteCompletion::new(invocation, assessment, output);
-    let diagnostic = match bridge.record_prepared_write(completion, |id, output| {
-        host.record_prepared_write(id, &Value::String(output.to_owned()))
-    }) {
+    let completion = bridge::PreparedWriteCompletion::new(invocation, assessment);
+    let diagnostic = match bridge.record_prepared_write(completion, |id| host.record_prepared_write(id)) {
         Ok(Some(event)) => event,
         Ok(None) => return Ok(()),
         Err(error) => {

@@ -220,47 +220,41 @@ local function in_flight_before_settlement()
   assert(f.has("canonical text", true) and #f.requests == 2)
 end
 
-local function final_unused_file()
-  for _, case in ipairs({
-    { file = path .. "/inspector_popup_fixture.lua", expected = "local function", reason = "feedback_rejected" },
-    { file = path .. "/no-output.txt", expected = "Full tool output unavailable", reason = "feedback_without_waiting_turn" },
-    { file = path, expected = "Full tool output unavailable", reason = "incomplete_batch_killed" },
-    { expected = "no full-output file was retained", reason = "standalone_without_consumer" },
-  }) do
-    local f = fixture()
-    f.batch(1)
-    f.ordered(f.open)
-    assert(f.has("tool_result_not_settled") and not f.has("raw-transport:1"))
-    local function disposition(firing)
-      f.update("mag.diagnostic", { run_id = "run", from = "executor", diagnostic = {
-        kind = "unused_tool_results", firing_id = firing, reason = case.reason,
-        slots = { { id = f.call, index = 1, status = "ok", path = case.file } },
-      } })
-    end
-    disposition("unrelated")
-    assert(f.has("tool_result_not_settled"))
-    disposition("firing:1")
-    assert(f.has(case.expected) and not f.has("raw-transport:1") and #f.requests == 1)
-    -- Opening on replay after disposition reads the slot directly; it does not
-    -- first wait for a canonical lookup to fail.
-    local replay = fixture()
-    replay.batch(1)
-    replay.ordered(function()
-      replay.update("mag.diagnostic", { run_id = "run", from = "executor", diagnostic = {
-        kind = "unused_tool_results", firing_id = "firing:1", reason = case.reason,
-        slots = { { id = replay.call, index = 2, status = "ok", path = path .. "/wrong-slot.txt" },
-          { id = replay.call, index = 1, status = "ok", path = case.file } },
-      } })
-      replay.open()
-    end)
-    assert(replay.has(case.expected) and not replay.has("wrong-slot.txt"))
-    assert(#replay.requests == 0 and not replay.has("raw-transport:1"))
+local function unused_disposition()
+  local function disposition(f, firing)
+    f.update("mag.diagnostic", { run_id = "run", from = "executor", diagnostic = {
+      kind = "unused_tool_results", firing_id = firing, reason = "feedback_rejected",
+      slots = { { id = f.call, index = 2, status = "error" }, { id = f.call, index = 1, status = "ok" } },
+    } })
   end
+  local function check(f)
+    assert(f.has("Not sent to the model (ok): feedback_rejected", true))
+    assert(not f.has("Not sent to the model (error)") and not f.has("Full tool output unavailable"))
+    assert(not f.has("tool_result_not_settled") and not f.has("raw-transport:1"))
+  end
+  local f = fixture()
+  f.batch(1)
+  f.ordered(f.open)
+  assert(f.has("tool_result_not_settled") and not f.has("raw-transport:1"))
+  disposition(f, "unrelated")
+  assert(f.has("tool_result_not_settled"))
+  disposition(f, "firing:1")
+  check(f)
+  assert(#f.requests == 1)
+
+  local replay = fixture()
+  replay.batch(1)
+  replay.ordered(function()
+    disposition(replay, "firing:1")
+    replay.open()
+  end)
+  check(replay)
+  assert(#replay.requests == 0)
 end
 
 local failures = {}
 for _, test in ipairs({
-  reused_call, in_flight_before_settlement, unrelated_settlement, final_unused_file,
+  reused_call, in_flight_before_settlement, unrelated_settlement, unused_disposition,
   function() ordered_settlement(false) end,
   function() ordered_settlement(true) end,
 }) do

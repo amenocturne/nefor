@@ -52,15 +52,13 @@ struct FileAssessmentId(String);
 pub(crate) struct PreparedWriteCompletion<'a> {
     invocation: &'a Value,
     assessment: FileAssessmentId,
-    output: &'a str,
 }
 
 impl<'a> PreparedWriteCompletion<'a> {
-    pub(crate) fn new(invocation: &'a Value, assessment: &str, output: &'a str) -> Self {
+    pub(crate) fn new(invocation: &'a Value, assessment: &str) -> Self {
         Self {
             invocation,
             assessment: FileAssessmentId(assessment.to_owned()),
-            output,
         }
     }
 }
@@ -291,7 +289,7 @@ impl CapabilityBridge {
     pub(crate) fn record_prepared_write<T, E>(
         &mut self,
         completion: PreparedWriteCompletion<'_>,
-        record: impl FnOnce(&str, &str) -> Result<Option<T>, E>,
+        record: impl FnOnce(&str) -> Result<Option<T>, E>,
     ) -> Result<Option<T>, E> {
         let Some(id) = completion
             .invocation
@@ -312,8 +310,8 @@ impl CapabilityBridge {
         {
             return Ok(None);
         }
-        let recorded = record(id, completion.output);
-        // Fail closed on a recording error: it may already have written the slot.
+        let recorded = record(id);
+        // Fail closed on a recording error: the request may already be closed.
         if !matches!(recorded, Ok(None)) {
             self.files.remove(id);
         }

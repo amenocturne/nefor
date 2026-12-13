@@ -7,24 +7,7 @@ local uuid = require("core.envelope").uuid_lite
 
 local M = { timeout_kind = "chat.inspector.tool_result_timeout" }
 
-local function read_artifact(path)
-  if type(path) ~= "string" or path == "" then
-    return { status = "error", code = "no full-output file was retained" }
-  end
-  -- Read the artifact for display only; its contents are not input to replay.
-  local file, err = io.open(path, "rb")
-  if not file then return { status = "error", code = err } end
-  local text, failure = file:read("*a")
-  file:close()
-  if text == nil then return { status = "error", code = failure or "read failed" } end
-  return { status = "ready", text = text }
-end
-
 local function request_result(ref, effects, timeout_ms)
-  if ref.disposition == "never_model_facing" then
-    if ref.artifact_error then return { status = "error", code = ref.artifact_error } end
-    return read_artifact(ref.path)
-  end
   local request = protocol.tool_result_request {
     request_id = "chat-inspector-" .. uuid(),
     conversation_id = ref.conversation_id,
@@ -95,7 +78,7 @@ function M.reconcile(previous, state, effects, msg)
   local changed = false
   popups.visit_inspector_results(state, function(ref)
     local key = preview_state.result_key(ref)
-    if visible[key] then return end
+    if not key or visible[key] then return end
     local cached = current[key]
     if not cached then
       visible[key] = request_result(ref, effects, state.inspector_result_timeout_ms)

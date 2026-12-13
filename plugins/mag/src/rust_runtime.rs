@@ -51,15 +51,13 @@ pub(crate) struct RustRuntime {
 
 impl RustRuntime {
     /// Loads the work host at `entry` (`lua/mag-kernel/work-host.lua`).
-    /// Unused tool results land under `sessions_root` when one is given.
     #[cfg(test)]
     pub(crate) fn load(
         entry: &Path,
         lua_trees: &[PathBuf],
         data_root: String,
-        sessions_root: Option<String>,
     ) -> Result<Self, MagError> {
-        Self::load_over(entry, lua_trees, data_root, sessions_root, shipped()?)
+        Self::load_over(entry, lua_trees, data_root, shipped()?)
     }
 
     /// [`Self::load`] over another registry, as a newer or older plugin
@@ -72,17 +70,16 @@ impl RustRuntime {
         data_root: String,
         registry: &'static Registry,
     ) -> Result<Self, MagError> {
-        Self::load_over(entry, lua_trees, data_root, None, registry)
+        Self::load_over(entry, lua_trees, data_root, registry)
     }
 
     pub(crate) fn load_over(
         entry: &Path,
         lua_trees: &[PathBuf],
         data_root: String,
-        sessions_root: Option<String>,
         registry: &'static Registry,
     ) -> Result<Self, MagError> {
-        let bridge = WorkBridge::load(entry, lua_trees, data_root, sessions_root)?;
+        let bridge = WorkBridge::load(entry, lua_trees, data_root)?;
         for factory in registry.names() {
             if registry.send(factory).is_none() && !bridge.has_factory(factory)? {
                 return Err(MagError::Graph(format!(
@@ -285,16 +282,15 @@ impl RustRuntime {
         self.bus_response_with_tool_artifact(id, result, error, completion_delivery, None)
     }
 
-    /// Persists a prepared write's slot and returns the owning run's stamped
+    /// Returns the owning run's stamped
     /// diagnostic, without emitting it.
     pub(crate) fn record_prepared_write(
         &self,
         id: &str,
-        output: &Value,
     ) -> Result<Option<Map<String, Value>>, MagError> {
         self.kernel
             .borrow_mut()
-            .record_prepared_write(id, output)
+            .record_prepared_write(id)
             .map_err(graph)
     }
 
@@ -357,7 +353,6 @@ fn example_registry_loads_with_the_work_host() {
         &manifest.join("lua/mag-kernel/work-host.lua"),
         &[manifest.join("../../lua")],
         data.path().display().to_string(),
-        None,
     )
     .unwrap();
     assert!(!runtime.registry_names().unwrap().is_empty());

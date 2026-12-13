@@ -768,10 +768,9 @@ where
     pub(crate) fn record_prepared_write(
         &mut self,
         id: &str,
-        output: &Value,
     ) -> Result<Option<Map<String, Value>>, RunError> {
         for context in self.runs.values_mut() {
-            let recorded = context.host.borrow_mut().record_prepared_write(id, output);
+            let recorded = context.host.borrow_mut().record_prepared_write(id);
             context.settle_pending()?;
             if let Some(event) = recorded {
                 return Ok(Some(context.services.stamp(event)));

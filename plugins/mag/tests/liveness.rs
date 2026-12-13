@@ -174,7 +174,6 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         .arg("--kernel")
         .arg(kernel_path())
         .env("NEFOR_DATA_DIR", scratch.path())
-        .env("NEFOR_SESSIONS_DIR", scratch.path().join("sessions"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)

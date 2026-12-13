@@ -51,7 +51,6 @@ fn work_host_factory_declarations_match_nodes_json() {
         &manifest.join("lua/mag-kernel/work-host.lua"),
         &[manifest.join("../../lua")],
         concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
-        None,
     )
     .expect("the work host loads");
     let lua = runtime.work_lua();

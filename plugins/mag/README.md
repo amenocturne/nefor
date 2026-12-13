@@ -59,8 +59,7 @@ MAG uses it for structured-output drafts and the existing `<data-root>/nefor/lua
 fallback for shared Lua modules, not to locate the kernel itself. Standalone
 launches without the flag still select `NEFOR_DATA_DIR`, then
 `$XDG_DATA_HOME/nefor`, then `~/.local/share/nefor` (or `/tmp/nefor` when
-`HOME` is unset). Sessions are selected separately: `--sessions-root`, then
-`NEFOR_SESSIONS_DIR`, then `<data-root>/sessions`.
+`HOME` is unset).
 
 ## Docs
 

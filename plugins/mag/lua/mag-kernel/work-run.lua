@@ -20,9 +20,6 @@ local compaction_policy = require("nefor.compaction_policy")
 local plain_data = require("plain-data")
 local Work = require("work")
 
-local ok_persist, persistence = pcall(require, "output-persistence")
-if not ok_persist then persistence = nil end
-
 local M = {}
 
 -- The structural nodes: they carry the run's collection numbering and
@@ -130,7 +127,6 @@ function M.new(meta, view)
     actor_conversations = {},
     conversation_peers = {},
   }
-  local sessions_root = nefor.fs and nefor.fs.sessions_root and nefor.fs.sessions_root()
   local bus_sink = view.bus
   local function bus(envelope)
     if type(envelope) == "table" then
@@ -297,12 +293,6 @@ function M.new(meta, view)
       deps.unused_tool_handle = function()
         local wires = consumed[record.id]
         return not (wires and wires["generic-tool.ToolHandle"])
-      end
-      deps.persist_tool_slot = function(firing_id, index, output)
-        -- The embedded kernel can run without a filesystem-backed session.
-        if persistence and type(sessions_root) == "string" and sessions_root ~= "" then
-          return persistence.persist_tool_slot(sessions_root, run.session_id, run.run_id, firing_id, index, output)
-        end
       end
     end
     return meta.registry:construct(record.factory, record.id, actor_params, emit, deps)

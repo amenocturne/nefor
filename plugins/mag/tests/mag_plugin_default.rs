@@ -449,7 +449,7 @@ pub mod kernel {
     fn typed_json_validation_distinguishes_invalid_json_from_type_mismatch() {
         let lua = Lua::new();
         let data = tempfile::tempdir().unwrap();
-        install_nefor(&lua, data.path().to_str().unwrap().to_owned(), None).unwrap();
+        install_nefor(&lua, data.path().to_str().unwrap().to_owned()).unwrap();
         lua.load(
             r#"
             local validate = nefor.typed_json.validate
@@ -487,7 +487,7 @@ pub mod kernel {
             &[repo.join("lua")],
         )
         .unwrap();
-        install_nefor(&lua, data_root.to_owned(), None).unwrap();
+        install_nefor(&lua, data_root.to_owned()).unwrap();
         lua.load(include_str!(
             "../../../tests/lua/mag-kernel/structured_output_test.lua"
         ))
@@ -1341,7 +1341,6 @@ mod project_build_tests {
             &[root.join("../../lua")],
             // Kernel factories write drafts under the data root; keep them out of the source tree.
             concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
-            None,
         )
         .unwrap()
     }
@@ -1716,7 +1715,6 @@ artifact(Envelope {{
         &crate::work_host(),
         &[root.join("../../lua")],
         concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
-        None,
     )
     .unwrap();
     let request = serde_json::json!({"project_root":project.path(), "entry":"main.mag", "cache_dir":cache.path()});
@@ -1746,7 +1744,6 @@ mod output_admission_tests {
             &[root.join("../../lua")],
             // Kernel factories write drafts under the data root; keep them out of the source tree.
             concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
-            None,
         )
         .unwrap()
     }
@@ -2311,7 +2308,6 @@ async fn mag_data_root_precedence() {
         return {
             name = nefor.json.encode({
                 data = nefor.fs.data_root(),
-                sessions = nefor.fs.sessions_root(),
                 module = require("data_root_probe"),
             }),
             registry_approvals = function() return {} end,
@@ -2325,8 +2321,6 @@ async fn mag_data_root_precedence() {
     let xdg = temp.path().join("xdg");
     let home = temp.path().join("home");
     let lua = temp.path().join("shared lua");
-    let sessions = temp.path().join("separate sessions");
-    let inherited_sessions = temp.path().join("inherited sessions");
     for (tree, marker) in [
         (temp.path().join(relative).join("nefor/lua"), "relative"),
         (inherited.join("nefor/lua"), "inherited"),
@@ -2345,7 +2339,7 @@ async fn mag_data_root_precedence() {
     // The path probe has no factory constructors.
     let nodes = temp.path().join("nodes.json");
     fs::write(&nodes, "[]").unwrap();
-    let observe = |args: &[&Path], data_env: &Path, xdg_env: &Path, session_env: &Path| {
+    let observe = |args: &[&Path], data_env: &Path, xdg_env: &Path| {
         let mut command = Command::new(crate::PathBuf::from(env!("CARGO_BIN_EXE_mag-plugin")));
         let mut child = command
             .current_dir(temp.path())
@@ -2355,7 +2349,6 @@ async fn mag_data_root_precedence() {
             .env("NEFOR_DATA_DIR", data_env)
             .env("XDG_DATA_HOME", xdg_env)
             .env("HOME", &home)
-            .env("NEFOR_SESSIONS_DIR", session_env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -2396,7 +2389,7 @@ async fn mag_data_root_precedence() {
     };
     let empty = Path::new("");
     let explicit_arg = format!("--data-root={}", explicit.display());
-    for (args, data_env, xdg_env, session_env, data, session, marker) in [
+    for (args, data_env, xdg_env, data, marker) in [
         (
             vec![
                 Path::new("--kernel"),
@@ -2405,9 +2398,7 @@ async fn mag_data_root_precedence() {
             ],
             inherited.as_path(),
             xdg.as_path(),
-            empty,
             relative.to_owned(),
-            relative.join("sessions"),
             "relative",
         ),
         (
@@ -2417,62 +2408,50 @@ async fn mag_data_root_precedence() {
                 Path::new(&explicit_arg),
                 Path::new("--lua-root"),
                 &lua,
-                Path::new("--sessions-root"),
-                &sessions,
             ],
             inherited.as_path(),
             xdg.as_path(),
-            inherited_sessions.as_path(),
             explicit.clone(),
-            sessions.clone(),
             "shared",
         ),
         (
             vec![Path::new("--kernel"), &kernel],
             inherited.as_path(),
             xdg.as_path(),
-            inherited_sessions.as_path(),
             inherited.clone(),
-            inherited_sessions.clone(),
             "inherited",
         ),
         (
             vec![
                 Path::new("--kernel"),
                 &kernel,
-                Path::new("--sessions-root"),
+                Path::new("--tool-gate"),
                 Path::new("--data-root=other"),
             ],
             inherited.as_path(),
             xdg.as_path(),
-            inherited_sessions.as_path(),
             inherited.clone(),
-            Path::new("--data-root=other").to_owned(),
             "inherited",
         ),
         (
             vec![Path::new("--kernel"), &kernel],
             empty,
             xdg.as_path(),
-            empty,
             xdg.join("nefor"),
-            xdg.join("nefor/sessions"),
             "xdg",
         ),
         (
             vec![Path::new("--kernel"), &kernel],
             empty,
             empty,
-            empty,
             home.join(".local/share/nefor"),
-            home.join(".local/share/nefor/sessions"),
             "home",
         ),
     ] {
-        let observed = observe(&args, data_env, xdg_env, session_env).await;
+        let observed = observe(&args, data_env, xdg_env).await;
         assert_eq!(
             observed,
-            serde_json::json!({"data": data, "sessions": session, "module": marker})
+            serde_json::json!({"data": data, "module": marker})
         );
     }
 }
@@ -2530,7 +2509,6 @@ mod contract_snapshot {
             &crate::work_host(),
             &[root.join("../../lua")],
             concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
-            None,
         )
         .unwrap();
         let exported = serde_json::json!({

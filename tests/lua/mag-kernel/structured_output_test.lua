@@ -109,8 +109,9 @@ if utf8_case then
   reply(actor, out, {call("write_output", {new_string = '{"content":"original"}'})})
   local draft = receipts(actor, facts)[1].draft
   local binary = '{"content":"match' .. string.char(255) .. '"}'
-  assert(os.remove(draft))
-  assert(nefor.fs.write_file_new(draft, binary).ok)
+  local file = assert(io.open(draft, "wb"))
+  assert(file:write(binary))
+  assert(file:close())
   assert(nefor.fs.read(draft) == binary)
 
   local current = last(out, "capability.invoke").ref

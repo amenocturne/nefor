@@ -21,7 +21,6 @@ fn bridge() -> WorkBridge {
             .join("mag-work-data")
             .display()
             .to_string(),
-        None,
     )
     .expect("the work host loads")
 }

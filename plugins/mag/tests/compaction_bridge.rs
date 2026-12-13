@@ -28,7 +28,6 @@ mod runtime_tests {
             &crate::work_host(),
             &[root.join("../../lua")],
             root.display().to_string(),
-            None,
         )
         .expect("the shipped graph runtime loads");
         // Default regression exercises the consumer shape; the opt-in path reads the real source config.
@@ -232,7 +231,6 @@ compile_graph(source("task", "begin") >>> sequence(workers))"#
             &crate::work_host(),
             &[root.join("../../lua")],
             root.display().to_string(),
-            None,
         )
         .expect("the shipped graph runtime loads");
         let lua = host.work_lua();
@@ -406,7 +404,6 @@ compile_graph(source("task", "begin") >>> sequence(workers))"#
             &crate::work_host(),
             &[root.join("../../lua")],
             root.display().to_string(),
-            None,
         )
         .expect("the shipped graph runtime loads");
         let source = std::fs::read_to_string(path).expect("fixture");

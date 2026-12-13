@@ -116,21 +116,12 @@ function M.construct(id, params, emit, deps)
       result_observation.batch("results", results), discard_tool_batch)
   end
 
-  local function unused_slot(batch, firing_id, index, result)
+  local function unused_slot(batch, index, result)
     local failed = tool_protocol.has_error(result)
-    local path = result.full_tool_output_path
-    -- A producer-provided full artifact may be missing or unreadable;
-    -- the forwarded preview is not a substitute for its bytes.
-    local artifact_error
-    if path == nil and deps.persist_tool_slot then
-      local output = result.output
-      if failed then output = result.error end
-      path, artifact_error = deps.persist_tool_slot(firing_id, index, output)
-    end
     local ref = batch.call_refs[index]
     return { index = index, id = result.id, name = result.name,
       conversation_id = ref and ref.conversation_id,
-      status = failed and "error" or "ok", path = path, artifact_error = artifact_error }
+      status = failed and "error" or "ok" }
   end
 
   local function unused_diagnostic(firing_id, reason, slots)
@@ -147,7 +138,7 @@ function M.construct(id, params, emit, deps)
     for index = 1, batch.expected do
       local result = batch.results[index]
       if result and not batch.interrupted[index] then
-        slots[#slots + 1] = unused_slot(batch, firing_id, index, result)
+        slots[#slots + 1] = unused_slot(batch, index, result)
       end
     end
     if #slots > 0 then deps.diagnostic(unused_diagnostic(firing_id, reason, slots)) end
@@ -155,13 +146,12 @@ function M.construct(id, params, emit, deps)
 
   -- The correlation owner closes the request before calling this. The
   -- result is deliberately not stored in the resumable ToolHandle batch.
-  function instance.record_prepared_write(ref, output)
+  function instance.record_prepared_write(ref)
     local batch = batches[ref.batch]
     local firing_id = batch and batch.control_metadata and batch.control_metadata.firing_id
     if ref.name ~= "write_file" or not firing_id or batch.results[ref.index] ~= nil then return nil end
-    local slot = unused_slot(batch, firing_id, ref.index,
-      { id = ref.call_id, name = ref.name, output = output })
-    if not slot.path and not slot.artifact_error then slot.artifact_error = "unavailable" end
+    local slot = unused_slot(batch, ref.index,
+      { id = ref.call_id, name = ref.name })
     return deps.prepare_diagnostic(unused_diagnostic(firing_id, "prepared_write_cutoff", { slot }))
   end
 
