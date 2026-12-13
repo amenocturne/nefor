@@ -276,7 +276,6 @@ end
 --   <sessions root>/<session id>/mag/
 --     lead/                             the lead (exception, see lead_workspace)
 --     runs/<key>/<node>/.../<node>/     one workspace per calling node
---     runs/<run id>/tool-results/       unused tool results, written by the runtime
 local function session_dir(root, session_id)
   return root .. "/" .. session_id .. "/mag"
 end
@@ -285,7 +284,7 @@ local LEAD_DIR = "lead"
 local RUNS_DIR = "runs"
 local MAX_SEGMENT_BYTES = 255
 
--- One node name as one directory name. Lowercase letters, digits, `_`, `-`
+-- One run id or node name per directory. Lowercase letters, digits, `_`, `-`
 -- and a non-leading `.` stay as written; every other byte becomes `%XX`. `%`
 -- is itself encoded, so two different names never share a directory,
 -- including on a filesystem that folds case or normalizes Unicode. A name too
@@ -313,18 +312,10 @@ local function lead_workspace(root, session_id)
   return dir and dir .. "/" .. LEAD_DIR or nil
 end
 
--- The folder a workspace key names. Today the key is a run id, and this is
--- that run's folder, shared with the runtime, which writes the run's unused
--- tool results into it under the run id. A key is therefore used unencoded and
--- must already be a plain folder name; any other key is rejected.
 local function run_dir(root, session_id, run_id)
-  local dir = session_dir(root, session_id)
-  if not dir then return nil, "no data root available" end
-  if type(run_id) ~= "string" or run_id == "" or M.encode_segment(run_id) ~= run_id
-      or run_id:sub(1, 1) == "-" or run_id:sub(-1) == "-" then
-    return nil, "run id is not usable as a folder name: " .. tostring(run_id)
-  end
-  return dir .. "/" .. RUNS_DIR .. "/" .. run_id
+  local segment, segment_error = M.encode_segment(run_id)
+  if not segment then return nil, segment_error end
+  return session_dir(root, session_id) .. "/" .. RUNS_DIR .. "/" .. segment
 end
 
 -- A calling node's workspace: its key's folder, then its logical node path as

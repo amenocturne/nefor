@@ -153,7 +153,6 @@ read, overwrite, or run another's source through them.
 
 ```text
 <sessions root>/<session id>/mag/
-  runs/<run id>/tool-results/         unused tool results, written by the runtime
   runs/<run id>/<node>/.../<node>/    one workspace per calling node
   lead/                               the lead's workspace (exception, see below)
 ```
@@ -190,17 +189,12 @@ would lose its files between turns; it keeps `lead/` for the session. The
 intended redesign makes the lead an ordinary long-lived workflow with a stable
 run identity, which removes the exception and the hardcoded folder name.
 
-A run's folder holds both what the runtime wrote and what the run's nodes
-authored, so names are chosen to keep them apart:
-
-- A node name becomes one directory name. Lowercase letters, digits, `_`,
-  `-`, and a non-leading `.` are kept; every other byte, including uppercase
-  letters and `%` itself, is written as `%XX`. Two different names therefore
-  never share a directory, also on a filesystem that ignores case or
-  normalizes Unicode. A name longer than 255 bytes after encoding is rejected.
-- The run id is used as given, because the runtime writes unused tool
-  results into the same folder under that id. A run id that is not already a plain folder name by
-  the rule above, or that starts or ends with `-`, is rejected.
+The run id and each node name become separate directory names. Lowercase
+letters, digits, `_`, `-`, and a non-leading `.` are kept; every other byte,
+including uppercase letters and `%` itself, is written as `%XX`. Two different
+names therefore never share a directory, even on a filesystem that ignores
+case or normalizes Unicode. A name longer than 255 bytes after encoding is
+rejected.
 
 A workspace is created by its first write, together with a minimal `mag.toml`
 that makes it a MAG project. Reading from a workspace that was never written

@@ -3653,7 +3653,7 @@ end
 do
   local encode = mag_workspace.encode_segment
   local cases = {
-    { "review-stage", "review-stage" }, { "worker_2.llm", "worker_2.llm" },
+    { "-run-", "-run-" }, { "review-stage", "review-stage" }, { "worker_2.llm", "worker_2.llm" },
     { "Worker", "%57orker" }, { "worker", "worker" },
     { "a/b", "a%2Fb" }, { "a%2Fb", "a%252%46b" }, { "a%2fb", "a%252fb" }, { "items:0", "items%3A0" },
     { ".", "%2E" }, { "..", "%2E." }, { ".hidden", "%2Ehidden" }, { "a b", "a%20b" },
@@ -3662,6 +3662,9 @@ do
   local seen = {}
   for _, case in ipairs(cases) do
     assert_eq(encode(case[1]), case[2], "segment encoding of " .. case[2])
+    local run_dir = workspace_store.session_dir("s") .. "/runs/" .. case[2]
+    assert_eq(workspace_store.run_dir("s", case[1]), run_dir, "each run id occupies one segment")
+    assert_eq(workspace_store.node_workspace("s", case[1], { "a" }), run_dir .. "/a")
     local folded = case[2]:lower()
     assert_eq(seen[folded], nil, "no two names share a folder, even ignoring case")
     seen[folded] = case[1]
@@ -3675,13 +3678,8 @@ do
   assert_eq(select(1, encode(string.rep("A", 100))), nil,
     "the limit applies to the encoded directory name")
 
-  -- The run folder is the runtime's too, so a run id is used as given or not
-  -- at all.
-  for _, run_id in ipairs({ "Mag-run", "mag/run", "mag run", ".mag-run", "-mag-run", "mag-run-", "" }) do
-    local dir, run_error = workspace_store.node_workspace("s", run_id, { "a" })
-    assert_eq(dir, nil, "run id " .. run_id .. " is rejected rather than rewritten")
-    assert_true(run_error:find("not usable as a folder name", 1, true) ~= nil)
-  end
+  assert_eq(select(1, workspace_store.node_workspace("s", "", { "a" })), nil,
+    "an empty run id is rejected")
 
   local nested = assert(workspace_store.node_workspace("s", "mag-run-x", { "a", "b" }))
   local slashed = assert(workspace_store.node_workspace("s", "mag-run-x", { "a/b" }))
