@@ -2,7 +2,7 @@
 -- actor's transport so the worker's async gate response is held until the
 -- child's real relay has reached MAG.
 local function install(mag, gate)
-  local to_mag, from_mag = mag.to_plugin, mag.from_plugin
+  local forward, from_mag = mag.to_plugin, mag.from_plugin
   local action_id, action_result, worker_id, ack, released
   local prefix = "test-overtake:"
 
@@ -10,6 +10,17 @@ local function install(mag, gate)
     local file = assert(io.open("overtake-trace", "a"))
     assert(file:write(stage, " ", id, "\n"))
     assert(file:close())
+  end
+
+  -- Holding replies and inserting a ping gives the fixture its own delivery order.
+  local position = 0
+  local function to_mag(envs)
+    local positions = {}
+    for i = 1, #envs do
+      position = position + 1
+      positions[i] = position
+    end
+    forward(envs, positions)
   end
 
   local function advance_child()
