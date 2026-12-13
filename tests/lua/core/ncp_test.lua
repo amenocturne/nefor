@@ -1283,6 +1283,36 @@ local function test_mag_live_inputs()
   assert_eq(table.concat(kinds, ","), "mag.host.input,graph.node.done,mag.interrupt_run,mag.kill_run,mag.signal_node")
 end
 
+local function test_mag_addressed_inputs()
+  mag_owner()
+  local dispatch = require("runtime.delivery-route").new {
+    graph_host = "mag", gate = "tool-gate", file_source = "basic-tools",
+    conversation_reader = "reader", screen = "chat",
+  }
+  local function step(kind, target)
+    local event = { type = "event", from = "agentic-loop", body = { kind = kind } }
+    return { origin = "step", target = target, payload = json.encode(event) }
+  end
+  local log = { step("mag.load", "other"), step("mag.build", "mag") }
+  dispatch(log)
+  ncp.invoke_from_plugin("mag", make_ready("0.1"))
+  log[3] = step("mag.execute", "mag")
+  log[4] = step("mag.kill_run", "other")
+  log[5] = step("graph.node.done")
+  log[6] = step("mag.host.input", "mag")
+  log[7] = step("mag.execute", "mag")
+  log[7].historical = true
+  dispatch(log)
+  local kinds = {}
+  for _, call in ipairs(_test.calls()) do
+    if call.target == "mag" then
+      local env = json.decode(call.payload)
+      if env.type == "event" then kinds[#kinds + 1] = env.body.kind end
+    end
+  end
+  assert_eq(table.concat(kinds, ","), "mag.build,mag.execute,graph.node.done,mag.host.input")
+end
+
 local function test_mag_publications()
   mag_owner()
   ready("mag")
@@ -1305,6 +1335,7 @@ local function test_mag_publications()
 end
 
 local tests = {
+  { name = "mag_addressed_inputs", fn = test_mag_addressed_inputs },
   { name = "mag_live_inputs", fn = test_mag_live_inputs },
   { name = "mag_publications", fn = test_mag_publications },
   { name = "positioned_middle_callback_failure_is_scoped", fn = test_positioned_middle_callback_failure_is_scoped },

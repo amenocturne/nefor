@@ -417,6 +417,7 @@ replay_prior_events = function(target, current_log)
             ts     = decoded.ts,
             body   = pure and decoded.body or deep_copy(decoded.body, true),
             session_control = session_control,
+            entry_target = entry.target,
             original_broadcast_step = replay.original_broadcast_step(entry),
           }
           entry_targets[#entry_targets + 1] = entry.target
@@ -653,6 +654,7 @@ function M.dispatch(current_log, route)
               shared_env = { type = decoded.type, from = from, ts = decoded.ts,
                 body = decoded.body,
                 session_control = session_control, original_broadcast_step = original_broadcast_step,
+                entry_target = entry.target,
                 private_tool_marker_payload = private_tool and entry.payload or nil }
             end
             local transform = plugin_transforms[name]
@@ -669,6 +671,7 @@ function M.dispatch(current_log, route)
                 body   = deep_copy(decoded.body, true),
                 session_control = session_control,
                 original_broadcast_step = original_broadcast_step,
+                entry_target = entry.target,
                 private_tool_marker_payload = private_tool and entry.payload or nil,
               }
             end

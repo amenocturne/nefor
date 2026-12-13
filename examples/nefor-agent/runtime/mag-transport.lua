@@ -53,7 +53,8 @@ return function(command, opts)
     local inputs = {}
     for i, env in ipairs(envs) do
       local body = env.body
-      if positions[i] > through and env.original_broadcast_step and env.from ~= mag.name
+      if positions[i] > through and env.from ~= mag.name
+          and (env.entry_target == nil or env.entry_target == mag.name)
           and (requests[body.kind] or replies[body.kind] or body.file_approval_id) then
         inputs[#inputs + 1] = env
       end
