@@ -1,4 +1,4 @@
--- The part of startup that must work before the package loader is available.
+-- The example's wrapper launch protocol and startup diagnostics.
 local M = {}
 
 local takes_value = {
@@ -18,13 +18,33 @@ function M.wants_help(argv)
   return false
 end
 
-function M.split_wrapper_channel(argv)
-  if argv[1] ~= "--channel" then return argv end
-  local channel = argv[2]
-  if not channel or channel == "" or channel:sub(1, 2) == "--" then
-    return nil, nil, { code = "private_frontend", message = "Missing wrapper channel path" }
+function M.unpack(argv)
+  local channel
+  if argv[1] == "--channel" then
+    channel = argv[2]
+    if not channel or channel == "" or channel:sub(1, 2) == "--" then
+      return nil, { code = "private_frontend", message = "Missing wrapper channel path" }
+    end
+    argv = { table.unpack(argv, 3) }
   end
-  return { table.unpack(argv, 3) }, channel
+  return {
+    argv = argv,
+    channel = channel,
+    prepare_packages = #argv == 1 and argv[1] == "--prepare-packages",
+  }
+end
+
+-- A TUI session switch starts the config again with the request that asked for it.
+function M.replacement_request_id(frontend, channel)
+  if frontend ~= "tui" then return nil end
+  if not channel then
+    return nil, { code = "private_frontend", message = "The TUI frontend runs only through the nefor program's channel" }
+  end
+  local request_id = os.getenv("NEFOR_PRIVATE_SESSION_REQUEST_ID")
+  if not require("libs.sessions.replay").optional_id(request_id) then
+    return nil, { code = "private_frontend", message = "Invalid wrapper session request ID" }
+  end
+  return request_id
 end
 
 function M.format_error(err)

@@ -37,11 +37,9 @@ if launch_arguments.wants_help(launch_argv) then
   return nefor.engine.exit(0)
 end
 
--- Separate the wrapper's private channel from run options before loading
--- dependencies. Package preparation is a one-shot launch, not a session.
-local argv, private_channel, channel_err = launch_arguments.split_wrapper_channel(launch_argv)
-if channel_err then return stop_startup(channel_err) end
-local prepare_packages = #argv == 1 and argv[1] == "--prepare-packages"
+local launch, launch_err = launch_arguments.unpack(launch_argv)
+if launch_err then return stop_startup(launch_err) end
+local prepare_packages = launch.prepare_packages
 
 -- ============================================================================
 -- Load dependencies
@@ -73,20 +71,11 @@ if packages.prepared then return nefor.engine.exit(0) end
 local runtime, classifier = packages.runtime, packages.classifier
 
 local startup_args = require("libs.startup")
-local startup, parse_err = startup_args.parse(argv)
+local startup, parse_err = startup_args.parse(launch.argv)
 if parse_err then return stop_startup(parse_err) end
--- The TUI runs only through the nefor program. A session switch starts this
--- config again with the request that asked for it.
-local replacement_request_id
-if startup.frontend == "tui" then
-  if not private_channel then
-    return stop_startup { code = "private_frontend", message = "The TUI frontend runs only through the nefor program's channel" }
-  end
-  replacement_request_id = os.getenv("NEFOR_PRIVATE_SESSION_REQUEST_ID")
-  if not require("libs.sessions.replay").optional_id(replacement_request_id) then
-    return stop_startup { code = "private_frontend", message = "Invalid wrapper session request ID" }
-  end
-end
+local private_channel = launch.channel
+local replacement_request_id, wrapper_err = launch_arguments.replacement_request_id(startup.frontend, private_channel)
+if wrapper_err then return stop_startup(wrapper_err) end
 
 -- ============================================================================
 -- Choose what runs
