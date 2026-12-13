@@ -314,9 +314,15 @@ print(json.dumps([os.getsid(0), os.getpgrp(), os.path.basename(sys.argv[0]), sys
         path.chmod(0o700)
     (root / 'tests/tui/test_session_isolation.py').write_text(probe)
     env = dict(os.environ, PATH=f'{root / "bin"}:/usr/bin:/bin')
-    uv = shutil.which('uv')
-    assert uv is not None
-    (root / 'bin/uv').symlink_to(uv)
+    # Keep the real launcher in every recipe, but reuse the interpreter uv
+    # already selected instead of resolving Python again for every leaf.
+    uv = root / 'bin/uv'
+    uv.write_text('''#!/bin/sh
+[ "$1 $2 $3 $4 $5" = "run --offline --no-project --no-python-downloads python" ] || exit 2
+shift 5
+exec "$UV_PYTHON" "$@"
+''')
+    uv.chmod(0o700)
     for mode in ('guard', 'require-isolated'):
         # Model enter.sh's scrubbed environment and nice, not a propagated owner marker.
         result = command(launch('own', '--timeout', '8', '--', *code(
