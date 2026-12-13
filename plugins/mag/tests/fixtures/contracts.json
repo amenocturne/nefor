@@ -1643,9 +1643,7 @@
         "cwd": "string",
         "timeout": "record"
       },
-      "signals": [
-        "kill"
-      ],
+      "signals": [],
       "template": {
         "relocations": {}
       },

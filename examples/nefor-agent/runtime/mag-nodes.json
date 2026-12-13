@@ -2834,9 +2834,7 @@
         }
       ]
     },
-    "signals": [
-      "kill"
-    ],
+    "signals": [],
     "template": {
       "relocations": {}
     }
