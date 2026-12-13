@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 #[path = "agentic_cli_mock_e2e/deadline.rs"]
 mod deadline;
+#[path = "../../executor/tests/agentic_cli_mock_e2e/stock_mag.rs"]
+mod stock_mag;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2067,6 +2069,8 @@ or body.kind == "action.request" or body.kind == "action.result"
 or body.kind == "action.cancel" or body.kind == "mag.run_result"
 or body.kind == "mag.execute" or body.kind == "chat.tool.permission_request"
 or body.kind == "lead-workflow.tool.prepare" or body.kind == "basic-tools.tool.prepare"
+or body.kind == "lead-workflow.tool.invoke" or body.kind == "graph.node.process_exec"
+or body.kind == "graph.node.retry_gate" or body.kind == "graph.node.done"
 or body.kind == "tool.prepared" then
     local f = assert(io.open("boundary-trace.jsonl", "a"))
     f:write(nefor.json.encode({from=env.from,body=body}), "\n"); f:close()
