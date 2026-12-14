@@ -75,7 +75,7 @@ if fixture_checkouts_err then return stop_startup(fixture_checkouts_err) end
 local packages, package_err = dofile(EXAMPLE_ROOT .. "/runtime/bootstrap.lua")(EXAMPLE_ROOT,
   fixture_checkouts, prepare_packages)]])
 after([[local actor          = require("core.actor")]], [[
-local _, composition_err = run_fixture("composition-start")
+local _, composition_err = run_fixture("composition-start", providers)
 if composition_err then return stop_startup(composition_err) end
 ]])
 before([[if prepare_project_skills then]], [[

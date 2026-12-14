@@ -26,9 +26,12 @@ local source, usage_id = 'ledger-witness', 'openrouter/session-total'
 local conversation_id = 'openrouter-ledger'
 local p
 for _, candidate in ipairs(require("config.provider_settings")) do
-  if candidate.name == 'openrouter' then p = candidate end
+  if candidate.options.name == 'openrouter' then
+    assert(candidate.wire.kind == 'openai' and candidate.wire.translator == 'openai-provider')
+    p = candidate.options
+  end
 end
-assert(p and p.kind == 'openai')
+assert(p)
 local manager = require('libs.conversation-manager.runtime')
 local provider = assert(require('libs.compositors.provider').spawn_spec(p.name, {
   '/bin/sh', '-c', [=[

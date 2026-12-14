@@ -1375,30 +1375,11 @@ async fn example_openrouter_settings() -> String {
 return function(phase, value)
   if phase == "package-checkouts" then value.da = {da:?} end
   if phase == "composition-start" then
-    local catalog = require("config.provider-catalog")
-    local resolve = catalog.resolve
-    local wires = {{}}
-    catalog.resolve = function(selection)
-      local providers, err = resolve(selection)
-      if not providers then return nil, err end
-      for _, descriptor in ipairs(providers) do
-        wires[descriptor.options] = descriptor.wire
-      end
-      return providers
-    end
-    local command = require("runtime.provider-command")
-    local openai = command.openai
-    command.openai = function(binary, p)
-      if p.name == "openrouter" then
-        local wire = assert(wires[p])
-        assert(wire.kind == "openai" and wire.translator == "openai-provider")
+    for _, descriptor in ipairs(value) do
+      if descriptor.options.name == "openrouter" then
         local f = assert(io.open({settings:?}, "w"))
-        local observed = {{}}
-        for key, value in pairs(p) do observed[key] = value end
-        observed.kind = wire.kind
-        assert(f:write(nefor.json.encode(observed))); assert(f:close())
+        assert(f:write(nefor.json.encode(descriptor))); assert(f:close())
       end
-      return openai(binary, p)
     end
   elseif phase == "actor-start" then
     nefor.engine.exit(0); error("fixture stopped the config", 0)
