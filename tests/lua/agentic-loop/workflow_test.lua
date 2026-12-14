@@ -2601,7 +2601,7 @@ do
     local cid, run = agentic_loop._internals.state.conversation_id, exec.body.run_id
     assert(store:append({ event_id = "fixture-create", conversation_id = cid, kind = "created", provenance = {} }))
     local deltas, invocations, outputs = {}, {}, {}
-    local params = { provider = "mock", model = "test-model", root_conversation = true }
+    local params = { provider = "mock", model = "test-model", root_conversation = true, tools = { "read" } }
     params.output_type, params.error_type, params.provider_error_type = "answer", "error", "provider-error"
     params.tool_approval_policy = { constructor = "Default" }
     params.compaction_policy = { constructor = "Disabled" }
