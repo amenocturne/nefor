@@ -187,10 +187,16 @@ local function test_event_from_non_ready_plugin_is_errored()
   assert_eq(decoded.body.code, "malformed_envelope", "malformed_envelope code")
 end
 
-local function test_malformed_json_triggers_error()
+local function test_only_nonblank_malformed_json_triggers_error()
   reset()
   _test.set_plugins({ "p" })
-  drive_inbound("p", "{not valid json")
+
+  drive_inbound("p", "")
+  drive_inbound("p", " \t\r\n")
+  assert_eq(#_test.calls(), 0, "blank payloads trigger no replies")
+  assert_eq(#_test.bus_log(), 0, "blank payloads are not published")
+
+  drive_inbound("p", "  {not valid json")
 
   local calls = _test.calls()
   assert_eq(#calls, 1, "one call: error")
@@ -1353,7 +1359,7 @@ local tests = {
   { name = "event_from_ready_plugin_broadcasts_to_others", fn = test_event_from_ready_plugin_broadcasts_to_others },
   { name = "event_from_ready_plugin_excludes_sender", fn = test_event_from_ready_plugin_excludes_sender },
   { name = "event_from_non_ready_plugin_is_errored", fn = test_event_from_non_ready_plugin_is_errored },
-  { name = "malformed_json_triggers_error", fn = test_malformed_json_triggers_error },
+  { name = "only_nonblank_malformed_json_triggers_error", fn = test_only_nonblank_malformed_json_triggers_error },
   { name = "second_ready_from_same_plugin_errors", fn = test_second_ready_from_same_plugin_errors },
   { name = "late_attacher_receives_prior_events_in_order", fn = test_late_attacher_receives_prior_events_in_order },
   { name = "from_plugin_callback_can_transform_kind", fn = test_from_plugin_callback_can_transform_kind },

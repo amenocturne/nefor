@@ -425,11 +425,11 @@ end
 -- messages are handled separately because each can change peer readiness.
 
 -- Decode + classify a single payload. Returns one of:
---   { kind = "drop" }                 -- malformed, error already delivered
+--   { kind = "drop" }                 -- ignored or error already delivered
 --   { kind = "system", body = ... }   -- caller forwards to handle_system
 --   { kind = "event",  env  = ... }   -- caller batches into envs
 local function classify_inbound_payload(source, raw_payload)
-  if type(raw_payload) ~= "string" then
+  if type(raw_payload) ~= "string" or not raw_payload:find("%S") then
     return { kind = "drop" }
   end
 
