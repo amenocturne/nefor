@@ -233,13 +233,7 @@ mod unix {
 
         fn diagnostics(&self) -> String {
             let failure = std::fs::read_to_string(self.marker("failure")).unwrap_or_default();
-            let log = std::fs::read_to_string(self.path().join("data/logs/nefor.log"))
-                .unwrap_or_default();
-            let tail: Vec<_> = log.lines().rev().take(40).collect();
-            format!(
-                "fixture failure: {failure}\nexecutor log tail:\n{}",
-                tail.into_iter().rev().collect::<Vec<_>>().join("\n")
-            )
+            format!("fixture failure: {failure}")
         }
 
         async fn wait_for(&self, name: &str) {
@@ -293,6 +287,7 @@ mod unix {
         let output = timeout(
             TEST_LIMIT,
             case.command("output.lua", false, &argv)
+                .env("RUST_LOG", "off")
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .output(),
@@ -306,6 +301,27 @@ mod unix {
             b"{\"type\":\"event\",\"body\":{\"kind\":\"engine.executor.boot_ready\"}}\n lua\0\xffnative-tail"
         );
         assert_eq!(output.stderr, b"lua diagnostic\r\nnative diagnostic\0");
+        assert!(!case.has("data/logs/nefor.log"));
+
+        let traced = timeout(
+            TEST_LIMIT,
+            case.command("output.lua", false, &argv)
+                .env("RUST_LOG", "nefor::lua=error")
+                .env("NEFOR_LOG_FILE", case.marker("selected.log"))
+                .output(),
+        )
+        .await
+        .expect("traced output fixture did not exit")
+        .unwrap();
+        assert_eq!(traced.status.code(), Some(17), "{traced:?}");
+        assert_eq!(traced.stdout, output.stdout);
+        let stderr = String::from_utf8_lossy(&traced.stderr);
+        assert_eq!(
+            stderr.matches("executor-trace-marker").count(),
+            1,
+            "{stderr}"
+        );
+        assert!(!case.has("selected.log"));
         assert!(!case.has("data/logs/nefor.log"));
     }
 
