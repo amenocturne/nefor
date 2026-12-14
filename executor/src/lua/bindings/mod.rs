@@ -25,9 +25,9 @@ use crate::events::{EventBus, EventName, EventPayload, SubscriptionId};
 
 /// Install `nefor.events.{on, off, emit}` onto `nefor_tbl`.
 ///
-/// The bus this wires into is engine-internal — lifecycle events like
+/// The bus this wires into is executor-local — lifecycle events like
 /// `startup` / `shutdown` / `tick`. Plugins observing the NCP bus never see
-/// these; they're for in-engine composition (e.g. a Lua snippet in init.lua
+/// these; they're for Lua composition (e.g. a Lua snippet in init.lua
 /// that wants to react to engine shutdown).
 ///
 /// ## Payload conversion

@@ -15,9 +15,9 @@
 //! handler itself, which can re-inspect `body.from`, sub-fields of `body`,
 //! or compose with other handlers.
 //!
-//! Handlers run in the engine's Lua VM (single-threaded), in the same
+//! Handlers run in the executor's Lua VM (single-threaded), in the same
 //! call site as `step`. Errors raised inside a handler are logged and
-//! swallowed so a faulty handler can't take down the engine loop or
+//! swallowed so a faulty handler can't take down the executor loop or
 //! starve subsequent handlers.
 
 use std::sync::{Arc, Mutex};
@@ -78,7 +78,7 @@ impl KindPattern {
 }
 
 /// Shared subscription registry. Wrapped in an `Arc<Mutex<...>>` so the
-/// `nefor.bus.on_event` binding (which writes) and the broker's
+/// `nefor.bus.on_event` binding (which writes) and the executor's
 /// post-step dispatch (which reads) can share it without ownership
 /// gymnastics.
 #[derive(Debug, Default)]

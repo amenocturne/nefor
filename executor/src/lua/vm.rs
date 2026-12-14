@@ -76,7 +76,7 @@ pub struct LuaHost {
     subscriptions: SharedSubscriptions,
     /// Yield between deferred callbacks without moving the VM off its owner thread.
     cooperative_tasks: bindings::CooperativeTasks,
-    /// Broker-owned receiver for callbacks produced by detached runtime tasks.
+    /// Executor-owned receiver for callbacks produced by detached runtime tasks.
     runtime_callbacks: Option<bindings::process::RuntimeCallbackReceiver>,
     runtime_processes: bindings::process::RuntimeProcessRegistry,
 }
@@ -87,7 +87,7 @@ impl LuaHost {
     /// Installs `nefor.engine`, `nefor.events`, `nefor.bus`,
     /// `nefor.log`, `nefor.process`, `nefor.plugins`. The shared plugin
     /// registry is written to by `nefor.plugins.spawn` calls during
-    /// `init.lua` and drained by the engine after load. `engine_ops`
+    /// `init.lua` and drained by the executor after load. `engine_ops`
     /// provides the routing sink used by `nefor.engine.send`.
     pub fn new(
         bus: Arc<EventBus>,
@@ -227,8 +227,8 @@ impl LuaHost {
     /// stash it in the Lua registry for repeat invocation.
     ///
     /// Returns [`LuaError::DispatchMissing`] when no such global exists or
-    /// the global is not a function — both are fatal because the engine
-    /// runs dispatch on every inbound envelope and can't proceed without
+    /// the global is not a function — both are fatal because the executor
+    /// runs dispatch on new log entries and can't proceed without
     /// it.
     pub fn cache_dispatch(&mut self) -> Result<(), LuaError> {
         let globals = self.lua.globals();
@@ -244,9 +244,8 @@ impl LuaHost {
         if let Ok(mlua::Value::Function(f)) = globals.get::<mlua::Value>("invoke_from_plugin") {
             self.invoke_from_plugin = Some(self.lua.create_registry_value(f)?);
         }
-        // Optional: cache `invoke_from_plugin_batch` for the broker's
-        // batched dispatch path. Production `examples/nefor-agent/ncp.lua` exposes it;
-        // if missing, the broker falls back to N per-payload calls on
+        // If the composition omits the batch hook, the executor falls
+        // back to individual calls on
         // `invoke_from_plugin`.
         if let Ok(mlua::Value::Function(f)) = globals.get::<mlua::Value>("invoke_from_plugin_batch")
         {
@@ -291,7 +290,7 @@ impl LuaHost {
 
     /// Invoke the global `invoke_from_plugin(source, payload)` Lua hook.
     ///
-    /// Called by the broker for each inbound plugin line (post-callback
+    /// Called by the executor for each inbound plugin line (post-callback
     /// refactor). The Lua side is responsible for:
     /// - decoding the payload + handling NCP-level system messages (ready
     ///   handshake, etc.) — these don't go through wrapper callbacks;
@@ -318,7 +317,7 @@ impl LuaHost {
 
     /// Invoke the global `invoke_from_plugin_batch(source, payloads)` Lua
     /// hook. `payloads` is a list of raw inbound lines from one peer
-    /// already drained from the broker's inbound channel within a single
+    /// already drained from the incoming observation stream within a single
     /// dispatch tick; the Lua side decodes each, classifies system vs
     /// event, and fires the wrapper's `from_plugin(envs)` callback ONCE
     /// with all event envelopes.
@@ -786,7 +785,7 @@ mod tests {
         h.exec_str("init.lua", "function dispatch() error(\"boom\") end")
             .unwrap();
         h.cache_dispatch().expect("cache ok");
-        // Should return Ok despite the Lua error — the engine loop must
+        // Should return Ok despite the Lua error — the executor loop must
         // continue running on handler failure.
         let res = h.invoke_dispatch(&[]);
         assert!(res.is_ok(), "dispatch error must not be fatal; got {res:?}");

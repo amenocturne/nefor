@@ -30,7 +30,7 @@
 //! and special files are rejected. `is_regular_file` uses the same file kind.
 //!
 //! The TUI plugin's `plugins/nefor-tui/src/fs.rs` exposes a similarly-
-//! named binding scoped to its own Lua VM. Engine-side actors
+//! named binding scoped to its own Lua VM. Config actors
 //! (read-only-tools, etc.) need their own copy here.
 
 use std::ffi::{CString, OsStr};
@@ -424,7 +424,7 @@ pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Resu
                     }
                 };
                 // fs::metadata follows symlinks so a symlink-to-dir
-                // reports is_dir=true, matching the engine's existing
+                // reports is_dir=true, matching the executor's existing
                 // nefor.fs.is_dir convention.
                 let metadata = fs::metadata(entry.path()).ok();
                 let rec = lua.create_table()?;

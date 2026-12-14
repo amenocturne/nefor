@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use mlua::{Lua, Value};
 
 /// Resolve `<repo-root>/examples/nefor-agent/`. `CARGO_MANIFEST_DIR` points at the
-/// engine crate (`engine/`), so we walk up one level.
+/// executor crate (`executor/`), so we walk up one level.
 fn example_dir() -> PathBuf {
     repo_root().join("examples/nefor-agent")
 }
@@ -229,7 +229,7 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
     test_tbl.set("calls_clear", clear_fn)?;
 
     // _test.bus_log() — return the synthesized bus log as an array of
-    // log-entry tables matching the shape the broker passes to dispatch:
+    // log-entry tables matching the shape the executor passes to dispatch:
     //   { ts, origin, target, payload }
     let s_log = std::sync::Arc::clone(&shared);
     let bus_log_fn = lua.create_function(move |lua, _: ()| {
@@ -302,7 +302,7 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
           package.path,
         }}, ";")
         -- example agent Lua code resolves sibling files relative to
-        -- NEFOR_CONFIG_DIR; tests must set it for parity with engine
+        -- NEFOR_CONFIG_DIR; tests must set it for parity with executor
         -- startup.
         NEFOR_CONFIG_DIR = "{example}"
         "#,
