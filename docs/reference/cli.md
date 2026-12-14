@@ -13,7 +13,7 @@ nefor [GLOBAL_OPTIONS] run [CONFIG_ARG ...]
 | --- | --- |
 | `--config <DIR>` | Configuration directory containing `init.lua`. |
 | `--data-dir <DIR>` | Writable runtime data root. |
-| `--log-file <PATH>` | File for engine stderr in TUI mode. |
+| `--log-file <PATH>` | Executor log file in both modes; also captures engine stderr in TUI mode. |
 | `-h`, `--help` | Wrapper help. |
 | `-V`, `--version` | Build version. |
 
@@ -70,7 +70,7 @@ Data:
 2. `NEFOR_DATA_DIR`
 3. `$XDG_DATA_HOME/nefor`, otherwise `~/.local/share/nefor`
 
-The engine logs to stderr. Headless runs inherit stderr. For a terminal UI, the wrapper opens any selected file for append. Precedence:
+The engine always logs to stderr. The wrapper leaves that stream alone in headless mode and redirects it to the selected log in TUI mode. The Lua executor selects its own log in both modes, so `nefor.log` calls can still write to a file in headless runs. Both use the same precedence:
 
 1. non-empty `NEFOR_LOG_STDERR` selects stderr;
 2. `--log-file` selects that exact path;

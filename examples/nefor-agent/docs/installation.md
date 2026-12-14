@@ -128,7 +128,7 @@ nefor --config /path/to/config --data-dir /path/to/data \
 | Writable runtime data        | `--data-dir`, then `NEFOR_DATA_DIR`                                         | `$XDG_DATA_HOME/nefor`, or `~/.local/share/nefor` |
 | Sessions                     | `NEFOR_SESSIONS_DIR`                                                        | `<data-dir>/sessions`                             |
 | Plugin binaries              | Example agent executable helper                   | see [Distribution paths](distribution.md)    |
-| TUI log file           | non-empty `NEFOR_LOG_STDERR`; otherwise `--log-file`, then `NEFOR_LOG_FILE` | `<data-dir>/logs/nefor.log`                       |
+| Executor log and TUI engine stderr           | non-empty `NEFOR_LOG_STDERR`; otherwise `--log-file`, then `NEFOR_LOG_FILE` | `<data-dir>/logs/nefor.log`                       |
 
 `NEFOR_LOG_STDERR` takes precedence over every file choice. Explicit file paths are used as selected, including relative paths; the wrapper creates their parent directories and does not relocate them under the data directory.
 
@@ -139,7 +139,7 @@ After checking `nefor.engine.release_version`, the example loads
 `package-loader/load.lua` from that checkout without cloning Nefor.
 Leave `NEFOR_DEV_DIR` unset to use the installed distribution’s pin.
 
-Headless runs inherit stderr, regardless of the file settings.
+In headless mode the engine inherits stderr. The executor still uses the log settings for `nefor.log` calls.
 Provider data, including ChatGPT OAuth state when that provider is used, belongs
 under the resolved data directory.
 
