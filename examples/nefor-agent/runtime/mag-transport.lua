@@ -43,7 +43,8 @@ return function(command, opts)
 
   local forward = private.mag_egress {
     transport = opts.private_tool_transport, error_kind = nefor.engine.error_kind,
-    ordinary = mag.to_plugin, deliver = nefor.engine.deliver,
+    ordinary = mag.to_plugin,
+    deliver = function(...) return nefor.engine.deliver(...) end,
   }
   -- NCP gives a late-starting process the live prefix at ready, then the
   -- tail. Keep both on one cursor, including private replies at their markers.

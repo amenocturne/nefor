@@ -2116,8 +2116,6 @@ fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
     value.agentic_loop.on_tool_end(function(id, output, failed, turn_id)
       if started_reads[id] then observe_read("end", id, turn_id, output, failed) end
     end)
-  elseif phase == "composition-start" then
-    -- MAG captures deliver when the transport is constructed, before session opening.
     local deliver = nefor.engine.deliver
     nefor.engine.deliver = function(target, payload, ...)
       local ok, decoded = pcall(nefor.json.decode, payload)
