@@ -296,11 +296,12 @@ string, never a fabricated exit code.
 
 ## Example agent packages
 
-The example agent compares the engine's full build commit with the exact nefor pin
-stamped into the installed config, or with the checkout's HEAD when
-`init.lua` installs nefor from a local checkout (`NEFOR_DEV_DIR`).
-An unstamped engine or a commit mismatch stops startup before cloning.
-It then clones the pinned Git loader if missing and loads one nefor package
+The example checks `nefor.engine.release_version` against its declared
+release before loading packages. It does not compare the package pin with
+checkout HEAD. The executor checks the wrapper’s private launch revision
+separately. With `NEFOR_DEV_DIR` set, the example loads the local checkout.
+Otherwise it uses the installed config’s pin.
+In the pinned case it clones the Git loader if missing and loads one nefor package
 (Lua, plugin executables and MAG) plus `da`. Builds are declared in the example agent's
 `config/packages.lua`. Nothing updates on startup and no lockfile is written.
 `nefor run --prepare-packages` uses the same path but exits before actors start.

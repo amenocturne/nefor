@@ -1,7 +1,7 @@
 # Git package loader (unpublished)
 
 The example agent bootstraps this loader from an exact nefor repository commit.
-It checks the package commit against the engine before doing any installation.
+The example checks the declared release version, not the package commit.
 The loader has no engine version policy or native Lua dependencies.
 
 The caller chooses an absolute install root and supplies an ordered list of

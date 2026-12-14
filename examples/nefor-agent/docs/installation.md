@@ -135,8 +135,9 @@ nefor --config /path/to/config --data-dir /path/to/data \
 `NEFOR_DEV_DIR` is read at the top of the example's `init.lua`: it names a
 nefor checkout to install nefor from instead of the pinned commit, which is
 how `just run-example` develops against this repository. Other packages stay pinned.
-Once the engine commit matches checkout HEAD, the example agent loads
-`package-loader/load.lua` from that checkout without cloning Nefor. Leave `NEFOR_DEV_DIR` unset to use the installed distribution's pin. The wrapper selects the same runtime for the TUI.
+After checking `nefor.engine.release_version`, the example loads
+`package-loader/load.lua` from that checkout without cloning Nefor.
+Leave `NEFOR_DEV_DIR` unset to use the installed distribution’s pin.
 
 Headless runs inherit stderr, regardless of the file settings.
 Provider data, including ChatGPT OAuth state when that provider is used, belongs
