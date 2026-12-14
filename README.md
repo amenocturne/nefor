@@ -5,8 +5,8 @@
 Small core. User-owned config. Replaceable everything else.
 
 Think Neovim as a runtime: a programmable core, process plugins, and a Lua
-config you own. The engine spawns processes, routes lines, hosts Lua, and stamps
-identity. Your `init.lua` decides what exists, how it talks, what gets
+config you own. The engine runs processes and carries lines. The executor
+hosts Lua. Your `init.lua` decides what exists, how it talks, what gets
 persisted, and which interface sits on top.
 
 Nefor does not require LLMs. Models, scripts, tools, agents, orchestrators, and
@@ -131,12 +131,12 @@ wiring.
 
 ## Architecture
 
-The engine spawns processes and routes lines through Lua. Everything else is
-composition.
+The executor runs your composition as the engine’s initial command.
 
 | Layer                                                          | What it owns                                                                                                                                                                                 |
 | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Engine / bus**                                               | Executes plugin commands registered by Lua, routes lines, hosts Lua, stamps identity/time, and reports typed process termination. It owns no sessions, plugin discovery, or shutdown policy. |
+| **Engine / bus** | Runs commands, bridges process lines and keeps an ordered in-memory log. |
+| **Lua executor** (`executor/`) | Hosts Lua, exposes `nefor.*` and calls the composition’s hooks. |
 | **Plugins** (`plugins/`)                                       | Self-contained work over stdio. Each plugin owns one scoped task.                                                                                                                            |
 | **Lua config / example** (`init.lua`, `examples/nefor-agent/`) | Dispatch hooks, actor spawning, policies, persistence, provider/tool wiring, and interfaces.                                                                                                 |
 | **Interfaces**                                                 | User surfaces composed over the same bus. The example uses `nefor-tui`; you can wire another.                                                                                                |

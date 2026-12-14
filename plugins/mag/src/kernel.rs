@@ -322,7 +322,7 @@ fn install_mag_validation(lua: &Lua, nefor: &Table) -> mlua::Result<()> {
 }
 
 /// `nefor.json.{encode, decode}` over serde_json (mlua serialize bridge).
-/// Mirrors the engine's `nefor::lua::bindings::install_json`.
+/// Mirrors the Lua executor’s JSON bindings.
 fn install_json(lua: &Lua, nefor_tbl: &Table) -> Result<(), MagError> {
     let json = lua.create_table()?;
 
@@ -379,7 +379,7 @@ fn install_json(lua: &Lua, nefor_tbl: &Table) -> Result<(), MagError> {
 /// `nefor.fs.*` — the subset the kernel's work needs: `data_root`,
 /// `mkdir_p`, `read`, `write_file`,
 /// `write_file_atomic`, `exists`.
-/// Matches the engine filesystem conventions: reads return bytes or nil and an
+/// Matches the executor filesystem conventions: reads return bytes or nil and an
 /// error string; mutations return status tables (`{ ok, error }`).
 fn install_fs(lua: &Lua, nefor_tbl: &Table, data_root: String) -> Result<(), MagError> {
     let fs_tbl = lua.create_table()?;

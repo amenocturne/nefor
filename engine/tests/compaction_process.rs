@@ -1,4 +1,4 @@
-//! Real engine VM (manager/compositor/gate), production MAG process and opaque native mock.
+//! Real executor VM (manager/compositor/gate), production MAG process and opaque native mock.
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::process::CommandExt;

@@ -266,7 +266,7 @@ Bash-tool test: a plugin should feel like a self-contained utility you could run
 
 ## Lua module hosting
 
-The engine permits ordinary Lua 5.4 native module loading through `require`
+The executor permits ordinary Lua 5.4 native module loading through `require`
 and `package.loadlib`, with the ordinary Lua standard libraries available.
 Configuration and loaded native modules belong to the same trusted local system.
 The composition owns `package.path`, `package.cpath`, dependency declarations,
@@ -651,7 +651,7 @@ packages with git and their build steps (stopping startup with their output on
 failure), then selects refusal. Package preparation (`--prepare-packages`)
 exits before the opt-in.
 
-### Asynchronous engine callbacks
+### Asynchronous executor callbacks
 
 The engine owns the one ordered in-memory bus. The executor reads it from a
 position, so a late reader catches up through the same read as new appends.

@@ -4,7 +4,7 @@ Nefor is a hyperextensible runtime for composing tools, plugins, and interfaces 
 
 **Small core. User-owned config. Replaceable everything else.**
 
-Think Neovim as a runtime: a programmable core, process plugins, and a Lua config you own. The engine spawns processes, routes lines, hosts Lua, and stamps identity. Your `init.lua` decides what exists, how it talks, what gets persisted, and which interface sits on top.
+Think Neovim as a runtime: a programmable core, process plugins, and a Lua config you own. The engine runs processes, carries lines and keeps an ordered log. The executor hosts Lua. Your `init.lua` decides what exists, how it talks, what gets persisted, and which interface sits on top.
 
 Nefor does not require LLMs. Models, scripts, tools, agents, orchestrators, and plain interfaces are composable units when wired in. The bundled example agent is one distribution, not the product boundary.
 

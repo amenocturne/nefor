@@ -1,8 +1,8 @@
 # Nefor documentation
 
-Nefor is a runtime for arbitrary Lua-owned compositions. The engine is a pure
-string bus: it spawns processes, hosts Lua, routes lines through the configured
-dispatch hook, and stamps transport identity. Protocols, persistence, agents,
+Nefor is a runtime for arbitrary Lua-owned compositions. The engine runs
+processes, carries lines and keeps an ordered log. The executor hosts Lua
+and invokes the configured dispatch hook. Protocols, persistence, agents,
 interfaces, providers, and tools are composition or plugin concerns.
 
 ## Runtime

@@ -21,7 +21,7 @@ Four sections:
 
 nefor has four practical layers:
 
-1. **Engine / bus** — least opinion. Spawns processes, bridges stdio, hosts Lua, and routes raw lines through the Lua dispatch hook. It owns no workflows and no sessions.
+1. **Engine / bus** — least opinion. Runs commands, bridges stdio and keeps an ordered in-memory log. The executor hosts Lua and calls the dispatch hook.
 2. **Plugins** — isolated capability processes. Providers, tools, interfaces, registries, and MAG run outside the engine and communicate through lines.
 3. **Lua composition and libraries** — bus-aware policy and wiring. NCP semantics, sessions, approval policy, provider/tool adaptation, actor spawning, UI reducers, and example defaults live here.
 4. **MAG programs/kernel** — graph execution used by the example agent lead workflow. MAG is a shipped capability, not the only place workflow logic exists.
@@ -61,7 +61,7 @@ Every piece of state that carries meaning — errors, kinds, reasons, codes, mod
 The engine binary has two relevant subsystems:
 
 - **Runner** — starts the exact command registered by Lua with direct `Command::new(binary).args(...)`, bridges stdio, and detects exit. It does not discover binaries or installation layouts, invoke a shell, set per-plugin cwd, or parse NCP.
-- **Broker** — receives raw plugin lines, appends Lua-published emissions to an in-memory log, drains that log through Lua dispatch, and writes direct deliveries to plugin stdin. It does not own NCP envelope parsing, session jsonl, ready timeouts, or shutdown system messages.
+- **Broker** — reports process output to the client, appends published strings and writes direct deliveries to process stdin. The executor reads the log and calls Lua dispatch.
 
 Lua's NCP framework owns ready/ready_ok, event classification, default routing, replay-on-attach, and direct error replies.
 
@@ -82,7 +82,7 @@ These principles shape the current Lua-owned NCP/string-bus behavior. The behavi
 
 ### Minimal engine
 
-The Rust engine understands process spawning, raw line movement, Lua dispatch, direct delivery, and in-memory log bookkeeping. It does not parse plugin event bodies or enforce plugin sub-protocols.
+The Rust engine understands process spawning, raw line movement, direct delivery, and in-memory log bookkeeping. It does not parse plugin event bodies or enforce plugin sub-protocols.
 
 When adding functionality: first ask can Lua or a plugin do this? If yes, keep it out of the engine.
 
