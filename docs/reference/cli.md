@@ -15,7 +15,7 @@ nefor [GLOBAL_OPTIONS] plugin <NAME> [PLUGIN_ARG ...]
 | --- | --- |
 | `--config <DIR>` | Configuration directory containing `init.lua`. |
 | `--data-dir <DIR>` | Writable runtime data root. |
-| `--log-file <PATH>` | Exact aggregate log file path. |
+| `--log-file <PATH>` | File for engine stderr in TUI mode. |
 | `-h`, `--help` | Engine help. |
 | `-V`, `--version` | Build version. |
 
@@ -72,7 +72,7 @@ Data:
 2. `NEFOR_DATA_DIR`
 3. `$XDG_DATA_HOME/nefor`, otherwise `~/.local/share/nefor`
 
-The engine logs to stderr. Headless runs inherit stderr. For a terminal UI, the wrapper chooses where engine stderr goes:
+The engine logs to stderr. Headless runs inherit stderr. For a terminal UI, the wrapper opens any selected file for append. Precedence:
 
 1. non-empty `NEFOR_LOG_STDERR` selects stderr;
 2. `--log-file` selects that exact path;

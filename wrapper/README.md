@@ -14,10 +14,10 @@ It reads `--config`, `--data-dir` and `--log-file` (before `run`), resolves them
 after `run` to the config unchanged. The engine runs its arguments as one
 command and does not interpret them. The CLI frontend (`--frontend cli`) and
 `--prepare-packages` run one engine without a terminal; the engine's stdout and
-stderr are inherited and its exit status is the result. Every other launch
-starts `nefor-tui` on the private channel. The wrapper passes the `NEFOR_DEV_DIR`
-checkout to both the TUI and the engine, or uses the pinned install path when it
-is unset. In a Cargo target directory the same layout holds, so tests run
+starts `nefor-tui` on the private channel when the config connects. For TUI
+runs the wrapper appends engine stderr to the selected log file unless
+`NEFOR_LOG_STDERR` is nonempty. See the [CLI reference](../docs/reference/cli.md).
+In a Cargo target directory the same layout holds, so tests run
 `target/debug/nefor`.
 
 The engine runs in its own process group, so a terminal Ctrl-C reaches only the

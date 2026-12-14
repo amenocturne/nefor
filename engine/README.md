@@ -20,4 +20,7 @@ A failed spawn returns an error to the caller. For a running process,
 the engine drains stdout before reporting exit. An ordinary process exit
 does not stop the engine. An explicit `Exit` or termination of the initial
 command does.
-whether to save them. The engine writes diagnostics to stderr.
+
+The engine writes diagnostics to stderr. Processes share that destination
+without labels, filtering or reformatting. The wrapper normally appends
+engine stderr to a file for the TUI and leaves it on stderr for headless runs.
