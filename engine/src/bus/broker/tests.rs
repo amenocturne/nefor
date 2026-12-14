@@ -1,4 +1,8 @@
 use super::*;
+use tokio::{
+    io,
+    time::{timeout, Duration},
+};
 
 #[tokio::test]
 async fn process_lines_round_trip_beyond_sixteen_mib() {

@@ -70,3 +70,7 @@ path = "tests/engine_kill_cleanup_test.rs"
 [[test]]
 name = "capability_tools_test"
 path = "tests/capability_tools_test.rs"
+
+[[test]]
+name = "bus"
+path = "tests/bus.rs"
