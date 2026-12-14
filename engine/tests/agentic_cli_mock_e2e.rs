@@ -3067,6 +3067,61 @@ fn literal_help_prompt_runs_a_headless_turn() {
 }
 
 #[test]
+fn instruction_startup_catches_up_on_an_already_logged_git_hello() {
+    if deadline::supervise() {
+        return;
+    }
+    let dir = isolated_example("git-hello-catch-up-");
+    add_fixture_layer(
+        &dir,
+        "late-git-listener",
+        r#"
+local function record(step)
+  local trace = assert(io.open("git-startup.trace", "a"))
+  trace:write(step, "\n")
+  trace:close()
+end
+return function(phase, value)
+  if phase == "actor-start" then
+    local startup = require("frontend.instruction_startup")
+    local new = startup.new
+    startup.new = function(opts)
+      local readiness = new(opts)
+      local listen = readiness.listen
+      readiness.listen = function()
+        -- Register the real listener from inside delivery of the process hello.
+        nefor.bus.on_event(opts.peer .. ".hello", function()
+          record("hello")
+          listen()
+        end)
+      end
+      local opened
+      local then_activate = readiness.then_activate
+      readiness.then_activate = function(open, discard)
+        then_activate(function()
+          opened = true
+          record("open")
+          open()
+        end, discard)
+      end
+      nefor.bus.on_event("action.request", function(entry)
+        local event = require("core.event").decode(entry)
+        if not opened and event.body.operation == "git_worktree_root" then record("lookup") end
+      end)
+      return readiness
+    end
+  end
+  return value
+end
+"#,
+    );
+    let output = run(&dir, &["--frontend", "cli", "--prompt", "hello"]);
+    assert_eq!(success(&output).trim(), "hello");
+    let trace = fs::read_to_string(dir.join("git-startup.trace")).unwrap();
+    assert_eq!(trace, "hello\nlookup\nopen\n");
+}
+
+#[test]
 fn resume_reader_fault_closes_cli_and_reader_without_submission() {
     if deadline::supervise() {
         return;

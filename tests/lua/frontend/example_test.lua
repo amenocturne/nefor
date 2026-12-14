@@ -106,7 +106,7 @@ do
 
   local prepared, opened, resolve_reply = 0, 0, nil
   local resolve = function() end
-  local readiness = startup.install {
+  local readiness = startup.new {
     peer = peer,
     resolve = resolve,
     prepare = function(resolver, reply)
@@ -116,6 +116,7 @@ do
     end,
     failed = error,
   }
+  readiness.listen()
   nefor.bus.on_event = on_event
   readiness.then_activate(function() opened = opened + 1 end, function() error('unexpected startup discard') end)
 
@@ -134,6 +135,23 @@ do
   resolve_reply(true)
   deliver_hello(peer, nil, false)
   assert(prepared == 1 and opened == 1, 'successful preparation must activate exactly once')
+
+  nefor.bus.on_event = function(kind, handler)
+    assert(kind == hello.kind)
+    handler(row(hello, peer), true)
+  end
+  local early = startup.new {
+    peer = peer,
+    prepare = function(_, reply) reply(true) end,
+    failed = error,
+  }
+  early.listen()
+  nefor.bus.on_event = on_event
+  assert(not early.timeout(), 'synchronous preparation already completed')
+  local function activate() opened = opened + 1 end
+  early.then_activate(activate)
+  early.then_activate(activate)
+  assert(opened == 2, 'an early reply must open the staged session exactly once')
 end
 local function event(body, from, flags) fold(row(body, from, flags)) end
 local function input(frame)

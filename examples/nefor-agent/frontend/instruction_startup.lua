@@ -1,13 +1,14 @@
+-- Open the journal once both the Git scope and the staged session are ready.
 local event = require("core.event")
 local replay = require("libs.sessions.replay")
 
 local M = {}
 
-function M.install(opts)
+function M.new(opts)
   local state = "waiting for live " .. opts.peer .. ".hello"
   local hello = opts.peer .. ".hello"
   local reply = "waiting for the Git worktree root reply"
-  local activate, discard, cancel
+  local activate, discard, cancel, pending
 
   local function finish(failure)
     if not state then return end
@@ -15,10 +16,13 @@ function M.install(opts)
     if cancel then cancel() end
     local open, abort = activate, discard
     activate, discard = nil, nil
+    if not open then
+      pending = failure and "discard" or "open"
+    end
     if failure then
       if abort then abort() end
       opts.failed("Instruction scope startup failed: " .. failure)
-    else
+    elseif open then
       open()
     end
   end
@@ -36,7 +40,7 @@ function M.install(opts)
   end
   -- A hello announces readiness for this launch even if it preceded attachment.
   -- Imported rows cannot establish readiness for the current process.
-  nefor.bus.on_event(hello, function(entry)
+  local function receive(entry)
     if not state or state == reply or not replay.original_broadcast_step(entry) then return end
     local msg = event.decode(entry)
     if msg and msg.kind == hello and msg.decoded.from == opts.peer and msg.decoded.type == "event" then
@@ -45,10 +49,19 @@ function M.install(opts)
         if ok then finish() else finish(err.message) end
       end)
     end
-  end)
+  end
   return {
+    listen = function() nefor.bus.on_event(hello, receive) end,
     timeout = timeout,
-    then_activate = function(open, abort) activate, discard = open, abort end,
+    then_activate = function(open, abort)
+      if state then
+        activate, discard = open, abort
+      else
+        local action = pending
+        pending = nil
+        if action == "open" then open() elseif action == "discard" and abort then abort() end
+      end
+    end,
     on_process_observation = function(observation)
       if not state or observation.peer ~= opts.peer then return end
       local detail = observation.reason or observation.outcome

@@ -491,9 +491,9 @@ require("runtime.executor-hooks")(ncp, {
   cli_process_exit = function() return opening and opening.cli_process_exit end,
 })
 
--- Listen for live Git readiness before starting the process that announces it.
+-- Wire process loss and the frontend deadline before launching Git.
 if prepare_project_skills then
-  instructions = require("frontend.instruction_startup").install {
+  instructions = require("frontend.instruction_startup").new {
     peer = git_worktree_tools.name, prepare = prepare_project_skills,
     resolve = gate_spec.resolve_instruction_scope,
     timeout_ms = tui_channel and settings.startup_timeout_ms or nil,
@@ -530,6 +530,10 @@ end
 -- Graphs depend on shared types, not on a particular plugin's wire format.
 require("libs.generic-provider").declare()
 require("libs.generic-tool").declare()
+
+-- Catching up on an earlier Git hello can immediately ask Actions for the
+-- root. Both Actions and the gate's Git result reader must already be attached.
+if instructions then instructions.listen() end
 
 -- Stage saved history without opening the journal for writes yet.
 local journal = require("runtime.session-opening").stage {
