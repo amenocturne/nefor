@@ -528,9 +528,6 @@ fn process_outcome_body(outcome: ExitOutcome) -> serde_json::Value {
         ExitOutcome::ExitCode(code) => serde_json::json!({ "kind": "exit_code", "code": code }),
         ExitOutcome::Signal(signal) => serde_json::json!({ "kind": "signal", "signal": signal }),
         ExitOutcome::Crash => serde_json::json!({ "kind": "crash" }),
-        ExitOutcome::SpawnFailure { reason } => {
-            serde_json::json!({ "kind": "spawn_failure", "reason": reason })
-        }
         ExitOutcome::Unknown { reason } => {
             serde_json::json!({ "kind": "unknown", "reason": reason })
         }

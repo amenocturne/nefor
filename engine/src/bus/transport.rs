@@ -34,8 +34,6 @@ pub enum ExitOutcome {
     Signal(i32),
     /// Process ended unsuccessfully but the platform exposed neither code nor signal.
     Crash,
-    /// The process could not be spawned.
-    SpawnFailure { reason: String },
     /// The engine could not observe the process outcome.
     Unknown { reason: String },
 }
