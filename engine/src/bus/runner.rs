@@ -58,16 +58,10 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
             .stderr(Stdio::inherit());
     }
     cmd.process_group(0);
-    let mut foreground_terminal =
+    let foreground_terminal =
         configure_terminal_foreground(&mut cmd, spec.terminal, &spec.name).map_err(spawn_error)?;
 
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(source) => {
-            restore_terminal_foreground(&mut foreground_terminal, &spec.name);
-            return Err(spawn_error(source));
-        }
-    };
+    let mut child = cmd.spawn().map_err(spawn_error)?;
 
     let stdio =
         |child: &mut tokio::process::Child| -> Result<(BoxedReader, BoxedWriter), BrokerError> {
@@ -89,10 +83,9 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
         None => stdio(&mut child)?,
     };
 
-    let process_name = spec.name.clone();
     let exit = Box::pin(async move {
         let waited = child.wait().await;
-        restore_terminal_foreground(&mut foreground_terminal, &process_name);
+        drop(foreground_terminal);
         match waited {
             Ok(status) if status.success() => ExitOutcome::CleanExit,
             Ok(status) => exit_outcome(status),
@@ -113,22 +106,11 @@ struct ForegroundTerminal {
     tty: std::fs::File,
     previous_group: libc::pid_t,
     process_name: nefor_protocol::bus::ProcessName,
-    restoration_attempted: bool,
-}
-
-impl ForegroundTerminal {
-    fn restore(&mut self) -> std::io::Result<()> {
-        self.restoration_attempted = true;
-        set_terminal_foreground(self.tty.as_raw_fd(), self.previous_group)
-    }
 }
 
 impl Drop for ForegroundTerminal {
     fn drop(&mut self) {
-        if self.restoration_attempted {
-            return;
-        }
-        if let Err(error) = self.restore() {
+        if let Err(error) = set_terminal_foreground(self.tty.as_raw_fd(), self.previous_group) {
             tracing::error!(
                 process = %self.process_name,
                 %error,
@@ -164,25 +146,7 @@ fn configure_terminal_foreground(
         tty,
         previous_group,
         process_name: process_name.clone(),
-        restoration_attempted: false,
     }))
-}
-
-fn restore_terminal_foreground(
-    terminal: &mut Option<ForegroundTerminal>,
-    process_name: &nefor_protocol::bus::ProcessName,
-) {
-    let Some(mut terminal) = terminal.take() else {
-        return;
-    };
-    if let Err(error) = terminal.restore() {
-        tracing::error!(
-            process = %process_name,
-            %error,
-            previous_group = terminal.previous_group,
-            "failed to restore foreground terminal authority"
-        );
-    }
 }
 
 fn set_terminal_foreground(fd: std::os::fd::RawFd, group: libc::pid_t) -> std::io::Result<()> {

@@ -80,7 +80,7 @@ fn run_terminal_process_case(case: &str) {
         assert_eq!(
             unsafe { libc::tcgetpgrp(master.as_raw_fd()) },
             process_group,
-            "process process group never received foreground authority ({case})"
+            "process group never received foreground authority ({case})"
         );
         File::create(&release_path).expect("release process/helper");
     }
