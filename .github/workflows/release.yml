@@ -107,7 +107,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          just package "${{ matrix.target }}" "$PWD/release-output" "$GITHUB_SHA"
+          just build package "${{ matrix.target }}" "$PWD/release-output" "$GITHUB_SHA"
           DIST=release-output/nefor-${{ matrix.target }}
           SHA256=$(awk '{print $1}' "$DIST.tar.gz.sha256")
           VERSION="$("$DIST/bin/nefor" --version | awk '{print $2}')"
@@ -276,7 +276,7 @@ jobs:
           src = re.sub(
               r'\n  def caveats\n.*?\n  end\n',
               '\n  def caveats\n    <<~EOS\n'
-              '      From a Nefor checkout, run `just install latest` to install a matching example.\n'
+              '      From a Nefor checkout, run `just install all latest` to install a matching example.\n'
               '    EOS\n  end\n',
               src,
               count=1,
@@ -324,7 +324,7 @@ jobs:
                   '        #{opt_bin}/nefor\n'
                   '\n'
                   '      To scaffold a config for this version, from a Nefor checkout run:\n'
-                  '        just install-example safe "#{opt_bin}/nefor" "#{share}/nefor/examples/nefor-agent"\n'
+                  '        just install example safe "#{opt_bin}/nefor" "#{share}/nefor/examples/nefor-agent"\n'
                   '    EOS\n'
                   '  end\n'
               ),

@@ -186,6 +186,7 @@
               with n.pkgs;
               [
                 just
+                bun
                 cargo-nextest
                 cargo-watch
               ]

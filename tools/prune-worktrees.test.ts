@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync,
+import { cpSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync,
   readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -71,6 +71,7 @@ function fixture() {
   }
   git("init", "-b", "main");
   const source = dirname(import.meta.dir);
+  cpSync(join(source, "just"), join(repo, "just"), { recursive: true });
   copyFileSync(join(source, "justfile"), join(repo, "justfile"));
   put(join(repo, "tracked.txt"));
   put(join(repo, ".gitignore"), "/target\n!/target\n/target/*\n!/target/keep.txt\n.worktrees/\n*.log\n");

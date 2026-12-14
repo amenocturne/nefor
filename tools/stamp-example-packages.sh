@@ -15,7 +15,7 @@ if [[ ${1:-} == --check ]]; then
     expected="$prefix\"${BASH_REMATCH[2]}\"$suffix"
     if [[ $(grep -F "$prefix" "$2") == "$expected" ]]; then exit 0; fi
   fi
-  echo "No matching stamped example agent at $2 for engine $3 (${version:-version unavailable}). Use 'just install source' or a matching engine and example agent from 'just package'." >&2
+  echo "No matching stamped example agent at $2 for engine $3 (${version:-version unavailable}). Use 'just install all source' or a matching engine and example agent from 'just build package'." >&2
   exit 1
 fi
 

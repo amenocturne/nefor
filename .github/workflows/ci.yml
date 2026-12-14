@@ -42,19 +42,19 @@ jobs:
 
       - name: Check verification-lane completeness
         run: |
-          just check-test-lanes
-          just test-test-lanes-checker
+          just check test-lanes
+          just test lanes-checker
 
       - name: Run default deterministic lane
-        run: just test-default
+        run: just test default
 
       - name: Run full deterministic lane
-        run: just test-full
+        run: just test full
 
       - name: Exercise prepared native Lua HTTP stack
         run: |
           cargo build -p nefor -p nefor-wrapper -p nefor-lua-executor --locked
-          just test-pm-http "$PWD/target/debug/nefor" "$NEFOR_LUA_DEPENDENCIES_ROOT" "$PWD/tmp/pm-http"
+          just test pm-http "$PWD/target/debug/nefor" "$NEFOR_LUA_DEPENDENCIES_ROOT" "$PWD/tmp/pm-http"
 
       - name: Upload TUI scenario artifacts
         if: failure()
@@ -87,13 +87,13 @@ jobs:
           tool: cargo-machete@0.9.1
 
       - name: Unused Cargo dependencies
-        run: just lint-deps
+        run: just lint deps
 
       - name: Install selene with Lua 5.4 syntax
         run: cargo install selene --locked --version 0.33.0 --features selene-lib/lua52,selene-lib/lua53,selene-lib/lua54
 
       - name: Lua lint
-        run: just lint-lua
+        run: just lint lua
 
   source-install-linux:
     runs-on: ubuntu-24.04
@@ -102,7 +102,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: taiki-e/install-action@just
+      - uses: oven-sh/setup-bun@v2
       - name: Install declared native prerequisites
         run: sudo apt-get update && sudo apt-get install -y build-essential m4 pkg-config lua5.4 liblua5.4-dev luarocks libssl-dev curl ca-certificates unzip jq
       - name: Fresh exact-revision source-install acceptance
-        run: RUSTUP_HOME="$HOME/.rustup" just accept-source-install "$GITHUB_SHA" "$PWD/tmp/source-install-acceptance"
+        run: RUSTUP_HOME="$HOME/.rustup" just test source-install "$GITHUB_SHA" "$PWD/tmp/source-install-acceptance"

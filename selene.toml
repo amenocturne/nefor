@@ -1,4 +1,4 @@
-# Lua lint configuration (`just lint-lua`). Starts with dead-code and
+# Lua lint configuration (`just lint lua`). Starts with dead-code and
 # shadowing checks only; style, global-usage and standard-library checks stay
 # off until the code base is ready for them.
 std = "lua53+nefor"

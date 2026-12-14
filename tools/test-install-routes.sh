@@ -6,6 +6,8 @@ root=$(mktemp -d "$repo/tmp/install-routes.XXXXXX")
 trap 'rm -rf "$root"' EXIT
 checkout="$root/checkout"
 mkdir -p "$checkout/tools" "$checkout/lua" "$checkout/plugins" "$checkout/mag" "$root/bin"
+cp -R "$repo/just" "$checkout/"
+cp "$repo"/tools/install*.ts "$checkout/tools/"
 cp "$repo/justfile" "$checkout/"
 cp "$repo/tools/stamp-example-packages.sh" "$checkout/tools/"
 cp -R "$repo/examples" "$checkout/"
@@ -19,7 +21,7 @@ export HOME="$root/home" PREFIX="$root/prefix with space" XDG_CONFIG_HOME="$root
 export FIXTURE="$root"
 mkdir -p "$HOME"
 # Use only local fixtures, even on hosts with Homebrew installed.
-for command in ln readlink cat chmod dirname sh bash just git awk basename cp grep head install mkdir mktemp mv rm sed tar gzip tr uname; do
+for command in ln readlink cat chmod dirname sh bash just bun env git awk basename cp grep head install mkdir mktemp mv rm sed tar gzip tr uname; do
   ln -s "$(command -v "$command")" "$root/bin/$command"
 done
 export PATH="$root/bin"
@@ -49,7 +51,7 @@ assert_pin() { grep -Fxq "local nefor_commit = \"$1\" -- installed nefor commit"
 assert_layout() { grep -Fxq "local nefor_layout = \"$1\" -- installed executable layout" "$XDG_CONFIG_HOME/nefor/$packages"; }
 mkdir -p "$PREFIX/bin"
 echo independent > "$PREFIX/bin/mag"
-just install source
+just install all source
 assert_pin "$source_pin"
 assert_layout user-install
 test -x "$HOME/.local/share/nefor/bin/mock-plugin"
@@ -90,14 +92,14 @@ case "$2" in
 esac
 STUB
 for channel in latest nightly; do
-  if ARTIFACT=bad just install "$channel" force > "$root/out" 2>&1; then exit 1; fi
+  if ARTIFACT=bad just install all "$channel" force > "$root/out" 2>&1; then exit 1; fi
   grep -Fq 'No matching stamped example agent' "$root/out"
   assert_pin "$source_pin"
 done
-ARTIFACT=good just install latest force
+ARTIFACT=good just install all latest force
 assert_pin "$artifact_pin"
 assert_layout user-install
-ARTIFACT=good just install nightly force
+ARTIFACT=good just install all nightly force
 assert_pin "$artifact_pin"
 assert_layout user-install
 test -x "$HOME/.local/share/nefor/bin/mock-plugin"
@@ -113,13 +115,13 @@ case "$1" in
 esac
 STUB
 echo keep > "$XDG_CONFIG_HOME/nefor/user-file"
-just install latest safe
+just install all latest safe
 test -f "$XDG_CONFIG_HOME/nefor/user-file"
-just install latest force
+just install all latest force
 assert_pin "$artifact_pin"
 assert_layout distribution
 test -x "$KEG/share/nefor/plugins/mock-plugin"
 test ! -e "$XDG_CONFIG_HOME/nefor/user-file"
-if just install-example force "$KEG/bin/nefor" examples/nefor-agent > "$root/out" 2>&1; then exit 1; fi
+if just install example force "$KEG/bin/nefor" examples/nefor-agent > "$root/out" 2>&1; then exit 1; fi
 grep -Fq 'No matching stamped example agent' "$root/out"
 assert_pin "$artifact_pin"

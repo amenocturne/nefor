@@ -45,7 +45,7 @@ end
 
 
 -- Where nefor's native binaries are installed depends on how nefor was
--- installed: `just install` puts them under the user's data directory, and
+-- installed: `just install all` puts them under the user's data directory, and
 -- a distribution ships them beside the engine executable.
 local function binary(layout, name)
   local dir, remedy
@@ -54,7 +54,7 @@ local function binary(layout, name)
     if not home or home:sub(1, 1) ~= "/" then
       return nil, { code = "nefor_executable_root", message = "The user install needs an absolute HOME to locate its installed plugins." }
     end
-    dir, remedy = home .. "/.local/share/nefor/bin", "Reinstall the matching engine and plugins with 'just install'."
+    dir, remedy = home .. "/.local/share/nefor/bin", "Reinstall the matching engine and plugins with 'just install all'."
   elseif layout == "distribution" then
     local engine, err = nefor.engine.executable()
     dir = engine and engine:match("^(.*)/[^/]+$")

@@ -14,7 +14,7 @@ mkdir -p "$root/home" "$root/config" "$root/cache" "$root/data" "$root/state" "$
 export HOME="$root/home" XDG_CONFIG_HOME="$root/config" XDG_CACHE_HOME="$root/cache" XDG_DATA_HOME="$root/data" XDG_STATE_HOME="$root/state" CARGO_HOME="$root/cargo"
 unset LUA_DEPENDENCIES_LUA_DIR LUA_DEPENDENCIES_OPENSSL_DIR LUA_PATH LUA_CPATH LUAROCKS_CONFIG LUAROCKS_CONFIG_5_4 LUAROCKS_SYSCONFDIR CARGO_TARGET_DIR
 export SOURCE_PREREQUISITES_TMP="$root/probes"
-just install-source "$rev" nefor "$root/engine" "$root/plugins" "$root/target"
+just install source "$rev" nefor "$root/engine" "$root/plugins" "$root/target"
 cmp lua/nefor-pm/dependencies.lock "$root/target/lua-dependencies/dependencies.lock"
-UV_PYTHON_DOWNLOADS=never just test-pm-http "$root/engine/nefor" "$root/target/lua-dependencies" "$root/http-smoke"
+UV_PYTHON_DOWNLOADS=never just test pm-http "$root/engine/nefor" "$root/target/lua-dependencies" "$root/http-smoke"
 echo "source-install acceptance passed: $rev at $root"

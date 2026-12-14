@@ -5,6 +5,6 @@ echo "pre-push: running clippy..."
 cargo clippy --workspace --all-targets -- -D warnings
 
 echo "pre-push: running tests..."
-just test
+just test default
 
 echo "pre-push: all checks passed."

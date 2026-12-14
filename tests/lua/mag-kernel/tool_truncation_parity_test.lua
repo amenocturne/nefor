@@ -170,7 +170,7 @@ end
 --   cp "$harness" "$baseline/$harness"
 --   cp "$fixture" "$baseline/$fixture"
 --   (cd "$baseline" && NEFOR_PARITY_BASELINE=1 CARGO_NET_OFFLINE=true CARGO_TARGET_DIR="$PWD/target" \
---     just test-engine example_mag_kernel_test example_mag_kernel_tool_truncation_parity -- --exact)
+--     just test engine example_mag_kernel_test example_mag_kernel_tool_truncation_parity -- --exact)
 local large = result("a", 1600)
 local local_large = result("bb", 1700)
 -- The old tree predates request-local result merging. Give it the same

@@ -38,7 +38,7 @@ echo "Trial files and logs: $trial"
 trap 'rc=$?; if (( rc != 0 )); then echo "Trial failed ($rc); inspect $trial" >&2; fi' EXIT
 unset NEFOR_VERSION_OVERRIDE NEFOR_BUILD_REVISION
 CARGO_TARGET_DIR="$trial/cargo-target" "$limit" -k 30s 45m \
-  just package "$target" "$trial/package" "$pin" > "$trial/package.log" 2>&1
+  just build package "$target" "$trial/package" "$pin" > "$trial/package.log" 2>&1
 bundle="$trial/package/nefor-$target"
 engine="$bundle/bin/nefor"
 test -x "$engine"

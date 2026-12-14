@@ -25,4 +25,4 @@ back to `~/.cache/nefor/session-inspector`. A cache entry is reused only while
 the source file's byte length and modification time match. The server binds to
 localhost by default and serves no raw event or message endpoint.
 
-Run the focused tests with `just test-session-inspector`.
+Run the focused tests with `just test session-inspector`.

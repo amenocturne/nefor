@@ -302,6 +302,9 @@ def just_graph(root, just):
     for directory in ('tools', 'tests/tui', 'bin', 'engine/src', 'engine/private'):
         (root / directory).mkdir(parents=True)
     shutil.copyfile(REPO / 'justfile', root / 'justfile')
+    shutil.copytree(REPO / 'just', root / 'just')
+    for script in (REPO / 'tools/check-engine-boundary.ts', REPO / 'tools/test-fast.ts'):
+        shutil.copyfile(script, root / 'tools' / script.name)
     shutil.copyfile(LAUNCHER, root / 'tools/run-test-detached.py')
     probe = CHECK + """
 import json
@@ -312,6 +315,13 @@ print(json.dumps([os.getsid(0), os.getpgrp(), os.path.basename(sys.argv[0]), sys
         path.write_text(f'#!/bin/sh\nexec {shlex.join(PYTHON)} -c '
                         f'{shlex.quote(probe.replace("sys.argv[0]", repr(name)))} "$@"\n')
         path.chmod(0o700)
+    bun = root / 'bin/bun'
+    dispatch = f'''#!/bin/sh
+case "$2" in
+    tools/check-engine-boundary.ts|tools/test-fast.ts) exec {shlex.quote(shutil.which('bun'))} "$@" ;;
+esac
+'''
+    bun.write_text(dispatch + bun.read_text())
     (root / 'tests/tui/test_session_isolation.py').write_text(probe)
     env = dict(os.environ, PATH=f'{root / "bin"}:/usr/bin:/bin')
     # Keep the real launcher in every recipe, but reuse the interpreter uv
@@ -329,8 +339,8 @@ exec "$UV_PYTHON" "$@"
             'import os, sys\n' + TOPOLOGY + '\nos.execv(sys.argv[1], sys.argv[1:])',
             '/usr/bin/env', '-i', *(f'{name}={env[name]}' for name in ('HOME', 'PATH')),
             f'UV_PYTHON={sys.executable}', '/usr/bin/nice', '-n', '15', just, '--no-dotenv',
-            f'test_isolation={mode}', 'check', 'fmt-check', 'test-fast', 'check-test-lanes',
-            'test-docs', 'test-tty-isolation', 'test-tui-scenarios', 'true', 'check-flows', 'one', 'two',
+            f'test_isolation={mode}', 'check::default', 'test::tui-scenarios', 'true',
+            'check::flows', 'one', 'two',
         )), cwd=root)
         assert_ok(result)
         leader, *leaves = result.stdout.splitlines()

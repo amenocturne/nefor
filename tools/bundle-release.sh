@@ -28,7 +28,7 @@ done
 
 lua_dependencies=${NEFOR_LUA_DEPENDENCIES_ROOT:-"$target_bin/../lua-dependencies"}
 if [ ! -f "$lua_dependencies/dependencies.lock" ]; then
-  echo "missing prepared Lua dependencies: $lua_dependencies; run just prepare-distribution-lua-dependencies" >&2
+  echo "missing prepared Lua dependencies: $lua_dependencies; run just prepare lua-dependencies" >&2
   exit 1
 fi
 

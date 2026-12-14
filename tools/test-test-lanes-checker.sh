@@ -36,7 +36,7 @@ expect_failure default-member-gap "$scratch/default-member-gap.json"
 jq 'del(.cargo_full.harness_packages[0])' "$repo/tools/test-lanes.json" >"$scratch/missing-harness-package.json"
 expect_failure missing-harness-package "$scratch/root.json" "$scratch/missing-harness-package.json" "Cargo full execution packages do not exactly match metadata"
 
-jq '.non_cargo |= map(select(.recipe != "test-test-lanes-checker"))' "$repo/tools/test-lanes.json" >"$scratch/unregistered-verification.json"
+jq '.non_cargo |= map(select(.recipe != "test::lanes-checker"))' "$repo/tools/test-lanes.json" >"$scratch/unregistered-verification.json"
 expect_failure unregistered-verification "$scratch/root.json" "$scratch/unregistered-verification.json" "non-Cargo verification entrypoints are not registered exactly"
 
 echo "test-lane checker rejected all negative fixtures"
