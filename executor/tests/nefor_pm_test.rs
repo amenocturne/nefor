@@ -83,7 +83,7 @@ fn lua_with_pm() -> Lua {
     set_pm_on_path(&lua).expect("pm on path");
     lua.load("require('posix.fcntl'); require('posix.stdio')")
         .exec()
-        .expect("prepare pinned Lua dependencies with just prepare-distribution-lua-dependencies");
+        .expect("prepare pinned Lua dependencies with just prepare lua-dependencies");
     lua
 }
 

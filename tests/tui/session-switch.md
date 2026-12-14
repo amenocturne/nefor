@@ -16,7 +16,7 @@ second recorded file read. It does not depend on private-channel tracing.
 
 **Activation:** the current example agent still uses the engine-first launcher. When
 the stock launcher and example agent open sessions through the wrapper, add this
-scenario to `just test-tui-scenarios`, using its existing launcher and package
+scenario to `just test tui-scenarios`, using its existing launcher and package
 preparation. Give it a fresh `NEFOR_DATA_DIR` and `NEFOR_SESSIONS_DIR`, disable
 all optional real providers (including OpenRouter), and keep INFO engine startup
 logs in a single per-run file across replacements. The scenario creates its

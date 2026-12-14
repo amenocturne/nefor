@@ -26,7 +26,7 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
     for name in ["nefor", "mag-plugin", "mock-plugin", "tool-gate"] {
         assert!(
             bin.join(name).is_file(),
-            "run just build-headless first: {name}"
+            "run just build headless first: {name}"
         );
     }
     fs::create_dir_all(root.join("tmp")).unwrap();
@@ -1016,7 +1016,7 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
             .stdout(Stdio::piped())
             .stderr(fs::File::create(&stderr).unwrap())
             .spawn()
-            .expect("run just build-headless first");
+            .expect("run just build headless first");
     let pid = child.id();
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();

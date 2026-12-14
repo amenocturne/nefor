@@ -1,6 +1,6 @@
 # Source-install prerequisites
 
-`just preflight-source-install` is the local, zero-argument prerequisite API.
+`just check source-install` is the local, zero-argument prerequisite API.
 It exits nonzero with the missing program, invalid override, wrong Lua version,
 or unusable headers/library on stderr. It neither installs packages nor downloads
 anything or changes shell/global LuaRocks settings. Compile/link probes use temporary
@@ -12,7 +12,7 @@ pruning existing installed binaries. Network failures can still occur afterwards
 
 Supported native hosts are Linux and macOS. Install these before source installation:
 
-- Git, just, jq (the source installer enumerates plugin binaries from Cargo metadata),
+- Git, current Just and Bun, jq (the source installer enumerates plugin binaries from Cargo metadata),
   current Rust stable with Cargo; a C compiler (`cc`) and GNU make.
 - LuaRocks 3.x, Lua **5.4** interpreter, development headers and library;
   pkg-config; OpenSSL **3** headers and ssl/crypto libraries.
@@ -24,7 +24,7 @@ Supported native hosts are Linux and macOS. Install these before source installa
 
 For Debian trixie the native packages are `build-essential m4 pkg-config lua5.4
 liblua5.4-dev luarocks libssl-dev curl ca-certificates unzip git just jq`; install
-current Rust stable separately (Debian's Rust may lag locked crate requirements).
+current Just, Bun and Rust stable separately (Debian's Rust may lag locked crate requirements).
 On macOS install Homebrew `lua@5.4 luarocks openssl@3`, GNU m4 if absent,
 and the compiler/relocation tools from Apple's command-line developer tools.
 No shell prefix exports are needed. A default Lua 5.5 does not select the build ABI.
@@ -81,7 +81,7 @@ is disabled and no undocumented mirror fallback is attempted.
 
 ## Isolated acceptance
 
-`just accept-source-install REV /absolute/new/scratch` is opt-in and downloads
+`just test source-install REV /absolute/new/scratch` is opt-in and downloads
 public artifacts/crates. It requires exact committed HEAD and clean tracked
 source, declared installed prerequisites, and a previously nonexistent scratch
 root. The installed-engine HTTP acceptance additionally requires uv and an installed Python 3 (its
@@ -94,13 +94,13 @@ destinations, then the installed-engine `test-pm-http` acceptance (no provider).
 For rustup, supply the installed toolchain's `RUSTUP_HOME` explicitly so changing
 HOME does not hide the installed compiler; no Cargo cache is inherited.
 
-The deterministic `just test-source-prerequisites` covers simulated discovery
+The deterministic `just test source-prerequisites` covers simulated discovery
 and failure paths; simulated Darwin is not actual macOS installation evidence.
 CI runs native discovery on macOS and fresh source-install acceptance on Linux.
 
 ## Pinned native runtime packaging
 
-`just package TARGET OUTPUT [REVISION]` builds the complete runtime and creates
+`just build package TARGET OUTPUT [REVISION]` builds the complete runtime and creates
 `OUTPUT/nefor-TARGET/`, `nefor-TARGET.tar.gz` and its `.sha256` sidecar. The
 output directory must be absent; relative paths resolve against the producer
 checkout. Revision defaults to committed HEAD and may be a tag, branch or commit.
@@ -144,9 +144,9 @@ credentials, user overlays, or destination activation logic. Those belong to
 the consuming distribution. Execution on the build host does not prove
 execution on the oldest OS described by load commands.
 
-`just test-package-release` checks inventory closure, lock agreement, command orchestration
+`just test package-release` checks inventory closure, lock agreement, command orchestration
 and rejected native dependencies without a native build or public network.
-`just test-runtime-transport ENGINE RUNTIME_ROOT /absolute/absent/scratch` runs
+`just test runtime-transport ENGINE RUNTIME_ROOT /absolute/absent/scratch` runs
 the real embedded Lua HTTPS stack against local trusted/untrusted TLS peers,
 with an empty environment and sandbox-denied Nix/Homebrew reads. The optional
 `--public-system-trust` argument also requests `https://example.com/` using

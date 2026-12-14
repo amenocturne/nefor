@@ -16,7 +16,7 @@ Published release artifacts currently cover:
 Building from source may work on other Rust-supported systems, but those systems
 are not exercised by the release artifact matrix. The example agent and source
 installer expect a Unix-like environment and Git. Building requires the stable
-Rust toolchain and Cargo; repository recipes require `just`.
+Rust toolchain and Cargo; repository recipes require current Just and Bun.
 
 The example agent pins a prebuilt `da` command classifier. In ordinary direct
 runs the package loader obtains the pinned runtime and classifier on demand,
@@ -47,7 +47,7 @@ This is the simplest complete install and the credential-free quick start:
 ```sh
 git clone https://github.com/amenocturne/nefor.git
 cd nefor
-just install
+just install all
 ```
 
 The default `source` channel compiles the current checkout and stamps its
@@ -55,20 +55,20 @@ exact revision into the installed example. Artifact channels use the example age
 shipped with the selected engine, not the installer checkout:
 
 ```sh
-just install latest   # Homebrew when available, otherwise latest stable tarball
-just install nightly  # rolling nightly tarball
+just install all latest   # Homebrew when available, otherwise latest stable tarball
+just install all nightly  # rolling nightly tarball
 ```
 
 The second installer argument controls example agent replacement:
 
 ```sh
-just install source safe   # default: preserve an existing config
-just install source force  # delete and recopy ~/.config/nefor
+just install all source safe   # default: preserve an existing config
+just install all source force  # delete and recopy ~/.config/nefor
 ```
 
 `force` is destructive. Back up or version-control your config first. Older
 artifacts without a matching full-revision example agent are rejected; use
-`just install source` or a matching engine and example agent from `just package`.
+`just install all source` or a matching engine and example agent from `just build package`.
 
 If `${PREFIX:-$HOME/.local}/bin` is not already on `PATH`, add it in your shell
 configuration:
@@ -81,7 +81,7 @@ export PATH="${PREFIX:-$HOME/.local}/bin:$PATH"
 
 Homebrew support is for stable artifacts only. Do not use `brew install --HEAD`
 or copy an example agent from a HEAD keg by hand. For an unreleased checkout, use
-`just install source` for a matched engine and example agent, or `just run-example`
+`just install all source` for a matched engine and example agent, or `just run-example`
 for development without replacing your user config.
 
 Install the stable engine and bundled plugins:
@@ -95,13 +95,13 @@ installer, scaffold it from that formula's own keg:
 
 ```sh
 keg=$(brew --prefix amenocturne/tap/nefor)
-just install-example safe "$keg/bin/nefor" "$keg/share/nefor/examples/nefor-agent"
+just install example safe "$keg/bin/nefor" "$keg/share/nefor/examples/nefor-agent"
 ```
 
 For a versioned formula use its formula name in `brew --prefix` and run that
 keg's engine. The recipe checks the full revision before copying. If the keg
-has no matching example agent (for example, an older release), use `just install
-source` or the matching files from `just package` instead.
+has no matching example agent (for example, an older release), use `just install all
+source` or the matching files from `just build package` instead.
 
 ## Start
 
@@ -134,7 +134,7 @@ nefor --config /path/to/config --data-dir /path/to/data \
 
 `NEFOR_DEV_DIR` is read at the top of the example's `init.lua`: it names a
 nefor checkout to install nefor from instead of the pinned commit, which is
-how `just run` develops against this repository. Other packages stay pinned.
+how `just run-example` develops against this repository. Other packages stay pinned.
 Once the engine commit matches checkout HEAD, the example agent loads
 `package-loader/load.lua` from that checkout without cloning Nefor. Leave `NEFOR_DEV_DIR` unset to use the installed distribution's pin. The wrapper selects the same runtime for the TUI.
 
@@ -146,14 +146,14 @@ under the resolved data directory.
 
 - **Homebrew:** `brew upgrade nefor` updates the runtime. It does not replace
   `~/.config/nefor`.
-- **Source:** update the checkout, then run `just install-nefor source`. This
+- **Source:** update the checkout, then run `just install nefor source`. This
   updates binaries only.
-- **Stable/nightly artifact channel:** rerun `just install-nefor latest` or
-  `just install-nefor nightly` from a checkout containing the installer.
+- **Stable/nightly artifact channel:** rerun `just install nefor latest` or
+  `just install nefor nightly` from a checkout containing the installer.
 
 Example agent updates are intentionally separate. After changing engine revisions,
 update your config from the matching installed example agent and preserve your own
-edits. `just install-example force` replaces the whole config with the checked
+edits. `just install example force` replaces the whole config with the checked
 example agent for the engine under `${PREFIX:-$HOME/.local}`. For Homebrew, pass the
 keg paths shown above.
 

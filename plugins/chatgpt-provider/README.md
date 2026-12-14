@@ -143,7 +143,7 @@ patch version in `codex-rs/Cargo.toml`; verify that path through
 `codex-rs/models-manager/src/lib.rs` and `manager.rs`, then copy the resulting
 version to `responses::CODEX_COMPAT_CLIENT_VERSION`. A stale value can hide
 catalog models whose `minimal_client_version` gate is newer. Run
-`just test-provider` from the repository root after updating it.
+`just test provider` from the repository root after updating it.
 
 ## Run
 

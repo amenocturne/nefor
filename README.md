@@ -48,17 +48,20 @@ strip it down, or use it as a reference for your own distribution.
 
 ## Install
 
+Use current Just and Bun. `just` lists commands; a namespace such as `just test`
+lists its subcommands without running them.
+
 Run the repository example in development mode with `just run-example`.
 This builds the engine and plugins from the checkout and uses that checkout's
 HEAD for the example agent's commit check.
 
 ### Build a release archive
 
-To build a native runtime archive from this checkout, run `just package`
+To build a native runtime archive from this checkout, run `just build package`
 with a supported host target and a new output directory:
 
 ```sh
-just package aarch64-apple-darwin tmp/package
+just build package aarch64-apple-darwin tmp/package
 ```
 
 The archive's `share/nefor/examples/nefor-agent` contains the installed
@@ -145,7 +148,7 @@ composition belongs in Lua.
 ## Development
 
 All commands live in the [`justfile`](justfile). Run `just` to see the full list.
-Use `just test` for the fast default checks and `just test-integration` for the
+Use `just test default` for the bounded deterministic checks and `just test integration` for the
 release-bundle and deterministic TUI daily-path suites.
 
 ## Docs

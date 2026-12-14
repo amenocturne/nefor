@@ -1438,7 +1438,7 @@ fn headless_example_request_resume_tools_and_failures() {
         let binary = binaries().join(name);
         assert!(
             binary.is_file(),
-            "missing {}; run just build-headless",
+            "missing {}; run just build headless",
             binary.display()
         );
         std::os::unix::fs::symlink(binary, dir.join("bin").join(name)).unwrap();

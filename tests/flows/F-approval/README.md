@@ -16,7 +16,7 @@ check that a classifier error does not run the workflow even in yolo.
 The permission popup waits allow 20 seconds for a cold workflow compile on
 the debug build.
 
-`just check-flows F-approval/read-only` runs only F-approval-07/08. The mock
+`just check flows F-approval/read-only` runs only F-approval-07/08. The mock
 lead applies a MAG graph containing a ReadOnly worker, which uses its own
 `mag-apply` tool to submit a one-node workflow. The ReadOnly classifier
 fixture checks the policy flags and assigns stable verdicts to nine harmless

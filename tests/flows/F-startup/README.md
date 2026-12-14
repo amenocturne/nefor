@@ -26,7 +26,7 @@ with the [packaging prerequisites](../../../docs/source-install.md#pinned-native
 and GNU `timeout`. Pass the full commit ID for the clean checkout's HEAD. The
 commit must be reachable from a local branch for the trial's Git clone.
 
-`just package` may use Cargo and native build dependencies. After packaging,
+`just build package` may use Cargo and native build dependencies. After packaging,
 startup runs with disposable HOME and XDG roots and with Cargo, rustc and
 rustup replaced by failing tripwires.
 

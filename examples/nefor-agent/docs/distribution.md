@@ -17,8 +17,7 @@ The wrapper takes the local Git checkout from `NEFOR_DEV_DIR` and uses it for th
 
 Config-local modules precede shared runtime modules on `package.path`. The example agent then registers already-materialized module directories with `nefor-pm`; immutable distributions should do the same rather than creating mutable lock state.
 
-The example agent needs Rust only to build from a checkout, not to start. `just run`
-and `just run-example` use the checkout's debug binaries. `just install source`
+The example agent needs Rust only to build from a checkout, not to start. `just run-example` uses the checkout's debug binaries. `just install all source`
 builds release binaries before installing them. That route and the latest/nightly
 tarball copy installer put plugins in `~/.local/share/nefor/bin`, independently
 of the data directory. An unpacked release bundle, a Homebrew keg, and a Nix
@@ -33,14 +32,14 @@ The engine consumes none of these roots. It executes the explicit command arrays
 From a source checkout:
 
 ```sh
-just install source safe
-just install latest safe
-just install nightly force
+just install all source safe
+just install all latest safe
+just install all nightly force
 ```
 
 Channels are `source`, `latest`, and `nightly`. `latest` prefers Homebrew and otherwise downloads a stable release archive; `nightly` uses the rolling nightly release. Example agent mode `safe` refuses to overwrite an existing config; `force` deletes and recopies it.
 
-Source/archive installation exposes only `nefor` on `PATH`, installs runtime plugin binaries under the Nefor data tree, and prunes obsolete managed binaries. The example agent composition declares its pinned `da` classifier as a `nefor-pm` package; bootstrap materializes its verified archive and checks the executable version under `<data-root>/plugins/da` without modifying the selected runtime generation. `just install-source` is the lower-level immutable-generation primitive and verifies that the resolved checkout has the expected commit before building it.
+Source/archive installation exposes only `nefor` on `PATH`, installs runtime plugin binaries under the Nefor data tree, and prunes obsolete managed binaries. The example agent composition declares its pinned `da` classifier as a `nefor-pm` package; bootstrap materializes its verified archive and checks the executable version under `<data-root>/plugins/da` without modifying the selected runtime generation. `just install source` is the lower-level immutable-generation primitive and verifies that the resolved checkout has the expected commit before building it.
 
 ## Release bundle
 

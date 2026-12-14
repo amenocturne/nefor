@@ -12,7 +12,7 @@ This Lua configuration runs a terminal chat or a single headless turn. It uses a
 From the checkout or worktree you want to run:
 
 ```sh
-just prepare-distribution-lua-dependencies
+just prepare lua-dependencies
 just run-example
 ```
 

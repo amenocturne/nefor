@@ -39,9 +39,9 @@ timeouts.
 Piped stdio alone does not hide `/dev/tty`: direct TUI startup can still change
 that terminal's foreground process group. The guarded Just recipes check both
 stdio and `/dev/tty`. From a terminal they start a checked session; in an
-already isolated environment they exec in place. `check` keeps its ordinary
-Just dependencies, so `just check fmt-check test-fast` still runs each once.
-`check-flows` and `test-tui-scenarios` guard the actual runner, not the private
+already isolated environment they exec in place. `check default` invokes formatting and fast tests through a nested
+Just process. Do not repeat those recipes on the same command line.
+`check flows` and `test tui-scenarios` guard the actual runner, not the private
 PTY that `tui-driver` gives each scenario. Prepared targets run in the session
 created and managed by the existing watchdog (its child is still PID = PGID).
 
@@ -71,12 +71,12 @@ an existing lane. For the 90-second preflight with a 5-second kill grace use
 uncapped whole flow. Do not copy the A/B deadline onto the whole flow or
 substitute the inner watchdog/test deadlines. When the campaign invokes
 candidate Just recipes, pass `just --no-dotenv test_isolation=require-isolated
-check` (or `check-flows`, including inside any observation shell). This makes
+check default` (or `check flows`, including inside any observation shell). This makes
 nested detachment impossible on that route: the recipe either verifies the
 current state and execs in the same session/group, or fails. This Just setting
 is not proof of isolation and requires no environment marker to survive an
 `env -i`. A baseline without the setting just runs its original command under
-the outer owner. `just test-tty-isolation` exercises the launcher without
+the outer owner. `just test tty-isolation` exercises the launcher without
 starting the product.
 
 The owner streams separate stdout and stderr, signals its own test group with
@@ -135,10 +135,10 @@ test fixture. Providers, gate, tools, MAG, sessions and CLI still use their real
 routed owners. Fixture observation does not perform settlement.
 
 Before running the headless CLI mock pack, stage the native Lua dependencies with
-`just prepare-distribution-lua-dependencies`. The pack uses `target/lua-dependencies`
+`just prepare lua-dependencies`. The pack uses `target/lua-dependencies`
 by default and passes `NEFOR_LUA_DEPENDENCIES_ROOT` into its isolated engine
 processes when CI or a local caller selects another tree. From the repository
-root, `just build-headless` followed by `just test-engine agentic_cli_mock_e2e`
+root, `just build headless` followed by `just test executor agentic_cli_mock_e2e`
 runs just this pack; neither command prepares the Lua tree.
 
 Before starting the TUI scenario clocks, the recipe installs the example agent's
@@ -165,11 +165,11 @@ remain below the offline flow pack and which example agent assertions were retir
 
 ## Native terminal coverage
 
-`just test-tui-chat` exercises the native receiver, engine, and layout, along
+`just test tui-chat` exercises the native receiver, engine, and layout, along
 with the shipped example frontend reducer and shared Lua widgets. These are
 ordinary Cargo targets: the full lane still includes them, with no separate
-Lua-in-terminal target. `just test-tui-all` also runs the stock example through
-real PTYs. `just check-flows` covers the process contracts, including the
+Lua-in-terminal target. `just test tui-all` also runs the stock example through
+real PTYs. `just check flows` covers the process contracts, including the
 assertions on durable records and non-reexecution on reopen.
 
 | Behavior | Witness |

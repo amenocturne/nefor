@@ -1,7 +1,7 @@
 # Offline flow checks
 
-Run all flows with `just check-flows`, or name a subset, e.g.
-`just check-flows F-plain-turn F-sessions`. The runner does not build, install,
+Run all flows with `just check flows`, or name a subset, e.g.
+`just check flows F-plain-turn F-sessions`. The runner does not build, install,
 or download dependencies. Prepare these beforehand:
 
 - The checkout's debug binaries (`cargo build --workspace --locked`; add
@@ -115,7 +115,7 @@ has been observed.
 The automated pack supplies its own roots, so use the unmodified
 `just run-example` launcher from the checkout for these three checks.
 Prepare `target/lua-dependencies` first with
-`just prepare-distribution-lua-dependencies`. Also prepare the pinned
+`just prepare lua-dependencies`. Also prepare the pinned
 classifier in the disposable HOME with the stock launcher's
 `--prepare-packages`; that prerequisite may download the classifier and
 is not part of the offline turn check. If the package is already prepared
