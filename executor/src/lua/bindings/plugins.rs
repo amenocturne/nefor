@@ -4,7 +4,7 @@
 //! for shell expansion, environment changes, or a working directory.
 
 use mlua::{Lua, Table, Value};
-use nefor_protocol::PluginName;
+use nefor_protocol::{bus::ProcessName, PluginName};
 
 use nefor_protocol::spawn::{ProcessSpec, SharedPluginRegistry, TerminalMode};
 
@@ -126,7 +126,7 @@ fn parse_spawn(opts: Table) -> mlua::Result<ProcessSpec> {
     };
 
     Ok(ProcessSpec {
-        name,
+        name: ProcessName::new(name.as_str()).map_err(mlua::Error::external)?,
         terminal,
         command,
     })
@@ -135,7 +135,7 @@ fn parse_spawn(opts: Table) -> mlua::Result<ProcessSpec> {
 pub(crate) fn install_remote_plugins(
     lua: &Lua,
     nefor: &Table,
-    register: impl Fn(PluginName, Vec<String>, TerminalMode) -> mlua::Result<()> + Send + 'static,
+    register: impl Fn(ProcessName, Vec<String>, TerminalMode) -> mlua::Result<()> + Send + 'static,
 ) -> mlua::Result<()> {
     let plugins = lua.create_table()?;
     plugins.set(

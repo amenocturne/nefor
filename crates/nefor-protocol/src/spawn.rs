@@ -9,13 +9,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::PluginName;
+use crate::bus::ProcessName;
 
 /// A single process launch config.
 #[derive(Debug, Clone)]
 pub struct ProcessSpec {
     /// Validated process name identifying this connection's observations and deliveries.
-    pub name: crate::bus::ProcessName,
+    pub name: ProcessName,
     /// Relationship between a subprocess and the engine's controlling terminal.
     pub terminal: TerminalMode,
     /// The subprocess to launch: `command[0]` with `command[1..]` as args.
@@ -60,7 +60,7 @@ pub enum RegisterError {
 #[derive(Debug, Default)]
 pub struct PluginRegistry {
     specs: Vec<ProcessSpec>,
-    foreground_owner: Option<PluginName>,
+    foreground_owner: Option<ProcessName>,
 }
 
 /// Shared handle used by plugin registration before handing specs to the runner.
@@ -117,7 +117,7 @@ mod tests {
 
     fn cmd_spec(name: &str) -> ProcessSpec {
         ProcessSpec {
-            name: PluginName::new(name).expect("valid"),
+            name: ProcessName::new(name).expect("valid"),
             terminal: TerminalMode::Detached,
             command: vec!["echo".into()],
         }
@@ -125,7 +125,7 @@ mod tests {
 
     fn foreground_spec(name: &str) -> ProcessSpec {
         ProcessSpec {
-            name: PluginName::new(name).expect("valid"),
+            name: ProcessName::new(name).expect("valid"),
             terminal: TerminalMode::Foreground,
             command: vec!["echo".into()],
         }
@@ -151,7 +151,7 @@ mod tests {
     fn register_rejects_empty_command() {
         let mut r = PluginRegistry::new();
         let empty = ProcessSpec {
-            name: PluginName::new("p").expect("valid"),
+            name: ProcessName::new("p").expect("valid"),
             terminal: TerminalMode::Detached,
             command: vec![],
         };

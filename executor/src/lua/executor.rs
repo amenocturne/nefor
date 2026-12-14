@@ -2,7 +2,7 @@
 
 use mlua::{Function, Lua, LuaSerdeExt, Table};
 use nefor_protocol::{
-    bus::{BusCommand, BusFrame, ProcessError, ProcessObservation},
+    bus::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
     event_log::{LogEntry, Origin},
     frame::{admit_frame, AdmissionError, BoxedReader, BoxedWriter},
     PluginName, Timestamp,
@@ -193,18 +193,23 @@ fn run_owner(
         "close_input",
         lua.create_function(move |_, peer: String| {
             let peer = PluginName::new(peer).map_err(mlua::Error::external)?;
+            let peer = ProcessName::new(peer.as_str()).map_err(mlua::Error::external)?;
             process_result(close.request(|request_id| BusCommand::CloseInput { request_id, peer })?)
         })?,
     )?;
     let membership = client.clone();
     install_plugin_list(&lua, &engine, move |_| {
         match membership.request(|request_id| BusCommand::Peers { request_id })? {
-            BusFrame::Peers { peers, .. } => Ok(peers),
+            BusFrame::Peers { peers, .. } => peers
+                .into_iter()
+                .map(|name| PluginName::new(name.as_str()).map_err(mlua::Error::external))
+                .collect(),
             _ => Err(mlua::Error::runtime("unexpected process list result")),
         }
     })?;
     let delivery = client.clone();
-    let deliver = move |peer, lines: Vec<String>| {
+    let deliver = move |peer: PluginName, lines: Vec<String>| {
+        let peer = ProcessName::new(peer.as_str()).map_err(mlua::Error::external)?;
         let lines = lines
             .into_iter()
             .map(admit_frame)

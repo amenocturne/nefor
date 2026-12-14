@@ -4,7 +4,43 @@ use std::num::{NonZeroU64, NonZeroUsize};
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::PluginName as ProcessName;
+/// A nonempty process identifier chosen by the client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ProcessName(String);
+
+impl ProcessName {
+    /// Construct a name without reserving any application identifiers.
+    pub fn new(name: impl Into<String>) -> Result<Self, EmptyProcessName> {
+        Self::try_from(name.into())
+    }
+    /// The name supplied by the client.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The client supplied an empty process name.
+#[derive(Debug, thiserror::Error)]
+#[error("empty process name")]
+pub struct EmptyProcessName;
+
+impl TryFrom<String> for ProcessName {
+    type Error = EmptyProcessName;
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if name.is_empty() {
+            Err(EmptyProcessName)
+        } else {
+            Ok(Self(name))
+        }
+    }
+}
+
+impl std::fmt::Display for ProcessName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// Commands sent to the broker over a command-framed connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,21 +178,21 @@ pub enum ProcessError {
 pub enum ProcessObservation {
     /// Complete stdout lines in pipe order.
     Stdout {
-        /// Broker-assigned peer name.
+        /// Client-supplied peer name.
         peer: ProcessName,
         /// One or more lines, without their newline delimiters.
         lines: Vec<String>,
     },
     /// A wait outcome from the process watcher, not a pipe failure.
     Exit {
-        /// Broker-assigned peer name.
+        /// Client-supplied peer name.
         peer: ProcessName,
         /// Tagged outcome, with code, signal, or reason when applicable.
         outcome: serde_json::Value,
     },
     /// A failed pipe operation, independent of OS exit.
     TransportError {
-        /// Broker-assigned peer name.
+        /// Client-supplied peer name.
         peer: ProcessName,
         /// Operation that encountered the fault.
         phase: String,

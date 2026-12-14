@@ -121,15 +121,15 @@ async fn two_command_peers_read_the_same_order_across_catch_up_and_live() {
 async fn close_input_keeps_final_output_before_real_exit() {
     timeout(Duration::from_secs(2), async {
         let mut broker = Broker::new();
-        let mut client = Client::attach(&mut broker, "owner");
+        let mut client = Client::attach(&mut broker, "initial");
         let running = tokio::spawn(broker.run());
         client.send(json!({"op":"read_from","request_id":1,"position":1})).await;
         assert_eq!(client.frame().await["op"], "reading");
-        client.send(json!({"op":"spawn","request_id":2,"peer":"witness","command":["sh","-c","while IFS= read -r line; do printf '%s\\n' \"$line\"; done; printf 'eof\\n'; exit 9"],"foreground":false})).await;
+        client.send(json!({"op":"spawn","request_id":2,"peer":"initial","command":["sh","-c","while IFS= read -r line; do printf '%s\\n' \"$line\"; done; printf 'eof\\n'; exit 9"],"foreground":false})).await;
         assert_eq!(client.frame().await, json!({"op":"process_result","request_id":2,"error":null}));
-        client.send(json!({"op":"deliver","request_id":3,"peer":"witness","lines":["a","","b\r\r"]})).await;
+        client.send(json!({"op":"deliver","request_id":3,"peer":"initial","lines":["a","","b\r\r"]})).await;
         assert_eq!(client.frame().await, json!({"op":"process_result","request_id":3,"error":null}));
-        client.send(json!({"op":"close_input","request_id":4,"peer":"witness"})).await;
+        client.send(json!({"op":"close_input","request_id":4,"peer":"initial"})).await;
         let mut lines = Vec::new();
         let mut admitted = false;
         loop {
@@ -264,7 +264,7 @@ async fn reader_keeps_empty_lines_and_unterminated_output() {
 #[tokio::test]
 async fn spawn_process_executes_declared_command_without_a_layout_root() {
     let spec = ProcessSpec {
-        name: ProcessName::new("echo-process").expect("valid"),
+        name: ProcessName::new("step").expect("valid"),
         terminal: TerminalMode::Detached,
         command: vec!["echo".into()],
     };

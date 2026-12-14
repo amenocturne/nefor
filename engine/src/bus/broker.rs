@@ -89,7 +89,7 @@ impl Broker {
 
     pub fn start(&mut self, command: Vec<String>) -> Result<(), BrokerError> {
         let spec = ProcessSpec {
-            name: ProcessName::new("initial").expect("valid name"),
+            name: ProcessName::new("initial")?,
             command,
             terminal: TerminalMode::Detached,
         };
@@ -411,7 +411,11 @@ impl Broker {
                 command,
                 foreground,
             } => {
-                let result = if self.peers.values().any(|p| p.name == peer) {
+                let result = if self
+                    .peers
+                    .values()
+                    .any(|p| p.bus.is_none() && p.name == peer)
+                {
                     Err(ProcessError::Failed {
                         message: format!("process already exists: {peer}"),
                     })

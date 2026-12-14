@@ -7,7 +7,7 @@ use tokio::{
 #[tokio::test]
 async fn process_lines_round_trip_beyond_sixteen_mib() {
     let mut broker = Broker::new();
-    let peer = ProcessName::new("echo").unwrap();
+    let peer = ProcessName::new("engine").unwrap();
     let (reader, writer) = io::duplex(64 * 1024);
     let id = broker.attach(
         Transport {
