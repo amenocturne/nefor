@@ -23,6 +23,38 @@ fn run_lua_test(lua: &Lua, path: &std::path::Path) {
     }
 }
 
+#[path = "../../wrapper/src/terminal_args.rs"]
+mod terminal_args;
+
+#[test]
+fn launch_scans_and_parser_agree_on_value_flags() {
+    let lua = Lua::new();
+    let wrapper = lua.create_table().unwrap();
+    for &flag in terminal_args::VALUE_FLAGS {
+        wrapper.set(flag, true).unwrap();
+        let args = [flag, "--help", "--frontend", "tui"].map(String::from);
+        assert!(terminal_args::wants_terminal(&args), "{flag}");
+    }
+    lua.globals().set("wrapper", wrapper).unwrap();
+    lua.globals()
+        .set("root", repo_root().display().to_string())
+        .unwrap();
+    lua.load(
+        r#"
+        local launch = dofile(root .. "/examples/nefor-agent/runtime/launch-arguments.lua")
+        local startup = dofile(root .. "/lua/libs/startup/init.lua")
+        for flag in pairs(wrapper) do
+          assert(launch.takes_value[flag] and startup.value_flags[flag], flag)
+          assert(not launch.wants_help({ flag, "--help" }), flag)
+        end
+        for flag in pairs(launch.takes_value) do assert(wrapper[flag], flag) end
+        for flag in pairs(startup.value_flags) do assert(wrapper[flag], flag) end
+        "#,
+    )
+    .exec()
+    .unwrap();
+}
+
 #[test]
 fn example_startup_parser_and_mode_application() {
     let lua = Lua::new();

@@ -1,7 +1,7 @@
 -- The example's wrapper launch protocol and startup diagnostics.
 local M = {}
 
-local takes_value = {
+M.takes_value = {
   ["--frontend"] = true, ["--prompt"] = true, ["--format"] = true,
   ["--session"] = true, ["--resume"] = true, ["--mode"] = true,
 }
@@ -13,7 +13,7 @@ function M.wants_help(argv)
   while i <= #argv do
     local arg = argv[i]
     if arg == "--help" then return true end
-    i = i + (takes_value[arg] and 2 or 1)
+    i = i + (M.takes_value[arg] and 2 or 1)
   end
   return false
 end

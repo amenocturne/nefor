@@ -8,47 +8,42 @@ local function invalid(message)
   return { code = "invalid_startup_arguments", message = message, location = location }
 end
 
-function M.parse(argv)
+M.value_flags = {
+  ["--session"] = { requires = "a session id", field = "session_id" },
+  ["--resume"] = { requires = "a session id", field = "session_id" },
+  ["--prompt"] = { requires = "a prompt", field = "prompt", allow_flag_like = true },
+  ["--frontend"] = { requires = "tui or cli", field = "frontend" },
+  ["--format"] = { requires = "text or json", field = "format" },
+  ["--mode"] = { requires = "one of: safe, auto, yolo", field = "mode" },
+}
+
+function M.parse(argv, value_flags)
+  value_flags = value_flags or M.value_flags
   local opts = { frontend = "tui", format = "text" }
   local i = 1
   local format_selected = false
-  local function value(flag, description)
-    local v = argv[i + 1]
-    if type(v) ~= "string" or not v:find("%S") or (flag ~= "--prompt" and v:sub(1, 2) == "--") then
-      return nil, invalid(flag .. " requires " .. description)
-    end
-    i = i + 2
-    return v
-  end
   while i <= #argv do
     local arg = argv[i]
+    local spec = value_flags[arg]
     if arg == "--help" then return { help = true } end
-    if arg == "--session" or arg == "--resume" then
-      local v, err = value(arg, "a session id")
-      if err then return nil, err end
-      if opts.session_id and opts.session_id ~= v then return nil, invalid("contradictory session selectors") end
-      if v:find("[/\\]") or v == "." or v == ".." then return nil, invalid("invalid session id") end
-      opts.session_id = v
-    elseif arg == "--prompt" then
-      local v, err = value(arg, "a prompt")
-      if err then return nil, err end
-      opts.prompt = v
-    elseif arg == "--frontend" then
-      local v, err = value(arg, "tui or cli")
-      if err then return nil, err end
-      opts.frontend = v
-      if opts.frontend ~= "tui" and opts.frontend ~= "cli" then return nil, invalid("invalid frontend: " .. opts.frontend) end
-    elseif arg == "--format" then
-      format_selected = true
-      local v, err = value(arg, "text or json")
-      if err then return nil, err end
-      opts.format = v
-      if opts.format ~= "text" and opts.format ~= "json" then return nil, invalid("invalid format: " .. opts.format) end
-    elseif arg == "--mode" then
-      local v, err = value(arg, "one of: safe, auto, yolo")
-      if err then return nil, err end
-      opts.mode = v
-      if not MODES[opts.mode] then return nil, invalid("invalid startup mode: " .. opts.mode) end
+    if spec then
+      local v = argv[i + 1]
+      if type(v) ~= "string" or not v:find("%S") or (not spec.allow_flag_like and v:sub(1, 2) == "--") then
+        return nil, invalid(arg .. " requires " .. spec.requires)
+      end
+      if spec.field == "session_id" then
+        if opts.session_id and opts.session_id ~= v then return nil, invalid("contradictory session selectors") end
+        if v:find("[/\\]") or v == "." or v == ".." then return nil, invalid("invalid session id") end
+      elseif spec.field == "frontend" then
+        if v ~= "tui" and v ~= "cli" then return nil, invalid("invalid frontend: " .. v) end
+      elseif spec.field == "format" then
+        format_selected = true
+        if v ~= "text" and v ~= "json" then return nil, invalid("invalid format: " .. v) end
+      elseif spec.field == "mode" and not MODES[v] then
+        return nil, invalid("invalid startup mode: " .. v)
+      end
+      opts[spec.field] = v
+      i = i + 2
     elseif arg == "--yolo" then
       opts.mode = "yolo"
       i = i + 1

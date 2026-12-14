@@ -67,6 +67,17 @@ assert_error({ "--wat" }, "unknown startup arg: --wat")
 assert_error({ "--session" }, "--session requires a session id")
 assert_error({ "--prompt" }, "--prompt requires a prompt")
 
+do
+  local flags = {
+    ["--text"] = { field = "text", requires = "text", allow_flag_like = true },
+    ["--prompt"] = { field = "prompt", requires = "a prompt" },
+  }
+  local opts = startup.parse({ "--text", "--help" }, flags)
+  assert_eq(opts.text, "--help")
+  local _, err = startup.parse({ "--prompt", "--help" }, flags)
+  assert_eq(err.message, "--prompt requires a prompt")
+end
+
 local empty, empty_err = startup.parse({})
 assert_eq(empty_err, nil, "empty arguments return no error")
 assert_eq(empty.frontend, "tui", "default frontend remains TUI")

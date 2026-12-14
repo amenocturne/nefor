@@ -162,30 +162,9 @@ pub fn launch_installed() -> Result<ExitCode> {
     supervise(artifacts, Some(frontend), &argv)
 }
 
-// The terminal frontend is the wrapper's; the config parses and validates the
-// same argv. Package preparation, help and the CLI frontend never take the terminal.
-fn wants_terminal(argv: &[String]) -> bool {
-    if argv == ["--prepare-packages"] {
-        return false;
-    }
-    let mut args = argv.iter().map(String::as_str);
-    let mut frontend = "tui";
-    while let Some(arg) = args.next() {
-        match arg {
-            "--help" => return false,
-            "--frontend" => {
-                if let Some(value) = args.next() {
-                    frontend = value;
-                }
-            }
-            "--prompt" | "--session" | "--resume" | "--mode" | "--format" => {
-                args.next();
-            }
-            _ => {}
-        }
-    }
-    frontend == "tui"
-}
+#[path = "terminal_args.rs"]
+mod terminal_args;
+use terminal_args::wants_terminal;
 
 fn resolve(flag: Option<PathBuf>, env_key: &str, xdg: &str, fallback: &str) -> Result<PathBuf> {
     let non_empty = |key: &str| {
