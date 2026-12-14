@@ -23,12 +23,12 @@ and post-compilation function application are not part of version 4.
 
 ## Stopping and process groups
 
-The engine has no stop policy. It exits when a client sends it an exit code,
-and otherwise stays up, also when it has no children left. It closes a process's
-stdin only when its client asks (`nefor.engine.close_input`) and never kills a
-process for being slow, quiet or loud. Each process it starts leads its own
-process group, outside the terminal's foreground group, so a terminal Ctrl-C
-reaches only the wrapper.
+The engine exits on an explicit exit command or when its initial command
+terminates. An ordinary process exiting does not end the engine. A client
+can close a process’s stdin with `nefor.engine.close_input`. The engine never
+kills a process for being slow, quiet or loud. Each command leads a separate
+process group. Terminal Ctrl-C normally reaches the wrapper; a client can
+request foreground authority for a process until it exits.
 
 Every process that starts jobs (the executor's `nefor.process.spawn`, Basic
 Tools' process and shell capabilities, git-worktree's Git commands) keeps the

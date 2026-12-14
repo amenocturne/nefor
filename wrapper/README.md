@@ -75,8 +75,8 @@ portably observable without consuming those bytes. Writes have no timer; a
 frame is never dropped.
 
 Config EOF on the private channel is not an engine exit: the wrapper keeps
-waiting for the engine. A crashed or hung config leaves the program running
-until it is killed; nothing restarts it.
+waiting for the engine. If the executor terminates, the engine exits too.
+A hung executor can keep the engine running indefinitely.
 
 The wrapper cannot tell that a live config failed to connect, or that an ACK it wrote to the socket failed to reach Lua over the connector's stdout. The config must turn those outcomes into engine exit; a config that stays silent and keeps the engine alive is indistinguishable from one still starting. The offline fixture checks the successful transcript and separately checks spawn failure, connect failure, and ACK loss through a broken stdout pipe. The replacement uses `sessions.init_import` before publishing anything: it
 publishes the saved session file to the empty bus and sends the new

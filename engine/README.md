@@ -15,4 +15,9 @@ string. `ReadFrom` opens a stream at a one-based position for replay and
 later appends. Stdout, pipe faults and exits queue for the spawning client
 until it opens a read. These observations are live only; neither they nor
 direct writes to process stdin enter the log.
+
+A failed spawn returns an error to the caller. For a running process,
+the engine drains stdout before reporting exit. An ordinary process exit
+does not stop the engine. An explicit `Exit` or termination of the initial
+command does.
 whether to save them. The engine writes diagnostics to stderr.

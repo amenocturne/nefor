@@ -127,8 +127,8 @@ Writer queues have no cap: a peer that reads slowly is never dropped or cut off;
 Process observations queue for the spawning client until it opens a read with `ReadFrom`. They are never replayed. The executor passes stdout to `invoke_from_plugin` or its batch hook and reports faults and exits to `on_process_observation(observation)` on the Lua owner thread:
 
 - `transport_error { peer, phase, reason }`: a framing, read or write fault on that process's pipes. `phase` is `read`, `write`, or `flush`; `reason.kind` is `invalid_utf8`, `read_io`, `write_io`, or `flush_io`. A pipe fault does not invent an exit.
-- `exit { peer, outcome }`: the OS wait outcome, `clean_exit`, `exit_code` (with `code`), `signal` (with `signal`), `crash`, `spawn_failure`, or `unknown`. Every stdout line the process wrote before exiting has already reached Lua.
+- `exit { peer, outcome }`: the OS wait outcome, `clean_exit`, `exit_code` (with `code`), `signal` (with `signal`), `crash`, or `unknown`. Every stdout line the process wrote before exiting has already reached Lua.
 
-Rust does not parse tool, run or chat IDs. Reporting changes nothing: the engine closes a process's stdin only when asked (`nefor.engine.close_input(peer)`), and it stays up until a client sends an exit code (`nefor.engine.exit(code)`), even with no processes left. There is no NCP shutdown message: a plugin stops when its stdin reaches EOF, and may publish an ordinary plugin-authored goodbye event before exiting. The example agent stops on an unexpected exit or a stop request; see `examples/nefor-agent/runtime/shutdown.lua`.
+A failed spawn returns a `ProcessResult` error, not an exit observation. Ordinary process exits do not stop the engine. The engine exits on `nefor.engine.exit(code)` or when the initial command terminates. There is no NCP shutdown message: the client can close stdin with `nefor.engine.close_input(peer)` and the plugin stops on EOF. See `examples/nefor-agent/runtime/shutdown.lua` for the example’s stop policy.
 
 For the example agent’s history-bearing requests and their actual admission points, see [Conversation frames](reference/conversation-frames.md).
