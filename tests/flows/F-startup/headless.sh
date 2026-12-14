@@ -11,11 +11,11 @@ status=0
 flow_assert F-startup-09 test "$status" -eq 2
 flow_assert F-startup-09 grep -Fq 'invalid startup mode: flow-invalid-mode' invalid.err
 
-# Without a frontend argument, even a failure before the TUI starts goes to its log.
 status=0
 "$NEFOR_FLOW_BIN" run --mode flow-invalid-mode > terminal.out 2> terminal.err || status=$?
 flow_assert F-startup-09 test "$status" -eq 2
 flow_assert F-startup-09 grep -Fq "$NEFOR_DATA_DIR/logs/nefor.log" terminal.err
+flow_assert F-startup-09 grep -Fq 'invalid startup mode: flow-invalid-mode' terminal.err
 flow_assert F-startup-09 grep -Fq 'invalid startup mode: flow-invalid-mode' "$NEFOR_DATA_DIR/logs/nefor.log"
 
 flow_assert F-startup-05 "$NEFOR_FLOW_BIN" run --prepare-packages > prepare.txt
@@ -47,6 +47,11 @@ reject_local_config() {
 printf 'return { model =\n' > "$local_config"
 flow_assert F-startup-06 reject_local_config
 flow_assert F-startup-06 grep -Eq '^nefor: invalid_local_config: .*config/local[.]lua:' broken.err
+status=0
+"$NEFOR_FLOW_BIN" run > broken-terminal.out 2> broken-terminal.err || status=$?
+flow_assert F-startup-06 test "$status" -eq 1
+flow_assert F-startup-06 test ! -s broken-terminal.out
+flow_assert F-startup-06 grep -Eq '^nefor: invalid_local_config: .*config/local[.]lua:' broken-terminal.err
 printf 'return false\n' > "$local_config"
 flow_assert F-startup-06 reject_local_config
 flow_assert F-startup-06 grep -Fxq "nefor: invalid_local_config: $local_config: must return a table" broken.err

@@ -183,6 +183,14 @@ async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
         ("--mode", "--mode requires one of: safe, auto, yolo\n"),
         ("--wat", "unknown startup arg: --wat\n"),
     ] {
+        let terminal = run_example("usage", &[arg]).await;
+        assert_eq!(terminal.status.code(), Some(2), "{terminal:?}");
+        assert!(terminal.stdout.is_empty(), "{terminal:?}");
+        assert!(
+            String::from_utf8_lossy(&terminal.stderr).contains(message),
+            "{terminal:?}"
+        );
+
         let output = run_example("usage", &["--frontend", "cli", arg]).await;
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
@@ -255,33 +263,31 @@ async fn example_openai_providers_share_one_encoded_retry_policy() {
 
 #[tokio::test]
 async fn bad_config_prevents_composition() {
-    let output = run_example(
-        "bad-config",
-        &["--frontend", "cli", "--prompt", "fixture prompt"],
-    )
-    .await;
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("fixture: malformed config"),
-        "{output:?}"
-    );
+    let cli = ["--frontend", "cli", "--prompt", "fixture prompt"];
+    for args in [&[][..], &cli[..]] {
+        let output = run_example("bad-config", args).await;
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("fixture: malformed config"),
+            "{output:?}"
+        );
+    }
 }
 
 #[tokio::test]
 async fn unknown_provider_is_an_init_failure_not_a_usage_error() {
-    let output = run_example(
-        "unknown-provider",
-        &["--frontend", "cli", "--prompt", "fixture prompt"],
-    )
-    .await;
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr)
-            .contains("examples/nefor-agent/init.lua: unknown provider kind: fixture-unknown"),
-        "{output:?}"
-    );
+    let cli = ["--frontend", "cli", "--prompt", "fixture prompt"];
+    for args in [&[][..], &cli[..]] {
+        let output = run_example("unknown-provider", args).await;
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("examples/nefor-agent/init.lua: unknown provider kind: fixture-unknown"),
+            "{output:?}"
+        );
+    }
 }
 
 #[tokio::test]

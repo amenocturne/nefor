@@ -5,7 +5,7 @@ use nefor_launch::log::{self, LogDestination};
 use std::{
     env,
     ffi::OsString,
-    io,
+    io::{self, Read, Seek, SeekFrom},
     os::unix::{ffi::OsStrExt, fs::MetadataExt, process::ExitStatusExt},
     path::{Path, PathBuf},
     process::{ExitCode, ExitStatus, Stdio},
@@ -42,17 +42,29 @@ pub(crate) fn supervise(
     } else {
         LogDestination::Stderr
     };
-    let status = tokio::runtime::Builder::new_current_thread()
+    let (status, startup_offset) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(run(&artifacts, frontend, initial_args, &destination))?;
-    if !status.success() && matches!(destination, LogDestination::File(_)) {
+    if let (false, LogDestination::File(path)) = (status.success(), &destination) {
         eprintln!("nefor: engine exited with {status}; see {destination} for details");
+        if let Some(offset) = startup_offset {
+            // Failure to replay the log must not replace the engine's exit status.
+            let _ = replay_startup(path, offset);
+        }
     }
     let code = status.code().or_else(|| status.signal().map(|n| 128 + n));
     Ok(code
         .and_then(|n| u8::try_from(n).ok())
         .map_or(ExitCode::FAILURE, ExitCode::from))
+}
+
+fn replay_startup(path: &Path, offset: u64) -> io::Result<()> {
+    let mut file = std::fs::File::open(path)?;
+    let appended = file.metadata()?.len().saturating_sub(offset);
+    file.seek(SeekFrom::Start(offset))?;
+    io::copy(&mut file.take(appended), &mut io::stderr().lock())?;
+    Ok(())
 }
 
 fn seal_inherited_fds() -> io::Result<()> {
@@ -170,7 +182,7 @@ async fn run(
     frontend: Option<std::process::Command>,
     initial_args: &[OsString],
     destination: &LogDestination,
-) -> Result<ExitStatus> {
+) -> Result<(ExitStatus, Option<u64>)> {
     // Subscribe before spawning so an interrupt during startup is not lost.
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -201,7 +213,7 @@ async fn run(
         drop(output);
         let mut sink = tokio::io::sink();
         let (wait, drain) = tokio::join!(tui.wait(), tokio::io::copy(&mut input, &mut sink));
-        if result.as_ref().is_ok_and(|status| status.success()) {
+        if result.as_ref().is_ok_and(|(status, _)| status.success()) {
             let status = wait.context("waiting for terminal frontend")?;
             ensure!(status.success(), "terminal frontend exited with {status}");
             drain.context("reading final terminal stdout")?;
@@ -217,15 +229,20 @@ async fn run_engines(
     destination: &LogDestination,
     terminate: &mut Signal,
     interrupt: &mut Signal,
-) -> Result<ExitStatus> {
+) -> Result<(ExitStatus, Option<u64>)> {
     let mut next: Option<Session> = None;
     loop {
         let (_directory, path) = socket_directory(&env::temp_dir(), Path::new("/tmp"))?;
         let listener = UnixListener::bind(&path)?;
         let mut command = engine_command(artifacts, &path);
-        if let LogDestination::File(path) = destination {
-            command.stderr(log::open_file(path)?);
-        }
+        let log_offset = if let LogDestination::File(path) = destination {
+            let file = log::open_file(path)?;
+            let metadata = file.metadata()?;
+            command.stderr(file);
+            metadata.is_file().then_some(metadata.len())
+        } else {
+            None
+        };
         if let Some(session) = next.take() {
             if let Some(request_id) = session.request_id {
                 command.env(SESSION_REQUEST_ENV, request_id);
@@ -285,7 +302,11 @@ async fn run_engines(
             (status, channel_result)
         };
         if !status.success() || stopping {
-            return Ok(status);
+            let startup_offset = match frontend {
+                Frontend::Pending(_) => log_offset,
+                _ => None,
+            };
+            return Ok((status, startup_offset));
         }
         if let Some(result) = channel_result {
             result.context("relaying private channel")?;
@@ -293,11 +314,11 @@ async fn run_engines(
         if let Frontend::Running(tui, _, _, _) = frontend {
             if let Some(status) = tui.try_wait()? {
                 ensure!(status.success(), "terminal frontend exited with {status}");
-                return Ok(status);
+                return Ok((status, None));
             }
         }
         if next.is_none() {
-            return Ok(status);
+            return Ok((status, None));
         }
     }
 }

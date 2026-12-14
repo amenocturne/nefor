@@ -13,6 +13,7 @@ from pathlib import Path
 
 
 WAIT = 5
+DIAGNOSTIC = b'engine diagnostic: \xff\n'
 HANDOFF = b'{"next_session":{"resume":"saved","permission_mode":"auto","request_id":"switch"}}\n'
 
 
@@ -54,6 +55,8 @@ def mock_engine(argv):
         pid_file.write_text(str(os.getpid()))
         pid_file.rename(data / 'engine.pid')
     case = (data / 'case').read_text()
+    if case in ('pending', 'failed'):
+        os.write(2, DIAGNOSTIC)
     if case == 'pending':
         # A first-launch install: the engine has not opened the channel yet.
         (data / 'socket-closed').touch()
@@ -113,6 +116,9 @@ def run_case(binary, root, case):
     config, data = root / 'config', root / 'data'
     config.mkdir()
     data.mkdir()
+    log = data / 'logs/nefor.log'
+    log.parent.mkdir()
+    log.write_bytes(b'old diagnostic\n')
     (config / 'init.lua').touch()
     (data / 'case').write_text(case)
     shutil.copy2(binary, root / 'nefor')
@@ -171,10 +177,12 @@ def run_case(binary, root, case):
         assert proc.returncode == expected, (case, proc.returncode, out, err)
         assert (data / 'replaced').exists() == (case == 'switch')
         assert (data / 'terminal-closed').exists() == (not cli and case != 'pending')
-        if expected in (17, 137, 143) and case != 'pending':
+        if expected in (17, 137, 143):
             assert b'engine exited with' in err and b'nefor.log' in err, err
         if case == 'pending':
-            assert b'engine exited with' not in err, err
+            assert err.partition(b'for details\n')[2] == DIAGNOSTIC, err
+        else:
+            assert DIAGNOSTIC not in err, err
     finally:
         if proc.poll() is None:
             pid_path = data / 'engine.pid'
