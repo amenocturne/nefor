@@ -2275,6 +2275,50 @@ async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader, c
     }
 }
 
+#[path = "support/config_lua.rs"]
+mod config_lua;
+
+// The standalone plugin sends prompt firings to config. Run the shipped actor
+// and record its facts with the same manager fold as the example agent.
+fn prompt_actor() -> impl Fn(&Map<String, Value>) -> Vec<Map<String, Value>> {
+    use mlua::LuaSerdeExt;
+    let lua = config_lua::harness();
+    let receive: mlua::Function = lua
+        .load(
+            r#"
+        local manager = require("libs.conversation-manager").new()
+        local rows = {}
+        local receive = require("runtime.mag-model").new(function(body)
+            rows[#rows + 1] = body
+        end)
+        return function(body)
+            receive(body)
+            for _, row in ipairs(rows) do
+                if row.kind == "conversation.fact.append" then
+                    local c, err, _, event = manager:append(row.fact)
+                    assert(c, err and err.code)
+                    receive { kind = "conversation.fact.recorded", event = event }
+                end
+            end
+            local output = rows
+            rows = {}
+            return output
+        end
+    "#,
+        )
+        .eval()
+        .unwrap();
+    move |body| {
+        let output = receive
+            .call::<mlua::Table>(lua.to_value(body).unwrap())
+            .unwrap();
+        output
+            .sequence_values::<mlua::Value>()
+            .map(|v| lua.from_value(v.unwrap()).unwrap())
+            .collect()
+    }
+}
+
 async fn check_authored_model(case: ModelCase) {
     let split = match &case {
         ModelCase::SplitPorts { staged, cancel } => Some((*staged, *cancel)),
@@ -2288,9 +2332,6 @@ async fn check_authored_model(case: ModelCase) {
     );
     let expected_failure = match &case {
         ModelCase::BadFeedback(_, expected) => Some(*expected),
-        ModelCase::UnexpectedExternalTool => {
-            Some("Prompt-only model requested unexpected external tool: echo")
-        }
         _ => None,
     };
     let temp = tempfile::tempdir().unwrap();
@@ -2529,9 +2570,30 @@ async fn check_authored_model(case: ModelCase) {
             label.to_owned()
         }
     };
+    let actor = prompt_only.then(prompt_actor);
+    let mut pending = std::collections::VecDeque::new();
     loop {
-        let outgoing = read_outgoing(&mut reader, "standalone model event").await;
-        let body = event_body(&outgoing).unwrap();
+        let body = if let Some(row) = pending.pop_front() {
+            row
+        } else {
+            let outgoing = read_outgoing(&mut reader, "standalone model event").await;
+            event_body(&outgoing).unwrap().clone()
+        };
+        let body = &body;
+        match body_kind(body).unwrap() {
+            "graph.node.model_prompt" => {
+                assert_eq!(body["node_id"], "model");
+                pending.extend(actor.as_ref().unwrap()(body));
+                continue;
+            }
+            "graph.node.done" => {
+                assert_eq!(body["node_id"], "model");
+                assert_eq!(settled_turns, requests);
+                send_event(&mut stdin, body.clone()).await;
+                continue;
+            }
+            _ => {}
+        }
         if body_kind(body) == Some("mag.arrival")
             && expected_failure.is_none()
             && matches!(body["from"].as_str(), Some("model" | "execute"))
@@ -2550,6 +2612,20 @@ async fn check_authored_model(case: ModelCase) {
                     Some("turn_completed" | "turn_failed" | "turn_interrupted")
                 ) && expected_failure.is_none() =>
             {
+                if prompt_only {
+                    let fact = &body["fact"];
+                    if requests == 1 && matches!(case, ModelCase::UnexpectedExternalTool) {
+                        assert_eq!(fact["kind"], "turn_failed");
+                        assert_eq!(
+                            fact["detail"]["reason"],
+                            "model-prompt received unexpected tool calls"
+                        );
+                    } else if requests == 2 {
+                        assert_eq!(fact["kind"], "turn_failed");
+                    } else {
+                        assert_eq!(fact["kind"], "turn_completed");
+                    }
+                }
                 settled_turns += 1;
             }
             "conversation.fact.append"
@@ -2598,7 +2674,22 @@ async fn check_authored_model(case: ModelCase) {
                     expected_failure.is_none() || requests == 0,
                     "continued after invalid feedback"
                 );
-                assert_eq!(body["invocation"]["actor_id"], "model");
+                if prompt_only {
+                    assert_eq!(body["provider"], PROVIDER);
+                    assert_eq!(body["model"], "opus");
+                    assert!(body.get("tools").is_none());
+                } else {
+                    assert_eq!(body["invocation"]["actor_id"], "model");
+                }
+                let mut deliver = |mut event: Map<String, Value>| {
+                    if let Some(receive) = &actor {
+                        event.insert("conversation_id".into(), body["conversation_id"].clone());
+                        pending.extend(receive(&event));
+                        None
+                    } else {
+                        Some(event)
+                    }
+                };
                 let request = body["request_id"].as_str().unwrap();
                 requests += 1;
                 if requests == 1 || (!prompt_only && requests <= 3) {
@@ -2612,17 +2703,16 @@ async fn check_authored_model(case: ModelCase) {
                     _ => &[],
                 };
                 for (id, slot) in calls {
-                    send_event(
-                        &mut stdin,
-                        completion_event(
-                            request,
-                            "tool_call",
-                            object(json!({
-                                "id":id, "name":"echo", "arguments":{"slot":slot},
-                            })),
-                        ),
-                    )
-                    .await;
+                    let call = completion_event(
+                        request,
+                        "tool_call",
+                        object(json!({
+                            "id":id, "name":"echo", "arguments":{"slot":slot},
+                        })),
+                    );
+                    if let Some(event) = deliver(call) {
+                        send_event(&mut stdin, event).await;
+                    }
                 }
                 let reply = match (prompt_only, requests) {
                     (_, _) if !calls.is_empty() => {
@@ -2641,7 +2731,9 @@ async fn check_authored_model(case: ModelCase) {
                     ),
                     _ => panic!("extra provider request: {body:?}"),
                 };
-                send_event(&mut stdin, reply).await;
+                if let Some(event) = deliver(reply) {
+                    send_event(&mut stdin, event).await;
+                }
             }
             k if k == format!("{GATE}.tool.invoke") && body["name"] == "echo" => {
                 assert!(
@@ -2702,6 +2794,13 @@ async fn check_authored_model(case: ModelCase) {
             "mag.arrival" if body["from"] == "model" && body["wire"] == "nefor.agent.Result" => {
                 let answer = &body["value"]["value"];
                 match answers.len() {
+                    0 if matches!(case, ModelCase::UnexpectedExternalTool) => {
+                        assert_eq!(answer["constructor"], "Error");
+                        assert_eq!(
+                            answer["value"]["reason"]["value"]["message"],
+                            "model-prompt received unexpected tool calls"
+                        );
+                    }
                     0 => assert_eq!(
                         *answer,
                         json!({"constructor":"Ok", "value":answer_text("A done")})

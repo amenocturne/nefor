@@ -299,6 +299,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     // keep compiling against the library like any entrypoint.
     let test_program_root = root.join("engine/tests");
     let mut test_programs = mag_files(&test_program_root);
+    test_programs.extend(mag_files(&root.join("executor/tests")));
     for entry in fs::read_dir(root.join("plugins")).expect("plugin directories") {
         let tests = entry.expect("plugin directory").path().join("tests");
         if tests.is_dir() {
