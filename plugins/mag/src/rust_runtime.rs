@@ -353,7 +353,6 @@ fn work_host_declarations_leave_model_prompt_to_config() {
         &manifest.join("lua/mag-kernel/work-host.lua"),
         &[manifest.join("../../lua")],
         data.path().display().to_string(),
-        None,
     )
     .unwrap();
     let registry = shipped().unwrap();
