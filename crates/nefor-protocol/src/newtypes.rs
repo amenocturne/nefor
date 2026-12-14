@@ -21,7 +21,7 @@ pub enum PluginNameError {
     Reserved(String),
 }
 
-/// Reserved sender names. `engine` identifies engine-authored messages; `step`
+/// Reserved sender names. `engine` identifies composition-authored messages; `step`
 /// identifies synthetic session-log messages.
 const RESERVED_PLUGIN_NAMES: &[&str] = &["engine", "step"];
 
@@ -39,7 +39,7 @@ impl PluginName {
         Ok(Self(name))
     }
 
-    /// Construct the reserved sender used for engine-authored messages.
+    /// Construct the reserved sender used for composition-authored messages.
     /// Use [`PluginName::new`] to validate spawn names.
     pub fn engine() -> Self {
         Self(String::from("engine"))
@@ -71,7 +71,7 @@ impl Serialize for PluginName {
 impl<'de> Deserialize<'de> for PluginName {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(d)?;
-        // Accept "engine" on the wire so receivers can parse engine-stamped
+        // Accept "engine" on the wire so receivers can parse composition-stamped
         // envelopes; spawn-name callers validate with `PluginName::new`.
         if raw.is_empty() {
             return Err(serde::de::Error::custom(PluginNameError::Empty));
@@ -80,7 +80,7 @@ impl<'de> Deserialize<'de> for PluginName {
     }
 }
 
-/// Engine-stamped timestamp, serialized as ISO 8601 UTC with millisecond precision.
+/// Composition-stamped timestamp, serialized as ISO 8601 UTC with millisecond precision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Timestamp(OffsetDateTime);
 

@@ -74,7 +74,7 @@ pub enum ParseError {
         reason: InvalidBodyReason,
     },
 
-    /// A plugin tried to stamp a field owned by the engine.
+    /// A plugin tried to stamp a field owned by the composition.
     #[error("plugin-outgoing envelope must not contain `{0}`")]
     OutgoingHasStampedField(&'static str),
 
@@ -103,7 +103,7 @@ pub enum InvalidReadyReason {
 
 /// Identifies which system message kind a body-level structural error was
 /// produced for. Printed verbatim in error messages and used for
-/// broker-side diagnostics.
+/// NCP diagnostics.
 ///
 /// `Ready` is intentionally excluded — ready errors flow through
 /// [`ParseError::InvalidReadyBody`] / [`InvalidReadyReason`] instead.
@@ -190,7 +190,7 @@ impl Envelope {
 }
 
 impl PluginOutgoing {
-    /// Parse a plugin-originated line before the engine stamps it.
+    /// Parse a plugin-originated line before the composition stamps it.
     pub fn parse_line(line: &str) -> Result<PluginOutgoing, ParseError> {
         let value: Value = serde_json::from_str(line).map_err(ParseError::InvalidJson)?;
         let obj = match value {
@@ -781,7 +781,7 @@ mod tests {
         }
     }
 
-    // Pin error wording here so parser errors need not be checked through the broker.
+    // Pin error wording here so parser errors need not be checked through an integration test.
 
     #[test]
     fn display_invalid_ready_invalid_protocol_version() {

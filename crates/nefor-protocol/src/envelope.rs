@@ -1,4 +1,4 @@
-//! NCP envelopes. Plugins send [`PluginOutgoing`]; the engine stamps the sender
+//! NCP envelopes. Plugins send [`PluginOutgoing`]; the composition stamps the sender
 //! and time to produce the [`Envelope`] delivered to receivers.
 
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,7 @@ use crate::system::SystemBody;
 pub enum MessageKind {
     /// Body must be a recognized [`SystemBody`].
     System,
-    /// Body is plugin-authored; opaque to the engine.
+    /// Body is plugin-authored; opaque to the composition.
     Event,
 }
 
@@ -28,22 +28,22 @@ pub enum Body {
 
 /// A fully-stamped NCP envelope on the wire.
 ///
-/// This is what engine broadcasts look like, and what plugin receivers
-/// observe. Plugins produce [`PluginOutgoing`] instead and let the engine
+/// This is what composition broadcasts look like, and what plugin receivers
+/// observe. Plugins produce [`PluginOutgoing`] instead and let the composition
 /// stamp `from` / `ts`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Envelope {
     /// `type` on the wire (renamed to avoid Rust's `type` keyword).
     pub kind: MessageKind,
-    /// Engine-stamped sender identity.
+    /// Composition-stamped sender identity.
     pub from: PluginName,
-    /// Engine-stamped wall-clock timestamp.
+    /// Composition-stamped wall-clock timestamp.
     pub ts: Timestamp,
     /// Validated body.
     pub body: Body,
 }
 
-/// An envelope before the engine stamps the sender and timestamp.
+/// An envelope before the composition stamps the sender and timestamp.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginOutgoing {
     /// `type` on the wire.

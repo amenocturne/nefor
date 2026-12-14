@@ -54,10 +54,10 @@ pub enum ErrorCode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Offending {
-    /// Identity the engine assigned (or would have assigned) to the
+    /// Identity the composition assigned (or would have assigned) to the
     /// offending message.
     pub from: PluginName,
-    /// Timestamp the engine stamped (or would have stamped).
+    /// Timestamp the composition stamped (or would have stamped).
     pub ts: Timestamp,
 }
 
