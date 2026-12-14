@@ -1,6 +1,7 @@
 //! One private frontend channel and one engine wait per opening.
 use crate::{channel, Session};
 use anyhow::{ensure, Context, Result};
+use nefor_launch::log::{self, LogDestination};
 use std::{
     env,
     ffi::OsString,
@@ -36,15 +37,16 @@ pub(crate) fn supervise(
     // Do this before starting the runtime. Only stdio should cross exec;
     // otherwise a caller's open pipe can be kept alive by the engine tree.
     seal_inherited_fds()?;
-    let (status, terminal) = tokio::runtime::Builder::new_current_thread()
+    let destination = if frontend.is_some() {
+        log::resolve(None, artifacts.data, |name| env::var(name).ok())
+    } else {
+        LogDestination::Stderr
+    };
+    let status = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(run(&artifacts, frontend, initial_args))?;
-    // A running terminal frontend hid the config's own diagnostics. Otherwise
-    // the config has already said what failed on stderr.
-    if terminal && !status.success() {
-        let destination =
-            nefor_launch::log::resolve(None, artifacts.data, |name| env::var(name).ok());
+        .block_on(run(&artifacts, frontend, initial_args, &destination))?;
+    if !status.success() && matches!(destination, LogDestination::File(_)) {
         eprintln!("nefor: engine exited with {status}; see {destination} for details");
     }
     let code = status.code().or_else(|| status.signal().map(|n| 128 + n));
@@ -167,7 +169,8 @@ async fn run(
     artifacts: &MatchedArtifacts<'_>,
     frontend: Option<std::process::Command>,
     initial_args: &[OsString],
-) -> Result<(ExitStatus, bool)> {
+    destination: &LogDestination,
+) -> Result<ExitStatus> {
     // Subscribe before spawning so an interrupt during startup is not lost.
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -187,11 +190,11 @@ async fn run(
         artifacts,
         initial_args,
         &mut frontend,
+        destination,
         &mut terminate,
         &mut interrupt,
     )
     .await;
-    let terminal = matches!(frontend, Frontend::Running(..));
     if let Frontend::Running(mut tui, mut input, output, _) = frontend {
         // EOF lets the TUI unwind its terminal guard. Read stdout so it
         // can finish a write on the way out.
@@ -204,13 +207,14 @@ async fn run(
             drain.context("reading final terminal stdout")?;
         }
     }
-    result.map(|status| (status, terminal))
+    result
 }
 
 async fn run_engines(
     artifacts: &MatchedArtifacts<'_>,
     initial_args: &[OsString],
     frontend: &mut Frontend,
+    destination: &LogDestination,
     terminate: &mut Signal,
     interrupt: &mut Signal,
 ) -> Result<ExitStatus> {
@@ -219,6 +223,9 @@ async fn run_engines(
         let (_directory, path) = socket_directory(&env::temp_dir(), Path::new("/tmp"))?;
         let listener = UnixListener::bind(&path)?;
         let mut command = engine_command(artifacts, &path);
+        if let LogDestination::File(path) = destination {
+            command.stderr(log::open_file(path)?);
+        }
         if let Some(session) = next.take() {
             if let Some(request_id) = session.request_id {
                 command.env(SESSION_REQUEST_ENV, request_id);

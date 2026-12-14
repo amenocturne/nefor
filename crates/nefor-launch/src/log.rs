@@ -1,13 +1,7 @@
-//! Tracing setup.
-//!
-//! File mode never writes live log records to stderr, so output cannot scroll
-//! a terminal UI's alternate-screen buffer behind its renderer. Fatal and
-//! abnormal-exit diagnostics are printed at the process boundary after
-//! terminal-owning plugins shut down; stderr mode remains for headless runs
-//! and debugging.
+//! Tracing and append-only log files for the launcher and its children.
 
-use std::fs::OpenOptions;
-use std::path::PathBuf;
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
 
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::{SubscriberInitExt, TryInitError};
@@ -48,12 +42,24 @@ pub fn init(destination: &LogDestination) -> Result<(), LogInitError> {
     let LogDestination::File(log_path) = destination else {
         fmt()
             .with_env_filter(filter)
+            .with_ansi(false)
             .with_writer(std::io::stderr)
             .finish()
             .try_init()?;
         return Ok(());
     };
 
+    let file = open_file(log_path)?;
+    let file_layer = fmt::layer()
+        .with_writer(std::sync::Mutex::new(file))
+        .with_ansi(false)
+        .with_filter(filter);
+
+    tracing_subscriber::registry().with(file_layer).try_init()?;
+    Ok(())
+}
+
+pub fn open_file(log_path: &Path) -> Result<File, LogInitError> {
     if let Some(parent) = log_path
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -63,22 +69,14 @@ pub fn init(destination: &LogDestination) -> Result<(), LogInitError> {
             source,
         })?;
     }
-    let file = OpenOptions::new()
+    OpenOptions::new()
         .create(true)
         .append(true)
         .open(log_path)
         .map_err(|source| LogInitError::OpenFile {
             path: log_path.to_path_buf(),
             source,
-        })?;
-
-    let file_layer = fmt::layer()
-        .with_writer(std::sync::Mutex::new(file))
-        .with_ansi(false)
-        .with_filter(filter);
-
-    tracing_subscriber::registry().with(file_layer).try_init()?;
-    Ok(())
+        })
 }
 
 pub fn resolve(

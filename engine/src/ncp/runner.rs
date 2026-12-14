@@ -2,7 +2,7 @@
 //!
 //! The runner executes `command[0]` directly with `command[1..]` as argv.
 //! It does not invoke a shell, infer installation layout, or add per-plugin
-//! cwd/environment policy. Children inherit the engine cwd and environment.
+//! cwd/environment policy.
 
 use std::process::Stdio;
 
