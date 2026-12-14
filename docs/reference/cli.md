@@ -13,7 +13,7 @@ nefor [GLOBAL_OPTIONS] run [CONFIG_ARG ...]
 | --- | --- |
 | `--config <DIR>` | Configuration directory containing `init.lua`. |
 | `--data-dir <DIR>` | Writable runtime data root. |
-| `--log-file <PATH>` | Executor log file in both modes; also captures engine stderr in TUI mode. |
+| `--log-file <PATH>` | Capture engine and executor stderr in TUI mode only. |
 | `-h`, `--help` | Wrapper help. |
 | `-V`, `--version` | Build version. |
 
@@ -70,7 +70,11 @@ Data:
 2. `NEFOR_DATA_DIR`
 3. `$XDG_DATA_HOME/nefor`, otherwise `~/.local/share/nefor`
 
-The engine always logs to stderr. The wrapper leaves that stream alone in headless mode and redirects it to the selected log in TUI mode. The Lua executor selects its own log in both modes, so `nefor.log` calls can still write to a file in headless runs. Both use the same precedence:
+## Diagnostics
+
+The engine and Lua executor share stderr, including `nefor.log` output.
+Headless runs leave it on stderr even when a log file is specified.
+For TUI runs the wrapper selects the destination in this order:
 
 1. non-empty `NEFOR_LOG_STDERR` selects stderr;
 2. `--log-file` selects that exact path;
@@ -80,6 +84,10 @@ The engine always logs to stderr. The wrapper leaves that stream alone in headle
 Explicit file paths are not relocated under the data root. The wrapper creates
 parent directories and exits with a diagnostic naming the selected path if it
 cannot initialize logging.
+
+If the engine fails while logging to a file, the wrapper prints the log path
+on stderr. If the TUI has not started yet, it also copies the bytes appended
+to the log during that launch to stderr so you can see the startup error.
 
 Plugin executable and immutable runtime roots are selected by Lua distribution
 helpers, not by the engine. The engine has no plugin-directory flag, discovery,

@@ -24,8 +24,9 @@ Every token after `run` belongs to the selected init.lua.
 
 Config: $NEFOR_CONFIG_DIR or $XDG_CONFIG_HOME/nefor/ (default ~/.config/nefor/).
 Data:   $NEFOR_DATA_DIR or $XDG_DATA_HOME/nefor/ (default ~/.local/share/nefor/).
-Logs:   $NEFOR_LOG_FILE or $NEFOR_DATA_DIR/logs/nefor.log; NEFOR_LOG_STDERR selects stderr.
-The flags override the environment.
+TUI logs: --log-file, then $NEFOR_LOG_FILE, then $NEFOR_DATA_DIR/logs/nefor.log.
+Headless runs and runs with nonempty NEFOR_LOG_STDERR use stderr instead.
+Config and data flags override the environment.
 ";
 
 struct Cli {

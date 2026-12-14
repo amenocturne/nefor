@@ -15,8 +15,10 @@ after `run` to the config unchanged. The engine runs its arguments as one
 command and does not interpret them. For headless launches the engine inherits stdout and stderr, and the wrapper
 returns its exit status. For terminal launches the wrapper
 starts `nefor-tui` on the private channel when the config connects. For TUI
-runs the wrapper appends engine stderr to the selected log file unless
-`NEFOR_LOG_STDERR` is nonempty. See the [CLI reference](../docs/reference/cli.md).
+runs the wrapper appends the shared engine and executor stderr to the selected
+log file unless `NEFOR_LOG_STDERR` is nonempty. If the engine fails before the
+TUI starts, the wrapper prints the log path and replays the new log bytes on
+stderr. See the [CLI reference](../docs/reference/cli.md).
 In a Cargo target directory the same layout holds, so tests run
 `target/debug/nefor`.
 
