@@ -9,7 +9,6 @@ use std::{
 use futures::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use nefor_protocol::{
     bus::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
-    event_log::LogEntry,
     frame::{normalize_line, ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd},
 };
 use tokio::{
@@ -49,7 +48,7 @@ struct Peer {
 }
 
 pub struct Broker {
-    log: Vec<LogEntry>,
+    log: Vec<String>,
     peers: HashMap<ConnectionId, Peer>,
     inbound: mpsc::UnboundedReceiver<(ConnectionId, ConnectionInbound)>,
     inbound_tx: mpsc::UnboundedSender<(ConnectionId, ConnectionInbound)>,

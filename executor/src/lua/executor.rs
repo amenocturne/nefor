@@ -145,7 +145,12 @@ fn run_owner(
         })?)
     })?;
     let publisher = client.clone();
-    let publish = move |lua: &Lua, batch| {
+    let publish = move |lua: &Lua, batch: Vec<LogEntry>| {
+        let batch = batch
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(mlua::Error::external)?;
         let through =
             bus_tail(publisher.request(|request_id| BusCommand::Publish { request_id, batch })?)?;
         record_append(lua, through);
@@ -309,7 +314,10 @@ fn run_owner(
                 ingress.schedule(&lua, &tasks, observation)?;
                 continue;
             }
-            BusFrame::Entry { position, row } => (position, row),
+            BusFrame::Entry { position, row } => (
+                position,
+                serde_json::from_str::<LogEntry>(&row).map_err(mlua::Error::external)?,
+            ),
             _ => return Err(mlua::Error::runtime("expected an ordered bus entry")),
         };
         if position.get() != rows.len() + 1 {

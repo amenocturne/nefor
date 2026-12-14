@@ -60,10 +60,7 @@ async fn two_command_peers_read_the_same_order_across_catch_up_and_live() {
             left.frame().await,
             json!({"op":"reading","request_id":1,"through":0})
         );
-        let batch = |payloads: [&str; 2]| {
-            payloads.map(|payload| json!({"ts":"t","origin":"step","payload":payload}))
-        };
-        left.send(json!({"op":"publish","request_id":2,"batch":batch(["a","b"])}))
+        left.send(json!({"op":"publish","request_id":2,"batch":["not JSON",""]}))
             .await;
         assert_eq!(
             left.frame().await,
@@ -71,14 +68,8 @@ async fn two_command_peers_read_the_same_order_across_catch_up_and_live() {
         );
         let first = left.frame().await;
         let second = left.frame().await;
-        assert_eq!(
-            first,
-            json!({"op":"entry","position":1,"row":batch(["a","b"])[0]})
-        );
-        assert_eq!(
-            second,
-            json!({"op":"entry","position":2,"row":batch(["a","b"])[1]})
-        );
+        assert_eq!(first, json!({"op":"entry","position":1,"row":"not JSON"}));
+        assert_eq!(second, json!({"op":"entry","position":2,"row":""}));
         right
             .send(json!({"op":"read_from","request_id":1,"position":2}))
             .await;
@@ -104,13 +95,13 @@ async fn two_command_peers_read_the_same_order_across_catch_up_and_live() {
             json!({"op":"published","request_id":3,"through":2})
         );
         right
-            .send(json!({"op":"publish","request_id":4,"batch":batch(["c","d"])}))
+            .send(json!({"op":"publish","request_id":4,"batch":["c","d"]}))
             .await;
         assert_eq!(
             right.frame().await,
             json!({"op":"published","request_id":4,"through":4})
         );
-        for (position, row) in (3..=4).zip(batch(["c", "d"])) {
+        for (position, row) in (3..=4).zip(["c", "d"]) {
             let expected = json!({"op":"entry","position":position,"row":row});
             assert_eq!(left.frame().await, expected);
             assert_eq!(right.frame().await, expected);

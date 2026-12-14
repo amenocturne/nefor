@@ -4,7 +4,6 @@ use std::num::{NonZeroU64, NonZeroUsize};
 
 use serde::{Deserialize, Serialize};
 
-use crate::event_log::LogEntry;
 pub use crate::PluginName as ProcessName;
 
 /// Commands sent to the broker over a command-framed connection.
@@ -53,7 +52,7 @@ pub enum BusCommand {
         /// Correlation ID echoed by the broker.
         request_id: NonZeroU64,
         /// Rows in append order; an empty batch leaves the log unchanged.
-        batch: Vec<LogEntry>,
+        batch: Vec<String>,
     },
     /// Replace the read on this connection. The `Reading` result separates
     /// previously queued entries from entries for the new read.
@@ -108,8 +107,8 @@ pub enum BusFrame {
     Entry {
         /// One-based log position.
         position: NonZeroUsize,
-        /// Recorded row, without delivery metadata.
-        row: LogEntry,
+        /// Opaque message as published.
+        row: String,
     },
 }
 

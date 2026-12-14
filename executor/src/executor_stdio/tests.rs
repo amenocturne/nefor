@@ -24,7 +24,7 @@ async fn queued_entries_do_not_block_publish_and_exit_has_no_receipt() {
         r#"{"op":"publish","request_id":1,"batch":[]}"#
     );
     for position in 1..=12 {
-        let line = format!("{{\"op\":\"entry\",\"position\":{position},\"row\":{{\"ts\":\"t\",\"origin\":\"step\",\"payload\":\"opaque\"}}}}\n");
+        let line = format!("{{\"op\":\"entry\",\"position\":{position},\"row\":\"opaque\"}}\n");
         writer.write_all(line.as_bytes()).await.unwrap();
     }
     writer
