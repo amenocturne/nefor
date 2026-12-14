@@ -8,7 +8,7 @@ return function(node, executor)
   return {
     name = node.name,
     receive_msg = function(entry)
-      if entry.target and entry.target ~= node.name then return end
+      if entry.historical or (entry.target and entry.target ~= node.name) then return end
       local ev = event.decode(entry)
       if ev and ev.decoded.type == "event" then receive(ev.body) end
     end,

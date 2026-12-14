@@ -82,7 +82,8 @@ end
 local function complete(turn, body)
   local result = body.result or body
   if type(result) ~= "table" then return stop(turn, "invalid provider completion") end
-  if result.finish_reason == "tool_calls" or (type(result.tool_calls) == "table" and next(result.tool_calls)) then
+  if turn.unexpected_call or result.finish_reason == "tool_calls"
+      or (type(result.tool_calls) == "table" and next(result.tool_calls)) then
     return stop(turn, "model-prompt received unexpected tool calls")
   end
   local streamed = table.concat(turn.chunks)
@@ -110,6 +111,9 @@ local function response(turn, body)
   if body.kind == provider.invoke_rejected.kind then
     turn.request = nil
     stop(turn, "provider invocation rejected: " .. body.code)
+  elseif event == "tool_call" then
+    -- Native calls arrive separately and need not appear on the terminal.
+    turn.unexpected_call = body
   elseif event == "text_delta" or event == "reasoning_delta" then
     if type(body.text) ~= "string" or body.text == "" then return end
     local text = event == "text_delta"

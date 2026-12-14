@@ -69,6 +69,15 @@ fn mag_kernel_process_factories() {
 }
 
 #[test]
+fn mag_model_actor() {
+    harness()
+        .load(include_str!("../../../tests/lua/mag_model_test.lua"))
+        .set_name("mag_model_test.lua")
+        .exec()
+        .unwrap();
+}
+
+#[test]
 fn mag_process_actor() {
     harness()
         .load(include_str!("../../../tests/lua/mag_process_test.lua"))

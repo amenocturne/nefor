@@ -104,7 +104,8 @@ let model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id, con
   let toolset = get(config, "toolset")
   let has_tools = not((=)(count(get(toolset, "tools")), 0))
   // Profiles carry a placeholder Disabled policy until the run resolves them.
-  let direct = if get(get(config, "model_profile"), "present") then false else
+  // Projected products still carry their ordered messages on the adapter envelope.
+  let direct = if not(literal) then false else if get(get(config, "model_profile"), "present") then false else
     if (=)(get(config, "provider"), "") then false else if (=)(get(config, "model"), "") then false else
     if get(ports, "options") then false else if get(ports, "completed") then false else if get(ports, "cancelled") then false else
     match get(config, "compaction_policy") {case Disabled(_) => true, case Thresholds(_) => false}
