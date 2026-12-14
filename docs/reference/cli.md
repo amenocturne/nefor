@@ -1,6 +1,6 @@
 # CLI reference
 
-The engine parses global options and forwards composition arguments to Lua.
+The wrapper parses global options and forwards composition arguments to Lua.
 
 ## Engine grammar
 
@@ -72,14 +72,14 @@ Data:
 2. `NEFOR_DATA_DIR`
 3. `$XDG_DATA_HOME/nefor`, otherwise `~/.local/share/nefor`
 
-Aggregate logging destination:
+The engine logs to stderr. Headless runs inherit stderr. For a terminal UI, the wrapper chooses where engine stderr goes:
 
 1. non-empty `NEFOR_LOG_STDERR` selects stderr;
 2. `--log-file` selects that exact path;
 3. `NEFOR_LOG_FILE` selects that exact path;
 4. `<data-root>/logs/nefor.log`.
 
-Explicit file paths are not relocated under the data root. The engine creates
+Explicit file paths are not relocated under the data root. The wrapper creates
 parent directories and exits with a diagnostic naming the selected path if it
 cannot initialize logging.
 
