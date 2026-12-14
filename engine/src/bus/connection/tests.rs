@@ -35,7 +35,7 @@ async fn writer_delivers_every_line_to_a_slow_consumer_then_closes() {
 
     let expected: Vec<_> = (0..LINES).map(|i| format!("line {i}")).collect();
     for line in &expected {
-        tx.send(ConnectionOutbound::Send(format!("{line}\\n")))
+        tx.send(ConnectionOutbound::Send(format!("{line}\n")))
             .unwrap();
     }
     tx.send(ConnectionOutbound::Close).unwrap();
