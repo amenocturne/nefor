@@ -1,7 +1,4 @@
-//! In-memory event-entry types stored by the broker and read by bus clients.
-//!
-//! Bus clients construct and publish these opaque entries; storage policy lives
-//! outside the engine.
+//! Application rows encoded and decoded by the Lua executor.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
@@ -15,9 +12,9 @@ use crate::PluginName;
 /// `"step"` so the two wire forms can never collide.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
-    /// Message came from a plugin's stdout (inbound).
+    /// Named origin supplied by the publisher.
     Plugin(PluginName),
-    /// Message came from the Lua dispatch hook (outbound).
+    /// A Lua emission, serialized as `step`.
     Step,
 }
 
@@ -38,16 +35,14 @@ impl<'de> Deserialize<'de> for Origin {
         if raw == STEP_ORIGIN {
             return Ok(Origin::Step);
         }
-        // Log decoding accepts stamped engine origins; spawn-name validation would
-        // reject them.
+        // A stored origin may be the reserved NCP sender `engine`.
         let pn: PluginName =
             serde_json::from_value(Value::String(raw)).map_err(serde::de::Error::custom)?;
         Ok(Origin::Plugin(pn))
     }
 }
 
-/// One inbound or outbound message, as held in the broker's in-memory
-/// event log and surfaced to Lua subscribers.
+/// A row as seen by Lua subscribers, not the bus wire format.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogEntry {
     /// Wall-clock timestamp (ISO-8601 UTC, ms precision).

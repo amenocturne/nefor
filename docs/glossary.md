@@ -1,6 +1,6 @@
 # Glossary
 
-Quick lookup for current Nefor terminology. Process behavior is specified in the [NCP reference](reference/ncp.md); the longer live implementation account remains [`protocol.md`](protocol.md).
+Quick lookup for current Nefor terminology. Process behavior is described in the [engine README](../engine/README.md); the longer live implementation account remains [`protocol.md`](protocol.md).
 
 | Term                       | Definition                                                                                                                                                                             | Primary reference                                                       |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
@@ -8,7 +8,7 @@ Quick lookup for current Nefor terminology. Process behavior is specified in the
 | **Approval request/reply** | Permission traffic for a tool call, including a `mag-apply` call assessed as a whole workflow.                                                                  | [example permission guide](../examples/nefor-agent/docs/permissions.md) |
 | **Body**                   | Content object inside a system/event line. NCP handles system bodies; event bodies belong to layered protocols.                                                                        | [`reference/ncp.md`](reference/ncp.md)                                  |
 | **Broker**                 | Engine transport layer that attaches subprocesses, records raw published entries in an in-memory log, and serves positioned reads. Parsed NCP envelope semantics are Lua-owned.           | `engine/src/bus/`                                                       |
-| **Bus**                    | Append-only publication history plus Lua-controlled delivery. Publication does not imply every peer receives an entry: wrappers, targets, self-skip, and prefix routing may narrow it. | [`protocol.md`](protocol.md)                                            |
+| **Bus**                    | Append-only publication history. Direct delivery is separate. Publication does not imply every peer receives an entry: wrappers, targets, self-skip, and prefix routing may narrow it. | [`protocol.md`](protocol.md)                                            |
 | **Engine**                 | The `nefor-engine` binary: process spawner, raw line router and in-memory bus owner. It is session-blind and has no provider/persona/UI policy.                           | `engine/README.md`                                                      |
 | **Envelope**               | Canonical authored `{type, body}` or delivered `{type, from, ts, body}` JSON object. Lua currently tolerates authored `from` only as compatibility behavior.                           | [`reference/ncp.md`](reference/ncp.md)                                  |
 | **Event**                  | A line with `type: event`; its object body is opaque to the Rust engine and interpreted by Lua/plugins.                                                                                | [`protocol.md`](protocol.md)                                            |

@@ -1,4 +1,4 @@
-//! NCP wire types and codec shared by the engine and its clients.
+//! Bus control frames for engine clients and separate NCP codecs for applications.
 //!
 //! [`Envelope::to_line`] and [`PluginOutgoing::to_line`] encode compact JSON
 //! with stable key order. The caller adds newline framing.
@@ -20,8 +20,7 @@ pub use system::{ErrorCode, Offending, SystemBody};
 
 pub mod bus;
 
-// Shared by the engine and its bus clients: line framing, log entries, lag
-// reporting and plugin spawn specs.
+// The executor encodes event_log entries as strings for the bus.
 #[doc(hidden)]
 pub mod event_log;
 #[doc(hidden)]
