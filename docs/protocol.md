@@ -4,15 +4,15 @@ This document describes the protocol behavior shipped by the current Nefor Lua/p
 
 ## Boundary
 
-The engine is a process spawner, raw line router, and Lua host. It does not parse NCP envelopes for routing, own sessions, choose a session root, or write an on-disk session log. The active composition selects the session root and wires persistence/resume through `lua/libs/sessions`. Plugin lines enter Lua through `core.ncp`; Lua decides whether a line is handshake traffic, a bus event, a direct delivery, or a dropped/error case.
+The executor hosts Lua. The engine starts processes, carries opaque lines without a size limit and maintains the ordered in-memory bus. It does not parse NCP envelopes for routing, own sessions, choose a session root, or write an on-disk session log. The active composition selects the session root and wires persistence/resume through `lua/libs/sessions`. Plugin lines enter Lua through `core.ncp`; Lua decides whether a line is handshake traffic, a bus event, a direct delivery, or a dropped/error case.
 
-Rust code still shares protocol-adjacent newtypes such as plugin names and timestamps, and Rust plugins may use nefor-protocol codecs. The shipped engine bus semantics are Lua-owned.
+Rust code still shares protocol-adjacent newtypes such as plugin names and timestamps, and Rust plugins may use nefor-protocol codecs. Lua decides which process lines to publish.
 
 ## Transport
 
 Plugins are OS processes connected over stdin/stdout. Stdout lines from a plugin are complete JSON values encoded as JSON Lines. Stderr is logging, not bus traffic.
 
-The runner starts `command[0]` directly with `std::process::Command`; it does not invoke a shell, set per-plugin cwd, manage per-plugin env maps, discover a plugin directory, inspect distribution inventory, or attach installation provenance. Children inherit the engine process cwd and environment. The engine exports resolved `NEFOR_CONFIG_DIR` and `NEFOR_DATA_DIR` before spawning. Lua registers the exact executable command; Lua/distribution code owns executable and immutable-runtime resolution, including packaged offline closure.
+The runner starts `command[0]` directly with `std::process::Command`; it does not invoke a shell, set per-plugin cwd, manage per-plugin env maps, discover a plugin directory, inspect distribution inventory, or attach installation provenance. Children inherit the engine process cwd and environment. The wrapper exports resolved `NEFOR_CONFIG_DIR` and `NEFOR_DATA_DIR` before spawning. Lua registers the exact executable command; Lua/distribution code owns executable and immutable-runtime resolution, including packaged offline closure.
 
 ## Plugin-authored lines
 
@@ -35,7 +35,7 @@ Events sent before readiness are rejected with an error direct-delivered to the 
 Lua exposes these engine bindings:
 
 - nefor.engine.send(payload, target?) publishes a Step entry to the engine's in-memory bus. Lua dispatch runs when the executor reads the new entry back.
-- `nefor.engine.try_send(payload, target?)` uses the same publication path and returns `true, nil` on success or `nil, { code, message }` on admission rejection. `code` is `invalid_framing` or `frame_too_large`; `message` is the engine's diagnostic string. Invalid Lua arguments still raise.
+- `nefor.engine.try_send(payload, target?)` uses the same publication path and returns `true, nil` on success or `nil, { code, message }` on admission rejection. `code` is `invalid_framing` or `frame_too_large`; `message` is the executor's diagnostic string. Invalid Lua arguments still raise.
 - `nefor.engine.try_send_indexed(payload, target?)` opts into an append receipt. It returns `index, nil` on success or the same `nil, { code, message }` on rejection. `index` is the one-based position the engine assigned when appending, including any published saved prefix and intervening rows. It identifies an occurrence only within this in-memory log, not a delivery, a saved journal position, or an application sequence.
 - `nefor.engine.check_frame(payload)` checks the same framing and size without publishing, delivering, or writing to the bus log. It returns the same success or error values as `try_send`; it does not reserve delivery capacity.
 - nefor.engine.deliver(peer, payload) writes one line to one peer stdin without appending a bus-log entry.
@@ -126,7 +126,7 @@ Writer queues have no cap: a peer that reads slowly is never dropped or cut off;
 
 The engine reports what happens to a process only to the client that started it, never as bus rows. Lua receives these at `on_process_observation(observation)`, on its owner thread:
 
-- `transport_error { peer, phase, reason }`: a framing, read or write fault on that process's pipes. `phase` is `read`, `write`, or `flush`; `reason.kind` is `frame_too_large` (with `reason.limit_bytes`), `invalid_utf8`, `read_io`, `write_io`, or `flush_io`. A pipe fault does not invent an exit.
+- `transport_error { peer, phase, reason }`: a framing, read or write fault on that process's pipes. `phase` is `read`, `write`, or `flush`; `reason.kind` is `invalid_utf8`, `read_io`, `write_io`, or `flush_io`. A pipe fault does not invent an exit.
 - `exit { peer, outcome }`: the OS wait outcome, `clean_exit`, `exit_code` (with `code`), `signal` (with `signal`), `crash`, `spawn_failure`, or `unknown`. Every stdout line the process wrote before exiting has already reached Lua.
 
 Rust does not parse tool, run or chat IDs. Reporting changes nothing: the engine closes a process's stdin only when asked (`nefor.engine.close_input(peer)`), and it stays up until a client sends an exit code (`nefor.engine.exit(code)`), even with no processes left. There is no NCP shutdown message: a plugin stops when its stdin reaches EOF, and may publish an ordinary plugin-authored goodbye event before exiting. The example agent stops on an unexpected exit or a stop request; see `examples/nefor-agent/runtime/shutdown.lua`.

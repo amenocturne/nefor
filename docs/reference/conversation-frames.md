@@ -1,6 +1,6 @@
 # Which frames grow with conversation history?
 
-The example agent's session size is not a wire-size estimate. `engine/src/ncp/connection.rs::admit_frame` and `crates/nefor-plugin-sdk/src/lib.rs` admit a serialized UTF-8 JSON line of at most **16,777,216 bytes including LF**. Count the envelope, escaped strings, duplicated fields and the selected branch/checkpoint, not the source text, token count or number of saved events. A smaller logical command can elicit a much larger reply. A later re-encode or provider lowering has its own admission. The rows below describe the example agent and its shipped library APIs, not arbitrary user-written actors.
+The example agent's session size is not a wire-size estimate. The executor (`crates/nefor-protocol/src/frame.rs::admit_frame`) and `crates/nefor-plugin-sdk/src/lib.rs` admit a serialized UTF-8 JSON line of at most **16,777,216 bytes including LF**. Count the envelope, escaped strings, duplicated fields and the selected branch/checkpoint, not the source text, token count or number of saved events. A smaller logical command can elicit a much larger reply. A later re-encode or provider lowering has its own admission. The rows below describe the example agent and its shipped library APIs, not arbitrary user-written actors.
 
 ## Conversation manager and lead
 
