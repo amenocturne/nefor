@@ -12,8 +12,8 @@ It reads `--config`, `--data-dir` and `--log-file` (before `run`), resolves them
 (flags, then `NEFOR_CONFIG_DIR`/`NEFOR_DATA_DIR`, then XDG), sets
 `NEFOR_CONFIG_DIR` and `NEFOR_DATA_DIR` for the engine, and passes every token
 after `run` to the config unchanged. The engine runs its arguments as one
-command and does not interpret them. The CLI frontend (`--frontend cli`) and
-`--prepare-packages` run one engine without a terminal; the engine's stdout and
+command and does not interpret them. For headless launches the engine inherits stdout and stderr, and the wrapper
+returns its exit status. For terminal launches the wrapper
 starts `nefor-tui` on the private channel when the config connects. For TUI
 runs the wrapper appends engine stderr to the selected log file unless
 `NEFOR_LOG_STDERR` is nonempty. See the [CLI reference](../docs/reference/cli.md).
