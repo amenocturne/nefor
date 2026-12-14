@@ -1,4 +1,3 @@
-#![cfg(unix)]
 //! Real engine VM (manager/compositor/gate), production MAG process and opaque native mock.
 use std::collections::{HashMap, HashSet};
 use std::fs;

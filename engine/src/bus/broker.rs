@@ -89,7 +89,6 @@ impl Broker {
         }
     }
 
-    #[cfg(unix)]
     pub fn start(&mut self, command: Vec<String>) -> Result<(), BrokerError> {
         let spec = ProcessSpec {
             name: ProcessName::new("initial").expect("valid name"),
@@ -661,7 +660,6 @@ mod tests {
         .unwrap();
     }
 
-    #[cfg(unix)]
     mod process_lines;
 
     #[tokio::test]

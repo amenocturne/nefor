@@ -7,7 +7,6 @@ use tokio::process::Command;
 use crate::bus::error::BrokerError;
 use crate::bus::transport::{BoxedReader, BoxedStderr, BoxedWriter, ExitOutcome, Transport};
 use nefor_protocol::spawn::{ProcessSpec, TerminalMode};
-#[cfg(unix)]
 use std::os::fd::AsRawFd as _;
 
 /// Spawn the subprocess explicitly declared by `spec`.
@@ -20,7 +19,6 @@ pub(crate) enum ChildIo {
     Pipes,
     /// The initial command: its stdin is a socket carrying bus commands and
     /// frames, and it writes directly to the engine's stdout and stderr.
-    #[cfg(unix)]
     BusSocket,
 }
 
@@ -39,7 +37,6 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
         source,
     };
     cmd.args(args);
-    #[cfg(unix)]
     let endpoint = match io {
         ChildIo::Pipes => None,
         ChildIo::BusSocket => {
@@ -60,7 +57,6 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
     }
-    #[cfg(unix)]
     cmd.process_group(0);
     let mut foreground_terminal =
         configure_terminal_foreground(&mut cmd, spec.terminal, &spec.name).map_err(spawn_error)?;
@@ -79,7 +75,6 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
         let stderr = child.stderr.take().ok_or_else(|| io_err("child stderr missing"))?;
         Ok((Box::pin(stdout), Box::pin(stdin), Some(Box::pin(stderr))))
     };
-    #[cfg(unix)]
     let (reader, writer, stderr): (BoxedReader, BoxedWriter, BoxedStderr) = match endpoint {
         Some(endpoint) => {
             let (reader, writer) = endpoint.into_split();
@@ -87,8 +82,6 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
         }
         None => stdio(&mut child)?,
     };
-    #[cfg(not(unix))]
-    let (reader, writer, stderr) = stdio(&mut child)?;
 
     let process_name = spec.name.clone();
     let exit = Box::pin(async move {
@@ -111,7 +104,6 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
     })
 }
 
-#[cfg(unix)]
 struct ForegroundTerminal {
     tty: std::fs::File,
     previous_group: libc::pid_t,
@@ -119,7 +111,6 @@ struct ForegroundTerminal {
     restoration_attempted: bool,
 }
 
-#[cfg(unix)]
 impl ForegroundTerminal {
     fn restore(&mut self) -> std::io::Result<()> {
         self.restoration_attempted = true;
@@ -127,7 +118,6 @@ impl ForegroundTerminal {
     }
 }
 
-#[cfg(unix)]
 impl Drop for ForegroundTerminal {
     fn drop(&mut self) {
         if self.restoration_attempted {
@@ -144,10 +134,6 @@ impl Drop for ForegroundTerminal {
     }
 }
 
-#[cfg(not(unix))]
-type ForegroundTerminal = ();
-
-#[cfg(unix)]
 fn configure_terminal_foreground(
     command: &mut Command,
     mode: TerminalMode,
@@ -177,16 +163,6 @@ fn configure_terminal_foreground(
     }))
 }
 
-#[cfg(not(unix))]
-fn configure_terminal_foreground(
-    _command: &mut Command,
-    _mode: TerminalMode,
-    _process_name: &nefor_protocol::bus::ProcessName,
-) -> std::io::Result<Option<ForegroundTerminal>> {
-    Ok(None)
-}
-
-#[cfg(unix)]
 fn restore_terminal_foreground(
     terminal: &mut Option<ForegroundTerminal>,
     process_name: &nefor_protocol::bus::ProcessName,
@@ -204,14 +180,6 @@ fn restore_terminal_foreground(
     }
 }
 
-#[cfg(not(unix))]
-fn restore_terminal_foreground(
-    _terminal: &mut Option<ForegroundTerminal>,
-    _process_name: &nefor_protocol::bus::ProcessName,
-) {
-}
-
-#[cfg(unix)]
 fn set_terminal_foreground(fd: std::os::fd::RawFd, group: libc::pid_t) -> std::io::Result<()> {
     unsafe {
         let mut blocked = std::mem::zeroed();
@@ -241,12 +209,9 @@ fn exit_outcome(status: std::process::ExitStatus) -> ExitOutcome {
         return ExitOutcome::ExitCode(code);
     }
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt as _;
-        if let Some(signal) = status.signal() {
-            return ExitOutcome::Signal(signal);
-        }
+    use std::os::unix::process::ExitStatusExt as _;
+    if let Some(signal) = status.signal() {
+        return ExitOutcome::Signal(signal);
     }
 
     ExitOutcome::Crash
@@ -271,7 +236,6 @@ mod tests {
         assert!(spawn_process(&spec).is_ok());
     }
 
-    #[cfg(unix)]
     #[test]
     fn foreground_terminal_is_restored_after_process_completion_and_spawn_failure() {
         for case in ["natural", "spawn-failure"] {
@@ -279,7 +243,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     fn run_terminal_process_case(case: &str) {
         use std::fs::File;
         use std::os::fd::{AsRawFd as _, FromRawFd as _};
@@ -364,7 +327,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn terminal_process_helper() {
         use std::os::fd::AsRawFd as _;

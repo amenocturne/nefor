@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 //! Killing the engine closes every pipe it holds. Each direct child sees EOF
 //! and cleans up after itself: the executor kills the process groups of its
 //! unreaped jobs, and a plugin that reads its stdin to the end exits.

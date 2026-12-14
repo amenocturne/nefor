@@ -2,7 +2,6 @@
 //!
 //! The arguments are that command and its own arguments, run unchanged.
 
-#[cfg(unix)]
 fn run() -> anyhow::Result<i32> {
     use nefor_launch::{launch, log};
 
@@ -19,13 +18,6 @@ fn run() -> anyhow::Result<i32> {
     })
 }
 
-#[cfg(unix)]
 fn main() -> anyhow::Result<()> {
     std::process::exit(run()?);
-}
-
-#[cfg(not(unix))]
-fn main() {
-    eprintln!("the engine requires Unix");
-    std::process::exit(1);
 }

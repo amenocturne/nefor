@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
