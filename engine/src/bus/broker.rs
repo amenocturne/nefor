@@ -8,10 +8,9 @@ use std::{
 
 use futures::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use nefor_protocol::{
-    bus::{BusCommand, BusFrame, ProcessError, ProcessObservation},
+    bus::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
     event_log::LogEntry,
     frame::{normalize_line, ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd},
-    PluginName,
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -25,7 +24,7 @@ use super::{
     },
     runner::{self, ChildIo},
     transport::{ExitOutcome, Transport},
-    BrokerError, PluginSpec, TerminalMode,
+    BrokerError, ProcessSpec, TerminalMode,
 };
 
 type BusWrite = BoxFuture<'static, ConnectionId>;
@@ -38,7 +37,7 @@ struct BusRead {
 }
 
 struct Peer {
-    name: PluginName,
+    name: ProcessName,
     observer: Option<ConnectionId>,
     bus: Option<BusRead>,
     input: mpsc::UnboundedSender<ConnectionOutbound>,
@@ -92,8 +91,8 @@ impl Broker {
 
     #[cfg(unix)]
     pub fn start(&mut self, command: Vec<String>) -> Result<(), BrokerError> {
-        let spec = PluginSpec {
-            name: PluginName::new("initial").expect("valid name"),
+        let spec = ProcessSpec {
+            name: ProcessName::new("initial").expect("valid name"),
             command,
             terminal: TerminalMode::Detached,
         };
@@ -105,7 +104,7 @@ impl Broker {
     pub fn attach_command_transport(
         &mut self,
         transport: Transport,
-        name: PluginName,
+        name: ProcessName,
     ) -> ConnectionId {
         self.attach(transport, name, true, None)
     }
@@ -113,7 +112,7 @@ impl Broker {
     fn attach(
         &mut self,
         transport: Transport,
-        name: PluginName,
+        name: ProcessName,
         command: bool,
         observer: Option<ConnectionId>,
     ) -> ConnectionId {
@@ -428,12 +427,12 @@ impl Broker {
                     } else {
                         TerminalMode::Detached
                     };
-                    let spec = PluginSpec {
+                    let spec = ProcessSpec {
                         name: peer.clone(),
                         command,
                         terminal,
                     };
-                    runner::spawn_plugin(&spec)
+                    runner::spawn_process(&spec)
                         .map(|transport| {
                             self.attach(transport, peer, false, Some(owner));
                         })
@@ -501,7 +500,7 @@ impl Broker {
         }
     }
 
-    fn input_peer(&mut self, name: &PluginName) -> Result<&mut Peer, ProcessError> {
+    fn input_peer(&mut self, name: &ProcessName) -> Result<&mut Peer, ProcessError> {
         self.peers
             .values_mut()
             .find(|p| &p.name == name && p.bus.is_none() && !p.input_closed)
@@ -565,7 +564,7 @@ mod tests {
                     stderr: None,
                     exit: None,
                 },
-                PluginName::new(name).unwrap(),
+                ProcessName::new(name).unwrap(),
             );
             Self(BufReader::new(rx).lines(), tx)
         }

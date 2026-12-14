@@ -1,7 +1,11 @@
-# nefor
+# nefor-engine
 
-The engine binary. Process spawner, line router, and Lua host.
+The engine runs its arguments as one initial command. A socket on that
+process’s stdin carries bus commands and replies. The initial process can
+publish entries, read the ordered in-memory log, start processes and exchange
+opaque lines with them. Process output is reported to the caller, not
+published automatically.
 
-Startup: parse CLI args, boot the Lua VM with a broker routing sink, run `init.lua`, then spawn plugins and run the broker.
-
-The engine is session-blind: it owns no session ID, writes no persistent session log, and does not parse envelope bodies. The selected Lua composition chooses the session root and wires persistence, replacement, resume, and replay through `lua/libs/sessions` (`libs.sessions`). The example agent therefore preserves session behavior without giving Rust a session concept.
+The wrapper starts the Lua executor as the initial command. The executor
+runs `init.lua`; the composition decides how to interpret messages and
+whether to save them. The engine writes diagnostics to stderr.

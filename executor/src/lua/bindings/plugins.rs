@@ -6,7 +6,7 @@
 use mlua::{Lua, Table, Value};
 use nefor_protocol::PluginName;
 
-use nefor_protocol::spawn::{PluginSpec, SharedPluginRegistry, TerminalMode};
+use nefor_protocol::spawn::{ProcessSpec, SharedPluginRegistry, TerminalMode};
 
 /// Install `nefor.plugins.spawn` onto `nefor_tbl`.
 pub fn install_plugins(
@@ -31,7 +31,7 @@ pub fn install_plugins(
     Ok(())
 }
 
-fn parse_spawn(opts: Table) -> mlua::Result<PluginSpec> {
+fn parse_spawn(opts: Table) -> mlua::Result<ProcessSpec> {
     // Give unsupported spawn options a specific replacement instead of a generic field error.
     for removed in ["args", "env", "cwd"] {
         let v: Value = opts.get(removed)?;
@@ -125,7 +125,7 @@ fn parse_spawn(opts: Table) -> mlua::Result<PluginSpec> {
         }
     };
 
-    Ok(PluginSpec {
+    Ok(ProcessSpec {
         name,
         terminal,
         command,

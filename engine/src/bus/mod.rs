@@ -8,5 +8,5 @@ pub mod transport;
 
 pub use broker::Broker;
 pub use error::BrokerError;
-pub use nefor_protocol::spawn::{PluginRegistry, PluginSpec, SharedPluginRegistry, TerminalMode};
-pub use runner::spawn_plugin;
+pub use nefor_protocol::spawn::{ProcessSpec, TerminalMode};
+pub use runner::spawn_process;

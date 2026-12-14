@@ -1,11 +1,11 @@
 //! Broker-internal error types.
 
-/// Errors produced by the NCP broker.
+/// Errors produced by the bus broker.
 #[derive(Debug, thiserror::Error)]
 pub enum BrokerError {
-    /// Spawning the plugin subprocess failed before we could observe a line
+    /// Spawning the subprocess failed before we could observe a line
     /// of input (exec not found or permission denied).
-    #[error("failed to spawn plugin {name:?} (command {command:?}): {source}")]
+    #[error("failed to spawn process {name:?} (command {command:?}): {source}")]
     Spawn {
         name: String,
         command: Vec<String>,

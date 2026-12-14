@@ -4,7 +4,8 @@ use std::num::{NonZeroU64, NonZeroUsize};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{event_log::LogEntry, PluginName};
+use crate::event_log::LogEntry;
+pub use crate::PluginName as ProcessName;
 
 /// Commands sent to the broker over a command-framed connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,7 +21,7 @@ pub enum BusCommand {
         /// Correlation ID for this operation.
         request_id: NonZeroU64,
         /// Name of the process.
-        peer: PluginName,
+        peer: ProcessName,
         /// Executable followed by its arguments.
         command: Vec<String>,
         /// Whether to assign terminal foreground authority.
@@ -31,7 +32,7 @@ pub enum BusCommand {
         /// Correlation ID for this operation.
         request_id: NonZeroU64,
         /// Name of the process.
-        peer: PluginName,
+        peer: ProcessName,
         /// Lines, without newline delimiters.
         lines: Vec<String>,
     },
@@ -40,7 +41,7 @@ pub enum BusCommand {
         /// Correlation ID for this operation.
         request_id: NonZeroU64,
         /// Name of the process.
-        peer: PluginName,
+        peer: ProcessName,
     },
     /// List current process names.
     Peers {
@@ -80,7 +81,7 @@ pub enum BusFrame {
         /// Correlation ID for this operation.
         request_id: NonZeroU64,
         /// Names of processes with open input.
-        peers: Vec<PluginName>,
+        peers: Vec<ProcessName>,
     },
     /// An owner-only notification interleaved with entries of the same read.
     Observation {
@@ -120,13 +121,13 @@ pub enum ProcessError {
     #[error("unavailable: process '{peer}' is not running or its input is closed")]
     Unavailable {
         /// Name of the process.
-        peer: PluginName,
+        peer: ProcessName,
     },
     /// The process stopped reading its input.
     #[error("writer_closed: process '{peer}' stopped reading its input")]
     WriterClosed {
         /// Name of the process.
-        peer: PluginName,
+        peer: ProcessName,
     },
     /// Anything else, such as a command that could not be started.
     #[error("{message}")]
@@ -143,21 +144,21 @@ pub enum ProcessObservation {
     /// Complete stdout lines in pipe order.
     Stdout {
         /// Broker-assigned peer name.
-        peer: PluginName,
+        peer: ProcessName,
         /// One or more lines, without their newline delimiters.
         lines: Vec<String>,
     },
     /// A wait outcome from the process watcher, not a pipe failure.
     Exit {
         /// Broker-assigned peer name.
-        peer: PluginName,
+        peer: ProcessName,
         /// Tagged outcome, with code, signal, or reason when applicable.
         outcome: serde_json::Value,
     },
     /// A failed pipe operation, independent of OS exit.
     TransportError {
         /// Broker-assigned peer name.
-        peer: PluginName,
+        peer: ProcessName,
         /// Operation that encountered the fault.
         phase: String,
         /// Tagged transport failure, with detail when applicable.

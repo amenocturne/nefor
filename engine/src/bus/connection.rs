@@ -1,5 +1,4 @@
-//! A plugin connection carries opaque lines. The composition, not the broker,
-//! interprets NCP envelopes.
+//! Carry opaque process lines and report transport failures.
 
 use std::collections::VecDeque;
 use std::pin::Pin;
@@ -11,7 +10,7 @@ use tokio::sync::{mpsc, oneshot};
 use nefor_protocol::frame::{read_frames, BoxedReader, ConnectionId, ConnectionInbound, WriterEnd};
 use nefor_protocol::lag::{LagStep, LagWatch, REPORT_AFTER};
 
-use crate::ncp::transport::{ExitOutcome, ExitWatcher};
+use crate::bus::transport::{ExitOutcome, ExitWatcher};
 
 /// How often a writer checks whether its peer has fallen behind.
 const LAG_CHECK: Duration = Duration::from_millis(500);
@@ -33,7 +32,7 @@ pub enum ConnectionOutbound {
     Close,
 }
 
-/// Forward complete lines without parsing them; the composition owns the plugin protocol.
+/// Forward complete lines without parsing them.
 pub async fn run_reader(
     id: ConnectionId,
     reader: Pin<Box<dyn AsyncRead + Send + Unpin>>,
@@ -122,7 +121,7 @@ impl WriterBacklog {
                 let idle_ms = idle.map(|idle| idle.as_millis() as u64);
                 if idle.is_none_or(|idle| idle >= REPORT_AFTER) {
                     tracing::error!(
-                        plugin = %label,
+                        process = %label,
                         lines,
                         bytes,
                         behind_ms,
@@ -132,7 +131,7 @@ impl WriterBacklog {
                     );
                 } else {
                     tracing::warn!(
-                        plugin = %label,
+                        process = %label,
                         lines,
                         bytes,
                         behind_ms,
@@ -145,7 +144,7 @@ impl WriterBacklog {
             LagStep::CaughtUp { after } => {
                 self.written_at_report = self.written;
                 tracing::warn!(
-                    plugin = %label,
+                    process = %label,
                     after_ms = after.as_millis() as u64,
                     "a peer caught up with its input"
                 );
@@ -220,8 +219,8 @@ async fn run_writer(
     }
 }
 
-/// Forward non-empty stderr lines to tracing under the plugin's name.
-pub async fn run_stderr_pump(plugin_name: String, reader: Pin<Box<dyn AsyncRead + Send + Unpin>>) {
+/// Forward non-empty stderr lines to tracing under the process's name.
+pub async fn run_stderr_pump(process_name: String, reader: Pin<Box<dyn AsyncRead + Send + Unpin>>) {
     let mut buf = BufReader::new(reader);
     let mut line = String::new();
     loop {
@@ -231,7 +230,7 @@ pub async fn run_stderr_pump(plugin_name: String, reader: Pin<Box<dyn AsyncRead 
             Ok(_) => {
                 let trimmed = line.trim_end_matches(['\n', '\r']);
                 if !trimmed.is_empty() {
-                    tracing::info!(plugin = %plugin_name, "{}", trimmed);
+                    tracing::info!(process = %process_name, "{}", trimmed);
                 }
             }
             Err(_) => return,

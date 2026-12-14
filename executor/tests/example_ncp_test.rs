@@ -140,7 +140,7 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
     // delivery looks identical to a targeted send (same recorded
     // shape in `_test.calls()`); the broker-side distinction (no
     // LogEntry append) is only visible in the production binding +
-    // the broker tests in src/ncp/broker.rs. Recording deliveries as
+    // the broker tests in engine/src/bus/broker.rs. Recording deliveries as
     // ordinary calls keeps the existing assertions on `targets[<peer>]`
     // unchanged after the send → deliver split.
     let s_deliver = std::sync::Arc::clone(&shared);

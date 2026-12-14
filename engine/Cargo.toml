@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "nefor engine — NCP message broker and process owner."
+description = "nefor engine — ordered bus and process runner."
 default-run = "nefor-engine"
 # Lua-backed integration targets in tests/ are registered by the executor crate.
 autotests = false

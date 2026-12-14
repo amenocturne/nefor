@@ -102,7 +102,7 @@ mod unix {
             .build()
             .unwrap()
             .block_on(async {
-                let mut broker = nefor::ncp::Broker::new();
+                let mut broker = nefor::bus::Broker::new();
                 broker.start(command).unwrap();
                 broker.run().await
             });

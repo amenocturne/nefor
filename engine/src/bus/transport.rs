@@ -1,4 +1,4 @@
-//! Plugin transport — the bytes-level interface between the broker and a
+//! Process transport — the bytes-level interface between the broker and a
 //! connection.
 //!
 //! The broker uses trait objects so tests can substitute in-memory
@@ -9,23 +9,23 @@ use std::pin::Pin;
 use tokio::io::AsyncRead;
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
 
-// The broker's read half of a plugin connection is stdout for stdio
+// The broker's read half of a process connection is stdout for stdio
 // transports, or a `tokio::io::DuplexStream` half in unit tests.
 pub use nefor_protocol::frame::{BoxedReader, BoxedWriter};
 
 /// A transport's stderr channel. `None` for transports that don't carry one
 /// (e.g. in-memory test transports). Stderr is piped to `tracing` at INFO
-/// level with a plugin-name prefix; it's not part of NCP.
+/// level with a process-name prefix; it's not part of the bus.
 pub type BoxedStderr = Option<Pin<Box<dyn AsyncRead + Send + Unpin>>>;
 
 /// A connection transport handed to the broker, with optional stderr and process wait.
 pub struct Transport {
-    /// Read half: opaque lines for child plugins, or `BusCommand` JSON lines for command connections.
+    /// Read half: opaque lines for child processes, or `BusCommand` JSON lines for command connections.
     pub reader: BoxedReader,
-    /// Write half: opaque lines for child plugins, or `BusFrame` JSON lines for command connections.
+    /// Write half: opaque lines for child processes, or `BusFrame` JSON lines for command connections.
     pub writer: BoxedWriter,
     /// Stderr channel (optional). For stdio transports this is the child's
-    /// stderr; broker pipes it to `tracing` and never forwards to plugins.
+    /// stderr; broker pipes it to `tracing` and never forwards to processes.
     pub stderr: BoxedStderr,
     /// On stdio transports this drives the subprocess to completion and
     /// reports its exit status. `None` for in-memory transports that have
@@ -37,7 +37,7 @@ pub struct Transport {
 /// `tokio::process::Child::wait`.
 pub type ExitWatcher = Pin<Box<dyn std::future::Future<Output = ExitOutcome> + Send>>;
 
-/// Closed account of how a plugin process ended.
+/// Closed account of how a process ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExitOutcome {
     /// Process exited successfully.

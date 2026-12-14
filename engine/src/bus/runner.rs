@@ -1,21 +1,17 @@
-//! Plugin runner — spawns Lua-declared subprocesses and bridges stdio.
-//!
-//! The runner executes `command[0]` directly with `command[1..]` as argv.
-//! It does not invoke a shell, infer installation layout, or add per-plugin
-//! cwd/environment policy.
+//! Run the requested command directly, without a shell.
 
 use std::process::Stdio;
 
 use tokio::process::Command;
 
-use crate::ncp::error::BrokerError;
-use crate::ncp::transport::{BoxedReader, BoxedStderr, BoxedWriter, ExitOutcome, Transport};
-use nefor_protocol::spawn::{PluginSpec, TerminalMode};
+use crate::bus::error::BrokerError;
+use crate::bus::transport::{BoxedReader, BoxedStderr, BoxedWriter, ExitOutcome, Transport};
+use nefor_protocol::spawn::{ProcessSpec, TerminalMode};
 #[cfg(unix)]
 use std::os::fd::AsRawFd as _;
 
 /// Spawn the subprocess explicitly declared by `spec`.
-pub fn spawn_plugin(spec: &PluginSpec) -> Result<Transport, BrokerError> {
+pub fn spawn_process(spec: &ProcessSpec) -> Result<Transport, BrokerError> {
     spawn(spec, ChildIo::Pipes)
 }
 
@@ -28,7 +24,7 @@ pub(crate) enum ChildIo {
     BusSocket,
 }
 
-pub(crate) fn spawn(spec: &PluginSpec, io: ChildIo) -> Result<Transport, BrokerError> {
+pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, BrokerError> {
     let command = &spec.command;
     let (binary, args) = command.split_first().ok_or_else(|| BrokerError::Spawn {
         name: spec.name.as_str().to_owned(),
@@ -94,10 +90,10 @@ pub(crate) fn spawn(spec: &PluginSpec, io: ChildIo) -> Result<Transport, BrokerE
     #[cfg(not(unix))]
     let (reader, writer, stderr) = stdio(&mut child)?;
 
-    let plugin_name = spec.name.clone();
+    let process_name = spec.name.clone();
     let exit = Box::pin(async move {
         let waited = child.wait().await;
-        restore_terminal_foreground(&mut foreground_terminal, &plugin_name);
+        restore_terminal_foreground(&mut foreground_terminal, &process_name);
         match waited {
             Ok(status) if status.success() => ExitOutcome::CleanExit,
             Ok(status) => exit_outcome(status),
@@ -119,7 +115,7 @@ pub(crate) fn spawn(spec: &PluginSpec, io: ChildIo) -> Result<Transport, BrokerE
 struct ForegroundTerminal {
     tty: std::fs::File,
     previous_group: libc::pid_t,
-    plugin_name: nefor_protocol::PluginName,
+    process_name: nefor_protocol::bus::ProcessName,
     restoration_attempted: bool,
 }
 
@@ -139,7 +135,7 @@ impl Drop for ForegroundTerminal {
         }
         if let Err(error) = self.restore() {
             tracing::error!(
-                plugin = %self.plugin_name,
+                process = %self.process_name,
                 %error,
                 previous_group = self.previous_group,
                 "failed to restore foreground terminal authority"
@@ -155,7 +151,7 @@ type ForegroundTerminal = ();
 fn configure_terminal_foreground(
     command: &mut Command,
     mode: TerminalMode,
-    plugin_name: &nefor_protocol::PluginName,
+    process_name: &nefor_protocol::bus::ProcessName,
 ) -> std::io::Result<Option<ForegroundTerminal>> {
     if mode == TerminalMode::Detached {
         return Ok(None);
@@ -176,7 +172,7 @@ fn configure_terminal_foreground(
     Ok(Some(ForegroundTerminal {
         tty,
         previous_group,
-        plugin_name: plugin_name.clone(),
+        process_name: process_name.clone(),
         restoration_attempted: false,
     }))
 }
@@ -185,7 +181,7 @@ fn configure_terminal_foreground(
 fn configure_terminal_foreground(
     _command: &mut Command,
     _mode: TerminalMode,
-    _plugin_name: &nefor_protocol::PluginName,
+    _process_name: &nefor_protocol::bus::ProcessName,
 ) -> std::io::Result<Option<ForegroundTerminal>> {
     Ok(None)
 }
@@ -193,14 +189,14 @@ fn configure_terminal_foreground(
 #[cfg(unix)]
 fn restore_terminal_foreground(
     terminal: &mut Option<ForegroundTerminal>,
-    plugin_name: &nefor_protocol::PluginName,
+    process_name: &nefor_protocol::bus::ProcessName,
 ) {
     let Some(mut terminal) = terminal.take() else {
         return;
     };
     if let Err(error) = terminal.restore() {
         tracing::error!(
-            plugin = %plugin_name,
+            process = %process_name,
             %error,
             previous_group = terminal.previous_group,
             "failed to restore foreground terminal authority"
@@ -211,7 +207,7 @@ fn restore_terminal_foreground(
 #[cfg(not(unix))]
 fn restore_terminal_foreground(
     _terminal: &mut Option<ForegroundTerminal>,
-    _plugin_name: &nefor_protocol::PluginName,
+    _process_name: &nefor_protocol::bus::ProcessName,
 ) {
 }
 
@@ -263,16 +259,16 @@ fn io_err(msg: &str) -> BrokerError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nefor_protocol::PluginName;
+    use nefor_protocol::bus::ProcessName;
 
     #[tokio::test]
-    async fn spawn_plugin_executes_declared_command_without_a_layout_root() {
-        let spec = PluginSpec {
-            name: PluginName::new("echo-plugin").expect("valid"),
+    async fn spawn_process_executes_declared_command_without_a_layout_root() {
+        let spec = ProcessSpec {
+            name: ProcessName::new("echo-process").expect("valid"),
             terminal: TerminalMode::Detached,
             command: vec!["echo".into()],
         };
-        assert!(spawn_plugin(&spec).is_ok());
+        assert!(spawn_process(&spec).is_ok());
     }
 
     #[cfg(unix)]
@@ -310,13 +306,13 @@ mod tests {
         let master = unsafe { File::from_raw_fd(master_fd) };
         let slave = unsafe { File::from_raw_fd(slave_fd) };
         let scratch = tempfile::tempdir().expect("scratch directory");
-        let pid_path = scratch.path().join("plugin.pid");
+        let pid_path = scratch.path().join("process.pid");
         let release_path = scratch.path().join("release");
 
         let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
         command
             .arg("--exact")
-            .arg("ncp::runner::tests::terminal_process_helper")
+            .arg("bus::runner::tests::terminal_process_helper")
             .arg("--nocapture")
             .env("NEFOR_TERMINAL_TEST_CASE", case)
             .env("NEFOR_TERMINAL_TEST_PID", &pid_path)
@@ -347,18 +343,18 @@ mod tests {
             while read_pid().is_none() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            let plugin_group = read_pid().expect("plugin pid marker");
-            while unsafe { libc::tcgetpgrp(master.as_raw_fd()) } != plugin_group
+            let process_group = read_pid().expect("process pid marker");
+            while unsafe { libc::tcgetpgrp(master.as_raw_fd()) } != process_group
                 && Instant::now() < deadline
             {
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert_eq!(
                 unsafe { libc::tcgetpgrp(master.as_raw_fd()) },
-                plugin_group,
-                "plugin process group never received foreground authority ({case})"
+                process_group,
+                "process process group never received foreground authority ({case})"
             );
-            File::create(&release_path).expect("release plugin/helper");
+            File::create(&release_path).expect("release process/helper");
         }
 
         let status = helper.wait().expect("wait for terminal test helper");
@@ -386,7 +382,7 @@ mod tests {
         assert_eq!(unsafe { libc::tcgetpgrp(tty.as_raw_fd()) }, own_group);
 
         let command = match case.as_str() {
-            "spawn-failure" => vec!["/definitely/missing/nefor-terminal-test-plugin".into()],
+            "spawn-failure" => vec!["/definitely/missing/nefor-terminal-test-process".into()],
             "natural" => vec![
                 "sh".into(),
                 "-c".into(),
@@ -397,8 +393,8 @@ mod tests {
             ],
             other => panic!("unknown terminal test case: {other}"),
         };
-        let spec = PluginSpec {
-            name: PluginName::new("terminal-test-plugin").expect("valid"),
+        let spec = ProcessSpec {
+            name: ProcessName::new("terminal-test-process").expect("valid"),
             terminal: TerminalMode::Foreground,
             command,
         };
@@ -410,11 +406,11 @@ mod tests {
 
         if case == "spawn-failure" {
             assert!(matches!(
-                spawn_plugin(&spec),
+                spawn_process(&spec),
                 Err(BrokerError::Spawn { .. })
             ));
         } else {
-            let mut transport = spawn_plugin(&spec).expect("spawn foreground plugin");
+            let mut transport = spawn_process(&spec).expect("spawn foreground process");
             let outcome = runtime.block_on(transport.exit.take().expect("exit watcher"));
             match case.as_str() {
                 "natural" => assert_eq!(outcome, ExitOutcome::CleanExit),

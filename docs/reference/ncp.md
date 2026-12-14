@@ -102,7 +102,7 @@ Rust plugins may use `nefor-plugin-sdk` for handshake/event I/O and `nefor-proto
 - live behavior: [`docs/protocol.md`](../protocol.md)
 - Lua framework: [`lua/core/ncp.lua`](../../lua/core/ncp.lua)
 - behavior tests: `tests/lua/core/ncp_test.lua`
-- engine transport: `engine/src/ncp/`
+- engine transport: `engine/src/bus/`
 - Rust codecs: `crates/nefor-protocol/` and `crates/nefor-plugin-sdk/`
 
 For authoring and operational patterns, continue with [Plugin authoring](../plugin-authoring.md).

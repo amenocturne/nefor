@@ -71,7 +71,7 @@ informational; no code change is needed for that path. Paths are repo-relative.
 | `executor/src/lua/bindings/engine.rs` | Keep unchanged. |
 | `executor/src/lua/vm.rs` | Keep unchanged. |
 | `engine/src/main.rs` | Keep unchanged. |
-| `engine/src/ncp/broker.rs` | Keep unchanged. |
+| `engine/src/bus/broker.rs` | Keep unchanged. |
 | `engine/tests/agentic_cli_mock_e2e.rs` | Keep and update: Use prepared Lua dependencies, current tool lists and persistent project-skill coverage. |
 | `engine/tests/compaction_process/init.lua` | Keep unchanged. |
 | `engine/tests/conversation_manager_test.rs` | Keep and update: Keep subsystem tests; delete source-text wiring checks (above). |

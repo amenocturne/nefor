@@ -1,6 +1,6 @@
 //! Plugin spawn configuration and registry.
 //!
-//! [`PluginSpec`] names a plugin and describes how to start its subprocess.
+//! [`ProcessSpec`] names a process and describes how to start its subprocess.
 //!
 //! The runner spawns subprocesses with direct `Command::new(binary)` —
 //! no shell, no env map, no cwd override, and no installation-layout
@@ -11,11 +11,11 @@ use std::sync::{Arc, Mutex};
 
 use crate::PluginName;
 
-/// A single plugin launch config.
+/// A single process launch config.
 #[derive(Debug, Clone)]
-pub struct PluginSpec {
-    /// Validated plugin name identifying this connection's observations and deliveries.
-    pub name: PluginName,
+pub struct ProcessSpec {
+    /// Validated process name identifying this connection's observations and deliveries.
+    pub name: crate::bus::ProcessName,
     /// Relationship between a subprocess and the engine's controlling terminal.
     pub terminal: TerminalMode,
     /// The subprocess to launch: `command[0]` with `command[1..]` as args.
@@ -59,7 +59,7 @@ pub enum RegisterError {
 /// In-memory list of plugin specs.
 #[derive(Debug, Default)]
 pub struct PluginRegistry {
-    specs: Vec<PluginSpec>,
+    specs: Vec<ProcessSpec>,
     foreground_owner: Option<PluginName>,
 }
 
@@ -73,7 +73,7 @@ impl PluginRegistry {
     }
 
     /// Register a plugin. Rejects duplicate names and empty command arrays.
-    pub fn register(&mut self, spec: PluginSpec) -> Result<(), RegisterError> {
+    pub fn register(&mut self, spec: ProcessSpec) -> Result<(), RegisterError> {
         if spec.command.is_empty() {
             return Err(RegisterError::EmptyCommand {
                 name: spec.name.as_str().to_owned(),
@@ -96,17 +96,17 @@ impl PluginRegistry {
     }
 
     /// All registered specs, in registration order.
-    pub fn list(&self) -> &[PluginSpec] {
+    pub fn list(&self) -> &[ProcessSpec] {
         &self.specs
     }
 
     /// Look up a spec by name.
-    pub fn find(&self, name: &str) -> Option<&PluginSpec> {
+    pub fn find(&self, name: &str) -> Option<&ProcessSpec> {
         self.specs.iter().find(|s| s.name.as_str() == name)
     }
 
     /// Drain and return all registered specs (retains any recorded foreground owner).
-    pub fn drain(&mut self) -> Vec<PluginSpec> {
+    pub fn drain(&mut self) -> Vec<ProcessSpec> {
         std::mem::take(&mut self.specs)
     }
 }
@@ -115,16 +115,16 @@ impl PluginRegistry {
 mod tests {
     use super::*;
 
-    fn cmd_spec(name: &str) -> PluginSpec {
-        PluginSpec {
+    fn cmd_spec(name: &str) -> ProcessSpec {
+        ProcessSpec {
             name: PluginName::new(name).expect("valid"),
             terminal: TerminalMode::Detached,
             command: vec!["echo".into()],
         }
     }
 
-    fn foreground_spec(name: &str) -> PluginSpec {
-        PluginSpec {
+    fn foreground_spec(name: &str) -> ProcessSpec {
+        ProcessSpec {
             name: PluginName::new(name).expect("valid"),
             terminal: TerminalMode::Foreground,
             command: vec!["echo".into()],
@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn register_rejects_empty_command() {
         let mut r = PluginRegistry::new();
-        let empty = PluginSpec {
+        let empty = ProcessSpec {
             name: PluginName::new("p").expect("valid"),
             terminal: TerminalMode::Detached,
             command: vec![],
