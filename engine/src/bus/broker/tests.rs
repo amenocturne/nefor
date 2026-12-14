@@ -13,12 +13,12 @@ async fn process_lines_round_trip_beyond_sixteen_mib() {
         Transport {
             reader: Box::pin(reader),
             writer: Box::pin(writer),
-
             exit: None,
         },
         peer.clone(),
-        false,
-        None,
+        Role::Process {
+            observer: ConnectionId::next(),
+        },
     );
     let large = "x".repeat(16 * 1024 * 1024 + 1);
     let result = broker.command(

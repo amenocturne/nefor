@@ -221,13 +221,9 @@ async fn run_writer(
 
 pub async fn run_exit_watcher(
     id: ConnectionId,
-    watcher: Option<ExitWatcher>,
+    watcher: ExitWatcher,
     tx: mpsc::UnboundedSender<(ConnectionId, ExitOutcome)>,
 ) {
-    let watcher = match watcher {
-        Some(w) => w,
-        None => return,
-    };
     let outcome = watcher.await;
     let _ = tx.send((id, outcome));
 }

@@ -26,7 +26,6 @@ impl Client {
             Transport {
                 reader: Box::pin(r),
                 writer: Box::pin(w),
-
                 exit: None,
             },
             ProcessName::new(name).unwrap(),
