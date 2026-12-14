@@ -216,7 +216,10 @@ do
   nefor.fs = { list_dir = function(path)
     listed[#listed + 1] = path
     if path == '.' then
-      return { {name = '.hidden'}, {name = 'target', is_dir = true}, {name = 'notes', is_dir = true} }
+      return {
+        {name = '.hidden'}, {name = 'target', is_dir = true}, {name = 'notes', is_dir = true},
+        {name = '__pycache__', is_dir = true}, {name = '__init__.py'},
+      }
     end
     assert(path == './notes/')
     return { {name = 'other.txt'}, {name = 'alpha.txt'}, {name = 'alpine.txt'} }
@@ -230,6 +233,21 @@ do
     state, effects = spec.update(state, {kind = kind, value = value, target_key = 'input'}, true)
     return effects
   end
+  nefor.json.mark_array = function(value) return value end
+  state = spec.update(state, { kind = 'resize', width = 100, height = 30 }, true)
+  event('input.change', 'Read @')
+  local matches = state.completion.matches
+  assert(#matches == 2 and matches[1].name == 'notes' and matches[2].name == '__init__.py',
+    'stock path completion must exclude __pycache__ but keep ordinary directories and Python files')
+  local visible = {}
+  local function collect_text(widget)
+    if widget.kind == 'text' and widget.content then visible[widget.content] = true end
+    if widget.child then collect_text(widget.child) end
+    for _, child in ipairs(widget.children or {}) do collect_text(child) end
+  end
+  collect_text(spec.view(state))
+  assert(visible['notes/'] and visible['__init__.py'])
+  assert(not visible['__pycache__/'] and not visible['__pycache__'])
   event('input.change', 'Read @n')
   assert(state.completion.trigger == '@' and #state.completion.matches == 1)
   assert(state.completion.matches[1].name == 'notes')

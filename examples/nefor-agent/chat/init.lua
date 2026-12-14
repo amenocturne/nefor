@@ -17,7 +17,7 @@ local presentation = {
     hide_dotfiles = true,
     excluded_names = {
       [".git"] = true, ["node_modules"] = true,
-      ["target"] = true, ["__pycache"] = true,
+      ["target"] = true, ["__pycache__"] = true,
     },
   },
   inspector_result_timeout_ms = 5000,
