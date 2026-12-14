@@ -92,7 +92,7 @@ Ready handshake, event classification, default routing, replay-on-attach, direct
 
 ### Published events, not magical global broadcast
 
-The bus contains what Lua or wrappers explicitly publish with nefor.engine.send. Default routing broadcasts to other ready peers unless a target, legacy peer prefix, or wrapper override narrows delivery. A line a plugin emits but its wrapper does not republish is not bus traffic.
+The bus contains what Lua or wrappers explicitly publish, including imported batches. Default routing broadcasts to other ready peers unless a target, legacy peer prefix, or wrapper override narrows delivery. A line a plugin emits but its wrapper does not republish is not bus traffic.
 
 ### The engine identifies processes; Lua stamps envelopes
 
@@ -124,19 +124,19 @@ When a rule is binding, state it flatly. When you've drawn a line, immediately p
 
 The first form asserts authority and tells the reader what to do next. The second is ceremony.
 
-### Describe engine behaviour, not plugin behaviour
+### Describe observable protocol behaviour, not plugin behaviour
 
-The spec describes what the engine does. It does not prescribe what plugins do internally. Any sentence of the form "the plugin makes/decides/uses/avoids X" where X is plugin-internal is a smell — rewrite as engine-speak.
+The spec describes what the protocol implementation does. It does not prescribe what plugins do internally. Any sentence of the form "the plugin makes/decides/uses/avoids X" where X is plugin-internal is a smell — rewrite as engine-speak.
 
 > ✅ "The Lua NCP library rejects the ready with `protocol_version_mismatch` if the declared version does not match."
 >
 > ❌ "The plugin must check that its protocol version matches the engine's."
 
-The first is binding and describes observable engine behaviour. The second is a wish about plugin implementation we cannot enforce and have no reason to care about.
+The first is binding and describes observable protocol behaviour. The second is a wish about plugin implementation we cannot enforce and have no reason to care about.
 
 ### No RFC hedging where a bright line is honest
 
-Use SHOULD and MAY for genuinely optional behaviour. Do not dilute a MUST into a SHOULD because prose culture expects hedging. If the engine enforces it, say MUST. If the engine doesn't enforce it at all, the statement probably doesn't belong in the spec — move it to docs.
+Use SHOULD and MAY for genuinely optional behaviour. Do not dilute a MUST into a SHOULD because prose culture expects hedging. If the implementation enforces it, say MUST. If the engine doesn't enforce it at all, the statement probably doesn't belong in the spec — move it to docs.
 
 ### Trust the principle, don't hedge with examples
 
