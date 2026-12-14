@@ -32,7 +32,7 @@ Events sent before readiness are rejected with an error direct-delivered to the 
 
 ## Bus publishing and delivery
 
-Lua exposes these engine bindings:
+The Lua executor exposes these `nefor.engine` bindings:
 
 - nefor.engine.send(payload, target?) publishes a Step entry to the engine's in-memory bus. Lua dispatch runs when the executor reads the new entry back.
 - `nefor.engine.try_send(payload, target?)` uses the same publication path and returns `true, nil` on success or `nil, { code, message }` on admission rejection. `code` is `invalid_framing` or `frame_too_large`; `message` is the executor's diagnostic string. Invalid Lua arguments still raise.
@@ -41,7 +41,7 @@ Lua exposes these engine bindings:
 - nefor.engine.deliver(peer, payload) writes one line to one peer stdin without appending a bus-log entry.
 - nefor.engine.deliver_batch(peer, payloads) writes a finite ordered batch to one peer without appending bus-log entries. Earlier deliveries are written first; later deliveries and connection close cannot overtake the batch.
 
-All six bindings normalize one optional final LF and reject remaining literal LF. The maximum is `16 * 1024 * 1024` UTF-8 wire bytes, including the one emitted LF. JSON-escaped `\\n` remains ordinary content; the engine does not parse JSON for admission. Rejected sends publish nothing. `deliver_batch` validates every member before any enqueue: a later invalid member admits none. Atomic admission is not atomic writing, peer consumption, callback effects, or execution.
+All six bindings normalize one optional final LF and reject remaining literal LF. The executor’s maximum is `16 * 1024 * 1024` UTF-8 wire bytes, including the one emitted LF. JSON-escaped `\\n` remains ordinary content; this check does not parse JSON or impose a limit on engine lines. Rejected sends publish nothing. `deliver_batch` validates every member before any enqueue: a later invalid member admits none. Atomic admission is not atomic writing, peer consumption, callback effects, or execution.
 
 Except for `try_send`, `try_send_indexed`, and `check_frame`, these bindings raise admission/enqueue errors usable with `pcall`. `nefor.engine.error_kind(err)` classifies the caught error as `frame_too_large`, `invalid_framing`, `unavailable`, or `writer_closed` (nil for other errors). A missing or disconnected delivery target is an error, not acknowledged loss. All three send bindings are publication, not delivery acknowledgements: the optional target is routing metadata consumed by Lua, and may identify an in-VM actor.
 

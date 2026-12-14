@@ -516,7 +516,7 @@ and latest usage). Without a view, the snapshot retains both fields. The
 provider compositor reads the untrimmed canonical context locally, including
 full history for a checkpoint it cannot use.
 
-A snapshot or compaction-requested delta over the 16 MiB frame cap settles its
+A snapshot or compaction-requested delta over the executor’s 16 MiB frame cap settles its
 waiter with `conversation_context_too_large`. The message offers `/compact`
 unless the rejected message is the history view or the compaction request,
 which are what `/compact` itself sends; then it says only a new session helps.
@@ -730,22 +730,22 @@ and a bounded `message`. This is an observation, not a request outcome: the
 runtime cannot know which work was affected or which effects already happened.
 The chat frontend renders an error entry without changing turn state; the CLI
 writes to stderr without changing its correlated result or JSON output.
-If the engine rejects the report, the runtime logs the returned error.
+If the executor rejects the report, the runtime logs the returned error.
 Exceptions while handling `actor.handler_failed` are log-only, as are exceptions
-while handling an engine `ncp.delivery_failed` whose complete correlations name
+while handling an `ncp.delivery_failed` whose complete correlations name
 only these reports. Unrelated, mixed, or incompletely correlated delivery
 failures still produce a report if an actor raises while handling them.
 
 ## Owner-local delivery failure settlement
 
-`core.envelope.checked_emit` and `checked_emit_as` return engine admission
+`core.envelope.checked_emit` and `checked_emit_as` return executor admission
 rejections before publication to the emitting owner. JSON encoding retains the
 composition's explicit fail-fast policy; checked emission does not contain
 arbitrary application exceptions. Enqueue is not proof of peer consumption.
 
 NCP publishes bus-local `ncp.delivery_failed` observations with `peer`, `phase`
 (`admission`, `enqueue`, or `egress`), `extent` (`none` or `unknown`),
-`error_kind` when the engine classifies the failure, a bounded diagnostic, and a
+`error_kind` when the executor classifies the failure, a bounded diagnostic, and a
 bounded list of correlation fields from envelopes it actually possesses. These
 observations are never sent to process peers, preventing recursive failure
 diagnostics. Default delivery rejection means no enqueue for

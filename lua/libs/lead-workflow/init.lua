@@ -2116,7 +2116,7 @@ local function new(opts, test_hooks)
     }, call)
     current_invocation = previous_invocation
     if ok then return end
-    -- Only the local encoding boundary and typed engine admission errors are
+    -- Only the local encoding boundary and typed executor admission errors are
     -- expected here. Trusted invariant failures still escape to the actor boundary.
     local error_kind
     if type(err) == "table" and err.tag == publication_failure then

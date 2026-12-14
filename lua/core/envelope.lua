@@ -94,7 +94,7 @@ function M.emit_as(from, target, body)
   return emit_as(from, target, body, false)
 end
 
--- A third return value of "encoding" separates JSON errors from engine admission errors.
+-- A third return value of "encoding" separates JSON errors from executor admission errors.
 function M.checked_emit_as(from, target, body)
   return emit_as(from, target, body, true)
 end
