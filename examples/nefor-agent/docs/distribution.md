@@ -39,7 +39,7 @@ just install all nightly force
 
 Channels are `source`, `latest`, and `nightly`. `latest` prefers Homebrew and otherwise downloads a stable release archive; `nightly` uses the rolling nightly release. Example agent mode `safe` refuses to overwrite an existing config; `force` deletes and recopies it.
 
-Source/archive installation exposes only `nefor` on `PATH`, installs runtime plugin binaries under the Nefor data tree, and prunes obsolete managed binaries. The example agent composition declares its pinned `da` classifier as a `nefor-pm` package; bootstrap materializes its verified archive and checks the executable version under `<data-root>/plugins/da` without modifying the selected runtime generation. `just install source` is the lower-level immutable-generation primitive and verifies that the resolved checkout has the expected commit before building it.
+Source/archive installation exposes only `nefor` on `PATH`, installs runtime plugin binaries under the Nefor data tree, and prunes obsolete managed binaries. The example agent composition declares its pinned `da` classifier in `config/packages.lua`; bootstrap materializes its verified archive and checks the executable version in the package install directory without modifying the selected runtime generation. `just install source` is the lower-level immutable-generation primitive and verifies that the resolved checkout has the expected commit before building it.
 
 ## Release bundle
 
