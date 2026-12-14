@@ -117,7 +117,7 @@ mod io {
     pub async fn read_frames<I: Copy>(
         id: I,
         reader: BoxedReader,
-        tx: mpsc::Sender<(I, ConnectionInbound)>,
+        tx: mpsc::UnboundedSender<(I, ConnectionInbound)>,
         require_lf: bool,
     ) {
         let mut buf = BufReader::with_capacity(64 * 1024, reader);
@@ -137,7 +137,6 @@ mod io {
                         }
                         if tx
                             .send((id, ConnectionInbound::Line(std::mem::take(&mut line))))
-                            .await
                             .is_err()
                         {
                             return;
@@ -150,9 +149,7 @@ mod io {
                 }
                 Err(_) => ReaderEnd::IoError,
             };
-            let _ = tx
-                .send((id, ConnectionInbound::Closed { reason: end }))
-                .await;
+            let _ = tx.send((id, ConnectionInbound::Closed { reason: end }));
             return;
         }
     }

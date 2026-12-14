@@ -194,7 +194,7 @@ async fn writer_reports_write_and_flush_failures_once() {
     }
     for flush in [false, true] {
         let (tx, rx) = mpsc::unbounded_channel();
-        let (notices, mut got) = mpsc::channel(4);
+        let (notices, mut got) = mpsc::unbounded_channel();
         let (failure, outcome) = oneshot::channel();
         tx.send(ConnectionOutbound::Send("message\n".into()))
             .unwrap();
@@ -218,7 +218,7 @@ async fn writer_reports_write_and_flush_failures_once() {
 #[tokio::test]
 async fn reader_emits_lines_verbatim() {
     let (mut client, server) = duplex(1024);
-    let (tx, mut rx) = mpsc::channel(8);
+    let (tx, mut rx) = mpsc::unbounded_channel();
     let id = ConnectionId::next();
     let handle = tokio::spawn(run_reader(id, Box::pin(server), tx));
 
@@ -248,7 +248,7 @@ async fn reader_emits_lines_verbatim() {
 #[tokio::test]
 async fn reader_keeps_empty_lines_and_unterminated_output() {
     let (mut client, server) = duplex(1024);
-    let (tx, mut rx) = mpsc::channel(8);
+    let (tx, mut rx) = mpsc::unbounded_channel();
     let id = ConnectionId::next();
     let handle = tokio::spawn(run_reader(id, Box::pin(server), tx));
 

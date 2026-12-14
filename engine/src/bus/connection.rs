@@ -36,7 +36,7 @@ pub enum ConnectionOutbound {
 pub async fn run_reader(
     id: ConnectionId,
     reader: Pin<Box<dyn AsyncRead + Send + Unpin>>,
-    tx: mpsc::Sender<(ConnectionId, ConnectionInbound)>,
+    tx: mpsc::UnboundedSender<(ConnectionId, ConnectionInbound)>,
 ) {
     read_frames(id, reader, tx, false).await;
 }
@@ -44,7 +44,7 @@ pub async fn run_reader(
 pub(super) async fn run_framed_reader(
     id: ConnectionId,
     reader: BoxedReader,
-    tx: mpsc::Sender<(ConnectionId, ConnectionInbound)>,
+    tx: mpsc::UnboundedSender<(ConnectionId, ConnectionInbound)>,
 ) {
     read_frames(id, reader, tx, true).await;
 }
@@ -58,12 +58,12 @@ pub async fn run_writer_observed(
     writer: Pin<Box<dyn AsyncWrite + Send + Unpin>>,
     rx: mpsc::UnboundedReceiver<ConnectionOutbound>,
     failure: oneshot::Sender<WriterEnd>,
-    notices: mpsc::Sender<ConnectionId>,
+    notices: mpsc::UnboundedSender<ConnectionId>,
 ) {
     if let Err(reason) = run_writer(&label, writer, rx).await {
-        // Commit the outcome before awaiting space in the broker's wakeup channel.
+        // Commit the outcome before waking the broker.
         if failure.send(reason).is_ok() {
-            let _ = notices.send(id).await;
+            let _ = notices.send(id);
         }
     }
 }
@@ -241,14 +241,14 @@ pub async fn run_stderr_pump(process_name: String, reader: Pin<Box<dyn AsyncRead
 pub async fn run_exit_watcher(
     id: ConnectionId,
     watcher: Option<ExitWatcher>,
-    tx: mpsc::Sender<(ConnectionId, ExitOutcome)>,
+    tx: mpsc::UnboundedSender<(ConnectionId, ExitOutcome)>,
 ) {
     let watcher = match watcher {
         Some(w) => w,
         None => return,
     };
     let outcome = watcher.await;
-    let _ = tx.send((id, outcome)).await;
+    let _ = tx.send((id, outcome));
 }
 
 #[cfg(test)]

@@ -52,12 +52,12 @@ struct Peer {
 pub struct Broker {
     log: Vec<LogEntry>,
     peers: HashMap<ConnectionId, Peer>,
-    inbound: mpsc::Receiver<(ConnectionId, ConnectionInbound)>,
-    inbound_tx: mpsc::Sender<(ConnectionId, ConnectionInbound)>,
-    exits: mpsc::Receiver<(ConnectionId, ExitOutcome)>,
-    exits_tx: mpsc::Sender<(ConnectionId, ExitOutcome)>,
-    writer_errors: mpsc::Receiver<ConnectionId>,
-    writer_errors_tx: mpsc::Sender<ConnectionId>,
+    inbound: mpsc::UnboundedReceiver<(ConnectionId, ConnectionInbound)>,
+    inbound_tx: mpsc::UnboundedSender<(ConnectionId, ConnectionInbound)>,
+    exits: mpsc::UnboundedReceiver<(ConnectionId, ExitOutcome)>,
+    exits_tx: mpsc::UnboundedSender<(ConnectionId, ExitOutcome)>,
+    writer_errors: mpsc::UnboundedReceiver<ConnectionId>,
+    writer_errors_tx: mpsc::UnboundedSender<ConnectionId>,
     writes: FuturesUnordered<BusWrite>,
     // The engine lives as long as its initial command: once that process is
     // gone nothing can send Exit, so its final exit ends the engine.
@@ -72,9 +72,9 @@ impl Default for Broker {
 
 impl Broker {
     pub fn new() -> Self {
-        let (inbound_tx, inbound) = mpsc::channel(256);
-        let (exits_tx, exits) = mpsc::channel(256);
-        let (writer_errors_tx, writer_errors) = mpsc::channel(256);
+        let (inbound_tx, inbound) = mpsc::unbounded_channel();
+        let (exits_tx, exits) = mpsc::unbounded_channel();
+        let (writer_errors_tx, writer_errors) = mpsc::unbounded_channel();
         Self {
             log: Vec::new(),
             peers: HashMap::new(),
