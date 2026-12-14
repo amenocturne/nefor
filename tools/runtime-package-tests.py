@@ -229,7 +229,7 @@ class ProducerTests(unittest.TestCase):
         workflow = (repo / ".github/workflows/release.yml").read_text()
         for target in producer.PLATFORMS:
             self.assertIn("target: " + target, workflow)
-        self.assertIn('just package "${{ matrix.target }}" "$PWD/release-output" "$GITHUB_SHA"', workflow)
+        self.assertIn('just build package "${{ matrix.target }}" "$PWD/release-output" "$GITHUB_SHA"', workflow)
         for obsolete in ("tools/bundle-release.sh", "tools/archive-release.sh", "cargo build --release", "tools/prepare-lua-dependencies.sh"):
             self.assertNotIn(obsolete, workflow)
 
