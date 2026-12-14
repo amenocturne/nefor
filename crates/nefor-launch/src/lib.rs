@@ -1,4 +1,4 @@
-//! Private launch contract shared by the engine and the Lua executor.
+//! Private launch arguments for the wrapper and executor, build identity and logging.
 //!
 //! Both programs are started from the same build: they check the same build
 //! revision, parse the same private argv, refuse the same executable

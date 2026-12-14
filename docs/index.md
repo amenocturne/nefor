@@ -10,7 +10,7 @@ interfaces, providers, and tools are composition or plugin concerns.
 - [Manifesto](manifesto.md) — product boundary and design commitments.
 - [Architecture](architecture.md) — execution layers and ownership.
 - [Principles](principles.md) — architecture and writing rules.
-- [CLI](reference/cli.md) — generic engine options, paths, and config-owned
+- [CLI](reference/cli.md) — global wrapper options, paths, and config-owned
   forwarded arguments.
 - [NCP convention](reference/ncp.md) and [current behavior](protocol.md) — the
   Lua/plugin convention layered over the string bus.

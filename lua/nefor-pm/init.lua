@@ -89,7 +89,7 @@ local function install_registered_searcher()
   registered_searcher_installed = true
 end
 
--- Delegates to `nefor.fs.data_root()` — the engine's canonical resolved
+-- Delegates to `nefor.fs.data_root()` — the wrapper’s resolved
 -- data directory (CLI flag > NEFOR_DATA_DIR env var > XDG_DATA_HOME/nefor).
 -- Avoids the historical Lua-side re-resolver that invented a
 -- `NEFOR_DATA_HOME` the Rust resolver doesn't know about, which silently

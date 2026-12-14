@@ -18,9 +18,9 @@ M.INLINE_BUDGET = 32 * 1024
 -- whole payload back into context.
 M.PREVIEW_BYTES = 4 * 1024
 
--- Delegates to `nefor.fs.data_root()` — the engine's canonical resolved
+-- Delegates to `nefor.fs.data_root()` — the wrapper’s resolved
 -- data directory (CLI flag > NEFOR_DATA_DIR env var > XDG default).
--- This module runs in the engine Lua VM (tool-gate's wrapper actor),
+-- This module runs in the executor Lua VM (tool-gate's wrapper actor),
 -- so the binding is always available.
 ---@return string|nil
 local function data_root()

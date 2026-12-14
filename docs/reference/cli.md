@@ -2,13 +2,11 @@
 
 The wrapper parses global options and forwards composition arguments to Lua.
 
-## Engine grammar
+## Wrapper grammar
 
 ```text
 nefor [GLOBAL_OPTIONS]
 nefor [GLOBAL_OPTIONS] run [CONFIG_ARG ...]
-nefor [GLOBAL_OPTIONS] plugin
-nefor [GLOBAL_OPTIONS] plugin <NAME> [PLUGIN_ARG ...]
 ```
 
 | Option | Meaning |
@@ -16,18 +14,18 @@ nefor [GLOBAL_OPTIONS] plugin <NAME> [PLUGIN_ARG ...]
 | `--config <DIR>` | Configuration directory containing `init.lua`. |
 | `--data-dir <DIR>` | Writable runtime data root. |
 | `--log-file <PATH>` | File for engine stderr in TUI mode. |
-| `-h`, `--help` | Engine help. |
+| `-h`, `--help` | Wrapper help. |
 | `-V`, `--version` | Build version. |
 
 Bare `nefor` and `nefor run` start serve mode. Only `run` forwards trailing
 arguments to Lua as `nefor.runtime.argv`. Every token after `run`, including a
-hyphenated token, belongs to the composition. Put engine options before `run`.
+hyphenated token, belongs to the composition. Put global options before `run`.
 
 ```sh
 nefor --config ./my-config run --resume SESSION --mode safe
 ```
 
-`nefor --resume SESSION` is invalid: session selection is not an engine option.
+`nefor --resume SESSION` is invalid: session selection is not a global option.
 
 ## Forwarded composition arguments
 
@@ -86,7 +84,7 @@ cannot initialize logging.
 Plugin executable and immutable runtime roots are selected by Lua distribution
 helpers, not by the engine. The engine has no plugin-directory flag, discovery,
 inventory, or installation-provenance concept; it executes the exact command
-arrays registered by Lua. The engine exports resolved `NEFOR_CONFIG_DIR` and
+arrays registered by Lua. The wrapper exports resolved `NEFOR_CONFIG_DIR` and
 `NEFOR_DATA_DIR` before composition and subprocess spawn.
 
 ## Version output

@@ -113,7 +113,7 @@ nefor
 
 The installed example agent defaults to `mock-plugin` / `mock-model`, so first launch
 needs no credentials. `nefor run` accepts example-agent-owned arguments such as
-`--session`, `--prompt`, and `--mode`; engine path overrides remain global:
+`--session`, `--prompt`, and `--mode`; wrapper path overrides remain global:
 
 ```sh
 nefor --config /path/to/config --data-dir /path/to/data \

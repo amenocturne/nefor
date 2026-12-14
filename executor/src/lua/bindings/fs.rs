@@ -159,12 +159,7 @@ fn open_verified_append(
 
 /// Install `nefor.fs.*` onto `nefor_tbl`.
 ///
-/// `data_dir` is the engine's canonical resolved data directory (CLI flag,
-/// then `NEFOR_DATA_DIR`, then `XDG_DATA_HOME/nefor`). It's captured into
-/// `nefor.fs.data_root()` so Lua reads the same value the engine resolved
-/// at startup — without re-evaluating env vars on the Lua side (which
-/// historically drifted: Lua-side helpers invented a `NEFOR_DATA_HOME`
-/// the Rust resolver doesn't know about).
+/// Expose the wrapper’s resolved data directory without repeating path selection in Lua.
 pub fn install_fs(lua: &Lua, nefor_tbl: &Table, data_dir: DataDir) -> mlua::Result<()> {
     let fs_tbl = lua.create_table()?;
     fs_tbl.set(

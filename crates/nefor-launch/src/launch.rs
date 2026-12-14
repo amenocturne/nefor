@@ -1,4 +1,4 @@
-//! Private argv shared by the broker and executor roles.
+//! Private argv shared by the wrapper and executor.
 
 use std::{env, path::Path};
 
