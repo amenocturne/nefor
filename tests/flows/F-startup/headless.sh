@@ -7,9 +7,16 @@ flow_assert F-startup-08 "$NEFOR_FLOW_BIN" run --help > help.txt
 flow_assert F-startup-08 grep -Fq -- 'Usage: nefor run' help.txt
 
 status=0
-"$NEFOR_FLOW_BIN" run --mode flow-invalid-mode > invalid.out 2> invalid.err || status=$?
-flow_assert F-startup-09 test "$status" -ne 0
+"$NEFOR_FLOW_BIN" run --frontend cli --mode flow-invalid-mode > invalid.out 2> invalid.err || status=$?
+flow_assert F-startup-09 test "$status" -eq 2
 flow_assert F-startup-09 grep -Fq 'invalid startup mode: flow-invalid-mode' invalid.err
+
+# Without a frontend argument, even a failure before the TUI starts goes to its log.
+status=0
+"$NEFOR_FLOW_BIN" run --mode flow-invalid-mode > terminal.out 2> terminal.err || status=$?
+flow_assert F-startup-09 test "$status" -eq 2
+flow_assert F-startup-09 grep -Fq "$NEFOR_DATA_DIR/logs/nefor.log" terminal.err
+flow_assert F-startup-09 grep -Fq 'invalid startup mode: flow-invalid-mode' "$NEFOR_DATA_DIR/logs/nefor.log"
 
 flow_assert F-startup-05 "$NEFOR_FLOW_BIN" run --prepare-packages > prepare.txt
 flow_assert F-startup-05 test -z "$(find "$NEFOR_SESSIONS_DIR" -type f -name '*.jsonl' -print 2>/dev/null || true)"

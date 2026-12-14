@@ -179,11 +179,11 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
 
 #[tokio::test]
 async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
-    for (args, message) in [
-        (["--mode"], "--mode requires one of: safe, auto, yolo\n"),
-        (["--wat"], "unknown startup arg: --wat\n"),
+    for (arg, message) in [
+        ("--mode", "--mode requires one of: safe, auto, yolo\n"),
+        ("--wat", "unknown startup arg: --wat\n"),
     ] {
-        let output = run_example("usage", &args).await;
+        let output = run_example("usage", &["--frontend", "cli", arg]).await;
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         let stderr = std::str::from_utf8(&output.stderr).expect("UTF-8 diagnostic");
@@ -255,7 +255,11 @@ async fn example_openai_providers_share_one_encoded_retry_policy() {
 
 #[tokio::test]
 async fn bad_config_prevents_composition() {
-    let output = run_example("bad-config", &[]).await;
+    let output = run_example(
+        "bad-config",
+        &["--frontend", "cli", "--prompt", "fixture prompt"],
+    )
+    .await;
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(
@@ -266,7 +270,11 @@ async fn bad_config_prevents_composition() {
 
 #[tokio::test]
 async fn unknown_provider_is_an_init_failure_not_a_usage_error() {
-    let output = run_example("unknown-provider", &[]).await;
+    let output = run_example(
+        "unknown-provider",
+        &["--frontend", "cli", "--prompt", "fixture prompt"],
+    )
+    .await;
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(
