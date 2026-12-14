@@ -5,7 +5,7 @@ use std::process::Stdio;
 use tokio::process::Command;
 
 use crate::bus::error::BrokerError;
-use crate::bus::transport::{BoxedReader, BoxedStderr, BoxedWriter, ExitOutcome, Transport};
+use crate::bus::transport::{BoxedReader, BoxedWriter, ExitOutcome, Transport};
 use nefor_protocol::spawn::{ProcessSpec, TerminalMode};
 use std::os::fd::AsRawFd as _;
 
@@ -15,7 +15,7 @@ pub fn spawn_process(spec: &ProcessSpec) -> Result<Transport, BrokerError> {
 }
 
 pub(crate) enum ChildIo {
-    /// Stdin, stdout and stderr are pipes the engine reads and writes.
+    /// Stdin and stdout are pipes the engine reads and writes.
     Pipes,
     /// The initial command: its stdin is a socket carrying bus commands and
     /// frames, and it writes directly to the engine's stdout and stderr.
@@ -55,7 +55,7 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
     if matches!(io, ChildIo::Pipes) {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::inherit());
     }
     cmd.process_group(0);
     let mut foreground_terminal =
@@ -69,16 +69,22 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
         }
     };
 
-    let stdio = |child: &mut tokio::process::Child| -> Result<(BoxedReader, BoxedWriter, BoxedStderr), BrokerError> {
-        let stdin = child.stdin.take().ok_or_else(|| io_err("child stdin missing"))?;
-        let stdout = child.stdout.take().ok_or_else(|| io_err("child stdout missing"))?;
-        let stderr = child.stderr.take().ok_or_else(|| io_err("child stderr missing"))?;
-        Ok((Box::pin(stdout), Box::pin(stdin), Some(Box::pin(stderr))))
-    };
-    let (reader, writer, stderr): (BoxedReader, BoxedWriter, BoxedStderr) = match endpoint {
+    let stdio =
+        |child: &mut tokio::process::Child| -> Result<(BoxedReader, BoxedWriter), BrokerError> {
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| io_err("child stdin missing"))?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| io_err("child stdout missing"))?;
+            Ok((Box::pin(stdout), Box::pin(stdin)))
+        };
+    let (reader, writer): (BoxedReader, BoxedWriter) = match endpoint {
         Some(endpoint) => {
             let (reader, writer) = endpoint.into_split();
-            (Box::pin(reader), Box::pin(writer), None)
+            (Box::pin(reader), Box::pin(writer))
         }
         None => stdio(&mut child)?,
     };
@@ -99,7 +105,6 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
     Ok(Transport {
         reader,
         writer,
-        stderr,
         exit: Some(exit),
     })
 }

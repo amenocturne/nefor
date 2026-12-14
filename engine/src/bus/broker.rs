@@ -19,8 +19,7 @@ use tokio::{
 
 use super::{
     connection::{
-        run_exit_watcher, run_framed_reader, run_reader, run_stderr_pump, run_writer_observed,
-        ConnectionOutbound,
+        run_exit_watcher, run_framed_reader, run_reader, run_writer_observed, ConnectionOutbound,
     },
     runner::{self, ChildIo},
     transport::{ExitOutcome, Transport},
@@ -134,9 +133,6 @@ impl Broker {
             ));
         } else {
             tokio::spawn(run_reader(id, transport.reader, self.inbound_tx.clone()));
-        }
-        if let Some(stderr) = transport.stderr {
-            tokio::spawn(run_stderr_pump(name.to_string(), stderr));
         }
         let has_wait = transport.exit.is_some();
         if has_wait {

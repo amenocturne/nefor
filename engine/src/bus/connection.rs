@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
 use nefor_protocol::frame::{read_frames, BoxedReader, ConnectionId, ConnectionInbound, WriterEnd};
@@ -215,25 +215,6 @@ async fn run_writer(
         backlog.last_written = Some(Instant::now());
         if let Some(flushed) = flushed {
             let _ = flushed.send(());
-        }
-    }
-}
-
-/// Forward non-empty stderr lines to tracing under the process's name.
-pub async fn run_stderr_pump(process_name: String, reader: Pin<Box<dyn AsyncRead + Send + Unpin>>) {
-    let mut buf = BufReader::new(reader);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        match buf.read_line(&mut line).await {
-            Ok(0) => return,
-            Ok(_) => {
-                let trimmed = line.trim_end_matches(['\n', '\r']);
-                if !trimmed.is_empty() {
-                    tracing::info!(process = %process_name, "{}", trimmed);
-                }
-            }
-            Err(_) => return,
         }
     }
 }

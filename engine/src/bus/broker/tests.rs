@@ -13,7 +13,7 @@ async fn process_lines_round_trip_beyond_sixteen_mib() {
         Transport {
             reader: Box::pin(reader),
             writer: Box::pin(writer),
-            stderr: None,
+
             exit: None,
         },
         peer.clone(),
