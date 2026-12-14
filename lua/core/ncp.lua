@@ -2,8 +2,8 @@
 --
 -- ## Public API
 --
---   ncp.invoke_from_plugin(source, payload)  -- broker hook for inbound lines
---   ncp.dispatch(current_log)                -- broker hook after each emission
+--   ncp.invoke_from_plugin(source, payload)  -- executor hook for inbound lines
+--   ncp.dispatch(current_log)                -- executor hook after each emission
 --   ncp.spawn(cfg)                           -- register a wrapper (transforms)
 --
 -- ## Architecture (post wrapper-callback refactor)
@@ -23,7 +23,7 @@
 -- Two outbound paths into the broker, deliberately distinct:
 --
 -- * `nefor.engine.send(payload, target?)` — **emission**. Appends a Step
---   entry to the bus log; the broker's drain fires `dispatch` for the new
+--   entry to the bus log; the executor calls `dispatch` for the new
 --   tail, which iterates wrappers and calls each `to_plugin(env)`.
 --   `target` is informational on the log entry (the default `to_plugin`
 --   uses it to deliver only to that peer).
@@ -32,42 +32,11 @@
 --   the event to the wrapped Rust binary (or by any callback that needs a
 --   targeted side-effect that should NOT show up on the bus).
 --
--- The bus log holds **only what was explicitly published via `send`** —
--- symmetric for plugin emissions and Lua emissions. Plugin-emitted lines
--- the wrapper doesn't republish never appear on the bus.
---
--- ## Plugin-line flow (inbound)
---
--- Broker receives `payload` from plugin P:
---   1. Broker calls `M.invoke_from_plugin(P, payload)`.
---   2. We decode payload as JSON. Bad JSON → `error` reply via deliver
---      (targeted at P; doesn't pollute bus log).
---   3. `type:"system"` envelopes (ready handshake) are handled
---      framework-level here: they synthesize ready_ok / replay etc. and
---      do NOT reach the wrapper's `from_plugin`. NCP framework owns the
---      handshake.
---   4. `type:"event"` envelopes go to `plugin_transforms[P].from_plugin`,
---      called as a batched side-effecting callback with a one-element
---      `envs` list (the broker hands us one line per call). Default (no
---      `from_plugin` registered) publishes the envelope verbatim via
---      `engine.send` so the bus sees the plugin's emission.
---
--- ## Bus-event flow (outbound, every wrapper)
---
--- Broker drains new tail entries through `M.dispatch(current_log)`:
---   1. Skip Plugin entries — those are engine-injected synthetics
---      (typed process lifecycle facts); they go through their own translation
---      below.
---   2. Step entries are bus emissions. We decode the payload and
---      accumulate per-peer batches; once the entire new-tail slice has
---      been walked, each registered wrapper's `to_plugin(envs)` fires
---      ONCE per dispatch tick with all envelopes destined for that peer
---      this tick. Default callback iterates `envs` and delivers each
---      envelope verbatim to the wrapper's peer (skipping self-emissions
---      and respecting log-entry `target` if set).
---   3. Engine entries (synthetic `engine.*`) go through the engine
---      route predicate which decides whether to
---      publish chat-popup events.
+-- Only explicit publications, including imported rows, enter the log.
+-- The executor passes process output to the ingress hooks. A wrapper can
+-- transform an event before publishing it; handshake replies go straight
+-- to the process. On readback the executor calls `M.dispatch(current_log)`
+-- and each ready wrapper receives its selected batch.
 --
 -- Wrappers that want bespoke routing override `to_plugin`. Wrappers that
 -- speak the canonical bus shape can omit it entirely and let the default
@@ -131,7 +100,7 @@ local work_stats = {
 local pending_chat_popups = {}
 
 -- High-water mark for `M.dispatch`: the highest index of `current_log`
--- already processed. The broker grows the same persistent log table on
+-- already processed. The executor grows the same persistent log table on
 -- each invocation; without this, `dispatch` would re-fire to_plugin for
 -- entries it already handled when called multiple times in a single
 -- session (e.g. once per inbound line, repeatedly cascading through
@@ -574,24 +543,13 @@ function M.invoke_from_plugin_batch(source, raw_payloads)
 end
 
 
--- Dispatch processes new entries only. The broker passes the same
--- current_log table on every call (it grows in place); re-calls without
--- growth shouldn't re-fire to_plugin for entries already handled. We
--- track a high-water mark per-log via a hidden field.
---
--- Batched fan-out: the new tail can hold N step entries in one drain
--- tick (cascade from a wrapper's own `engine.send`, replay burst from
--- sessions, etc.). We accumulate per-peer envs lists across the whole
--- tail, then fire each ready wrapper's `to_plugin(envs)` ONCE with its
--- batch. Engine-origin entries (synthetic engine.*) interleave; they
--- filtered by the composition route in their original position,
--- and the composition can select live engine facts for the same ordered
--- per-peer batch. Attachment catches up only the step events selected
--- by the same route with origin "attach" (never the live engine facts).
+-- The executor grows one log table in place. Route only the new tail,
+-- preserving order within each ready peer’s batch. An "engine" origin is
+-- a publisher-supplied label, not a process observation. Attachment uses
+-- the separate "attach" route for earlier Step events.
 function M.dispatch(current_log, route)
   dispatch_route = route
-  -- Stash the current_log ref so `invoke_from_plugin` (which the broker
-  -- calls in a different code path) can use it for replay-on-attach.
+  -- The ingress hook needs the log for replay on attachment.
   M._current_log_ref = current_log
 
   local tail_index = #current_log
