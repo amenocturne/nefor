@@ -136,7 +136,7 @@ async fn close_input_keeps_final_output_before_real_exit() {
         assert_eq!(client.frame().await["op"], "reading");
         client.send(json!({"op":"spawn","request_id":2,"peer":"witness","command":["sh","-c","while IFS= read -r line; do printf '%s\\n' \"$line\"; done; printf 'eof\\n'; exit 9"],"foreground":false})).await;
         assert_eq!(client.frame().await, json!({"op":"process_result","request_id":2,"error":null}));
-        client.send(json!({"op":"deliver","request_id":3,"peer":"witness","lines":["a","b"]})).await;
+        client.send(json!({"op":"deliver","request_id":3,"peer":"witness","lines":["a","","b\r\r"]})).await;
         assert_eq!(client.frame().await, json!({"op":"process_result","request_id":3,"error":null}));
         client.send(json!({"op":"close_input","request_id":4,"peer":"witness"})).await;
         let mut lines = Vec::new();
@@ -157,7 +157,7 @@ async fn close_input_keeps_final_output_before_real_exit() {
             }
         }
         assert!(admitted);
-        assert_eq!(lines, ["a", "b", "eof"]);
+        assert_eq!(lines, ["a", "", "b\r\r", "eof"]);
         assert!(!running.is_finished(), "a process exit must not end the engine");
         client.send(json!({"op":"exit","code":0})).await;
         assert_eq!(running.await.unwrap(), 0);
@@ -246,19 +246,18 @@ async fn reader_emits_lines_verbatim() {
 }
 
 #[tokio::test]
-async fn reader_skips_empty_lines() {
+async fn reader_keeps_empty_lines_and_unterminated_output() {
     let (mut client, server) = duplex(1024);
     let (tx, mut rx) = mpsc::channel(8);
     let id = ConnectionId::next();
     let handle = tokio::spawn(run_reader(id, Box::pin(server), tx));
 
-    client.write_all(b"\n\nonly\n\n").await.unwrap();
+    client.write_all(b"\n\nonly\n\nlast\r").await.unwrap();
     drop(client);
 
-    let (_, msg) = rx.recv().await.expect("message");
-    match msg {
-        ConnectionInbound::Line(s) => assert_eq!(s, "only"),
-        other => panic!("expected line, got {other:?}"),
+    for expected in ["", "", "only", "", "last\r"] {
+        let (_, msg) = rx.recv().await.expect("message");
+        assert!(matches!(msg, ConnectionInbound::Line(s) if s == expected));
     }
 
     let (_, closed) = rx.recv().await.expect("close");

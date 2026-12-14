@@ -113,7 +113,7 @@ mod io {
     }
 
     /// Read LF-delimited UTF-8 frames, forwarding each
-    /// non-empty line and finally the reason the reader stopped.
+    /// line (including empty process output) and finally the reason the reader stopped.
     pub async fn read_frames<I: Copy>(
         id: I,
         reader: BoxedReader,
@@ -129,10 +129,10 @@ mod io {
                     if n == 0 || (require_lf && !line.ends_with('\n')) {
                         ReaderEnd::Eof
                     } else {
-                        while line.ends_with('\n') || line.ends_with('\r') {
+                        if line.ends_with('\n') {
                             line.pop();
                         }
-                        if line.is_empty() {
+                        if require_lf && line.trim_end_matches('\r').is_empty() {
                             continue;
                         }
                         if tx
