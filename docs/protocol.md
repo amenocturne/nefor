@@ -75,7 +75,7 @@ Ordinary `on_event`/`on_entry` subscriptions and the legacy NCP peer adapter
 exclude imported rows; the `dispatch` log view includes them, so configs
 which enable seeding must honor the provenance there too.
 
-The canonical bus log contains entries published by the three send bindings and process lifecycle facts appended by the broker. Direct peer delivery, unpublished plugin lines, and the private shutdown callback are not entries. Session persistence is configured in Lua; the engine writes no session JSONL. The session actor opens the file at the first submit and writes the buffered prefix as well as the live tail. Resume currently reintroduces only the reconstruction inputs, not every stored entry.
+Only `Publish` appends to the log. The executor serializes each `LogEntry` as a string, both for individual sends and for imported batches. It decodes the strings on read. Process output, faults, exits and direct deliveries are not log entries. Lua decides what to publish and which rows to persist in the session journal.
 
 Default core.ncp routing offers published Step events to ready wrappers. Without a wrapper override, delivery:
 
@@ -124,7 +124,7 @@ Malformed JSON, invalid envelope type, event body that is not an object, unknown
 
 Writer queues have no cap: a peer that reads slowly is never dropped or cut off; the engine logs how far behind it is (lines, bytes, the oldest line's age) and whether it is still reading. Frame admission does not bound serialization or value-construction allocations.
 
-The engine reports what happens to a process only to the client that started it, never as bus rows. Lua receives these at `on_process_observation(observation)`, on its owner thread:
+Process observations queue for the spawning client until it opens a read with `ReadFrom`. They are never replayed. The executor passes stdout to `invoke_from_plugin` or its batch hook and reports faults and exits to `on_process_observation(observation)` on the Lua owner thread:
 
 - `transport_error { peer, phase, reason }`: a framing, read or write fault on that process's pipes. `phase` is `read`, `write`, or `flush`; `reason.kind` is `invalid_utf8`, `read_io`, `write_io`, or `flush_io`. A pipe fault does not invent an exit.
 - `exit { peer, outcome }`: the OS wait outcome, `clean_exit`, `exit_code` (with `code`), `signal` (with `signal`), `crash`, `spawn_failure`, or `unknown`. Every stdout line the process wrote before exiting has already reached Lua.

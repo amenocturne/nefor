@@ -1917,10 +1917,7 @@ local function new(opts, test_hooks)
   }
 
   local function receive_msg(entry, before_attachment)
-    -- Skip per-peer broadcast fan-out entries. The broker (and ncp.lua)
-    -- emit ONE entry with origin=plugin/engine and target=nil for the
-    -- "logical" envelope, then N more with origin=step and target=<peer>
-    -- as the fan-out copies for each ready peer.
+    -- Targeted Step entries are private to the addressed peer.
     if entry.origin == "step" and entry.target ~= nil then return end
 
     local ok, decoded = pcall(json_decode.owned, entry.payload)

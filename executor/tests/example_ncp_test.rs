@@ -76,7 +76,7 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
         // pre-refactor harness so existing assertions keep working.
         calls: Mutex<Vec<(Option<String>, String)>>,
         // Synthesized bus log — append-only, mirrors what the production
-        // broker would build. Each `send` adds an entry; `deliver` does
+        // executor would decode. Each `send` adds an entry; `deliver` does
         // not.
         bus_log: Mutex<Vec<BusEntry>>,
         plugins: Mutex<Vec<String>>,
@@ -140,7 +140,7 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
     // delivery looks identical to a targeted send (same recorded
     // shape in `_test.calls()`); the broker-side distinction (no
     // LogEntry append) is only visible in the production binding +
-    // the broker tests in engine/src/bus/broker.rs. Recording deliveries as
+    // the public bus tests in engine/tests/bus.rs. Recording deliveries as
     // ordinary calls keeps the existing assertions on `targets[<peer>]`
     // unchanged after the send → deliver split.
     let s_deliver = std::sync::Arc::clone(&shared);

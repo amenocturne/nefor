@@ -3,17 +3,13 @@
 //! Dispatch (`init.lua`'s `function dispatch(current_log) ... end`) is
 //! the policy engine. Two structurally different operations live here:
 //!
-//! * [`send`](EngineOps::send) — **emission**. The Lua caller is publishing
-//!   a new envelope onto the bus. The broker stamps it as `Origin::Step`,
-//!   appends a [`LogEntry`](nefor_protocol::event_log::LogEntry), and writes the line
-//!   to the target peer (broadcast = every connected peer). One emission,
-//!   one log entry. Lua exposes this as `nefor.engine.send(payload, target?)`
-//!   or `nefor.engine.try_send(payload, target?)` to return admission errors as values.
-//! * [`deliver`](EngineOps::deliver) — **delivery**. The Lua caller is
-//!   forwarding an emission that's already been logged (e.g. ncp.lua's
-//!   per-peer fan-out of a plugin's broadcast event). The broker writes
-//!   to the named peer's stdin without appending a new log entry.
-//!   Targeted only — broadcast belongs to `send`. Lua exposes this as
+//! * [`send`](EngineOps::send) — **emission**. The executor publishes one
+//!   serialized `LogEntry` with `Origin::Step`. Lua dispatch decides who
+//!   receives the message when the executor reads the row back. A target
+//!   is routing information for Lua, not a delivery instruction to the broker.
+//! * [`deliver`](EngineOps::deliver) — **delivery**. Writes to one peer’s
+//!   stdin without publishing, for example to fan out an event or reply
+//!   directly to a handshake. Lua exposes this as
 //!   `nefor.engine.deliver(peer, payload)`.
 //! * [`deliver_batch`](EngineOps::deliver_batch) — **batch delivery**.
 //!   Writes an ordered batch to one peer, whole, with no other delivery
@@ -29,7 +25,7 @@
 //! This module validates argument shape, wraps the target in a
 //! [`SendTarget`] enum (no stringly-typed "target or empty" state), and
 //! delegates the actual routing to an [`EngineOps`] trait. The production
-//! implementation wires to the broker + event log; the test implementation
+//! executor sends bus commands; the test implementation
 //! records calls for assertion.
 
 use std::collections::VecDeque;
@@ -54,7 +50,7 @@ pub enum SendTarget {
 
 /// Engine-side routing surface the Lua `nefor.engine.send` binding calls into.
 ///
-/// Production wiring lives in the broker (I3+); tests pass a recording
+/// Production wiring lives in the executor; tests pass a recording
 /// implementation. Kept `Send + Sync` because the Lua VM is shared across
 /// tasks via mlua's `send` feature.
 pub trait EngineOps: Send + Sync {
@@ -173,7 +169,7 @@ pub(crate) fn install_local_engine(
             Err(err) => Ok((None, Some(err.to_string()))),
         })?,
     )?;
-    // Return the engine clock in the timestamp format used by wire envelopes.
+    // Return the local clock in the timestamp format used by wire envelopes.
     let now_fn = lua.create_function(|_, _: ()| Ok(Timestamp::now().to_iso8601()))?;
     engine.set("now", now_fn)?;
 
