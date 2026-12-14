@@ -106,7 +106,7 @@ async fn two_command_peers_read_the_same_order_across_catch_up_and_live() {
             assert_eq!(right.frame().await, expected);
         }
         left.send(json!({"op":"exit","code":7})).await;
-        assert_eq!(running.await.unwrap(), 7);
+        assert_eq!(running.await.unwrap().unwrap(), 7);
         assert!(
             left.0.next_line().await.unwrap().is_none(),
             "exit has no receipt"
@@ -150,7 +150,7 @@ async fn close_input_keeps_final_output_before_real_exit() {
         assert_eq!(lines, ["a", "", "b\r\r", "eof"]);
         assert!(!running.is_finished(), "a process exit must not end the engine");
         client.send(json!({"op":"exit","code":0})).await;
-        assert_eq!(running.await.unwrap(), 0);
+        assert_eq!(running.await.unwrap().unwrap(), 0);
     }).await.unwrap();
 }
 

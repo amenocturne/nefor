@@ -3,6 +3,8 @@
 /// Errors produced by the bus broker.
 #[derive(Debug, thiserror::Error)]
 pub enum BrokerError {
+    #[error("cannot encode bus frame: {0}")]
+    Encode(#[from] serde_json::Error),
     #[error(transparent)]
     Name(#[from] nefor_protocol::bus::EmptyProcessName),
     /// Spawning the subprocess failed before we could observe a line

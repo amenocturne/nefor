@@ -170,19 +170,19 @@ impl Broker {
     /// Run until an explicit exit command, or until the initial command exits
     /// without one; the caller drops the runtime to close the pipes. Direct
     /// children are not killed in place of EOF.
-    pub async fn run(mut self) -> i32 {
+    pub async fn run(mut self) -> Result<i32, BrokerError> {
         loop {
-            self.pump();
+            self.pump()?;
             tokio::select! {
                 Some((id, message)) = self.inbound.recv() => {
-                    if let Some(code) = self.handle_inbound(id, message).await {
-                        return self.close(code);
+                    if let Some(code) = self.handle_inbound(id, message).await? {
+                        return Ok(self.close(code));
                     }
                 }
                 Some((id, outcome)) = self.exits.recv() => {
                     if let Some(peer) = self.peers.get_mut(&id) { peer.wait = Wait::Exited(outcome); }
                     if let Some(code) = self.finish_exit(id) {
-                        return self.close(code);
+                        return Ok(self.close(code));
                     }
                 }
                 Some(id) = self.writer_errors.recv() => {
@@ -190,8 +190,8 @@ impl Broker {
                     // writer fault reaches the observer.
                     for _ in 0..self.inbound.len() {
                         if let Ok((id, message)) = self.inbound.try_recv() {
-                            if let Some(code) = self.handle_inbound(id, message).await {
-                                return self.close(code);
+                            if let Some(code) = self.handle_inbound(id, message).await? {
+                                return Ok(self.close(code));
                             }
                         }
                     }
@@ -217,16 +217,18 @@ impl Broker {
         &mut self,
         id: ConnectionId,
         message: ConnectionInbound,
-    ) -> Option<i32> {
-        let peer = self.peers.get(&id)?;
+    ) -> Result<Option<i32>, BrokerError> {
+        let Some(peer) = self.peers.get(&id) else {
+            return Ok(None);
+        };
         match message {
             ConnectionInbound::Line(line) if matches!(peer.role, Role::Command(_)) => {
                 match serde_json::from_str::<BusCommand>(&line) {
-                    Ok(BusCommand::Exit { code }) => return Some(code),
+                    Ok(BusCommand::Exit { code }) => return Ok(Some(code)),
                     Ok(command) => {
                         let frame = self.command(id, command);
                         if let Some(peer) = self.peers.get(&id) {
-                            send(&peer.input, &frame);
+                            let _ = peer.input.send(ConnectionOutbound::Send(encode(&frame)?));
                         }
                     }
                     Err(error) => tracing::warn!(peer = %peer.name, %error, "invalid bus command"),
@@ -242,7 +244,9 @@ impl Broker {
                 );
             }
             ConnectionInbound::Closed { reason } => {
-                let peer = self.peers.get_mut(&id)?;
+                let Some(peer) = self.peers.get_mut(&id) else {
+                    return Ok(None);
+                };
                 peer.reader_closed = true;
                 let has_wait = !matches!(peer.wait, Wait::NoChild);
                 // A process that closed its stdout may still read its stdin;
@@ -268,14 +272,14 @@ impl Broker {
                 }
                 if has_wait {
                     if let Some(code) = self.finish_exit(id) {
-                        return Some(code);
+                        return Ok(Some(code));
                     }
                 } else {
                     self.peers.remove(&id);
                 }
             }
         }
-        None
+        Ok(None)
     }
 
     fn writer_failed(&mut self, id: ConnectionId) -> bool {
@@ -359,7 +363,7 @@ impl Broker {
         }
     }
 
-    fn pump(&mut self) {
+    fn pump(&mut self) -> Result<(), BrokerError> {
         for (&id, peer) in &mut self.peers {
             let Some(bus) = peer.role.bus() else {
                 continue;
@@ -384,7 +388,7 @@ impl Broker {
                 None => continue,
             };
             let (credit, flushed) = oneshot::channel();
-            let line = encode(&frame);
+            let line = encode(&frame)?;
             if peer
                 .input
                 .send(ConnectionOutbound::SendTracked(line, credit))
@@ -397,6 +401,7 @@ impl Broker {
                 }));
             }
         }
+        Ok(())
     }
 
     fn command(&mut self, owner: ConnectionId, command: BusCommand) -> BusFrame {
@@ -521,15 +526,12 @@ impl Broker {
     }
 }
 
-fn encode(frame: &BusFrame) -> String {
-    let mut line = serde_json::to_string(frame).expect("bus frame is serializable");
+fn encode(frame: &BusFrame) -> Result<String, serde_json::Error> {
+    let mut line = serde_json::to_string(frame)?;
     line.push('\n');
-    line
+    Ok(line)
 }
 
-fn send(input: &mpsc::UnboundedSender<ConnectionOutbound>, frame: &BusFrame) {
-    let _ = input.send(ConnectionOutbound::Send(encode(frame)));
-}
 // The status a shell would report for the initial command.
 fn exit_code(outcome: &ExitOutcome) -> i32 {
     match outcome {

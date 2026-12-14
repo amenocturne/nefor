@@ -104,7 +104,7 @@ mod unix {
             .block_on(async {
                 let mut broker = nefor::bus::Broker::new();
                 broker.start(command).unwrap();
-                broker.run().await
+                broker.run().await.unwrap()
             });
         std::process::exit(code);
     }

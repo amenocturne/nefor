@@ -14,7 +14,7 @@ fn run() -> anyhow::Result<i32> {
     runtime.block_on(async {
         let mut broker = nefor::bus::Broker::new();
         broker.start(command)?;
-        Ok(broker.run().await)
+        Ok(broker.run().await?)
     })
 }
 
