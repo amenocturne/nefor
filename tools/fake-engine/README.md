@@ -1,6 +1,6 @@
 # fake-engine
 
-Developer harness that impersonates enough of a nefor engine over NCP stdio to drive one plugin. Lets plugins be developed and tested without running the real engine.
+Developer harness that simulates the composition’s side of an NCP stdio conversation with one plugin.
 
 ## What it does
 
@@ -13,7 +13,7 @@ Developer harness that impersonates enough of a nefor engine over NCP stdio to d
      message the plugin emits to the harness's stderr. Good for developing
      the plugin's input path.
    - **Script mode** (`--script path/to/script.jsonl`): plays back a
-     sequence of engine-authored messages to drive the plugin, while still
+     sequence of harness-authored messages to drive the plugin, while still
      logging everything the plugin emits.
 5. On plugin EOF / exit: prints a summary line and exits with the plugin's
    status code.
@@ -27,9 +27,7 @@ plugin message is one line:
 <ts> <from> <type>: <body-summary>
 ```
 
-The fake-engine does not assign a plugin name from spawn-config (that's
-a real-engine concern); it derives a display label from the binary's
-file stem purely for its own logs.
+The harness uses the executable’s file stem as a display label for its own logs.
 
 [spec]: ../../docs/protocol.md
 

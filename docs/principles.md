@@ -94,9 +94,9 @@ Ready handshake, event classification, default routing, replay-on-attach, direct
 
 The bus contains what Lua or wrappers explicitly publish with nefor.engine.send. Default routing broadcasts to other ready peers unless a target, legacy peer prefix, or wrapper override narrows delivery. A line a plugin emits but its wrapper does not republish is not bus traffic.
 
-### Engine narrates delivery; plugins narrate content
+### The engine identifies processes; Lua stamps envelopes
 
-The engine can say where a raw line came from and when a bus entry was recorded. Plugin-level semantics — kinds, request/response, addressing, scheduling, roles — are plugin or Lua speech.
+The engine reports which process wrote a line. The composition supplies NCP identity and time and decides how to route the envelope.
 
 ### Plugins are processes
 
@@ -128,7 +128,7 @@ The first form asserts authority and tells the reader what to do next. The secon
 
 The spec describes what the engine does. It does not prescribe what plugins do internally. Any sentence of the form "the plugin makes/decides/uses/avoids X" where X is plugin-internal is a smell — rewrite as engine-speak.
 
-> ✅ "The engine rejects the ready with `protocol_version_mismatch` if the declared version does not match."
+> ✅ "The Lua NCP library rejects the ready with `protocol_version_mismatch` if the declared version does not match."
 >
 > ❌ "The plugin must check that its protocol version matches the engine's."
 

@@ -38,7 +38,7 @@ Event bodies must be JSON objects. The Rust engine treats them as strings; Lua N
 
 ## Handshake
 
-A plugin sends system `ready` with `protocol_version: "0.1"`. Lua replies directly with `ready_ok`, engine identity, timestamp, and the current engine protocol version. Events before readiness, duplicate readiness, and version mismatch produce direct error replies. Extra ready fields are currently tolerated. No ready timeout is shipped.
+A plugin sends system `ready` with `protocol_version: "0.1"`. Lua replies directly with a timestamped `ready_ok` from the composition’s declared protocol name, without an engine version. Events before readiness, duplicate readiness, and version mismatch produce direct error replies. Extra ready fields are currently tolerated. No ready timeout is shipped.
 
 System messages are framework traffic. Ordinary plugin speech uses `type: "event"`.
 

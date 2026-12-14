@@ -1,6 +1,6 @@
 # Plugin authoring guide
 
-A Nefor plugin is an independent subprocess connected to the engine through NCP JSON Lines. This guide separates that process contract from the Lua wrapper API used by configuration authors. The concise wire reference is [`reference/ncp.md`](reference/ncp.md); [`protocol.md`](protocol.md) records detailed current implementation behavior. Neither is a frozen cross-version conformance specification.
+This guide covers plugins that speak NCP JSON Lines with a Lua composition. The engine carries lines without requiring NCP. This guide separates that process contract from the Lua wrapper API used by configuration authors. The concise wire reference is [`reference/ncp.md`](reference/ncp.md); [`protocol.md`](protocol.md) records detailed current implementation behavior. Neither is a frozen cross-version conformance specification.
 
 ## Independent process contract
 
