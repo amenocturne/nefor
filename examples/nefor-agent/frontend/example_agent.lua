@@ -1,4 +1,4 @@
--- Engine-side private chat composition. Prepare the cold projection before
+-- Config-side private chat composition. Prepare the cold projection before
 -- connecting the TUI, using the same opening identity as the loop and recorder.
 local event = require("core.event")
 local envelope = require("core.envelope")

@@ -4,9 +4,9 @@
 
 `nefor` (`src/bin/nefor.rs`) is the only public entry point. Every launch runs
 `nefor-engine` with `nefor-lua-executor` as its initial command, passing
-`nefor-engine` as the composition identity; all three must sit beside the
-launcher's canonical path (installers link `bin/nefor` to it). A missing sibling
-is an error that names the path; there is no other route to a Lua host.
+`nefor-engine` as the composition identity. The engine and executor must sit
+beside the launcher’s canonical path; terminal runs also need `nefor-tui`
+there. A missing sibling is an error that names the path.
 
 It reads `--config`, `--data-dir` and `--log-file` (before `run`), resolves them
 (flags, then `NEFOR_CONFIG_DIR`/`NEFOR_DATA_DIR`, then XDG), sets
@@ -52,7 +52,7 @@ prepares the exact correlated private restore frames before opening the
 writer or seeding history. An initial rejection keeps the frontend available
 for an unopened retry; that handoff does not flush a nonexistent writer. A
 replacement independently validates its opening rather than trusting the old
-engine's read-only journal check. If it refuses before activation, it reports
+composition’s read-only journal check. If it refuses before activation, it reports
 why in the same TUI. The prior engine is already gone; `/resume` and `/new`
 retry from the unopened replacement without flushing a nonexistent writer.
 

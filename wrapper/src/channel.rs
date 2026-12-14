@@ -1,4 +1,4 @@
-//! One engine connection. Display and input frames stay opaque to the wrapper.
+//! One config connection. Display and input frames stay opaque to the wrapper.
 use crate::{Handoff, Session};
 use anyhow::{ensure, Result};
 use nefor_plugin_sdk::MAX_FRAME_BYTES;
@@ -77,7 +77,7 @@ async fn read_or_peek(
     })
 }
 
-// The engine uses the same connector for display, input and handoff. The
+// The config uses the same channel for display, input and handoff. The
 // wrapper acknowledges the requested arguments but does not replace the child
 // until the child has exited successfully.
 pub(crate) async fn relay<E, I, O>(
@@ -197,7 +197,7 @@ where
                 let closed = step.is_err();
                 match step {
                     Ok(size) => progress.offset += size,
-                    // Only the synthetic quit can race an already closed engine reader.
+                    // Only the synthetic quit can race an already closed config reader.
                     Err(error) if matches!(kind, EngineWrite::Quit) && broken_pipe(&error) => {},
                     Err(error) => return Err(error.context("writing private engine")),
                 }
