@@ -10,7 +10,7 @@ use nefor_lua_executor::lua::{executor::ExecutorConfig, executor_child};
 fn run() -> anyhow::Result<i32> {
     use anyhow::ensure;
     use nefor_lua_executor::paths::DataDir;
-    use std::{env, path::Path};
+    use std::path::Path;
 
     let args = launch::utf8_args(launch::private_args())?;
     let [role, revision, engine, inputs @ ..] = args.as_slice() else {
@@ -26,7 +26,7 @@ fn run() -> anyhow::Result<i32> {
 
     // SAFETY: no runtime or threads have been started.
     unsafe { launch::export_paths(inputs.config, inputs.data) };
-    log::init(&log::resolve(None, inputs.data, |key| env::var(key).ok()))?;
+    log::init(&log::LogDestination::Stderr)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

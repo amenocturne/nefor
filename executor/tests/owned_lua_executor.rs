@@ -306,6 +306,7 @@ mod unix {
             b"{\"type\":\"event\",\"body\":{\"kind\":\"engine.executor.boot_ready\"}}\n lua\0\xffnative-tail"
         );
         assert_eq!(output.stderr, b"lua diagnostic\r\nnative diagnostic\0");
+        assert!(!case.has("data/logs/nefor.log"));
     }
 
     async fn process_observation() {
