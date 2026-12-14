@@ -71,7 +71,7 @@ if packages.prepared then return nefor.engine.exit(0) end
 local runtime, classifier = packages.runtime, packages.classifier
 
 local startup_args = require("libs.startup")
-local startup, parse_err = startup_args.parse(launch.argv)
+local startup, parse_err = startup_args.parse(launch.argv, launch_arguments.value_flags)
 if parse_err then return stop_startup(parse_err) end
 local private_channel = launch.channel
 local replacement_request_id, wrapper_err = launch_arguments.replacement_request_id(startup.frontend, private_channel)

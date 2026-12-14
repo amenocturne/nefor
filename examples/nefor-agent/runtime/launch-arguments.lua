@@ -1,9 +1,13 @@
 -- The example's wrapper launch protocol and startup diagnostics.
 local M = {}
 
-M.takes_value = {
-  ["--frontend"] = true, ["--prompt"] = true, ["--format"] = true,
-  ["--session"] = true, ["--resume"] = true, ["--mode"] = true,
+M.value_flags = {
+  ["--session"] = { requires = "a session id", field = "session_id" },
+  ["--resume"] = { requires = "a session id", field = "session_id" },
+  ["--prompt"] = { requires = "a prompt", field = "prompt", allow_flag_like = true },
+  ["--frontend"] = { requires = "tui or cli", field = "frontend" },
+  ["--format"] = { requires = "text or json", field = "format" },
+  ["--mode"] = { requires = "one of: safe, auto, yolo", field = "mode" },
 }
 
 function M.wants_help(argv)
@@ -13,7 +17,7 @@ function M.wants_help(argv)
   while i <= #argv do
     local arg = argv[i]
     if arg == "--help" then return true end
-    i = i + (M.takes_value[arg] and 2 or 1)
+    i = i + (M.value_flags[arg] and 2 or 1)
   end
   return false
 end

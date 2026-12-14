@@ -42,13 +42,11 @@ fn launch_scans_and_parser_agree_on_value_flags() {
     lua.load(
         r#"
         local launch = dofile(root .. "/examples/nefor-agent/runtime/launch-arguments.lua")
-        local startup = dofile(root .. "/lua/libs/startup/init.lua")
         for flag in pairs(wrapper) do
-          assert(launch.takes_value[flag] and startup.value_flags[flag], flag)
+          assert(launch.value_flags[flag], flag)
           assert(not launch.wants_help({ flag, "--help" }), flag)
         end
-        for flag in pairs(launch.takes_value) do assert(wrapper[flag], flag) end
-        for flag in pairs(startup.value_flags) do assert(wrapper[flag], flag) end
+        for flag in pairs(launch.value_flags) do assert(wrapper[flag], flag) end
         "#,
     )
     .exec()
@@ -72,6 +70,9 @@ fn example_startup_parser_and_mode_application() {
     );
     lua.load(&script).exec().expect("set package.path");
 
+    lua.globals()
+        .set("root", root.display().to_string())
+        .unwrap();
     run_lua_test(&lua, &root.join("tests/lua/nefor-agent/startup_test.lua"));
     run_lua_test(
         &lua,

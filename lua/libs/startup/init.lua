@@ -8,17 +8,7 @@ local function invalid(message)
   return { code = "invalid_startup_arguments", message = message, location = location }
 end
 
-M.value_flags = {
-  ["--session"] = { requires = "a session id", field = "session_id" },
-  ["--resume"] = { requires = "a session id", field = "session_id" },
-  ["--prompt"] = { requires = "a prompt", field = "prompt", allow_flag_like = true },
-  ["--frontend"] = { requires = "tui or cli", field = "frontend" },
-  ["--format"] = { requires = "text or json", field = "format" },
-  ["--mode"] = { requires = "one of: safe, auto, yolo", field = "mode" },
-}
-
 function M.parse(argv, value_flags)
-  value_flags = value_flags or M.value_flags
   local opts = { frontend = "tui", format = "text" }
   local i = 1
   local format_selected = false
