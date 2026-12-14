@@ -10,7 +10,7 @@ use futures::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use nefor_protocol::{
     bus::{BusCommand, BusFrame, ProcessError, ProcessObservation},
     event_log::LogEntry,
-    frame::{admit_frame, ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd},
+    frame::{normalize_line, ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd},
     PluginName,
 };
 use tokio::{
@@ -256,7 +256,6 @@ impl Broker {
                         ReaderEnd::Eof => None,
                         ReaderEnd::IoError => Some("read_io"),
                         ReaderEnd::InvalidUtf8 => Some("invalid_utf8"),
-                        ReaderEnd::LineTooLong => Some("frame_too_large"),
                     };
                     if let Some(kind) = kind {
                         self.transport_error(id, "read", kind);
@@ -288,10 +287,7 @@ impl Broker {
 
     fn transport_error(&mut self, id: ConnectionId, phase: &str, kind: &str) {
         let name = self.peers[&id].name.clone();
-        let mut reason = serde_json::json!({"kind": kind});
-        if kind == "frame_too_large" {
-            reason["limit_bytes"] = nefor_protocol::frame::MAX_LINE_BYTES.into();
-        }
+        let reason = serde_json::json!({"kind": kind});
         tracing::warn!(peer = %name, phase, %reason, "process transport failed");
         self.observe(
             id,
@@ -457,7 +453,7 @@ impl Broker {
             } => {
                 let result = lines
                     .into_iter()
-                    .map(admit_frame)
+                    .map(normalize_line)
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|err| ProcessError::Failed {
                         message: err.to_string(),
@@ -667,6 +663,45 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn process_lines_round_trip_beyond_sixteen_mib() {
+        let mut broker = Broker::new();
+        let peer = PluginName::new("echo").unwrap();
+        let (reader, writer) = io::duplex(64 * 1024);
+        let id = broker.attach(
+            Transport {
+                reader: Box::pin(reader),
+                writer: Box::pin(writer),
+                stderr: None,
+                exit: None,
+            },
+            peer.clone(),
+            false,
+            None,
+        );
+        let large = "x".repeat(16 * 1024 * 1024 + 1);
+        let result = broker.command(
+            ConnectionId::next(),
+            BusCommand::Deliver {
+                request_id: std::num::NonZeroU64::MIN,
+                peer,
+                lines: vec![large.clone(), "next".into()],
+            },
+        );
+        assert!(matches!(
+            result,
+            BusFrame::ProcessResult { error: None, .. }
+        ));
+        for expected in [large.as_str(), "next"] {
+            let (source, message) = timeout(Duration::from_secs(2), broker.inbound.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(source, id);
+            assert!(matches!(message, ConnectionInbound::Line(line) if line == expected));
+        }
+    }
+
     #[tokio::test]
     async fn close_input_keeps_final_output_before_real_exit() {
         timeout(Duration::from_secs(2), async {

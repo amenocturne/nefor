@@ -28,14 +28,20 @@ impl AdmissionError {
     }
 }
 
-/// Normalize one optional final LF and validate the LF-inclusive wire size.
-pub fn admit_frame(mut payload: String) -> Result<String, AdmissionError> {
+/// Strip one optional final LF and reject embedded line breaks.
+pub fn normalize_line(mut payload: String) -> Result<String, AdmissionError> {
     if payload.ends_with('\n') {
         payload.pop();
     }
     if payload.contains('\n') {
         return Err(AdmissionError::InvalidFraming);
     }
+    Ok(payload)
+}
+
+/// Normalize one optional final LF and validate the LF-inclusive wire size.
+pub fn admit_frame(payload: String) -> Result<String, AdmissionError> {
+    let payload = normalize_line(payload)?;
     let bytes = payload.len().saturating_add(1);
     if bytes > MAX_LINE_BYTES {
         return Err(AdmissionError::FrameTooLarge {
@@ -104,29 +110,22 @@ mod io {
         IoError,
         /// A complete frame contains invalid UTF-8.
         InvalidUtf8,
-        /// Line exceeded the wire size limit. Treated as a framing error.
-        LineTooLong,
     }
 
-    /// Read LF-delimited UTF-8 frames with an optional byte limit, forwarding each
+    /// Read LF-delimited UTF-8 frames, forwarding each
     /// non-empty line and finally the reason the reader stopped.
     pub async fn read_frames<I: Copy>(
         id: I,
         reader: BoxedReader,
         tx: mpsc::Sender<(I, ConnectionInbound)>,
         require_lf: bool,
-        limit: Option<usize>,
     ) {
         let mut buf = BufReader::with_capacity(64 * 1024, reader);
         let mut line = String::new();
         loop {
             line.clear();
-            let read = match limit {
-                Some(limit) => read_line_capped(&mut buf, &mut line, limit).await,
-                None => buf.read_line(&mut line).await.map(ReadLine::Ok),
-            };
-            let end = match read {
-                Ok(ReadLine::Ok(n)) => {
+            let end = match buf.read_line(&mut line).await {
+                Ok(n) => {
                     if n == 0 || (require_lf && !line.ends_with('\n')) {
                         ReaderEnd::Eof
                     } else {
@@ -146,7 +145,6 @@ mod io {
                         continue;
                     }
                 }
-                Ok(ReadLine::TooLong) => ReaderEnd::LineTooLong,
                 Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                     ReaderEnd::InvalidUtf8
                 }
@@ -156,55 +154,6 @@ mod io {
                 .send((id, ConnectionInbound::Closed { reason: end }))
                 .await;
             return;
-        }
-    }
-
-    #[derive(Debug)]
-    enum ReadLine {
-        Ok(usize),
-        TooLong,
-    }
-
-    async fn read_line_capped<R: AsyncRead + Unpin>(
-        reader: &mut BufReader<R>,
-        out: &mut String,
-        max: usize,
-    ) -> std::io::Result<ReadLine> {
-        // Check length per BufReader chunk; `read_until` allocates the full line before any cap can run.
-        let mut bytes = Vec::with_capacity(256);
-        loop {
-            let available = reader.fill_buf().await?;
-            if available.is_empty() {
-                break;
-            }
-
-            let chunk_len = available
-                .iter()
-                .position(|byte| *byte == b'\n')
-                .map_or(available.len(), |index| index + 1);
-            if chunk_len > max.saturating_sub(bytes.len()) {
-                return Ok(ReadLine::TooLong);
-            }
-
-            bytes.extend_from_slice(&available[..chunk_len]);
-            reader.consume(chunk_len);
-            if bytes.ends_with(b"\n") {
-                break;
-            }
-        }
-
-        if bytes.is_empty() {
-            return Ok(ReadLine::Ok(0));
-        }
-        match String::from_utf8(bytes) {
-            Ok(s) => {
-                out.push_str(&s);
-                Ok(ReadLine::Ok(out.len()))
-            }
-            Err(_) => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "invalid UTF-8 in NCP line",
-            )),
         }
     }
 
@@ -232,56 +181,26 @@ mod io {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use tokio::io::{duplex, AsyncWriteExt};
 
         #[tokio::test]
-        async fn capped_reader_decodes_split_cyrillic_and_distinguishes_invalid_bytes() {
-            let mut reader = BufReader::with_capacity(1, "Ж Cyrillic\n".as_bytes());
-            let mut line = String::new();
-            assert!(matches!(
-                read_line_capped(&mut reader, &mut line, 32).await.unwrap(),
-                ReadLine::Ok(_)
-            ));
-            assert_eq!(line, "Ж Cyrillic\n");
-            let mut reader = BufReader::with_capacity(1, &b"\xff\n"[..]);
-            let error = read_line_capped(&mut reader, &mut String::new(), 32)
-                .await
-                .unwrap_err();
-            assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-        }
-
-        #[tokio::test]
-        async fn capped_reader_rejects_oversized_unterminated_input_at_the_boundary() {
-            let max = 32;
-            let (mut client, server) = duplex(128);
-            client.write_all(&vec![b'x'; max + 1]).await.unwrap();
-
-            let mut reader = BufReader::with_capacity(8, server);
-            let mut line = String::new();
-            let result = read_line_capped(&mut reader, &mut line, max).await.unwrap();
-
-            assert!(matches!(result, ReadLine::TooLong));
-            assert!(line.is_empty(), "oversized input must not enter the String");
+        async fn reader_decodes_split_utf8_and_reports_invalid_bytes() {
+            let line = format!("{}Ж", "x".repeat(64 * 1024 - 1));
+            let mut input = line.as_bytes().to_vec();
+            input.extend_from_slice(b"\n\xff\n");
+            let (tx, mut rx) = mpsc::channel(2);
+            read_frames((), Box::pin(std::io::Cursor::new(input)), tx, false).await;
             assert!(
-                reader.buffer().len() <= 8,
-                "only the bounded BufReader chunk may remain allocated"
+                matches!(rx.recv().await, Some(((), ConnectionInbound::Line(text))) if text == line)
             );
-        }
-
-        #[tokio::test]
-        async fn capped_reader_accepts_a_line_exactly_at_the_limit() {
-            let max = 32;
-            let (mut client, server) = duplex(128);
-            let payload = vec![b'x'; max - 1];
-            client.write_all(&payload).await.unwrap();
-            client.write_all(b"\n").await.unwrap();
-
-            let mut reader = BufReader::with_capacity(8, server);
-            let mut line = String::new();
-            let result = read_line_capped(&mut reader, &mut line, max).await.unwrap();
-
-            assert!(matches!(result, ReadLine::Ok(n) if n == max));
-            assert_eq!(line.as_bytes(), [payload.as_slice(), b"\n"].concat());
+            assert!(matches!(
+                rx.recv().await,
+                Some((
+                    (),
+                    ConnectionInbound::Closed {
+                        reason: ReaderEnd::InvalidUtf8
+                    }
+                ))
+            ));
         }
     }
 }
