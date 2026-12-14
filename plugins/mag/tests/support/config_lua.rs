@@ -9,7 +9,7 @@ fn repo_root() -> PathBuf {
         .expect("repo root resolves")
 }
 
-pub fn harness() -> Lua {
+pub(super) fn harness() -> Lua {
     let lua = Lua::new();
 
     // Install the host surfaces exercised by the factory contract tests.
