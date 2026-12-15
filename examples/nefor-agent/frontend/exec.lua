@@ -50,8 +50,10 @@ function M.new(opts)
     pending[body.request_id] = nil
     local outcome = { type = "turn_finished", request_id = body.request_id,
       session_id = session_id, status = body.status }
-    if body.status == "success" then outcome.answer = body.answer
-    else outcome.error = body.error or { message = body.status } end
+    if body.status == "success" or (type(body.answer) == "string" and body.answer ~= "") then
+      outcome.answer = body.answer
+    end
+    if body.status ~= "success" then outcome.error = body.error or { message = body.status } end
     send(outcome)
     drain()
   end
