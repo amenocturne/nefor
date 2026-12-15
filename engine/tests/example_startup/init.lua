@@ -47,8 +47,9 @@ if fixture == "provider-retry" then
     end
     return command
   end
-  local actor = require("core.actor")
-  actor.install = function()
+  local frontend = {}
+  package.loaded["frontend.startup"] = frontend
+  frontend.prepare = function()
     local shared, seen = nil, 0
     for _, built in ipairs(commands) do
       local count = 0
@@ -77,6 +78,9 @@ if fixture == "provider-retry" then
   end
 end
 if fixture == "missing-cli-resume" then
+  nefor.bus.on_event("sessions.transition_failed", function(entry)
+    io.stderr:write("fixture rejection: " .. entry.payload .. "\n")
+  end)
   for _, kind in ipairs({ "chat.input.submit", "sessions.flush_request" }) do
     nefor.bus.on_event(kind, function() io.stderr:write("unexpected startup event: " .. kind .. "\n") end)
   end

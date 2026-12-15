@@ -112,9 +112,29 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         std::os::unix::fs::symlink(built, target.join("debug").join(plugin))
             .expect("link built plugin");
     }
-    let mut command = tokio::process::Command::new(
-        std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor")).with_file_name("nefor"),
-    );
+    let executor = std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor"));
+    let config = root.join("engine/tests/example_startup");
+    // These probes stop before installing actors, so there is no frontend
+    // to connect or session to flush. Never start the live provider commands.
+    let mut command = if matches!(fixture, "shared-model-default" | "provider-retry") {
+        let mut engine = tokio::process::Command::new(executor.with_file_name("nefor-engine"));
+        engine
+            .arg(executor)
+            .arg("--private-executor-child-v1")
+            .arg(&config)
+            .arg(&data)
+            .args(["--", "--exec", "--mode", "auto"]);
+        engine
+    } else {
+        let mut wrapper = tokio::process::Command::new(executor.with_file_name("nefor"));
+        wrapper
+            .arg("--config")
+            .arg(&config)
+            .arg("--data-dir")
+            .arg(&data)
+            .args(args);
+        wrapper
+    };
     command
         .kill_on_drop(true)
         .stdin(Stdio::null())
@@ -134,11 +154,15 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
             "NEFOR_TEST_EXAMPLE_FIXTURE",
             root.join("engine/tests/example_startup/fixture.lua"),
         )
-        .arg("--config")
-        .arg(root.join("engine/tests/example_startup"))
-        .arg("--data-dir")
-        .arg(data)
-        .args(args);
+        .env("NEFOR_CONFIG_DIR", &config)
+        .env("NEFOR_DATA_DIR", &data);
+    // Exec reads controls only once ready. Queue stop so session-open probes
+    // finish through the real shutdown and flush handshake without a turn.
+    if matches!(fixture, "capability-loss" | "mag-clean-exit") {
+        let controls = scratch.path().join("controls");
+        std::fs::write(&controls, "{\"type\":\"stop\"}\n").unwrap();
+        command.stdin(std::fs::File::open(controls).unwrap());
+    }
     tokio::time::timeout(Duration::from_secs(10), command.output())
         .await
         .expect("startup should terminate promptly")
@@ -154,7 +178,14 @@ async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
             assert!(output.stdout.is_empty());
             let diagnostic = String::from_utf8_lossy(&output.stderr);
             assert!(
-                diagnostic.contains(flag) && diagnostic.contains("Usage:"),
+                diagnostic.contains(flag)
+                    && if flag == "--permission-mode" {
+                        diagnostic.contains("a value is required")
+                            && diagnostic.contains("possible values: safe, auto, yolo")
+                            && diagnostic.contains("--help")
+                    } else {
+                        diagnostic.contains("unexpected argument") && diagnostic.contains("Usage:")
+                    },
                 "{diagnostic}"
             );
         }
@@ -182,11 +213,7 @@ async fn prepare_packages_exits_without_loading_local_config_or_composing_actors
 
 #[tokio::test]
 async fn engine_selects_model_from_authored_shared_defaults() {
-    let output = run_example(
-        "shared-model-default",
-        &["exec", "--one-shot", "fixture prompt"],
-    )
-    .await;
+    let output = run_example("shared-model-default", &[]).await;
     assert!(output.status.success(), "{output:?}");
     assert_eq!(
         output.stdout,
@@ -196,7 +223,7 @@ async fn engine_selects_model_from_authored_shared_defaults() {
 
 #[tokio::test]
 async fn example_openai_providers_share_one_encoded_retry_policy() {
-    let output = run_example("provider-retry", &["exec", "--one-shot", "fixture prompt"]).await;
+    let output = run_example("provider-retry", &[]).await;
     assert!(
         output.status.success(),
         "{}",
@@ -213,10 +240,11 @@ async fn bad_config_prevents_composition() {
     let cli = ["exec", "--one-shot", "fixture prompt"];
     for args in [&[][..], &cli[..]] {
         let output = run_example("bad-config", args).await;
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("fixture: malformed config"),
+            String::from_utf8_lossy(&output.stderr).contains("invalid_local_config:")
+                && String::from_utf8_lossy(&output.stderr).contains("fixture: malformed config"),
             "{output:?}"
         );
     }
@@ -227,11 +255,11 @@ async fn unknown_provider_is_an_init_failure_not_a_usage_error() {
     let cli = ["exec", "--one-shot", "fixture prompt"];
     for args in [&[][..], &cli[..]] {
         let output = run_example("unknown-provider", args).await;
-        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         assert!(
             String::from_utf8_lossy(&output.stderr)
-                .contains("examples/nefor-agent/init.lua: unknown provider kind: fixture-unknown"),
+                .contains("unknown_provider_kind: examples/nefor-agent/init.lua: unknown provider kind: fixture-unknown"),
             "{output:?}"
         );
     }
@@ -263,22 +291,35 @@ async fn missing_cli_resume_preserves_acquisition_error_without_submit_or_flush(
     )
     .await;
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    let outcome: serde_json::Value = String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .find(|event| event["error"]["code"] == "session_failure")
-        .expect("session failure event");
-    assert_eq!(outcome["status"], "error");
-    assert_eq!(outcome["error"]["code"], "session_failure");
-    assert_eq!(
-        outcome["error"]["message"],
-        "session 'missing' does not exist"
-    );
-    assert!(outcome.get("session_id").is_none());
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    // No session became active: the stream cannot report a turn outcome.
+    for line in String::from_utf8(output.stdout).unwrap().lines() {
+        let frame: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert!(frame.get("session_id").is_none(), "{frame}");
+        assert!(
+            !matches!(
+                frame["type"].as_str(),
+                Some("ready" | "turn_finished" | "flushed")
+            ),
+            "{frame}"
+        );
+    }
+    let failure: serde_json::Value = serde_json::from_str(
+        stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("fixture rejection: "))
+            .expect("session acquisition failure"),
+    )
+    .unwrap();
+    assert_eq!(failure["from"], "sessions");
+    let body = &failure["body"];
+    assert_eq!(body["kind"], "sessions.transition_failed");
+    assert_eq!(body["operation"], "resume");
+    assert_eq!(body["before_activation"], true);
+    assert_eq!(body["session_id"], "missing");
+    assert_eq!(body["message"], "session 'missing' does not exist");
     assert!(
-        stderr.contains("session 'missing' does not exist"),
+        stderr.contains("nefor: session 'missing' does not exist"),
         "{stderr}"
     );
     assert!(!stderr.contains("No session transcript"), "{stderr}");
