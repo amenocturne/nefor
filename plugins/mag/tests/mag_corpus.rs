@@ -281,6 +281,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     let example = root.join("examples/nefor-agent");
     let lib_root = root.join("mag/lib");
     let config_lib_root = example.join("mag/lib");
+    let round_root = example.join("runtime/mag-round");
     let module_roots = vec![
         crate::mag_checkout::root().join("lib"),
         lib_root.clone(),
@@ -290,7 +291,8 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
     let book_root = root.join("mag/examples");
     let all_mag = mag_files(&root);
     let libraries = mag_files(&lib_root);
-    let config_libraries = mag_files(&config_lib_root);
+    let mut config_libraries = mag_files(&config_lib_root);
+    config_libraries.extend(mag_files(&round_root));
     let fixtures = mag_files(&fixture_root);
     let book_examples = mag_files(&book_root);
     assert!(!fixtures.is_empty(), "no MAG failure fixtures found");
@@ -315,7 +317,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
         .filter(|path| {
             path.starts_with(&example)
                 && !path.starts_with(&lib_root)
-                && !path.starts_with(&config_lib_root)
+                && !config_libraries.contains(path)
         })
         .cloned()
         .collect::<Vec<_>>();
@@ -1284,6 +1286,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
     fs::create_dir_all(&test_data_root).expect("create test program data directory");
     fs::write(test_data_root.join("args.json"), "{}").expect("write test program args");
     let mut test_program_roots = module_roots.clone();
+    test_program_roots.push(round_root);
     test_program_roots.push(test_data_root);
     // `idle-typed-run.mag` evaluates to a record of artifacts that its harness
     // compiles through the library API. MAG only loads a program or delta, so
