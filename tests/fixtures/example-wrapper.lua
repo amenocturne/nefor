@@ -75,8 +75,9 @@ if fixture_checkouts_err then return stop_startup(fixture_checkouts_err) end
 local packages, package_err = dofile(EXAMPLE_ROOT .. "/runtime/bootstrap.lua")(EXAMPLE_ROOT,
   fixture_checkouts, prepare_packages)]])
 after([[local actor          = require("core.actor")]], [[
-local _, composition_err = run_fixture("composition-start", providers)
+local composition_result, composition_err = run_fixture("composition-start", providers)
 if composition_err then return stop_startup(composition_err) end
+if composition_result == "stop-before-actors" then return nefor.engine.exit(0) end
 ]])
 before([[if prepare_project_skills then]], [[
 local _, actor_err = run_fixture("actor-start", actors)

@@ -1376,8 +1376,7 @@ return function(phase, value)
         assert(f:write(nefor.json.encode(descriptor))); assert(f:close())
       end
     end
-  elseif phase == "actor-start" then
-    nefor.engine.exit(0); error("fixture stopped the config", 0)
+    return "stop-before-actors"
   end
   return value
 end
@@ -1405,7 +1404,6 @@ end
         .arg(&example)
         .arg("--data-dir")
         .arg(scratch.path().join("data"))
-        .args(["exec", "--one-shot", "fixture prompt"])
         .output(),
     )
     .await
