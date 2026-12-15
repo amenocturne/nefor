@@ -44,7 +44,6 @@ end
 local function has_model_context(factory)
   return factory == "nefor.factory.llm" or factory == "llm"
       or factory == "nefor.factory.model-turn" or factory == "model-turn"
-      or factory == "nefor.factory.model-prompt" or factory == "model-prompt"
       or factory == "nefor.factory.structured-output" or factory == "structured-output"
       or factory == "nefor.factory.structured-turn" or factory == "structured-turn"
       or factory == "nefor.factory.structured-prompt" or factory == "structured-prompt"

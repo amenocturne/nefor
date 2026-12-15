@@ -53,7 +53,7 @@ return function(command, opts)
     local inputs = {}
     for i, env in ipairs(envs) do
       local body = env.body
-      if positions[i] > through and (body.kind == "graph.node.done" or env.from ~= mag.name)
+      if positions[i] > through and env.from ~= mag.name
           and (env.entry_target == nil or env.entry_target == mag.name)
           and (requests[body.kind] or replies[body.kind] or body.file_approval_id
             or (body.caller == mag.name and (body.kind == "action.result" or body.kind == "action.stream"))) then
