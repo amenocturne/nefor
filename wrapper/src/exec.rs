@@ -170,6 +170,13 @@ pub(crate) async fn run(
     let (stream, _) = tokio::select! {
         biased;
         socket = listener.accept() => socket?,
+        code = async { tokio::select! {
+            _ = interrupt.recv() => 130,
+            _ = terminate.recv() => 143,
+        }} => {
+            crate::supervisor::terminate_engine(engine)?;
+            return Ok((engine.wait().await?, code));
+        }
         status = engine.wait() => {
             let status = status?;
             return Ok((status, if status.code() == Some(2) { 2 } else { 1 }));
@@ -185,6 +192,7 @@ pub(crate) async fn run(
     let mut counter = 1u64;
     let mut phase = Phase::Starting;
     let mut projecting = false;
+    let mut output_failed = false;
     loop {
         let live = matches!(phase, Phase::Live);
         let open = live || matches!(phase, Phase::Starting);
@@ -217,7 +225,17 @@ pub(crate) async fn run(
                 if !projecting {
                     input.show(&line).await;
                 }
-                output(opts, &line, &event)?;
+                if let Err(err) = output(opts, &line, &event) {
+                    if !output_failed {
+                        eprintln!("nefor: writing output: {err}");
+                        output_failed = true;
+                    }
+                    if open {
+                        phase = Phase::Stopping(1);
+                        send(writer, json!({"type":"shutdown"})).await?;
+                        continue;
+                    }
+                }
                 match kind {
                     Some("ready") if matches!(phase, Phase::Starting) => {
                         if let Some(text) = &opts.prompt {
@@ -270,7 +288,8 @@ pub(crate) async fn run(
     drop(lines);
     let status = engine.wait().await?;
     let code = match phase {
-        Phase::Confirmed(code) if status.success() => code,
+        Phase::Confirmed(code) if status.success() && !output_failed => code,
+        Phase::Confirmed(_) if status.success() => 1,
         Phase::Starting if status.code() == Some(2) => 2,
         _ => {
             eprintln!("nefor: incomplete session or failed engine ({status})");

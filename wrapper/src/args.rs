@@ -163,7 +163,10 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Launch, clap::Error> {
                 }
                 opts.prompt = values.next();
             }
-            if opts.one_shot && opts.prompt.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            if opts.prompt.as_deref().is_some_and(|s| s.trim().is_empty()) {
+                return Err(usage("exec prompt cannot be blank"));
+            }
+            if opts.one_shot && opts.prompt.is_none() {
                 return Err(usage("--one-shot requires a nonblank positional prompt"));
             }
             Frontend::Exec(opts)

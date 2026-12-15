@@ -3,6 +3,7 @@ import json
 import termios
 import errno
 import os
+import select
 import shlex
 import shutil
 import signal
@@ -58,35 +59,42 @@ def mock_engine(argv):
     case = (data / 'case').read_text()
     if case in ('pending', 'failed'):
         os.write(2, DIAGNOSTIC)
-    if case == 'pending':
+    if case in ('pending', 'int', 'term'):
         # A first-launch install: the engine has not opened the channel yet.
         (data / 'socket-closed').touch()
         signal.pause()
         raise AssertionError('mock engine woke without a hard stop')
-    if case == 'early':
-        wait_file(data / 'attach')
     with socket.socket(socket.AF_UNIX) as peer:
         peer.settimeout(WAIT)
         peer.connect(channel)
-        if case in ('early', 'attached'):
+        if case == 'early':
+            (data / 'connected').touch()
+            wait_file(data / 'attach')
+        if case in ('early', 'attached', 'missing-flush'):
             assert args == ['--exec', '--mode', 'auto']
             assert sys.stdin.read() == ''
             peer.sendall(b'{"type":"ready","session_id":"test"}\n')
             with peer.makefile('rb') as lines:
-                if case == 'attached':
+                if case != 'early':
                     prompt = json.loads(lines.readline())
                     assert prompt['control'] == {'type': 'prompt', 'text': 'line one\nline two'}
                     (data / 'attached').touch()
                 assert json.loads(lines.readline()) == {'type': 'shutdown'}
+                if case == 'missing-flush':
+                    return 0
                 (data / 'interrupt').touch()
                 wait_file(data / 'check-one')
                 peer.sendall(b'{"type":"flushed"}\n')
                 assert json.loads(lines.readline()) == {'type': 'flush_received'}
             return 0
-        if case != 'eof' and not request:
-            peer.sendall(HANDOFF)
+        if not request:
             with peer.makefile('rb') as lines:
-                assert lines.readline() == b'{"accepted":true}\n'
+                # Consume the initial screen size before closing either peer.
+                assert json.loads(lines.readline()) == {
+                    'input': {'kind': 'resize', 'width': 80, 'height': 24}}
+                if case != 'eof':
+                    peer.sendall(HANDOFF)
+                    assert lines.readline() == b'{"accepted":true}\n'
     if request:
         return 0
     (data / 'socket-closed').touch()
@@ -123,12 +131,12 @@ def run_case(binary, root, case):
     high_fd = os.dup2(fd, 63, inheritable=True)
     os.close(fd)
     env['FIXTURE_FD'] = str(high_fd)
-    cli = case in ('early', 'attached')
+    cli = case in ('early', 'attached', 'missing-flush', 'int', 'term')
     argv = [root / 'nefor', '--config', config, '--data-dir', data]
     if cli:
         argv += ['exec', 'line one\nline two']
     master, slave, claim = terminal()
-    initial = termios.tcgetattr(slave)
+    initial = termios.tcgetattr(master)
     try:
         proc = subprocess.Popen(argv, env=env, stdin=subprocess.PIPE if cli else slave, preexec_fn=None if cli else claim, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, pass_fds=(high_fd,))
@@ -139,9 +147,16 @@ def run_case(binary, root, case):
             proc.stdin.close()
             proc.stdin = None
         wait_file(data / 'engine.pid')
-        if cli:
-            if case == 'attached':
-                wait_file(data / 'attached')
+        if case in ('int', 'term'):
+            wait_file(data / 'socket-closed')
+            proc.send_signal(signal.SIGINT if case == 'int' else signal.SIGTERM)
+            expected = 130 if case == 'int' else 143
+        elif case == 'missing-flush':
+            wait_file(data / 'attached')
+            proc.send_signal(signal.SIGINT)
+            expected = 1
+        elif cli:
+            wait_file(data / ('connected' if case == 'early' else 'attached'))
             proc.send_signal(signal.SIGINT)
             (data / 'attach').touch()
             wait_file(data / 'interrupt')
@@ -159,7 +174,7 @@ def run_case(binary, root, case):
             assert proc.poll() is None
             if case != 'pending':
                 until = time.monotonic() + WAIT
-                while termios.tcgetattr(slave)[3] & termios.ICANON:
+                while termios.tcgetattr(master)[3] & termios.ICANON:
                     assert time.monotonic() < until, 'screen never entered raw mode'
                     time.sleep(0.01)
             assert not (data / 'replaced').exists()
@@ -167,11 +182,16 @@ def run_case(binary, root, case):
                 proc.terminate()
             (data / 'allow-exit').touch()
             expected = {'eof': 143, 'switch': 0, 'failed': 17, 'signal': 137}[case]
+        until = time.monotonic() + WAIT
+        while not cli and proc.poll() is None:
+            assert time.monotonic() < until, (case, log.read_bytes())
+            if select.select([master], [], [], 0.05)[0]:
+                os.read(master.fileno(), 65536)
         out, err = proc.communicate(timeout=WAIT)
         assert proc.returncode == expected, (case, proc.returncode, out, err)
         assert (data / 'replaced').exists() == (case == 'switch')
-        assert termios.tcgetattr(slave) == initial
-        if expected in (17, 137, 143):
+        assert termios.tcgetattr(master) == initial
+        if not cli and expected in (17, 137, 143):
             assert b'engine exited with' in err and b'nefor.log' in err, err
         if case == 'pending':
             assert err.partition(b'for details\n')[2] == DIAGNOSTIC, err
@@ -200,5 +220,5 @@ if __name__ == '__main__':
         Path('tmp').mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir='tmp') as tmp:
             root = Path(tmp).resolve()
-            for case in ('early', 'attached', 'switch', 'failed', 'signal', 'eof', 'pending'):
+            for case in ('int', 'term', 'missing-flush', 'early', 'attached', 'switch', 'failed', 'signal', 'eof', 'pending'):
                 run_case(binary, root / case, case)

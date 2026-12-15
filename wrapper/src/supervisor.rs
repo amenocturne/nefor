@@ -266,6 +266,7 @@ async fn run_engines(
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut next: Option<Session> = None;
+    let mut picker = initial_args.strip_prefix(&[OsString::from("--picker")]);
     loop {
         let (_directory, path) = socket_directory(&env::temp_dir(), Path::new("/tmp"))?;
         let listener = UnixListener::bind(&path)?;
@@ -286,9 +287,9 @@ async fn run_engines(
                 command.arg("--resume").arg(id);
             }
             command.arg("--mode").arg(session.permission_mode);
-            if initial_args.first().is_some_and(|arg| arg == "--picker") {
+            if let Some(overrides) = picker.take() {
                 // The picker opens a temporary session before the selected one.
-                for pair in initial_args[1..].chunks_exact(2) {
+                for pair in overrides.chunks_exact(2) {
                     if pair[0] == "--model" || pair[0] == "--effort" {
                         command.args(pair);
                     }
@@ -349,7 +350,7 @@ async fn run_engines(
     }
 }
 
-fn terminate_engine(engine: &Child) -> io::Result<()> {
+pub(super) fn terminate_engine(engine: &Child) -> io::Result<()> {
     if let Some(pid) = engine.id() {
         // SAFETY: an unreaped child's positive PID cannot have been reused.
         if unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } == -1 {
