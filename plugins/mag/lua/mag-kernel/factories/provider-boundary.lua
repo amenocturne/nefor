@@ -1004,7 +1004,7 @@ function M.construct(id, params, emit, options)
               local intrinsic = options.prompt_intrinsics and options.prompt_intrinsics[call.name]
               local self_compaction = call.name == "self_compact" and policy.kind ~= "Disabled"
               if not intrinsic and not self_compaction then
-                state:fail("Prompt-only model requested unexpected external tool: " .. tostring(call.name))
+                emit_failure("Prompt-only model requested unexpected external tool: " .. tostring(call.name))
                 return nil
               end
             end
