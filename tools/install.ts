@@ -19,4 +19,4 @@ if (channel === "latest" && Bun.which("brew")) {
   run("just", "install", "example", mode);
   console.log(`Make sure ${prefix}/bin is on PATH.`);
 }
-run(nefor, "run", "--prepare-packages");
+run(nefor, "--prepare-packages");

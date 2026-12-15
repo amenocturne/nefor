@@ -99,7 +99,7 @@ end)
             try:
                 result = subprocess.run(
                     [str(args.engine), "--config", str(config), "--data-dir",
-                     str(args.scratch / "data"), "run", "--frontend", "cli"],
+                     str(args.scratch / "data"), "--prepare-packages"],
                     env=env, capture_output=True, text=True, timeout=45,
                 )
             except subprocess.TimeoutExpired as error:

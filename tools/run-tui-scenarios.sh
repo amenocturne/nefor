@@ -41,7 +41,7 @@ if [ -n "${NEFOR_TEST_DA_BINARY:-}" ]; then
 fi
 # Prepare once using the same startup as the scenarios.
 NEFOR_DEV_DIR="$repo" NEFOR_CONFIG_DIR="$config_dir" NEFOR_DATA_DIR="$suite_dir/prepared" \
-  "$target/debug/nefor" run --prepare-packages
+  "$target/debug/nefor" --prepare-packages
 for scenario in "${scenarios[@]}"; do
   scenario_name="$(basename "$scenario" .json)"
   if [ -f "$suite_dir/$scenario_name.json" ]; then scenario="$suite_dir/$scenario_name.json"; fi

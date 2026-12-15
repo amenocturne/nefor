@@ -74,7 +74,7 @@ start() {
     NEFOR_DEFAULT_PROVIDER=mock-plugin NEFOR_DEFAULT_MODEL=mock-model NEFOR_TEST_FAST_MOCK=1 \
     NEFOR_ENABLE_CHATGPT=0 NEFOR_ENABLE_OLLAMA=0 NEFOR_ENABLE_OPENROUTER=0 \
     "$limit" -k 30s "$2" "$engine" --config "$trial/$1" --data-dir "$trial/$1-data" \
-      --log-file "$trial/$1-engine.log" run --frontend cli --format json --prompt 'Show the mock demo help' \
+      --log-file "$trial/$1-engine.log" exec --one-shot --json 'Show the mock demo help' \
       > "$trial/$1.out" 2> "$trial/$1.err"
 }
 status=0
