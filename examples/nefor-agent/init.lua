@@ -192,8 +192,11 @@ local mag_module_roots = {
   { name = "mag", path = packages.mag.path .. "/lib" },
   { name = "nefor-mag", path = NEFOR_MAG_ROOT .. "/lib" },
   { name = "config", path = EXAMPLE_ROOT .. "/mag/lib" },
-  { name = "round", path = EXAMPLE_ROOT .. "/runtime/mag-round" },
 }
+-- The lead is built separately. Only authored workflows import round.
+local lead_roots = {}
+for i, root in ipairs(mag_module_roots) do lead_roots[i] = root.path end
+mag_module_roots[#mag_module_roots + 1] = { name = "round", path = EXAMPLE_ROOT .. "/runtime/mag-round" }
 local MAG_MODULE_ROOTS = {}
 for i, root in ipairs(mag_module_roots) do MAG_MODULE_ROOTS[i] = root.path end
 
@@ -263,7 +266,7 @@ local agentic_loop, loop_err = require("libs.agentic-loop").new {
     project_build = MAG_PROJECT_BUILD,
     source_dir = EXAMPLE_ROOT,
     entry      = settings.lead_entry,
-    module_roots = MAG_MODULE_ROOTS,
+    module_roots = lead_roots,
   },
 }
 if loop_err then return stop_startup(loop_err) end
