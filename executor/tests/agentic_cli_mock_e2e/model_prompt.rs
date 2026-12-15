@@ -1,4 +1,4 @@
-use super::{deadline, isolated_example, one, run, success};
+use super::{deadline, isolated_example, one, run, successful_turn};
 use serde_json::{json, Value};
 use std::fs;
 
@@ -25,20 +25,18 @@ fn apply(case: &str, count: usize) -> Trace {
     let output = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--json",
+            "--permission-mode",
             "auto",
-            "--format",
-            "json",
-            "--prompt",
             "probe",
         ],
     );
     let trace = fs::read_to_string(dir.join("prompt.jsonl"));
     assert!(!dir.join("refused.txt").exists());
     fs::remove_dir_all(dir).unwrap();
-    let response: Value = serde_json::from_str(&success(&output)).unwrap();
+    let response: Value = successful_turn(&output);
     assert_eq!(response["status"], "success", "{response}");
     let answers: Vec<Value> = serde_json::from_str(response["answer"].as_str().unwrap()).unwrap();
     assert_eq!(answers.len(), count, "{response}");

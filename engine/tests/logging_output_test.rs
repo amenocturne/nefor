@@ -28,7 +28,6 @@ fn run_nefor(config: &Path, data: &Path, extra_args: &[&str]) -> Output {
         data.to_str().expect("utf-8 data path"),
     ];
     args.extend_from_slice(extra_args);
-    args.push("run");
 
     Command::new(nefor())
         .args(args)
@@ -107,7 +106,6 @@ fn environment_log_file_is_used_exactly() {
             config.to_str().expect("utf-8 config path"),
             "--data-dir",
             data.to_str().expect("utf-8 data path"),
-            "run",
         ])
         .env_remove("NEFOR_LOG_STDERR")
         .env("NEFOR_LOG_FILE", &selected)
@@ -138,7 +136,6 @@ fn stderr_mode_beats_explicit_log_file() {
             data.to_str().expect("utf-8 data path"),
             "--log-file",
             selected.to_str().expect("utf-8 log path"),
-            "run",
         ])
         .env("NEFOR_LOG_STDERR", "1")
         .env_remove("NEFOR_LOG_FILE")

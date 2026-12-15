@@ -67,7 +67,6 @@ async fn actions_follow_real_broker_replay_and_backend_lifecycle() {
         .arg(scratch.path())
         .arg("--data-dir")
         .arg(&data)
-        .arg("run")
         .output(),
     )
     .await
@@ -120,7 +119,6 @@ async fn actions_detach_work_on_abrupt_requester_exit() {
         .arg(scratch.path())
         .arg("--data-dir")
         .arg(scratch.path().join("data"))
-        .arg("run")
         .output(),
     )
     .await
@@ -172,7 +170,6 @@ async fn actions_keep_private_read_replies_out_of_real_action_log() {
         .arg(scratch.path())
         .arg("--data-dir")
         .arg(&data)
-        .arg("run")
         .output(),
     )
     .await

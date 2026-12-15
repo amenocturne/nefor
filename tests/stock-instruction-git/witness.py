@@ -108,14 +108,15 @@ def run(case, cwd, expected_root=None, extra=None, failure=None, live=False):
                            FIXTURE_LINKED_FILE=str(linked / 'sub/payload.txt'), FIXTURE_LINKED_DIR=str(linked / 'sub'))
     environment.update(extra or {})
     with (folder / 'stderr').open('wb') as err, (folder / 'stdout').open('wb') as out:
-        proc = subprocess.run([*run_local, bin_dir / 'nefor-engine', bin_dir / 'nefor-lua-executor',
-                               '--private-executor-child-v1', example, data,
-                               '--', '--frontend', 'cli', '--format', 'json', '--prompt', 'translate hello to japanese'],
+        proc = subprocess.run([*run_local, bin_dir / 'nefor', '--config', example, '--data-dir', data,
+                               'exec', '--one-shot', '--json', 'translate hello to japanese'],
                               stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=cwd, env=environment, timeout=35)
     raw_out = (folder / 'stdout').read_text()
     stderr = (folder / 'stderr').read_text()
     assert proc.returncode == (1 if failure else 0), (case, raw_out, stderr)
-    result = json.loads(raw_out)
+    frames = [json.loads(line) for line in raw_out.splitlines()]
+    result, = [event for event in frames if event.get('type') == 'turn_finished' or
+               (failure and event.get('error', {}).get('message', '').find(failure) >= 0)]
     inbound = lines(trace.with_suffix('.in'))
     outbound = lines(trace.with_suffix('.out'))
     roots = [line for line in inbound if line.get('operation') == 'git_worktree_root']
@@ -136,7 +137,8 @@ def run(case, cwd, expected_root=None, extra=None, failure=None, live=False):
         assert result['status'] == 'success', (case, result)
         if live:
             assert result['answer'] == 'Stock managed instruction scope settled', result
-            journal = data / 'sessions' / (result['session_id'] + '.jsonl')
+            session_id = next(event['session_id'] for event in frames if event.get('session_id'))
+            journal = data / 'sessions' / (session_id + '.jsonl')
             rows = [json.loads(line).get('payload') for line in journal.read_text().splitlines()]
             events = [json.loads(payload) for payload in rows if isinstance(payload, str)]
             reminder = next(i for i, ev in enumerate(events) if ev['body']['kind'] == 'chat.instruction.notice'

@@ -23,36 +23,6 @@ fn run_lua_test(lua: &Lua, path: &std::path::Path) {
     }
 }
 
-#[path = "../../wrapper/src/terminal_args.rs"]
-mod terminal_args;
-
-#[test]
-fn launch_scans_and_parser_agree_on_value_flags() {
-    let lua = Lua::new();
-    let wrapper = lua.create_table().unwrap();
-    for &flag in terminal_args::VALUE_FLAGS {
-        wrapper.set(flag, true).unwrap();
-        let args = [flag, "--help", "--frontend", "tui"].map(String::from);
-        assert!(terminal_args::wants_terminal(&args), "{flag}");
-    }
-    lua.globals().set("wrapper", wrapper).unwrap();
-    lua.globals()
-        .set("root", repo_root().display().to_string())
-        .unwrap();
-    lua.load(
-        r#"
-        local launch = dofile(root .. "/examples/nefor-agent/runtime/launch-arguments.lua")
-        for flag in pairs(wrapper) do
-          assert(launch.value_flags[flag], flag)
-          assert(not launch.wants_help({ flag, "--help" }), flag)
-        end
-        for flag in pairs(launch.value_flags) do assert(wrapper[flag], flag) end
-        "#,
-    )
-    .exec()
-    .unwrap();
-}
-
 #[test]
 fn example_startup_parser_and_mode_application() {
     let lua = Lua::new();
@@ -132,7 +102,6 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         "git-worktree",
         "basic-tools",
         "mag-plugin",
-        "nefor-tui",
         "openai-provider",
         "chatgpt-provider",
     ] {
@@ -169,7 +138,6 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         .arg(root.join("engine/tests/example_startup"))
         .arg("--data-dir")
         .arg(data)
-        .arg("run")
         .args(args);
     tokio::time::timeout(Duration::from_secs(10), command.output())
         .await
@@ -179,40 +147,23 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
 
 #[tokio::test]
 async fn invalid_startup_arguments_keep_stderr_and_usage_status() {
-    for (arg, message) in [
-        ("--mode", "--mode requires one of: safe, auto, yolo\n"),
-        ("--wat", "unknown startup arg: --wat\n"),
-    ] {
-        let terminal = run_example("usage", &[arg]).await;
-        assert_eq!(terminal.status.code(), Some(2), "{terminal:?}");
-        assert!(terminal.stdout.is_empty(), "{terminal:?}");
-        assert!(
-            String::from_utf8_lossy(&terminal.stderr).contains(message),
-            "{terminal:?}"
-        );
-
-        let output = run_example("usage", &["--frontend", "cli", arg]).await;
-        assert_eq!(output.status.code(), Some(2), "{output:?}");
-        assert!(output.stdout.is_empty(), "{output:?}");
-        let stderr = std::str::from_utf8(&output.stderr).expect("UTF-8 diagnostic");
-        let location = stderr
-            .strip_prefix("nefor: ")
-            .and_then(|s| s.strip_suffix(message))
-            .and_then(|s| s.strip_suffix(": "))
-            .unwrap_or_else(|| panic!("unexpected diagnostic: {stderr:?}"));
-        let (source, line) = location.rsplit_once(':').expect("Lua source and line");
-        assert!(source.ends_with("lua/libs/startup/init.lua"), "{source}");
-        assert!(line.parse::<usize>().is_ok_and(|n| n > 0), "{line}");
+    for flag in ["--permission-mode", "--wat", "--frontend", "--yolo"] {
+        for args in [vec![flag], vec!["exec", flag]] {
+            let output = run_example("usage", &args).await;
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(output.stdout.is_empty());
+            let diagnostic = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                diagnostic.contains(flag) && diagnostic.contains("Usage:"),
+                "{diagnostic}"
+            );
+        }
     }
 }
 
 #[tokio::test]
 async fn example_reports_mag_and_git_worktree_capability_losses() {
-    let output = run_example(
-        "capability-loss",
-        &["--frontend", "cli", "--prompt", "fixture prompt"],
-    )
-    .await;
+    let output = run_example("capability-loss", &["exec"]).await;
     assert!(
         output.status.success(),
         "{}",
@@ -233,7 +184,7 @@ async fn prepare_packages_exits_without_loading_local_config_or_composing_actors
 async fn engine_selects_model_from_authored_shared_defaults() {
     let output = run_example(
         "shared-model-default",
-        &["--frontend", "cli", "--prompt", "fixture prompt"],
+        &["exec", "--one-shot", "fixture prompt"],
     )
     .await;
     assert!(output.status.success(), "{output:?}");
@@ -245,11 +196,7 @@ async fn engine_selects_model_from_authored_shared_defaults() {
 
 #[tokio::test]
 async fn example_openai_providers_share_one_encoded_retry_policy() {
-    let output = run_example(
-        "provider-retry",
-        &["--frontend", "cli", "--prompt", "fixture prompt"],
-    )
-    .await;
+    let output = run_example("provider-retry", &["exec", "--one-shot", "fixture prompt"]).await;
     assert!(
         output.status.success(),
         "{}",
@@ -263,7 +210,7 @@ async fn example_openai_providers_share_one_encoded_retry_policy() {
 
 #[tokio::test]
 async fn bad_config_prevents_composition() {
-    let cli = ["--frontend", "cli", "--prompt", "fixture prompt"];
+    let cli = ["exec", "--one-shot", "fixture prompt"];
     for args in [&[][..], &cli[..]] {
         let output = run_example("bad-config", args).await;
         assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -277,7 +224,7 @@ async fn bad_config_prevents_composition() {
 
 #[tokio::test]
 async fn unknown_provider_is_an_init_failure_not_a_usage_error() {
-    let cli = ["--frontend", "cli", "--prompt", "fixture prompt"];
+    let cli = ["exec", "--one-shot", "fixture prompt"];
     for args in [&[][..], &cli[..]] {
         let output = run_example("unknown-provider", args).await;
         assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -292,11 +239,7 @@ async fn unknown_provider_is_an_init_failure_not_a_usage_error() {
 
 #[tokio::test]
 async fn clean_mag_exit_without_transport_failure_settles_outstanding_request() {
-    let output = run_example(
-        "mag-clean-exit",
-        &["--frontend", "cli", "--prompt", "fixture prompt"],
-    )
-    .await;
+    let output = run_example("mag-clean-exit", &["exec"]).await;
     assert!(
         output.status.success(),
         "{}",
@@ -310,21 +253,23 @@ async fn missing_cli_resume_preserves_acquisition_error_without_submit_or_flush(
     let output = run_example(
         "missing-cli-resume",
         &[
-            "--frontend",
-            "cli",
-            "--resume",
+            "exec",
+            "--one-shot",
+            "--json",
+            "resume",
             "missing",
-            "--prompt",
             "must not submit",
-            "--format",
-            "json",
         ],
     )
     .await;
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
-    let outcome: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("CLI JSON outcome");
+    let outcome: serde_json::Value = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|event| event["error"]["code"] == "session_failure")
+        .expect("session failure event");
     assert_eq!(outcome["status"], "error");
     assert_eq!(outcome["error"]["code"], "session_failure");
     assert_eq!(

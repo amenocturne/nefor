@@ -135,92 +135,7 @@ fn run_inner(
     intervention: Intervention<'_>,
     extra_env: &[(&str, &str)],
 ) -> Output {
-    if !dir.join("fixture-config").exists() {
-        assert!(Command::new("/bin/cp")
-            .arg("-R")
-            .arg(root().join("examples/nefor-agent"))
-            .arg(dir.join("fixture-config"))
-            .status()
-            .unwrap()
-            .success());
-    }
-    // Point the config's `da` package at the local binary so tests stay offline without changing the pinned release.
-    let real = std::env::var_os("NEFOR_TEST_REAL_DA")
-        .expect("set NEFOR_TEST_REAL_DA to the da 0.3.0 executable");
-    let da = dir.join("da-fixture/bin");
-    std::fs::create_dir_all(&da).unwrap();
-    let classifier = da.join("da");
-    let _ = std::fs::remove_file(&classifier);
-    std::os::unix::fs::symlink(&real, &classifier).unwrap();
-    let harness = dir.join("harness-fixture.lua");
-    std::fs::write(
-        &harness,
-        format!(
-            r#"
-local function layer(path, phase, value)
-  local f = io.open(path, "rb")
-  if not f then return value end
-  f:close()
-  return assert(loadfile(path))()(phase, value)
-end
-return function(phase, value)
-  if phase == "package-checkouts" then value.da = {da:?} end
-  value = layer({trace:?}, phase, value)
-  return layer({layers:?}, phase, value)
-end
-"#,
-            da = dir.join("da-fixture"),
-            trace = dir.join("isolated-trace.lua"),
-            layers = dir.join("fixture-config/test-fixture.lua"),
-        ),
-    )
-    .unwrap();
-    // Keep the fixture isolated while passing through the prepared native Lua tree.
-    let lua_dependencies = std::env::var_os("NEFOR_LUA_DEPENDENCIES_ROOT")
-        .filter(|path| !path.is_empty())
-        .map(|path| root().join(path))
-        .unwrap_or_else(|| root().join("target/lua-dependencies"));
-    let fixture_config = dir.join("fixture-config");
-    example_wrapper::install(&fixture_config);
-    let mut cmd = Command::new(binaries().join("nefor"));
-    cmd.env_clear()
-        .env("NEFOR_LUA_DEPENDENCIES_ROOT", lua_dependencies)
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", dir.join("home"))
-        .env("XDG_CONFIG_HOME", dir.join("config"))
-        .env("XDG_DATA_HOME", dir.join("data"))
-        .env("XDG_CACHE_HOME", dir.join("cache"))
-        .env("NEFOR_TEST_MAG_DIR", mag_checkout::root())
-        .env("NEFOR_DEV_DIR", root())
-        .env("NEFOR_TEST_PROMPT_CONFIG_ROOT", &fixture_config)
-        .env("CARGO_TARGET_DIR", binaries().parent().unwrap())
-        .env("GIT_ALLOW_PROTOCOL", "file")
-        .env(
-            "NEFOR_MOCK_PROVIDER_SCRIPT",
-            if dir
-                .join("fixture-config/mock-provider/acceptance.lua")
-                .exists()
-            {
-                dir.join("fixture-config/mock-provider/acceptance.lua")
-            } else {
-                root().join("engine/tests/agentic_cli_mock_e2e/provider.lua")
-            },
-        )
-        .env("NEFOR_STARTUP_TIMEOUT_MS", "10000")
-        .env("OPENAI_PROVIDER_API_KEY", "offline-sentinel")
-        .arg("--config")
-        .arg(&fixture_config)
-        .arg("run")
-        .args(args)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0);
-    cmd.env("NEFOR_TEST_EXAMPLE_FIXTURE", &harness);
-    for (key, value) in extra_env {
-        cmd.env(key, value);
-    }
+    let mut cmd = example_command(dir, args, extra_env);
     deadline::waiting_for(format!("nefor startup in {}", dir.display()));
     let mut child = cmd.spawn().expect("spawn headless engine");
     let stdout = child.stdout.take().unwrap();
@@ -234,10 +149,7 @@ end
     };
     let out = drain(Box::new(stdout));
     let err = drain(Box::new(stderr));
-    let prompt = args
-        .windows(2)
-        .find_map(|pair| (pair[0] == "--prompt").then_some(pair[1]))
-        .unwrap_or_default();
+    let prompt = args.last().copied().unwrap_or_default();
     let deadline = Instant::now() + Duration::from_secs(45);
     let process = format!("nefor process {} to exit in {}", child.id(), dir.display());
     let mut waiting = match intervention {
@@ -371,47 +283,154 @@ end
     output
 }
 
+fn example_command(dir: &Path, args: &[&str], extra_env: &[(&str, &str)]) -> Command {
+    if !dir.join("fixture-config").exists() {
+        assert!(Command::new("/bin/cp")
+            .arg("-R")
+            .arg(root().join("examples/nefor-agent"))
+            .arg(dir.join("fixture-config"))
+            .status()
+            .unwrap()
+            .success());
+    }
+    // Point the config's `da` package at the local binary so tests stay offline without changing the pinned release.
+    let real = std::env::var_os("NEFOR_TEST_REAL_DA")
+        .expect("set NEFOR_TEST_REAL_DA to the da 0.3.0 executable");
+    let da = dir.join("da-fixture/bin");
+    std::fs::create_dir_all(&da).unwrap();
+    let classifier = da.join("da");
+    let _ = std::fs::remove_file(&classifier);
+    std::os::unix::fs::symlink(&real, &classifier).unwrap();
+    let harness = dir.join("harness-fixture.lua");
+    std::fs::write(
+        &harness,
+        format!(
+            r#"
+local function layer(path, phase, value)
+  local f = io.open(path, "rb")
+  if not f then return value end
+  f:close()
+  return assert(loadfile(path))()(phase, value)
+end
+return function(phase, value)
+  if phase == "package-checkouts" then value.da = {da:?} end
+  value = layer({trace:?}, phase, value)
+  return layer({layers:?}, phase, value)
+end
+"#,
+            da = dir.join("da-fixture"),
+            trace = dir.join("isolated-trace.lua"),
+            layers = dir.join("fixture-config/test-fixture.lua"),
+        ),
+    )
+    .unwrap();
+    // Keep the fixture isolated while passing through the prepared native Lua tree.
+    let lua_dependencies = std::env::var_os("NEFOR_LUA_DEPENDENCIES_ROOT")
+        .filter(|path| !path.is_empty())
+        .map(|path| root().join(path))
+        .unwrap_or_else(|| root().join("target/lua-dependencies"));
+    let fixture_config = dir.join("fixture-config");
+    example_wrapper::install(&fixture_config);
+    let mut cmd = Command::new(binaries().join("nefor"));
+    cmd.env_clear()
+        .env("NEFOR_LUA_DEPENDENCIES_ROOT", lua_dependencies)
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", dir.join("home"))
+        .env("XDG_CONFIG_HOME", dir.join("config"))
+        .env("XDG_DATA_HOME", dir.join("data"))
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("NEFOR_TEST_MAG_DIR", mag_checkout::root())
+        .env("NEFOR_DEV_DIR", root())
+        .env("NEFOR_TEST_PROMPT_CONFIG_ROOT", &fixture_config)
+        .env("CARGO_TARGET_DIR", binaries().parent().unwrap())
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .env(
+            "NEFOR_MOCK_PROVIDER_SCRIPT",
+            if dir
+                .join("fixture-config/mock-provider/acceptance.lua")
+                .exists()
+            {
+                dir.join("fixture-config/mock-provider/acceptance.lua")
+            } else {
+                root().join("engine/tests/agentic_cli_mock_e2e/provider.lua")
+            },
+        )
+        .env("NEFOR_STARTUP_TIMEOUT_MS", "10000")
+        .env("OPENAI_PROVIDER_API_KEY", "offline-sentinel")
+        .arg("--config")
+        .arg(&fixture_config)
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    cmd.env("NEFOR_TEST_EXAMPLE_FIXTURE", &harness);
+    for (key, value) in extra_env {
+        cmd.env(key, value);
+    }
+    cmd
+}
+
+#[path = "agentic_cli_mock_e2e/server.rs"]
+mod server;
+
+fn outcome(output: &Output) -> serde_json::Value {
+    let events: Vec<serde_json::Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut turns = events.iter().filter(|e| e["type"] == "turn_finished");
+    let mut result = turns
+        .next()
+        .or_else(|| events.iter().find(|e| e["error"].is_object()))
+        .unwrap_or_else(|| {
+            panic!(
+                "no outcome: {events:?} {}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
+        .clone();
+    assert!(turns.next().is_none(), "multiple completions: {events:?}");
+    if let Some(ready) = events.iter().find(|e| e["type"] == "ready") {
+        if result["session_id"].is_null() {
+            result["session_id"] = ready["session_id"].clone();
+        }
+    }
+    result
+}
+fn successful_turn(output: &Output) -> serde_json::Value {
+    success(output);
+    let result = outcome(output);
+    assert_eq!(result["type"], "turn_finished");
+    result
+}
+
+fn assert_runs_settled(rows: &[serde_json::Value], minimum_runs: usize) {
+    let ids = |kind: &str| {
+        rows.iter()
+            .filter(|e| e["kind"] == kind)
+            .map(|e| e["run_id"].as_str().unwrap().to_owned())
+            .collect::<std::collections::HashSet<_>>()
+    };
+    let started = ids("mag.run_started");
+    assert!(started.len() >= minimum_runs);
+    assert_eq!(started, ids("mag.run_result"));
+}
 fn assert_canonical_settlement(dir: &Path, output: &Output, minimum_runs: usize) {
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result: serde_json::Value = outcome(output);
     let session_id = result["session_id"].as_str().expect("result session id");
     let persisted = std::fs::read_to_string(
         dir.join("data/nefor/sessions")
             .join(format!("{session_id}.jsonl")),
     )
     .unwrap();
-    let mut started = std::collections::HashSet::new();
-    let mut terminal = std::collections::HashSet::new();
-    let mut request_completed = None;
-    for line in persisted.lines().skip(1) {
-        let row: serde_json::Value = serde_json::from_str(line).unwrap();
-        let Some(payload) = row["payload"].as_str() else {
-            continue;
-        };
-        let envelope: serde_json::Value = serde_json::from_str(payload).unwrap();
-        let body = &envelope["body"];
-        match body["kind"].as_str() {
-            Some("mag.run_started") => {
-                started.insert(body["run_id"].as_str().unwrap().to_owned());
-            }
-            Some("mag.run_result") => {
-                terminal.insert(body["run_id"].as_str().unwrap().to_owned());
-            }
-            Some("agentic_loop.request_completed")
-                if body["request_id"] == result["request_id"] =>
-            {
-                request_completed = Some(body.clone())
-            }
-            _ => {}
-        }
-    }
-    assert!(
-        started.len() >= minimum_runs,
-        "expected real child/descendant run"
-    );
-    assert_eq!(
-        started, terminal,
-        "every accepted MAG run must settle canonically"
-    );
+    let rows = server::bodies(&persisted);
+    assert_runs_settled(&rows, minimum_runs);
+    let request_completed = rows.iter().find(|e| {
+        e["kind"] == "agentic_loop.request_completed" && e["request_id"] == result["request_id"]
+    });
     let completion = request_completed.expect("correlated request completion must be durable");
     assert_eq!(
         completion["status"], result["status"],
@@ -423,7 +442,7 @@ fn assert_canonical_settlement(dir: &Path, output: &Output, minimum_runs: usize)
     );
     assert!(
         result["status"] == "interrupted" || result["status"] == "error",
-        "CLI output is emitted only after sessions.flush_done"
+        "interruption or loss must not produce success"
     );
 }
 
@@ -431,7 +450,7 @@ fn assert_canonical_settlement(dir: &Path, output: &Output, minimum_runs: usize)
 // through its OS exit. Protect failure attribution and canonical settlement,
 // not which asynchronous observation wins on a particular platform.
 fn assert_plugin_loss(dir: &Path, output: &Output, plugin: &str) {
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result: serde_json::Value = outcome(output);
     let trace = fs::read_to_string(dir.join("plugin-loss-trace.jsonl")).unwrap();
     let mut process_terminated = false;
     let mut capability_unavailable = false;
@@ -494,7 +513,7 @@ fn assert_plugin_loss(dir: &Path, output: &Output, plugin: &str) {
 }
 
 fn assert_authority_loss(dir: &Path, output: &Output) {
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result: serde_json::Value = outcome(output);
     assert_eq!(result["status"], "error");
     assert_eq!(result["error"]["code"], "mag_authority_lost");
     assert_eq!(result["error"]["outcome"], "unknown");
@@ -584,7 +603,7 @@ end)
 "#
             ),
         );
-        let output = run(&dir, &["--frontend", "cli", "--prompt", "must not submit"]);
+        let output = run(&dir, &["exec", "--one-shot", "must not submit"]);
         assert!(
             !dir.join("data/nefor/sessions").exists(),
             "{set}: activated a session with tools:{{}}"
@@ -620,7 +639,7 @@ mock.serve { respond = function() return mock.text("empty tool lists accepted") 
     )
     .unwrap();
     let prompt = "empty tool list probe";
-    let output = run(&dir, &["--frontend", "cli", "--prompt", prompt]);
+    let output = run(&dir, &["exec", "--one-shot", prompt]);
     assert!(success(&output).contains("empty tool lists accepted"));
     assert!(accepted_session_text(&dir, prompt).contains("chat.input.submit"));
 }
@@ -669,11 +688,10 @@ fn example_rejects_bad_toolset_membership_before_session_activation() {
         let output = run(
             &dir,
             &[
-                "--frontend",
-                "cli",
-                "--mode",
+                "exec",
+                "--one-shot",
+                "--permission-mode",
                 "yolo",
-                "--prompt",
                 "must not run",
             ],
         );
@@ -737,7 +755,7 @@ mock.serve { respond = function() return mock.text("alias startup ok") end }"#,
     let prompt = "alias startup readiness probe";
     let unavailable = run_with_env(
         &dir,
-        &["--frontend", "cli", "--prompt", prompt],
+        &["exec", "--one-shot", prompt],
         &[
             ("NEFOR_TEST_WITHHOLD_ALIAS_ADVERTISEMENT", "1"),
             ("NEFOR_STARTUP_TIMEOUT_MS", "2500"),
@@ -752,7 +770,7 @@ mock.serve { respond = function() return mock.text("alias startup ok") end }"#,
     );
     assert!(error.contains("web-alias"), "{error}");
     assert!(accepted_session_text(&dir, prompt).is_empty());
-    let answer = run(&dir, &["--frontend", "cli", "--prompt", prompt]);
+    let answer = run(&dir, &["exec", "--one-shot", prompt]);
     assert!(success(&answer).contains("alias startup ok"));
     let session = accepted_session_text(&dir, prompt);
     let setup = session
@@ -808,7 +826,7 @@ fn example_stock_private_inspector_observes_advertised_artifact_unlink() {
     )];
     let first = run_with_env(
         &dir,
-        &["--frontend", "cli", "--prompt", "produce advertised output"],
+        &["exec", "--one-shot", "produce advertised output"],
         &env,
     );
     assert_eq!(success(&first).trim(), "live preview received");
@@ -844,11 +862,10 @@ fn example_stock_private_inspector_observes_advertised_artifact_unlink() {
     let resumed = run_with_env(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--resume",
+            "exec",
+            "--one-shot",
+            "resume",
             session,
-            "--prompt",
             "use the saved preview",
         ],
         &resume_env,
@@ -1003,11 +1020,7 @@ fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
         "GIT_CEILING_DIRECTORIES",
         dir.parent().unwrap().to_str().unwrap(),
     )];
-    let live = run_with_env(
-        &dir,
-        &["--frontend", "cli", "--prompt", "call fixture tool"],
-        &env,
-    );
+    let live = run_with_env(&dir, &["exec", "--one-shot", "call fixture tool"], &env);
     assert_eq!(success(&live).trim(), "live tool result received");
     let stderr = String::from_utf8(live.stderr).unwrap();
     let session = stderr
@@ -1039,11 +1052,10 @@ fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
     let resumed = run_with_env(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--resume",
+            "exec",
+            "--one-shot",
+            "resume",
             session,
-            "--prompt",
             "inspect resumed tool history",
         ],
         &resume_env,
@@ -1448,12 +1460,7 @@ fn headless_example_request_resume_tools_and_failures() {
 
     let first = run(
         &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--prompt",
-            "Summarise octopuses in one sentence.",
-        ],
+        &["exec", "--one-shot", "Summarise octopuses in one sentence."],
     );
     let text = success(&first);
     assert!(text.contains("Octopuses") && text.ends_with('\n'));
@@ -1474,23 +1481,18 @@ fn headless_example_request_resume_tools_and_failures() {
     let resumed = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--resume",
+            "exec",
+            "--one-shot",
+            "--json",
+            "resume",
             &session_id,
-            "--prompt",
             "read readme",
-            "--format",
-            "json",
         ],
     );
-    let result: serde_json::Value = serde_json::from_str(&success(&resumed)).unwrap();
+    let result: serde_json::Value = successful_turn(&resumed);
     assert_eq!(result["session_id"], session_id);
     assert_eq!(result["status"], "success");
-    assert!(result["request_id"]
-        .as_str()
-        .unwrap()
-        .starts_with("request-"));
+    assert!(!result["request_id"].as_str().unwrap().is_empty());
     let persisted = std::fs::read_to_string(&session_file).unwrap();
     let mut submits = 0;
     let mut tools = 0;
@@ -1528,17 +1530,15 @@ fn headless_example_request_resume_tools_and_failures() {
     let dispatch = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--json",
+            "--permission-mode",
             "yolo",
-            "--format",
-            "json",
-            "--prompt",
             "summarise octopuses and lighthouses in parallel and combine into one paragraph",
         ],
     );
-    let answer: serde_json::Value = serde_json::from_str(&success(&dispatch)).unwrap();
+    let answer: serde_json::Value = successful_turn(&dispatch);
     assert!(
         answer["answer"]
             .as_str()
@@ -1581,47 +1581,32 @@ fn headless_example_request_resume_tools_and_failures() {
         "no session-level agents folder"
     );
 
-    let error = run(
-        &dir,
-        &["--frontend", "cli", "--prompt", "fail", "--format", "json"],
-    );
+    let error = run(&dir, &["exec", "--one-shot", "--json", "fail"]);
     assert_eq!(
         error.status.code(),
         Some(1),
         "{}",
         String::from_utf8_lossy(&error.stderr)
     );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&error.stdout).unwrap()["status"],
-        "error"
-    );
+    assert_eq!(outcome(&error)["status"], "error");
     let missing = run(
         &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--resume",
-            "does-not-exist",
-            "--prompt",
-            "hello",
-        ],
+        &["exec", "--one-shot", "resume", "does-not-exist", "hello"],
     );
     assert_eq!(missing.status.code(), Some(1));
     assert!(missing.stdout.is_empty());
-    let usage = run(&dir, &["--frontend", "cli"]);
+    let usage = run(&dir, &["exec", "--one-shot"]);
     assert_eq!(usage.status.code(), Some(2));
     assert!(usage.stdout.is_empty());
     let withheld = run_with_env(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--resume",
+            "exec",
+            "--one-shot",
+            "--json",
+            "resume",
             &session_id,
-            "--prompt",
             "This prompt must not submit.",
-            "--format",
-            "json",
         ],
         &[
             ("NEFOR_DEFAULT_PROVIDER", "unavailable-default"),
@@ -1630,7 +1615,7 @@ fn headless_example_request_resume_tools_and_failures() {
         ],
     );
     assert_eq!(withheld.status.code(), Some(1));
-    let withheld_result: serde_json::Value = serde_json::from_slice(&withheld.stdout).unwrap();
+    let withheld_result: serde_json::Value = outcome(&withheld);
     assert_eq!(withheld_result["status"], "error");
     assert!(withheld_result["error"]["message"]
         .as_str()
@@ -1648,35 +1633,25 @@ fn headless_example_request_resume_tools_and_failures() {
     let resumed_with_saved_provider = run_with_env(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--resume",
+            "exec",
+            "--one-shot",
+            "--json",
+            "resume",
             &session_id,
-            "--prompt",
             "Summarise octopuses in one sentence.",
-            "--format",
-            "json",
         ],
         &[
             ("NEFOR_DEFAULT_PROVIDER", "unavailable-default"),
             ("NEFOR_TEST_PROVIDER_HELLO", "delay"),
         ],
     );
-    let saved_provider_result: serde_json::Value =
-        serde_json::from_str(&success(&resumed_with_saved_provider)).unwrap();
+    let saved_provider_result: serde_json::Value = successful_turn(&resumed_with_saved_provider);
     assert_eq!(saved_provider_result["status"], "success");
     assert_eq!(saved_provider_result["session_id"], session_id);
 
     let interrupted = run_inner(
         &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--prompt",
-            "summarise octopuses and lighthouses in parallel and combine into one paragraph INTERRUPTION_DESCENDANT",
-        ],
+        &["exec", "--one-shot", "--json", "summarise octopuses and lighthouses in parallel and combine into one paragraph INTERRUPTION_DESCENDANT"],
         Intervention::Sigint { started_runs: 2 },
         &[],
     );
@@ -1686,20 +1661,15 @@ fn headless_example_request_resume_tools_and_failures() {
         "{}",
         String::from_utf8_lossy(&interrupted.stderr)
     );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&interrupted.stdout).unwrap()["status"],
-        "interrupted"
-    );
+    assert_eq!(outcome(&interrupted)["status"], "interrupted");
     assert_canonical_settlement(&dir, &interrupted, 2);
 
     let mag_death = run_inner(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--prompt",
+            "exec",
+            "--one-shot",
+            "--json",
             "SLOW_STREAM_REGRESSION_MAG_AUTHORITY_DEATH",
         ],
         Intervention::KillPlugin {
@@ -1721,30 +1691,22 @@ fn killed_wrapper_stops_the_engine_and_its_jobs() {
     let dir = isolated_example("headless-killed-wrapper-");
     let killed = run_inner(
         &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--prompt",
-            "summarise octopuses and lighthouses in parallel and combine into one paragraph INTERRUPTION_DESCENDANT",
-        ],
+        &["exec", "--one-shot", "--json", "summarise octopuses and lighthouses in parallel and combine into one paragraph INTERRUPTION_DESCENDANT"],
         Intervention::KillWrapper { started_runs: 2 },
         &[],
     );
     use std::os::unix::process::ExitStatusExt;
     assert_eq!(killed.status.signal(), Some(9));
-    // The engine keeps the wrapper's stdout. Its answer shows it read the
-    // closed channel as an interrupt instead of finishing the work unasked.
-    let result: serde_json::Value = serde_json::from_slice(&killed.stdout).unwrap_or_else(|_| {
-        panic!(
-            "stdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&killed.stdout),
-            String::from_utf8_lossy(&killed.stderr)
-        )
-    });
-    assert_eq!(result["status"], "interrupted", "{result}");
-    assert_canonical_settlement(&dir, &killed, 2);
+    // SIGKILL leaves no frontend to report the final turn. Inspect the journal directly.
+    let persisted = accepted_session_text(&dir, "INTERRUPTION_DESCENDANT");
+    let rows = server::bodies(&persisted);
+    let completion = rows
+        .iter()
+        .find(|e| e["kind"] == "agentic_loop.request_completed")
+        .unwrap();
+    assert_eq!(completion["status"], "interrupted");
+    assert_eq!(rows.last().unwrap()["kind"], "sessions.session_end");
+    assert_runs_settled(&rows, 2);
 }
 
 #[test]
@@ -1768,13 +1730,11 @@ fn headless_plugin_loss_settles_before_exit() {
         let plugin_death = run_inner(
             &dir,
             &[
-                "--frontend",
-                "cli",
-                "--format",
-                "json",
-                "--mode",
+                "exec",
+                "--one-shot",
+                "--json",
+                "--permission-mode",
                 "yolo",
-                "--prompt",
                 &prompt,
             ],
             Intervention::KillPlugin {
@@ -1797,17 +1757,15 @@ fn materialized_template_worker_receives_mag_authoring_context() {
     let out = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--json",
+            "--permission-mode",
             "yolo",
-            "--format",
-            "json",
-            "--prompt",
             "check MAG authoring in a materialized worker",
         ],
     );
-    let result: serde_json::Value = serde_json::from_str(&success(&out)).unwrap();
+    let result: serde_json::Value = successful_turn(&out);
     let session = result["session_id"].as_str().unwrap();
     let sessions = dir.join("data/nefor/sessions");
     let persisted = std::fs::read_to_string(sessions.join(format!("{session}.jsonl"))).unwrap();
@@ -1958,14 +1916,7 @@ end }
     .unwrap();
     let rejected = run_with_env(
         &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--prompt",
-            "Owner frame rejection",
-        ],
+        &["exec", "--one-shot", "--json", "Owner frame rejection"],
         &[("OWNER_REJECT_FRAME", "1")],
     );
     assert_eq!(
@@ -1974,7 +1925,7 @@ end }
         "{}",
         String::from_utf8_lossy(&rejected.stderr)
     );
-    let result: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    let result: serde_json::Value = outcome(&rejected);
     assert_eq!(result["status"], "error");
     assert_canonical_settlement(&dir, &rejected, 1);
     let session = result["session_id"].as_str().unwrap();
@@ -2012,20 +1963,15 @@ end }
     let resumed = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--resume",
+            "exec",
+            "--one-shot",
+            "--json",
+            "resume",
             session,
-            "--prompt",
             "Summarise octopuses in one sentence.",
         ],
     );
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&success(&resumed)).unwrap()["status"],
-        "success"
-    );
+    assert_eq!(successful_turn(&resumed)["status"], "success");
 }
 
 fn isolated_example(prefix: &str) -> PathBuf {
@@ -2197,17 +2143,15 @@ end }
     let output = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--json",
+            "--permission-mode",
             "yolo",
-            "--format",
-            "json",
-            "--prompt",
             "GIANT_TOOL_OUTPUT",
         ],
     );
-    let result: serde_json::Value = serde_json::from_str(&success(&output)).unwrap();
+    let result: serde_json::Value = successful_turn(&output);
     let session = result["session_id"].as_str().unwrap();
     let persisted = std::fs::read_to_string(
         dir.join("data/nefor/sessions")
@@ -2398,20 +2342,15 @@ end }
     let resumed = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--resume",
+            "exec",
+            "--one-shot",
+            "--json",
+            "resume",
             session,
-            "--prompt",
             "read readme",
         ],
     );
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&success(&resumed)).unwrap()["status"],
-        "success"
-    );
+    assert_eq!(successful_turn(&resumed)["status"], "success");
     let resumed_trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
     let after_resume = resumed_trace.strip_prefix(&trace_text).unwrap();
     let operations: Vec<_> = after_resume
@@ -2489,19 +2428,17 @@ fn authored_mag_is_unavailable_after_a_file_only_reopen() {
         let output = run(
             dir,
             &[
-                "--frontend",
-                "cli",
-                "--mode",
+                "exec",
+                "--one-shot",
+                "--json",
+                "--permission-mode",
                 "yolo",
-                "--format",
-                "json",
-                "--resume",
+                "resume",
                 id,
-                "--prompt",
                 "Preview and apply the authored workflow by path",
             ],
         );
-        serde_json::from_str(&success(&output)).unwrap()
+        successful_turn(&output)
     }
 
     fn messages(log: &str) -> impl Iterator<Item = Value> + '_ {
@@ -2525,18 +2462,16 @@ compile_graph(script("authored-node", ShellScriptParams {
     let authored = run_with_env(
         &live,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--json",
+            "--permission-mode",
             "yolo",
-            "--format",
-            "json",
-            "--prompt",
             "Write the authored workflow",
         ],
         &[("NEFOR_TEST_AUTHORED_MAG", source)],
     );
-    let authored: Value = serde_json::from_str(&success(&authored)).unwrap();
+    let authored: Value = successful_turn(&authored);
     let id = authored["session_id"].as_str().unwrap();
     let sessions = Path::new("data/nefor/sessions");
     let rel_log = sessions.join(format!("{id}.jsonl"));
@@ -2645,17 +2580,15 @@ end }
     let output = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--json",
+            "--permission-mode",
             "auto",
-            "--format",
-            "json",
-            "--prompt",
             "Stop the live action",
         ],
     );
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result: serde_json::Value = outcome(&output);
     assert_eq!(
         result["answer"],
         "Cancelled the running action",
@@ -2730,17 +2663,15 @@ fn unusable_tool_call_answers_with_the_callers_available_tools() {
     let output = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--json",
+            "--permission-mode",
             "yolo",
-            "--format",
-            "json",
-            "--prompt",
             "UNKNOWN_TOOL_PROBE",
         ],
     );
-    let result: serde_json::Value = serde_json::from_str(&success(&output)).unwrap();
+    let result: serde_json::Value = successful_turn(&output);
     assert!(
         !dir.join("must-not-exist.txt").exists(),
         "a tool outside the allowlist never runs"
@@ -2807,17 +2738,15 @@ fn mag_apply_keeps_the_file_name_the_model_gave() {
     let output = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--json",
+            "--permission-mode",
             "yolo",
-            "--format",
-            "json",
-            "--prompt",
             "MAG_FILE_NAME_PROBE",
         ],
     );
-    let result: serde_json::Value = serde_json::from_str(&success(&output)).unwrap();
+    let result: serde_json::Value = successful_turn(&output);
     let answer = result["answer"].as_str().unwrap();
     let (applied, refused) = answer.split_once("\n<").unwrap();
     assert!(
@@ -3008,18 +2937,16 @@ end
         let out = run(
             &dir,
             &[
-                "--frontend",
-                "cli",
-                "--format",
-                "json",
-                "--resume",
+                "exec",
+                "--one-shot",
+                "--json",
+                "resume",
                 "corrupt",
-                "--prompt",
                 "MUST_NOT_SUBMIT_CORRUPT_SESSION",
             ],
         );
         assert_eq!(out.status.code(), Some(1));
-        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let result: Value = outcome(&out);
         assert_eq!(result["status"], "error");
         assert_eq!(result["error"]["code"], "session_failure");
         assert!(result["error"]["message"]
@@ -3062,7 +2989,7 @@ fn literal_help_prompt_runs_a_headless_turn() {
         return;
     }
     let dir = isolated_example("literal-help-prompt-");
-    let output = run(&dir, &["--frontend", "cli", "--prompt", "--help"]);
+    let output = run(&dir, &["exec", "--one-shot", "--", "--help"]);
     assert_eq!(
         success(&output).trim(),
         "received the literal --help prompt"
@@ -3118,7 +3045,7 @@ return function(phase, value)
 end
 "#,
     );
-    let output = run(&dir, &["--frontend", "cli", "--prompt", "hello"]);
+    let output = run(&dir, &["exec", "--one-shot", "hello"]);
     assert_eq!(success(&output).trim(), "hello");
     let trace = fs::read_to_string(dir.join("git-startup.trace")).unwrap();
     assert_eq!(trace, "hello\nlookup\nopen\n");
@@ -3130,11 +3057,8 @@ fn resume_reader_fault_closes_cli_and_reader_without_submission() {
         return;
     }
     let dir = isolated_example("resume-reader-fault-");
-    let first = run(
-        &dir,
-        &["--frontend", "cli", "--format", "json", "--prompt", "hello"],
-    );
-    let first: serde_json::Value = serde_json::from_str(&success(&first)).unwrap();
+    let first = run(&dir, &["exec", "--one-shot", "--json", "hello"]);
+    let first: serde_json::Value = successful_turn(&first);
     let session = first["session_id"].as_str().unwrap();
     // Fail the session journal's read() after seek() size sampling to exercise replay I/O error cleanup.
     let shim = r#"
@@ -3168,29 +3092,24 @@ end
     let fault = run_with_env(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--resume",
+            "exec",
+            "--one-shot",
+            "--json",
+            "resume",
             session,
-            "--prompt",
             "MUST_NOT_SUBMIT_AFTER_REPLAY_FAULT",
         ],
         &[("REPLAY_READER_FAULT", "1")],
     );
     assert_eq!(fault.status.code(), Some(1));
-    let result: serde_json::Value = serde_json::from_slice(&fault.stdout).unwrap();
+    let result: serde_json::Value = outcome(&fault);
     assert_eq!(result["status"], "error");
     assert_eq!(result["error"]["code"], "session_failure");
     assert!(result["error"]["message"]
         .as_str()
         .unwrap()
         .contains("deterministic replay EIO"));
-    assert!(result["request_id"]
-        .as_str()
-        .unwrap()
-        .starts_with("request-"));
+    assert!(!result["request_id"].as_str().unwrap().is_empty());
     assert_eq!(
         std::fs::read_to_string(dir.join("reader-closed")).unwrap(),
         "closed\n"
@@ -3223,21 +3142,9 @@ end
             && row["body"]["kind"] != "sessions.flush_done"));
     let recovered = run(
         &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--resume",
-            session,
-            "--prompt",
-            "hello",
-        ],
+        &["exec", "--one-shot", "--json", "resume", session, "hello"],
     );
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&success(&recovered)).unwrap()["status"],
-        "success"
-    );
+    assert_eq!(successful_turn(&recovered)["status"], "success");
     println!("retained routed replay fault artifacts: {}", dir.display());
 }
 
@@ -3280,17 +3187,15 @@ end }}
     let output = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--json",
+            "--permission-mode",
             "yolo",
-            "--format",
-            "json",
-            "--prompt",
             "summarise octopuses and lighthouses in parallel and combine into one paragraph",
         ],
     );
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result: serde_json::Value = outcome(&output);
     let session = result["session_id"].as_str().unwrap();
     let persisted = std::fs::read_to_string(
         dir.join("data/nefor/sessions")
@@ -3387,23 +3292,18 @@ end }}
     let resumed = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--resume",
+            "exec",
+            "--one-shot",
+            "--json",
+            "resume",
             session,
-            "--prompt",
             "Summarise octopuses in one sentence.",
         ],
     );
     std::fs::write(dir.join("resume.stdout.json"), &resumed.stdout).unwrap();
     std::fs::write(dir.join("resume.stderr.log"), &resumed.stderr).unwrap();
     println!("retained the accepted MAG run's fixture: {}", dir.display());
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&success(&resumed)).unwrap()["status"],
-        "success"
-    );
+    assert_eq!(successful_turn(&resumed)["status"], "success");
 }
 
 #[test]
@@ -3460,7 +3360,6 @@ local driver = assert(loadfile({driver:?}))()
 local trace = assert(loadfile({trace:?}))()
 return function(phase, value)
   value = policy(phase, value)
-  if phase == "composition-start" then require("libs.cli").start = function() return 'fixture-frontend' end end
   if phase == "session-open" then
     driver(value.session_id, value.module_roots, value.gate, value.basic_tools, trace)
   end
@@ -3530,22 +3429,25 @@ end
         let output = run(
             &dir,
             &[
-                "--frontend",
-                "cli",
-                "--mode",
+                "exec",
+                "--one-shot",
+                "--json",
+                "--permission-mode",
                 mode,
-                "--format",
-                "json",
-                "--prompt",
                 probe,
             ],
         );
         if mode == "safe" {
-            assert!(!output.status.success());
-            let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(response["error"]["code"], "approval_required", "{response}");
+            assert_eq!(output.status.code(), Some(2));
+            let err = String::from_utf8_lossy(&output.stderr);
+            for word in ["manual", "auto", "yolo"] {
+                assert!(err.contains(word), "{err}");
+            }
+            assert!(output.stdout.is_empty());
+            assert!(!dir.join("boundary-trace.jsonl").exists());
+            continue;
         } else {
-            let response: serde_json::Value = serde_json::from_str(&success(&output)).unwrap();
+            let response: serde_json::Value = successful_turn(&output);
             assert_eq!(response["status"], "success", "{mode}: {response}");
             if mode == "auto" {
                 let answer = response["answer"].as_str().unwrap();
@@ -3677,7 +3579,7 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
     if deadline::supervise() {
         return;
     }
-    for mode in ["safe", "auto", "yolo"] {
+    for mode in ["auto", "yolo"] {
         let dir = isolated_example("approval-policy-");
         std::fs::copy(
             root().join("engine/tests/agentic_cli_mock_e2e/approval_policy_provider.lua"),
@@ -3687,17 +3589,15 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
         let output = run(
             &dir,
             &[
-                "--frontend",
-                "cli",
-                "--mode",
+                "exec",
+                "--one-shot",
+                "--json",
+                "--permission-mode",
                 mode,
-                "--format",
-                "json",
-                "--prompt",
                 "APPROVAL_POLICY_PROBE",
             ],
         );
-        let result: serde_json::Value = serde_json::from_str(&success(&output)).unwrap();
+        let result: serde_json::Value = successful_turn(&output);
         assert_eq!(result["status"], "success", "{mode}: {result}");
         assert!(
             !dir.join("approval-marker.txt").exists(),
@@ -4026,13 +3926,11 @@ end}
     let out = run_with_env(
         &live,
         &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--json",
+            "--permission-mode",
             "yolo",
-            "--prompt",
             "Remember an instruction scope",
         ],
         &[
@@ -4040,7 +3938,7 @@ end}
             ("NEFOR_TEST_INSTRUCTION_PHASE", "live"),
         ],
     );
-    let out: Value = serde_json::from_str(&success(&out)).unwrap();
+    let out: Value = successful_turn(&out);
     assert_eq!(out["answer"], "instruction probe settled");
     let id = out["session_id"].as_str().unwrap();
     let relative_log = Path::new("data/nefor/sessions").join(format!("{id}.jsonl"));
@@ -4061,15 +3959,13 @@ end}
         let out = run_with_env(
             &dir,
             &[
-                "--frontend",
-                "cli",
-                "--format",
-                "json",
-                "--mode",
+                "exec",
+                "--one-shot",
+                "--json",
+                "--permission-mode",
                 "auto",
-                "--resume",
+                "resume",
                 id,
-                "--prompt",
                 "Read the old and new instruction scopes",
             ],
             &[
@@ -4077,7 +3973,7 @@ end}
                 ("NEFOR_TEST_INSTRUCTION_PHASE", phase),
             ],
         );
-        let out: Value = serde_json::from_str(&success(&out)).unwrap();
+        let out: Value = successful_turn(&out);
         assert_eq!(out["session_id"], id, "{phase}");
         assert_eq!(out["answer"], "instruction probe settled", "{phase}");
         let after = fs::read_to_string(log).unwrap();
@@ -4145,17 +4041,15 @@ fn first_project_action_announces_skills_to_its_agent_only() {
     let output = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--json",
+            "--permission-mode",
             "yolo",
-            "--prompt",
             "PROJECT_SKILLS_PROBE",
-            "--format",
-            "json",
         ],
     );
-    let answer: serde_json::Value = serde_json::from_str(&success(&output)).unwrap();
+    let answer: serde_json::Value = successful_turn(&output);
     assert_eq!(answer["answer"], "lead verified project skills");
     let persisted = accepted_session_text(&dir, "PROJECT_SKILLS_PROBE");
     assert!(
@@ -4200,11 +4094,10 @@ fn first_project_action_announces_skills_to_its_agent_only() {
     let resumed = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--resume",
+            "exec",
+            "--one-shot",
+            "resume",
             answer["session_id"].as_str().unwrap(),
-            "--prompt",
             "PROJECT_SKILLS_RESUME",
         ],
     );
@@ -4258,20 +4151,10 @@ return function(phase, value)
 end
 "#,
     );
-    let interrupted = run(
-        &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--prompt",
-            old_prompt,
-        ],
-    );
+    let interrupted = run(&dir, &["exec", "--one-shot", "--json", old_prompt]);
     // The resumed run uses the stock composition.
     std::fs::remove_file(dir.join("fixture-config/test-fixture.lua")).unwrap();
-    let result: serde_json::Value = serde_json::from_slice(&interrupted.stdout).unwrap();
+    let result: serde_json::Value = outcome(&interrupted);
     assert_eq!(result["status"], "interrupted", "{interrupted:?}");
     let session = result["session_id"].as_str().unwrap();
     let file = dir
@@ -4306,18 +4189,9 @@ end
     let prompt = "Summarise octopuses in one sentence.";
     let resumed = run(
         &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--resume",
-            session,
-            "--format",
-            "json",
-            "--prompt",
-            prompt,
-        ],
+        &["exec", "--one-shot", "--json", "resume", session, prompt],
     );
-    let result: serde_json::Value = serde_json::from_str(&success(&resumed)).unwrap();
+    let result: serde_json::Value = successful_turn(&resumed);
     assert_eq!(result["session_id"], session);
     assert!(String::from_utf8_lossy(&resumed.stdout)
         .contains("Resumed with the interrupted prompt in history."));
@@ -4397,17 +4271,15 @@ fn verify_deferred_worker(overtake: bool) {
     let output = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--json",
+            "--permission-mode",
             "yolo",
-            "--format",
-            "json",
-            "--prompt",
             "DEFERRED_WORKER_PROBE",
         ],
     );
-    let result: serde_json::Value = serde_json::from_str(&success(&output)).unwrap();
+    let result: serde_json::Value = successful_turn(&output);
     assert_eq!(result["status"], "success");
     let session = result["session_id"].as_str().unwrap();
     let persisted = std::fs::read_to_string(
@@ -4556,18 +4428,15 @@ fn detached_worker_result_does_not_stop_the_lead() {
     let output = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--json",
+            "--permission-mode",
             "yolo",
-            "--format",
-            "json",
-            "--prompt",
             prompt,
         ],
     );
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .unwrap_or_else(|e| panic!("expected a request outcome: {e}; {output:?}"));
+    let result: serde_json::Value = outcome(&output);
     assert_eq!(result["status"], "error");
     assert_eq!(result["error"]["code"], "completion_undeliverable");
     assert_eq!(result["answer"], "Lead continuation survived.");
@@ -4701,7 +4570,6 @@ local driver = assert(loadfile({driver:?}))()
 -- reloads this file for every phase; the routing state lives in a global.
 return function(phase, value)
   value = policy(phase, value)
-  if phase == "composition-start" then require("libs.cli").start = function() return 'fixture-frontend' end end
   if phase == "session-open" then
     local wrapper = dispatch
     dispatch = FIXTURE_ROUTING.stock
@@ -4767,11 +4635,10 @@ end
         let output = run(
             &dir,
             &[
-                "--frontend",
-                "cli",
-                "--mode",
-                "safe",
-                "--prompt",
+                "exec",
+                "--one-shot",
+                "--permission-mode",
+                "auto",
                 "file loss fixture",
             ],
         );
@@ -4956,16 +4823,9 @@ fn example_cold_import_supplies_context_to_first_fresh_mock_turn() {
     .unwrap();
     let first = run(
         &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--prompt",
-            "seed import witness",
-        ],
+        &["exec", "--one-shot", "--json", "seed import witness"],
     );
-    let result: Value = serde_json::from_str(&success(&first)).unwrap();
+    let result: Value = successful_turn(&first);
     let id = result["session_id"].as_str().unwrap();
     let path = dir.join("data/nefor/sessions").join(format!("{id}.jsonl"));
     let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
@@ -5027,14 +4887,7 @@ fn example_cold_import_supplies_context_to_first_fresh_mock_turn() {
 
     let resumed = run(
         &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--resume",
-            id,
-            "--prompt",
-            "fresh import witness",
-        ],
+        &["exec", "--one-shot", "resume", id, "fresh import witness"],
     );
     assert_eq!(
         success(&resumed).trim(),
@@ -5143,21 +4996,18 @@ fn example_cold_import_rejects_bad_rows_before_activation() {
             let rejected = run(
                 &dir,
                 &[
-                    "--frontend",
-                    "cli",
-                    "--format",
-                    "json",
-                    "--resume",
+                    "exec",
+                    "--one-shot",
+                    "--json",
+                    "resume",
                     id,
-                    "--prompt",
                     "must not dispatch this prompt",
                 ],
             );
             let stderr = String::from_utf8_lossy(&rejected.stderr);
             let stdout = String::from_utf8_lossy(&rejected.stdout);
             assert_eq!(rejected.status.code(), Some(1), "{name}: {stderr} {stdout}");
-            let outcome: Value = serde_json::from_str(&stdout)
-                .unwrap_or_else(|e| panic!("{name}: {e}: {stderr} {stdout}"));
+            let outcome: Value = outcome(&rejected);
             assert_eq!(outcome["status"], "error");
             assert_eq!(outcome["error"]["code"], "session_failure");
             assert!(outcome["session_id"].is_null());
@@ -5291,16 +5141,9 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
     .unwrap();
     let first = run(
         &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--prompt",
-            "open image witness",
-        ],
+        &["exec", "--one-shot", "--json", "open image witness"],
     );
-    let result: Value = serde_json::from_str(&success(&first)).unwrap();
+    let result: Value = successful_turn(&first);
     assert_eq!(result["status"], "success", "{result}");
     assert_shadow(2, "fresh");
     let id = result["session_id"].as_str().unwrap();
@@ -5396,14 +5239,7 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
         provider_call
     );
     fs::remove_file(dir.join("witness.png")).unwrap();
-    let resume_args = [
-        "--frontend",
-        "cli",
-        "--resume",
-        id,
-        "--prompt",
-        "fresh image witness",
-    ];
+    let resume_args = ["exec", "--one-shot", "resume", id, "fresh image witness"];
     let assert_resume = |phase: &str, seed: &str| {
         let resumed = run(&dir, &resume_args);
         assert_eq!(success(&resumed).trim(), "resumed image", "{phase}");
@@ -5720,18 +5556,16 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
         let rejected = run(
             &dir,
             &[
-                "--frontend",
-                "cli",
-                "--format",
-                "json",
-                "--resume",
+                "exec",
+                "--one-shot",
+                "--json",
+                "resume",
                 id,
-                "--prompt",
                 "fresh image witness",
             ],
         );
         assert_eq!(rejected.status.code(), Some(1));
-        let outcome: Value = serde_json::from_slice(&rejected.stdout).unwrap();
+        let outcome: Value = outcome(&rejected);
         assert_eq!(outcome["error"]["code"], "session_failure");
         assert!(
             outcome["error"]["message"]
@@ -5841,16 +5675,9 @@ fn assert_standalone_image_terminal(direct: bool) {
     }
     let output = run(
         &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--prompt",
-            "run standalone image",
-        ],
+        &["exec", "--one-shot", "--json", "run standalone image"],
     );
-    let result: Value = serde_json::from_str(&success(&output)).unwrap();
+    let result: Value = successful_turn(&output);
     let mut logs = fs::read_dir(dir.join("data/nefor/sessions"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -5966,11 +5793,10 @@ fn assert_standalone_image_terminal(direct: bool) {
     let resumed = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--resume",
+            "exec",
+            "--one-shot",
+            "resume",
             session_id,
-            "--prompt",
             "run fresh standalone image",
         ],
     );
@@ -6255,18 +6081,8 @@ fn standalone_image_occurrence_survives_cold_reopen() {
     let dir = stage_linked_image();
     let input = dir.join("witness.png");
     install_linked_image_barrier(&dir);
-    let live = run(
-        &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--prompt",
-            "run linked image",
-        ],
-    );
-    let result: Value = serde_json::from_str(&success(&live)).unwrap();
+    let live = run(&dir, &["exec", "--one-shot", "--json", "run linked image"]);
+    let result: Value = successful_turn(&live);
     assert_eq!(result["answer"], "linked image finished");
     let id = result["session_id"].as_str().unwrap();
     let transcript = dir.join("data/nefor/sessions").join(format!("{id}.jsonl"));
@@ -6280,11 +6096,10 @@ fn standalone_image_occurrence_survives_cold_reopen() {
     let cold = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--resume",
+            "exec",
+            "--one-shot",
+            "resume",
             id,
-            "--prompt",
             "fresh after linked image import",
         ],
     );
@@ -6307,18 +6122,8 @@ fn saved_image_producers_stay_distinct_on_third_engine_bus() {
 
     let dir = stage_linked_image();
     let input = dir.join("witness.png");
-    let first = run(
-        &dir,
-        &[
-            "--frontend",
-            "cli",
-            "--format",
-            "json",
-            "--prompt",
-            "run linked image",
-        ],
-    );
-    let first: Value = serde_json::from_str(&success(&first)).unwrap();
+    let first = run(&dir, &["exec", "--one-shot", "--json", "run linked image"]);
+    let first: Value = successful_turn(&first);
     assert_eq!(first["answer"], "linked image finished");
     let id = first["session_id"].as_str().unwrap();
     let transcript = dir.join("data/nefor/sessions").join(format!("{id}.jsonl"));
@@ -6328,12 +6133,7 @@ fn saved_image_producers_stay_distinct_on_third_engine_bus() {
     // or rewritten for C. The same configured route reads a different PNG.
     fs::write(&input, SECOND_BYTES).unwrap();
     stage_example_cold_import(&dir);
-    let reopen = |prompt| {
-        run(
-            &dir,
-            &["--frontend", "cli", "--resume", id, "--prompt", prompt],
-        )
-    };
+    let reopen = |prompt| run(&dir, &["exec", "--one-shot", "resume", id, prompt]);
     assert_eq!(
         success(&reopen("run linked image again")).trim(),
         "linked image finished"
@@ -6894,12 +6694,7 @@ fn example_containment_uses_actual_cwd_and_never_replays_native_writes() {
     use serde_json::Value;
     use std::{fs, os::unix::fs::symlink};
 
-    for (mode, alias) in [
-        ("safe", false),
-        ("auto", false),
-        ("yolo", false),
-        ("auto", true),
-    ] {
+    for (mode, alias) in [("auto", false), ("yolo", false), ("auto", true)] {
         let allow_outside = mode == "yolo" || alias;
         let dir = isolated_example("contain-");
         let outside = tempfile::tempdir().unwrap();
@@ -6932,11 +6727,10 @@ fn example_containment_uses_actual_cwd_and_never_replays_native_writes() {
         let output = run_with_env(
             &dir,
             &[
-                "--frontend",
-                "cli",
-                "--mode",
+                "exec",
+                "--one-shot",
+                "--permission-mode",
                 mode,
-                "--prompt",
                 "containment fixture",
             ],
             &[("PWD", outside.path().to_str().unwrap())],
@@ -7040,11 +6834,10 @@ fn example_containment_uses_actual_cwd_and_never_replays_native_writes() {
         let output = run_with_env(
             &dir,
             &[
-                "--frontend",
-                "cli",
-                "--resume",
+                "exec",
+                "--one-shot",
+                "resume",
                 id.to_str().unwrap(),
-                "--prompt",
                 "replay witness",
             ],
             &[("M6_REPLAY", "1")],
@@ -7124,11 +6917,10 @@ fn example_explicit_caller_roots_select_writes_without_expanding_containment() {
     let output = run_with_env(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--permission-mode",
             "auto",
-            "--prompt",
             "explicit caller roots",
         ],
         &[
@@ -7212,13 +7004,8 @@ end }
         "actor-probe",
         &format!(
             r#"
-local passive = {{ live = false, continue = false, ['compact-live'] = false,
-  ['compact-continue'] = false, ['edited-continue'] = false }}
 return function(phase, value)
   if phase == "composition-start" then ACTOR_PROBE_EXPECT = dofile({probe:?}) end
-  if phase == "composition-start" and passive[os.getenv("NEFOR_TEST_FILE_ONLY_PHASE")] ~= false then
-    require("libs.cli").start = function() return 'passive-file-only-observation' end
-  end
   if phase == "session-opening" then
     ACTOR_PROBE_EXPECT {{ session_id = value.session_id, producer_id = value.producer_id,
       resume_id = value.resume_id, request_id = value.request_id }}
@@ -7295,7 +7082,7 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
         fs::write(&log, bytes).unwrap();
         let output = run_with_env(
             &dir,
-            &["--frontend", "cli", "--resume", id, "--prompt", prompt],
+            &["exec", "--one-shot", "resume", id, prompt],
             &[
                 ("NEFOR_TEST_FILE_ONLY_PHASE", phase),
                 ("NEFOR_DEFAULT_MODEL", "resumed-boot-model"),
@@ -7309,12 +7096,7 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     stage_actor_probe(&live_dir, "live");
     let first = run_with_env(
         &live_dir,
-        &[
-            "--frontend",
-            "cli",
-            "--prompt",
-            "durable actor witness question",
-        ],
+        &["exec", "--one-shot", "durable actor witness question"],
         &[
             ("NEFOR_TEST_FILE_ONLY_PHASE", "live"),
             ("NEFOR_DEFAULT_MODEL", "file-origin-model"),
@@ -7727,10 +7509,11 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
         } else {
             PROMPT
         };
-        let mut args = vec!["--frontend", "cli", "--prompt", prompt];
+        let mut args = vec!["exec", "--one-shot"];
         if let Some(id) = resume {
-            args.extend(["--resume", id]);
+            args.extend(["resume", id]);
         }
+        args.push(prompt);
         let out = run_with_env(
             dir,
             &args,
@@ -7929,11 +7712,10 @@ fn terminal_mag_file_only_witness() {
     let live = run(
         &live_dir,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--permission-mode",
             "auto",
-            "--prompt",
             "Run terminal witness",
         ],
     );
@@ -7987,13 +7769,12 @@ fn terminal_mag_file_only_witness() {
     let _interrupted = run_inner(
         &live_dir,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--permission-mode",
             "auto",
-            "--resume",
+            "resume",
             session_id,
-            "--prompt",
             "Start unfinished witness",
         ],
         Intervention::Sigint { started_runs: 4 },
@@ -8051,17 +7832,7 @@ fn terminal_mag_file_only_witness() {
         let log = dir.join(relative_log);
         fs::create_dir_all(log.parent().unwrap()).unwrap();
         fs::write(&log, &bytes).unwrap();
-        let reopened = run(
-            &dir,
-            &[
-                "--frontend",
-                "cli",
-                "--resume",
-                session_id,
-                "--prompt",
-                &prompt,
-            ],
-        );
+        let reopened = run(&dir, &["exec", "--one-shot", "resume", session_id, &prompt]);
         assert_eq!(
             success(&reopened).trim(),
             "terminal witness queried",

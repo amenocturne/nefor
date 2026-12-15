@@ -910,7 +910,6 @@ async fn fresh_engines_end_only_their_own_openings() {
             .arg(scratch.path())
             .arg("--data-dir")
             .arg(&data)
-            .arg("run")
             .output(),
         )
         .await
@@ -988,7 +987,6 @@ async fn empty_handoff_requires_a_private_recorder_and_a_targeted_example_step()
             .arg(scratch.path())
             .arg("--data-dir")
             .arg(&data)
-            .arg("run")
             .output(),
         )
         .await
@@ -1040,7 +1038,6 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
         .arg(scratch.path())
         .arg("--data-dir")
         .arg(&data)
-        .arg("run")
         .output(),
     )
     .await
@@ -1138,7 +1135,6 @@ async fn provider_session_start_is_classified_on_live_dispatch_and_attachment() 
             .arg(scratch.path())
             .arg("--data-dir")
             .arg(scratch.path().join("data"))
-            .arg("run")
             .output(),
         )
         .await
@@ -1187,7 +1183,6 @@ async fn observe_session_file_actor(
         .arg(config)
         .arg("--data-dir")
         .arg(&data)
-        .arg("run")
         .stdin(Stdio::null())
         .kill_on_drop(true);
     if let Some((id, bytes)) = seed {
@@ -1410,8 +1405,7 @@ end
         .arg(&example)
         .arg("--data-dir")
         .arg(scratch.path().join("data"))
-        .arg("run")
-        .args(["--frontend", "cli", "--prompt", "fixture prompt"])
+        .args(["exec", "--one-shot", "fixture prompt"])
         .output(),
     )
     .await

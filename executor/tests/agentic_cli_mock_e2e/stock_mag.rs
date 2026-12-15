@@ -1,4 +1,4 @@
-use super::{deadline, isolated_example, run, success};
+use super::{deadline, isolated_example, run, successful_turn};
 use serde_json::{json, Value};
 use std::fs;
 
@@ -42,17 +42,15 @@ end }
     let output = run(
         &dir,
         &[
-            "--frontend",
-            "cli",
-            "--mode",
+            "exec",
+            "--one-shot",
+            "--json",
+            "--permission-mode",
             "auto",
-            "--format",
-            "json",
-            "--prompt",
             "probe",
         ],
     );
-    let response: Value = serde_json::from_str(&success(&output)).unwrap();
+    let response: Value = successful_turn(&output);
     assert_eq!(response["status"], "success", "{response}");
     assert!(!dir.join("refused.txt").exists());
     let trace = fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
