@@ -6,15 +6,25 @@ local receive, observe, deliver
 nefor.engine.defer = function(f) f() end
 nefor.process = { after = function() end }
 nefor.bus.on_event = function(_, f) observe = f end
+local usage = { command_ids = { "quota" } }
+local submit = require("chat.commands").build(require("chat.slash").bind(usage), usage)
+local commands = { entries = {} }
 local exec = require("frontend.exec").new {
   required_plugins = { "mag" }, selected_provider = function() return "mock" end,
-  tool_readiness = {}, usage_ids = { "quota" }, loop = { is_ready = function() return true end },
+  tool_readiness = {}, loop = { is_ready = function() return true end },
   shutdown = { stop = function(code) exits[#exits + 1] = code end },
 }
 require("frontend.actor").install {
   exec = exec, failed = error, model = {
     initial_state = { kind = "text", content = "open" }, view = function(state) return state end,
-    update = function(_, body) return { kind = "text", content = body.answer or body.status }, {} end,
+    update = function(state, body, is_input)
+      if is_input and body.kind == "input.submit" then
+        local effects
+        commands, effects = submit(body, commands)
+        return state, effects
+      end
+      return { kind = "text", content = body.answer or body.status }, {}
+    end,
   },
   connect = function(f)
     receive = f
@@ -47,8 +57,10 @@ control("d", "compact")
 control("e", "cancel")
 assert(sent[1].kind == chat.submitted.kind and sent[1].text == " /stop " and sent[1].submission_id == "a")
 assert(sent[2].kind == chat.nudged.kind and sent[2].text == " café\n " and not sent[2].submission_id)
-assert(sent[3].usage_ids[1] == "quota" and sent[3].request_id == "c")
-assert(sent[4].trigger == "manual" and sent[4].submission_id == "d")
+assert(sent[3].usage_ids[1] == "quota" and sent[3].request_id == assert(commands.popup.usage_request_id))
+local pending = assert(commands.entries[1])
+assert(pending.status == "pending" and sent[4].trigger == "manual")
+assert(sent[4].submission_id == assert(pending.submission_id))
 assert(sent[5].kind == chat.cancel_requested.kind)
 local function complete(id, session, historical)
   deliver(entry(loop.request_completed {
