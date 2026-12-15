@@ -52,6 +52,7 @@ type Consumed = BTreeSet<(String, String)>;
 
 #[derive(Clone, Default)]
 struct World {
+    open_error: Option<String>,
     calls: Rc<RefCell<Vec<String>>>,
     behaviors: Rc<RefCell<HashMap<String, Behavior>>>,
     bindings: Rc<RefCell<Value>>,
@@ -235,6 +236,9 @@ impl WorkRuns for FakeRuns {
     type Run = FakeWork;
 
     fn open(&mut self, meta: &RunMeta, services: RunServices) -> Result<FakeWork, String> {
+        if let Some(error) = self.0.open_error.take() {
+            return Err(error);
+        }
         Ok(FakeWork {
             world: self.0.clone(),
             state: FakeState {
@@ -1501,4 +1505,75 @@ fn external_interrupt_leaves_work_open_but_retirement_revokes_it() {
     let mut late = external_answer();
     late.insert("run_id".into(), json!("other"));
     assert!(h.kernel.external_done(&late).unwrap().is_none());
+}
+
+#[test]
+fn external_retirement_covers_every_instance_once_on_each_run_exit() {
+    for reason in [
+        Some(TeardownReason::RunComplete),
+        Some(TeardownReason::RunFailed),
+        Some(TeardownReason::Killed),
+        None,
+    ] {
+        let mut h = external_harness();
+        let mut graph = program();
+        graph["actors"]
+            .as_array_mut()
+            .unwrap()
+            .push(actor("idle", "worker"));
+        graph["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"path":["idle"],"members":["idle"]}));
+        let events = h.launch("r", "s", &graph);
+        assert_eq!(by_kind(&events, "test.work").len(), 1);
+        match reason {
+            Some(TeardownReason::RunComplete) => {
+                h.kernel.external_done(&external_answer()).unwrap();
+                assert!(h.kernel.take_run_complete("r").is_some());
+            }
+            Some(TeardownReason::RunFailed) => {
+                assert!(h.kernel.fail_output("r"));
+            }
+            Some(TeardownReason::Killed) => {}
+            None => assert_eq!(h.begin("replacement", "next").reaped, ["r"]),
+        }
+        if let Some(reason) = reason {
+            assert!(h.kernel.end_run("r", reason));
+        }
+        assert!(!h.kernel.end_run("r", TeardownReason::Killed));
+        assert!(h
+            .kernel
+            .external_done(&external_answer())
+            .unwrap()
+            .is_none());
+        let events = h.drain();
+        let cancels = by_kind(&events, "graph.node.cancel");
+        assert_eq!(cancels.len(), 2);
+        for id in ["agent", "idle"] {
+            let retired = json!({"kind":"graph.node.cancel","reason":"retired",
+                "run_id":"r","node_id":id});
+            assert!(cancels.contains(&&retired));
+            let position = events.iter().position(|e| e == &retired).unwrap();
+            assert!(events[position + 1..]
+                .iter()
+                .any(|e| e["kind"] == "mag.actor_killed" && e["id"] == id));
+        }
+    }
+}
+
+#[test]
+fn external_retirement_waits_for_a_successful_session_change() {
+    let mut h = external_harness();
+    h.launch("r", "s", &program());
+    h.kernel.hosts.0.open_error = Some("cannot open work host".into());
+    assert!(!h.begin("replacement", "next").ok);
+    assert!(h.drain().is_empty());
+    assert_eq!(h.kernel.run_ids(), ["r"]);
+    assert_eq!(h.begin("replacement", "next").reaped, ["r"]);
+    let events = h.drain();
+    assert_eq!(
+        by_kind(&events, "graph.node.cancel"),
+        [&json!({"kind":"graph.node.cancel","reason":"retired","run_id":"r","node_id":"agent"})]
+    );
 }

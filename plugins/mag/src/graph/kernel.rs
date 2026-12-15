@@ -350,13 +350,14 @@ where
             .filter(|(_, context)| context.meta.session_id != meta.session_id)
             .map(|(run_id, _)| run_id.clone())
             .collect();
-        for run_id in &stale {
-            self.reap_run(run_id, "reaped");
-        }
+        // A refused begin returns no reaped ids, so it must leave incumbents live.
         let context = match self.open_context(meta) {
             Ok(context) => context,
             Err(error) => return refuse(error),
         };
+        for run_id in &stale {
+            self.reap_run(run_id, "reaped");
+        }
         let mut started = Map::new();
         started.insert("kind".into(), json!("mag.run_started"));
         for (key, value) in [
