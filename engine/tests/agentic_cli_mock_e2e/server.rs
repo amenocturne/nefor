@@ -162,8 +162,16 @@ fn server_socket_starts_with_projection_then_live_turn() {
     assert_eq!(snapshot["type"], "projection");
     assert!(snapshot["state"].to_string().contains("hello"));
     writeln!(socket, "{}", json!({"type":"prompt","text":"hello"})).unwrap();
-    let next = turn(&mut feed);
+    // Both streams carry the display; leaving stdout unread can fill the pipe.
+    let (next, printed) = std::thread::scope(|scope| {
+        let printed = scope.spawn(|| turn(&mut output));
+        (turn(&mut feed), printed.join().unwrap())
+    });
     assert_ne!(next["request_id"], first["request_id"]);
-    assert_eq!(turn(&mut output), next);
-    stop(&mut child, socket, &mut output);
+    assert_eq!(printed, next);
+    deadline::waiting_for("socket shutdown");
+    std::thread::scope(|scope| {
+        scope.spawn(|| std::io::copy(&mut feed, &mut std::io::sink()).unwrap());
+        stop(&mut child, socket, &mut output);
+    });
 }
