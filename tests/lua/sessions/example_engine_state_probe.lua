@@ -7,9 +7,9 @@ local continuing = mode == 'continue' or mode == 'compact-continue' or mode == '
 local editing = mode == 'rewind-edit'
 local rewind = mode == 'rewind' or editing
 local edited = editing or mode:match('^edited%-') ~= nil
-local edit_id = 'fixture.edited-sibling'
+local edit_id
 local edit_settled = false
-local seed_id, tail_id = 'fixture.compact.seed', 'fixture.compact.tail'
+local seed_id, tail_id
 local tail_settled = false
 local compaction_sequence, accepted_id
 local actor = require('core.actor')
@@ -30,7 +30,7 @@ local registrations, effects, lead_hosts = {}, {}, {}
 local native_work = {}
 local provider_at_probe = {}
 local resume_ready, lead_ready, probe_sent = false, false, false
-local opening, opened, ready, expected_opening
+local opening, opened, expected_opening
 local effects_at_submission, native_work_at_submission
 local finish_observation
 local context_request_id, manager_reply, rewind_sequence
@@ -178,6 +178,10 @@ local function inspect(path)
   assert(f:close())
 end
 
+local function signal(name)
+  assert(assert(io.open(name, 'w')):close())
+end
+
 finish_observation = function()
   if rewind and rewind_sequence then
     if editing and edit_settled then
@@ -185,7 +189,7 @@ finish_observation = function()
     else
       inspect('actor-after-rewind.json')
       if editing then
-        emit('cli', nil, chat.submitted { submission_id = edit_id, text = assert(os.getenv('NEFOR_TEST_EDIT_PROMPT')) })
+        signal('probe-prompt')
         return
       end
     end
@@ -211,47 +215,7 @@ finish_observation = function()
     })
     return
   end
-  if continuing then
-    ready = true
-    emit('fixture', nil, { kind = 'fixture.owners_observed' })
-    return
-  end
-  nefor.engine.exit(0)
-end
-
-if compact_live then
-  -- The normal CLI exits after its answer. Keep its readiness gate but leave
-  -- the process open for a real manual compaction and correlated flush.
-  require('libs.cli').start = function(opts)
-    local live_session_id
-    nefor.bus.on_event(sessions.session_start.kind, function(entry, before_attachment)
-      local incoming = not before_attachment and event.decode(entry)
-      if not incoming or frames.bus_control(entry, incoming.decoded) ~= sessions.session_start.kind then return end
-      local body = incoming.body
-      if not body.from_resume and type(body.session_id) == 'string' then
-        live_session_id = body.session_id
-      end
-    end)
-    local readiness = opts.readiness
-    readiness.is_ready = function() return live_session_id ~= nil and opts.is_ready() end
-    readiness.on_ready = function()
-      emit('cli', nil, chat.submitted { text = opts.prompt, submission_id = seed_id })
-    end
-    readiness.on_error = function(message)
-      io.stderr:write(tostring(message) .. "\n"); nefor.engine.exit(1)
-    end
-    require('libs.startup-readiness').wait(readiness)
-    return seed_id
-  end
-elseif continuing then
-  -- Delay the real CLI until the passive observation is complete.
-  local cli = require('libs.cli')
-  local start_cli = cli.start
-  cli.start = function(opts)
-    local is_ready = opts.is_ready
-    opts.is_ready = function() return ready == true and is_ready() end
-    return start_cli(opts)
-  end
+  signal(continuing and 'probe-prompt' or 'probe-stop')
 end
 
 local function probe_when_ready()
@@ -290,7 +254,7 @@ nefor.bus.on_event('*', function(row)
   elseif rewind and b.kind == sessions.flush_done.kind and b.request_id == 'fixture.rewind.flush'
       and decoded.decoded.from == 'sessions' and b.producer_id == actors.sessions.producer_id()
       and b.session_id == opening.session_id then
-    io.stderr:write(tostring(b.error and b.error.message or 'fixture rewind flushed') .. "\n"); nefor.engine.exit(b.error and 1 or 0)
+    assert(not b.error, nefor.json.encode(b)); signal('probe-stop')
   end
   if b.kind == tool_protocol.registered.kind and decoded.decoded.from == 'tool-gate' then
     registrations = {}
@@ -299,7 +263,11 @@ nefor.bus.on_event('*', function(row)
     lead_ready = true
   elseif b.kind == loop_protocol.ready.kind and decoded.decoded.from == 'engine' then
     resume_ready = b.session_id
-  elseif b.kind == chat.submitted.kind and decoded.decoded.from == 'cli' then
+  elseif b.kind == chat.submitted.kind and decoded.decoded.from == 'nefor-tui' then
+    if editing then edit_id = assert(b.submission_id) end
+    if compact_live then
+      if not seed_id then seed_id = assert(b.submission_id) else tail_id = assert(b.submission_id) end
+    end
     submitted = submitted + 1
     if submitted == 1 then
       effects_at_submission = copy(effects)
@@ -328,13 +296,11 @@ nefor.bus.on_event('*', function(row)
     elseif fact and fact.kind == 'context_compaction_completed' then
       assert(accepted_id and fact.request_id == accepted_id)
       compaction_sequence = assert(fact.sequence)
-      nefor.engine.defer(function()
-        emit('cli', nil, chat.submitted { text = assert(os.getenv('NEFOR_TEST_COMPACTION_TAIL')), submission_id = tail_id })
-      end)
-    elseif b.kind == loop_protocol.request_completed.kind and b.request_id == seed_id then
+      signal('probe-prompt')
+    elseif b.kind == loop_protocol.request_completed.kind and seed_id and b.request_id == seed_id then
       assert(b.status == 'success' and b.answer == 'mock answer', nefor.json.encode(b))
       emit('fixture', nil, chat.compaction_requested { trigger = 'manual' })
-    elseif b.kind == loop_protocol.request_completed.kind and b.request_id == tail_id then
+    elseif b.kind == loop_protocol.request_completed.kind and tail_id and b.request_id == tail_id then
       assert(b.status == 'success' and compaction_sequence, nefor.json.encode(b))
       tail_settled = true
     elseif b.kind == chat.compaction_failed.kind then
@@ -342,7 +308,7 @@ nefor.bus.on_event('*', function(row)
     elseif b.kind == sessions.flush_done.kind and b.request_id == 'fixture.compact.flush'
         and sender == 'sessions' and b.producer_id == actors.sessions.producer_id()
         and b.session_id == actors.sessions.current_id() then
-      io.stderr:write(tostring(b.error and b.error.message or 'checkpoint flushed') .. "\n"); nefor.engine.exit(b.error and 1 or 0)
+      assert(not b.error, nefor.json.encode(b)); signal('probe-stop')
     end
   end
   if b.kind == loop_protocol.request_completed.kind then
@@ -352,7 +318,7 @@ nefor.bus.on_event('*', function(row)
       nefor.engine.defer(function() query_context('fixture.edited-context') end)
     end
     if mode == 'live' then inspect() end
-    if continuing then inspect('actor-after-turn.json') end
+    if continuing then inspect('actor-after-turn.json'); signal('probe-stop') end
   end
   probe_when_ready()
 end)

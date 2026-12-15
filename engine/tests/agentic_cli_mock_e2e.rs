@@ -6919,21 +6919,16 @@ fn example_explicit_caller_roots_select_writes_without_expanding_containment() {
     )
     .unwrap();
     stage_containment_driver(&dir, None);
-    let output = run_with_env(
+    let output = run_probe(
         &dir,
-        &[
-            "exec",
-            "--one-shot",
-            "--permission-mode",
-            "auto",
-            "explicit caller roots",
-        ],
+        &["exec", "--permission-mode", "auto"],
         &[
             ("PWD", outside.to_str().unwrap()),
             ("NEFOR_CALLER_A", a.to_str().unwrap()),
             ("NEFOR_CALLER_B", b.to_str().unwrap()),
             ("NEFOR_CALLER_OUTSIDE", outside.to_str().unwrap()),
         ],
+        None,
     );
     let trace = std::fs::read_to_string(dir.join("containment-trace.jsonl")).unwrap_or_default();
     assert!(output.status.success(), "{trace}\n{output:?}");
@@ -6973,6 +6968,48 @@ fn example_explicit_caller_roots_select_writes_without_expanding_containment() {
         feedback.contains("cwd must be an absolute directory path"),
         "{feedback}"
     );
+}
+
+// These probes finish at a bus observation, not at a wrapper turn boundary.
+fn run_probe(dir: &Path, args: &[&str], env: &[(&str, &str)], mut prompt: Option<&str>) -> Output {
+    use std::io::Write;
+    let mut child = example_command(dir, args, env)
+        .stdin(Stdio::piped())
+        .stderr(fs::File::create(dir.join("probe.stderr")).unwrap())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let limit = Instant::now() + Duration::from_secs(45);
+    deadline::waiting_for(format!("probe observation in {}", dir.display()));
+    loop {
+        if child.try_wait().unwrap().is_some() || Instant::now() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "probe did not finish in {}: {}",
+                dir.display(),
+                fs::read_to_string(dir.join("probe.stderr")).unwrap()
+            );
+        }
+        if dir.join("probe-stop").exists() {
+            assert!(prompt.is_none());
+            writeln!(input, "{}", serde_json::json!({"type":"stop"})).unwrap();
+            break;
+        }
+        if prompt.is_some() && dir.join("probe-prompt").exists() {
+            writeln!(
+                input,
+                "{}",
+                serde_json::json!({"type":"prompt","text":prompt.take().unwrap()})
+            )
+            .unwrap();
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(input);
+    let mut out = child.wait_with_output().unwrap();
+    out.stderr = fs::read(dir.join("probe.stderr")).unwrap();
+    out
 }
 
 fn stage_actor_probe(dir: &Path, phase: &str) {
@@ -7085,14 +7122,14 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
         let log = dir.join(relative_log);
         fs::create_dir_all(log.parent().unwrap()).unwrap();
         fs::write(&log, bytes).unwrap();
-        let output = run_with_env(
+        let output = run_probe(
             &dir,
-            &["exec", "--one-shot", "resume", id, prompt],
+            &["exec", "resume", id],
             &[
                 ("NEFOR_TEST_FILE_ONLY_PHASE", phase),
                 ("NEFOR_DEFAULT_MODEL", "resumed-boot-model"),
-                ("NEFOR_TEST_EDIT_PROMPT", EDIT),
             ],
+            matches!(phase, "continue" | "edited-continue" | "rewind-edit").then_some(prompt),
         );
         (dir, output)
     }
@@ -7509,24 +7546,24 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
     const CONTINUED: &str = "First explicit input after the compacted reopen";
     fn observe(dir: &Path, phase: &str, resume: Option<&str>) -> Value {
         stage_actor_probe(dir, phase);
-        let prompt = if phase == "compact-continue" {
-            CONTINUED
-        } else {
-            PROMPT
-        };
-        let mut args = vec!["exec", "--one-shot"];
+        let mut args = vec!["exec"];
         if let Some(id) = resume {
             args.extend(["resume", id]);
+        } else {
+            args.push(PROMPT);
         }
-        args.push(prompt);
-        let out = run_with_env(
+        let out = run_probe(
             dir,
             &args,
             &[
                 ("NEFOR_TEST_FILE_ONLY_PHASE", phase),
-                ("NEFOR_TEST_COMPACTION_TAIL", TAIL),
                 ("NEFOR_DEFAULT_MODEL", "gpt-test"),
             ],
+            match phase {
+                "compact-live" => Some(TAIL),
+                "compact-continue" => Some(CONTINUED),
+                _ => None,
+            },
         );
         assert!(out.status.success(), "{phase}: {out:?}");
         if phase == "compact-continue" {

@@ -43,7 +43,7 @@ return function(session, roots, gate, backend, trace_native_writes)
     elseif b.kind == 'chat.tool.permission_request' or b.kind == 'actor.handler_failed' then
       witness { kind = b.kind }
     elseif b.kind == 'containment.drained' then
-      nefor.engine.exit(0)
+      assert(assert(io.open('probe-stop', 'w')):close())
     end
   end)
 end
