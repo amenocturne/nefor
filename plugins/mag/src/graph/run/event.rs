@@ -9,6 +9,7 @@ use super::super::firing::Activation;
 use super::super::inventory::{ActorRecord, LogLevel};
 use super::super::topology::Topology;
 use super::super::value::{DiscardToken, Observation, TypedArrival};
+use super::super::work::Answer;
 use super::ResultArrival;
 
 /// One assembled activation on its way to a node: the input port that
@@ -39,6 +40,22 @@ pub(crate) trait WorkHost {
     /// Constructs the node instance at its first assembled activation. An
     /// error fails the run with reason `construct`.
     fn open(&mut self, record: &ActorRecord, answers: &mut Vec<Done>) -> Result<(), String>;
+
+    fn external_sent(&mut self, _body: &Map<String, Value>) {}
+
+    /// Only the host that knows the external protocol can admit private delivery data.
+    fn external_reply(
+        &mut self,
+        _id: &str,
+        _firing: &str,
+        _output: &Value,
+        metadata: &mut Option<Value>,
+    ) -> Result<Vec<Answer>, String> {
+        if metadata.is_some() {
+            return Err("unexpected external output metadata".into());
+        }
+        Ok(Vec::new())
+    }
 
     /// Hands one assembled activation to the node.
     fn fire(&mut self, id: &str, firing_id: &str, fire: &Fire, answers: &mut Vec<Done>);
@@ -299,6 +316,7 @@ pub(crate) type Clock = Box<dyn FnMut() -> i64>;
 /// The sinks routing is wired to. Each defaults to doing nothing, the clock
 /// to zero, and observation to accepting every output as non-terminal.
 pub(crate) struct RunHooks {
+    pub(crate) context: Map<String, Value>,
     pub(crate) send: Box<dyn Fn(Map<String, Value>)>,
     pub(crate) events: EventSink,
     pub(crate) log: LogSink,
@@ -311,6 +329,7 @@ pub(crate) struct RunHooks {
 impl Default for RunHooks {
     fn default() -> Self {
         Self {
+            context: Map::new(),
             send: Box::new(|_| {}),
             events: Box::new(|_| {}),
             log: Box::new(|_, _| {}),

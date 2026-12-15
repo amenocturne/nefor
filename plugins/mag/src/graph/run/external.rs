@@ -13,9 +13,20 @@ pub(super) fn send(
     params: Value,
     activation: Activate<'_>,
 ) {
+    let mut metadata = Vec::new();
     let input = match activation {
         Activate::Resume(message) => message.clone(),
         Activate::Fire(fire) => {
+            for message in &fire.activation.messages {
+                let mut carried = Map::new();
+                if let Some(messages) = message.message.get("messages") {
+                    carried.insert("messages".into(), messages.clone());
+                }
+                if let Some(control) = &message.arrival.control_metadata {
+                    carried.insert("control_metadata".into(), control.clone());
+                }
+                metadata.push(Value::Object(carried));
+            }
             let value = |m: &super::super::firing::ActivationMessage| {
                 m.arrival.payload_values().1.cloned().unwrap_or(Value::Null)
             };
@@ -31,6 +42,8 @@ pub(super) fn send(
         ("firing_id".into(), json!(firing)),
         ("params".into(), params),
         ("input".into(), input),
+        ("context".into(), Value::Object(hooks.context.clone())),
+        ("metadata".into(), Value::Array(metadata)),
     ]));
 }
 
@@ -44,7 +57,13 @@ pub(super) fn cancel(hooks: &RunHooks, id: &str, reason: &str) {
 
 fn output(body: &Map<String, Value>) -> Result<Output, &str> {
     // The run, node and firing have already matched. Only one result may follow.
-    if body.len() != 5 || body.get("kind").and_then(Value::as_str) != Some("graph.node.done") {
+    let metadata = body.get("metadata");
+    if metadata.is_some_and(|m| !m.is_object() || !body.contains_key("output")) {
+        return Err("expected metadata object alongside output");
+    }
+    if body.len() != 5 + usize::from(metadata.is_some())
+        || body.get("kind").and_then(Value::as_str) != Some("graph.node.done")
+    {
         return Err(
             "expected graph.node.done with run_id, node_id, firing_id and only output or error",
         );
@@ -56,7 +75,13 @@ fn output(body: &Map<String, Value>) -> Result<Output, &str> {
                 fields.get("wire").and_then(Value::as_str),
                 fields.get("value"),
             ) {
-                (Some(wire), Some(value)) => Ok(Output::new(json!({"kind":wire,"value":value}))),
+                (Some(wire), Some(value)) => {
+                    let mut message = json!({"kind":wire,"value":value});
+                    if let Some(metadata) = metadata {
+                        message["control_metadata"] = metadata.clone();
+                    }
+                    Ok(Output::new(message))
+                }
                 _ => Err("expected output with wire and value"),
             }
         }
@@ -114,14 +139,23 @@ impl<H: WorkHost> Run<'_, H> {
         routing.close_firing(id, firing);
         let result = output(body).map_err(str::to_owned).and_then(|output| {
             let wire = output.message.get("kind").and_then(Value::as_str);
-            let fields = routing.factory_output_fields(id, wire, &output.message)?;
-            Ok((output.message, fields))
+            let mut fields = routing.factory_output_fields(id, wire, &output.message)?;
+            let answers = routing.host.external_reply(
+                id,
+                firing,
+                &output.message,
+                &mut fields.control_metadata,
+            )?;
+            Ok((output.message, fields, answers))
         });
         match result {
-            Ok((message, fields)) => {
+            Ok((message, fields, answers)) => {
                 let tag = fields.protocol_wire.clone();
                 routing.route_output(&mut self.topology, id, &tag, message, Some(fields))?;
                 routing.apply_completion(&mut self.topology, id, Status::Ok)?;
+                for answer in answers {
+                    routing.on_done(&mut self.topology, &answer.node, answer.done)?;
+                }
             }
             Err(error) => routing.emit(RunEvent::RunFailed {
                 from: id.into(),
@@ -131,5 +165,98 @@ impl<H: WorkHost> Run<'_, H> {
             }),
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graph::firing::{Activation, ActivationMessage, InputKind};
+    use crate::graph::run::Fire;
+    use crate::graph::value::{ArrivalFields, TypedArrival};
+    use crate::graph::work::RunMeta;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[test]
+    fn context_and_ordered_metadata_are_separate_from_semantic_input() {
+        let meta = RunMeta {
+            scope: "test-scope".into(),
+            session_id: Some("s".into()),
+            conversation_id: Some("root".into()),
+            principal: Some("p".into()),
+            model_snapshot: Some(json!({"key":"snapshot"})),
+            ..RunMeta::default()
+        };
+        let sent = Rc::new(RefCell::new(Map::new()));
+        let sink = sent.clone();
+        let hooks = RunHooks {
+            send: Box::new(move |body| *sink.borrow_mut() = body),
+            context: meta.fire_context(),
+            ..RunHooks::default()
+        };
+        let slot = |payload: Value, control_metadata| ActivationMessage {
+            from: None,
+            tag: "in".into(),
+            message: payload.clone(),
+            arrival: TypedArrival::factory(ArrivalFields {
+                payload,
+                control_metadata,
+                ..ArrivalFields::default()
+            }),
+        };
+        let activation = Activation {
+            shape: InputKind::Product,
+            whole: false,
+            messages: vec![
+                slot(json!({"value":null}), None),
+                slot(
+                    json!({"value":"raw","semantic_value":1,"messages":[2],"path":"hidden"}),
+                    Some(json!({"ref":3})),
+                ),
+            ],
+        };
+        let fire = Fire {
+            port: "in".into(),
+            activation,
+        };
+        send(&hooks, "test", "n", "f", json!({}), Activate::Fire(fire));
+        let body = sent.borrow();
+        assert_eq!(body["input"], json!([null, 1]));
+        assert_eq!(
+            body["metadata"],
+            json!([{}, {"messages":[2],"control_metadata":{"ref":3}}])
+        );
+        assert_eq!(
+            body["context"],
+            json!({"scope":"test-scope","session_id":"s","conversation_id":"root","principal":"p",
+                "model_snapshot":{"key":"snapshot"}})
+        );
+    }
+
+    #[test]
+    fn done_metadata_cannot_replace_the_output_or_inject_semantic_fields() {
+        let mut body = json!({
+            "kind":"graph.node.done", "run_id":"r", "node_id":"n", "firing_id":"f",
+            "output":{"wire":"out", "value":null},
+            "metadata":{"semantic_value":"other", "kind":"fake"}
+        });
+        let message = output(body.as_object().unwrap()).unwrap().message;
+        assert_eq!(
+            message,
+            json!({"kind":"out","value":null,"control_metadata":body["metadata"]})
+        );
+        body["extra"] = json!(true);
+        assert!(output(body.as_object().unwrap()).is_err());
+        body.as_object_mut().unwrap().remove("extra");
+        body["metadata"] = json!([]);
+        assert!(output(body.as_object().unwrap()).is_err());
+        body["metadata"] = json!({});
+        body.as_object_mut().unwrap().remove("output");
+        body["error"] = json!("failed");
+        assert_eq!(
+            output(body.as_object().unwrap()),
+            Err("expected metadata object alongside output")
+        );
     }
 }

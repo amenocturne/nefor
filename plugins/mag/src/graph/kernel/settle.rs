@@ -336,12 +336,17 @@ pub(crate) fn hooks<W: WorkRun + 'static>(
     scope: &str,
 ) -> RunHooks {
     let bus = services.clone();
+    let external = host.clone();
     let events = services.clone();
     let (observe_services, observe_host) = (services.clone(), host.clone());
     let (dropped_services, dropped_host) = (services.clone(), host.clone());
     let clock = services.outbox.clock.clone();
     RunHooks {
-        send: Box::new(move |body| bus.bus(body)),
+        context: Map::new(),
+        send: Box::new(move |body| {
+            external.borrow_mut().external_sent(&body);
+            bus.bus(body);
+        }),
         events: Box::new(move |event| {
             if let Value::Object(body) = event.to_json() {
                 events.observe(body);

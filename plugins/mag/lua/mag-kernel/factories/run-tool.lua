@@ -207,9 +207,21 @@ function M.construct(id, params, emit, deps)
   end
 
   -- Fan a ToolCalls batch out to parallel capability.invokes; defer completion.
-  local function handle_calls(message, input_tag, firing_id, metadata)
+  -- Stock ToolCalls carry arrival.control_metadata alongside the typed value:
+  --   cancel_group, tool_batch_context = { conversation_id, turn_id, provider,
+  --     model, request_local_tools }, tool_result_refs = [{ index,
+  --     conversation_id, tool_call_id }, ...] (one-based pending call order).
+  -- The graph supplies the producing node; a shared executor must not cache it.
+  local function handle_calls(input, firing_id)
+    local message, input_tag = input.message.value, input.tag
+    local metadata = input.arrival and input.arrival.control_metadata
     local calls = message.calls
     local context = metadata and metadata.tool_batch_context
+    if deps.external_peer and (input.from ~= deps.external_peer or not context
+        or type(context.conversation_id) ~= "string" or context.conversation_id == "") then
+      return { status = "failed", failure = kinds.Failed,
+        value = { kind = "missing_conversation_peer", actor = id, peer = deps.external_peer } }
+    end
     local local_tools = input_tag == PROVIDER_CALLS and message.request_local_tools
     local conversation_id, batch_provider, batch_model = nil, provider, model
     if context then
@@ -255,6 +267,7 @@ function M.construct(id, params, emit, deps)
           cancel_group = metadata and metadata.cancel_group,
           capability = call_name,
           deferred_input = deferred_input,
+          model_actor_id = context and input.from,
           conversation_id = conversation_id,
           turn_id = context and context.turn_id,
           provider = batch_provider,
@@ -290,9 +303,7 @@ function M.construct(id, params, emit, deps)
     if activation.kind == "reply" then
       return handle_reply(activation)
     end
-    local input = activation.messages[1]
-    return handle_calls(input.message.value, input.tag, activation.firing_id,
-      input.arrival and input.arrival.control_metadata)
+    return handle_calls(activation.messages[1], activation.firing_id)
   end
 
   -- Routing cancels in-flight tool requests before this handler drops batches.

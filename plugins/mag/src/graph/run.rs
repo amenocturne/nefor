@@ -535,6 +535,17 @@ impl<H: WorkHost> Routing<'_, H> {
                 }
             }
         };
+        // External reply metadata belongs to the delivery, not the public arrival or result.
+        let mut fields = fields;
+        let private = if self
+            .inventory
+            .get(sender_id)
+            .is_some_and(|actor| self.registry.send(&actor.factory).is_some())
+        {
+            fields.control_metadata.take()
+        } else {
+            None
+        };
         let (mut source, observed) = output_arrival(&mut self.arrival_seq, fields);
         let observed_outcome = {
             let RunHooks {
@@ -557,6 +568,9 @@ impl<H: WorkHost> Routing<'_, H> {
             return Ok(());
         }
         publish(&mut self.published, &mut self.hooks.events, &source);
+        if let Some(metadata) = private {
+            source.control_metadata = Some(metadata);
+        }
         topology.route(self, sender_id, tag, source)
     }
 

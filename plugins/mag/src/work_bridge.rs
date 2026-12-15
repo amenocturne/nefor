@@ -266,6 +266,74 @@ impl WorkHost for LuaWorkRun {
         }
     }
 
+    fn external_sent(&mut self, body: &Map<String, Value>) {
+        let Some(id) = body.get("node_id").and_then(Value::as_str) else {
+            return;
+        };
+        match body.get("kind").and_then(Value::as_str) {
+            Some("mag.model_turn") => {
+                let input = &body["input"];
+                let kind = input["constructor"].as_str();
+                let value = &input["value"];
+                let reason = match kind {
+                    Some("Cancel") => value.as_str(),
+                    Some("StopTurn") => value["reason"].as_str(),
+                    _ => None,
+                };
+                self.settle(self.call::<()>(
+                    "model_fire",
+                    (
+                        id,
+                        body["firing_id"].as_str(),
+                        kind,
+                        value["turn_id"].as_str(),
+                        reason,
+                    ),
+                ));
+            }
+            Some("graph.node.cancel") if body["reason"] == "retired" => {
+                self.settle(self.call::<()>("model_retire", id));
+            }
+            _ => {}
+        }
+    }
+
+    fn external_reply(
+        &mut self,
+        id: &str,
+        firing: &str,
+        output: &Value,
+        metadata: &mut Option<Value>,
+    ) -> Result<Vec<Answer>, String> {
+        let wire = output["kind"].as_str();
+        let kind = output["value"]["constructor"].as_str();
+        let (group, error) = self
+            .call::<(Option<String>, Option<String>)>(
+                "external_reply",
+                (
+                    id,
+                    firing,
+                    wire,
+                    kind,
+                    metadata
+                        .as_ref()
+                        .map(|data| self.lua.to_value(data))
+                        .transpose()
+                        .map_err(|e| e.to_string())?,
+                ),
+            )
+            .map_err(|e| e.to_string())?;
+        if let Some(error) = error {
+            return Err(error);
+        }
+        if let (Some(data), Some(group)) = (metadata.as_mut(), group) {
+            data["cancel_group"] = Value::String(group);
+        } else {
+            *metadata = None;
+        }
+        Ok(self.take_answers())
+    }
+
     fn fire(&mut self, id: &str, firing_id: &str, fire: &Fire, answers: &mut Vec<Done>) {
         let fired = activation_table(&self.lua, firing_id, fire)
             .map_err(MagError::from)

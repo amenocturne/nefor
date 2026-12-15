@@ -43,7 +43,6 @@ end
 
 local function has_model_context(factory)
   return factory == "nefor.factory.llm" or factory == "llm"
-      or factory == "nefor.factory.model-turn" or factory == "model-turn"
       or factory == "nefor.factory.structured-output" or factory == "structured-output"
       or factory == "nefor.factory.structured-turn" or factory == "structured-turn"
       or factory == "nefor.factory.structured-prompt" or factory == "structured-prompt"
@@ -159,6 +158,7 @@ function M.new(meta, view)
     }
     if type(request) == "table" then
       provenance.turn_id = request.turn_id
+      if request.model_actor_id then provenance.model_actor_id = request.model_actor_id end
       if type(request.conversation_id) == "string" and request.conversation_id ~= "" then
         provenance.conversation_id = request.conversation_id
       end
@@ -219,7 +219,9 @@ function M.new(meta, view)
     actor_params.conversation_peer = nil
     local peer_conversation_id = conversation_peer
       and run.actor_conversations[conversation_peer] or nil
-    if conversation_peer and peer_conversation_id == nil then
+    local is_executor = record.factory == "run-tool" or record.factory == "nefor.factory.run-tool"
+    -- An external peer supplies its conversation on the firing, not at open.
+    if not is_executor and conversation_peer and peer_conversation_id == nil then
       return nil, "conversation peer " .. string.format("%q", conversation_peer)
         .. " must be constructed before " .. string.format("%q", record.id)
     end
@@ -231,8 +233,7 @@ function M.new(meta, view)
     run.conversation_peers[record.id] = conversation_peer
     local is_root_conversation = actor_conversation_id == run.conversation_id
     -- Tool dispatch shares model identity, but only provider actors consume policy.
-    if has_model_context(record.factory) and record.factory ~= "nefor.factory.run-tool"
-        and record.factory ~= "run-tool" then
+    if has_model_context(record.factory) and not is_executor then
       local raw_policy = actor_params.compaction_policy
       if is_root_conversation and run.model_snapshot ~= nil then
         raw_policy = run.model_snapshot.compaction_policy
@@ -288,7 +289,8 @@ function M.new(meta, view)
       view.observe(event)
       return true
     end
-    if record.factory == "run-tool" or record.factory == "nefor.factory.run-tool" then
+    if is_executor then
+      if not peer_conversation_id then deps.external_peer = conversation_peer end
       deps.unused_tool_handle = function()
         local wires = consumed[record.id]
         return not (wires and wires["generic-tool.ToolHandle"])

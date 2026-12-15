@@ -1410,7 +1410,8 @@ fn external_work_accepts_only_the_open_firing_once() {
     assert_eq!(
         by_kind(&events, "test.work"),
         [
-            &json!({"kind":"test.work","run_id":"r","node_id":"agent","firing_id":"firing:1","input":"go","params":{}})
+            &json!({"kind":"test.work","run_id":"r","node_id":"agent","firing_id":"firing:1","input":"go","params":{},
+                "context":{"session_id":"s","scope":by_kind(&events, "mag.run_started")[0]["scope"]},"metadata":[{}]})
         ]
     );
     let mut reply = external_answer();
@@ -1424,6 +1425,20 @@ fn external_work_accepts_only_the_open_firing_once() {
     assert_eq!(h.kernel.external_done(&reply).unwrap(), None);
     assert!(h.kernel.take_run_complete("r").is_some());
     assert_eq!(by_kind(&h.drain(), "mag.run_complete").len(), 1);
+}
+
+#[test]
+fn external_output_cannot_issue_a_control_through_metadata() {
+    let mut h = external_harness();
+    h.launch("r", "s", &program());
+    let mut reply = external_answer();
+    reply.insert(
+        "metadata".into(),
+        json!({"cancel_group":"other", "interruption":"stop"}),
+    );
+    assert!(h.kernel.external_done(&reply).unwrap().is_some());
+    assert!(h.kernel.take_run_failed("r").is_some());
+    assert!(by_kind(&h.drain(), "mag.arrival").is_empty());
 }
 
 #[test]

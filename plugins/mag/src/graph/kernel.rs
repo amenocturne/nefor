@@ -47,6 +47,18 @@ use settle::{settle_quiescent, settle_result, synthetic};
 pub(crate) struct HostCell<W>(Rc<RefCell<W>>);
 
 impl<W: WorkRun> WorkHost for HostCell<W> {
+    fn external_reply(
+        &mut self,
+        id: &str,
+        firing: &str,
+        output: &Value,
+        metadata: &mut Option<Value>,
+    ) -> Result<Vec<Answer>, String> {
+        self.0
+            .borrow_mut()
+            .external_reply(id, firing, output, metadata)
+    }
+
     fn open(&mut self, record: &ActorRecord, answers: &mut Vec<Done>) -> Result<(), String> {
         self.0.borrow_mut().open(record, answers)
     }
@@ -302,7 +314,8 @@ where
             outbox: self.outbox.clone(),
         };
         let host = Rc::new(RefCell::new(self.hosts.open(&meta, services.clone())?));
-        let hooks = settle::hooks(&services, &host, &meta.scope);
+        let mut hooks = settle::hooks(&services, &host, &meta.scope);
+        hooks.context = meta.fire_context();
         Ok(RunContext {
             run: Run::new(
                 Inventory::new(Some(self.registry)),
