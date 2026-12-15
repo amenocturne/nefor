@@ -60,10 +60,13 @@ local deliver = nefor.engine.deliver
 nefor.engine.deliver = function(peer, payload)
   local env = nefor.json.decode(payload)
   local kind = type(env.body) == 'table' and env.body.kind
-  -- Instruction discovery looks up the Git root through Actions at every
-  -- opening; that is not an effect of the history being reopened.
-  local root_lookup = type(env.body) == 'table' and env.body.capability == 'git_worktree_root'
-  if type(kind) == 'string' and not root_lookup and (kind:match('%.completion%.request$') or kind:match('%.compact%.request$') or kind:match('%.chat%.compact$')
+  -- git-worktree takes its own request lines. Instruction discovery looks up
+  -- the Git root at every opening; that is not an effect of the history
+  -- being reopened.
+  if peer == 'git-worktree' and env.operation ~= 'git_worktree_root' then
+    native_work[peer] = (native_work[peer] or 0) + 1
+  end
+  if type(kind) == 'string' and (kind:match('%.completion%.request$') or kind:match('%.compact%.request$') or kind:match('%.chat%.compact$')
       or kind == tool_protocol.capability_invoke.kind or tool_protocol.has_addressed_kind(kind, tool_protocol.capability_invoke)
       or tool_protocol.has_addressed_kind(kind, tool_protocol.invoke) or kind == tool_protocol.invoke.kind) then
     native_work[kind] = (native_work[kind] or 0) + 1

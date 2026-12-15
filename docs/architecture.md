@@ -175,7 +175,7 @@ not. Nothing executes before the decision. Three owners take part:
   configuration chooses what one of Nefor's tools means for a `Default`
   caller, it passes that choice where it builds the tool: `decide_write` to
   `basic_actor_spec`, `decide_create` and `decide_open` to
-  `git_worktree_actor_spec`.
+  `libs.git-worktree`'s `review`.
 - **The gate decides** (`plugins/tool-gate/src/policy.rs`). A call must state
   its `approval_policy`. The gate asks the tool's source with
   `<source>.tool.prepare`; the source validates the arguments, runs `prepare`,
@@ -316,6 +316,7 @@ that tree. See [distribution tooling](source-install.md).
 Lua owns behavior that is composition-specific or bus-aware:
 
 - NCP handshake and default routing (`lua/core/ncp.lua`).
+- Talking to plugins that speak their own protocol. Such a plugin is a plain program that knows nothing about nefor; inside this repository the convention is one JSON object per line, with `{"ready":true}` once it can take work. Its owning actor translates between the bus and the plugin and decides when to announce it on the bus (`lua/libs/json-lines-plugin`; git-worktree is the first such plugin, through `libs.compositors.tools.git_worktree_actor_spec`).
 - Actor spawning and dispatch wiring (`examples/nefor-agent/init.lua`, `lua/core/actor.lua`).
 - Session root selection, persistence, replacement, resume, and replay (`examples/nefor-agent/init.lua`, `lua/libs/sessions`). Rust remains session-blind; the example agent defaults the root to `$NEFOR_DATA_DIR/sessions` and permits `NEFOR_SESSIONS_DIR` to replace it.
 - Command classification and whole-workflow assessment (`lua/libs/tool-validator`, `lua/libs/lead-workflow`); see [Tool approval](#tool-approval) for who decides what.
@@ -328,7 +329,7 @@ Lua owns behavior that is composition-specific or bus-aware:
 - The basic file tools declare their required permission and a decision function in one record. Their source sends the same `action.request` contract that MAG nodes use. One Lua actions actor validates and correlates all native dispatch to the separate basic-tools and git-worktree processes. Cancelling a file or Git action detaches the caller, not the native operation; process cancellation reaches the backend. Late replies to detached work are ignored. Action messages are live transport, not session history. Startup waits for both native backend hellos, not workflow tool names. Worktree nodes still require an explicit repository, path, and branch, and callers supply each command's cwd.
 
   - Action request and cancel IDs are scoped to the envelope sender. An outstanding request cannot be replaced. The caller can reuse its ID after settlement or cancellation, but each native invocation uses a fresh private ID. Routed tools also use fresh action IDs so queued replies cannot cross tool-call generations.
-  - Raw action subscribers fold replay delimiters at their own log positions and skip commands from before attachment. NCP catch-up delivers only gate discovery to the native adapters. Backend goodbye or engine-reported transport failure, delivery loss, or process exit closes that backend to further actions and fails its waiters without claiming rollback.
+  - Raw action subscribers fold replay delimiters at their own log positions and skip commands from before attachment. NCP catch-up delivers only gate discovery to the native adapters. Backend goodbye (basic-tools) or engine-reported transport failure, delivery loss, or process exit closes that backend to further actions and fails its waiters without claiming rollback.
 - Repository instruction discovery and ordinary skill loading (`lua/libs/instruction-files`, `lua/libs/read-only-tools`). Discovery reports AGENTS.md/CLAUDE.md paths; `read_file` loads their contents. Configurations select skill loaders and custom read tools explicitly. Directory/search commands and Python analysis use the configured process capabilities; internal filesystem primitives remain independent of the callable tool catalog.
 - Process lifecycle and shutdown policy. A process's final stdout reaches Lua before its exit, which arrives at `on_process_observation`; composition decides what an exit means. The example config stops on an unexpected exit or a stop request (`runtime/shutdown.lua`): it cancels turns and runs, closes the graph host's stdin and then its dependencies', waits for their exits, seals the journal with `sessions.finish_after_flush`, and calls `nefor.engine.exit(code)`. Any timeout is the config's. The CLI exits 130 after the wrapper's interrupt; the TUI quits on a second Ctrl-C.
 

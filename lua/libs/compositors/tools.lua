@@ -18,6 +18,7 @@ local chat_emitter     = require("libs.chat-emitter")
 local mag_run_bindings = require("libs.mag-run-bindings")
 
 local instruction_files = require("libs.instruction-files")
+local json_lines_plugin = require("libs.json-lines-plugin")
 
 local settings = require("core.settings")
 local required_string = settings.required_string
@@ -634,13 +635,27 @@ function M.basic_actor_spec(options)
   }
 end
 
+-- git-worktree speaks JSON lines: `{ id, operation, args }` in, `{ id, output }`
+-- out. Actions sends it work; this actor carries the replies back to Actions
+-- and announces the plugin on the bus once it is ready.
 function M.git_worktree_actor_spec(options)
   local binary, err = required_string(options.binary, "tools.git_worktree_actor_spec binary")
   if err then return nil, err end
-  return { name = "git-worktree", command = { binary },
-    from_plugin = options.actions.bind_peer("git-worktree"),
-    to_plugin = function() end, to_plugin_readonly = true, receive_msg = function() end,
+  local name = "git-worktree"
+  local backend
+  local plugin = json_lines_plugin.new {
+    name = name, command = { binary },
+    on_ready = function()
+      if backend.ready() then envelope.emit_as(name, nil, { kind = name .. ".hello" }) end
+    end,
+    on_line = function(line) backend.result(line.id, { output = line.output }) end,
   }
+  backend = options.actions.attach_peer(name, {
+    invoke = function(id, operation, args)
+      return plugin.send { id = id, operation = operation, args = args }
+    end,
+  })
+  return plugin
 end
 
 return M

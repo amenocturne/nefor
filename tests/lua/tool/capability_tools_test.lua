@@ -72,8 +72,10 @@ local function invoke(spec, id, name, args)
   routed(spec, { kind = spec.name .. ".tool.invoke", id = id, name = name, args = args })
 end
 
+-- basic-tools receives NCP envelopes; git-worktree receives its own request lines.
 local function native_id()
-  return delivered[#delivered].envelope.body.id
+  local line = delivered[#delivered].envelope
+  return (line.body or line).id
 end
 
 -- Advertisements equal the previous Rust-owned advertisements.
@@ -121,9 +123,12 @@ local worktree = tools.git_worktree_actor_spec {
   binary = "/bin/git-worktree", actions = actions,
 }
 eq(table.concat(worktree.command, " "), "/bin/git-worktree", "git-worktree has no gate flag")
-local advertisements = #sent
-hello(worktree)
-eq(#sent, advertisements, "worktree backend does not advertise tools")
+eq(worktree.to_plugin, nil, "worktree backend reads no bus traffic, so it never advertises tools")
+
+-- git-worktree's replies arrive as its own JSON lines.
+local function worktree_reply(id, output)
+  worktree.from_plugin_lines({ json.encode({ id = id, output = output }) })
+end
 
 -- Deliver the mock bus in append order, with production handlers on both sides.
 local position = #sent
@@ -139,16 +144,19 @@ local function pump()
   end
   pumping = false
 end
-for _, spec in ipairs({ basic, worktree }) do
-  for _, key in ipairs({ "receive_msg", "from_plugin" }) do
+for _, case in ipairs({ { basic, "from_plugin" }, { worktree, "from_plugin_lines" } }) do
+  local spec = case[1]
+  for _, key in ipairs({ "receive_msg", case[2] }) do
     local handler = spec[key]
     spec[key] = function(...)
       handler(...)
       pump()
     end
   end
-  spec.from_plugin({ { body = { kind = spec.name .. ".hello" } } })
 end
+basic.from_plugin({ { body = { kind = "basic-tools.hello" } } })
+worktree.from_plugin_lines({ '{"ready":true}' })
+eq(last_sent("git-worktree.hello").kind, "git-worktree.hello", "ready worktree plugin is announced on the bus")
 
 -- Seeded (historical) invocations and pre-attachment invocations are inert.
 local before = #sent
@@ -300,9 +308,7 @@ do
   basic.from_plugin({ { body = { kind = "capability.result", id = first, output = "wrong peer" } } })
   eq(last_sent(action.result.kind, "shared"), nil, "unrelated backend cannot settle the action")
   cancel("unrelated", "shared")
-  worktree.from_plugin({ { body = { kind = "capability.result", id = first,
-    output = { ok = false, error = { kind = "invalid_branch" } },
-  } } })
+  worktree_reply(first, { ok = false, error = { kind = "invalid_branch" } })
   eq(last_sent(action.result.kind, "shared").caller, "first", "result identifies the caller")
   eq(last_sent(action.result.kind, "shared").output.error.kind, "invalid_branch", "typed Git error is preserved")
   cancel("second", "shared")
@@ -311,10 +317,10 @@ do
   assert(reused ~= first and reused ~= second)
   local count = #sent
   for _, late in ipairs({ first, second }) do
-    worktree.from_plugin({ { body = { kind = "capability.result", id = late, output = "late" } } })
+    worktree_reply(late, "late")
   end
   eq(#sent, count, "late replies cannot settle a reused id")
-  worktree.from_plugin({ { body = { kind = "capability.result", id = reused, output = "new" } } })
+  worktree_reply(reused, "new")
   eq(last_sent(action.result.kind, "shared").output, "new", "reuse after settlement works")
 
   local timeout = { present = true, milliseconds = 100 }
@@ -338,17 +344,19 @@ do
   end
 
   for _, operation in ipairs({
-    { basic, "write_file", { path = "fixture", new_string = "value" } },
-    { worktree, "git_worktree_open", { repository = "/r", path = "/p", branch = "b" } },
+    { function(id) basic.from_plugin({ { body = { kind = "capability.result", id = id, output = "late" } } }) end,
+      "write_file", { path = "fixture", new_string = "value" } },
+    { function(id) worktree_reply(id, "late") end,
+      "git_worktree_open", { repository = "/r", path = "/p", branch = "b" } },
   }) do
-    local spec = operation[1]
+    local late_reply = operation[1]
     local detach_before = #delivered
     direct(action.request { id = "detach", operation = operation[2], args = operation[3] })
     local id = native_id()
     direct(action.cancel { id = "detach" })
     eq(#delivered, detach_before + 1, "file/Git detachment never sends a native cancel")
     local detach_count = #sent
-    spec.from_plugin({ { body = { kind = "capability.result", id = id, output = "late" } } })
+    late_reply(id)
     eq(#sent, detach_count, "file/Git cancellation drops correlation at the actor")
     eq(last_sent(action.result.kind, "detach"), nil, "no action settlement for a detached result")
   end
@@ -413,10 +421,9 @@ eq(#sent, count, "a cancelled invocation's late result is dropped")
 -- git-worktree structured output passes through unchanged.
 direct(action.request { id = "git-open", operation = "git_worktree_open",
   args = { repository = "/r", path = "/p", branch = "b" } })
-eq(delivered[#delivered].envelope.body.kind, "git-worktree.capability.invoke", "worktree capability kind")
-worktree.from_plugin({ { type = "event", from = "git-worktree", body = {
-  kind = "capability.result", id = native_id(), output = { ok = false, error = { kind = "git-failed" } },
-} } })
+same(delivered[#delivered].envelope, { id = native_id(), operation = "git_worktree_open",
+  args = { repository = "/r", path = "/p", branch = "b" } })
+worktree_reply(native_id(), { ok = false, error = { kind = "git-failed" } })
 eq(last_sent(action.result.kind, "git-open").output.error.kind, "git-failed", "structured output preserved")
 
 -- What each tool says a call means under each approval policy. The gate asks

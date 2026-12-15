@@ -66,7 +66,7 @@ engine target *args:
 executor target *args:
     $test_guard cargo test -p nefor-lua-executor --features full-tests --test "$@"
 
-# Real gate/worktree admission checks require current runtime helpers.
+# Real gate admission checks require current runtime helpers.
 producer-admission: _build-headless
     "{{just_executable()}}" test engine producer_admission_process_test
 

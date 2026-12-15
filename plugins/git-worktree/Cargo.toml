@@ -5,22 +5,18 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "NCP capability provider for explicit Git worktree creation and reuse."
+description = "Create, open and locate Git worktrees over JSON lines."
 
 [[bin]]
 name = "git-worktree"
 path = "src/main.rs"
 
 [dependencies]
-nefor-protocol = { path = "../../crates/nefor-protocol" }
-nefor-plugin-sdk = { path = "../../crates/nefor-plugin-sdk" }
 tokio = { workspace = true }
 libc = "0.2"
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

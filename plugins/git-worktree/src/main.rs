@@ -5,155 +5,96 @@ use git_worktree_plugin::{
     CreateSpec, OpenSpec, RootSpec, WorktreeError, CREATE_CAPABILITY, OPEN_CAPABILITY,
     ROOT_CAPABILITY,
 };
-use nefor_plugin_sdk::{
-    await_ready_ok, checked_send, spawn_stdin_reader, spawn_stdout_writer, TransportError,
-};
-use nefor_protocol::{Body, Envelope, PluginOutgoing, SystemBody};
-use serde::Serialize;
-use serde_json::{json, Map, Value};
-use tokio::sync::mpsc;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::task::{JoinError, JoinSet};
 
-const PLUGIN_NAME: &str = "git-worktree";
-const PROTOCOL_VERSION: &str = "0.1";
-const CHANNEL_CAP: usize = 64;
-
-/// Stateless Git worktree capability provider. Model-facing tool definitions
-/// live in Lua (`lua/libs/git-worktree`).
+/// Create, open and locate Git worktrees. Reads one JSON request per line on
+/// stdin and writes one JSON result per line on stdout; see the README.
 #[derive(Debug, Parser)]
 #[command(name = "git-worktree", version, about)]
 struct Args {}
 
+#[derive(Deserialize)]
+struct Request {
+    id: String,
+    operation: String,
+    #[serde(default = "empty_args")]
+    args: Value,
+}
+
+fn empty_args() -> Value {
+    json!({})
+}
+
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
-
-    if let Err(error) = run(Args::parse()).await {
-        tracing::error!(%error, "git-worktree exited with error");
+    Args::parse();
+    if let Err(error) = run().await {
         eprintln!("git-worktree: {error}");
         std::process::exit(1);
     }
-    std::process::exit(0);
 }
 
-async fn run(_args: Args) -> Result<(), TransportError> {
-    let (out_tx, writer) = spawn_stdout_writer(CHANNEL_CAP);
-    let (in_tx, mut in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(CHANNEL_CAP);
-    let _reader = spawn_stdin_reader(in_tx);
-
-    send_ready(&out_tx).await?;
-    tokio::select! {
-        result = await_ready_ok(&mut in_rx) => result?,
-        _ = out_tx.closed() => return Err(TransportError::WriterClosed),
-    };
-    tracing::info!("ready");
-    send_event(&out_tx, hello_body()).await?;
-
-    let mut tasks = tokio::task::JoinSet::new();
+async fn run() -> std::io::Result<()> {
+    let mut stdout = tokio::io::stdout();
+    write_line(&mut stdout, &json!({ "ready": true })).await?;
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut tasks = JoinSet::new();
     let result = loop {
         tokio::select! {
-            _ = out_tx.closed() => break Err(TransportError::WriterClosed),
             completed = tasks.join_next(), if !tasks.is_empty() => {
-                if let Err(error) = task_result(match completed { Some(result) => result, None => unreachable!("nonempty task set") }) {
+                if let Err(error) = write_line(&mut stdout, &finished(completed)).await {
                     break Err(error);
                 }
             }
-            message = in_rx.recv() => match message {
-                Some(Ok(env)) => match env.body {
-                    Body::System(other) => tracing::warn!(?other, "unexpected system envelope"),
-                    Body::Event(body) if is_invoke(&body) => {
-                        tasks.spawn(invoke_task(out_tx.clone(), body));
+            line = lines.next_line() => match line {
+                Ok(Some(line)) if line.trim().is_empty() => (),
+                Ok(Some(line)) => match serde_json::from_str::<Request>(&line) {
+                    Ok(request) => {
+                        tasks.spawn_blocking(move || {
+                            json!({ "id": request.id, "output": invoke(&request.operation, request.args) })
+                        });
                     }
-                    Body::Event(_) => (),
+                    Err(error) => eprintln!("git-worktree: ignoring malformed request: {error}"),
                 },
-                Some(Err(TransportError::Parse(error))) => tracing::warn!(%error, "dropping malformed envelope"),
-                Some(Err(error)) => break Err(error),
-                None => break Ok(()),
+                Ok(None) => break Ok(()),
+                Err(error) => break Err(error),
             }
         }
     };
     // Kill the process groups of running Git commands so their blocking tasks
     // end now, then reap them. Effects already made are not rolled back.
     git_worktree_plugin::quit();
-    let mut result = result;
     while let Some(completed) = tasks.join_next().await {
-        if let Err(error) = task_result(completed) {
-            if result.is_ok() {
-                result = Err(error);
-            }
+        let line = finished(Some(completed));
+        if result.is_ok() {
+            write_line(&mut stdout, &line).await?;
         }
     }
-    result?;
-    send_event(
-        &out_tx,
-        object(json!({"kind": "git-worktree.goodbye", "reason": "stream closed"})),
-    )
-    .await?;
-    drop(out_tx);
-    if let Err(error) = writer.await {
-        std::panic::resume_unwind(error.into_panic());
-    }
-    Ok(())
+    result
 }
 
-fn task_result(
-    result: Result<Result<(), TransportError>, tokio::task::JoinError>,
-) -> Result<(), TransportError> {
-    match result {
-        Ok(result) => result,
-        Err(error) => std::panic::resume_unwind(error.into_panic()),
+/// A panicking operation is a bug: let it take the process down rather than
+/// answer as if it had finished.
+fn finished(completed: Option<Result<Value, JoinError>>) -> Value {
+    match completed {
+        Some(Ok(line)) => line,
+        Some(Err(error)) => std::panic::resume_unwind(error.into_panic()),
+        None => unreachable!("polled only while tasks are running"),
     }
 }
 
-fn is_invoke(body: &Map<String, Value>) -> bool {
-    body.get("kind").and_then(Value::as_str) == Some(&format!("{PLUGIN_NAME}.capability.invoke"))
+async fn write_line(stdout: &mut tokio::io::Stdout, value: &Value) -> std::io::Result<()> {
+    let mut line = value.to_string();
+    line.push('\n');
+    stdout.write_all(line.as_bytes()).await?;
+    stdout.flush().await
 }
 
-async fn invoke_task(
-    out_tx: mpsc::Sender<PluginOutgoing>,
-    body: Map<String, Value>,
-) -> Result<(), TransportError> {
-    let id = match body.get("id").and_then(Value::as_str) {
-        Some(id) => id.to_owned(),
-        None => return Ok(()),
-    };
-    let name = body
-        .get("capability")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let args = body.get("args").cloned().unwrap_or_else(|| json!({}));
-    let result = tokio::task::spawn_blocking(move || invoke(&name, args)).await;
-    let output = match result {
-        Ok(output) => output,
-        Err(error) => std::panic::resume_unwind(error.into_panic()),
-    };
-    send_result(&out_tx, &id, output).await
-}
-
-async fn send_result(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    id: &str,
-    output: Value,
-) -> Result<(), TransportError> {
-    match send_event(out_tx, result_body(id, output)).await {
-        Err(TransportError::FrameTooLarge { .. } | TransportError::InvalidFraming) => {
-            send_event(out_tx, object(json!({
-                "kind": "capability.result", "id": id,
-                "error": "output admission failed; Git effects may already exist and were not rolled back"
-            }))).await
-        }
-        result => result,
-    }
-}
-
-fn invoke(name: &str, args: Value) -> Value {
-    match name {
+fn invoke(operation: &str, args: Value) -> Value {
+    match operation {
         CREATE_CAPABILITY => match serde_json::from_value::<CreateSpec>(args) {
             Ok(spec) => match git_worktree_plugin::create(&spec) {
                 Ok(worktree) => success(worktree),
@@ -175,7 +116,7 @@ fn invoke(name: &str, args: Value) -> Value {
             },
             Err(error) => invalid_args("root", error),
         },
-        _ => invalid_args("invoke", format!("unknown capability {name}")),
+        _ => invalid_args("invoke", format!("unknown operation {operation}")),
     }
 }
 
@@ -193,38 +134,6 @@ fn invalid_args(operation: &'static str, error: impl std::fmt::Display) -> Value
         kind: "invalid-args",
         message: error.to_string(),
     })
-}
-
-fn hello_body() -> Map<String, Value> {
-    object(json!({
-        "kind": "git-worktree.hello",
-        "version": env!("CARGO_PKG_VERSION")
-    }))
-}
-
-fn result_body(id: &str, output: Value) -> Map<String, Value> {
-    object(json!({ "kind": "capability.result", "id": id, "output": output }))
-}
-
-fn object(value: Value) -> Map<String, Value> {
-    value.as_object().expect("object literal").clone()
-}
-
-async fn send_ready(out_tx: &mpsc::Sender<PluginOutgoing>) -> Result<(), TransportError> {
-    checked_send(
-        out_tx,
-        PluginOutgoing::system(SystemBody::Ready {
-            protocol_version: PROTOCOL_VERSION.into(),
-        }),
-    )
-    .await
-}
-
-async fn send_event(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    body: Map<String, Value>,
-) -> Result<(), TransportError> {
-    checked_send(out_tx, PluginOutgoing::event(body)).await
 }
 
 #[cfg(test)]
@@ -293,121 +202,6 @@ mod tests {
         assert_eq!(override_cwd["error"]["kind"], "invalid-args");
     }
 
-    #[tokio::test]
-    async fn rejected_result_preserves_created_git_effects() {
-        let temp = tempfile::tempdir().unwrap();
-        let repository = temp.path().join("repo");
-        let path = temp.path().join("worktree");
-        std::fs::create_dir(&repository).unwrap();
-        for args in [
-            vec!["init"],
-            vec![
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-                "commit",
-                "--allow-empty",
-                "-m",
-                "base",
-            ],
-        ] {
-            assert!(std::process::Command::new("git")
-                .current_dir(&repository)
-                .args(args)
-                .output()
-                .unwrap()
-                .status
-                .success());
-        }
-        let output = invoke(
-            CREATE_CAPABILITY,
-            json!({"repository": repository, "path": path, "branch": "feature/retained", "base": "HEAD"}),
-        );
-        assert_eq!(output["ok"], true, "{output}");
-        let (tx, mut rx) = mpsc::channel(8);
-        send_result(
-            &tx,
-            "created",
-            json!({"receipt": output, "stderr": "x".repeat(16 * 1024 * 1024)}),
-        )
-        .await
-        .unwrap();
-        let failure: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(failure["body"]["id"], "created");
-        assert!(failure["body"].get("error").is_some());
-        assert!(path.join(".git").exists());
-        assert_eq!(
-            invoke(
-                OPEN_CAPABILITY,
-                json!({"repository": repository, "path": path, "branch": "feature/retained"})
-            )["ok"],
-            true
-        );
-    }
-
-    #[tokio::test]
-    async fn teardown_awaits_running_blocking_operation_instead_of_aborting_waiter() {
-        let (started, started_rx) = tokio::sync::oneshot::channel();
-        let (release, released) = std::sync::mpsc::channel();
-        let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag = finished.clone();
-        let mut tasks = tokio::task::JoinSet::new();
-        tasks.spawn(async move {
-            tokio::task::spawn_blocking(move || {
-                started.send(()).unwrap();
-                released.recv().unwrap();
-                flag.store(true, std::sync::atomic::Ordering::SeqCst);
-            })
-            .await
-            .unwrap();
-            Ok(())
-        });
-        started_rx.await.unwrap();
-        assert!(!finished.load(std::sync::atomic::Ordering::SeqCst));
-        release.send(()).unwrap();
-        task_result(tasks.join_next().await.unwrap()).unwrap();
-        assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
-        assert!(tasks.is_empty());
-    }
-
-    #[tokio::test]
-    async fn oversized_output_uses_actual_id_and_subsequent_request_works() {
-        let (tx, mut rx) = mpsc::channel(8);
-        send_result(
-            &tx,
-            "actual-id",
-            json!({"stderr": "x".repeat(16 * 1024 * 1024)}),
-        )
-        .await
-        .unwrap();
-        let rejected: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(rejected["body"]["id"], "actual-id");
-        assert!(rejected["body"]["error"]
-            .as_str()
-            .unwrap()
-            .contains("not rolled back"));
-        assert!(rejected["body"].get("output").is_none());
-        invoke_task(tx, object(json!({"kind": "git-worktree.capability.invoke", "id": "later", "capability": CREATE_CAPABILITY, "args": {}}))).await.unwrap();
-        let later: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(later["body"]["id"], "later");
-        assert_eq!(later["body"]["output"]["error"]["kind"], "invalid-args");
-    }
-
-    #[tokio::test]
-    async fn closed_writer_errors_reach_invocation_supervisor() {
-        let (tx, rx) = mpsc::channel(8);
-        drop(rx);
-        let task = tokio::spawn(invoke_task(
-            tx,
-            object(json!({"id": "owned", "capability": CREATE_CAPABILITY, "args": {}})),
-        ));
-        assert!(matches!(
-            task_result(task.await),
-            Err(TransportError::WriterClosed)
-        ));
-    }
-
     #[test]
     fn malformed_create_returns_structured_failure() {
         let output = invoke(CREATE_CAPABILITY, json!({ "repository": "/tmp" }));
@@ -416,5 +210,12 @@ mod tests {
             output.pointer("/error/kind").and_then(Value::as_str),
             Some("invalid-args")
         );
+    }
+
+    #[test]
+    fn unknown_operation_returns_structured_failure() {
+        let output = invoke("remove", json!({}));
+        assert_eq!(output["ok"], false, "{output}");
+        assert_eq!(output["error"]["kind"], "invalid-args");
     }
 }

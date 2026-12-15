@@ -226,7 +226,7 @@ assert_true(projection.label == "Read file" and projection.primary == "README.md
 -- adapter. Only the native process's receipt is supplied by the fixture.
 do
   local send = nefor.engine.send
-  local request, result, native
+  local request, result, native, refuse_delivery
   local actions = require("libs.actions.actor").new { name = "actions", on_loss = function() end }
   local tools = require("libs.compositors.tools")
   local git = assert(tools.git_worktree_actor_spec { binary = "git-worktree", actions = actions })
@@ -241,7 +241,8 @@ do
   end
   nefor.engine.deliver = function(peer, payload)
     assert(peer == "git-worktree")
-    native = nefor.json.decode(payload).body
+    if refuse_delivery then error("fixture: git-worktree cannot take the line") end
+    native = nefor.json.decode(payload)
   end
   local popen = io.popen
   io.popen = function() error("managed discovery must not shell out") end
@@ -253,19 +254,21 @@ do
     assert(not replies[id], "auto discovery returns control before settlement")
     actions.receive_msg(assert(request), false)
   end
-  local function finish(output, native_error)
-    git.from_plugin({ { body = { kind = "capability.result", id = assert(native).id,
-      output = output, error = native_error } } })
+  local function reply(id, output)
+    git.from_plugin_lines({ nefor.json.encode({ id = id, output = output }) })
+  end
+  local function finish(output)
+    reply(assert(native).id, output)
     example.receive_msg(assert(result), false)
   end
   local root = READ_ONLY_TEST_WORKSPACE
   start("not-ready", "nested")
   example.receive_msg(assert(result), false)
   assert(replies["not-ready"].error_code == "peer_unavailable" and not native)
-  git.from_plugin({ { body = { kind = "git-worktree.hello" } } })
+  git.from_plugin_lines({ '{"ready":true}' })
   start("managed-root", "nested/CLAUDE.md")
-  assert(native.capability == "git_worktree_root" and native.args.directory == root .. "/nested")
-  git.from_plugin({ { body = { kind = "capability.result", id = "other", output = { ok = true, root = root } } } })
+  assert(native.operation == "git_worktree_root" and native.args.directory == root .. "/nested")
+  reply("other", { ok = true, root = root })
   assert(not result, "an unrelated native receipt cannot settle discovery")
   finish({ ok = true, root = root })
   local output = assert(replies["managed-root"].output)
@@ -279,8 +282,10 @@ do
   start("path-failure", "missing/nested")
   finish({ ok = false, error = { operation = "root", kind = "git-failed", message = "Cannot change directory" } })
   assert(replies["path-failure"].error_code == "git_query" and not replies["path-failure"].output)
+  refuse_delivery = true
   start("transport-failure", "nested")
-  finish(nil, "Git response exceeded the transport budget")
+  refuse_delivery = false
+  example.receive_msg(assert(result), false)
   assert(replies["transport-failure"].error_code == "transport" and not replies["transport-failure"].output)
   local project_notice = require("read-only-tools").deferred_project_notice
   local notice, prepare = project_notice({ "skills" }, root)
@@ -297,8 +302,8 @@ do
   prepare(gate.resolve_instruction_scope, function(ok, prepare_err) started = assert(ok, prepare_err and prepare_err.message) end)
   assert(not started and not pcall(notice, root))
   actions.receive_msg(request, false)
-  assert(native.capability == "git_worktree_root")
-  git.from_plugin({ { body = { kind = "capability.result", id = native.id, output = { ok = true, root = root } } } })
+  assert(native.operation == "git_worktree_root")
+  reply(native.id, { ok = true, root = root })
   gate.receive_msg(result, false)
   assert(started and notice(root) == nil)
 
@@ -331,13 +336,13 @@ do
   assert(#forwarded == 2 and not seen_notice)
   actions.receive_msg(request, false)
   assert(native.args.directory == root .. "/nested")
-  git.from_plugin({ { body = { kind = "capability.result", id = native.id, output = { ok = true, root = root } } } })
+  reply(native.id, { ok = true, root = root })
   gate.receive_msg(result, false)
   assert(seen_notice and forwarded[3] == gate_translator.kinds.outbound_tool_invoke and forwarded[4] == "later")
   nefor.engine.send, nefor.engine.deliver = capture, deliver
 
   start("lost-peer", "nested")
-  git.from_plugin({ { body = { kind = "git-worktree.goodbye" } } })
+  actions.on_process_observation({ kind = "exit", peer = "git-worktree", outcome = { kind = "clean_exit" } })
   example.receive_msg(assert(result), false)
   assert(replies["lost-peer"].error_code == "peer_unavailable" and not replies["lost-peer"].output)
   request = nil

@@ -1,52 +1,46 @@
 # git-worktree
 
-Stateless NCP capability provider for Git worktrees. Create and open back MAG's
+Creates, opens and locates Git worktrees. Create and open back MAG's
 `nefor.worktree` library.
 
-It executes three distinct capabilities:
+It executes three distinct operations:
 
 - `git_worktree_create` creates a new branch and worktree. Existing paths or local branches are errors; creation never adopts.
 - `git_worktree_open` validates an existing repository/path/branch triple without changing it. Opening never creates.
-
 - `git_worktree_root` takes `{ directory }` (an absolute directory path) and asks Git for the containing worktree root. It runs only `git -C <directory> rev-parse --show-toplevel`, inheriting the plugin's environment and retaining Git's discovery and trust checks. It does not choose an instruction scope when Git cannot return a root.
 
 Create and open require explicit absolute repository and worktree paths. Successful worktrees outlive the plugin request and the MAG run; this plugin has no removal, merge, inventory, or cleanup surface.
 
-## Wire contract
+## Input and output
 
-| Event                                                | Direction             |
-| ---------------------------------------------------- | --------------------- |
-| `git-worktree.capability.invoke { id, capability, args }` | caller → git-worktree |
-| `capability.result { id, output }`                   | git-worktree → caller |
+The plugin speaks JSON lines and knows nothing about nefor. It first writes
+`{"ready":true}`, then reads one request per line on stdin and writes one
+result per line on stdout, in completion order:
+
+```text
+in:  {"id":"7","operation":"git_worktree_root","args":{"directory":"/repo/src"}}
+out: {"id":"7","output":{"ok":true,"root":"/repo"}}
+```
 
 On success, `output` is `{ ok: true, worktree }` for create/open or
 `{ ok: true, root }` for root discovery. A failure returns
 `{ ok: false, error: { operation, kind, message } }` with no root or worktree.
+A line that is not a request is reported on stderr and skipped.
 
 The plugin defines no model-facing tools. The `git_worktree_create` and
 `git_worktree_open` tools — descriptions, parameter schemas, display contracts,
 argument validation, and tool-gate advertisement — are Lua definitions in
 [`lua/libs/git-worktree`](../../lua/libs/git-worktree/init.lua), built with
-[`libs.tool`](../../lua/libs/tool/init.lua) and wrapped around this process by
-`libs.compositors.tools.git_worktree_actor_spec`.
+[`libs.tool`](../../lua/libs/tool/init.lua). Its owning actor,
+`libs.compositors.tools.git_worktree_actor_spec`, carries Actions requests to
+it and its results back, and announces `git-worktree.hello` on the bus once the
+plugin is ready.
 
-## Output and teardown failures
-
-Wire output is checked before enqueue; enqueue success is not proof of delivery.
-If a result exceeds the transport frame limit, the plugin substitutes one bounded
-`capability.result` with the actual invocation `id` and an `error` explaining output
-admission failure. Git effects may already exist: this is not a rejected request
-or a rollback, and created worktrees/branches are not removed. A later independent
-invocation can proceed when the writer remains available.
-
-Ready, hello and goodbye are required uncorrelated output. Their
-admission failure, a closed writer, terminal stdin framing/I/O failure or an
-undeliverable fallback ends the plugin with a transport error. Bounded malformed
-JSON remains parse noise. Detached invocation errors reach the plugin supervisor;
-trusted task panics are not converted to successful tool outcomes.
+## Teardown
 
 Each Git command runs as the leader of its own process group. At EOF on stdin
 the plugin stops starting commands, kills the groups of the commands still
-running, reaps their leaders and exits. Effects already made stay: there is no
-retry or deletion during teardown, and downstream consumers must treat accepted
-effects as unknown if transport disappears before a result.
+running, reaps their leaders, writes the results they produced and exits.
+Effects already made stay: there is no retry or deletion during teardown, and
+callers must treat accepted effects as unknown if the process disappears
+before a result.

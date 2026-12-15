@@ -5,7 +5,6 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use nefor_protocol::{Envelope, PluginName, SystemBody, Timestamp};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -54,27 +53,16 @@ async fn eof_kills_a_running_git_job_group_and_exits() {
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = BufReader::new(child.stdout.take().unwrap()).lines();
-    let from = PluginName::new("test-composition").unwrap();
     let ready = stdout.next_line().await.unwrap().unwrap();
-    assert!(ready.contains(r#""ready""#), "{ready}");
-    let ready_ok = Envelope::system(from.clone(), Timestamp::now(), SystemBody::ReadyOk);
-    let invoke = Envelope::event(
-        from,
-        Timestamp::now(),
-        json!({
-            "kind": "git-worktree.capability.invoke", "id": "blocked",
-            "capability": "git_worktree_root", "args": {"directory": temp.path()},
-        })
-        .as_object()
-        .unwrap()
-        .clone(),
-    );
-    for envelope in [ready_ok, invoke] {
-        stdin
-            .write_all(format!("{}\n", envelope.to_line()).as_bytes())
-            .await
-            .unwrap();
-    }
+    assert_eq!(ready, r#"{"ready":true}"#);
+    let request = json!({
+        "id": "blocked", "operation": "git_worktree_root",
+        "args": {"directory": temp.path()},
+    });
+    stdin
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
     stdin.flush().await.unwrap();
 
     let (git, grandchild) = timeout(Duration::from_secs(10), async {

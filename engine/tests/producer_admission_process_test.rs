@@ -1,4 +1,4 @@
-// Real gate and worktree processes preserve correlation after output rejection.
+// A real gate process preserves correlation after output rejection.
 mod producer_admission {
     use serde_json::{json, Value};
     use std::io::{BufRead, BufReader, Write};
@@ -127,24 +127,5 @@ mod producer_admission {
         plugin.send(json!({"kind": "tool.result", "id": forward["body"]["id"], "output": "done"}));
         assert_eq!(plugin.recv()["body"]["id"], "later");
         plugin.finish("tool-gate.goodbye");
-    }
-
-    #[test]
-    fn real_worktree_rejected_output_settles_actual_id_then_accepts_later_tool() {
-        let mut plugin = Plugin::start("git-worktree", &[]);
-        let mut invoke = json!({"kind": "git-worktree.capability.invoke", "id": "actual", "capability": "", "args": {}});
-        let overhead = serde_json::to_string(&wire(invoke.clone())).unwrap().len() + 1;
-        invoke["capability"] = Value::String("x".repeat(16 * 1024 * 1024 - overhead - 4));
-        plugin.send(invoke);
-        let failure = plugin.recv();
-        assert_eq!(failure["body"]["id"], "actual");
-        assert!(failure["body"]["error"]
-            .as_str()
-            .unwrap()
-            .contains("Git effects"));
-        assert!(failure["body"].get("output").is_none());
-        plugin.send(json!({"kind": "git-worktree.capability.invoke", "id": "later", "capability": "git_worktree_create", "args": {}}));
-        assert_eq!(plugin.recv()["body"]["id"], "later");
-        plugin.finish("git-worktree.goodbye");
     }
 }

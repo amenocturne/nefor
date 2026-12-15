@@ -90,8 +90,8 @@ custom = area / 'custom'
 custom.mkdir()
 
 
-def bodies(path):
-    return [json.loads(row).get('body', {}) for row in path.read_text().splitlines()]
+def lines(path):
+    return [json.loads(row) for row in path.read_text().splitlines()]
 
 
 def run(case, cwd, expected_root=None, extra=None, failure=None, live=False):
@@ -116,11 +116,11 @@ def run(case, cwd, expected_root=None, extra=None, failure=None, live=False):
     stderr = (folder / 'stderr').read_text()
     assert proc.returncode == (1 if failure else 0), (case, raw_out, stderr)
     result = json.loads(raw_out)
-    inbound = bodies(trace.with_suffix('.in'))
-    outbound = bodies(trace.with_suffix('.out'))
-    roots = [body for body in inbound if body.get('capability') == 'git_worktree_root']
-    results = [body for body in outbound if body.get('kind') == 'capability.result']
-    assert any(body.get('kind') == 'ready_ok' for body in inbound), (case, inbound)
+    inbound = lines(trace.with_suffix('.in'))
+    outbound = lines(trace.with_suffix('.out'))
+    roots = [line for line in inbound if line.get('operation') == 'git_worktree_root']
+    results = [line for line in outbound if 'output' in line]
+    assert any(line.get('ready') is True for line in outbound), (case, outbound)
     assert len(roots) == (0 if case == 'no-hello' else 4 if live else 1), (case, roots)
     if roots:
         assert roots[0]['args']['directory'] == str(cwd), (case, roots)
@@ -161,9 +161,9 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             pool.submit(run, 'custom', custom, custom, dict(GIT_DIR=str(repo / '.git'), GIT_WORK_TREE=str(custom))),
             pool.submit(run, 'invalid-git-dir', custom, extra=dict(GIT_DIR=str(custom / 'missing')),
                         failure='not a git repository:'),
-            pool.submit(run, 'no-hello', non_git, extra=dict(FIXTURE_WITHHOLD='git-worktree.hello', NEFOR_STARTUP_TIMEOUT_MS='4500'),
+            pool.submit(run, 'no-hello', non_git, extra=dict(FIXTURE_WITHHOLD='ready', NEFOR_STARTUP_TIMEOUT_MS='4500'),
                         failure='startup deadline expired waiting for live git-worktree.hello'),
-            pool.submit(run, 'no-reply', non_git, extra=dict(FIXTURE_WITHHOLD='capability.result', NEFOR_STARTUP_TIMEOUT_MS='4500'),
+            pool.submit(run, 'no-reply', non_git, extra=dict(FIXTURE_WITHHOLD='result', NEFOR_STARTUP_TIMEOUT_MS='4500'),
                         failure='startup deadline expired waiting for the Git worktree root reply')]
     for job in jobs:
         job.result()
