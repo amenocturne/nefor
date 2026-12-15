@@ -63,10 +63,10 @@ def check(launcher, root, profile):
                NEFOR_ENABLE_OPENROUTER='0',
                NEFOR_MOCK_PROVIDER_SCRIPT=str(REPO / 'tests/flows/F-startup/provider.lua'))
     argv = ['/usr/bin/sandbox-exec', '-f', str(profile), str(launcher)]
-    seed = subprocess.run([*argv, 'run', '--frontend', 'cli', '--prompt', START, '--format', 'json'],
+    seed = subprocess.run([*argv, 'exec', '--one-shot', '--json', START],
                           env={**env, 'NEFOR_LOG_FILE': str(root / 'seed.log')}, cwd=work,
                           stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=20)
-    target = sessions / (json.loads(seed.stdout)['session_id'] + '.jsonl')
+    target = sessions / (next(row['session_id'] for row in map(json.loads, seed.stdout.splitlines()) if row.get('type') == 'ready') + '.jsonl')
     completed(target, b'', START, ANSWER)
     target_prefix = target.read_bytes()
     log = root / 'switch.log'
@@ -75,7 +75,7 @@ def check(launcher, root, profile):
         try:
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack('HHHH', 36, 150, 0, 0))
             os.chdir(work)
-            os.execve(argv[0], [*argv, 'run', '--frontend', 'tui', '--prompt', DEPARTURE, '--mode', 'auto'],
+            os.execve(argv[0], [*argv, DEPARTURE, '--permission-mode', 'auto'],
                       {**env, 'NEFOR_LOG_FILE': str(log)})
         finally:
             os._exit(127)
@@ -109,7 +109,8 @@ def check(launcher, root, profile):
     def observe():
         children = descendants(pid)
         (engine,) = [p for p, cmd in children.items() if 'nefor-engine' in cmd and '--private-executor-child-v1' in cmd]
-        (tui,) = [p for p, cmd in children.items() if cmd.split(maxsplit=1)[0].endswith('/nefor-tui')]
+        assert not any(cmd.split(maxsplit=1)[0].endswith('/nefor-tui') for cmd in children.values())
+        tui = pid
         assert any('mock-plugin --script' in cmd for cmd in children.values()), children
         (channel,) = sockets.glob('nefor-*/channel')
         assert channel.is_socket(), channel

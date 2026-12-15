@@ -7,9 +7,9 @@ local corrupt = scenario == "large-invalid-tail"
 local large = scenario == "large" or corrupt
 local argv = nefor.runtime.argv
 assert(argv[1] == "--channel" and argv[2] and argv[2] ~= "", "missing wrapper channel")
-local channel, resume = argv[2], argv[4]
+local channel, resume = argv[2], argv[3] == "--resume" and argv[4]
 local phase = resume and "second" or "first"
-assert(#argv == 2 or (#argv == 6 and argv[3] == "--resume"
+assert(#argv == 2 or (#argv == 4 and argv[3] == "--mode" and argv[4] == "safe") or (#argv == 6 and argv[3] == "--resume"
   and argv[5] == "--mode" and argv[6] == mode), "unexpected wrapper argv")
 
 local function record(event, fields)

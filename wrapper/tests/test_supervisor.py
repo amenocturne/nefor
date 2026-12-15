@@ -1,4 +1,6 @@
-# Installed wrapper against a mock engine/terminal; no Lua, PTY, or network.
+from process_helpers import terminal
+import json
+import termios
 import errno
 import os
 import shlex
@@ -67,22 +69,20 @@ def mock_engine(argv):
         peer.settimeout(WAIT)
         peer.connect(channel)
         if case in ('early', 'attached'):
-            assert args == ['--frontend', 'cli', '--prompt', 'line one\nline two']
-            assert sys.stdin.read() == 'human stdin\n'
-            (data / 'attached').touch()
+            assert args == ['--exec', '--mode', 'auto']
+            assert sys.stdin.read() == ''
+            peer.sendall(b'{"type":"ready","session_id":"test"}\n')
             with peer.makefile('rb') as lines:
-                assert lines.readline() == b'{"kind":"interrupt"}\n'
-            (data / 'interrupt').touch()
-            wait_file(data / 'check-one')
-            peer.setblocking(False)
-            try:
-                assert not peer.recv(1), 'second interrupt reached the engine'
-                raise AssertionError('wrapper closed the socket before engine exit')
-            except BlockingIOError:
-                pass
-            return 130
-        peer.sendall(b'{"event":{"text":"display"}}\n')
-        wait_file(data / 'terminal-ready')
+                if case == 'attached':
+                    prompt = json.loads(lines.readline())
+                    assert prompt['control'] == {'type': 'prompt', 'text': 'line one\nline two'}
+                    (data / 'attached').touch()
+                assert json.loads(lines.readline()) == {'type': 'shutdown'}
+                (data / 'interrupt').touch()
+                wait_file(data / 'check-one')
+                peer.sendall(b'{"type":"flushed"}\n')
+                assert json.loads(lines.readline()) == {'type': 'flush_received'}
+            return 0
         if case != 'eof' and not request:
             peer.sendall(HANDOFF)
             with peer.makefile('rb') as lines:
@@ -99,17 +99,6 @@ def mock_engine(argv):
     return 17 if case == 'failed' else 0
 
 
-def mock_terminal():
-    data = Path(os.environ['NEFOR_DATA_DIR'])
-    ready = data / 'terminal-ready'
-    assert not ready.exists(), 'wrapper started a second terminal'
-    assert sys.stdin.buffer.readline() == b'{"event":{"text":"display"}}\n'
-    ready.touch()
-    for _ in sys.stdin.buffer:
-        pass
-    (data / 'terminal-closed').touch()
-
-
 def run_case(binary, root, case):
     root.mkdir()
     config, data = root / 'config', root / 'data'
@@ -121,7 +110,7 @@ def run_case(binary, root, case):
     (config / 'init.lua').touch()
     (data / 'case').write_text(case)
     shutil.copy2(binary, root / 'nefor')
-    for name in ('nefor-engine', 'nefor-tui'):
+    for name in ('nefor-engine',):
         stub = root / name
         stub.write_text('#!/bin/sh\nexec ' + shlex.join([sys.executable, __file__, name]) + ' "$@"\n')
         stub.chmod(0o755)
@@ -137,16 +126,18 @@ def run_case(binary, root, case):
     cli = case in ('early', 'attached')
     argv = [root / 'nefor', '--config', config, '--data-dir', data]
     if cli:
-        argv += ['run', '--frontend', 'cli', '--prompt', 'line one\nline two']
+        argv += ['exec', 'line one\nline two']
+    master, slave, claim = terminal()
+    initial = termios.tcgetattr(slave)
     try:
-        proc = subprocess.Popen(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        proc = subprocess.Popen(argv, env=env, stdin=subprocess.PIPE if cli else slave, preexec_fn=None if cli else claim, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, pass_fds=(high_fd,))
     finally:
         os.close(high_fd)
     try:
-        proc.stdin.write(b'human stdin\n')
-        proc.stdin.close()
-        proc.stdin = None
+        if cli:
+            proc.stdin.close()
+            proc.stdin = None
         wait_file(data / 'engine.pid')
         if cli:
             if case == 'attached':
@@ -166,7 +157,11 @@ def run_case(binary, root, case):
         else:
             wait_file(data / 'socket-closed')
             assert proc.poll() is None
-            assert not (data / 'terminal-closed').exists()
+            if case != 'pending':
+                until = time.monotonic() + WAIT
+                while termios.tcgetattr(slave)[3] & termios.ICANON:
+                    assert time.monotonic() < until, 'screen never entered raw mode'
+                    time.sleep(0.01)
             assert not (data / 'replaced').exists()
             if case == 'eof':
                 proc.terminate()
@@ -175,7 +170,7 @@ def run_case(binary, root, case):
         out, err = proc.communicate(timeout=WAIT)
         assert proc.returncode == expected, (case, proc.returncode, out, err)
         assert (data / 'replaced').exists() == (case == 'switch')
-        assert (data / 'terminal-closed').exists() == (not cli and case != 'pending')
+        assert termios.tcgetattr(slave) == initial
         if expected in (17, 137, 143):
             assert b'engine exited with' in err and b'nefor.log' in err, err
         if case == 'pending':
@@ -183,6 +178,8 @@ def run_case(binary, root, case):
         else:
             assert DIAGNOSTIC not in err, err
     finally:
+        master.close()
+        slave.close()
         if proc.poll() is None:
             pid_path = data / 'engine.pid'
             if pid_path.exists():
@@ -198,8 +195,6 @@ def run_case(binary, root, case):
 if __name__ == '__main__':
     if sys.argv[1] == 'nefor-engine':
         sys.exit(mock_engine(sys.argv[2:]))
-    if sys.argv[1] == 'nefor-tui':
-        mock_terminal()
     else:
         binary = Path(sys.argv[1]).resolve()
         Path('tmp').mkdir(exist_ok=True)

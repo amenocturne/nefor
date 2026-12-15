@@ -1,3 +1,4 @@
+from process_helpers import terminal
 """Offline handoff check for an already-built target/debug on Unix."""
 
 import json
@@ -32,10 +33,11 @@ def version(binary, root, env):
 
 def run_wrapper(wrapper, root, env, *extra_args, stderr_only=False, stderr_fd=None):
     # Avoid pipes held open by descendants defeating the timeout.
-    with (root / "output.log").open("wb") as output:
+    master, slave, claim = terminal()
+    with master, slave, (root / "output.log").open("wb") as output:
         process = subprocess.Popen(
-            [wrapper, "--data-dir", "data", "--config", "config", *extra_args], cwd=root, env=env, start_new_session=True,
-            stdin=subprocess.DEVNULL,
+            [wrapper, "--data-dir", "data", "--config", "config", *extra_args], cwd=root, env=env, preexec_fn=claim,
+            stdin=slave,
             stdout=subprocess.DEVNULL if stderr_only else output,
             stderr=stderr_fd if stderr_fd is not None else (output if stderr_only else subprocess.STDOUT),
         )
@@ -220,9 +222,6 @@ def run_case(case):
         bin_dir.mkdir(parents=True)
         for name in names:
             shutil.copy2(DEBUG / name, bin_dir / name)
-        terminal = bin_dir / "nefor-tui"
-        terminal.write_text("#!/bin/sh\nexec cat >/dev/null\n")
-        terminal.chmod(0o755)
         stage_connector(bin_dir / "nefor-connector", case)
         (root / "config").mkdir()
         shutil.copyfile(TESTS / "next_session/init.lua", root / "config/init.lua")
