@@ -96,7 +96,10 @@ async fn spawn_mag(data_dir: &std::path::Path) -> Child {
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-async fn read_outgoing(reader: &mut ProcessReader, expecting: &str) -> PluginOutgoing {
+async fn read_outgoing(
+    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    expecting: &str,
+) -> PluginOutgoing {
     let mut line = String::new();
     match timeout(READ_TIMEOUT, reader.read_line(&mut line)).await {
         Ok(Ok(0)) => panic!("mag stdout closed while expecting {expecting}"),
@@ -106,7 +109,7 @@ async fn read_outgoing(reader: &mut ProcessReader, expecting: &str) -> PluginOut
     }
 }
 
-async fn write_env(stdin: &mut ChildStdin, env: Envelope) {
+async fn write_env(stdin: &mut (impl tokio::io::AsyncWrite + Unpin), env: Envelope) {
     stdin
         .write_all(env.to_line().as_bytes())
         .await
@@ -2907,3 +2910,7 @@ async fn check_typed_prompt(stdin: &mut ChildStdin, reader: &mut ProcessReader) 
 
 #[path = "../../../tests/mag_checkout.rs"]
 mod mag_checkout;
+
+#[path = "support/provider_round.rs"]
+mod provider_round;
+mod support;
