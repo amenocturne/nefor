@@ -186,4 +186,188 @@ function cases.final_steer()
   end
 end
 
+local function stock()
+  receive = require("runtime.mag-stock-turn")(function(node, deps)
+    return node.new(function(body) published[#published + 1] = body end, deps)
+  end, { catalog = catalog })
+end
+
+local absent = { present = false, value = "" }
+local function prompt(id, occurrence, control)
+  local input = control or { constructor = "Left", value = id }
+  if occurrence then
+    input = { constructor = "Begin", value = { occurrence = occurrence, turn_id = id,
+      selection = { provider = "mock", model = "test", reasoning_effort = absent, provider_options = {} },
+      messages = { { content = id, submission_ids = { id }, delivery_id = absent,
+        input_cause = absent, authored_prompt = absent } } } }
+  end
+  receive { kind = "mag.model_turn", run_id = "run", node_id = "model", firing_id = id,
+    context = { conversation_id = "root", scope = "run-scope" }, input = input,
+    params = { system = "", tools = {}, tool_approval_policy = { constructor = "Default" },
+      live_report = occurrence ~= nil, provider = "mock", model = "test", model_profile = absent,
+      reasoning_effort = absent, provider_options = {}, compaction_policy = { constructor = "Disabled" } } }
+end
+
+local function terminal(id, occurrence, constructor)
+  local done = only("graph.node.done")
+  assert(done.firing_id == id and done.output.wire == "nefor.llm.TurnOutput")
+  local result = done.output.value
+  if occurrence then
+    assert(result.constructor == "Report" and result.value[1] == occurrence)
+    result = result.value[2]
+  end
+  assert(result.constructor == constructor, result.constructor)
+  return result.value
+end
+
+local function observe(request, event)
+  event.conversation_id, event.provider = request.conversation_id, request.provider
+  event.request_id = request.request_id
+  receive(provider.event(event))
+end
+
+function cases.stock_interruption()
+  for _, live in ipairs({ false, true }) do
+    stock()
+    local a, b
+    if live then a, b = 41, 42 end
+    local ending = live and "Settled" or "Finished"
+    prompt("A", a)
+    receipts()
+    local first = only(provider.invoke_requested.kind)
+    published, cursor = {}, 0
+    prompt("B", b)
+    assert(#published == 0)
+    if live then observe(first, { event = "interrupted", message = "lost" })
+    else complete(first, { finish_reason = "interrupted", error = "lost" }) end
+    for _, body in ipairs(published) do
+      assert(body.kind ~= provider.invoke_requested.kind and body.kind ~= "graph.node.done")
+    end
+    receipts()
+    local failure = terminal("A", a, ending)
+    assert(failure.constructor == "Error" and failure.value.reason.constructor == "ProviderError")
+    local second = only(provider.invoke_requested.kind)
+    assert(second.request_id ~= first.request_id and second.conversation_id == first.conversation_id)
+    published, cursor = {}, 0
+    complete(first)
+    assert(#published == 0)
+    complete(second)
+    receipts()
+    assert(terminal("B", b, ending).constructor == "Ok")
+    published, cursor = {}, 0
+  end
+end
+
+function cases.stock_cancel()
+  stock()
+  prompt("A", 17)
+  receipts()
+  cancel(only(provider.invoke_requested.kind), "interrupt")
+  receipts()
+  assert(terminal("A", 17, "Cancelled").reason == "interrupt")
+end
+
+function cases.stop_queued()
+  stock()
+  prompt("A", 21)
+  receipts()
+  local first = only(provider.invoke_requested.kind)
+  published, cursor = {}, 0
+  prompt("B", 22)
+  prompt("stop", nil, { constructor = "StopTurn", value = { turn_id = "B", reason = "skip" } })
+  terminal("stop", nil, "ControlAck")
+  assert(#published == 1)
+  published, cursor = {}, 0
+  complete(first)
+  receipts()
+  local results = {}
+  for _, body in ipairs(published) do
+    assert(body.kind ~= provider.invoke_requested.kind and body.kind ~= provider.cancel_requested.kind)
+    if body.kind == "graph.node.done" then results[#results + 1] = body end
+  end
+  assert(#results == 2)
+  published = { results[1] }
+  assert(terminal("A", 21, "Settled").constructor == "Ok")
+  published = { results[2] }
+  assert(terminal("B", 22, "Cancelled").reason == "skip")
+end
+
+function cases.stock_options()
+  stock()
+  prompt("invalid", nil, { constructor = "Options", value = {
+    provider = "mock", model = "", reasoning_effort = absent, provider_options = {} } })
+  local failure = terminal("invalid", nil, "Finished")
+  assert(failure.constructor == "Error" and failure.value.reason.value.message == "model must be a non-empty string")
+  assert(#published == 1)
+end
+
+function cases.stock_stream()
+  stock()
+  local ids = {}
+  for i, text in ipairs({ "answer", "preview continued", "preview" }) do
+    published, cursor = {}, 0
+    prompt(text, i)
+    receipts()
+    local request = only(provider.invoke_requested.kind)
+    assert(request.request_id:find("run-scope/", 1, true) == 1 and not ids[request.request_id])
+    ids[request.request_id] = true
+    local first = #published + 1
+    observe(request, { event = "text_delta", text = "preview" })
+    complete(request, { text = text })
+    receipts()
+    local answer = terminal(text, i, "Settled")
+    assert(answer.constructor == "Ok" and answer.value == text)
+    local chunks, completed = {}, 0
+    for j = first, #published do
+      local fact = published[j].fact
+      if fact and fact.kind == "content_chunk_appended" then
+        chunks[#chunks + 1] = fact.chunk.data
+      elseif fact and fact.kind == "message_completed" then
+        completed = completed + 1
+      end
+    end
+    assert(completed == 1 and table.concat(chunks) == (i == 2 and text or "preview"))
+  end
+end
+
+function cases.round_stream_mismatch()
+  local request = start()
+  observe(request, { event = "text_delta", text = "preview" })
+  complete(request)
+  receipts()
+  assert(output("first", "Finished").constructor == "Error")
+end
+
+function cases.stock_retry()
+  stock()
+  prompt("A")
+  receipts()
+  local request = only(provider.invoke_requested.kind)
+  observe(request, { event = "text_delta", text = "provisional" })
+  observe(request, { event = "tool_call", name = "echo" })
+  observe(request, { event = "attempt_discarded", attempt = 1, failure_kind = "body_read" })
+  observe(request, { event = "retry_decision", retry = true, message = "connection reset" })
+  observe(request, { event = "text_delta", text = "replacement" })
+  local result = { text = "replacement", finish_reason = "stop", usage = { total_tokens = 23 } }
+  complete(request, result)
+  complete(request, result)
+  receipts()
+  local answer = terminal("A", nil, "Finished")
+  assert(answer.constructor == "Ok" and answer.value == "replacement")
+  only(provider.invoke_requested.kind)
+  local discarded, retries, usage = 0, 0, 0
+  for _, body in ipairs(published) do
+    local fact = body.fact
+    if fact and fact.kind == "message_interrupted" and fact.visibility == "discarded" then
+      discarded = discarded + 1
+    elseif fact and fact.kind == "retry_started" then
+      retries = retries + 1
+    elseif fact and fact.kind == "response_usage_recorded" then
+      assert(fact.request_id == request.request_id and fact.latest_response_usage.total_tokens == 23)
+      usage = usage + 1
+    end
+  end
+  assert(discarded == 1 and retries == 1 and usage == 1)
+end
+
 return cases

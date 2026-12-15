@@ -49,3 +49,38 @@ fn retirement_forgets_firings_and_detaches_old_attempts() {
 fn final_round_steer_expires_on_success_and_failure() {
     check("final_steer");
 }
+
+#[test]
+fn provider_interruption_fails_current_turn_and_releases_queued_prompt() {
+    check("stock_interruption");
+}
+
+#[test]
+fn explicit_cancellation_preserves_live_occurrence_and_reason() {
+    check("stock_cancel");
+}
+
+#[test]
+fn empty_model_options_report_the_invalid_field_without_invoking() {
+    check("stock_options");
+}
+
+#[test]
+fn stock_returns_terminal_answers_without_repeating_streamed_facts_across_scoped_attempts() {
+    check("stock_stream");
+}
+
+#[test]
+fn provider_round_rejects_an_answer_that_disagrees_with_streamed_text() {
+    check("round_stream_mismatch");
+}
+
+#[test]
+fn discarded_attempt_drops_provisional_output_and_records_retry_and_usage_once() {
+    check("stock_retry");
+}
+
+#[test]
+fn stop_turn_can_target_a_queued_begin_without_interrupting_the_current_turn() {
+    check("stop_queued");
+}

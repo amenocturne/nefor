@@ -3,28 +3,9 @@
 -- The recorder stays here so each result closes the exchange it started.
 local model = require("runtime.mag-model-turn")
 local approval = require("nefor.tool_approval")
-local json = require("nefor.json_copy")
 local tool = require("libs.tool")
 local M = { name = "mag-provider-round" }
-
-local function identifier(value)
-  return type(value) == "string" and value ~= ""
-end
-
-local function selection(value)
-  if type(value) ~= "table" then return false end
-  local effort = value.reasoning_effort
-  return identifier(value.provider) and identifier(value.model)
-    and type(effort) == "table" and type(effort.present) == "boolean" and type(effort.value) == "string"
-    and type(value.provider_options) == "table" and not json.is_array(value.provider_options)
-end
-
-local function list(value)
-  if type(value) ~= "table" then return false end
-  local count = 0
-  for _ in pairs(value) do count = count + 1 end
-  return count == #value
-end
+local identifier, selection, list = model.identifier, model.selection, model.list
 
 local function surface(names, catalog, policy)
   if not list(names) then return nil, "expected a list of tools" end
@@ -44,37 +25,7 @@ local function surface(names, catalog, policy)
   return { names = names, specs = ordered }
 end
 
-local function normalize(result, observed, tools)
-  local raw = result.tool_calls
-  if raw ~= nil and not list(raw) then return nil, "invalid provider tool calls" end
-  if not raw or #raw == 0 then
-    if #observed > 0 or result.finish_reason == "tool_calls" then
-      return nil, "expected completed external tool calls"
-    end
-    return nil
-  end
-  if #tools.names == 0 then return nil, "provider requested tools with an empty toolset" end
-  local calls, seen = nefor.json.mark_array({}), {}
-  for i, call in ipairs(raw) do
-    if type(call) ~= "table" or not identifier(call.id) or seen[call.id]
-        or (call.type and call.type ~= "function") or call.runtime_result ~= nil then
-      return nil, "invalid or duplicate provider tool call at index " .. i
-    end
-    local fn = call["function"] or call
-    if type(fn) ~= "table" or not identifier(fn.name) then return nil, "missing tool name" end
-    local args = fn.args
-    if args == nil then args = fn.arguments end
-    if type(args) == "string" then
-      local ok, decoded = pcall(nefor.json.decode, args)
-      if not ok then return nil, "invalid JSON arguments for " .. fn.name end
-      args = decoded
-    end
-    if type(args) ~= "table" or json.is_array(args) then return nil, "expected object arguments for " .. fn.name end
-    seen[call.id] = true
-    calls[i] = { id = call.id, name = fn.name, args = args }
-  end
-  return calls
-end
+local normalize = model.normalize
 
 local function feedback(value, calls)
   local batch = type(value) == "table" and value.content

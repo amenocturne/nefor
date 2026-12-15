@@ -1,6 +1,6 @@
 -- The MAG process speaks NCP, not the bus protocol. Its actor publishes
--- lifecycle events and each node's declared send kind as ordinary rows.
--- Node actors answer with graph.node.done; the runtime matches firings.
+-- lifecycle events and node work in order. For stock model turns only
+-- receipts travel on the log; mag-relay holds the fire and done bodies.
 --
 --   actor -> live log -> MAG actor -> process
 --   actor <- live log <- MAG actor <- process
@@ -33,11 +33,12 @@ local replies = {
 
 return function(command, opts)
   local mag = actor.identity_spec("mag", command)
+  local relay = require("runtime.mag-relay")(mag.name, opts.settlement_ingress)
+  mag.stock_node_actor = relay.stock_node_actor
   local publish = mag.from_plugin
   mag.from_plugin = function(envs)
     for _, env in ipairs(envs) do
-      -- Large tool settlements travel privately to the conversation reader.
-      if not opts.settlement_ingress.publish(env) then publish({ env }) end
+      if not relay.from_plugin(env) then publish({ env }) end
     end
   end
 
@@ -52,12 +53,14 @@ return function(command, opts)
   mag.to_plugin = function(envs, positions)
     local inputs = {}
     for i, env in ipairs(envs) do
-      local body = env.body
-      if positions[i] > through and env.from ~= mag.name
-          and (env.entry_target == nil or env.entry_target == mag.name)
-          and (requests[body.kind] or replies[body.kind] or body.file_approval_id
+      if positions[i] > through and not env.historical and env.from ~= mag.name
+          and (env.entry_target == nil or env.entry_target == mag.name) then
+        local input = relay.to_plugin(env)
+        local body = input and input.body
+        if body and (requests[body.kind] or replies[body.kind] or body.file_approval_id
             or (body.caller == mag.name and (body.kind == "action.result" or body.kind == "action.stream"))) then
-        inputs[#inputs + 1] = env
+          inputs[#inputs + 1] = input
+        end
       end
       through = math.max(through, positions[i])
     end

@@ -458,6 +458,9 @@ if membership_err then return stop_startup(membership_err) end
 -- their sources advertise. The graph still sends calls through the gate.
 local round_catalog = require("runtime.mag-catalog")(sources)
 include(require("runtime.mag-provider-round")(node_actor, round_catalog))
+include(require("runtime.mag-stock-turn")(mag.stock_node_actor, {
+  catalog = round_catalog, settlement_ingress = settlement_ingress,
+}))
 
 -- conversation-manager: the conversation reader.
 local conversation_manager_actor = conversation_manager.build({
