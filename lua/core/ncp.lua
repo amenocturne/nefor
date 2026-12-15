@@ -6,6 +6,10 @@
 --   ncp.dispatch(current_log)                -- executor hook after each emission
 --   ncp.spawn(cfg)                           -- register a wrapper (transforms)
 --
+-- A wrapper registered with `from_plugin_lines` instead of the transforms
+-- speaks its own protocol: ingress hands it the raw lines and nothing else
+-- here applies to it.
+--
 -- ## Architecture (post wrapper-callback refactor)
 --
 -- Wrappers' `from_plugin` and `to_plugin` are **batched side-effecting
@@ -518,6 +522,18 @@ function M.invoke_from_plugin_batch(source, raw_payloads)
   if type(raw_payloads) ~= "table" then return end
   if #raw_payloads == 0 then return end
 
+  -- A peer that speaks its own lines gets them as written, with no NCP parsing.
+  local lines = plugin_transforms[source] and plugin_transforms[source].from_plugin_lines
+  if lines then
+    local ok, err = pcall(lines, raw_payloads)
+    if not ok and nefor.log then
+      nefor.log.error("ncp: plugin output dropped", {
+        plugin = source, error = "from_plugin_lines callback raised: " .. tostring(err),
+      })
+    end
+    return
+  end
+
   local cl = M._current_log_ref or {}
   local envs = {}
 
@@ -665,6 +681,7 @@ local SPAWN_VALID_KEYS = {
   command     = true,
   terminal    = true,
   from_plugin = true,
+  from_plugin_lines = true,
   to_plugin   = true,
   to_plugin_readonly = true,
   fold_before_egress = true,
@@ -693,6 +710,12 @@ function M.spawn(cfg)
   end
   if to_plugin ~= nil and type(to_plugin) ~= "function" then
     error("ncp.spawn: 'to_plugin' must be a function or nil", 2)
+  end
+  local from_plugin_lines = cfg.from_plugin_lines
+  if from_plugin_lines ~= nil and (type(from_plugin_lines) ~= "function"
+      or from_plugin ~= nil or to_plugin ~= nil) then
+    -- Such a peer never joins the NCP handshake, so it never receives bus traffic.
+    error("ncp.spawn: 'from_plugin_lines' must be a function and excludes 'from_plugin' and 'to_plugin'", 2)
   end
 
   for k, _ in pairs(cfg) do
@@ -724,6 +747,7 @@ function M.spawn(cfg)
   -- default applies.
   plugin_transforms[cfg.name] = {
     from_plugin    = from_plugin,
+    from_plugin_lines = from_plugin_lines,
     to_plugin      = to_plugin,
     to_plugin_readonly = to_plugin_readonly == true,
     fold_before_egress = fold_before_egress, fold_hwm = 0,

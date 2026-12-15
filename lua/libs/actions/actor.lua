@@ -189,40 +189,61 @@ function M.new(opts)
     return fields
   end
 
-  local function bind_peer(peer)
+  -- Attach a backend process through `client`, whose `invoke(id, operation,
+  -- args)` returns `delivered, fault, encoded` and whose `cancel(id)` returns
+  -- `ok, fault`. The process's owner reports back through the returned handle.
+  local function attach_peer(peer, client)
     assert(not peers[peer], "Action backend already bound: " .. peer)
-    local backend = { client = transport.new(peer), state = "starting", pending = {} }
+    local backend = { client = client, state = "starting", pending = {} }
     peers[peer] = backend
+    return {
+      -- True when the peer is now live, so its owner can announce it.
+      ready = function()
+        if backend.state == "lost" then return false end
+        backend.state = "live"
+        return true
+      end,
+      result = function(id, body)
+        local entry = backend.pending[id]
+        if entry then settle(entry, result_fields(entry, body)) end
+      end,
+      stream = function(id, body)
+        local entry = backend.pending[id]
+        if entry and entry.private then
+          settle(entry, { error_code = "output_rejected", error = "Unexpected stream from read capability" })
+        elseif entry and not publish(entry, action.stream, {
+          stream = body.stream, text = body.text, skipped_bytes = body.skipped_bytes,
+        }) then
+          local replied = terminal(entry, { error_code = "output_rejected",
+            error = "Capability stream publication failed; prior effects are unknown" })
+          -- Cancellation failure already reports loss, even if the reply also failed.
+          if cancel_native(entry) and not replied then response_lost(entry) end
+        end
+      end,
+      stopped = function()
+        lose(peer, backend, "Capability backend stopped; accepted outcomes are unknown")
+      end,
+    }
+  end
+
+  -- An NCP backend: its envelopes carry results, streams, hello and goodbye.
+  local function bind_peer(peer)
+    local backend = attach_peer(peer, transport.new(peer))
     return function(envs)
       for _, env in ipairs(envs) do
         local body = env.body
         if type(body) == "table" then
-          local entry = backend.pending[body.id]
           if body.kind == native.capability_result.kind then
-            if entry then settle(entry, result_fields(entry, body)) end
+            backend.result(body.id, body)
           elseif body.kind == native.capability_stream.kind then
-            if entry and entry.private then
-              settle(entry, { error_code = "output_rejected", error = "Unexpected stream from read capability" })
-            elseif entry and not publish(entry, action.stream, {
-              stream = body.stream, text = body.text, skipped_bytes = body.skipped_bytes,
-            }) then
-              local replied = terminal(entry, { error_code = "output_rejected",
-                error = "Capability stream publication failed; prior effects are unknown" })
-              -- Cancellation failure already reports loss, even if the reply also failed.
-              if cancel_native(entry) and not replied then response_lost(entry) end
-            end
+            backend.stream(body.id, body)
+          elseif body.kind == peer .. ".goodbye" then
+            backend.stopped()
+            envelope.emit_as(peer, nil, body)
+          elseif body.kind == peer .. ".hello" then
+            if backend.ready() then envelope.emit_as(peer, nil, body) end
           else
-            if body.kind == peer .. ".goodbye" then
-              lose(peer, backend, "Capability backend stopped; accepted outcomes are unknown")
-              envelope.emit_as(peer, nil, body)
-            elseif body.kind == peer .. ".hello" then
-              if backend.state ~= "lost" then
-                backend.state = "live"
-                envelope.emit_as(peer, nil, body)
-              end
-            else
-              envelope.emit_as(peer, nil, body)
-            end
+            envelope.emit_as(peer, nil, body)
           end
         end
       end
@@ -236,7 +257,7 @@ function M.new(opts)
     return { request = binding.request, detach = binding.detach, take = binding.take }
   end
 
-  return { name = name, receive_msg = receive, bind_peer = bind_peer,
+  return { name = name, receive_msg = receive, attach_peer = attach_peer, bind_peer = bind_peer,
     private_reply_binding = private_reply_binding, on_process_observation = on_process_observation }
 end
 

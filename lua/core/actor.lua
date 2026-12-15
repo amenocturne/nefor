@@ -32,6 +32,11 @@ local M = {
 --     at ingress / per-target egress. Without transforms we use
 --     `nefor.plugins.spawn` directly to skip the ncp transform-table
 --     bookkeeping.
+--
+--     A process that speaks its own lines instead of NCP supplies
+--     `from_plugin_lines(lines)`, which receives its stdout lines as
+--     written; the actor writes to it with `nefor.engine.deliver`.
+--     `libs.json-lines-plugin` builds such a spec.
 local subscribe
 
 function M.spawn(spec)
@@ -50,6 +55,9 @@ function M.spawn(spec)
   if spec.to_plugin ~= nil and type(spec.to_plugin) ~= "function" then
     error("actor.spawn: spec.to_plugin must be a function or nil", 2)
   end
+  if spec.from_plugin_lines ~= nil and type(spec.from_plugin_lines) ~= "function" then
+    error("actor.spawn: spec.from_plugin_lines must be a function or nil", 2)
+  end
   if spec.to_plugin_readonly ~= nil and type(spec.to_plugin_readonly) ~= "boolean" then
     error("actor.spawn: spec.to_plugin_readonly must be a boolean or nil", 2)
   end
@@ -59,7 +67,7 @@ function M.spawn(spec)
   end
 
   if spec.command then
-    if spec.from_plugin or spec.to_plugin then
+    if spec.from_plugin or spec.to_plugin or spec.from_plugin_lines then
       -- Route through ncp.spawn so plugin_transforms picks up the
       -- ingress/egress hooks. Loaded lazily to avoid a require cycle
       -- when actor.lua is loaded standalone (e.g. tests that don't
@@ -70,6 +78,7 @@ function M.spawn(spec)
         command     = spec.command,
         terminal    = spec.terminal,
         from_plugin    = spec.from_plugin,
+        from_plugin_lines = spec.from_plugin_lines,
         to_plugin      = spec.to_plugin,
         to_plugin_readonly = spec.to_plugin_readonly,
         fold_before_egress = spec.fold_before_egress,
