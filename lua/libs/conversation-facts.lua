@@ -108,6 +108,10 @@ function M.new(options)
     return emit("turn_started", { provenance = provenance })
   end
 
+  function recorder:select_generation_pair(provider, model)
+    return emit("generation_pair_selected", { provider = provider, model = model })
+  end
+
   -- Authored history is initial conversation state, not part of the live turn
   -- that follows it. Record it without a turn id so a provider can rebuild the
   -- same context from canonical facts without MAG retaining another transcript.

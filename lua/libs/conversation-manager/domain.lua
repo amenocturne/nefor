@@ -412,6 +412,21 @@ handlers.turn_started = function(c, event)
   return c
 end
 
+handlers.generation_pair_selected = function(c, event)
+  local ok, e = require_live(c, event); if not ok then return nil, e end
+  for _, field in ipairs({ "turn_id", "run_id", "actor_id", "provider", "model" }) do
+    ok, e = require_id(event, field); if not ok then return nil, e end
+  end
+  local turn = find_turn(c, event.turn_id)
+  if turn.status ~= "open" then return err("turn_not_open", { turn_id = turn.id, status = turn.status }) end
+  -- fold checks supplied identities, but a turn opened without an actor cannot attribute a selection.
+  if turn.actor_id == nil then
+    return err("turn_actor_mismatch", { turn_id = turn.id, actual = event.actor_id })
+  end
+  turn.generation_pair = { provider = event.provider, model = event.model }
+  return c
+end
+
 local function finish_turn(status)
   return function(c, event)
     local ok, e = require_live(c, event); if not ok then return nil, e end
@@ -517,6 +532,8 @@ local function pair_matches(c, event)
   -- fold has already resolved any explicit turn identity. Unscoped commands
   -- (including manual compaction) keep the conversation's original defaults.
   local turn = event.turn_id and c.turn_by_id[event.turn_id]
+  local pair = turn and turn.generation_pair
+  if pair then return pair.provider == event.provider and pair.model == event.model end
   local provenance = turn and turn.provenance or c.provenance
   local provider = provenance.provider or c.provenance.provider
   local model = provenance.model or c.provenance.model
