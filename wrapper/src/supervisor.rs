@@ -286,6 +286,14 @@ async fn run_engines(
                 command.arg("--resume").arg(id);
             }
             command.arg("--mode").arg(session.permission_mode);
+            if initial_args.first().is_some_and(|arg| arg == "--picker") {
+                // The picker opens a temporary session before the selected one.
+                for pair in initial_args[1..].chunks_exact(2) {
+                    if pair[0] == "--model" || pair[0] == "--effort" {
+                        command.args(pair);
+                    }
+                }
+            }
         } else {
             command.args(initial_args);
         }

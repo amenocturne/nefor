@@ -7,6 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 repo="$tmp/repo"
 target="$tmp/target"
 mkdir -p "$repo/engine/src"
+cp "$root/build-version.rs" "$repo/"
 cp "$root/wrapper/build.rs" "$repo/engine/build.rs"
 cat > "$repo/engine/Cargo.toml" <<'EOF'
 [workspace]
