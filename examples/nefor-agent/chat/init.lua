@@ -48,6 +48,7 @@ function M.new(cfg, opening)
   local view = require("libs.chat.view").build { statusline = statusline, slash = slash }
 
   local state = controller.initial_state(opening)
+  state.popup = cfg.initial_popup
   state.show_sidebar = true
   state.focus = "prompt"
   state.expanded_details = false

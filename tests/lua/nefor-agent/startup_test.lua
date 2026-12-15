@@ -19,7 +19,7 @@ local function assert_error(argv, expected)
 end
 
 do
-  local opts, err = parse({ "--prompt", "hello", "--mode", "auto", "--session", "s1" })
+  local opts, err = parse({ "--prompt", "hello", "--mode", "auto", "--resume", "s1" })
   assert_eq(err, nil, "valid arguments return no error")
   assert_eq(opts.prompt, "hello", "prompt parses in arbitrary order")
   assert_eq(opts.session_id, "s1", "session parses in arbitrary order")
@@ -27,48 +27,28 @@ do
 end
 
 do
-  local opts, err = parse({ "--frontend", "cli", "--help" })
-  assert_eq(err, nil, "help is not an error")
-  assert_eq(opts.help, true, "help selects static help")
-end
-
-do
-  local opts, err = parse({ "--frontend", "cli", "--prompt", "--help", "--format", "json" })
-  assert_eq(err, nil, "flag-like text is a valid prompt")
-  assert_eq(opts.help, nil, "consumed values cannot select help")
-  assert_eq(opts.prompt, "--help", "prompt is preserved verbatim")
-  assert_eq(opts.format, "json", "options after the prompt still parse")
-end
-
-do
-  local opts = parse({ "--mode", "safe", "--yolo", "--mode", "auto" })
-  assert_eq(opts.mode, "auto", "last mode control wins")
-  opts = parse({ "--mode", "auto", "--yolo" })
-  assert_eq(opts.mode, "yolo", "alias wins when it appears last")
+  local opts = parse({ "--prompt", "--help", "--model", "mock/org/model", "--effort", "high" })
+  assert_eq(opts.prompt, "--help", "flag-like prompt is literal")
+  assert_eq(opts.provider, "mock")
+  assert_eq(opts.model, "org/model")
+  assert_eq(opts.effort, "high")
+  assert_eq(parse({ "--model", "local" }).provider, nil)
 end
 
 do
   local modes = {}
-  startup.apply_mode(parse({ "--yolo", "--session", "s1" }), {
-    set_mode = function(mode) modes[#modes + 1] = mode end,
-  })
-  assert_eq(#modes, 1, "explicit mode is applied once")
-  assert_eq(modes[1], "yolo", "alias applies yolo through set_mode")
-end
-
-do
-  local calls = 0
-  startup.apply_mode(parse({ "--session", "s1" }), {
-    set_mode = function(_) calls = calls + 1 end,
-  })
-  assert_eq(calls, 0, "session resume does not restore a mode")
+  local loop = { set_mode = function(mode) modes[#modes + 1] = mode end }
+  startup.apply_mode(parse({ "--mode", "yolo", "--resume", "s1" }), loop)
+  startup.apply_mode(parse({ "--resume", "s1" }), loop)
+  startup.apply_mode(parse({ "--exec" }), loop)
+  assert_eq(table.concat(modes, ","), "yolo,safe,auto", "each opening selects its own gate mode")
 end
 
 assert_error({ "--mode" }, "--mode requires one of: safe, auto, yolo")
 assert_error({ "--mode", "--prompt", "hello" }, "--mode requires one of: safe, auto, yolo")
 assert_error({ "--mode", "reckless" }, "invalid startup mode: reckless")
 assert_error({ "--wat" }, "unknown startup arg: --wat")
-assert_error({ "--session" }, "--session requires a session id")
+assert_error({ "--resume" }, "--resume requires a session id")
 assert_error({ "--prompt" }, "--prompt requires a prompt")
 
 do
@@ -85,20 +65,36 @@ end
 local empty, empty_err = parse({})
 assert_eq(empty_err, nil, "empty arguments return no error")
 assert_eq(empty.frontend, "tui", "default frontend remains TUI")
-assert_eq(empty.format, "text", "default format remains text")
-assert_eq(empty.mode, nil, "empty arguments do not select a mode")
-assert_eq(empty.prompt, nil, "empty arguments do not select a prompt")
-assert_eq(empty.session_id, nil, "empty arguments do not select a session")
-local cli = parse({ "--frontend", "cli", "--resume", "s1", "--prompt", "hello", "--format", "json" })
+assert_eq(empty.mode, "safe")
+assert_eq(empty.prompt, nil)
+assert_eq(empty.session_id, nil)
+local cli = parse({ "--exec", "--resume", "s1" })
 assert_eq(cli.frontend, "cli")
 assert_eq(cli.session_id, "s1")
-assert_eq(cli.format, "json")
-assert_error({ "--frontend", "cli" }, "CLI requires a nonempty --prompt")
-assert_error({ "--frontend", "cli", "--resume", "s1" }, "CLI requires a nonempty --prompt")
-assert_error({ "--frontend", "cli", "--prompt", " " }, "--prompt requires a prompt")
-assert_error({ "--frontend", "other" }, "invalid frontend: other")
-assert_error({ "--resume", "a", "--session", "b" }, "contradictory session selectors")
+assert_eq(cli.prompt, nil, "exec waits for a control message")
+local latest = parse({ "--exec", "--last" })
+assert(launch.resolve_session(latest, function(limit)
+  assert_eq(limit, 1)
+  return { { id = "newest" } }
+end))
+assert_eq(latest.session_id, "newest")
+local _, missing = launch.resolve_session(parse({ "--last" }), function() return {} end)
+assert_eq(missing.code, "no_session")
+local picker = parse({ "--picker" })
+local rows = { { id = "a" }, { id = "b" } }
+assert(launch.resolve_session(picker, function() return rows end))
+assert_eq(picker.popup.variant, "session_picker")
+assert_eq(picker.popup.sessions, rows)
+assert_eq(picker.popup.cursor, 1)
+assert_error({ "--exec", "--mode", "safe" }, "safe needs manual approvals; use auto or yolo")
+assert_error({ "--exec", "--prompt", "hello" }, "exec takes input over the private channel")
+assert_error({ "--exec", "--picker" }, "exec takes input over the private channel")
+assert_error({ "--last", "--resume", "s1" }, "contradictory session selectors")
+assert_error({ "--resume", "s1", "--picker" }, "contradictory session selectors")
 assert_error({ "--resume", "../a" }, "invalid session id")
-assert_error({ "--format", "stream-json" }, "invalid format: stream-json")
-dofile("../tests/lua/nefor-agent/startup_help_test.lua")
+assert_error({ "--model", "mock/" }, "--model requires [provider/]model")
+assert_error({ "--effort", "max" }, "invalid reasoning effort: max")
+for _, arg in ipairs({ "--frontend", "--format", "--session", "--yolo", "--help", "run" }) do
+  assert_error({ arg }, "unknown startup arg: " .. arg)
+end
 print("example_startup_test: all assertions passed")

@@ -1495,16 +1495,21 @@ local function new(opts, test_hooks)
     end
   end
 
+  local overrides = opts.resume_overrides or {}
   local function restore_generation(provenance)
     if not active_session or not active_session.resume_id then return end
     if type(provenance) ~= "table" or type(provenance.provider) ~= "string" or provenance.provider == ""
         or type(provenance.model) ~= "string" or provenance.model == "" then return end
-    local effort = provenance.reasoning_effort
+    -- Explicit choices for this opening take precedence over the saved turn.
+    local provider = overrides.provider or provenance.provider
+    local model = overrides.model or provenance.model
+    local effort = overrides.reasoning_effort or provenance.reasoning_effort
+    if provider ~= provenance.provider then effort = state.config.reasoning_effort end
     if type(effort) ~= "string" or effort == "" then effort = nil end
-    local changed = state.config.provider ~= provenance.provider or state.config.model ~= provenance.model
+    local changed = state.config.provider ~= provider or state.config.model ~= model
       or state.config.reasoning_effort ~= effort
     state.config.provider, state.config.model, state.config.reasoning_effort =
-      provenance.provider, provenance.model, effort
+      provider, model, effort
     if changed then
       nefor.log.info("agentic-loop: /resume restored canonical conversation configuration", {
         provider = state.config.provider,

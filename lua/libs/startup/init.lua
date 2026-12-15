@@ -9,40 +9,48 @@ local function invalid(message)
 end
 
 function M.parse(argv, value_flags)
-  local opts = { frontend = "tui", format = "text" }
+  local opts = { frontend = "tui" }
   local i = 1
-  local format_selected = false
+  local efforts = { low = true, medium = true, high = true, xhigh = true }
   while i <= #argv do
     local arg = argv[i]
     local spec = value_flags[arg]
-    if arg == "--help" then return { help = true } end
     if spec then
       local v = argv[i + 1]
       if type(v) ~= "string" or not v:find("%S") or (not spec.allow_flag_like and v:sub(1, 2) == "--") then
         return nil, invalid(arg .. " requires " .. spec.requires)
       end
       if spec.field == "session_id" then
-        if opts.session_id and opts.session_id ~= v then return nil, invalid("contradictory session selectors") end
+        if opts.session_id or opts.last or opts.picker then return nil, invalid("contradictory session selectors") end
         if v:find("[/\\]") or v == "." or v == ".." then return nil, invalid("invalid session id") end
-      elseif spec.field == "frontend" then
-        if v ~= "tui" and v ~= "cli" then return nil, invalid("invalid frontend: " .. v) end
-      elseif spec.field == "format" then
-        format_selected = true
-        if v ~= "text" and v ~= "json" then return nil, invalid("invalid format: " .. v) end
+      elseif spec.field == "effort" and not efforts[v] then
+        return nil, invalid("invalid reasoning effort: " .. v)
+      elseif spec.field == "model" and v:find("/") then
+        opts.provider, v = v:match("^([^/%s]+)/(%S+)$")
+        if not v then return nil, invalid("--model requires [provider/]model") end
       elseif spec.field == "mode" and not MODES[v] then
         return nil, invalid("invalid startup mode: " .. v)
       end
       opts[spec.field] = v
       i = i + 2
-    elseif arg == "--yolo" then
-      opts.mode = "yolo"
+    elseif arg == "--exec" then
+      opts.frontend = "cli"
+      i = i + 1
+    elseif arg == "--last" or arg == "--picker" then
+      if opts.session_id or opts.last or opts.picker then return nil, invalid("contradictory session selectors") end
+      opts[arg:sub(3)] = true
       i = i + 1
     else
       return nil, invalid("unknown startup arg: " .. tostring(arg))
     end
   end
-  if opts.frontend == "cli" and not opts.prompt then return nil, invalid("CLI requires a nonempty --prompt") end
-  if opts.frontend ~= "cli" and format_selected then return nil, invalid("--format is only supported by the cli frontend") end
+  if opts.frontend == "cli" then
+    if opts.prompt or opts.picker then return nil, invalid("exec takes input over the private channel") end
+    if opts.mode == "safe" then return nil, invalid("safe needs manual approvals; use auto or yolo") end
+    opts.mode = opts.mode or "auto"
+  else
+    opts.mode = opts.mode or "safe"
+  end
   return opts
 end
 

@@ -2,24 +2,22 @@
 local M = {}
 
 M.value_flags = {
-  ["--session"] = { requires = "a session id", field = "session_id" },
+  ["--model"] = { requires = "[provider/]model", field = "model" },
+  ["--effort"] = { requires = "low, medium, high or xhigh", field = "effort" },
   ["--resume"] = { requires = "a session id", field = "session_id" },
   ["--prompt"] = { requires = "a prompt", field = "prompt", allow_flag_like = true },
-  ["--frontend"] = { requires = "tui or cli", field = "frontend" },
-  ["--format"] = { requires = "text or json", field = "format" },
   ["--mode"] = { requires = "one of: safe, auto, yolo", field = "mode" },
 }
 
-function M.wants_help(argv)
-  -- Skip the wrapper prefix without validating it: help doesn't need a
-  -- channel. Skip run option values too, so --prompt --help stays literal.
-  local i = argv[1] == "--channel" and 3 or 1
-  while i <= #argv do
-    local arg = argv[i]
-    if arg == "--help" then return true end
-    i = i + (M.value_flags[arg] and 2 or 1)
+function M.resolve_session(startup, list_recent)
+  if startup.last then
+    local latest = list_recent(1)[1]
+    if not latest then return nil, { code = "no_session", message = "No saved conversation to resume" } end
+    startup.session_id = latest.id
+  elseif startup.picker then
+    startup.popup = { variant = "session_picker", sessions = list_recent(), cursor = 1 }
   end
-  return false
+  return true
 end
 
 function M.unpack(argv)

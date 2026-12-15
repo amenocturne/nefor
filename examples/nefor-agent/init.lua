@@ -27,17 +27,7 @@
 local EXAMPLE_ROOT = NEFOR_CONFIG_DIR or "."
 local launch_arguments = dofile(EXAMPLE_ROOT .. "/runtime/launch-arguments.lua")
 local stop_startup = launch_arguments.stop_startup
-local launch_argv = nefor.runtime.argv
-
--- `nefor run --help` works even before dependencies are installed. The
--- wrapper handles bare `nefor --help` itself.
-if launch_arguments.wants_help(launch_argv) then
-  io.stdout:write(dofile(EXAMPLE_ROOT .. "/runtime/usage.lua"))
-  io.stdout:flush()
-  return nefor.engine.exit(0)
-end
-
-local launch, launch_err = launch_arguments.unpack(launch_argv)
+local launch, launch_err = launch_arguments.unpack(nefor.runtime.argv)
 if launch_err then return stop_startup(launch_err) end
 local prepare_packages = launch.prepare_packages
 
@@ -109,7 +99,13 @@ local approval_settings = {
 -- The stock model defaults, overridden by config/local.lua and the environment.
 local defaults = require("config.defaults")
 local cfg, config_err = require("runtime.preferences").resolve(defaults)
-if config_err then return stop_startup(config_err, 1) end
+if config_err then return stop_startup(config_err) end
+local _, session_err = launch_arguments.resolve_session(startup, require("libs.chat.sessions").list_recent)
+if session_err then return stop_startup(session_err) end
+cfg.initial_popup = startup.popup
+cfg.default_provider = startup.provider or cfg.default_provider
+cfg.default_model = startup.model or cfg.default_model
+cfg.default_reasoning_effort = startup.effort or cfg.default_reasoning_effort
 -- The example's providers do no automatic compaction.
 settings.compaction_policy = { kind = "Disabled" }
 settings.login_message = "Sign in to the ChatGPT provider before retrying this request."
@@ -130,7 +126,14 @@ local providers, provider_err = provider_catalog.resolve {
   usage_ids = defaults.usage_ids,
   extra_providers = cfg.extra_providers,
 }
-if provider_err then return stop_startup(provider_err, 1) end
+if provider_err then return stop_startup(provider_err) end
+if startup.provider then
+  local known = false
+  for _, descriptor in ipairs(providers) do
+    if descriptor.options.name == startup.provider then known = true end
+  end
+  if not known then return stop_startup { code = "unknown_provider", message = startup.provider } end
+end
 
 -- The names the actors share. Tool sources register with the gate, MAG and
 -- the providers send tool calls to it; basic-tools is the file source the
@@ -258,6 +261,9 @@ local agentic_loop, loop_err = require("libs.agentic-loop").new {
   private_read_source = FILE_SOURCE,
   provider         = lead_provider,
   login_message    = settings.login_message,
+  resume_overrides = {
+    provider = startup.model and lead_provider, model = startup.model, reasoning_effort = startup.effort,
+  },
   model            = cfg.default_model,
   reasoning_effort = cfg.default_reasoning_effort,
   system           = prompts.lead,
