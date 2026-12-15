@@ -27,7 +27,7 @@ def wait_file(path):
 def mock_engine(argv):
     executor, role, config, data, sep, channel_flag, channel, *args = argv
     data = Path(data)
-    assert executor == str(Path(identity).with_name('nefor-lua-executor'))
+    assert executor == str(data.with_name('nefor-lua-executor'))
     assert role == '--private-executor-child-v1'
     assert config == str(data.parent / 'config') and (sep, channel_flag) == ('--', '--channel')
     assert os.getpgrp() == os.getpid() != os.getpgid(os.getppid())
