@@ -351,28 +351,48 @@ function M.construct(id, params, emit, deps)
   return construct(id, params, emit, deps, false)
 end
 
-local llm = require("factories.llm")
+local applied = require("factories.options").applied
+local turn_input = {kind="adt", name="nefor.turn.ModelInput", arguments={}, constructors={
+  {name="Begin", payload={kind="named", name="nefor.turn.TurnStart", arguments={}}},
+  {name="Cancel", payload={kind="primitive", name="String"}},
+  {name="Followup", payload={kind="list", item={kind="named", name="nefor.turn.TurnNudge", arguments={}}}},
+  {name="Left", payload={kind="primitive", name="String"}},
+  {name="Options", payload=applied.type},
+  {name="Projected", payload={kind="named", name="nefor.contracts.ProviderInput", arguments={}}},
+  {name="Right", payload={kind="named", name="nefor.turn.Round", arguments={}}},
+  {name="Steer", payload={kind="named", name="nefor.turn.TurnSteer", arguments={}}},
+  {name="StopTurn", payload={kind="named", name="nefor.turn.TurnCancel", arguments={}}},
+}}
+local report = {required=false, wire="nefor.graph.Value", type={kind="product", items={
+  {kind="primitive", name="Int"},
+  {kind="adt", name="nefor.turn.TurnReport", arguments={{kind="variable", name="R"}}, constructors={
+    {name="Cancelled", payload=boundary.turn_cancelled.type},
+    {name="Settled", payload={kind="variable", name="R"}},
+    {name="Stop", payload={kind="primitive", name="Unit"}},
+  }},
+}}}
+local pending_calls = {wire="nefor.tools.ToolCalls",type={kind="named",name="nefor.tools.ToolCalls",arguments={}}}
+
 local function structured_model(name, prompt_only)
-  local text = llm.full_turn.declaration
-  local outputs, wires = {}, {}
-  for _, port in ipairs(text.semantic.outputs) do
-    if not prompt_only or (port.wire ~= "nefor.tools.ToolCalls" and port.wire ~= "nefor.graph.Value") then
-      outputs[#outputs + 1] = port.wire == RESULT and M.declaration.semantic.outputs[2] or port
-      wires[#wires + 1] = port.wire
-    end
-  end
+  local result = M.declaration.semantic.outputs[2]
+  local outputs = prompt_only
+    and {result, applied, boundary.turn_completed, boundary.turn_cancelled}
+    or {pending_calls, result, applied, boundary.turn_completed, boundary.turn_cancelled, report}
+  local wires = {}
+  for i, port in ipairs(outputs) do wires[i] = port.wire end
+  local input_wire = prompt_only and "nefor.model.Prompt" or "nefor.model.Input"
   return {
     declaration = {
       name = name,
       approval = M.declaration.approval,
       type_variables = M.declaration.type_variables,
       semantic = {
-        input = text.semantic.input, output = M.declaration.semantic.output,
-        inputs = prompt_only and {{wire="nefor.model.Prompt", type=text.semantic.input}} or text.semantic.inputs, outputs = outputs,
+        input = turn_input, output = M.declaration.semantic.output,
+        inputs = {{wire=input_wire, type=turn_input}}, outputs = outputs,
       },
       params = M.declaration.params,
       template = M.declaration.template,
-      inputs = prompt_only and { prompt = "nefor.model.Prompt" } or text.inputs,
+      inputs = prompt_only and { prompt = input_wire } or { turn_input = input_wire },
       outputs = wires,
       signals = M.declaration.signals,
     },

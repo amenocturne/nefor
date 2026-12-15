@@ -2087,6 +2087,11 @@ compile_graph(left &&& right)"#,
         let stock = Registry::shipped().unwrap();
         assert_eq!(stock.send("process-exec"), Some("graph.node.process_exec"));
         assert_eq!(stock.send("retry-gate"), Some("graph.node.retry_gate"));
+        assert_eq!(stock.send("model-turn"), Some("mag.model_turn"));
+        assert_eq!(
+            stock.send("nefor.factory.model-turn"),
+            Some("mag.model_turn")
+        );
         assert_eq!(stock.send("shell-script"), None);
         assert_eq!(
             stock.send("nefor.factory.process-exec"),

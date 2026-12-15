@@ -346,7 +346,7 @@ impl RustRuntime {
 }
 
 #[test]
-fn work_host_declarations_leave_model_prompt_to_config() {
+fn work_host_leaves_text_model_prompt_and_turn_to_config() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let data = tempfile::tempdir().unwrap();
     let bridge = WorkBridge::load(
@@ -361,7 +361,16 @@ fn work_host_declarations_leave_model_prompt_to_config() {
         Some("graph.node.model_prompt")
     );
     assert!(!bridge.has_factory("model-prompt").unwrap());
-    assert!(bridge.has_factory("model-turn").unwrap());
+    assert_eq!(registry.send("model-turn"), Some("mag.model_turn"));
+    assert!(!bridge.has_factory("model-turn").unwrap());
+    for factory in [
+        "llm",
+        "structured-output",
+        "structured-turn",
+        "structured-prompt",
+    ] {
+        assert!(bridge.has_factory(factory).unwrap(), "{factory}");
+    }
 }
 
 #[test]

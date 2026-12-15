@@ -292,10 +292,8 @@ function M.construct(id, params, emit, options)
   end
 
   local explicit_start
-  local report_occurrence
   local function start_firing(start)
     explicit_start = start ~= nil
-    report_occurrence = start and start.occurrence
     if start then
       local selection = start.selection
       next_selection = {
@@ -538,12 +536,6 @@ function M.construct(id, params, emit, options)
   -- classifier must close it even when the round produced no text, otherwise
   -- the turn cannot reach a terminal fact.
   function state:is_streaming() return streamed_message_id ~= nil end
-  local function emit_turn_report(constructor, value)
-    if report_occurrence and options.emit_turn_report then
-      state:emit({ kind = "nefor.graph.Value", value = { report_occurrence, { constructor = constructor, value = value } } })
-    end
-  end
-
   local function settle_result(messages, terminal_detail, outcome)
     if not full_turn then turn_active = false end
     continuation_slots = nil
@@ -555,10 +547,7 @@ function M.construct(id, params, emit, options)
       facts:complete_turn(merge_terminal(terminal_detail))
     end
     for _, message in ipairs(messages) do
-      if options.emit_turn_report then
-        if outcome == "interrupted" then emit_turn_report("Cancelled", { reason = "provider_interrupted" })
-        else emit_turn_report("Settled", message.value) end
-      else state:emit(message) end
+      state:emit(message)
     end
     local release = outcome == "ok" or (outcome == "error" and not options.hold_prompts_on_error)
     if options.emit_turn_completion and outcome == "ok" then
@@ -895,7 +884,6 @@ function M.construct(id, params, emit, options)
     if options.emit_turn_cancellation then
       state:emit({ kind = M.turn_cancelled.wire, value = { reason = reason } })
     end
-    emit_turn_report("Cancelled", { reason = reason })
     state:emit({ kind = "mag.idle" })
     -- Later admissions are independent of this turn. Start them only after
     -- recording its interruption; the normal provider write barrier still applies.

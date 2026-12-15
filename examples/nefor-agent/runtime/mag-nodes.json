@@ -257,13 +257,9 @@
       "turn_input": "nefor.model.Input"
     },
     "name": "model-turn",
+    "run": { "send": "mag.model_turn" },
     "outputs": [
-      "nefor.tools.ToolCalls",
-      "nefor.agent.Result",
-      "nefor.options.Applied",
-      "nefor.turn.Completed",
-      "nefor.turn.Cancelled",
-      "nefor.graph.Value"
+      "nefor.llm.TurnOutput"
     ],
     "params": {
       "authored_prompt": "string?",
@@ -274,6 +270,7 @@
       "history": "table?",
       "initial_messages": "table?",
       "input_cause": "string?",
+      "live_report": "bool",
       "model": "string",
       "output_type": "string",
       "provider": "string",
@@ -454,98 +451,64 @@
         }
       ],
       "output": {
-        "kind": "variable",
-        "name": "R"
-      },
-      "outputs": [
-        {
-          "type": {
-            "arguments": {},
-            "kind": "named",
-            "name": "nefor.tools.ToolCalls"
-          },
-          "wire": "nefor.tools.ToolCalls"
-        },
-        {
-          "required": false,
-          "type": {
-            "kind": "variable",
-            "name": "R"
-          },
-          "wire": "nefor.agent.Result"
-        },
-        {
-          "required": false,
-          "type": {
-            "arguments": {},
-            "kind": "named",
-            "name": "nefor.turn.GenerationSelection"
-          },
-          "wire": "nefor.options.Applied"
-        },
-        {
-          "required": false,
-          "type": {
-            "kind": "primitive",
-            "name": "Unit"
-          },
-          "wire": "nefor.turn.Completed"
-        },
-        {
-          "required": false,
-          "type": {
-            "arguments": {},
-            "kind": "named",
-            "name": "nefor.turn.Cancelled"
-          },
-          "wire": "nefor.turn.Cancelled"
-        },
-        {
-          "required": false,
-          "type": {
+        "arguments": [{"kind": "variable", "name": "R"}],
+        "constructors": [
+          {"name": "Cancelled", "payload": {"arguments": {}, "kind": "named", "name": "nefor.turn.Cancelled"}},
+          {"name": "ControlAck", "payload": {"kind": "primitive", "name": "Unit"}},
+          {"name": "Finished", "payload": {"kind": "variable", "name": "R"}},
+          {"name": "OptionsApplied", "payload": {"arguments": {}, "kind": "named", "name": "nefor.turn.GenerationSelection"}},
+          {"name": "Report", "payload": {
             "items": [
+              {"kind": "primitive", "name": "Int"},
               {
-                "kind": "primitive",
-                "name": "Int"
-              },
-              {
-                "arguments": [
-                  {
-                    "kind": "variable",
-                    "name": "R"
-                  }
-                ],
+                "arguments": [{"kind": "variable", "name": "R"}],
                 "constructors": [
-                  {
-                    "name": "Cancelled",
-                    "payload": {
-                      "arguments": {},
-                      "kind": "named",
-                      "name": "nefor.turn.Cancelled"
-                    }
-                  },
-                  {
-                    "name": "Settled",
-                    "payload": {
-                      "kind": "variable",
-                      "name": "R"
-                    }
-                  },
-                  {
-                    "name": "Stop",
-                    "payload": {
-                      "kind": "primitive",
-                      "name": "Unit"
-                    }
-                  }
+                  {"name": "Cancelled", "payload": {"arguments": {}, "kind": "named", "name": "nefor.turn.Cancelled"}},
+                  {"name": "Settled", "payload": {"kind": "variable", "name": "R"}},
+                  {"name": "Stop", "payload": {"kind": "primitive", "name": "Unit"}}
                 ],
                 "kind": "adt",
                 "name": "nefor.turn.TurnReport"
               }
             ],
             "kind": "product"
+          }},
+          {"name": "ToolCalls", "payload": {"arguments": {}, "kind": "named", "name": "nefor.tools.ToolCalls"}}
+        ],
+        "kind": "adt",
+        "name": "nefor.llm.TurnOutput"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": [{"kind": "variable", "name": "R"}],
+            "constructors": [
+              {"name": "Cancelled", "payload": {"arguments": {}, "kind": "named", "name": "nefor.turn.Cancelled"}},
+              {"name": "ControlAck", "payload": {"kind": "primitive", "name": "Unit"}},
+              {"name": "Finished", "payload": {"kind": "variable", "name": "R"}},
+              {"name": "OptionsApplied", "payload": {"arguments": {}, "kind": "named", "name": "nefor.turn.GenerationSelection"}},
+              {"name": "Report", "payload": {
+                "items": [
+                  {"kind": "primitive", "name": "Int"},
+                  {
+                    "arguments": [{"kind": "variable", "name": "R"}],
+                    "constructors": [
+                      {"name": "Cancelled", "payload": {"arguments": {}, "kind": "named", "name": "nefor.turn.Cancelled"}},
+                      {"name": "Settled", "payload": {"kind": "variable", "name": "R"}},
+                      {"name": "Stop", "payload": {"kind": "primitive", "name": "Unit"}}
+                    ],
+                    "kind": "adt",
+                    "name": "nefor.turn.TurnReport"
+                  }
+                ],
+                "kind": "product"
+              }},
+              {"name": "ToolCalls", "payload": {"arguments": {}, "kind": "named", "name": "nefor.tools.ToolCalls"}}
+            ],
+            "kind": "adt",
+            "name": "nefor.llm.TurnOutput"
           },
-          "wire": "nefor.graph.Value"
+          "wire": "nefor.llm.TurnOutput"
         }
       ]
     },

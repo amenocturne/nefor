@@ -114,7 +114,9 @@ let assemble_worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, WorkerConfig<M>
   let actors = flat_map(((|member| => get(member, "actors")): fn(g.StoredNode) -> List<g.Actor>), members)
   let nodes = [g.logical_node([id], []), g.logical_node([id, "entry"], [str(id, ".entry")]), g.logical_node([id, "llm"], g.actor_ids(get(get(model, "backing"), "actors"))), g.logical_node([id, "inbox"], [str(id, ".inbox")])]
   let answer = g.Port<core.types.Result<nefor.contracts.AgentError, O>> {`type`: type_tag<core.types.Result<nefor.contracts.AgentError, O>>(), boundary: get(named.lookup_output(inbox, "answer"), "boundary")}
-  let assembled = g.node_with_operations_and_nodes(id, "ordinary", actors, concat(get(get(model, "backing"), "routes"), flat_map(named.routes, edges)), [], [], concat(nodes, if has_executor then [g.logical_node([id, "tools"], g.actor_ids(get(get(executor, "backing"), "actors")))] else ([]: List<g.LogicalNode>)), get(task, "input"), answer)
+  // A full text turn without advertised tools closes its own feedback loop.
+  let internal_routes = flat_map(((|member| => get(member, "routes")): fn(g.StoredNode) -> List<g.StoredRoute>), members)
+  let assembled = g.node_with_operations_and_nodes(id, "ordinary", actors, concat(internal_routes, flat_map(named.routes, edges)), [], [], concat(nodes, if has_executor then [g.logical_node([id, "tools"], g.actor_ids(get(get(executor, "backing"), "actors")))] else ([]: List<g.LogicalNode>)), get(task, "input"), answer)
   Worker<I, O> {node: assembled, inbox: inbox, model: model}
 }
 

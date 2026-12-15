@@ -653,6 +653,23 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
   let routes = get(analysis, "routes")
   let actors = get(analysis, "actors")
   let actors_by_id = get(analysis, "actors_by_id")
+  // Only the first transform selects a turn branch. Later Unpacks may
+  // describe the answer itself rather than the model's output.
+  let turn_branch: fn(StoredRoute, String) -> Bool = |route, constructor| => {
+    let source = get(route, "from")
+    let steps = get(route, "transforms")
+    if not((=)(get(source, "wire"), "nefor.llm.TurnOutput")) then false else
+    if (=)(count(steps), 0) then false else match first(steps) {
+      case Unpack(spec) => if not((=)(get(spec, "constructor"), constructor)) then false else
+        if serialized_equal(get(spec, "owner"), get(source, "type")) then constructor_payload_matches(get(spec, "owner"), constructor, get(spec, "payload")) else false,
+      case Unit(_) => false, case Project(_) => false, case Pack(_) => false,
+      case Assemble(_) => false, case EmptyList(_) => false, case EmptyNudgeRound(_) => false,
+    }
+  }
+  let sends_calls: fn(StoredRoute) -> Bool = |route| =>
+    if (=)(get(get(route, "from"), "wire"), "nefor.tools.ToolCalls") then true else turn_branch(route, "ToolCalls")
+  let sends_answer: fn(StoredRoute) -> Bool = |route| =>
+    if (=)(get(get(route, "from"), "wire"), "nefor.agent.Result") then true else turn_branch(route, "Finished")
   let model_routes = filter(is_model_feedback, routes)
   let actors_at: fn(StoredPort) -> List<Actor> = |port| => __map_get_or(actors_by_id, endpoint_id(get(port, "endpoint")), ([]: List<Actor>))
   let incoming_to: fn(Actor) -> List<StoredRoute> = |actor| => __map_get_or(get(analysis, "routes_by_input"), port_address_key(get(actor, "input")), ([]: List<StoredRoute>))
@@ -673,7 +690,7 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
   let check_pair: fn(Actor, Actor) -> List<String> = |model, executor| => {
     let model_id = get(model, "id")
     let executor_id = get(executor, "id")
-    let calls = filter(((|forward| => if (=)(get(get(forward, "from"), "wire"), "nefor.tools.ToolCalls") then (=)(endpoint_id(get(get(forward, "from"), "endpoint")), model_id) else false) : fn(StoredRoute) -> Bool), __map_get_or(get(analysis, "routes_by_input"), port_address_key(get(executor, "input")), ([]: List<StoredRoute>)))
+    let calls = filter(((|forward| => if sends_calls(forward) then (=)(endpoint_id(get(get(forward, "from"), "endpoint")), model_id) else false) : fn(StoredRoute) -> Bool), incoming_to(executor))
     if not(stock_executor(executor)) then [] else
     if (=)(count(calls), 0) then [str("tools '", executor_id, "' returns results to model '", model_id, "' but does not receive its calls; connect that model's tool_calls to these tools")] else
     if not(stock_toolset_matches(model, executor)) then [str("model '", model_id, "' and tools '", executor_id, "' have different toolsets; use the same tool names and approval policy on both")] else []
@@ -692,7 +709,7 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
     let from = get(route, "from")
     let models = actors_at(from)
     let executors = actors_at(get(route, "to"))
-    if not((=)(get(from, "wire"), "nefor.tools.ToolCalls")) then [] else if (=)(count(models), 0) then [] else if (=)(count(executors), 0) then [] else check_call_pair(first(models), first(executors))
+    if not(sends_calls(route)) then [] else if (=)(count(models), 0) then [] else if (=)(count(executors), 0) then [] else check_call_pair(first(models), first(executors))
   }
   let endpoint_actor_id: fn(StoredPort) -> String = |port| => endpoint_id(get(port, "endpoint"))
   let is_stock_port: fn(StoredPort) -> Bool = |port| => {
@@ -716,7 +733,7 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
       let stock_results = filter(((|edge| => is_stock_port(get(edge, "from"))) : fn(StoredRoute) -> Bool), staged_results(inbox))
       let answers = filter(((|edge| => {
         let source = get(edge, "from")
-        if not((=)(get(source, "wire"), "nefor.agent.Result")) then false else
+        if not(sends_answer(edge)) then false else
         if not((=)(endpoint_actor_id(source), model_id)) then false else packs(edge, "Answer")
       }) : fn(StoredRoute) -> Bool), incoming_to(inbox))
       if not((=)(get(inbox, "factory"), "nefor.factory.nudges")) then [] else
@@ -731,7 +748,7 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
       let id = get(model, "id")
       // Projection already coalesces identical routes. Distinct routes to the
       // same executor still dispatch separately, so count routes, not actors.
-      let calls = filter(((|route| => if (=)(get(get(route, "from"), "wire"), "nefor.tools.ToolCalls") then is_stock_port(get(route, "to")) else false) : fn(StoredRoute) -> Bool), __map_get_or(get(analysis, "routes_by_source_actor"), id, ([]: List<StoredRoute>)))
+      let calls = filter(((|route| => if sends_calls(route) then is_stock_port(get(route, "to")) else false) : fn(StoredRoute) -> Bool), __map_get_or(get(analysis, "routes_by_source_actor"), id, ([]: List<StoredRoute>)))
       let executors = ordered_strings(map(((|route| => endpoint_actor_id(get(route, "to"))) : fn(StoredRoute) -> String), calls))
       let stock_returns = filter(((|route| => is_stock_port(get(route, "from"))) : fn(StoredRoute) -> Bool), __map_get_or(returned_to, port_address_key(input), ([]: List<StoredRoute>)))
       let call_errors = if multiple(count(executors)) then [str("model '", id, "' sends tool_calls to multiple stock executors ", canonical(executors), "; keep only one stock tools loop")] else if multiple(count(calls)) then [str("model '", id, "' has multiple tool_calls routes to stock tools '", first(executors), "'; keep only one calls route")] else ([]: List<String>)

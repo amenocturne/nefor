@@ -1294,6 +1294,37 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
     // test program returning a record still fails.
     const NOT_AN_ENVELOPE: &str = "MAG requires a nefor.mag program or delta envelope";
     let artifact_records = [root.join("plugins/mag/tests/fixtures/idle-typed-run.mag")];
+    // Keep the structured traversal and compile the same worker topology with
+    // a text turn, whose calls and answer share one physical output.
+    let text_traversal = temp_root.join("text-worker-traverse.mag");
+    let traversal = include_str!("fixtures/composed-worker-traverse.mag");
+    let (before, after) = traversal
+        .split_once("type Answer {label: String}")
+        .expect("structured traversal answer declaration");
+    fs::write(
+        &text_traversal,
+        format!("{before}type Answer = nefor.TextAnswer{after}"),
+    )
+    .expect("write text worker traversal");
+    test_programs.push(text_traversal);
+
+    let model_root = root.join("plugins/mag/tests/fixtures/model-node");
+    let missing_answer = load(
+        &mut reader,
+        &mut stdin,
+        "corpus-missing-staged-answer",
+        &model_root,
+        Path::new("missing-staged-answer.mag"),
+        &test_program_roots,
+    )
+    .await;
+    assert_eq!(missing_answer["kind"], "mag.error", "{missing_answer:#?}");
+    assert!(
+        missing_answer["message"].as_str().is_some_and(|message| {
+            message.contains("staged tool feedback for model 'model' is missing its Answer edge to inbox 'inbox'")
+        }),
+        "{missing_answer:#?}"
+    );
     // Acceptance splices these into `model-node/main.mag` or expects their
     // build errors, so they are not standalone programs.
     let acceptance_parts = [
@@ -1303,10 +1334,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
         "project-answer.mag",
         "split-ports.mag",
     ]
-    .map(|name| {
-        root.join("plugins/mag/tests/fixtures/model-node")
-            .join(name)
-    });
+    .map(|name| model_root.join(name));
     let mut failed_programs = Vec::new();
     for (index, path) in test_programs
         .iter()
