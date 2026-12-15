@@ -1287,127 +1287,245 @@ do
     "a reply arriving after kill produces no output")
 end
 
-print("mag-kernel llm_test: all assertions passed")
-
--- A queued selection changes the turn provenance, not the conversation's
--- creation provenance. Use the real manager for notice/compaction admission.
-local function generation_selection_with_compaction(tokens)
-  local messages, emit = capture(true)
-  local dep = conversation("generation")
+-- Selection changes at the next provider round, not at conversation creation.
+package.path = _repo_root .. "/examples/nefor-agent/?.lua;" .. package.path
+local stock = require("runtime.mag-stock-turn")
+local function generation_selection_with_compaction(tokens, same_turn)
+  local json = nefor.json
+  local cid = "generation:conversation"
   local service = require("libs.conversation-manager.service").new()
   local writer, reader = service:writer(), service:reader()
+  local commands, replies, requests, done = {}, {}, {}, {}
   local runtime = require("libs.conversation-manager.runtime").build({ service = service,
-    emit = function() end, now = function() return 0 end })
-  dep.emit = function(fact)
-    local after, err = writer:append(fact)
-    assert(after, err and err.code)
+    emit = function(payload) replies[#replies + 1] = json.decode(payload).body end,
+    check_frame = function() return true end, now = function() return "test" end })
+  local recorded = {}
+  local function changed_pair(pair)
+    assert_eq(pair.provider, "q")
+    assert_eq(pair.model, "new")
   end
-  local sync = runtime.compaction
-  sync.barrier = function(args) return { watermark = reader:watermark(args.conversation_id) } end
-  sync.prepare = function() return { kind = "Ready", regular_window = 100,
-    capability = { kind = "supported" } } end
-  local request_compaction = sync.request_compaction
-  local accepted, rejection
-  sync.request_compaction = function(args, handle)
-    args.request_id = handle.id
-    accepted, rejection = request_compaction(args)
+  local receive = stock(function(node, deps)
+    return node.new(function(body)
+      if same_turn and body.provider == "q" and (body.kind == "conversation.provider.invoke.request"
+          or body.kind == "conversation.compaction.prepare.request") then
+        assert_eq(count_kind(recorded, "generation_pair_selected"), 1, "preflight and invoke wait for pair receipt")
+      end
+      commands[#commands + 1] = json.decode(json.encode(body))
+    end, deps)
+  end, { catalog = { read = { name = "read", owner = "files", description = "Read",
+    parameters = { type = "object" }, execution = { kind = "routed" } } } })
+  local params = { provider = "p", model = "old", conversation_id = cid, tools = { "read" },
+    live_report = false, model_profile = { present = false, value = "" },
+    reasoning_effort = { present = true, value = "low" }, tool_approval_policy = { constructor = "Default" },
+    compaction_policy = { constructor = "Thresholds", value = { soft_percent = 60, step_percent = 10, hard_percent = 90 } } }
+  local accepted, compact
+  local function manager(body)
+    runtime.receive_msg({ origin = "step", payload = json.encode({ type = "event", from = "mag-stock-turn", ts = "test", body = body }) })
   end
-  local append_notice = sync.append_notice
-  sync.append_notice = function(args)
-    local receipt
-    receipt, rejection = append_notice(args)
-    return receipt, rejection
+  local function pump()
+    while #commands > 0 or #replies > 0 do
+      while #commands > 0 do
+        local body = table.remove(commands, 1)
+        if body.kind == "graph.node.done" then
+          assert_eq(body.output.wire, "nefor.llm.TurnOutput")
+          assert(not done[body.firing_id], "duplicate firing completion")
+          done[body.firing_id] = body.output.value
+        elseif body.kind == "conversation.compaction.prepare.request" then
+          replies[#replies + 1] = { kind = "conversation.compaction.prepared", request_id = body.request_id,
+            provider = body.provider, outcome = { kind = "Ready", regular_window = 100, capability = { kind = "supported" } } }
+        elseif body.kind == "conversation.provider.invoke.request" then
+          assert_eq(body.context_watermark, reader:watermark(cid))
+          requests[#requests + 1] = body
+        else
+          if body.kind == "conversation.context.compact.request" then compact = body end
+          manager(body)
+        end
+      end
+      while #replies > 0 do
+        local body = table.remove(replies, 1)
+        assert(not body.kind:find("rejected", 1, true), json.encode(body))
+        if body.kind == "conversation.fact.recorded" then recorded[#recorded + 1] = body.event end
+        if body.kind == "conversation.context.compact.accepted" then accepted = body end
+        receive(body)
+      end
+    end
   end
-  local transport = Async.new(sync)
-  local model = assert(llm.full_turn.construct("model", with_contracts({provider="p", model="old",
-    reasoning_effort="low", tools={"read"}, compaction_policy={soft_percent=60,step_percent=10,hard_percent=90}}),
-    emit, {conversation=dep, compaction=transport.facet}))
-  transport.wrap(model)
-  local function input(kind, value)
-    model.deliver(turn({value={constructor=kind, value=value}}))
+  local function input(id, kind, value)
+    receive(json.decode(json.encode({ kind = "mag.model_turn", run_id = "run", node_id = "model", firing_id = id,
+      params = params, context = { scope = "fixture/run" }, input = { constructor = kind, value = value } })))
+    pump()
   end
   local function provider_requests(n)
-    assert_eq(count_kind(messages, "capability.invoke"), n)
-    return find_last_kind(messages, "capability.invoke")
+    assert_eq(#requests, n)
+    return requests[n]
   end
-  local function tool_reply(request, id, usage)
-    model.deliver({kind="reply", ref=request.ref, result={tool_calls={{id=id, name="read", arguments={}}},
-      latest_response_usage=usage and {kind="completed_response", total_tokens=usage}}})
+  local function reply(request, result)
+    receive({ kind = "conversation.provider.event", event = "completed", provider = request.provider,
+      request_id = request.request_id, conversation_id = cid, result = result })
+    pump()
   end
-  local function feedback(id)
-    input("Right", {feedback={results=nefor.json.mark_array({{id=id, name="read", output="ok"}})}, following=nefor.json.mark_array({})})
+  local function tool_round(request, prompt, usage)
+    local id = "call-" .. prompt
+    reply(request, { tool_calls = {{ id = id, name = "read", arguments = {} }},
+      latest_response_usage = usage and { kind = "completed_response", total_tokens = usage } })
+    assert_eq(done[prompt].constructor, "ToolCalls")
+    assert_eq(done[prompt].value.calls[1].id, id)
+    input(id, "Right", { feedback = { results = json.mark_array({{ id = id, name = "read", output = "ok" }}) },
+      following = json.mark_array({}) })
   end
-  input("Left", "A")
-  input("Left", "B")
+  input("A", "Left", "A")
+  if not same_turn then input("B", "Left", "B") end
   local first = provider_requests(1)
-  local selection = {provider="q", model="new", provider_options={mode="exact"}}
-  local applied = assert(model.apply_generation_selection(selection))
-  assert_eq(applied.model, "new")
+  local selection = { provider = "q", model = "new", reasoning_effort = { present = false, value = "" },
+    provider_options = { mode = "exact" } }
+  input("options", "Options", selection)
+  assert_eq(done.options.constructor, "OptionsApplied")
+  assert_eq(done.options.value.model, "new")
+  assert(not done.A and not done.B)
   provider_requests(1)
-  local rejected, reason = model.apply_generation_selection({provider="r", model=""})
-  assert(rejected == nil and reason:find("model must be a non-empty string", 1, true))
+  input("invalid", "Options", { provider = "r", model = "", reasoning_effort = selection.reasoning_effort, provider_options = {} })
+  assert_eq(done.invalid.constructor, "Finished")
+  assert_eq(done.invalid.value.constructor, "Error")
+  assert_eq(done.invalid.value.value.reason.constructor, "ProviderError")
+  local diagnostic = assert(done.invalid.value.value.reason.value.message)
   provider_requests(1)
-  applied.provider_options.mode = "changed ack"
+  done.options.value.provider_options.mode = "changed ack"
   selection.provider_options.mode = "changed input"
-  tool_reply(first, "call-a")
-  feedback("call-a")
+  assert_eq(first.provider, "p")
+  assert_eq(first.model, "old")
+  assert_eq(first.reasoning_effort, "low")
+  assert_eq(count_kind(recorded, "generation_pair_selected"), 0, "Options leaves the active request unchanged")
+  tool_round(first, "A")
   local continued = provider_requests(2)
-  assert_eq(continued.capability, "p")
-  assert_eq(continued.request.model, "old")
-  assert_eq(continued.request.reasoning_effort, "low")
-  model.deliver({kind="reply", ref=continued.ref, result={text="A done"}})
-  local queued = provider_requests(3)
-  assert_eq(queued.capability, "q")
-  assert_eq(queued.request.model, "new")
-  assert_eq(queued.request.reasoning_effort, nil)
-  assert_eq(queued.request.provider_options.mode, "exact")
-  tool_reply(queued, "call-b", tokens)
-  feedback("call-b")
-  if rejection then return rejection.code end
+  assert(continued.request_id ~= first.request_id)
+  assert_eq(continued.provider, "q")
+  assert_eq(continued.model, "new")
+  assert_eq(continued.reasoning_effort, nil)
+  assert_eq(continued.provider_options.mode, "exact")
+  local history = reader:context(cid).messages
+  assert_eq(history[#history].tool_call_id, "call-A")
+  assert(not done.B and not done["call-A"])
+  if same_turn then
+    tool_round(continued, "call-A", tokens)
+    assert(not done["call-call-A"])
+  else
+    receive({ kind = "graph.node.signal", run_id = "run", node_id = "model", name = "steer",
+      message = { text = "only for A" } })
+    pump()
+    provider_requests(2)
+    reply(continued, { text = "A done" })
+    assert_eq(done["call-A"].constructor, "Finished")
+    assert_eq(done["call-A"].value.value, "A done")
+    local queued = provider_requests(3)
+    assert_eq(queued.provider, "q")
+    assert_eq(queued.model, "new")
+    assert_eq(queued.reasoning_effort, nil)
+    assert_eq(queued.provider_options.mode, "exact")
+    history = reader:context(cid).messages
+    assert_eq(history[#history].content, "B")
+    tool_round(queued, "B", tokens)
+    for _, message in ipairs(reader:context(cid).messages) do
+      assert(message.content ~= "only for A", "terminal steer cannot restart A or leak into B")
+    end
+  end
+  local invocation = same_turn and 3 or 4
+  local answer = same_turn and "A done" or "B done"
 
   local function context(provider, name)
-    return reader:context(dep.id, {provider=provider, model=name})
+    return reader:context(cid, { provider = provider, model = name })
   end
   if tokens < 90 then
-    local request = provider_requests(4)
-    assert(request.request.notice_id, "the changed pair's continuation must carry its canonical notice")
+    local request = provider_requests(invocation)
+    changed_pair(request)
+    assert(request.notice_id, "the changed pair's continuation must carry its canonical notice")
+    assert_eq(find_kind(recorded, "context_notice_appended").notice_id, request.notice_id)
     local view = context("q", "new")
-    model.handle_observation({binding="conversation", value={kind="context_included", request_id=request.ref,
-      notice_id=request.request.notice_id, epoch_id=request.request.epoch_id,
-      context_watermark=view.watermark, history_id=view.history_id}})
-    model.deliver({kind="reply", ref=request.ref, result={text="B done"}})
+    receive({ kind = "conversation.provider.context_included", request_id = request.request_id,
+      conversation_id = cid, provider = "q", model = "new", notice_id = request.notice_id,
+      epoch_id = request.epoch_id, context_watermark = view.watermark, history_id = view.history_id })
+    reply(request, { text = answer })
     local after = context("q", "new")
-    assert_eq(after.policy_state.delivered_notice_id, request.request.notice_id)
-    local manual = {conversation_id=dep.id, request_id="manual", trigger="manual", history_cutoff=0,
-      provider="q", model="new", history_id=after.history_id, context_watermark=after.watermark,
-      epoch_id=after.policy_state.epoch_id}
-    local wrong, err = request_compaction(manual)
+    assert_eq(after.policy_state.delivered_notice_id, request.notice_id)
+    local manual = { conversation_id = cid, request_id = "manual", trigger = "manual", history_cutoff = 0,
+      provider = "q", model = "new", history_id = after.history_id, context_watermark = after.watermark,
+      epoch_id = after.policy_state.epoch_id }
+    local wrong, err = runtime.compaction.request_compaction(manual)
     assert_eq(wrong, nil)
     assert_eq(err.code, "stale_compaction_binding")
     manual.provider, manual.model = "p", "old"
-    assert(request_compaction(manual))
+    assert(runtime.compaction.request_compaction(manual))
   else
-    provider_requests(3)
+    provider_requests(invocation - 1)
     assert(accepted, "the hard compaction request must be recorded before another model request")
-    local pending = transport.pending_compact
-    local args = pending.args
-    local op = writer:owned(dep.id).compaction_by_id[accepted.request_id]
-    local reconstructed = assert(reader:accepted_compaction(dep.id, op.request_id, op.requested_sequence))
+    assert_eq(accepted.request_id, compact.request_id)
+    local op = writer:owned(cid).compaction_by_id[accepted.request_id]
+    local reconstructed = assert(reader:accepted_compaction(cid, op.request_id, op.requested_sequence))
     assert_eq(reconstructed.request.provider, "q")
     assert_eq(reconstructed.request.model, "new")
-    assert(writer:append({kind="context_compaction_completed", event_id="compact:terminal", conversation_id=dep.id,
-      request_id=op.request_id, epoch_id=args.epoch_id, history_id=args.history_id, provider="q", model="new",
-      compatibility={provider="q", model="new", format="fixture"},
-      checkpoint={provider="q", model="new", format="fixture", artifact={data="checkpoint"}}}))
-    transport.settle(pending, {kind="Ok", value={status="compacted", request_id=op.request_id}})
-    transport.pump("request_compaction")
-    assert_eq(provider_requests(4).capability, "q")
+    manager({ kind = "conversation.context.compact.complete", conversation_id = cid,
+      request_id = op.request_id, epoch_id = compact.epoch_id, history_id = compact.history_id,
+      provider = "q", model = "new", compatibility = { provider = "q", model = "new", format = "fixture" },
+      checkpoint = { provider = "q", model = "new", format = "fixture", artifact = { data = "checkpoint" } } })
+    pump()
+    local request = provider_requests(invocation)
+    changed_pair(request)
     assert(context("q", "new").compaction)
     assert_eq(context("p", "old").compaction, nil)
+    reply(request, { text = answer })
   end
+  local finished = done[same_turn and "call-call-A" or "call-B"]
+  assert_eq(finished.constructor, "Finished")
+  assert_eq(finished.value.value, answer)
+  provider_requests(invocation)
+  if same_turn then
+    assert_eq(count_kind(recorded, "generation_pair_selected"), 1)
+    local selected = find_kind(recorded, "generation_pair_selected")
+    changed_pair(selected)
+    local function check_turn(snapshot)
+      assert_eq(#snapshot.turns, 1)
+      local opening = snapshot.turns[1].provenance
+      for _, provenance in ipairs({ snapshot.provenance, opening }) do
+        assert_eq(provenance.provider, "p")
+        assert_eq(provenance.model, "old")
+      end
+      assert_eq(selected.actor_id, opening.actor_id)
+      assert_eq(selected.run_id, opening.run_id)
+      changed_pair(snapshot.turns[1].generation_pair)
+    end
+    check_turn(writer:owned(cid))
+    local replay = require("libs.conversation-manager.service").new():writer()
+    local binding = tokens < 90 and "context_notice_appended" or "context_compaction_requested"
+    assert_eq(count_kind(recorded, binding), 1)
+    for _, event in ipairs(recorded) do
+      if event.kind == binding then
+        changed_pair(event)
+        assert_eq(event.turn_id, assert(selected.turn_id))
+        -- At the identical history and watermark, only the selected pair is valid.
+        local function reject_pair(provider, model_name)
+          local wrong = json.decode(json.encode(event))
+          wrong.sequence, wrong.provider, wrong.model = nil, provider, model_name
+          local appended, failure = replay:append(wrong)
+          assert_eq(appended, nil)
+          assert_eq(failure.code, tokens < 90 and "stale_notice_binding" or "stale_compaction_binding")
+          assert_eq(replay:owned(cid).last_sequence, event.sequence - 1)
+        end
+        reject_pair("p", "old")
+        reject_pair("p", "new")
+        reject_pair("q", "old")
+      end
+      local applied, failure = replay:apply_recorded(event)
+      assert(applied, failure and failure.code)
+    end
+    check_turn(replay:owned(cid))
+  end
+  return diagnostic
 end
 
 local notice_error = generation_selection_with_compaction(81)
-local compaction_error = generation_selection_with_compaction(95)
-assert(not notice_error and not compaction_error,
-  "changed pair rejected: notice=" .. tostring(notice_error) .. ", compaction=" .. tostring(compaction_error))
+local compact_error = generation_selection_with_compaction(95)
+local same_turn_notice = generation_selection_with_compaction(81, true)
+local same_turn_checkpoint = generation_selection_with_compaction(95, true)
+for _, diagnostic in ipairs({ notice_error, compact_error, same_turn_notice, same_turn_checkpoint }) do
+  assert(diagnostic:find("model must be a non-empty string", 1, true), diagnostic)
+end
+print("mag-kernel llm_test: all assertions passed")

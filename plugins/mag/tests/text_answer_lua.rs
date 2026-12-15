@@ -45,36 +45,86 @@ fn harness() -> Lua {
 
 #[test]
 fn zero_tool_model_turn_returns_provider_error_for_unexpected_call() {
-    harness().load(r#"
-      local factory = require("factories.llm").full_turn
-      local transport = dofile(package.searchpath("kinds", package.path):match("^(.*)/")
-        .. "/../../../../tests/lua/mag-kernel/async_compaction_fixture.lua").disabled()
-      local emitted = {}
-      local actor = assert(factory.construct("model", {
-        provider = "mock-provider", model = "mock", tools = {}, output_type = "text-answer-tag",
-        tool_approval_policy = { constructor = "Default" },
-        compaction_policy = { constructor = "Disabled" },
-        error_type = "agent-error-tag", provider_error_type = "provider-error-tag"
-      }, function(message) emitted[#emitted + 1] = message end,
-        { compaction = transport.facet,
-          conversation = { id = "model:conversation", turn_id = "model:turn", emit = function(_) end } }))
-      transport.wrap(actor)
-      actor.deliver({ messages = {{ tag = "nefor.model.Input", message = {
-        value = { constructor = "Left", value = "answer normally" }
-      }}}})
-      local before = #emitted
-      assert(emitted[before].kind == "capability.invoke")
-      actor.deliver({ kind = "reply", ref = emitted[before].ref, result = {
-        finish_reason = "tool_calls", tool_calls = {{ id = "c1", name = "echo", arguments = {} }}
-      } })
-      assert(#emitted == before + 2)
-      local terminal = emitted[before + 1]
-      assert(terminal.kind == "nefor.agent.Result" and terminal.value.constructor == "Error")
+    let lua = harness();
+    let json: Table = lua
+        .globals()
+        .get::<Table>("nefor")
+        .unwrap()
+        .get("json")
+        .unwrap();
+    json.set(
+        "encode",
+        lua.create_function(|lua, value: mlua::Value| {
+            let value: serde_json::Value = lua.from_value(value)?;
+            serde_json::to_string(&value).map_err(mlua::Error::external)
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    json.set("null", lua.null()).unwrap();
+    json.set(
+        "is_array",
+        lua.create_function(|lua, value: Table| {
+            Ok(value
+                .metatable()
+                .is_some_and(|meta| meta == lua.array_metatable()))
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let build: mlua::Function = lua
+        .load(include_str!("support/stock_turn.lua"))
+        .eval()
+        .unwrap();
+    lua.globals().set("stock_build", build).unwrap();
+    lua.load(include_str!("support/canonical_conversation.lua"))
+        .exec()
+        .unwrap();
+    lua.load(r#"
+      local root = package.searchpath("kinds", package.path):match("^(.*)/") .. "/../../../../examples/nefor-agent"
+      package.path = root .. "/?.lua;" .. root .. "/?/init.lua;"
+        .. root .. "/../../plugins/openai-provider/lua/?.lua;"
+        .. root .. "/../../plugins/openai-provider/lua/?/init.lua;" .. package.path
+      local step = canonical_stock_install(stock_build, {}, "openai-provider")
+      local absent = { present = false, value = "" }
+      local rows = step("mag", { kind = "mag.model_turn", run_id = "test", node_id = "model",
+        firing_id = "one", context = { scope = "fixture/run", session_id = "test" }, params = {
+          provider = "mock-provider", model = "mock", tools = nefor.json.mark_array({}),
+          live_report = false, model_profile = absent, reasoning_effort = absent,
+          tool_approval_policy = { constructor = "Default" },
+          compaction_policy = { constructor = "Disabled", value = nefor.json.decode("null") },
+        }, input = { constructor = "Left", value = "answer normally" } })
+      local request
+      for _, row in ipairs(rows) do
+        assert(not row.done)
+        if row.event.body.kind == "conversation.provider.invoke.request" then
+          assert(not request and #row.delivered == 1)
+          request = row.event.body
+          assert(row.delivered[1].request_id == request.request_id)
+        end
+      end
+      local terminal, failed
+      for _, row in ipairs(step("conversation-manager", { kind = "conversation.provider.event",
+        event = "completed", provider = request.provider, conversation_id = request.conversation_id,
+        request_id = request.request_id, result = { finish_reason = "tool_calls",
+          tool_calls = {{ id = "c1", name = "echo", arguments = {} }} } })) do
+        local body = row.event.body
+        assert(body.kind ~= "conversation.provider.invoke.request")
+        if body.kind == "conversation.fact.recorded" and body.event.kind == "turn_failed" then
+          assert(not failed)
+          failed = true
+        end
+        if row.done then
+          assert(failed and not terminal and row.done.body.firing_id == "one")
+          assert(row.done.body.output.wire == "nefor.llm.TurnOutput")
+          terminal = row.done.body.output.value
+        end
+      end
+      assert(terminal.constructor == "Finished" and terminal.value.constructor == "Error")
       local err = terminal.value.value
       assert(err.last_output == nefor.json.decode("null"))
       assert(err.reason.constructor == "ProviderError")
       assert(err.reason.value.message:find("unexpected external tool: echo", 1, true))
-      assert(emitted[before + 2].kind == "mag.complete")
     "#).exec().unwrap();
 }
 

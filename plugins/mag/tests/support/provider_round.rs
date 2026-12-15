@@ -471,12 +471,12 @@ fn check_trace(trace: &[Value], firings: [&Value; 3]) {
                 if let Some(id) = event["turn_id"].as_str() {
                     assert_eq!(*turn.get_or_insert(id), id);
                 }
-                match event["kind"].as_str().unwrap() {
-                    k @ ("turn_started"
-                    | "tool_call_completed"
-                    | "tool_result_recorded"
-                    | "turn_completed") => order.push(k),
-                    _ => (),
+                if let k @ ("turn_started"
+                | "tool_call_completed"
+                | "tool_result_recorded"
+                | "turn_completed") = event["kind"].as_str().unwrap()
+                {
+                    order.push(k);
                 }
             }
             "graph.node.done" => {

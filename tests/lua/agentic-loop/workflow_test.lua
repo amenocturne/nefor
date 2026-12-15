@@ -2589,62 +2589,92 @@ end
 -- transports; assertions inspect canonical context at each provider invocation.
 do
   nefor.opaque_id = require("core.envelope").uuid_lite
-  local kernel = _example_dir .. "/../../plugins/mag/lua/mag-kernel"
-  package.path = kernel .. "/?.lua;" .. kernel .. "/?/init.lua;" .. package.path
-  local factory = require("factories.llm")
+  local stock = require("runtime.mag-stock-turn")
   local manager = require("libs.conversation-manager")
   local projection = require("libs.conversation-manager.projection")
-  local Async = dofile(_example_dir .. "/../../tests/lua/mag-kernel/async_compaction_fixture.lua")
 
   local function coupled(exec)
     local store = manager.new()
     local cid, run = agentic_loop._internals.state.conversation_id, exec.body.run_id
     assert(store:append({ event_id = "fixture-create", conversation_id = cid, kind = "created", provenance = {} }))
-    local deltas, invocations, outputs = {}, {}, {}
-    local params = { provider = "mock", model = "test-model", root_conversation = true, tools = { "read" } }
-    params.output_type, params.error_type, params.provider_error_type = "answer", "error", "provider-error"
-    params.tool_approval_policy = { constructor = "Default" }
-    params.compaction_policy = { constructor = "Disabled" }
-    local transport = Async.disabled()
-    local actor = assert(factory.full_turn.construct("lead.llm", params, function(message)
-      outputs[#outputs + 1] = message
-      if message.kind == "capability.invoke" then
-        invocations[#invocations + 1] = { message = message, context = projection.context(store:peek(cid)) }
-      end
-    end, { compaction = transport.facet, conversation = {
-      id = cid, turn_id = exec.body.id, is_root = true, provenance = { run_id = run, actor_id = "lead.llm" },
-      emit = function(fact)
-        local c, err, _, event = store:append(fact)
-        assert(c, err and err.code)
-        deltas[#deltas + 1] = projection.change(c, event)
-      end,
-    } }))
-    transport.wrap(actor)
-    local cursor = 0
+    local invocations, outputs, done = {}, {}, {}
+    local params = { root_conversation = true, live_report = true, tools = { "read" },
+      model_profile = { present = true, value = "current" }, tool_approval_policy = { constructor = "Default" } }
+    local receive = stock(function(node, deps)
+      return node.new(function(body) outputs[#outputs + 1] = body end, deps)
+    end, { catalog = { read = { name = "read", owner = "files", description = "Read",
+      parameters = { type = "object" }, execution = { kind = "routed" } } } })
+    local function fire(id, input)
+      receive({ kind = "mag.model_turn", run_id = run, node_id = "lead.llm", firing_id = id,
+        params = params, context = { scope = "fixture/run", conversation_id = cid, model_snapshot = selected_run_model_snapshot }, input = input })
+    end
+    local cursor, active = 0, exec.body
     local function pump()
       for _ = 1, 50 do
-        local progressed = false
         local calls = decode_calls()
+        if cursor == #calls and #outputs == 0 then return end
         while cursor < #calls do
           cursor = cursor + 1
           local b = calls[cursor].body
-          if b.kind == "mag.host.input" and b.packet.value.constructor == "Steer" then
-            assert_eq(b.packet.value.value.turn_id, exec.body.id)
-            actor.deliver({ messages = {{ message = { value = b.packet.value } }} })
-            actor.deliver({ messages = {{ message = { value = b.packet.value } }} })
-            progressed = true
+          if b.kind == "mag.host.input" then
+            local input = b.packet.value
+            if input.constructor == "Steer" then
+              assert_eq(input.value.turn_id, exec.body.id)
+              fire(b.id, input)
+              fire(b.id, input)
+              fire(b.id .. ":redelivery", input)
+            else
+              assert_eq(input.constructor, "Begin")
+              active = b
+              fire(b.id, input)
+            end
           end
         end
-        while #deltas > 0 do manager_delta(table.remove(deltas, 1)); progressed = true end
-        if not progressed then return end
+        while #outputs > 0 do
+          local body = table.remove(outputs, 1)
+          if body.kind == "conversation.fact.append" then
+            local c, err, duplicate, event = store:append(body.fact)
+            assert(c, err and err.code)
+            assert(not duplicate)
+            local change = projection.change(c, event)
+            if change then manager_delta(change) end
+            receive({ kind = "conversation.fact.recorded", event = event })
+          elseif body.kind == "conversation.provider.invoke.request" then
+            local context = projection.context(store:peek(cid))
+            assert_eq(body.context_watermark, context.watermark)
+            invocations[#invocations + 1] = { message = body, context = context }
+          else
+            assert_eq(body.kind, "graph.node.done")
+            assert_eq(body.output.wire, "nefor.llm.TurnOutput")
+            assert(not done[body.firing_id], "a firing cannot settle twice")
+            local output = body.output.value
+            done[body.firing_id] = output
+            if output.constructor == "Report" then
+              assert_eq(output.value[1], active.packet.occurrence)
+              outcome(active, output.value[2])
+            elseif output.constructor ~= "ToolCalls" then
+              assert_eq(output.constructor, "ControlAck")
+            end
+          end
+        end
       end
       error("fixture did not settle")
     end
-    actor.deliver({ messages = {{ message = { value = exec.body.packet.value } }} })
+    fire(active.id, active.packet.value)
     pump()
-    return { actor = actor, pump = pump, invocations = invocations, store = store, cid = cid,
+    return { invocations = invocations, pump = pump, done = done,
+      feedback = function(result)
+        local calls = assert(done[exec.body.id])
+        assert_eq(calls.constructor, "ToolCalls")
+        assert_eq(calls.value.calls[1].id, result.id)
+        fire("feedback", { constructor = "Right", value = {
+          feedback = { results = json.mark_array({ result }) }, following = json.mark_array({}) } })
+        pump()
+      end,
       reply = function(result)
-        actor.deliver({ kind = "reply", ref = invocations[#invocations].message.ref, result = result })
+        local request = invocations[#invocations].message
+        receive({ kind = "conversation.provider.event", event = "completed", conversation_id = cid,
+          request_id = request.request_id, provider = request.provider, result = result })
         pump()
       end }
   end
@@ -2668,9 +2698,14 @@ do
       if boundary == "tool" then
         t.reply({ text = "", finish_reason = "tool_calls", tool_calls = {{ id = "read-1", name = "read", args = {} }} })
         local result = { id = "read-1", name = "read", output = "read result" }
-        t.actor.deliver({ messages = {{ message = { value = { constructor = "Right", value = { feedback = { results = json.mark_array({ result }) }, following = {} } } } }} })
-        t.pump()
-      else t.reply({ text = "old answer", finish_reason = "stop" }) end
+        t.feedback(result)
+      else
+        t.reply({ text = "old answer", finish_reason = "stop" })
+        local report = assert(t.done[exec.body.id])
+        assert_eq(report.constructor, "Report")
+        assert_eq(report.value[2].constructor, "Settled")
+        assert_eq(report.value[2].value.value, "old answer")
+      end
       assert_eq(#t.invocations, 2, "all accepted arrivals reach the next provider boundary")
       local context = t.invocations[2].context.messages
       local received = {}

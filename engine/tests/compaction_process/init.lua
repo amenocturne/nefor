@@ -1,4 +1,6 @@
 package.path=table.concat({ROOT.."/lua/?.lua",ROOT.."/lua/?/init.lua",ROOT.."/plugins/chatgpt-provider/lua/?.lua",ROOT.."/plugins/chatgpt-provider/lua/?/init.lua",ROOT.."/plugins/openai-provider/lua/?.lua",ROOT.."/plugins/openai-provider/lua/?/init.lua",package.path},";")
+local example = ROOT .. "/examples/nefor-agent"
+package.path = example .. "/?.lua;" .. example .. "/?/init.lua;" .. package.path
 local actor=require("core.actor")
 local ncp=require("core.ncp")
 ncp.set_protocol_name("fixture-config")
@@ -25,7 +27,9 @@ local admission_case = CASE:match("^admission%-")
 local large_session = CASE == "large-session" and dofile(ROOT .. "/engine/tests/compaction_process/large_session.lua")
 local held_ack
 local service=require("libs.conversation-manager.service").new()
-local manager = {service=service, read_imported=resume_phase or nil, resume_id=resume_id}
+local private = require("runtime.private-results").new()
+local settlements = private.settlement { item_limit = require("libs.model-context-policy").item_limit }
+local manager = {service=service, read_imported=resume_phase or nil, resume_id=resume_id, settlement_ingress=settlements}
 if large_session then
 manager.emit = function(payload) large_session.observe(service:reader(), payload, nefor.engine.send) end
 manager.try_emit = function(payload) return large_session.observe(service:reader(), payload, nefor.engine.try_send) end
@@ -57,9 +61,42 @@ local function echo(_, call)
   first_call.ok("first reply")
   first_call = nil
 end
-actor.spawn(tool.actor{gate="tool-gate",source=tool.source{name="test-tools",tools={tool.define{permission="ReadOnly",approval={ReadOnly={decide="safe",describe=tool.nothing},Default={decide="safe",describe=tool.nothing}},prepare=tool.nothing,name="echo",description="Deterministic sibling",parameters={type="object",properties={},additionalProperties=false},display={compact={label="echo"},expanded={label="echo",fields=nefor.json.mark_array({})},result={kind="content",fields=nefor.json.mark_array({})}},execute=echo}}}})
+local function definition(name, description, decide, execute)
+  return tool.define {
+    name = name, description = description, permission = "ReadOnly",
+    approval = { ReadOnly = { decide = decide, describe = tool.nothing },
+      Default = { decide = decide, describe = tool.nothing } },
+    parameters = { type = "object", properties = {}, additionalProperties = false },
+    display = { compact = { label = name }, expanded = { label = name, fields = nefor.json.mark_array({}) },
+      result = { kind = "content", fields = nefor.json.mark_array({}) } },
+    prepare = tool.nothing, execute = execute,
+  }
+end
+local definitions = { definition("echo", "Deterministic sibling", "safe", echo) }
+if authored_cancel then
+  -- The unmodified lead graph declares the full lead scope. No file or
+  -- workflow actions are available in this cancellation fixture.
+  local file = assert(io.open(example .. "/mag/lib/nefor/toolsets.json", "r"))
+  local scope = nefor.json.decode(file:read("*a")).lead
+  file:close()
+  for _, name in ipairs(scope.tools) do
+    definitions[#definitions + 1] = definition(name, "Unavailable in this fixture",
+      { "denied", "No lead actions in this fixture" }, function() error("unexpected lead action") end)
+  end
+end
+local source = tool.source { name = "test-tools", tools = definitions }
+actor.spawn(tool.actor { gate = "tool-gate", source = source })
 actor.spawn(actor.identity_spec("tool-gate",{BIN.."/tool-gate"}))
-actor.spawn(actor.identity_spec("mag",{BIN.."/mag-plugin","--nodes", ROOT .. "/examples/nefor-agent/runtime/mag-nodes.json", "--lua-root",ROOT.."/lua","--tool-gate","tool-gate"}))
+local mag = require("runtime.mag-transport")({
+  BIN .. "/mag-plugin", "--nodes", example .. "/runtime/mag-nodes.json",
+  "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate",
+}, {
+  settlement_ingress = settlements, private_tool_transport = private.file_reply { source = source.name },
+})
+actor.spawn(mag)
+actor.spawn(require("runtime.mag-stock-turn")(mag.stock_node_actor, {
+  catalog = require("runtime.mag-catalog")({ source }), settlement_ingress = settlements,
+}))
 if authored_cancel then return dofile(ROOT .. "/engine/tests/compaction_process/authored-cancel.lua") end
 if compile_pressure then return dofile(ROOT .. "/engine/tests/compaction_process/compile-pressure.lua") end
 if admission_case then

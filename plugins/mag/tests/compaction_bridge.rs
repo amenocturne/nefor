@@ -100,29 +100,112 @@ let workers = map(((|profile| => agent<String, String, TextAnswer>(profile, reso
 compile_graph(source("task", "begin") >>> sequence(workers))"#
         };
         let source = format!("import core.types.{{}}\n{source}");
-        let artifact = mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
-            &source,
-            &root,
-            serde_json::json!({"factory_contracts":host.registry_contracts().unwrap()}),
-            &[
-                crate::mag_checkout::root().join("lib"),
-                root.join("../../mag/lib"),
-                module_root,
-            ],
-            mag::CompilerOptions::default(),
-            mag::SyntaxMode::New,
-        )
-        .unwrap();
-        let mut initial = artifact["program"]["initial"].clone();
-        for actor in initial["actors"].as_array_mut().unwrap() {
-            actor["params"] = actor["params"]["value"].clone();
-        }
-        for message in initial["messages"].as_array_mut().unwrap() {
-            message["content"] = message["content"]["value"].clone();
-        }
-        // Observe parameters at the real factory constructor, retaining its implementation and async boundary.
-        // The shipped registry holds each constructor since it was seeded.
-        host.work_lua().load("local registry=require('shipped-registry'); captured={}; local entry=registry.factories['model-turn']; local original=entry.construct; entry.construct=function(id,params,emit,deps) captured[id]={params=params,root=deps.conversation.is_root,facet=deps.compaction}; return original(id,params,emit,deps) end").exec().unwrap();
+        let roots = [
+            crate::mag_checkout::root().join("lib"),
+            root.join("../../mag/lib"),
+            module_root,
+        ];
+        let compile = |source: &str| {
+            let artifact = mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
+                source,
+                &root,
+                serde_json::json!({"factory_contracts":host.registry_contracts().unwrap()}),
+                &roots,
+                mag::CompilerOptions::default(),
+                mag::SyntaxMode::New,
+            )
+            .unwrap();
+            crate::artifact_program(&artifact).unwrap()
+        };
+        let workers = compile(&source);
+        let leads = compile(
+            r#"import core.map as maps
+import nefor.actors as actors
+import nefor.artifact as artifacts
+import nefor.contracts as contracts
+import nefor.graph as graph
+import nefor.graph.named as named
+import nefor.llm as llm
+import nefor.tools as tools
+import nefor.turn as turn
+
+let scope = contracts.Toolset {policy: contracts.ToolApprovalPolicy.Default, tools: []}
+let resolve: fn(String) -> actors.AuthoredModel = |name| => actors.AuthoredModel.ModelProfile(actors.model_profile(name))
+let absent = contracts.no_identifier()
+let prompt = turn.PromptMessage {content: "begin", submission_ids: [], delivery_id: absent, input_cause: absent, authored_prompt: absent}
+let selection = turn.GenerationSelection {provider: "chatgpt", model: "gpt-test", reasoning_effort: absent, provider_options: maps.empty<String, JsonValue>()}
+let result = graph.output<(Int, turn.TurnReport<llm.ModelAnswer>)>("result")
+let reports = named.subgraph(result, [named.whole_input("packet", result)], [])
+let branch: fn(String) -> List<graph.Edge> = |profile| => {
+  let settings = actors.resolve_agent_spec(resolve, actors.AgentConfig<String> {model: profile, system: "root regression", toolset: scope})
+  let start = graph.source(str(profile, "-start"), turn.TurnStart {occurrence: 1, turn_id: profile, messages: [prompt], selection: selection})
+  let entry = named.subgraph(start, [], [named.whole_output("start", start)])
+  let model = llm.live_text_model_in_root(profile, settings)
+  let executor = tools.tools(str(profile, "-tools"), scope)
+  let calls = named.subgraph(executor, [named.whole_input("calls", executor)], [named.whole_output("results", executor)])
+  [named.edge(entry, "start", model, "begin"), named.edge(model, "tool_calls", calls, "calls"),
+   llm.round_edge(calls, "results", model, "tool_results"), named.edge(model, "report", reports, "packet")]
+}
+let edges = flat_map(branch, ["current", "fast", "efficient", "standard", "deep"])
+artifacts.compile((|g| => graph.add_edges(g, edges)) : fn(graph.Graph) -> graph.Graph)"#,
+        );
+        let lua = host.work_lua();
+        lua.globals()
+            .set(
+                "example",
+                root.join("../../examples/nefor-agent")
+                    .display()
+                    .to_string(),
+            )
+            .unwrap();
+        let check: mlua::Function = lua.load(r#"
+            package.path = example .. '/?.lua;' .. example .. '/?/init.lua;' .. package.path
+            local input = require('runtime.mag-stock-input')
+            local stock = require('runtime.mag-stock-turn')
+            return function(encoded, root)
+              local fire = nefor.json.decode(encoded)
+              local settings = assert(input.resolve(fire))
+              assert(fire.params.root_conversation == root)
+              if root then
+                assert(fire.input.constructor == 'Begin')
+                assert(fire.params.model_profile.value == fire.input.value.turn_id)
+              end
+              assert(settings.root == root)
+              local p = settings.compaction_policy
+              if root then
+                assert(settings.conversation_id == 'root' and p.kind == 'Disabled')
+              else
+                assert(p.kind == 'Thresholds' and p.soft_percent == 60 and p.step_percent == 10 and p.hard_percent == 90)
+                local rows = {}
+                local receive = stock(function(factory, deps)
+                  return factory.new(function(body) rows[#rows + 1] = body end, deps)
+                end, { catalog = {} })
+                receive(fire)
+                local writes = #rows
+                assert(writes > 0)
+                local writer = require('libs.conversation-manager.service').new():writer()
+                for i = 1, writes do
+                  assert(#rows == writes, 'preparation before the last receipt')
+                  local _, err, duplicate, event = writer:append(assert(rows[i].fact))
+                  assert(not err and not duplicate and event, err and err.code)
+                  receive { kind = 'conversation.fact.recorded', event = event }
+                end
+                assert(rows[writes + 1].kind == 'conversation.compaction.prepare.request')
+              end
+            end
+        "#).eval().unwrap();
+        let check_firings = |root: bool| {
+            let mut nodes = std::collections::HashSet::new();
+            for body in host.drain_emits().unwrap() {
+                if body["kind"] == "mag.model_turn" {
+                    assert!(nodes.insert(body["node_id"].as_str().unwrap().to_owned()));
+                    check
+                        .call::<()>((serde_json::to_string(&body).unwrap(), root))
+                        .unwrap();
+                }
+            }
+            assert_eq!(nodes.len(), 5);
+        };
         let begin = |run_id: &str, snapshot: &ExecutionModelSnapshot| {
             let begun = host
                 .begin_run_with_metadata(RunMetadata {
@@ -139,22 +222,10 @@ compile_graph(source("task", "begin") >>> sequence(workers))"#
         };
         begin("paired", &snapshot);
         let outcome = host
-            .start_bound_program("paired", &initial, &[], None)
+            .start_bound_program("paired", &workers.initial, &workers.operations, None)
             .unwrap();
         assert!(outcome.ok, "{:?}", outcome.error);
-        host.work_lua().load("local n=0; for _,c in pairs(captured) do n=n+1; local p=c.params.compaction_policy; assert(p.soft_percent==60 and p.step_percent==10 and p.hard_percent==90); assert(type(c.facet.barrier)=='function') end; assert(n==5, 'every personal profile constructs')").exec().unwrap();
-        let initial = &initial;
-        let mut root_graph = initial.clone();
-        for actor in root_graph["actors"].as_array_mut().unwrap() {
-            // Agents run text models as model-turn (with tools) or model-prompt.
-            if matches!(
-                actor["factory"].as_str(),
-                Some("nefor.factory.model-turn" | "nefor.factory.model-prompt")
-            ) {
-                actor["params"]["conversation_id"] = serde_json::json!("root");
-            }
-        }
-        host.work_lua().load("captured={}").exec().unwrap();
+        check_firings(false);
         assert!(host
             .end_run("paired", crate::kernel::TeardownReason::Killed)
             .unwrap());
@@ -166,10 +237,10 @@ compile_graph(source("task", "begin") >>> sequence(workers))"#
         let copied = serde_json::from_str::<ExecutionModelSnapshot>(&copied).unwrap();
         begin("root-check", &copied);
         let outcome = host
-            .start_bound_program("root-check", &root_graph, &[], None)
+            .start_bound_program("root-check", &leads.initial, &leads.operations, None)
             .unwrap();
         assert!(outcome.ok, "{:?}", outcome.error);
-        host.work_lua().load("local n=0; for _,c in pairs(captured) do n=n+1; assert(c.root and c.params.compaction_policy.kind=='Disabled') end; assert(n==5)").exec().unwrap();
+        check_firings(true);
     }
 
     /// The model program of the compaction lowering cases: one llm actor

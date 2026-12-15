@@ -5,8 +5,8 @@ use mlua::{Lua, LuaSerdeExt, Table, Value as LuaValue};
 use serde_json::{Map, Value};
 
 pub(crate) struct CanonicalConversation {
-    lua: Lua,
-    translator: &'static str,
+    pub(crate) lua: Lua,
+    pub(crate) translator: &'static str,
     pub native_request: Option<Map<String, Value>>,
 }
 

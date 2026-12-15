@@ -1,11 +1,23 @@
+local check_frame, log_error = ...
+local host_log = nefor.log
+nefor.log = { error = log_error }
+if type(host_log) == "function" then
+  setmetatable(nefor.log, { __call = function(_, ...) return host_log(...) end })
+end
 local service = require("libs.conversation-manager.service").new()
 local emitted, delivered, providers = {}, {}, {}
 local function capture(payload) emitted[#emitted+1] = nefor.json.decode(payload) end
+local function now() return "test" end
+local settlements = require("libs.conversation-manager.settlement-ingress").new {
+  now = now, encode = nefor.json.encode, mint = require("core.envelope").uuid_lite,
+  try_send = function(payload) return nefor.engine.try_send(payload) end,
+}
 local manager = require("libs.conversation-manager.runtime").build{
-  service=service, emit=capture, now=function() return "test" end,
+  service=service, emit=capture, now=now, settlement_ingress=settlements,
 }
 nefor.engine = {
   now=function() return "test" end,
+  check_frame=check_frame,
   send=capture,
   deliver=function(_name,payload) delivered[#delivered+1]=nefor.json.decode(payload).body end,
 }
@@ -19,10 +31,13 @@ local function provider(name, translator)
   end
   return providers[name]
 end
-function canonical_test_handle(source, body, translator)
+function _G.canonical_stock_install(build, specs, translator)
+  return build(settlements, specs, translator, canonical_test_handle)
+end
+function canonical_test_handle(source, body, translator, payload)
   emitted, delivered = {}, {}
   local env={type="event",from=source,ts="test",body=body}
-  manager.receive_msg{origin=source,payload=nefor.json.encode(env)}
+  manager.receive_msg{origin=payload and "step" or source,payload=payload or nefor.json.encode(env)}
   if body.kind=="conversation.compaction.prepare.request" then
     provider(body.provider,translator).to_plugin({env})
   end

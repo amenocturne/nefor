@@ -151,15 +151,14 @@ pub mod kernel {
                 assert!(started.ok, "{:?}", started.error);
                 let initial = drain_canonical(&host).unwrap();
                 let args = json!({"path":"note.txt","new_string":"test"});
-                mock_reply(
+                stock_reply(
                     &host,
-                    tool_invoke(&initial, "mock-provider"),
+                    stock_request(&initial),
                     json!({
                         "finish_reason":"tool_calls", "tool_calls":[
                             {"id":"model-write","name":"write_file","args":args}
                         ]
                     }),
-                    None,
                 );
                 let invoked = drain_canonical(&host).unwrap();
                 let request = tool_invoke(&invoked, "write_file");
@@ -251,7 +250,7 @@ pub mod kernel {
                         .iter()
                         .any(|e| e.get("wire").and_then(JsonValue::as_str)
                             == Some("generic-tool.ToolHandle")));
-                    assert!(tool_invoke(&continued, "mock-provider").contains_key("id"));
+                    assert!(stock_request(&continued)["request_id"].is_string());
                     assert!(
                         record(&mut bridge, invocation, "assessment").is_none(),
                         "already delivered live"
@@ -561,16 +560,181 @@ pub mod kernel {
             seen
         }
 
+        type Event = Map<String, JsonValue>;
+
+        fn stock_step(
+            host: &crate::rust_runtime::RustRuntime,
+            source: &str,
+            body: &Event,
+            expected_run: Option<&str>,
+        ) {
+            use mlua::{Function, LuaSerdeExt, Table};
+            use serde_json::json;
+            let lua = host.work_lua();
+            if lua.app_data_ref::<Vec<Event>>().is_none() {
+                let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/nefor-agent");
+                let package: Table = lua.globals().get("package").unwrap();
+                let path: String = package.get("path").unwrap();
+                package
+                    .set("path", format!("{root}/?.lua;{root}/?/init.lua;{path}"))
+                    .unwrap();
+                let specs = ["mag-apply", "echo", "write_file", "read_file", "read_image", "start-child", "lookup"]
+                    .map(|name| json!({"name":name,"owner":"mock-tools","description":name,
+                        "parameters":{"type":"object","properties":{}},"execution":{"kind":"routed"}}));
+                let build: Function = lua
+                    .load(include_str!("support/stock_turn.lua"))
+                    .eval()
+                    .unwrap();
+                // Observe the original settlement at admission, not a reconstructed
+                // public fact. Only the production marker goes to the manager.
+                let build: Function = lua
+                    .load(
+                        r#"
+                    local build = ...
+                    return function(ingress, ...)
+                      local publish, admitted = ingress.publish, {}
+                      ingress.publish = function(env)
+                        local sent = publish(env)
+                        if sent then admitted[env.body.fact.event_id] = env.body end
+                        return sent
+                      end
+                      local step = build(ingress, ...)
+                      return function(...)
+                        local rows = step(...)
+                        for _, row in ipairs(rows) do
+                          local body = row.event.body
+                          if body.kind == 'conversation.tool_settlement.pending' then
+                            row.admitted = assert(admitted[body.event_id])
+                            admitted[body.event_id] = nil
+                          end
+                        end
+                        assert(not next(admitted))
+                        return rows
+                      end
+                    end
+                "#,
+                    )
+                    .call(build)
+                    .unwrap();
+                let install: Function = lua.globals().get("canonical_stock_install").unwrap();
+                let step: Function = install
+                    .call((build, lua.to_value(&specs).unwrap(), "openai-provider"))
+                    .unwrap();
+                lua.set_named_registry_value("stock-step", step).unwrap();
+                lua.set_app_data(Vec::<Event>::new());
+            }
+            let step: Function = lua.named_registry_value("stock-step").unwrap();
+            let rows: mlua::Value = step.call((source, lua.to_value(body).unwrap())).unwrap();
+            let mut completions = 0;
+            for row in lua.from_value::<Vec<JsonValue>>(rows).unwrap() {
+                let event = &row["event"]["body"];
+                if event["kind"] == "conversation.provider.invoke.request" {
+                    let delivered = row["delivered"].as_array().unwrap();
+                    assert_eq!(delivered.len(), 1, "{row}");
+                    assert_eq!(delivered[0]["request_id"], event["request_id"]);
+                }
+                if let Some(done) = row["done"]["body"].as_object() {
+                    assert_eq!(done["output"]["wire"], "nefor.llm.TurnOutput");
+                    assert_eq!(done["kind"], "graph.node.done");
+                    let accepted = host.external_done(done).unwrap();
+                    if let Some(run) = expected_run {
+                        let fire = row["request_fire"]
+                            .as_object()
+                            .expect("provider request firing");
+                        assert_eq!(fire["run_id"], run);
+                        for key in ["run_id", "node_id", "firing_id"] {
+                            assert_eq!(done[key], fire[key]);
+                        }
+                        assert_eq!(accepted.as_deref(), Some(run));
+                        completions += 1;
+                    }
+                }
+                if let Some(admitted) = row["admitted"].as_object() {
+                    lua.app_data_mut::<Vec<Event>>()
+                        .unwrap()
+                        .push(admitted.clone());
+                }
+                if row["event"]["from"] != "conversation-manager" {
+                    lua.app_data_mut::<Vec<Event>>()
+                        .unwrap()
+                        .push(event.as_object().unwrap().clone());
+                }
+            }
+            if expected_run.is_some() {
+                assert_eq!(completions, 1, "expected one Done for {body:?}");
+            }
+        }
+
+        fn stock_request(events: &[Event]) -> &Event {
+            let mut requests = events
+                .iter()
+                .filter(|e| e["kind"] == "conversation.provider.invoke.request");
+            let request = requests
+                .next()
+                .unwrap_or_else(|| panic!("missing request: {events:?}"));
+            assert_eq!(request["provider"], "mock-provider");
+            assert!(requests.next().is_none());
+            request
+        }
+
+        fn stock_reply(
+            host: &crate::rust_runtime::RustRuntime,
+            request: &Event,
+            result: JsonValue,
+        ) {
+            stock_reply_for(host, request, result, None);
+        }
+
+        fn stock_reply_for(
+            host: &crate::rust_runtime::RustRuntime,
+            request: &Event,
+            result: JsonValue,
+            expected_run: Option<&str>,
+        ) {
+            let event = serde_json::json!({"kind":"conversation.provider.event","event":"completed",
+                "provider":request["provider"],"conversation_id":request["conversation_id"],
+                "request_id":request["request_id"],"result":result});
+            stock_step(
+                host,
+                "conversation-manager",
+                event.as_object().unwrap(),
+                expected_run,
+            );
+        }
+
+        fn turn_output(e: &Event, constructor: &str) -> bool {
+            e["kind"] == "mag.arrival"
+                && e["wire"] == "nefor.llm.TurnOutput"
+                && e["value"]["value"]["constructor"] == constructor
+        }
+
+        fn dispatched(e: &Event) -> bool {
+            matches!(
+                e["kind"].as_str(),
+                Some("tool.invoke" | "conversation.provider.invoke.request")
+            )
+        }
+
         fn drain_canonical(
             host: &crate::rust_runtime::RustRuntime,
         ) -> Result<Vec<Map<String, JsonValue>>, crate::error::MagError> {
             let mut out = Vec::new();
             loop {
+                if let Some(mut rows) = host.work_lua().app_data_mut::<Vec<Event>>() {
+                    out.append(&mut rows);
+                }
                 let batch = host.drain_emits()?;
                 if batch.is_empty() {
                     break;
                 }
                 for body in batch {
+                    if matches!(
+                        body["kind"].as_str(),
+                        Some("mag.model_turn" | "graph.node.signal" | "graph.node.cancel")
+                    ) {
+                        stock_step(host, "mag", &body, None);
+                        continue;
+                    }
                     let output = crate::canonical_conversation::handle(
                         host.work_lua(),
                         &body,
@@ -810,10 +974,9 @@ pub mod kernel {
                 );
             };
             let initial = drain();
-            reply(
-                tool_invoke(&initial, "mock-provider")["id"]
-                    .as_str()
-                    .unwrap(),
+            stock_reply(
+                &host,
+                stock_request(&initial),
                 json!({
                     "finish_reason":"tool_calls", "tool_calls":[
                         {"id":"first","name":"echo","arguments":{"slot":1}},
@@ -832,9 +995,7 @@ pub mod kernel {
                     .unwrap()
             };
             reply(invoke(2), json!("settled before cancel"));
-            assert!(drain()
-                .iter()
-                .all(|e| e.get("name").unwrap_or(&JsonValue::Null) != "mock-provider"));
+            assert!(!drain().iter().any(dispatched));
             let command_result =
                 json!({"stdout":"", "stderr":"", "termination":{"kind":"code","code":0}});
             reply(
@@ -846,17 +1007,17 @@ pub mod kernel {
             assert!(
                 stopped
                     .iter()
-                    .all(
-                        |e| e.get("name").unwrap_or(&JsonValue::Null) != "mock-provider"
-                            && e.get("wire").unwrap_or(&JsonValue::Null) != "nefor.turn.Completed"
-                            && e.get("wire").unwrap_or(&JsonValue::Null) != "nefor.agent.Result"
-                    ),
+                    .all(|e| e["kind"] != "conversation.provider.invoke.request"
+                        && e.get("name").unwrap_or(&JsonValue::Null) != "mock-provider"
+                        && e.get("wire").unwrap_or(&JsonValue::Null) != "nefor.turn.Completed"
+                        && e.get("wire").unwrap_or(&JsonValue::Null) != "nefor.agent.Result"
+                        && !turn_output(e, "Finished")),
                 "{stopped:?}"
             );
             assert_eq!(
                 stopped
                     .iter()
-                    .filter(|e| e.get("wire").unwrap_or(&JsonValue::Null) == "nefor.turn.Cancelled")
+                    .filter(|e| turn_output(e, "Cancelled"))
                     .count(),
                 1
             );
@@ -915,12 +1076,9 @@ pub mod kernel {
                 command_result,
             );
             let next = drain();
-            assert_eq!(
-                next.iter()
-                    .filter(|e| e["kind"] == "tool.invoke"
-                        && e.get("name").unwrap_or(&JsonValue::Null) == "mock-provider")
-                    .count(),
-                1
+            assert_ne!(
+                stock_request(&next)["request_id"],
+                stock_request(&initial)["request_id"]
             );
             let text: Vec<_> = next
                 .iter()
@@ -974,11 +1132,11 @@ pub mod kernel {
             calls.push(json!({"id":"ordinary","name":"echo","args":{}}));
             mock_reply(
                 &host,
-                tool_invoke(&initial, "mock-provider"),
+                stock_request(&initial),
                 json!({"finish_reason":"tool_calls","tool_calls":calls}),
                 None,
             );
-            let dispatched = drain();
+            let dispatches = drain();
             let artifact = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
             let bodies: Vec<_> = children
                 .iter()
@@ -1002,7 +1160,7 @@ pub mod kernel {
                 );
             };
             let relay = |index: usize| {
-                let call = dispatched
+                let call = dispatches
                     .iter()
                     .find(|e| {
                         e.get("args")
@@ -1016,7 +1174,7 @@ pub mod kernel {
                 relay(i);
             }
             // Acknowledge the last child now but delay its terminal reply.
-            let later = dispatched
+            let later = dispatches
                 .iter()
                 .find(|e| {
                     e.get("args")
@@ -1024,20 +1182,16 @@ pub mod kernel {
                 })
                 .unwrap();
             mock_reply(&host, later, json!({"status":"executing"}), Some("async"));
-            assert!(!drain()
-                .iter()
-                .any(|e| e.get("name").is_some_and(|name| name == "mock-provider")));
+            assert!(!drain().iter().any(dispatched));
             let tool = "tool:".to_owned() + &"λ🙂".repeat(8000);
-            mock_reply(&host, tool_invoke(&dispatched, "echo"), json!(tool), None);
+            mock_reply(&host, tool_invoke(&dispatches, "echo"), json!(tool), None);
             let round = drain();
-            let request = tool_invoke(&round, "mock-provider");
+            let request = stock_request(&round);
             let view = |events: &[Map<String, JsonValue>]| {
-                let mut query = events
-                    .iter()
-                    .find(|e| e["kind"] == "conversation.context.request")
-                    .unwrap()
-                    .clone();
-                query.insert("view".into(), json!("history"));
+                let invoke = stock_request(events);
+                let query = json!({"kind":"conversation.context.request", "view":"history",
+                    "conversation_id":invoke["conversation_id"], "request_id":invoke["request_id"]});
+                let query = query.as_object().unwrap().clone();
                 let output = crate::canonical_conversation::handle(
                     host.work_lua(),
                     &query,
@@ -1176,20 +1330,9 @@ pub mod kernel {
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
             let drain = || drain_canonical(&host).unwrap();
-            let request = |events: &[Map<String, JsonValue>]| {
-                tool_invoke(events, "mock-provider")["id"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned()
-            };
-            let provider = |request: &str, result: JsonValue| {
-                assert_eq!(
-                    host.bus_response(request, Some(&result), None, None)
-                        .unwrap()
-                        .as_deref(),
-                    Some(run)
-                );
-            };
+            let request = |events: &[Event]| stock_request(events).clone();
+            let provider =
+                |request: &Event, result| stock_reply_for(&host, request, result, Some(run));
             let initial = drain();
             let messages: Vec<_> = initial
                 .iter()
@@ -1307,7 +1450,10 @@ pub mod kernel {
                     Some("Finished after the answer"),
                 )],
             );
-            assert_ne!(request(&followup), round_request);
+            assert_ne!(
+                request(&followup)["request_id"],
+                round_request["request_id"]
+            );
         }
 
         /// A deferred reply to task A's tool that arrives during task B is
@@ -1329,7 +1475,7 @@ pub mod kernel {
             let initial = drain();
             mock_reply(
                 &host,
-                tool_invoke(&initial, "mock-provider"),
+                stock_request(&initial),
                 json!({"finish_reason":"tool_calls", "tool_calls":[{"id":"child","name":"mag-apply","args":{}}]}),
                 None,
             );
@@ -1339,7 +1485,7 @@ pub mod kernel {
             mock_reply(&host, apply, json!({"status":"executing"}), Some("async"));
             mock_reply(
                 &host,
-                tool_invoke(&drain(), "mock-provider"),
+                stock_request(&drain()),
                 json!({"finish_reason":"stop", "text":"Task A published"}),
                 None,
             );
@@ -1353,7 +1499,7 @@ pub mod kernel {
                 .unwrap();
             mock_reply(&host, start_b, mock_barrier_result(), None);
             let next = drain();
-            let task_b = tool_invoke(&next, "mock-provider");
+            let task_b = stock_request(&next);
             let reply = json!({"id":apply["id"],"disposition":"deliver","value":workflow_result("Task A private result")});
             assert_eq!(
                 host.bus_deferred_reply(reply.as_object().unwrap())
@@ -1370,7 +1516,7 @@ pub mod kernel {
                 receipts.is_empty(),
                 "successful deferred input sends no reply"
             );
-            assert!(!events.iter().any(|e| e["kind"] == "tool.invoke"));
+            assert!(!events.iter().any(dispatched));
 
             mock_reply(
                 &host,
@@ -1387,7 +1533,7 @@ pub mod kernel {
             );
             mock_reply(
                 &host,
-                tool_invoke(&revised, "mock-provider"),
+                stock_request(&revised),
                 json!({"finish_reason":"stop", "text":"Task B published"}),
                 None,
             );
@@ -1395,9 +1541,7 @@ pub mod kernel {
             assert!(after.iter().any(|e| e["kind"] == "mag.arrival"
                 && e["from"] == "parent.inbox"
                 && e["value"]["value"]["value"] == "Task B published"));
-            assert!(!after
-                .iter()
-                .any(|e| e["kind"] == "tool.invoke" && e["name"] == "mock-provider"));
+            assert!(!after.iter().any(dispatched));
         }
 
         #[test]
@@ -1423,7 +1567,14 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 assert!(started.ok, "{:?}", started.error);
             };
             let drain = || drain_canonical(&host).unwrap();
-            let reply = |id, call: &Map<String, JsonValue>, value: JsonValue, delivery| {
+            let reply = |id: &str,
+                         call: &Map<String, JsonValue>,
+                         value: JsonValue,
+                         delivery: Option<&str>| {
+                if call["kind"] == "conversation.provider.invoke.request" {
+                    assert!(delivery.is_none());
+                    return stock_reply_for(&host, call, value, Some(id));
+                }
                 assert_eq!(
                     host.bus_response(call["id"].as_str().unwrap(), Some(&value), None, delivery)
                         .unwrap()
@@ -1433,7 +1584,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             };
             start(parent, &graph);
             let first = drain();
-            let request = tool_invoke(&first, "mock-provider");
+            let request = stock_request(&first);
             let note = first
                 .iter()
                 .find(|e| e["kind"] == "tool.invoke" && e["name"] != "mock-provider")
@@ -1450,17 +1601,17 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             assert_eq!(apply["invocation"]["deferred_reply"], true);
             assert_eq!(
                 apply["invocation"]["conversation_id"],
-                request["invocation"]["conversation_id"]
+                request["conversation_id"]
             );
             // Emulate the gate's async ack; the child itself executes as a real run.
             start(child, &child_graph);
             let child_events = drain();
             reply(parent, apply, json!({"status":"executing"}), Some("async"));
             let after_feedback = drain();
-            let candidate_request = tool_invoke(&after_feedback, "mock-provider");
+            let candidate_request = stock_request(&after_feedback);
             reply(
                 child,
-                tool_invoke(&child_events, "mock-provider"),
+                stock_request(&child_events),
                 json!({"finish_reason":"stop", "text":"Child after feedback"}),
                 None,
             );
@@ -1492,7 +1643,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 None,
             );
             let waiting = drain();
-            assert!(!waiting.iter().any(|e| e["kind"] == "tool.invoke"));
+            assert!(!waiting.iter().any(dispatched));
             reply(
                 parent,
                 candidate_request,
@@ -1501,7 +1652,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             );
             let followup = drain();
             assert!(host.take_run_complete(parent).unwrap().is_none());
-            let request = tool_invoke(&followup, "mock-provider");
+            let request = stock_request(&followup);
             let messages: Vec<_> = followup
                 .iter()
                 .filter_map(|e| e.get("fact"))
@@ -1552,9 +1703,9 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
             let initial = drain_canonical(&host).unwrap();
-            let request = tool_invoke(&initial, "mock-provider");
+            let request = stock_request(&initial);
             let barrier = tool_invoke(&initial, "shell.script");
-            let mut cancelled = request["id"].as_str().unwrap().to_owned();
+            let mut cancelled = request["request_id"].as_str().unwrap().to_owned();
             if tools {
                 mock_reply(
                     &host,
@@ -1574,12 +1725,22 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             assert_eq!(
                 stopped
                     .iter()
-                    .filter(|e| e["kind"] == "tool.cancel")
-                    .map(|e| &e["id"])
+                    .filter_map(|e| match e["kind"].as_str()? {
+                        "tool.cancel" => {
+                            assert!(tools);
+                            Some(&e["id"])
+                        }
+                        "conversation.provider.cancel.request" => {
+                            assert!(!tools);
+                            Some(&e["request_id"])
+                        }
+                        _ => None,
+                    })
                     .collect::<Vec<_>>(),
                 [&json!(cancelled)]
             );
-            assert!(!stopped.iter().any(|e| e["kind"] == "tool.invoke"
+            assert!(!stopped.iter().any(|e| dispatched(e)
+                || turn_output(e, "Finished")
                 || e.get("wire")
                     .is_some_and(|wire| wire == "nefor.agent.Result")));
             let complete = host
@@ -1601,6 +1762,10 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             value: JsonValue,
             delivery: Option<&str>,
         ) {
+            if call["kind"] == "conversation.provider.invoke.request" {
+                assert!(delivery.is_none());
+                return stock_reply(host, call, value);
+            }
             assert!(host
                 .bus_response(call["id"].as_str().unwrap(), Some(&value), None, delivery)
                 .unwrap()
@@ -1657,23 +1822,25 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                     Some(run)
                 );
             };
-            child_call(tool_invoke(&initial, "mock-provider"), "child-a");
+            child_call(stock_request(&initial), "child-a");
             let calls = drain();
             let tool_arrival = calls
                 .iter()
-                .find(|e| {
-                    e["kind"] == "mag.arrival"
-                        && e["from"] == "worker.llm"
-                        && e["wire"] == "nefor.tools.ToolCalls"
-                })
+                .find(|e| turn_output(e, "ToolCalls") && e["from"] == "worker.llm")
                 .unwrap();
-            assert_eq!(
-                tool_arrival["control_metadata"]["tool_result_refs"][0]["tool_call_id"],
-                "child-a"
-            );
+            assert!(!tool_arrival.contains_key("control_metadata"));
             let child_a = tool_invoke(&calls, "mag-apply");
             ack(child_a);
             let a_final = drain();
+            // External turn metadata travels privately to run-tool, which returns the matched refs.
+            let handle = a_final
+                .iter()
+                .find(|e| e["kind"] == "mag.arrival" && e["wire"] == "generic-tool.ToolHandle")
+                .expect("acknowledged child tool batch");
+            assert_eq!(
+                handle["control_metadata"]["tool_result_refs"],
+                json!([{"index":1,"conversation_id":stock_request(&initial)["conversation_id"],"tool_call_id":"child-a"}])
+            );
             if cancelled {
                 mock_reply(
                     &host,
@@ -1683,10 +1850,10 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 );
             } else {
                 mock_reply(&host, barrier("queue-b"), mock_barrier_result(), None);
-                assert!(!drain().iter().any(|e| e["kind"] == "tool.invoke"));
+                assert!(!drain().iter().any(dispatched));
                 mock_reply(
                     &host,
-                    tool_invoke(&a_final, "mock-provider"),
+                    stock_request(&a_final),
                     json!({"finish_reason":"stop","text":"A settled"}),
                     None,
                 );
@@ -1695,7 +1862,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             assert!(b_start.iter().any(|e| e
                 .get("fact")
                 .is_some_and(|f| f["chunk"]["data"]["value"] == "Task B")));
-            let b_request = tool_invoke(&b_start, "mock-provider");
+            let b_request = stock_request(&b_start);
             relay(child_a, "STALE A CHILD");
             child_call(b_request, "child-b");
             let b_calls = drain();
@@ -1704,7 +1871,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             relay(tool_invoke(&b_calls, "mag-apply"), "Fresh B child");
             mock_reply(
                 &host,
-                tool_invoke(&b_final, "mock-provider"),
+                stock_request(&b_final),
                 json!({"finish_reason":"stop","text":"B candidate"}),
                 None,
             );
@@ -1721,7 +1888,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 .is_some_and(|f| f["chunk"]["data"] == "Fresh B child")));
             mock_reply(
                 &host,
-                tool_invoke(&b_followup, "mock-provider"),
+                stock_request(&b_followup),
                 json!({"finish_reason":"stop","text":"B settled"}),
                 None,
             );
@@ -2302,20 +2469,13 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                 let started = host.start(run, &graph).unwrap();
                 assert!(started.ok, "{:?}", started.error);
                 let events = drain_canonical(&host).unwrap();
-                let request = tool_invoke(&events, "mock-provider")["id"]
-                    .as_str()
-                    .unwrap();
+                let request = stock_request(&events);
                 let batch = json!({"finish_reason":"tool_calls", "tool_calls":[
                     {"id":"child", "name":"start-child", "arguments":{}},
                     {"id":"sibling", "name":"lookup", "arguments":{}},
                     {"id":"legacy", "name":"mag-apply", "arguments":{}}
                 ]});
-                assert_eq!(
-                    host.bus_response(request, Some(&batch), None, None)
-                        .unwrap()
-                        .as_deref(),
-                    Some(run)
-                );
+                stock_reply_for(&host, request, batch, Some(run));
                 let events = drain_canonical(&host).unwrap();
                 for name in ["start-child", "lookup", "mag-apply"] {
                     let call = tool_invoke(&events, name);
