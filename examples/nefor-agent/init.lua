@@ -524,7 +524,6 @@ local frontend_startup = require("frontend.startup")
 local opening_err
 opening, opening_err = frontend_startup.prepare {
   startup = startup, channel = private_channel,
-  usage_ids = require("chat.init").usage_ids,
   replacement_request_id = replacement_request_id, resume_id = resume_id,
   preferences = cfg, sessions = sessions, loop = agentic_loop, shutdown = shutdown,
   instructions = instructions, timeout_ms = settings.startup_timeout_ms,

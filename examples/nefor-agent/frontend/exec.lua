@@ -1,7 +1,6 @@
 -- Typed input for the same chat actor that draws the terminal. The wrapper
 -- decides when to stop; only the lead knows when a submitted request settles.
 local chat = require("nefor.chat_protocol")
-local conversation = require("nefor.conversation_protocol")
 local loop = require("nefor.agentic_loop_protocol")
 local M = {}
 
@@ -15,7 +14,7 @@ function M.new(opts)
     end
   end
 
-  local function receive(frame)
+  local function receive(frame, dispatch)
     if frame.type == "flush_received" and phase == "receipt" then
       phase = "closed"
       opts.shutdown.stop(0)
@@ -38,10 +37,9 @@ function M.new(opts)
         publish(chat.nudged { text = control.text })
       elseif control.type == "cancel" then
         publish(chat.cancel_requested {})
-      elseif control.type == "compact" then
-        publish(chat.compaction_requested { submission_id = id, trigger = "manual" })
-      elseif control.type == "usage" then
-        publish(conversation.usage_query { request_id = id, usage_ids = opts.usage_ids })
+      elseif control.type == "compact" or control.type == "usage" then
+        -- The command opens the entry or popup that receives the reply.
+        dispatch({ kind = "input.submit", value = "/" .. control.type }, true)
       end
     end
   end

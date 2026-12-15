@@ -12,7 +12,7 @@ local host
 
 -- Install what is missing and load the packages. Every launch installs a
 -- missing package with git and its build step, and stops with their output
--- if that fails; `nefor run --prepare-packages` does it ahead of time.
+-- if that fails; `nefor --prepare-packages` does it ahead of time.
 local function install(specs)
   local data = nefor.fs.data_root()
   local loader

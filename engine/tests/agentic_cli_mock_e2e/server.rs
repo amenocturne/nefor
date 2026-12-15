@@ -175,3 +175,46 @@ fn server_socket_starts_with_projection_then_live_turn() {
         stop(&mut child, socket, &mut output);
     });
 }
+
+#[test]
+fn server_output_failure_still_flushes() {
+    if deadline::supervise() {
+        return;
+    }
+    let dir = isolated_example("server-output-");
+    let mut child = start(&dir, &["exec", "--json", "--one-shot", "-o", ".", "hello"]);
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let answer = turn(&mut output);
+    assert_eq!(answer["answer"], "hello");
+    let tail: Vec<Value> = output
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert!(tail.iter().any(|e| e["type"] == "flushed"));
+    ended(&dir, answer["session_id"].as_str().unwrap());
+}
+
+#[test]
+fn server_displays_compaction_refusal_and_unavailable_usage() {
+    if deadline::supervise() {
+        return;
+    }
+    let dir = isolated_example("server-commands-");
+    let mut child = start(&dir, &["exec", "--json"]);
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    for (command, reply) in [("compact", "nothing to compact"), ("usage", "Unavailable:")] {
+        deadline::waiting_for(reply);
+        writeln!(input, "{}", json!({"type":command})).unwrap();
+        loop {
+            let event = frame(&mut output);
+            assert_ne!(event["type"], "turn_finished");
+            assert_ne!(event["kind"], "frontend_error", "{event}");
+            if event.to_string().contains(reply) {
+                break;
+            }
+        }
+    }
+    stop(&mut child, input, &mut output);
+}

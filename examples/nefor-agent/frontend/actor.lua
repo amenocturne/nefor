@@ -97,7 +97,7 @@ function M.install(options)
 
   connection = options.connect(function(frame)
     if quitting or type(frame) ~= "table" then return end
-    if options.exec then return options.exec.receive(frame) end
+    if options.exec then return options.exec.receive(frame, dispatch) end
     if frame.frontend_quit == true then
       quitting = true
       options.quit()
