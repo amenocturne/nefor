@@ -1907,7 +1907,17 @@ local function new(opts, test_hooks)
 
   local input_handler = require("nefor.message_type").receiver {
     [chat_protocol.submitted] = handle_chat_input_submit,
-    [chat_protocol.nudged] = function() steer_pending_inputs() end,
+    [chat_protocol.nudged] = function(body)
+      if body.text == nil then return steer_pending_inputs() end
+      -- Text steering belongs to this turn only. Never drain queued prompts
+      -- or create another request; the graph releases it after the tools.
+      local turn = state.current_turn
+      if turn and not turn.stopping and not turn.manager_terminal and type(body.text) == "string" then
+        send_to_lead("lead-steer-" .. envelope.uuid_lite(), "Steer", {
+          turn_id = turn.turn_id, messages = prompt_messages { { content = body.text } },
+        })
+      end
+    end,
     [chat_protocol.cancel_requested] = function(body) cancel(body.drop_queued == true, body.turn_id) end,
     [chat_protocol.interrupt_all] = function() cancel_all() end,
     [session_protocol.model_selected] = handle_chat_model_set,
