@@ -57,7 +57,6 @@ fn composition_loads_independent_native_module_through_standard_lua_loaders() {
             .arg(&config)
             .arg("--data-dir")
             .arg(root.path().join("data"))
-            .arg("run")
             .env("NATIVE_FIXTURE_ROOT", &modules)
             .env_remove("NEFOR_LOG_STDERR")
             .env_remove("NEFOR_LOG_FILE")

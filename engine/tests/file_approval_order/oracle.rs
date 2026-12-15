@@ -64,8 +64,7 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
         .arg("--config")
         .arg(dir)
         .arg("--data-dir")
-        .arg(dir.join("data"))
-        .arg("run");
+        .arg(dir.join("data"));
     let status = tokio::time::timeout(Duration::from_secs(30), engine.status()).await;
     let trace = fs::read_to_string(dir.join("trace.jsonl")).unwrap_or_default();
     assert!(
