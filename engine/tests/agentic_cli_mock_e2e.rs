@@ -4583,8 +4583,6 @@ fn example_dispatch_preserves_file_order_across_authentic_process_exit() {
             include_str!("file_approval_order/example_provider.lua"),
         )
         .unwrap();
-        // Replace only the CLI frontend (whose auto-deny would end the request)
-        // and tap basic-tools ingress via test-fixture.lua.
         std::fs::write(
             config.join("test-fixture.lua"),
             format!(
@@ -4603,6 +4601,18 @@ return function(phase, value)
     FIXTURE_ROUTING.held, dispatch = dispatch, wrapper
   end
   if phase == "actor-start" then
+    -- The driver supplies manual decisions. Keep exec for stop/flush only;
+    -- losing the tested dependency must not end the session before the driver.
+    local frontend = require("frontend.startup")
+    local prepare = frontend.prepare
+    frontend.prepare = function(opts)
+      opts.apply_mode = function(_, loop) loop.set_mode("safe") end
+      local opening = prepare(opts)
+      local exit = opening.cli_process_exit
+      local expected = {case:?} == "verdict-first" and "tool-gate" or "basic-tools"
+      opening.cli_process_exit = function(peer) if peer ~= expected then exit(peer) end end
+      return opening
+    end
     FIXTURE_ROUTING = {{ stock = dispatch }}
     local consume = on_process_observation
     on_process_observation = function(observation)
@@ -4642,7 +4652,7 @@ return function(phase, value)
             if {case:?} == 'native-result-withheld' and kind == 'basic-tools.write.result' then
               -- Fault injection at authenticated native ingress, before the stock consumer.
               -- Do not translate, publish, or synthesize the missing result.
-              nefor.engine.exit(0)
+              assert(io.open("probe-stop", "w")):close()
             else
               native_ingress {{ raw_line }}
             end
@@ -4658,16 +4668,7 @@ end
             ),
         )
         .unwrap();
-        let output = run(
-            &dir,
-            &[
-                "exec",
-                "--one-shot",
-                "--permission-mode",
-                "auto",
-                "file loss fixture",
-            ],
-        );
+        let output = run_probe(&dir, &["exec"], &[], None);
         let trace = std::fs::read_to_string(dir.join("file-loss-trace.jsonl")).unwrap_or_default();
         assert!(
             output.status.success(),
@@ -4736,11 +4737,18 @@ end
                 "seed+edited"
             );
             assert!(!dir.join("file-loss-feedback.json").exists());
+            // With no native reply the graph stays blocked until exec stops it.
+            let stop = one("chat.interrupt_all");
+            let killed = one("mag.run_result");
+            assert!(
+                one("basic-tools.write.result") < stop && stop < killed,
+                "{trace}"
+            );
+            assert_eq!(rows[killed]["status"], "killed", "{trace}");
             for kind in [
                 "tool.result",
                 "conversation.fact.recorded",
                 "mag.run_complete",
-                "mag.run_result",
                 "actor.handler_failed",
             ] {
                 assert!(positions(kind).is_empty(), "{kind}: {trace}");

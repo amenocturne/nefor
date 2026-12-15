@@ -72,7 +72,7 @@ return function(case, session, roots, gate, backend, agentic_loop)
     local env = event(entry)
     if not env then return end
     local b = env.body
-    if b.kind == "actor.handler_failed" then
+    if b.kind == "actor.handler_failed" or b.kind == "chat.interrupt_all" then
       witness(b)
     elseif b.kind == "ncp.delivery_failed" and b.peer == gate then
       witness { kind = "fixture.gate_delivery_failed", failure = b }; gate_failed = true
@@ -118,7 +118,7 @@ return function(case, session, roots, gate, backend, agentic_loop)
       witness(b)
     end
     if b.kind == "fixture.loss_drained" then
-      nefor.engine.exit(0)
+      assert(io.open("probe-stop", "w")):close()
     elseif not drain_requested and terminal and (case ~= "loss-first" or drained)
         and (case ~= "verdict-first" or gate_failed) and (case ~= "result-first" or unrelated_failed) then
       -- Let the actor's settlement or failure report reach the observer before shutdown.
