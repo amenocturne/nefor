@@ -4,12 +4,14 @@ from process_helpers import terminal
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
+import select
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 
 TESTS = Path(__file__).resolve().parent
@@ -31,7 +33,7 @@ def version(binary, root, env):
     ).stdout.strip()
 
 
-def run_wrapper(wrapper, root, env, *extra_args, stderr_only=False, stderr_fd=None):
+def run_wrapper(wrapper, root, env, *extra_args, stderr_only=False, stderr_fd=None, listener=None):
     # Avoid pipes held open by descendants defeating the timeout.
     master, slave, claim = terminal()
     with master, slave, (root / "output.log").open("wb") as output:
@@ -42,8 +44,21 @@ def run_wrapper(wrapper, root, env, *extra_args, stderr_only=False, stderr_fd=No
             stderr=stderr_fd if stderr_fd is not None else (output if stderr_only else subprocess.STDOUT),
         )
         try:
-            status = process.wait(timeout=TIMEOUT)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            if listener is not None:
+                # Read the request, then disconnect without acknowledging it.
+                with listener.accept()[0] as peer, peer.makefile("rb") as stream:
+                    peer.settimeout(TIMEOUT)
+                    request = json.loads(stream.readline())
+                    assert request["next_session"]["resume"]
+            # Drain the renderer so a full PTY cannot block terminal restoration.
+            deadline = time.monotonic() + TIMEOUT
+            while process.poll() is None:
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(process.args, TIMEOUT)
+                if select.select([master], [], [], 0.05)[0]:
+                    os.read(master.fileno(), 65536)
+            status = process.returncode
+        except BaseException:
             # Give the wrapper a chance to reap the engine and remove its socket.
             process.terminate()
             try:
@@ -58,28 +73,6 @@ def run_wrapper(wrapper, root, env, *extra_args, stderr_only=False, stderr_fd=No
     return status
 
 
-def stage_connector(connector, case):
-    if case == "spawn-failure":
-        connector.unlink()
-    elif case not in ("success", "large", "large-invalid-tail"):
-        real = connector.with_name("real-connector")
-        connector.rename(real)
-        if case == "connect-failure":
-            # Run the real connector against a nonexistent path.
-            command = f'exec {shlex.quote(str(real))} "$1.missing"'
-        else:
-            assert case == "lost-ack"
-            # A pipe with no reader guarantees EPIPE when the connector
-            # forwards the wrapper's ACK, without racing a socket close.
-            redirect = (
-                "import os, sys; r, w = os.pipe(); os.close(r); "
-                "os.dup2(w, 1); os.close(w); os.execv(sys.argv[1], sys.argv[1:])"
-            )
-            command = f'exec {shlex.join([sys.executable, "-c", redirect, str(real)])} "$1"'
-        connector.write_text(f"#!/bin/sh\n{command}\n")
-        connector.chmod(0o755)
-
-
 def verify_failure(root, status, case):
     assert status > 0, f"expected a visible wrapper failure, got status {status}"
     boot, stopped = read_jsonl(root / "trace.jsonl")
@@ -91,16 +84,12 @@ def verify_failure(root, status, case):
         pass
     else:
         raise AssertionError(f"engine PID {boot['pid']} still exists")
-    assert not Path(boot["argv"][1]).exists(), "wrapper left a channel socket behind"
+    assert not (root / boot["argv"][1]).exists(), "wrapper left a channel socket behind"
     # The wrapper reports the exit only if its frontend ran; the config's
     # diagnostic and the nonzero status are the result either way.
     output = (root / "output.log").read_text()
-    if case == "spawn-failure":
-        assert "failed to spawn" in output, output
-    else:
-        assert "connector exited before acceptance, code 1" in output, output
-        expected = {"connect-failure": "No such file or directory", "lost-ack": "Broken pipe"}
-        assert expected[case] in output, output
+    expected = {"connect-failure": "No such file or directory", "lost-ack": "peer closed"}
+    assert "handoff channel closed: " + expected[case] in output, output
 
 
 def verify_handoff(root, expected_version, large):
@@ -206,7 +195,7 @@ def print_diagnostics(root):
 def run_case(case):
     if not __debug__:
         raise SystemExit("Run the fixture without Python optimization (it uses assertions).")
-    names = ("nefor", "nefor-engine", "nefor-lua-executor", "nefor-connector")
+    names = ("nefor", "nefor-engine", "nefor-lua-executor")
     for name in names:
         binary = DEBUG / name
         if not binary.is_file() or not os.access(binary, os.X_OK):
@@ -222,7 +211,6 @@ def run_case(case):
         bin_dir.mkdir(parents=True)
         for name in names:
             shutil.copy2(DEBUG / name, bin_dir / name)
-        stage_connector(bin_dir / "nefor-connector", case)
         (root / "config").mkdir()
         shutil.copyfile(TESTS / "next_session/init.lua", root / "config/init.lua")
         for name in ("home", "xdg-config", "xdg-data", "xdg-cache", "xdg-state", "tmp"):
@@ -244,7 +232,17 @@ def run_case(case):
             public = DEBUG / "nefor"
             original = version(public, root, env)
             assert original.startswith("nefor "), original
-            status = run_wrapper(bin_dir / "nefor", root, env)
+            if case == "connect-failure":
+                env["FIXTURE_CHANNEL"] = "missing.sock"
+            if case == "lost-ack":
+                env["FIXTURE_CHANNEL"] = "peer.sock"
+                with socket.socket(socket.AF_UNIX) as listener:
+                    listener.bind(str(root / "peer.sock"))
+                    listener.listen()
+                    listener.settimeout(TIMEOUT)
+                    status = run_wrapper(bin_dir / "nefor", root, env, listener=listener)
+            else:
+                status = run_wrapper(bin_dir / "nefor", root, env)
             if case in ("success", "large"):
                 assert status == 0, f"wrapper exited with status {status}"
                 verify_handoff(root, original, case == "large")
@@ -260,7 +258,7 @@ def run_case(case):
 
 
 if __name__ == "__main__":
-    cases = ("success", "large", "large-invalid-tail", "spawn-failure", "connect-failure", "lost-ack")
+    cases = ("success", "large", "large-invalid-tail", "connect-failure", "lost-ack")
     if len(sys.argv) == 2 and sys.argv[1] in cases:
         cases = (sys.argv[1],)
     elif len(sys.argv) != 1:

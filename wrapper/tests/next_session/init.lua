@@ -1,4 +1,4 @@
--- Provider-free composition for the real wrapper/engine/connector handoff.
+-- Provider-free composition for the real frontend/engine handoff.
 local json = nefor.json
 local trace_path = assert(os.getenv("FIXTURE_TRACE"))
 local mode = "auto"
@@ -94,37 +94,23 @@ local function fail(reason)
 end
 
 local function request_next(session_id)
-  local accepted, ack_error
-  local spawned, err = pcall(nefor.process.spawn, {
-    cmd = data .. "/bin/nefor-connector",
-    args = { channel },
-    -- Close stdin before reading the ACK to exercise the connector’s half-close.
-    stdin = json.encode({ next_session = { resume = session_id, permission_mode = mode } }) .. "\n",
-    on_stdout = function(line)
-      local ok, ack = pcall(json.decode, line)
-      if accepted or not ok or type(ack) ~= "table" or ack.accepted ~= true then
-        ack_error = "invalid or repeated wrapper ACK: " .. line
-      else
-        accepted = true
-        record("accepted", { session_id = session_id })
-        finish("after-ack")
-      end
-    end,
-    on_stderr = function(line) nefor.log.error("fixture connector: " .. line) end,
-    on_exit = function(code)
-      -- The runtime delivers output before exit. A logged callback error
-      -- does not stop the engine, and the wrapper cannot see this status.
-      if ack_error then
-        fail(ack_error)
-      elseif not accepted then
-        fail("connector exited before acceptance, code " .. code)
-      elseif code ~= 0 then
-        fail("connector failed after acceptance, code " .. code)
-
-      end
-    end,
-  })
-  if not spawned then fail(tostring(err)) end
+  local accepted = false
+  local path = os.getenv("FIXTURE_CHANNEL") or channel
+  local enqueue = nefor.process.connect_unix_lines(path, function(line)
+    local ok, ack = pcall(json.decode, line)
+    if ok and type(ack) == "table" and ack.input and ack.accepted == nil then return end
+    if accepted or not ok or type(ack) ~= "table" or ack.accepted ~= true then
+      return fail("invalid or repeated wrapper ACK: " .. line)
+    end
+    accepted = true
+    record("accepted", { session_id = session_id })
+    finish("after-ack")
+  end, function(reason)
+    fail("handoff channel closed: " .. reason)
+  end)
+  local request = { next_session = { resume = session_id, permission_mode = mode } }
+  local sent, err = enqueue(json.encode(request) .. "\n")
+  if not sent then fail(tostring(err)) end
 end
 
 local service_lib = require("libs.conversation-manager.service")

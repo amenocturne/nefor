@@ -53,7 +53,6 @@ for name in nefor nefor-engine nefor-lua-executor; do
   test -x "$dist_dir/share/nefor/plugins/$name"
 done
 test ! -e "$dist_dir/share/nefor/plugins/nefor-tui"
-test ! -e "$dist_dir/share/nefor/plugins/nefor-connector"
 test ! -e "$dist_dir/bin/mag"
 test -f "$dist_dir/share/nefor/examples/nefor-agent/init.lua"
 commit=$(git -C "$repo_root" rev-parse --verify HEAD)

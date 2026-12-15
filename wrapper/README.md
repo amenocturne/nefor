@@ -6,8 +6,11 @@ symlink. See the [CLI reference](../docs/reference/cli.md) for examples,
 controls and exit codes.
 
 `nefor` starts one engine per session. The engine starts the supplied executor
-command unchanged. Lua connects directly to the frontend's private Unix
-socket. The engine does not parse frontend arguments or display messages.
+command unchanged. Lua uses `nefor.process.connect_unix_lines` to connect
+directly to the private Unix socket named by `--channel`. On a switch, Lua
+sends `next_session` and waits for `accepted` before ending the session.
+`nefor` starts the replacement only after reaping the successful engine.
+The engine does not parse frontend arguments or display messages.
 
 - In a terminal, the first connection starts the [renderer](../plugins/nefor-tui/README.md)
   in the frontend process. The supervisor keeps it and its buffered input

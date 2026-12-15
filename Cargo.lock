@@ -1604,7 +1604,6 @@ dependencies = [
  "clap",
  "libc",
  "nefor-plugin-sdk",
- "nefor-protocol",
  "nefor-tui",
  "serde",
  "serde_json",
