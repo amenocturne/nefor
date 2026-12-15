@@ -1,7 +1,7 @@
 //! One private frontend channel and one engine wait per opening.
 use crate::log;
 use crate::log::LogDestination;
-use crate::{channel, Session};
+use crate::{args::Frontend, channel, exec, Session};
 use anyhow::{ensure, Context, Result};
 use std::{
     env,
@@ -12,15 +12,13 @@ use std::{
     process::{ExitCode, ExitStatus, Stdio},
 };
 use tokio::{
-    io::{AsyncWriteExt, BufReader},
+    io::{AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf},
     net::UnixListener,
-    process::{Child, ChildStdin, ChildStdout, Command},
-    signal::unix::{signal, Signal, SignalKind},
+    process::{Child, Command},
+    signal::unix::{signal, SignalKind},
 };
 
 const SESSION_REQUEST_ENV: &str = "NEFOR_PRIVATE_SESSION_REQUEST_ID";
-const INTERRUPT: &[u8] = b"{\"kind\":\"interrupt\"}\n";
-
 pub(crate) struct MatchedArtifacts<'a> {
     pub(crate) executor: &'a Path,
     pub(crate) engine: &'a Path,
@@ -31,27 +29,33 @@ pub(crate) struct MatchedArtifacts<'a> {
 
 pub(crate) fn supervise(
     artifacts: MatchedArtifacts<'_>,
-    frontend: Option<std::process::Command>,
+    frontend: &Frontend,
     initial_args: &[OsString],
 ) -> Result<ExitCode> {
     // Do this before starting the runtime. Only stdio should cross exec;
     // otherwise a caller's open pipe can be kept alive by the engine tree.
     seal_inherited_fds()?;
-    let destination = if frontend.is_some() {
+    let destination = if matches!(frontend, Frontend::Tui) {
         log::resolve(None, artifacts.data, |name| env::var(name).ok())
     } else {
         LogDestination::Stderr
     };
-    let (status, startup_offset) = tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?
-        .block_on(run(&artifacts, frontend, initial_args, &destination))?;
+        .build()?;
+    let (status, startup_offset, code) = tokio::task::LocalSet::new().block_on(
+        &runtime,
+        run(&artifacts, frontend, initial_args, &destination),
+    )?;
     if let (false, LogDestination::File(path)) = (status.success(), &destination) {
         eprintln!("nefor: engine exited with {status}; see {destination} for details");
         if let Some(offset) = startup_offset {
             // Failure to replay the log must not replace the engine's exit status.
             let _ = replay_startup(path, offset);
         }
+    }
+    if let Some(code) = code {
+        return Ok(code.into());
     }
     let code = status.code().or_else(|| status.signal().map(|n| 128 + n));
     Ok(code
@@ -170,65 +174,97 @@ fn socket_directory(root: &Path, fallback: &Path) -> Result<(tempfile::TempDir, 
     Ok((directory, path))
 }
 
-enum Frontend {
-    Cli,
-    Pending(Command),
-    Running(Child, BufReader<ChildStdout>, ChildStdin, Vec<u8>),
+struct Screen {
+    task: Option<tokio::task::JoinHandle<Result<()>>>,
+    input: BufReader<ReadHalf<DuplexStream>>,
+    output: WriteHalf<DuplexStream>,
+    partial: Vec<u8>,
 }
-
+impl Screen {
+    fn start() -> Self {
+        let (peer, terminal) = tokio::io::duplex(64 * 1024);
+        let (input, output) = tokio::io::split(peer);
+        let task = tokio::task::spawn_local(async move {
+            nefor_tui::run(terminal)
+                .await
+                .map_err(|e| anyhow::anyhow!("terminal: {e}"))
+        });
+        Self {
+            task: Some(task),
+            input: BufReader::new(input),
+            output,
+            partial: Vec::new(),
+        }
+    }
+    async fn close(mut self) -> Result<()> {
+        // The read half keeps the duplex alive; explicitly signal display EOF.
+        self.output.shutdown().await?;
+        let mut sink = tokio::io::sink();
+        let (wait, drain) = tokio::join!(
+            finished(&mut self.task),
+            tokio::io::copy(&mut self.input, &mut sink)
+        );
+        wait?;
+        drain?;
+        Ok(())
+    }
+}
+async fn finished(task: &mut Option<tokio::task::JoinHandle<Result<()>>>) -> Result<()> {
+    if let Some(handle) = task {
+        let result = handle.await;
+        *task = None;
+        result??;
+    }
+    Ok(())
+}
+async fn relay_terminal(
+    listener: &UnixListener,
+    screen: &mut Option<Screen>,
+    next: &mut Option<Session>,
+) -> Result<()> {
+    let (socket, _) = match screen {
+        None => listener.accept().await?,
+        Some(screen) => {
+            tokio::select! {connection=listener.accept()=>connection?,result=finished(&mut screen.task)=>return result}
+        }
+    };
+    let screen = screen.get_or_insert_with(Screen::start);
+    channel::relay(
+        socket,
+        &mut screen.input,
+        &mut screen.partial,
+        &mut screen.output,
+        finished(&mut screen.task),
+        next,
+    )
+    .await
+}
+type Outcome = (ExitStatus, Option<u64>, Option<u8>);
 async fn run(
     artifacts: &MatchedArtifacts<'_>,
-    frontend: Option<std::process::Command>,
+    frontend: &Frontend,
     initial_args: &[OsString],
     destination: &LogDestination,
-) -> Result<(ExitStatus, Option<u64>)> {
-    // Subscribe before spawning so an interrupt during startup is not lost.
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut frontend = if let Some(command) = frontend {
-        let mut command = Command::from(command);
-        command
-            .env_remove(SESSION_REQUEST_ENV)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true);
-        Frontend::Pending(command)
-    } else {
-        Frontend::Cli
-    };
-
-    let result = run_engines(
-        artifacts,
-        initial_args,
-        &mut frontend,
-        destination,
-        &mut terminate,
-        &mut interrupt,
-    )
-    .await;
-    if let Frontend::Running(mut tui, mut input, output, _) = frontend {
-        // EOF lets the TUI unwind its terminal guard. Read stdout so it
-        // can finish a write on the way out.
-        drop(output);
-        let mut sink = tokio::io::sink();
-        let (wait, drain) = tokio::join!(tui.wait(), tokio::io::copy(&mut input, &mut sink));
-        if result.as_ref().is_ok_and(|(status, _)| status.success()) {
-            let status = wait.context("waiting for terminal frontend")?;
-            ensure!(status.success(), "terminal frontend exited with {status}");
-            drain.context("reading final terminal stdout")?;
+) -> Result<Outcome> {
+    let mut screen = None;
+    let result = run_engines(artifacts, frontend, initial_args, destination, &mut screen).await;
+    if let Some(screen) = screen {
+        let closed = screen.close().await;
+        if result.as_ref().is_ok_and(|(status, ..)| status.success()) {
+            closed?;
         }
     }
     result
 }
-
 async fn run_engines(
     artifacts: &MatchedArtifacts<'_>,
+    frontend: &Frontend,
     initial_args: &[OsString],
-    frontend: &mut Frontend,
     destination: &LogDestination,
-    terminate: &mut Signal,
-    interrupt: &mut Signal,
-) -> Result<(ExitStatus, Option<u64>)> {
+    screen: &mut Option<Screen>,
+) -> Result<Outcome> {
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
     let mut next: Option<Session> = None;
     loop {
         let (_directory, path) = socket_directory(&env::temp_dir(), Path::new("/tmp"))?;
@@ -253,124 +289,56 @@ async fn run_engines(
         } else {
             command.args(initial_args);
         }
+
+        command.stdin(Stdio::null());
         let mut engine = command.spawn().context("launching private engine")?;
+        if let Frontend::Exec(opts) = frontend {
+            let (status, code) =
+                exec::run(&listener, opts, &mut interrupt, &mut terminate, &mut engine).await?;
+            return Ok((status, None, Some(code)));
+        }
         let mut stopping = false;
-        let (status, channel_result) = {
-            // The CLI hands SIGINT to its config as a stop intent. With a
-            // terminal frontend, a running TUI reads Ctrl-C as a key in raw
-            // mode, so a SIGINT here comes before the TUI is up (for example
-            // during a first-launch install) and stops the engine like SIGTERM.
-            let cli = matches!(frontend, Frontend::Cli);
-            let (cli_signal, terminal_signal) = if cli {
-                (Some(&mut *interrupt), None)
-            } else {
-                (None, Some(&mut *interrupt))
-            };
+        let status = {
             let connection = async {
-                match cli_signal {
-                    Some(signal) => cli_interrupt(&listener, signal).await,
-                    None => relay_terminal(&listener, frontend, &mut next).await,
+                if matches!(frontend, Frontend::Tui) {
+                    relay_terminal(&listener, screen, &mut next).await
+                } else {
+                    std::future::pending().await
                 }
             };
             tokio::pin!(connection);
-            let mut channel_result = None;
-            let mut terminal_signal = terminal_signal;
-            let status = loop {
+            let mut done = false;
+            loop {
                 tokio::select! {
                     biased;
-                    status = engine.wait() => break status.context("waiting for private engine")?,
+                    result = &mut connection, if !done => {
+                        result.context("relaying private channel")?;
+                        done = true;
+                    }
+                    status = engine.wait() => break status?,
                     _ = terminate.recv(), if !stopping => {
                         terminate_engine(&engine)?;
                         stopping = true;
-                    },
-                    Some(_) = async {
-                        match terminal_signal.as_mut() {
-                            Some(signal) => signal.recv().await,
-                            None => std::future::pending().await,
-                        }
-                    }, if !stopping => {
+                    }
+                    _ = interrupt.recv(), if !stopping => {
                         terminate_engine(&engine)?;
                         stopping = true;
-                    },
-                    result = &mut connection, if channel_result.is_none() => {
-                        // Config EOF is not an engine exit or a reason to kill it.
-                        channel_result = Some(result);
                     }
                 }
-            };
-            (status, channel_result)
+            }
         };
-        if !status.success() || stopping {
-            let startup_offset = match frontend {
-                Frontend::Pending(_) => log_offset,
-                _ => None,
-            };
-            return Ok((status, startup_offset));
-        }
-        if let Some(result) = channel_result {
-            result.context("relaying private channel")?;
-        }
-        if let Frontend::Running(tui, _, _, _) = frontend {
-            if let Some(status) = tui.try_wait()? {
-                ensure!(status.success(), "terminal frontend exited with {status}");
-                return Ok((status, None));
-            }
-        }
-        if next.is_none() {
-            return Ok((status, None));
+        if !status.success()
+            || stopping
+            || next.is_none()
+            || screen.as_ref().is_some_and(|s| s.task.is_none())
+        {
+            return Ok((
+                status,
+                if screen.is_none() { log_offset } else { None },
+                None,
+            ));
         }
     }
-}
-
-async fn cli_interrupt(listener: &UnixListener, interrupt: &mut Signal) -> Result<()> {
-    // After forwarding the first SIGINT, this generation waits for exit without
-    // polling for a second SIGINT.
-    let (connection, _) = tokio::join!(listener.accept(), interrupt.recv());
-    let (mut socket, _) = connection?;
-    socket.write_all(INTERRUPT).await?;
-    tokio::io::copy(&mut socket, &mut tokio::io::sink()).await?;
-    Ok(())
-}
-
-async fn relay_terminal(
-    listener: &UnixListener,
-    frontend: &mut Frontend,
-    next: &mut Option<Session>,
-) -> Result<()> {
-    let (socket, _) = match frontend {
-        Frontend::Pending(_) => listener.accept().await?,
-        Frontend::Running(tui, ..) => tokio::select! {
-            connection = listener.accept() => connection?,
-            result = tui.wait() => {
-                let status = result?;
-                ensure!(status.success(), "terminal frontend exited with {status}");
-                return Ok(());
-            }
-        },
-        Frontend::Cli => unreachable!(),
-    };
-    if let Frontend::Pending(command) = frontend {
-        let mut tui = command.spawn().context("launching terminal frontend")?;
-        let input = BufReader::new(tui.stdout.take().context("missing piped TUI stdout")?);
-        let output = tui.stdin.take().context("missing piped TUI stdin")?;
-        *frontend = Frontend::Running(tui, input, output, Vec::new());
-    }
-    let Frontend::Running(tui, input, output, partial) = frontend else {
-        unreachable!()
-    };
-    channel::relay(
-        socket,
-        input,
-        partial,
-        output,
-        async {
-            let status = tui.wait().await?;
-            ensure!(status.success(), "terminal frontend exited with {status}");
-            Ok(())
-        },
-        next,
-    )
-    .await
 }
 
 fn terminate_engine(engine: &Child) -> io::Result<()> {

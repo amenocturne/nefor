@@ -19,7 +19,7 @@ pub(crate) enum Frontend {
 }
 
 #[derive(Parser)]
-#[command(name = "nefor", version = nefor_launch::version::FULL_VERSION, propagate_version = true, about = "Open the terminal interface or run headless")]
+#[command(name = "nefor", version = env!("NEFOR_FULL_VERSION"), propagate_version = true, about = "Open the terminal interface or run headless")]
 struct Cli {
     /// Directory containing init.lua
     #[arg(long, global = true, value_name = "DIR")]

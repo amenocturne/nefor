@@ -1,125 +1,39 @@
 //! The public `nefor`. Every launch runs the engine with the Lua executor;
 //! there is no other route to a Lua host.
 use crate::supervisor::{supervise, MatchedArtifacts};
-use anyhow::{bail, ensure, Context, Result};
-use std::{
-    env,
-    ffi::OsString,
-    fs,
-    os::unix::fs::PermissionsExt,
-    path::PathBuf,
-    process::{Command, ExitCode},
-};
+use anyhow::{ensure, Context, Result};
+use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::ExitCode};
 
 const ENGINE: &str = "nefor-engine";
 const EXECUTOR: &str = "nefor-lua-executor";
-const TUI: &str = "nefor-tui";
-
-const USAGE: &str = "\
-nefor — Lua-composable agent runtime.
-
-Usage: nefor [--config DIR] [--data-dir DIR] [--log-file PATH] [run [ARGS...]]
-
-Every token after `run` belongs to the selected init.lua.
-
-Config: $NEFOR_CONFIG_DIR or $XDG_CONFIG_HOME/nefor/ (default ~/.config/nefor/).
-Data:   $NEFOR_DATA_DIR or $XDG_DATA_HOME/nefor/ (default ~/.local/share/nefor/).
-TUI logs: --log-file, then $NEFOR_LOG_FILE, then $NEFOR_DATA_DIR/logs/nefor.log.
-Headless runs and runs with nonempty NEFOR_LOG_STDERR use stderr instead.
-Config and data flags override the environment.
-";
-
-struct Cli {
-    config: Option<PathBuf>,
-    data: Option<PathBuf>,
-    log_file: Option<PathBuf>,
-    argv: Vec<String>,
-}
-
-enum Parsed {
-    Launch(Cli),
-    Print(String),
-}
-
-fn parse(args: Vec<OsString>) -> Result<Parsed> {
-    let mut args = args
-        .into_iter()
-        .map(|arg| {
-            arg.into_string()
-                .map_err(|arg| anyhow::anyhow!("non-UTF-8 argument: {arg:?}"))
-        })
-        .collect::<Result<Vec<_>>>()?
-        .into_iter();
-    let mut cli = Cli {
-        config: None,
-        data: None,
-        log_file: None,
-        argv: Vec::new(),
-    };
-    while let Some(arg) = args.next() {
-        let (flag, inline) = match arg.split_once('=') {
-            Some((flag, value)) if flag.starts_with("--") => {
-                (flag.to_owned(), Some(value.to_owned()))
-            }
-            _ => (arg.clone(), None),
-        };
-        let slot = match flag.as_str() {
-            "--config" => &mut cli.config,
-            "--data-dir" => &mut cli.data,
-            "--log-file" => &mut cli.log_file,
-            "-h" | "--help" | "help" => return Ok(Parsed::Print(USAGE.to_owned())),
-            "-V" | "--version" => {
-                return Ok(Parsed::Print(format!(
-                    "nefor {}\n",
-                    env!("NEFOR_FULL_VERSION")
-                )))
-            }
-            "run" => {
-                cli.argv = args.collect();
-                return Ok(Parsed::Launch(cli));
-            }
-            _ => bail!("unexpected argument '{arg}'\n\n{USAGE}"),
-        };
-        let value = match inline {
-            Some(value) => value,
-            None => args
-                .next()
-                .with_context(|| format!("{flag} requires a value"))?,
-        };
-        ensure!(!value.is_empty(), "{flag} requires a nonempty value");
-        *slot = Some(PathBuf::from(value));
-    }
-    Ok(Parsed::Launch(cli))
-}
-
 pub fn launch_installed() -> Result<ExitCode> {
-    let cli = match parse(env::args_os().skip(1).collect())? {
-        Parsed::Print(text) => {
-            print!("{text}");
-            return Ok(ExitCode::SUCCESS);
+    let cli = match crate::args::parse(env::args_os().skip(1).collect()) {
+        Ok(cli) => cli,
+        Err(err) => {
+            err.print()?;
+            return Ok(ExitCode::from(err.exit_code() as u8));
         }
-        Parsed::Launch(cli) => cli,
     };
+    if let Some(dir) = cli.cd {
+        if let Err(err) = env::set_current_dir(&dir) {
+            eprintln!("nefor: cannot change directory to {}: {err}", dir.display());
+            return Ok(2.into());
+        }
+    }
+    let (config, data) = match paths(cli.config, cli.data_dir) {
+        Ok(paths) => paths,
+        Err(err) => {
+            eprintln!("nefor: {err:#}");
+            return Ok(2.into());
+        }
+    };
+    // SAFETY: publish the same resolved path to the screen before starting any threads.
+    unsafe { env::set_var("NEFOR_DATA_DIR", &data) };
     let launcher = env::current_exe()?.canonicalize()?;
     let bin = launcher
         .parent()
         .context("missing launcher directory")?
         .to_path_buf();
-    let config = resolve(cli.config, "NEFOR_CONFIG_DIR", "XDG_CONFIG_HOME", ".config")?;
-    let init = config.join("init.lua");
-    ensure!(
-        init.is_file(),
-        "no init.lua found at {}. Set NEFOR_CONFIG_DIR or pass --config <DIR> pointing at a \
-         directory that contains init.lua. See README for install instructions.",
-        init.display()
-    );
-    let config = config
-        .canonicalize()
-        .with_context(|| format!("resolving config directory {}", config.display()))?;
-    let data = resolve(cli.data, "NEFOR_DATA_DIR", "XDG_DATA_HOME", ".local/share")?;
-    fs::create_dir_all(&data)
-        .with_context(|| format!("creating data directory {}", data.display()))?;
-    let data = data.canonicalize()?;
     if let Some(log) = cli.log_file {
         let log = absolute(log)?;
         // SAFETY: no runtime or threads have been started yet.
@@ -147,20 +61,26 @@ pub fn launch_installed() -> Result<ExitCode> {
         data: &data,
         dev_dir: dev_dir.as_deref(),
     };
-    let terminal = wants_terminal(&cli.argv);
-    let argv: Vec<OsString> = cli.argv.into_iter().map(OsString::from).collect();
-    if !terminal {
-        return supervise(artifacts, None, &argv);
-    }
-    let mut frontend = Command::new(executable(TUI)?);
-    frontend.env("NEFOR_DATA_DIR", &data);
-    supervise(artifacts, Some(frontend), &argv)
+    supervise(artifacts, &cli.frontend, &cli.argv)
 }
-
-#[path = "terminal_args.rs"]
-mod terminal_args;
-use terminal_args::wants_terminal;
-
+fn paths(config: Option<PathBuf>, data: Option<PathBuf>) -> Result<(PathBuf, PathBuf)> {
+    let config = resolve(config, "NEFOR_CONFIG_DIR", "XDG_CONFIG_HOME", ".config")?;
+    let init = config.join("init.lua");
+    ensure!(
+        init.is_file(),
+        "no init.lua found at {}. Set NEFOR_CONFIG_DIR or pass --config <DIR> pointing at a \
+         directory that contains init.lua. See README for install instructions.",
+        init.display()
+    );
+    let config = config
+        .canonicalize()
+        .with_context(|| format!("resolving config directory {}", config.display()))?;
+    let data = resolve(data, "NEFOR_DATA_DIR", "XDG_DATA_HOME", ".local/share")?;
+    fs::create_dir_all(&data)
+        .with_context(|| format!("creating data directory {}", data.display()))?;
+    let data = data.canonicalize()?;
+    Ok((config, data))
+}
 fn resolve(flag: Option<PathBuf>, env_key: &str, xdg: &str, fallback: &str) -> Result<PathBuf> {
     let non_empty = |key: &str| {
         env::var_os(key)
@@ -183,58 +103,4 @@ fn absolute(path: PathBuf) -> Result<PathBuf> {
     } else {
         env::current_dir()?.join(path)
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn launch(args: &[&str]) -> Cli {
-        match parse(args.iter().map(OsString::from).collect()).unwrap() {
-            Parsed::Launch(cli) => cli,
-            Parsed::Print(_) => panic!("expected a launch"),
-        }
-    }
-
-    #[test]
-    fn run_tail_belongs_to_lua() {
-        let cli = launch(&["--config", "/c", "--data-dir=/d", "run", "--config", "x"]);
-        assert_eq!(cli.config, Some("/c".into()));
-        assert_eq!(cli.data, Some("/d".into()));
-        assert_eq!(cli.argv, ["--config", "x"]);
-        assert!(launch(&[]).argv.is_empty());
-    }
-
-    #[test]
-    fn unknown_shapes_are_errors() {
-        for args in [&["plugin"][..], &["--frontend", "cli"], &["--config"]] {
-            assert!(parse(args.iter().map(OsString::from).collect()).is_err());
-        }
-    }
-
-    #[test]
-    fn frontend_selection() {
-        let argv = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(wants_terminal(&argv(&[])));
-        assert!(wants_terminal(&argv(&["--frontend", "tui", "--yolo"])));
-        assert!(!wants_terminal(&argv(&[
-            "--frontend",
-            "cli",
-            "--prompt",
-            "x"
-        ])));
-        assert!(!wants_terminal(&argv(&["--prepare-packages"])));
-        assert!(!wants_terminal(&argv(&["--help"])));
-    }
-
-    #[test]
-    fn terminal_routing_distinguishes_options_from_values() {
-        let terminal = |args: &[&str]| {
-            wants_terminal(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
-        };
-        assert!(terminal(&["--prompt", "--help"]));
-        assert!(!terminal(&["--prompt", "--help", "--help"]));
-        assert!(!terminal(&["--prompt", "--help", "--frontend", "cli"]));
-        assert!(terminal(&["--prompt", "--frontend", "--yolo"]));
-    }
 }

@@ -66,6 +66,7 @@ function M.prepare(opts)
     if session_id then
       require("core.envelope").emit_as("nefor-tui", nil, require("nefor.chat_protocol").surface_ready {})
     end
+    local first_prompt = session_id and startup.prompt
     opts.apply_mode(startup, loop)
     if first_prompt then submit_initial_prompt(first_prompt, loop, resuming) end
   end

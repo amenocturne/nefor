@@ -1,4 +1,6 @@
+mod args;
 mod channel;
+mod exec;
 mod installed;
 mod log;
 mod supervisor;
