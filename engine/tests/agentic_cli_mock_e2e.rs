@@ -382,7 +382,7 @@ fn outcome(output: &Output) -> serde_json::Value {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     let mut turns = events.iter().filter(|e| e["type"] == "turn_finished");
-    let mut result = turns
+    let result = turns
         .next()
         .or_else(|| events.iter().find(|e| e["error"].is_object()))
         .unwrap_or_else(|| {
@@ -393,10 +393,12 @@ fn outcome(output: &Output) -> serde_json::Value {
         })
         .clone();
     assert!(turns.next().is_none(), "multiple completions: {events:?}");
-    if let Some(ready) = events.iter().find(|e| e["type"] == "ready") {
-        if result["session_id"].is_null() {
-            result["session_id"] = ready["session_id"].clone();
-        }
+    if result["type"] == "turn_finished" {
+        let mut ready = events.iter().filter(|e| e["type"] == "ready");
+        let opening = ready.next().unwrap();
+        assert!(ready.next().is_none());
+        assert!(!opening["session_id"].as_str().unwrap().is_empty());
+        assert_eq!(result["session_id"], opening["session_id"]);
     }
     result
 }
@@ -404,6 +406,7 @@ fn successful_turn(output: &Output) -> serde_json::Value {
     success(output);
     let result = outcome(output);
     assert_eq!(result["type"], "turn_finished");
+    assert_eq!(result["status"], "success");
     result
 }
 
@@ -826,15 +829,12 @@ fn example_stock_private_inspector_observes_advertised_artifact_unlink() {
     )];
     let first = run_with_env(
         &dir,
-        &["exec", "--one-shot", "produce advertised output"],
+        &["exec", "--one-shot", "--json", "produce advertised output"],
         &env,
     );
-    assert_eq!(success(&first).trim(), "live preview received");
-    let stderr = String::from_utf8(first.stderr).unwrap();
-    let session = stderr
-        .lines()
-        .find_map(|line| line.strip_prefix("session_id: "))
-        .unwrap();
+    let turn = successful_turn(&first);
+    assert_eq!(turn["answer"], "live preview received");
+    let session = turn["session_id"].as_str().unwrap();
     let preview = std::fs::read(dir.join("live-inspection-preview.bin")).unwrap();
     assert_eq!(
         std::fs::read(dir.join("inspection-unlinked.ready")).unwrap(),
@@ -864,13 +864,16 @@ fn example_stock_private_inspector_observes_advertised_artifact_unlink() {
         &[
             "exec",
             "--one-shot",
+            "--json",
             "resume",
             session,
             "use the saved preview",
         ],
         &resume_env,
     );
-    assert_eq!(success(&resumed).trim(), "cold preview received");
+    let resumed_turn = successful_turn(&resumed);
+    assert_eq!(resumed_turn["session_id"], session);
+    assert_eq!(resumed_turn["answer"], "cold preview received");
     assert_eq!(
         std::fs::read(dir.join("cold-inspection-preview.bin")).unwrap(),
         preview
@@ -1020,13 +1023,14 @@ fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
         "GIT_CEILING_DIRECTORIES",
         dir.parent().unwrap().to_str().unwrap(),
     )];
-    let live = run_with_env(&dir, &["exec", "--one-shot", "call fixture tool"], &env);
-    assert_eq!(success(&live).trim(), "live tool result received");
-    let stderr = String::from_utf8(live.stderr).unwrap();
-    let session = stderr
-        .lines()
-        .find_map(|line| line.strip_prefix("session_id: "))
-        .unwrap();
+    let live = run_with_env(
+        &dir,
+        &["exec", "--one-shot", "--json", "call fixture tool"],
+        &env,
+    );
+    let turn = successful_turn(&live);
+    assert_eq!(turn["answer"], "live tool result received");
+    let session = turn["session_id"].as_str().unwrap();
     let original_session = dir
         .join("data/nefor/sessions")
         .join(format!("{session}.jsonl"));
@@ -1054,13 +1058,16 @@ fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
         &[
             "exec",
             "--one-shot",
+            "--json",
             "resume",
             session,
             "inspect resumed tool history",
         ],
         &resume_env,
     );
-    assert_eq!(success(&resumed).trim(), "resumed tool result received");
+    let resumed_turn = successful_turn(&resumed);
+    assert_eq!(resumed_turn["session_id"], session);
+    assert_eq!(resumed_turn["answer"], "resumed tool result received");
     for (index, (_, signature, _)) in fixtures.iter().enumerate() {
         let slot = index + 1;
         let live = std::fs::read(dir.join(format!("live-tool-{slot}.bin"))).unwrap();
@@ -1460,17 +1467,19 @@ fn headless_example_request_resume_tools_and_failures() {
 
     let first = run(
         &dir,
-        &["exec", "--one-shot", "Summarise octopuses in one sentence."],
+        &[
+            "exec",
+            "--one-shot",
+            "--json",
+            "Summarise octopuses in one sentence.",
+        ],
     );
-    let text = success(&first);
-    assert!(text.contains("Octopuses") && text.ends_with('\n'));
-    let stderr = String::from_utf8(first.stderr).unwrap();
-    let session_id = stderr
-        .lines()
-        .find_map(|line| line.strip_prefix("session_id: "))
-        .unwrap()
-        .to_owned();
-    assert_eq!(stderr.matches("session_id: ").count(), 1);
+    let turn = successful_turn(&first);
+    assert_eq!(
+        turn["answer"],
+        "Octopuses are highly intelligent cephalopods known for problem-solving and camouflage."
+    );
+    let session_id = turn["session_id"].as_str().unwrap().to_owned();
     let session_file = dir
         .join("data/nefor/sessions")
         .join(format!("{session_id}.jsonl"));
@@ -1593,7 +1602,7 @@ fn headless_example_request_resume_tools_and_failures() {
         &dir,
         &["exec", "--one-shot", "resume", "does-not-exist", "hello"],
     );
-    assert_eq!(missing.status.code(), Some(1));
+    startup_rejection(&missing, "does-not-exist");
     assert!(missing.stdout.is_empty());
     let usage = run(&dir, &["exec", "--one-shot"]);
     assert_eq!(usage.status.code(), Some(2));
@@ -1615,12 +1624,10 @@ fn headless_example_request_resume_tools_and_failures() {
         ],
     );
     assert_eq!(withheld.status.code(), Some(1));
-    let withheld_result: serde_json::Value = outcome(&withheld);
-    assert_eq!(withheld_result["status"], "error");
-    assert!(withheld_result["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("mock-plugin"));
+    assert!(
+        String::from_utf8_lossy(&withheld.stderr).contains("missing plugin hello(s): mock-plugin")
+    );
+    assert_no_turn(&withheld);
     assert_eq!(
         std::fs::read_to_string(&session_file)
             .unwrap()
@@ -2329,10 +2336,18 @@ end }
     assert_eq!(before_resume_wire[1]["ts"], marker[0]["ts"]);
     assert_eq!(before_resume_wire[1]["id"], *outer);
     assert_eq!(before_resume_wire[1]["output"], "later operation");
-    assert!(trace
+    let quit = trace
         .iter()
-        .any(|row| row["body"]["kind"] == "sessions.flush_done"
-            && row["body"]["request_id"] == result["request_id"]));
+        .find(|row| {
+            row["from"] == "example-agent" && row["body"]["kind"] == "sessions.flush_request"
+        })
+        .unwrap();
+    assert!(quit["body"]["request_id"].is_string());
+    assert!(trace.iter().any(|row| row["from"] == "sessions"
+        && row["body"]["kind"] == "sessions.flush_done"
+        && row["body"]["request_id"] == quit["body"]["request_id"]
+        && row["body"]["session_id"] == session
+        && row["body"]["error"].is_null()));
     assert_eq!(
         persisted.matches("agentic_loop.request_completed").count(),
         1
@@ -2849,6 +2864,30 @@ fn mag_apply_keeps_the_file_name_the_model_gave() {
         );
     }
 }
+fn startup_rejection(out: &Output, diagnostic: &str) {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(diagnostic),
+        "expected {diagnostic}: {stderr}"
+    );
+    assert!(!stderr.contains("session_id:"));
+    assert_no_turn(out);
+}
+
+fn assert_no_turn(out: &Output) {
+    for line in std::str::from_utf8(&out.stdout).unwrap().lines() {
+        let frame: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert!(frame["session_id"].is_null());
+        assert!(
+            !matches!(
+                frame["type"].as_str(),
+                Some("ready" | "turn_finished" | "flushed")
+            ),
+            "{frame}"
+        );
+    }
+}
 
 #[test]
 fn cold_cli_rejects_bad_jsonl_without_opening_a_session() {
@@ -2945,16 +2984,7 @@ end
                 "MUST_NOT_SUBMIT_CORRUPT_SESSION",
             ],
         );
-        assert_eq!(out.status.code(), Some(1));
-        let result: Value = outcome(&out);
-        assert_eq!(result["status"], "error");
-        assert_eq!(result["error"]["code"], "session_failure");
-        assert!(result["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains(message));
-        assert!(result["session_id"].is_null());
-        assert!(!String::from_utf8_lossy(&out.stderr).contains("session_id:"));
+        startup_rejection(&out, message);
         assert_eq!(std::fs::read(&journal).unwrap(), bytes.as_bytes());
         let entries = std::fs::read_dir(&root)
             .unwrap()
@@ -2971,10 +3001,10 @@ end
         let failure = &rows[0];
         assert_eq!(failure["kind"], "sessions.transition_failed");
         assert_eq!(failure["operation"], "resume");
-        assert!(result["request_id"]
+        assert!(failure["request_id"]
             .as_str()
-            .is_some_and(|id| !id.is_empty()));
-        assert_eq!(failure["request_id"], result["request_id"]);
+            .is_some_and(|s| !s.is_empty()));
+        assert!(failure["message"].as_str().unwrap().contains(message));
         assert_eq!(failure["session_id"], "corrupt");
         assert_eq!(failure["before_activation"], true);
         assert!(failure["resume_id"]
@@ -2990,10 +3020,7 @@ fn literal_help_prompt_runs_a_headless_turn() {
     }
     let dir = isolated_example("literal-help-prompt-");
     let output = run(&dir, &["exec", "--one-shot", "--", "--help"]);
-    assert_eq!(
-        success(&output).trim(),
-        "received the literal --help prompt"
-    );
+    assert_eq!(success(&output), "received the literal --help prompt\n");
 }
 
 #[test]
@@ -3101,15 +3128,7 @@ end
         ],
         &[("REPLAY_READER_FAULT", "1")],
     );
-    assert_eq!(fault.status.code(), Some(1));
-    let result: serde_json::Value = outcome(&fault);
-    assert_eq!(result["status"], "error");
-    assert_eq!(result["error"]["code"], "session_failure");
-    assert!(result["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("deterministic replay EIO"));
-    assert!(!result["request_id"].as_str().unwrap().is_empty());
+    startup_rejection(&fault, "deterministic replay EIO");
     assert_eq!(
         std::fs::read_to_string(dir.join("reader-closed")).unwrap(),
         "closed\n"
@@ -3131,11 +3150,18 @@ end
         .collect::<Vec<_>>();
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0]["body"]["session_id"], session);
+    assert_eq!(failures[0]["body"]["before_activation"], true);
     assert!(!rows
         .iter()
         .any(|row| row["body"]["kind"] == "sessions.resume_done"));
-    assert_eq!(failures[0]["body"]["request_id"], result["request_id"]);
-    assert_eq!(failures[0]["body"]["before_activation"], true);
+    assert!(!failures[0]["body"]["request_id"]
+        .as_str()
+        .unwrap()
+        .is_empty());
+    assert!(failures[0]["body"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("deterministic replay EIO"));
     assert!(rows
         .iter()
         .all(|row| row["body"]["kind"] != "sessions.flush_request"
@@ -3896,7 +3922,7 @@ end}
             ["safe", mode]
         );
         let flush = matching("sessions.flush_request").next().unwrap();
-        assert_eq!(flush["from"], "cli");
+        assert_eq!(flush["from"], "example-agent");
         let done = matching("sessions.flush_done").next().unwrap();
         assert_eq!(done["from"], "sessions");
         assert_eq!(done["body"]["request_id"], flush["body"]["request_id"]);
@@ -5004,13 +5030,7 @@ fn example_cold_import_rejects_bad_rows_before_activation() {
                     "must not dispatch this prompt",
                 ],
             );
-            let stderr = String::from_utf8_lossy(&rejected.stderr);
-            let stdout = String::from_utf8_lossy(&rejected.stdout);
-            assert_eq!(rejected.status.code(), Some(1), "{name}: {stderr} {stdout}");
-            let outcome: Value = outcome(&rejected);
-            assert_eq!(outcome["status"], "error");
-            assert_eq!(outcome["error"]["code"], "session_failure");
-            assert!(outcome["session_id"].is_null());
+            startup_rejection(&rejected, reason);
             let observed: Vec<Value> = fs::read_to_string(trace)
                 .unwrap()
                 .lines()
@@ -5024,7 +5044,7 @@ fn example_cold_import_rejects_bad_rows_before_activation() {
             assert_eq!(failure["kind"], "sessions.transition_failed");
             assert_eq!(failure["session_id"], id);
             assert_eq!(failure["operation"], "resume");
-            assert_eq!(failure["request_id"], outcome["request_id"]);
+            assert_eq!(failure["before_activation"], true);
             assert_eq!(failure["request_id"], opening["request_id"]);
             assert_eq!(failure["resume_id"], opening["resume_id"]);
             for key in ["request_id", "resume_id"] {
@@ -5036,7 +5056,7 @@ fn example_cold_import_rejects_bad_rows_before_activation() {
             }
             let message = failure["message"].as_str().unwrap();
             assert!(message.contains(reason), "{name}: {message}");
-            assert_eq!(outcome["error"]["message"], message);
+            assert!(String::from_utf8_lossy(&rejected.stderr).contains(message));
             assert_eq!(fs::read(&path).unwrap(), before.as_bytes(), "{name}");
             assert!(!dir.join("import-provider.jsonl").exists(), "{name}");
         }
@@ -5564,17 +5584,7 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
                 "fresh image witness",
             ],
         );
-        assert_eq!(rejected.status.code(), Some(1));
-        let outcome: Value = outcome(&rejected);
-        assert_eq!(outcome["error"]["code"], "session_failure");
-        assert!(
-            outcome["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains(diagnostic),
-            "{outcome}"
-        );
-        assert!(outcome["session_id"].is_null());
+        startup_rejection(&rejected, diagnostic);
         assert_eq!(fs::read_to_string(&path).unwrap(), invalid);
     }
     let observations: Vec<Value> = fs::read_to_string(dir.join("image-provider.jsonl"))
@@ -6724,16 +6734,11 @@ fn example_containment_uses_actual_cwd_and_never_replays_native_writes() {
         )
         .unwrap();
         stage_containment_driver(&dir, alias.then_some("alias"));
-        let output = run_with_env(
+        let output = run_probe(
             &dir,
-            &[
-                "exec",
-                "--one-shot",
-                "--permission-mode",
-                mode,
-                "containment fixture",
-            ],
+            &["exec", "--permission-mode", mode],
             &[("PWD", outside.path().to_str().unwrap())],
+            None,
         );
         let trace = fs::read_to_string(dir.join("containment-trace.jsonl")).unwrap_or_default();
         assert!(

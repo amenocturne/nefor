@@ -105,19 +105,24 @@ local function snapshot(log)
   write('linked-' .. phase .. '-read.json', json.encode(report))
 end
 
--- Capture the prefix when the CLI request's flush completes, before the
--- config seals the journal and exits; only the test runner opens the next engine.
-local function cli_flushed(row)
-  local ev = row and event.decode(row)
-  return ev and ev.kind == 'sessions.flush_done' and ev.body.request_id == value.request_id
-end
-
+-- A quit flush has its own ID, independent of opening and turn requests.
+local seen, quit = 0, nil
 function dispatch(log)
   example(log)
-  if not captured and cli_flushed(log[#log]) then
-    captured = true
-    snapshot(log)
+  if captured then return end
+  for i = seen + 1, #log do
+    local ev = not log[i].historical and event.decode(log[i])
+    if ev and ev.kind == 'sessions.flush_request' and ev.decoded.from == 'example-agent' then
+      quit = assert(ev.body.request_id)
+    elseif quit and ev and ev.kind == 'sessions.flush_done' and ev.decoded.from == 'sessions'
+        and ev.body.request_id == quit and ev.body.session_id == sessions.current_id()
+        and ev.body.producer_id == value.producer_id and not ev.body.error then
+      captured = true
+      snapshot(log)
+      return
+    end
   end
+  seen = #log
 end
 return value
 end
