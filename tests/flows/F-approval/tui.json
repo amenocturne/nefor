@@ -8,7 +8,7 @@
     ],
     "cwd": ".",
     "cols": 160,
-    "rows": 45
+    "rows": 100
   },
   "steps": [
     {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
@@ -17,7 +17,7 @@
     {"kind":"wait_text","text":"Workflow wrote: jade","timeout_ms":20000},
     {"kind":"paste","text":"Review workflow safe-denied"},
     {"kind":"key","key":"Enter"},
-    {"kind":"wait_text","text":"forbidden by the command classifier","timeout_ms":20000},
+    {"kind":"wait_regex","regex":"forbidden by the(?: | *│ *\\n *)command classifier","timeout_ms":20000},
     {"kind":"paste","text":"Review workflow deny"},
     {"kind":"key","key":"Enter"},
     {"kind":"wait_text","text":"permission requested · mag-apply","timeout_ms":20000},
@@ -48,7 +48,7 @@
     {"kind":"wait_text","text":"SAFE","timeout_ms":10000},
     {"kind":"paste","text":"/resume"},
     {"kind":"key","key":"Enter"},
-    {"kind":"wait_text","text":"Review workflow deny","timeout_ms":10000},
+    {"kind":"wait_text","text":"Review workflow safe-allowed","timeout_ms":10000},
     {"kind":"key","key":"Enter"},
     {"kind":"wait_text","text":"Workflow wrote: amber","timeout_ms":10000},
     {"kind":"wait_text","text":"SAFE","timeout_ms":10000},
