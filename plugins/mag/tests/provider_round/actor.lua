@@ -156,4 +156,34 @@ function cases.retire()
   assert(output("first", "Finished").constructor == "Ok")
 end
 
+local function steer()
+  receive { kind = "graph.node.signal", run_id = "run", node_id = "model",
+    name = "steer", message = { text = "only for the current turn" } }
+end
+
+function cases.final_steer()
+  for _, ending in ipairs({ "answer", "error" }) do
+    local request = start()
+    steer()
+    complete(request, ending == "error" and { finish_reason = "error", error = "failed" } or nil)
+    steer()
+    receipts()
+    assert(output("first", "Finished").constructor == (ending == "error" and "Error" or "Ok"))
+    published, cursor = {}, 0
+    steer()
+    fire("next", "Prompt", "new prompt")
+    receipts()
+    local next_request = only(provider.invoke_requested.kind)
+    assert(next_request.conversation_id == request.conversation_id)
+    local messages = 0
+    for _, body in ipairs(published) do
+      if body.fact and body.fact.kind == "message_completed" then messages = messages + 1 end
+    end
+    assert(messages == 1, "steer escaped into the next prompt")
+    receive { kind = "graph.node.cancel", run_id = "run", node_id = "model", reason = "retired" }
+    receipts()
+    published, cursor = {}, 0
+  end
+end
+
 return cases

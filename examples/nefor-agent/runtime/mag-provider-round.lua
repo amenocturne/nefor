@@ -146,19 +146,25 @@ function M.new(publish, catalog)
     else
       return reject("unsupported provider round input")
     end
-    for _, message in ipairs(node.queue) do messages[#messages + 1] = message end
-    node.queue = {}
+    if turn and turn.steer then
+      for _, message in ipairs(turn.steer) do messages[#messages + 1] = message end
+      turn.steer = nil
+    end
     model.input(node, fire, node.selection, policy, messages, tools)
   end
 
   function actor.signal(node, body)
     if body.name == "steer" and type(body.message) == "table" and identifier(body.message.text) then
-      node.queue[#node.queue + 1] = { role = "user", content = body.message.text }
+      -- Steer targets the next round of this turn only. If the turn ends
+      -- without one, discard it rather than changing a later prompt.
+      local turn = node.turn
+      if not turn or turn.phase == "answer" or turn.phase == "closing" then return end
+      turn.steer = turn.steer or {}
+      turn.steer[#turn.steer + 1] = { role = "user", content = body.message.text }
     end
   end
 
   function actor.interrupt(node)
-    node.queue = {}
     if node.turn and node.turn.phase ~= "closing" then model.stop(node, "provider round interrupted", true) end
   end
 

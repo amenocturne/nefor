@@ -44,3 +44,8 @@ fn interruption_detaches_before_late_completion() {
 fn retirement_forgets_firings_and_detaches_old_attempts() {
     check("retire");
 }
+
+#[test]
+fn final_round_steer_expires_on_success_and_failure() {
+    check("final_steer");
+}
