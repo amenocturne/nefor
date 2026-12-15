@@ -7,7 +7,19 @@ local M = {}
 function M.new(opts)
   local phase, pending = "opening", {}
   local send, publish, snapshot, flush, session_id
+  local function interrupt()
+    for id in pairs(pending) do
+      if not opts.loop.request_is_failing(id) then opts.loop.interrupt_request(id) end
+    end
+    -- A graceful interrupt alone can start another provider round.
+    if next(pending) then opts.loop.cancel() end
+  end
+
   local function drain()
+    if phase == "failed" and not next(pending) then
+      phase = "closed"
+      return opts.shutdown.stop(1)
+    end
     if phase == "settling" and not next(pending) then
       phase = "flushing"
       flush()
@@ -24,6 +36,7 @@ function M.new(opts)
       return
     elseif frame.type == "shutdown" then
       phase = "settling"
+      interrupt()
       publish(chat.interrupt_all {})
       drain()
     elseif frame.type == "attach" then
@@ -85,12 +98,21 @@ function M.new(opts)
     }
   end
   local function process_exit(peer, fail)
-    if peer == opts.selected_provider() then return fail("Provider stopped: " .. peer) end
+    local required = peer == opts.selected_provider()
     for _, name in ipairs(opts.required_plugins) do
-      if peer == name then return fail("Required process stopped: " .. peer) end
+      if peer == name then required = true end
+    end
+    if not required or phase == "closed" then return end
+    local message = "Required runtime process terminated: " .. peer
+    if not next(pending) then return fail(message) end
+    phase = "failed"
+    for id in pairs(pending) do
+      if not opts.loop.request_is_failing(id) then
+        opts.loop.fail_request(id, { code = "plugin_terminated", message = message })
+      end
     end
   end
-  return { receive = receive, observe = observe, bind = bind, opened = opened,
+  return { interrupt = interrupt, receive = receive, observe = observe, bind = bind, opened = opened,
     flushed = flushed, listen = listen, process_exit = process_exit }
 end
 

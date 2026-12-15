@@ -11,7 +11,12 @@ local submit = require("chat.commands").build(require("chat.slash").bind(usage),
 local commands = { entries = {} }
 local exec = require("frontend.exec").new {
   required_plugins = { "mag" }, selected_provider = function() return "mock" end,
-  tool_readiness = {}, loop = { is_ready = function() return true end },
+  tool_readiness = {}, loop = {
+    is_ready = function() return true end,
+    request_is_failing = function() return false end,
+    interrupt_request = function(id) assert(id == "f") end,
+    cancel = function() end,
+  },
   shutdown = { stop = function(code) exits[#exits + 1] = code end },
 }
 require("frontend.actor").install {
