@@ -16,7 +16,7 @@ A small engine that carries messages and runs processes, plus Lua code that a co
 - Enums (ADTs) for state; no boolean flags alongside sentinel variants.
 - Immutability by default; I/O only at boundaries.
 - No YAML/TOML/JSON config schema in core — config is `init.lua`.
-- Plugins are separate OS processes; the Lua side connects them to the bus.
+- Plugins are separate OS processes; the Lua side connects them to the bus. The TUI renderer is a library linked into `nefor`, not a plugin process.
 - Comments only for non-obvious _why_; code is self-documenting for _what_.
 - No `#[allow(dead_code)]` once a feature is implemented: delete the dead code instead. Unfinished work in progress may carry it temporarily, but it must be gone before the change lands.
 
@@ -56,7 +56,7 @@ code already does.
 - Verification breadth is part of this repository's workflow, not a generic completion ritual. During development, run only tests targeted at the code and behavior that changed.
 - For an ordinary scoped code commit, run the relevant targeted tests and then `just check default` once. This is the repository-defined completion lane; do not add broader suites merely because the work is being committed. Documentation-only changes need only their relevant documentation checks.
 - Run subsystem recipes such as `just test example`, `just test tui-chat`, only when the affected behavior requires them. Run `just test integration` only for changes crossing the process-level integration boundaries it covers. Reserve `just test full` for changes with an actual cross-workspace blast radius, release validation, or an explicit assignment naming that breadth. Reaching the end of a work unit, verification phase, or commit is not itself a trigger for any broader check. Do not run multiple broad recipes as cumulative reassurance.
-- `just run-example` — launch engine with `./examples/nefor-agent` config (debug build). Sets `NEFOR_DEV_DIR` (the example config installs nefor from this checkout) for both the example config and TUI.
+- `just run-example` — launch engine with `./examples/nefor-agent` config (debug build). Sets `NEFOR_DEV_DIR` (the example config installs nefor from this checkout) for the example config.
 - `just check default` — formatting, clippy with warnings as errors (as in CI), selene Lua lint, documentation, the focused fast confidence set, and verification-lane completeness; the ordinary scoped pre-commit check.
 - `just test default` — every bounded default deterministic target, including the registered non-Cargo default checks. Bare workspace Cargo exposes the same Rust target membership.
 - `just test full` — every deterministic default and full target plus the registered non-Cargo full checks. Full Cargo targets require their package's `full-tests` feature and remain absent from bare Cargo. Rust targets and runtime helpers are produced once, captured in an immutable manifest, signed on macOS, and executed directly through the watchdog; stable doctests are the explicit conventional Cargo/rustdoc exception before signing. See `docs/testing.md`.

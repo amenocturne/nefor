@@ -37,5 +37,5 @@ interfaces, providers, and tools are composition or plugin concerns.
 - [MAG](https://github.com/amenocturne/mag) — language guide, core library, compiler and CLI.
 - [MAG runtime plugin](../plugins/mag/README.md) — actor kernel, lowering, and
   canonical runtime patterns.
-- [TUI plugin](../plugins/nefor-tui/README.md) — generic declarative terminal UI
+- [TUI library](../plugins/nefor-tui/README.md) — generic declarative terminal UI
   capability.

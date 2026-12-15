@@ -41,7 +41,7 @@ From the workspace root:
 
 ```
 # Passive mode: ready and listen.
-cargo run -p fake-engine -- target/debug/nefor-tui
+cargo run -p fake-engine -- target/debug/mock-plugin
 
 # Script mode: play a JSONL event script into a plugin.
 cargo run -p fake-engine -- target/debug/mock-plugin --script path/to/script.jsonl
@@ -68,10 +68,6 @@ Example:
 # sleep 500ms
 {"type":"event","body":{"kind":"chat.input.submit","text":"again"}}
 ```
-
-For `nefor-tui`, current scripts should target the declarative Lua app loaded
-with `nefor-tui --script <lua>` and send the app-specific events its
-`update(msg, state)` handles.
 
 Passive mode (no `--script`) is equivalent to an empty script that never
 terminates — the default choice when you just want to log plugin output.

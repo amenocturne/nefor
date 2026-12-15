@@ -5,7 +5,7 @@ nefor runs as a small engine plus user-owned Lua composition. The shipped exampl
 | Layer                         | What it owns                                                                                                                                                                                                                                                           | What it avoids                                                                                                                                                                                                         |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Engine / bus                  | Running the commands it is given, carrying their lines, keeping one ordered in-memory bus (batch publish and positioned reads), and reporting process output, exits and transport faults to the client that started each process.                                    | Parsing NCP bodies for routing, owning sessions or selecting their root, writing session jsonl, discovering plugin directories/inventory, deciding when a process or the runtime stops, or owning TLS policy.         |
-| Plugins                       | Self-contained capabilities over stdin/stdout: providers, tool capabilities, TUI, MAG runtime, registries, test actors. Provider plugins own HTTPS policy and construct clients through `nefor-provider-http`, which adds native system roots to bundled WebPKI roots. | Cross-plugin policy or hard-coded knowledge of how another plugin is used.                                                                                                                                             |
+| Plugins                       | Self-contained capabilities over stdin/stdout: providers, tool capabilities, MAG runtime, registries, test actors. Provider plugins own HTTPS policy and construct clients through `nefor-provider-http`, which adds native system roots to bundled WebPKI roots. | Cross-plugin policy or hard-coded knowledge of how another plugin is used.                                                                                                                                             |
 | Lua composition and libraries | Dispatch, NCP handshake/routing semantics, explicit plugin commands and distribution resolution, actor spawning, sessions and their root, lifecycle/shutdown policy, approvals, UI reducers, CLI/TUI surfaces.                                                         | Heavy provider/tool implementation that belongs in a process plugin.                                                                                                                                                   |
 | MAG                           | Pure namespaced evaluation; libraries define ordinary typed graph data, validation, and lowering into a generic `Artifact`. Nefor's library/runtime boundary uses immutable inline `nefor.mag` v4 program and delta envelopes.                                         | Knowing actors, factories, shell, sinks, or Nefor wire types; those live in libraries and runtime contracts. The runtime retains no artifact cache or callable compiler environment.                                   |
 
@@ -298,13 +298,12 @@ string, never a fabricated exit code.
 
 The example checks `nefor.engine.release_version` against its declared
 release before loading packages. It does not compare the package pin with
-checkout HEAD. The executor checks the wrapper’s private launch revision
-separately. With `NEFOR_DEV_DIR` set, the example loads the local checkout.
+checkout HEAD. With `NEFOR_DEV_DIR` set, the example loads the local checkout.
 Otherwise it uses the installed config’s pin.
 In the pinned case it clones the Git loader if missing and loads one nefor package
 (Lua, plugin executables and MAG) plus `da`. Builds are declared in the example agent's
 `config/packages.lua`. Nothing updates on startup and no lockfile is written.
-`nefor run --prepare-packages` uses the same path but exits before actors start.
+`nefor --prepare-packages` uses the same path but exits before actors start.
 Clone and build progress goes to stderr; cached packages and local checkouts are quiet.
 
 The previous `lua/nefor-pm` loader and its native Lua tree remain for other
@@ -323,6 +322,7 @@ Lua owns behavior that is composition-specific or bus-aware:
 - Tool construction (`lua/libs/tool`). Plugins provide capabilities; tools — name, description, closed parameter schema, display contract, argument validation, `prepare` and `execute`, and what a call means under every approval policy — are built only in Lua with `libs.tool`. A Rust-backed tool is a Lua tool whose `execute` sends a capability request (`libs.compositors.tools.capability_tools_spec` wraps the basic file tools); a pure-Lua tool's `execute` does the work. Every schema is closed and validated by the tool's source before either function runs, so arguments a gate approval replaces are validated too. A tool with an argument rule that deserves plain words adds `validate(args)`, checked with the schema and worded in the same style (the MAG source tools use it for their `file` name). Validation is not tool-gate's job: the gate only decides whether an invocation may execute. A call naming a tool its caller cannot use — one that does not exist, or one outside the invocation's `allowlist` — gets one answer in the same style, ``unknown tool `x`; available tools: a, b``, listing what that caller's model was offered in the order it was offered. The gate words it, because it alone holds both the registry and the invocation's allowlist; a MAG agent's run-tool actor forwards the call with its allowlist and the request-local tool names its provider actor added, and never judges the name itself.
 - Provider/tool adapters and interface reducers. The ChatGPT adapter defines its six web reads with `libs.tool` as ordinary routed tools; the provider process executes them through a standalone `/alpha/search` client sharing its Responses HTTP/auth boundary, while Lua and the tool gate retain routing and permission policy. The adapter accepts private web traffic only from the selected gate, Rust revalidates invocation provenance before HTTP, each run-tool shares its companion LLM's conversation identity, and oversized results use the gate's generic retrievable output dump rather than a web-specific persistence path.
 - The example frontend actor translates bus observations and generic terminal events into a chat model, then sends widget trees, text appends, and display commands over the private channel. The native TUI only reconciles, lays out and draws widgets, processes local editing and hit tests, and reports input. Selection-copy and link activation policy stay in the config. See [the TUI protocol](../plugins/nefor-tui/README.md).
+- `nefor` links the renderer as a library. It keeps one terminal open across engine replacements. In `exec`, the same frontend actor streams projections over the private channel. The wrapper prints them as JSON lines or prints completed lead answers as text. It never reconstructs a transcript.
 - Chat event/key sequencing through `libs.chat.controller`, assembled from named handler groups with `libs.chat.dispatch`. The example agent supplies its command handler as one group. Configs can compose their own handlers or build descriptions directly with `libs.tui.primitives`.
 - MAG submission/control and workspace management.
 - The tools node reserves an ordered result slot for every call. The example agent explicitly enables ordered file approval for `read_file`, `read_image`, and `write_file` when the gate's advertised owner is the configured basic-tools source. A different owner of the same name stays on the legacy route. The gate requests assessment from the selected source. The serial gate applies the existing approval table and orders its terminal decision against cancellation. It does not invoke those file tools. MAG holds the one-shot continuation until the verdict (or authority loss), without retaining the graph. If cancel wins, nothing runs. If allow wins, the basic-tools source revalidates the effective arguments and sends the same `action.request` as before, even after result detachment. Cancelling after dispatch detaches the result subscriber without trying to roll back the file effect. Other tools still use the existing gate dispatch path. The example agent delivers engine gate and backend loss to MAG on the same ordered ingress as verdicts and results. Backend loss closes unresolved file approvals; actions still settle already-accepted native work. The result payload and conversation settlement contracts are unchanged.
@@ -622,17 +622,11 @@ not engine or Lua policy, and there is no custom-PEM configuration surface.
 
 The Lua executor is its own crate (`executor/`, binary `nefor-lua-executor`).
 It shares the bus wire, line framing and plugin spawn specs with the engine
-through `nefor-protocol`, and the private launch contract (build identity,
-argv, executable checks, logging) through `nefor-launch`; it does not depend on
-the engine crate.
-
-The wrapper starts `nefor-engine` with the executor as its one initial command:
-`<executor> --private-executor-child-v1 <revision> <engine> <config> <data> -- <lua argv…>`.
-The engine runs that command unchanged, with the bus socket as its stdin. The
-executor checks its own revision and that the engine path is a distinct
-executable; the engine path is passed through for `nefor.engine.executable()`
-(for example, to locate plugins relative to the installed engine). Native
-modules loaded by the executor resolve Lua symbols from the executor itself.
+through `nefor-protocol`; it does not depend on the engine crate. The wrapper
+selects stderr and starts `nefor-engine` with the executor as its initial
+command. The engine runs that command unchanged with the bus socket on
+stdin. The executor parses its own private arguments. Native modules loaded
+by the executor resolve Lua symbols from the executor itself.
 The executor is one ordinary bus client: it publishes batches, reads from a
 position, starts and stops processes, and exits the engine through the same
 commands any client could send.
@@ -730,8 +724,7 @@ When a Lua actor raises while receiving a message, the runtime logs the error
 and publishes an `actor.handler_failed` event with the actor name (`actor`)
 and a bounded `message`. This is an observation, not a request outcome: the
 runtime cannot know which work was affected or which effects already happened.
-The chat frontend renders an error entry without changing turn state; the CLI
-writes to stderr without changing its correlated result or JSON output.
+The frontend reports the error without treating it as a turn completion.
 If the executor rejects the report, the runtime logs the returned error.
 Exceptions while handling `actor.handler_failed` are log-only, as are exceptions
 while handling an `ncp.delivery_failed` whose complete correlations name
@@ -770,12 +763,9 @@ failure is handled by the composition's process-exit path.
 
 Lua read-only tools and lead-workflow translate rejected output into one small
 correlated tool error. Config-provided read-only tools settle at most once,
-even if they raise after returning a result. CLI completes only after its
-whole-request terminal and session flush barrier. An unsolicited flush reply is
-inert; a persistence fault during flushing or rejection of the flush request
-produces one explicit persistence error and nonzero shutdown instead of waiting
-for an acknowledgment that cannot arrive. Ordinary unrelated process exits
-during flushing do not bypass that barrier.
+even if they raise after returning a result. In `exec`, turn completion and
+shutdown are distinct. One-shot mode initiates shutdown when the matching
+turn finishes. Server mode continues until stopped or interrupted.
 
 ### Local delivery observations and startup replay closure
 
@@ -787,9 +777,8 @@ publishing the existing correlated failures. Unidentified loss is unknown, not
 an effects-free rejection; compaction may have delivered earlier control items.
 Late completion, model and compaction acknowledgments do not restore settled work.
 
-CLI startup returns its operation ID to composition. Composition passes that ID
-into `sessions.init(resume_id, request_id)` so replay failures are correlated even
-before prompt submission. Startup errors use the same session-flush barrier as
-whole-request terminals. A matching flush acknowledgement (including its explicit
-persistence error), or an explicitly correlated persistence failure, closes the
-frontend; an unrelated persistence observation cannot bypass an active barrier.
+The example waits for replay and live readiness before accepting exec input.
+On shutdown it settles active work and requests a journal flush. Only the
+matching successful flush allows it to send `flushed`. The frontend replies
+`flush_received` before the config stops the engine, so a queued write cannot
+be mistaken for delivery. Missing confirmation is a failure.

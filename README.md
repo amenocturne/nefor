@@ -66,7 +66,7 @@ just build package aarch64-apple-darwin tmp/package
 
 The archive's `share/nefor/examples/nefor-agent` contains the installed
 example agent, with the exact nefor commit stamped into `config/packages.lua`.
-Use it with the archive's engine. `nefor run --prepare-packages` clones the
+Use it with the archive's engine. `nefor --prepare-packages` clones the
 package loader and nefor package at that same commit and builds missing
 executables before the first run. The package builds require Cargo and the
 platform build prerequisites, and curl, tar and a SHA-256 utility for the
@@ -96,13 +96,13 @@ nefor
 The same example agent can run without a terminal, or resume a session in either frontend:
 
 ```sh
-nefor run --frontend cli --prompt "question"
-nefor run --frontend cli --resume SESSION --prompt "follow-up" --format json
-nefor run --frontend tui --resume SESSION
+nefor exec --one-shot "question"
+nefor exec --one-shot --json resume SESSION "follow-up"
+nefor resume SESSION
 ```
 
-CLI requires an explicit prompt and prints the final whole-request answer, not
-intermediate acknowledgments. The session ID goes to stderr. See the
+Without `--one-shot`, `exec` stays open for JSON lines on stdin or a local
+control socket. See the
 [CLI reference](docs/reference/cli.md) for output, permission and exit contracts.
 
 A file-only session export (`<session-id>.jsonl`) carries the recorded history,
@@ -139,7 +139,7 @@ The executor runs your composition as the engine’s initial command.
 | **Lua executor** (`executor/`) | Hosts Lua, exposes `nefor.*` and calls the composition’s hooks. |
 | **Plugins** (`plugins/`)                                       | Self-contained work over stdio. Each plugin owns one scoped task.                                                                                                                            |
 | **Lua config / example** (`init.lua`, `examples/nefor-agent/`) | Dispatch hooks, actor spawning, policies, persistence, provider/tool wiring, and interfaces.                                                                                                 |
-| **Interfaces**                                                 | User surfaces composed over the same bus. The example uses `nefor-tui`; you can wire another.                                                                                                |
+| **Interfaces**                                                 | User surfaces composed over the same bus. The example uses the renderer linked into `nefor`; you can wire another.                                                                                                |
 
 Bash-tool test: a plugin should feel like a self-contained utility you could run
 from a shell, then compose elsewhere. Plugins should not know their neighbors;

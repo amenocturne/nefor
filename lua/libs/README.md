@@ -11,5 +11,4 @@ provider-neutral projections, while `agentic-loop` owns transient turn
 orchestration and queueing.
 
 Library-specific public seams are documented alongside their implementation
-when they need more than the architecture guide. See, for example, the
-[headless CLI surface](cli/README.md).
+when they need more than the architecture guide.

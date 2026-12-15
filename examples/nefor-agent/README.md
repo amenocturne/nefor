@@ -1,6 +1,6 @@
 # Nefor agent example
 
-This Lua configuration runs a terminal chat or a single headless turn. It uses a scripted mock model by default, with no provider credentials. ChatGPT, OpenRouter, and Ollama are optional.
+This Lua configuration runs a terminal chat, a headless server or a single headless turn. It uses a scripted mock model by default, with no provider credentials. ChatGPT, OpenRouter, and Ollama are optional.
 
 - [Installation](docs/installation.md) and [first run](docs/getting-started.md)
 - [Configuration](docs/customization.md) and [provider selection](docs/providers-and-tools.md)
@@ -26,7 +26,7 @@ The launcher defaults to `~/.local/share/nefor-example`, with `sessions/` and
 want the launcher defaults. With the default mock configuration, try:
 
 ```sh
-just run-example run --frontend cli --mode auto --prompt 'launcher smoke check'
+just run-example exec --one-shot 'launcher smoke check'
 ```
 
 You can log in with `/login` after opting into ChatGPT. An existing login can

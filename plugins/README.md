@@ -4,7 +4,7 @@ Process-isolated NCP plugins. Each plugin is its own crate with a binary entry p
 
 ## Layout
 
-- `nefor-tui/` — declarative TUI: layout primitives + reconciler + line-diff renderer + Lua VM.
+- `nefor-tui/` — terminal rendering library linked into `nefor`, not a standalone plugin.
 - `openai-provider/` — OpenAI-compatible `/v1/chat/completions` HTTP provider.
 - `chatgpt-provider/` — ChatGPT-subscription Responses API provider with OAuth login.
 - `mag/` — MAG actor kernel: executes compiled `.mag` programs as actor constellations.

@@ -1,60 +1,90 @@
 # CLI reference
 
-The wrapper parses global options and forwards composition arguments to Lua.
-
-## Wrapper grammar
+`nefor` opens a terminal by default. For scripts, use `exec --one-shot` to
+wait for one answer or `exec` to keep the session open between turns.
 
 ```text
-nefor [GLOBAL_OPTIONS]
-nefor [GLOBAL_OPTIONS] run [CONFIG_ARG ...]
+nefor [OPTIONS] [PROMPT]
+nefor [OPTIONS] resume [ID | --last]
+nefor [OPTIONS] exec [EXEC_OPTIONS] [PROMPT]
+nefor [OPTIONS] exec [EXEC_OPTIONS] resume (ID | --last) [PROMPT]
+nefor [OPTIONS] --prepare-packages
 ```
 
-| Option | Meaning |
-| --- | --- |
-| `--config <DIR>` | Configuration directory containing `init.lua`. |
-| `--data-dir <DIR>` | Writable runtime data root. |
-| `--log-file <PATH>` | Capture engine and executor stderr in TUI mode only. |
-| `-h`, `--help` | Wrapper help. |
-| `-V`, `--version` | Build version. |
-
-Bare `nefor` and `nefor run` start serve mode. Only `run` forwards trailing
-arguments to Lua as `nefor.runtime.argv`. Every token after `run`, including a
-hyphenated token, belongs to the composition. Put global options before `run`.
+`resume` alone opens the example agent's picker. Without a screen, supply a
+session ID or choose the latest session with `--last`. The positional argument
+after `--last` in `exec resume` is a prompt, not a session ID.
 
 ```sh
-nefor --config ./my-config run --resume SESSION --mode safe
+nefor -C ./project 'Describe the layout'
+nefor resume --last
+nefor exec --one-shot -o answer.txt 'Summarize the changes'
+nefor exec --one-shot --json resume --last 'What changed since then?'
 ```
 
-`nefor --resume SESSION` is invalid: session selection is not a global option.
+## Shared options
 
-## Forwarded composition arguments
+- `-C DIR`, `--cd DIR`: change the working directory.
+- `-m MODEL`, `--model MODEL`: choose `model` or `provider/model`.
+- `--effort LEVEL`: `low`, `medium`, `high` or `xhigh`.
+- `--permission-mode MODE`: `safe` (terminal default), `auto` (exec default)
+  or `yolo`. `safe` needs manual approvals, so `exec` rejects it before starting
+  the engine. In headless `auto`, the gate refuses uncertain calls without
+  waiting for a person. The refusal is visible to the agent.
+- `--config DIR`, `--data-dir DIR`, `--log-file PATH`: see below.
+- `--prepare-packages`: install missing packages without starting a session.
+- `-h`, `--help` and `-V`, `--version`: print and exit without loading Lua.
 
-Arguments after `run` are opaque strings owned by the selected `init.lua`.
-The engine imposes no syntax or meaning on them.
+## Exec output and controls
 
-The shipped agent example agent defaults to `tui` and accepts a startup-selected
-noninteractive frontend over the same providers, loop, and sessions:
+By default stdout prints each completed lead answer once, even when the
+provider does not stream. `-o FILE` or `--output-last-message FILE` replaces
+that file with the latest answer. Diagnostics go to stderr.
 
-```sh
-nefor run --frontend tui --prompt "question"
-nefor run --frontend cli --prompt "question"
-nefor run --frontend cli --resume SESSION --prompt "follow-up" --format json
-nefor run --frontend tui --resume SESSION
+`--json` writes the events forwarded by the config as JSON lines, not a
+single result object or the raw session log. The example agent reports a
+successful turn as, for example:
+
+```json
+{"type":"turn_finished","request_id":"opening-1","status":"success","answer":"Hello"}
 ```
 
-CLI requires a nonempty `--prompt`; there is no implicit stdin read or REPL.
-`--resume` is the documented session selector (`--session` remains an alias).
-Contradictory selectors are usage errors. `--mode safe|auto|yolo` and `--yolo`
-retain their normal permission meaning. CLI never automatically approves
-interactive requests.
+A non-successful completion carries an error. Treat request IDs as opaque.
+A completion describes a turn, not whether the journal was flushed.
 
-CLI `--format text|json` defaults to text. Text stdout is the final whole-request
-answer plus a newline, not intermediate acknowledgments or replay. JSON returns
-`session_id`, `request_id`, `status`, `answer`, and optional structured `error`.
-The activated session ID and diagnostics go to stderr. Exit codes are success 0,
-runtime/readiness/resume/persistence failure 1, usage 2, and interruption 130.
-See the [frontend contract](../../lua/libs/cli/README.md) for composition and
-completion semantics.
+After readiness and replay, the positional prompt goes first. Send further
+controls as one JSON object per line on stdin, not as bare text. Examples:
+
+```jsonl
+{"type":"prompt","text":"Check the examples"}
+{"type":"steer","text":"Focus on the installer"}
+{"type":"cancel"}
+{"type":"compact"}
+{"type":"usage"}
+{"type":"stop"}
+```
+
+`steer` nudges the lead after a tool round rather than submitting another
+prompt. `cancel` interrupts the turn. `stop` ends the server; wait for
+`turn_finished` before sending it if you want the answer. Malformed input
+produces a diagnostic. EOF stops input, not the server.
+
+`--control-socket PATH` selects a local Unix socket instead of stdin. One
+client can attach and send the same controls. It receives the config's current
+projection first, then live events in order.
+
+## Exit status
+
+- **0:** explicit server stop, successful one-shot answer, or successful help,
+  version or package preparation.
+- **1:** launch, engine, session or flush failure. With `--one-shot`, also any
+  outcome other than a successful answer to the initial prompt. Other turns
+  cannot complete that request. Without this option, turn outcomes do not end
+  the process.
+- **2:** usage or startup configuration error. `--one-shot` requires a nonblank
+  positional prompt.
+- **130**, **143:** exec interrupted by SIGINT or terminated by SIGTERM,
+  respectively, after flushing the session.
 
 ## Directory resolution
 

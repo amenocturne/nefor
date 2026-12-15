@@ -1,14 +1,14 @@
 # Getting started
 
-After [installing Nefor](installation.md), run `nefor --config /path/to/nefor-agent run`. Type a message to try the built-in mock provider. It gives scripted responses, not live model answers.
+After [installing Nefor](installation.md), run `nefor --config /path/to/nefor-agent`. Type a message to try the built-in mock provider. It gives scripted responses, not live model answers.
 
 For one noninteractive mock turn:
 
 ```sh
-nefor --config /path/to/nefor-agent run -- --frontend cli --mode auto --prompt 'Hello'
+nefor --config /path/to/nefor-agent exec --one-shot 'Hello'
 ```
 
-Add `--format json` for a structured result. Headless runs have no UI for manual approvals; `safe` still allows calls that do not require approval. To install the example's managed classifier without starting a chat, pass `run -- --prepare-packages`.
+Add `--json` to stream frontend events. Headless runs default to `auto`; `safe` requires manual approvals and is rejected. To install packages without starting a chat, pass `--prepare-packages`.
 
 ## Customize the copied composition
 

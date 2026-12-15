@@ -26,7 +26,7 @@ an x86-64-v3 CPU. Intel macOS is not a target for this classifier build.
 
 The pins in `config/packages.lua` are the whole record of what is installed;
 there is no lock file. A launch installs missing packages at startup, and stops
-with git's or the build step's output if that fails. `nefor run
+with git's or the build step's output if that fails. `nefor
 --prepare-packages` installs them ahead of time with the same loader; the source installer runs it before publishing the
 installation. Installed packages are used as they are, without checking that
 their files have not changed.
@@ -112,12 +112,11 @@ nefor
 ```
 
 The installed example agent defaults to `mock-plugin` / `mock-model`, so first launch
-needs no credentials. `nefor run` accepts example-agent-owned arguments such as
-`--session`, `--prompt`, and `--mode`; wrapper path overrides remain global:
+needs no credentials. The [CLI reference](../../../docs/reference/cli.md) describes the shared options:
 
 ```sh
 nefor --config /path/to/config --data-dir /path/to/data \
-  run --mode safe
+  --permission-mode safe
 ```
 
 ## Paths and precedence
