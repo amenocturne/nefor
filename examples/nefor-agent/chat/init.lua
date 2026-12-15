@@ -29,7 +29,7 @@ local presentation = {
   },
 }
 
-local M = {}
+local M = { usage_ids = presentation.usage.command_ids }
 
 function M.new(cfg, opening)
   local usage = presentation.usage

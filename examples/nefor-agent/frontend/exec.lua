@@ -1,0 +1,97 @@
+-- Typed input for the same chat actor that draws the terminal. The wrapper
+-- decides when to stop; only the lead knows when a submitted request settles.
+local chat = require("nefor.chat_protocol")
+local conversation = require("nefor.conversation_protocol")
+local loop = require("nefor.agentic_loop_protocol")
+local M = {}
+
+function M.new(opts)
+  local phase, pending = "opening", {}
+  local send, publish, snapshot, flush, session_id
+  local function drain()
+    if phase == "settling" and not next(pending) then
+      phase = "flushing"
+      flush()
+    end
+  end
+
+  local function receive(frame)
+    if frame.type == "flush_received" and phase == "receipt" then
+      phase = "closed"
+      opts.shutdown.stop(0)
+    elseif frame.type == "shutdown" and phase == "opening" then
+      phase = "stop_on_open"
+    elseif phase ~= "running" then
+      return
+    elseif frame.type == "shutdown" then
+      phase = "settling"
+      publish(chat.interrupt_all {})
+      drain()
+    elseif frame.type == "attach" then
+      send { type = "projection", session_id = session_id, state = snapshot() }
+    elseif frame.type == "control" then
+      local control, id = frame.control, frame.request_id
+      if control.type == "prompt" then
+        pending[id] = true
+        publish(chat.submitted { submission_id = id, text = control.text })
+      elseif control.type == "steer" then
+        publish(chat.nudged { text = control.text })
+      elseif control.type == "cancel" then
+        publish(chat.cancel_requested {})
+      elseif control.type == "compact" then
+        publish(chat.compaction_requested { submission_id = id, trigger = "manual" })
+      elseif control.type == "usage" then
+        publish(conversation.usage_query { request_id = id, usage_ids = opts.usage_ids })
+      end
+    end
+  end
+
+  local function observe(body)
+    if body.kind ~= loop.request_completed.kind or not pending[body.request_id]
+        or body.session_id ~= session_id then return end
+    pending[body.request_id] = nil
+    local outcome = { type = "turn_finished", request_id = body.request_id,
+      session_id = session_id, status = body.status }
+    if body.status == "success" then outcome.answer = body.answer
+    else outcome.error = body.error or { message = body.status } end
+    send(outcome)
+    drain()
+  end
+
+  local function bind(write, emit, view, request_flush)
+    send, publish, snapshot, flush = write, emit, view, request_flush
+  end
+
+  local function opened(id) session_id = id end
+  local function ready()
+    local stopping = phase == "stop_on_open"
+    phase = "running"
+    send { type = "ready", session_id = session_id }
+    if stopping then receive { type = "shutdown" } end
+  end
+  local function flushed()
+    if phase ~= "flushing" then return end
+    phase = "receipt"
+    send { type = "flushed" }
+  end
+  local function listen(fail)
+    require("libs.startup-readiness").wait {
+      required_plugins = opts.required_plugins, required_provider = opts.selected_provider,
+      required_tools = opts.tool_readiness.required_tools, tool_sources = opts.tool_readiness.tool_sources,
+      tool_gate = opts.tool_gate, timeout_ms = opts.timeout_ms,
+      before_timeout = opts.instructions and opts.instructions.timeout,
+      is_ready = function() return session_id ~= nil and opts.loop.is_ready() end,
+      on_ready = ready, on_error = fail,
+    }
+  end
+  local function process_exit(peer, fail)
+    if peer == opts.selected_provider() then return fail("Provider stopped: " .. peer) end
+    for _, name in ipairs(opts.required_plugins) do
+      if peer == name then return fail("Required process stopped: " .. peer) end
+    end
+  end
+  return { receive = receive, observe = observe, bind = bind, opened = opened,
+    flushed = flushed, listen = listen, process_exit = process_exit }
+end
+
+return M

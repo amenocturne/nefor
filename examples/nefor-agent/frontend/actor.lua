@@ -97,6 +97,7 @@ function M.install(options)
 
   connection = options.connect(function(frame)
     if quitting or type(frame) ~= "table" then return end
+    if options.exec then return options.exec.receive(frame) end
     if frame.frontend_quit == true then
       quitting = true
       options.quit()
@@ -104,6 +105,13 @@ function M.install(options)
       dispatch(frame.input, true)
     end
   end)
+
+  if options.exec then
+    options.exec.bind(send, options.publish, function() return shown end, function()
+      closing = true
+      options.quit()
+    end)
+  end
 
   local function projected(envelope)
     local message = {}
@@ -128,7 +136,10 @@ function M.install(options)
     if not message then return end
     local project = options.display[message.kind]
     local body = projection or (project and project(message.body, entry))
-    if body then dispatch(projected { from = message.decoded.from, body = body }) end
+    if body then
+      dispatch(projected { from = message.decoded.from, body = body })
+      if options.exec then options.exec.observe(body) end
+    end
   end, function(envelope) return dispatch(projected(envelope)) end, batch)
   render()
   return function() closing = true end

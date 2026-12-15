@@ -22,7 +22,7 @@ function M.install(options)
     shutdown = options.shutdown,
   }
   stop_display = actor.install {
-    fold = options.fold,
+    exec = options.exec, fold = options.fold,
     display = options.display,
     model = options.model,
     open_link = options.open_link,

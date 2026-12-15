@@ -1,6 +1,6 @@
 -- How to build an agent with Nefor
 --
--- A person types into the TUI, or passes one prompt to the headless CLI. The
+-- A person types into the TUI, or sends prompts and controls to exec. The
 -- prompt goes to the lead: a MAG graph (agentic-loop/lead.mag) that runs for
 -- the whole session inside the `mag` process. Each round, the lead asks the
 -- selected provider for a reply. Tool calls in the reply go to the tool gate,
@@ -175,12 +175,12 @@ local sessions_factory = require("libs.sessions")
 local conversation_manager = require("libs.conversation-manager.runtime")
 local resuming = startup.session_id ~= nil
 local tui_channel = startup.frontend == "tui" and private_channel or nil
--- The TUI imports even a new session's opening, so its screen comes from the
+-- The frontend imports even a new session's opening, so its screen comes from the
 -- same rows as a resumed one.
-local import_opening = tui_channel ~= nil or resuming
+local import_opening = private_channel ~= nil or resuming
 local sessions, sessions_err = sessions_factory.new {
   root = settings.sessions_root,
-  allow_empty_handoff = tui_channel ~= nil,
+  allow_empty_handoff = private_channel ~= nil,
 }
 local resume_id = startup.session_id and sessions_factory.new_resume_id()
 if sessions_err then return stop_startup(sessions_err) end
@@ -513,11 +513,12 @@ end
 
 local saved_id = startup.session_id
 local frontend_startup = require("frontend.startup")
--- Choose the requested TUI or CLI and listen before any opening rows arrive.
--- The TUI can keep drawing across a switch; the CLI waits for a ready provider.
+-- Connect the chat actor and listen before any opening rows arrive.
+-- The TUI can keep drawing across a switch; exec waits for a ready provider.
 local opening_err
 opening, opening_err = frontend_startup.prepare {
   startup = startup, channel = private_channel,
+  usage_ids = require("chat.init").usage_ids,
   replacement_request_id = replacement_request_id, resume_id = resume_id,
   preferences = cfg, sessions = sessions, loop = agentic_loop, shutdown = shutdown,
   instructions = instructions, timeout_ms = settings.startup_timeout_ms,

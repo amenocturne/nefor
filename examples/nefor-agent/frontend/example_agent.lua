@@ -91,6 +91,7 @@ function M.new(options)
 
   local function ready(identity, deliver)
     active = identity
+    if options.exec then options.exec.opened(identity.session_id) end
     if inspector then inspector.lifecycle(session.session_start.kind, identity) end
     for _, item in ipairs(deferred) do display(item.entry, item.message, deliver) end
     deferred = {}
@@ -130,6 +131,8 @@ function M.new(options)
       if kind == chat.popup.kind and from == "startup" and entry.target == screen then
         opening_visible = true
         deliver(entry)
+      elseif options.exec and kind == session.persistence_failed.kind and from == "sessions" then
+        close(1, body.message)
       elseif stopped then
         return
       elseif kind == session.session_start.kind then
@@ -181,6 +184,10 @@ function M.new(options)
         local reconstructing = opening and control == kind and body.operation == "resume"
           and body.before_activation == nil and replay.same_opening(opening.body, body)
         if not acquiring and not reconstructing then return end
+        if options.exec then
+          io.stderr:write("nefor: " .. body.message .. "\n")
+          return close(acquiring and 2 or 1, body.message)
+        end
         if acquiring then
           imported_count, prepared, opening, deferred, stopped = 0, nil, nil, {}, true
           rejected_startup = { session_id = body.session_id, producer_id = producer,
@@ -248,7 +255,7 @@ function M.new(options)
   end
   local frontend_options = {
     channel = assert(options.channel),
-    fold = fold, display = projections,
+    exec = options.exec, fold = fold, display = projections,
     model = model, open_link = options.open_link,
     new_id = envelope.uuid_lite,
     on_flushed = function(receive)
@@ -259,6 +266,7 @@ function M.new(options)
             or msg.decoded.from ~= "sessions" or msg.body.producer_id ~= producer
             or msg.body.session_id ~= flush.session_id or msg.body.request_id ~= flush.request_id then return end
         if flush.operation == "quit" then
+          if options.exec and not msg.body.error then return options.exec.flushed() end
           if msg.body.error then failed(msg.body.error) end
           close(msg.body.error and 1 or 0, "Terminal closed")
         else
@@ -290,7 +298,8 @@ function M.new(options)
     failed = function(message)
       retire_terminal_receipt()
       failed(message)
-      if terminal_failure then finish_failure()
+      if options.exec then close(1, tostring(message))
+      elseif terminal_failure then finish_failure()
       elseif (flush or rejected_startup) and not closed and not retiring then close(1, tostring(message)) end
     end,
     -- The wrapper keeps the channel open until this engine exits, so a close
