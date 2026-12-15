@@ -19,6 +19,8 @@ flow_assert F-startup-09 grep -Fq 'flow-invalid-mode' terminal.err
 flow_assert F-startup-05 "$NEFOR_FLOW_BIN" --prepare-packages > prepare.txt
 flow_assert F-startup-05 test -z "$(find "$NEFOR_SESSIONS_DIR" -type f -name '*.jsonl' -print 2>/dev/null || true)"
 
+flow_assert F-startup-10 bun --no-env-file "$NEFOR_FLOW_DIR/server.ts"
+
 cp -R "$NEFOR_CONFIG_DIR" "$NEFOR_FLOW_WORKSPACE/local-config"
 export NEFOR_CONFIG_DIR="$NEFOR_FLOW_WORKSPACE/local-config"
 printf 'return { model = "flow-local-model" }\n' > "$NEFOR_CONFIG_DIR/config/local.lua"
