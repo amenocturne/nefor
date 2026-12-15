@@ -86,12 +86,9 @@ mod unix {
         let [config, data, argv @ ..] = args else {
             panic!("engine mode needs config and data directories");
         };
-        let identity = std::fs::canonicalize("/bin/sh").unwrap();
         let mut command = vec![
             env!("CARGO_BIN_EXE_nefor-lua-executor").to_owned(),
             "--private-executor-child-v1".to_owned(),
-            nefor_launch::version::PRIVATE_REVISION.to_owned(),
-            identity.display().to_string(),
             config.clone(),
             data.clone(),
             "--".to_owned(),

@@ -4,7 +4,7 @@
 
 use std::process::Command;
 
-fn main() {
+pub(crate) fn stamp() {
     // Linked worktrees split per-worktree HEAD/index state from common refs.
     // Resolve every path through Git and watch only the checked-out branch,
     // rather than every branch in every worktree.
@@ -31,10 +31,6 @@ fn main() {
         .ok()
         .filter(|rev| matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit()))
         .or_else(|| git_output(&["rev-parse", "--verify", "HEAD"]));
-    println!(
-        "cargo:rustc-env=NEFOR_PRIVATE_REVISION={}",
-        commit.as_deref().unwrap_or("")
-    );
     let full_version = match commit {
         Some(commit) if version != commit && !version.ends_with(&format!("-g{commit}")) => {
             format!("{version} commit-g{commit}")

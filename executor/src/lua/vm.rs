@@ -430,7 +430,7 @@ pub(super) fn install_nefor_surface(
     bus: Arc<EventBus>,
 ) -> mlua::Result<Table> {
     let nefor = lua.create_table()?;
-    nefor.set("version", nefor_launch::version::VERSION)?;
+    nefor.set("version", env!("NEFOR_VERSION"))?;
     let engine = lua.create_table()?;
     bindings::engine::install_local_engine(lua, &engine, engine_executable)?;
     nefor.set("engine", engine)?;

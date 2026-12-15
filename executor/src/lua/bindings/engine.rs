@@ -159,7 +159,7 @@ pub(crate) fn install_local_engine(
     engine_executable: impl Fn() -> std::io::Result<std::path::PathBuf> + Send + Sync + 'static,
 ) -> mlua::Result<()> {
     super::exec::install_exec(lua, engine)?;
-    let version = lua.create_function(|_, _: ()| Ok(nefor_launch::version::FULL_VERSION))?;
+    let version = lua.create_function(|_, _: ()| Ok(env!("NEFOR_FULL_VERSION")))?;
     engine.set("version", version)?;
     engine.set("release_version", env!("CARGO_PKG_VERSION"))?;
     engine.set(

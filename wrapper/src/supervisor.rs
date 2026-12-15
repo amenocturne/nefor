@@ -1,7 +1,8 @@
 //! One private frontend channel and one engine wait per opening.
+use crate::log;
+use crate::log::LogDestination;
 use crate::{channel, Session};
 use anyhow::{ensure, Context, Result};
-use nefor_launch::log::{self, LogDestination};
 use std::{
     env,
     ffi::OsString,
@@ -23,7 +24,6 @@ const INTERRUPT: &[u8] = b"{\"kind\":\"interrupt\"}\n";
 pub(crate) struct MatchedArtifacts<'a> {
     pub(crate) executor: &'a Path,
     pub(crate) engine: &'a Path,
-    pub(crate) revision: &'a str,
     pub(crate) config: &'a Path,
     pub(crate) data: &'a Path,
     pub(crate) dev_dir: Option<&'a Path>,
@@ -92,8 +92,7 @@ fn engine_command(artifacts: &MatchedArtifacts<'_>, path: &Path) -> Command {
     let mut command = Command::new(artifacts.engine);
     command
         .arg(artifacts.executor)
-        .args(["--private-executor-child-v1", artifacts.revision])
-        .arg(artifacts.engine)
+        .arg("--private-executor-child-v1")
         .arg(artifacts.config)
         .arg(artifacts.data)
         .arg("--")

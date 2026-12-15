@@ -25,11 +25,10 @@ def wait_file(path):
 
 
 def mock_engine(argv):
-    executor, role, revision, identity, config, data, sep, channel_flag, channel, *args = argv
+    executor, role, config, data, sep, channel_flag, channel, *args = argv
     data = Path(data)
     assert executor == str(Path(identity).with_name('nefor-lua-executor'))
-    assert identity == str(Path(executor).with_name('nefor-engine'))
-    assert role == '--private-executor-child-v1' and len(revision) in (40, 64)
+    assert role == '--private-executor-child-v1'
     assert config == str(data.parent / 'config') and (sep, channel_flag) == ('--', '--channel')
     assert os.getpgrp() == os.getpid() != os.getpgid(os.getppid())
     fd = int(os.environ['FIXTURE_FD'])

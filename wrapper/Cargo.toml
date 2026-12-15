@@ -13,7 +13,6 @@ tokio.workspace = true
 tempfile = "3"
 nefor-plugin-sdk = { path = "../crates/nefor-plugin-sdk" }
 nefor-protocol = { path = "../crates/nefor-protocol" }
-nefor-launch = { path = "../crates/nefor-launch" }
 libc = "0.2"
 
 [dev-dependencies]

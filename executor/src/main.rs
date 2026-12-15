@@ -1,8 +1,5 @@
-//! Child-only Lua host for the engine. The staged engine path is
-//! composition identity, not a command to invoke or the Lua ABI host.
+//! Run a Lua configuration as the initial bus process.
 
-#[cfg(unix)]
-use nefor_launch::{identity, launch, log};
 #[cfg(unix)]
 use nefor_lua_executor::lua::{executor::ExecutorConfig, executor_child};
 
@@ -12,30 +9,49 @@ fn run() -> anyhow::Result<i32> {
     use nefor_lua_executor::paths::DataDir;
     use std::path::Path;
 
-    let args = launch::utf8_args(launch::private_args())?;
-    let [role, revision, engine, inputs @ ..] = args.as_slice() else {
-        anyhow::bail!(
-            "expected private child role, revision, engine identity, config, data and --"
-        );
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| anyhow::anyhow!("non-UTF-8 argument"))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let [role, config, data, separator, argv @ ..] = args.as_slice() else {
+        anyhow::bail!("expected private child role, config, data and --");
     };
-    ensure!(role == launch::CHILD, "expected private child role");
-    identity::require_revision(revision)?;
-    let engine = Path::new(engine);
-    identity::not_self(&identity::executable(engine)?)?;
-    let (inputs, argv) = launch::Inputs::parse(inputs)?;
-
+    ensure!(
+        role == "--private-executor-child-v1",
+        "expected private child role"
+    );
+    ensure!(separator == "--", "expected private argv separator");
+    let (config, data) = (Path::new(config), Path::new(data));
+    ensure!(
+        config.is_absolute() && data.is_absolute(),
+        "expected absolute config and data directories"
+    );
     // SAFETY: no runtime or threads have been started.
-    unsafe { launch::export_paths(inputs.config, inputs.data) };
-    log::init(&log::LogDestination::Stderr)?;
+    unsafe {
+        std::env::set_var("NEFOR_CONFIG_DIR", config);
+        std::env::set_var("NEFOR_DATA_DIR", data);
+    }
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .with_ansi(false)
+        .with_writer(std::io::stderr)
+        .try_init()
+        .map_err(anyhow::Error::from_boxed)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     runtime.block_on(executor_child::run_composition(
-        inputs.config.join("init.lua"),
+        config.join("init.lua"),
         argv.to_vec(),
         ExecutorConfig {
-            data_dir: DataDir::new(inputs.data.to_path_buf()),
-            engine_executable: engine.to_path_buf(),
+            data_dir: DataDir::new(data.to_path_buf()),
+            engine_executable: std::env::current_exe()?.with_file_name("nefor-engine"),
         },
     ))?;
     Ok(0)

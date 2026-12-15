@@ -93,8 +93,6 @@ fn sync_process_refusal_is_opt_in_and_pre_effect() {
         let mut child = Command::new(&engine)
             .arg(&executor)
             .arg("--private-executor-child-v1")
-            .arg(nefor_launch::version::PRIVATE_REVISION)
-            .arg(&engine)
             .arg(&root)
             .arg(&root)
             .arg("--")

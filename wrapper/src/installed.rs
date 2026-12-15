@@ -71,7 +71,7 @@ fn parse(args: Vec<OsString>) -> Result<Parsed> {
             "-V" | "--version" => {
                 return Ok(Parsed::Print(format!(
                     "nefor {}\n",
-                    nefor_launch::version::FULL_VERSION
+                    env!("NEFOR_FULL_VERSION")
                 )))
             }
             "run" => {
@@ -136,11 +136,6 @@ pub fn launch_installed() -> Result<ExitCode> {
     };
     let executor = executable(EXECUTOR)?;
     let engine = executable(ENGINE)?;
-    let revision = nefor_launch::version::PRIVATE_REVISION;
-    ensure!(
-        !revision.is_empty(),
-        "this nefor build has no exact commit; rebuild it from a Git checkout"
-    );
     let dev_dir = env::var_os("NEFOR_DEV_DIR")
         .filter(|value| !value.is_empty())
         .map(|value| absolute(value.into()))
@@ -148,7 +143,6 @@ pub fn launch_installed() -> Result<ExitCode> {
     let artifacts = MatchedArtifacts {
         executor: &executor,
         engine: &engine,
-        revision,
         config: &config,
         data: &data,
         dev_dir: dev_dir.as_deref(),

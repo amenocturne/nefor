@@ -109,7 +109,7 @@ def run(case, cwd, expected_root=None, extra=None, failure=None, live=False):
     environment.update(extra or {})
     with (folder / 'stderr').open('wb') as err, (folder / 'stdout').open('wb') as out:
         proc = subprocess.run([*run_local, bin_dir / 'nefor-engine', bin_dir / 'nefor-lua-executor',
-                               '--private-executor-child-v1', revision, bin_dir / 'nefor', example, data,
+                               '--private-executor-child-v1', example, data,
                                '--', '--frontend', 'cli', '--format', 'json', '--prompt', 'translate hello to japanese'],
                               stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=cwd, env=environment, timeout=35)
     raw_out = (folder / 'stdout').read_text()

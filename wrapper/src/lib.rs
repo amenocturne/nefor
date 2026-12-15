@@ -1,5 +1,6 @@
 mod channel;
 mod installed;
+mod log;
 mod supervisor;
 
 pub use installed::launch_installed;
