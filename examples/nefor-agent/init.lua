@@ -192,6 +192,7 @@ local mag_module_roots = {
   { name = "mag", path = packages.mag.path .. "/lib" },
   { name = "nefor-mag", path = NEFOR_MAG_ROOT .. "/lib" },
   { name = "config", path = EXAMPLE_ROOT .. "/mag/lib" },
+  { name = "round", path = EXAMPLE_ROOT .. "/runtime/mag-round" },
 }
 local MAG_MODULE_ROOTS = {}
 for i, root in ipairs(mag_module_roots) do MAG_MODULE_ROOTS[i] = root.path end
@@ -443,6 +444,11 @@ for _, spec in ipairs(provider_specs) do
 end
 local tool_readiness, membership_err = require("libs.tool").validate_toolsets(mag_docs.selected_toolsets, sources)
 if membership_err then return stop_startup(membership_err) end
+
+-- Each round offers only the tools named by its graph, with the schemas
+-- their sources advertise. The graph still sends calls through the gate.
+local round_catalog = require("runtime.mag-catalog")(sources)
+include(require("runtime.mag-provider-round")(node_actor, round_catalog))
 
 -- conversation-manager: the conversation reader.
 local conversation_manager_actor = conversation_manager.build({

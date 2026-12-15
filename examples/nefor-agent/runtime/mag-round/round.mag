@@ -1,0 +1,59 @@
+// One firing returns one alternative. Only Finished answers the prompt.
+//
+// prompt, options -> provider-round -> Finished / OptionsApplied
+//                         |  ^
+//                ToolCalls|  |Feedback
+//                         v  |
+//                  run-tool -> tool-result
+import nefor.contracts.{ProviderInput, Toolset, ToolApprovalPolicy}
+import nefor.graph as g
+import nefor.graph.named as named
+import nefor.llm.{ModelAnswer}
+import nefor.tools.{ToolCalls, ToolHandle, tools}
+import nefor.turn.{GenerationSelection}
+
+type Input = Prompt(String) | Options(GenerationSelection) | Feedback(ProviderInput)
+type Output = ToolCalls(ToolCalls) | OptionsApplied(GenerationSelection) | Finished(ModelAnswer)
+type Params {selection: GenerationSelection, system: String, tools: List<String>, tool_approval_policy: ToolApprovalPolicy}
+
+type ResultParams {}
+let tool_result: fn(String) -> g.Node<ToolHandle, ProviderInput> = |id| => {
+  let handle = g.port(id, type_tag<ToolHandle>(), "generic-tool.ToolHandle")
+  let feedback = g.port(id, type_tag<ProviderInput>(), "generic-provider.ProviderOut")
+  let actor = g.closed_actor(id, "nefor.factory.tool-result", [], ResultParams {}, g.store_port(handle), [g.store_port(feedback)], [])
+  g.node(id, "ordinary", [actor], [], [], handle, feedback)
+}
+
+// Both public outputs select from the same wire. The Unpack stays on the
+// boundary so a caller can use answer directly as the graph result.
+let branch<T>: fn(g.Port<Output>, String) -> g.Port<T> = |output, constructor| => {
+  let owner = type_evidence(type_tag<Output>())
+  let payload = adt_constructor_payload(owner, constructor)
+  let step = g.Transform.Unpack(g.AdtTransform {owner: owner, constructor: constructor, payload: payload})
+  if descriptor_accepts(type_evidence(type_tag<T>()), payload) then
+    g.boundary(type_tag<T>(), [g.BoundaryLeaf {port: g.store_port(output), steps: [step]}], []) else fail([str("wrong output type for round.Output.", constructor)])
+}
+
+let loop: fn(String, GenerationSelection, String, Toolset) -> named.NamedNode = |id, selection, system, toolset| => {
+  let input = g.port(id, type_tag<Input>(), "round.Input")
+  let output = g.port(id, type_tag<Output>(), "round.Output")
+  let params = Params {selection: selection, system: system, tools: get(toolset, "tools"), tool_approval_policy: get(toolset, "policy")}
+  let provider = g.actor(id, "nefor.factory.provider-round", [type_evidence(type_tag<ModelAnswer>())], params, g.store_port(input), [g.store_port(output)])
+  let model = g.node(id, "ordinary", [provider], [], [], input, output)
+  let round = named.subgraph(model, [named.input_alternative("feedback", model, "Feedback")], [named.whole_output("out", model)])
+
+  let executor = tools(str(id, ".tools"), toolset)
+  let gate = named.subgraph(executor, [named.whole_input("calls", executor)], [named.whole_output("handle", executor)])
+  let result = tool_result(str(id, ".result"))
+  let adapter = named.subgraph(result, [named.whole_input("handle", result)], [named.whole_output("feedback", result)])
+  let edges = [
+    named.edge_case(round, "out", "ToolCalls", gate, "calls"),
+    named.edge(gate, "handle", adapter, "handle"),
+    named.edge(adapter, "feedback", round, "feedback"),
+  ]
+  let actors = concat([provider], concat(get(executor, "actors"), get(result, "actors")))
+  let body = g.node(id, "ordinary", actors, flat_map(named.routes, edges), [], input, branch<ModelAnswer>(output, "Finished"))
+  named.subgraph(body,
+    [named.input_alternative("prompt", body, "Prompt"), named.input_alternative("options", body, "Options")],
+    [named.whole_output("answer", body), named.wire_output("applied", branch<GenerationSelection>(output, "OptionsApplied"))])
+}

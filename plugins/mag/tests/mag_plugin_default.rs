@@ -4,6 +4,7 @@ mod graph;
 mod graph_analysis;
 #[path = "consumer/nefor_book.rs"]
 mod nefor_book;
+mod provider_round;
 #[path = "../src/rust_runtime.rs"]
 mod rust_runtime;
 mod structured_output_lua;

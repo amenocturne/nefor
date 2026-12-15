@@ -573,6 +573,84 @@
         "kind": "noop"
       }
     },
+    "inputs": { "input": "round.Input" },
+    "name": "provider-round",
+    "run": { "send": "mag.provider_round" },
+    "outputs": ["round.Output"],
+    "params": {
+      "selection": "table",
+      "system": "string",
+      "tool_approval_policy": "table",
+      "tools": "table"
+    },
+    "semantic": {
+      "input": {
+        "arguments": {},
+        "constructors": [
+          {"name": "Feedback", "payload": {"arguments": {}, "kind": "named", "name": "nefor.contracts.ProviderInput"}},
+          {"name": "Options", "payload": {"arguments": {}, "kind": "named", "name": "nefor.turn.GenerationSelection"}},
+          {"name": "Prompt", "payload": {"kind": "primitive", "name": "String"}}
+        ],
+        "kind": "adt",
+        "name": "round.Input"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": {},
+            "constructors": [
+              {"name": "Feedback", "payload": {"arguments": {}, "kind": "named", "name": "nefor.contracts.ProviderInput"}},
+              {"name": "Options", "payload": {"arguments": {}, "kind": "named", "name": "nefor.turn.GenerationSelection"}},
+              {"name": "Prompt", "payload": {"kind": "primitive", "name": "String"}}
+            ],
+            "kind": "adt",
+            "name": "round.Input"
+          },
+          "wire": "round.Input"
+        }
+      ],
+      "output": {
+        "arguments": {},
+        "constructors": [
+          {"name": "Finished", "payload": {"kind": "variable", "name": "R"}},
+          {"name": "OptionsApplied", "payload": {"arguments": {}, "kind": "named", "name": "nefor.turn.GenerationSelection"}},
+          {"name": "ToolCalls", "payload": {"arguments": {}, "kind": "named", "name": "nefor.tools.ToolCalls"}}
+        ],
+        "kind": "adt",
+        "name": "round.Output"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "constructors": [
+              {"name": "Finished", "payload": {"kind": "variable", "name": "R"}},
+              {"name": "OptionsApplied", "payload": {"arguments": {}, "kind": "named", "name": "nefor.turn.GenerationSelection"}},
+              {"name": "ToolCalls", "payload": {"arguments": {}, "kind": "named", "name": "nefor.tools.ToolCalls"}}
+            ],
+            "kind": "adt",
+            "name": "round.Output"
+          },
+          "wire": "round.Output"
+        }
+      ]
+    },
+    "signals": ["kill", "steer"],
+    "type_variables": ["R"]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "model",
+      "permission": {
+        "kind": "noop"
+      }
+    },
     "inputs": {
       "prompt": "nefor.model.Prompt"
     },
