@@ -1,0 +1,137 @@
+use super::*;
+
+fn attempt(args: &[&str]) -> Result<Launch, clap::Error> {
+    parse(args.iter().map(OsString::from).collect())
+}
+
+fn launch(args: &[&str]) -> Launch {
+    attempt(args).unwrap()
+}
+
+#[test]
+fn terminal_prompt_and_resume_are_config_inputs() {
+    assert!(matches!(launch(&[]).frontend, Frontend::Tui));
+    assert_eq!(
+        launch(&["--", "--help"]).argv,
+        ["--mode", "safe", "--prompt", "--help"]
+    );
+    assert_eq!(launch(&["resume"]).argv, ["--picker", "--mode", "safe"]);
+    assert_eq!(
+        launch(&["resume", "--last"]).argv,
+        ["--last", "--mode", "safe"]
+    );
+    assert_eq!(
+        launch(&["resume", "abc", "--permission-mode", "yolo"]).argv,
+        ["--resume", "abc", "--mode", "yolo"]
+    );
+}
+
+#[test]
+fn preparation_keeps_only_paths() {
+    let l = launch(&[
+        "--config=c",
+        "--data-dir",
+        "d",
+        "--log-file",
+        "l",
+        "-C",
+        "w",
+        "--prepare-packages",
+    ]);
+    assert_eq!(l.config, Some("c".into()));
+    assert_eq!(l.data_dir, Some("d".into()));
+    assert_eq!(l.log_file, Some("l".into()));
+    assert_eq!(l.cd, Some("w".into()));
+    assert!(matches!(l.frontend, Frontend::Prepare));
+    assert_eq!(l.argv, ["--prepare-packages"]);
+}
+
+#[test]
+fn exec_keeps_prompt_and_io_out_of_config_arguments() {
+    let l = launch(&[
+        "-m",
+        "p/m",
+        "exec",
+        "--json",
+        "resume",
+        "--last",
+        "  ü\n",
+        "--one-shot",
+        "-o",
+        "file",
+        "--control-socket",
+        "sock",
+        "--effort=xhigh",
+    ]);
+    assert_eq!(
+        l.argv,
+        ["--exec", "--last", "--mode", "auto", "--model", "p/m", "--effort", "xhigh"]
+    );
+    let Frontend::Exec(e) = l.frontend else {
+        panic!()
+    };
+    assert!(e.json && e.one_shot);
+    assert_eq!(e.prompt.as_deref(), Some("  ü\n"));
+    assert_eq!(e.output_last_message, Some("file".into()));
+    assert_eq!(e.control_socket, Some("sock".into()));
+}
+
+#[test]
+fn server_prompt_is_optional_even_on_resume() {
+    for args in [
+        &["exec"][..],
+        &["exec", "resume", "--last"],
+        &["exec", "resume", "id"],
+    ] {
+        assert!(matches!(
+            launch(args).frontend,
+            Frontend::Exec(Exec { prompt: None, .. })
+        ));
+    }
+    let l = launch(&["exec", "resume", "id", "message"]);
+    assert_eq!(l.argv, ["--exec", "--resume", "id", "--mode", "auto"]);
+    assert!(matches!(l.frontend, Frontend::Exec(e) if e.prompt.as_deref() == Some("message")));
+}
+
+#[test]
+fn safe_exec_explains_alternatives() {
+    let err = attempt(&["exec", "--permission-mode=safe"]).unwrap_err();
+    assert_eq!(err.exit_code(), 2);
+    for phrase in ["manual approvals", "auto", "yolo"] {
+        assert!(err.to_string().contains(phrase));
+    }
+}
+
+#[test]
+fn invalid_forms_are_usage_errors() {
+    for args in [
+        &["run"][..],
+        &["login"],
+        &["logout"],
+        &["--frontend", "cli"],
+        &["--mode", "auto"],
+        &["--yolo"],
+        &["--json"],
+        &["--effort=max"],
+        &["--prepare-packages", "exec"],
+        &["resume", "id", "--last"],
+        &["exec", "resume"],
+        &["exec", "resume", "--last", "id", "prompt"],
+        &["exec", "--one-shot"],
+        &["exec", "--one-shot", " \n"],
+        &["exec", "--one-shot", "resume", "id"],
+    ] {
+        assert_eq!(attempt(args).unwrap_err().exit_code(), 2, "{args:?}");
+    }
+}
+
+#[test]
+fn help_and_version_return_without_a_launch() {
+    for args in [
+        &["--help"][..],
+        &["exec", "resume", "--help"],
+        &["--version"],
+    ] {
+        assert_eq!(attempt(args).unwrap_err().exit_code(), 0);
+    }
+}
