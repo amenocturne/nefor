@@ -21,7 +21,7 @@ pub fn open_tty() -> std::io::Result<File> {
 
 /// RAII guard that turns raw mode on at construction and off on drop.
 /// Holds its own `/dev/tty` write handle so any teardown escapes land on
-/// the TTY rather than corrupting the JSONL stream on stdout.
+/// the TTY even when stdout is redirected.
 ///
 /// In addition to raw mode, the guard enables crossterm mouse capture so
 /// wheel + click events route to the app instead of the terminal

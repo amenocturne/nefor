@@ -38,8 +38,35 @@ fn read_until(tty: &mut File, needle: &[u8]) -> Vec<u8> {
     output
 }
 
+// Re-enter this test in a fresh session so only the child owns the PTY.
+#[tokio::main(flavor = "current_thread")]
+async fn supervise_terminal() {
+    use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let mut terminate = signal(SignalKind::terminate()).unwrap();
+    let (screen, peer) = duplex(1024);
+    let task = tokio::spawn(nefor_tui::run(screen));
+    let mut peer = BufReader::new(peer);
+    let mut line = String::new();
+    peer.read_line(&mut line).await.unwrap();
+    let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(frame["input"]["kind"], "resize");
+    // Don't let the parent's raw-mode probe consume the first paint too.
+    std::io::stdin().read_exact(&mut [0]).unwrap();
+    peer.write_all(b"{\"kind\":\"frontend_error\",\"message\":\"a broken view\"}\n")
+        .await
+        .unwrap();
+    terminate.recv().await.unwrap();
+    drop(peer);
+    task.await.unwrap().unwrap();
+}
+
 #[test]
 fn sigterm_restores_raw_mode_and_alternate_screen() {
+    if std::env::var_os("NEFOR_TUI_TEST_CHILD").is_some() {
+        return supervise_terminal();
+    }
     let (mut master, mut slave) = (-1, -1);
     let mut size = libc::winsize {
         ws_row: 24,
@@ -68,7 +95,10 @@ fn sigterm_restores_raw_mode_and_alternate_screen() {
     }
     let original = terminal_flags(&master);
     let fd = slave.as_raw_fd();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_nefor-tui"));
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", "sigterm_restores_raw_mode_and_alternate_screen"])
+        .env("NEFOR_TUI_TEST_CHILD", "1");
     command.stdin(Stdio::piped()).stdout(Stdio::piped());
     unsafe {
         command.pre_exec(move || {
@@ -82,12 +112,7 @@ fn sigterm_restores_raw_mode_and_alternate_screen() {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         read_until(&mut master, b"\x1b[?2004h");
         assert_ne!(terminal_flags(&master), original);
-        child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(b"{\"kind\":\"frontend_error\",\"message\":\"a broken view\"}\n")
-            .unwrap();
+        child.stdin.take().unwrap().write_all(b"!").unwrap();
         read_until(&mut master, b"Frontend error: a broken view");
         assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
         let teardown = read_until(&mut master, b"\x1b[?25h");

@@ -20,3 +20,8 @@ pub mod scrollable;
 pub mod text_input;
 pub mod tty;
 pub mod view_protocol;
+
+mod private_channel;
+mod terminal;
+
+pub use private_channel::run;

@@ -52,7 +52,7 @@ impl Terminal {
             .take_inputs()
             .into_iter()
             .map(|event| {
-                let line = private_channel::encode_input(event).unwrap();
+                let line = crate::private_channel::encode_input(event).unwrap();
                 assert_eq!(line.last(), Some(&b'\n'));
                 let frame: Value = serde_json::from_slice(&line).unwrap();
                 assert_eq!(frame.as_object().unwrap().len(), 1);
@@ -251,7 +251,7 @@ fn commands_and_wheel_scroll_the_same_full_widget_tree() {
     assert_eq!(
         event,
         json!({"kind":"mouse.wheel","x":0,"y":2,"button":"up","mods":[],"target_key":"list",
-        "scroll_y":22-nefor_tui::scrollable::WHEEL_STEP_ROWS,"scroll_y_max":22,"viewport_height":8,"action":"list.moved"})
+        "scroll_y":22-crate::scrollable::WHEEL_STEP_ROWS,"scroll_y_max":22,"viewport_height":8,"action":"list.moved"})
     );
     assert!(t.frame(json!({"kind":"scroll_to","key":"list","y":0})));
     t.paint();

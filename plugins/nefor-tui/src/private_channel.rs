@@ -1,57 +1,34 @@
 //! The private frontend channel carries one JSON object per line.
-use std::io::{self, BufRead};
-
-use nefor_tui::{error::TuiError, input_protocol::Input, view_protocol::DisplayFrame};
 use serde::Serialize;
-use tokio::signal::unix::{signal, SignalKind};
-use tokio::{io::AsyncWriteExt, sync::mpsc};
+use tokio::{
+    io::{split, AsyncWriteExt, DuplexStream},
+    sync::mpsc,
+};
 
-use super::run_terminal;
+use crate::{error::TuiError, input_protocol::Input, terminal::run_terminal};
 
 #[derive(Serialize)]
 struct InputFrame {
     input: Input,
 }
 
-const CHANNEL_CAP: usize = 128;
-
-pub(super) async fn run() -> Result<(), TuiError> {
-    let mut terminate = signal(SignalKind::terminate())?;
-    let (to_terminal, terminal_input) = mpsc::channel(CHANNEL_CAP);
-    // A stdin read can stay blocked after an actor requests close; this reader
-    // is not part of the Tokio runtime shutdown.
-    std::thread::Builder::new()
-        .name("private-stdin".into())
-        .spawn(move || {
-            let stdin = io::stdin().lock();
-            for line in stdin.lines() {
-                let frame = match line {
-                    Ok(line) if line.trim().is_empty() => continue,
-                    Ok(line) => serde_json::from_str::<DisplayFrame>(&line).map_err(TuiError::from),
-                    Err(error) => {
-                        let _ = to_terminal.blocking_send(Err(error.into()));
-                        break;
-                    }
-                };
-                if to_terminal.blocking_send(frame).is_err() {
-                    break;
-                }
-            }
-        })?;
-    let (terminal_output, mut from_terminal) = mpsc::unbounded_channel();
+/// Draw on the controlling terminal until a close command or channel EOF.
+/// Keep the same stream across sessions and await this task before exiting
+/// so the terminal is restored.
+pub async fn run(stream: DuplexStream) -> Result<(), TuiError> {
+    let (reader, mut writer) = split(stream);
+    let (out, mut inputs) = mpsc::unbounded_channel();
+    // Input can back up during a session switch. Keep reading display frames
+    // (including close) even when the supervisor isn't reading input.
     let write = async {
-        let mut stdout = tokio::io::stdout();
-        while let Some(input) = from_terminal.recv().await {
-            stdout.write_all(&encode_input(input)?).await?;
-            stdout.flush().await?;
+        while let Some(input) = inputs.recv().await {
+            writer.write_all(&encode_input(input)?).await?;
         }
-        Ok::<_, TuiError>(())
+        Ok(())
     };
     tokio::select! {
-        _ = terminate.recv() => Ok(()),
-        result = async { tokio::try_join!(run_terminal(terminal_output, terminal_input), write) } => {
-            result.map(|_| ())
-        }
+        result = run_terminal(out, reader) => result,
+        result = write => result,
     }
 }
 
