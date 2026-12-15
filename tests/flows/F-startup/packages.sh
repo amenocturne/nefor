@@ -13,7 +13,7 @@ sed 's/^local compatible_engine = .*/local compatible_engine = "99.0.0"/' \
 unset NEFOR_DEV_DIR
 
 prepare() {
-  "$NEFOR_FLOW_BIN" run --prepare-packages
+  "$NEFOR_FLOW_BIN" --prepare-packages
 }
 
 export NEFOR_CONFIG_DIR="$fixture/mismatch" NEFOR_DATA_DIR="$fixture/mismatch-data"
@@ -76,10 +76,10 @@ export CARGO_TARGET_DIR="$fixture/no-target" NEFOR_EXECUTABLE_ROOT="$fixture/no-
 export NEFOR_CONFIG_DIR="$fixture/installed" NEFOR_DATA_DIR="$fixture/installed-data"
 export NEFOR_SESSIONS_DIR="$fixture/installed-sessions"
 turn() {
-  "$1" run --frontend cli --format json --prompt 'Start the example'
+  "$1" exec --one-shot --json 'Start the example'
 }
 flow_assert F-startup-05 turn "$bundle/bin/nefor" > "$fixture/stdout" 2> "$fixture/stderr"
-flow_assert F-startup-05 jq -e '.answer == "Startup turn answered."' "$fixture/stdout"
+flow_assert F-startup-05 flow_answer '.answer == "Startup turn answered."' "$fixture/stdout"
 flow_assert F-startup-05 grep -Fxq "Installing package loader at $pin" "$fixture/stderr"
 flow_assert F-startup-05 grep -Fxq 'Installing nefor' "$fixture/stderr"
 flow_assert F-startup-05 test "$(git -C "$NEFOR_DATA_DIR/package-loader/commit-$pin" rev-parse HEAD)" = "$pin"
@@ -93,7 +93,7 @@ flow_assert F-startup-05 test ! -e "$package/bin"
 export GIT_CONFIG_KEY_0="url.$fixture/missing.insteadOf"
 ln -s "$bundle/bin/nefor" "$fixture/bin/nefor"
 flow_assert F-startup-05 turn "$fixture/bin/nefor" > "$fixture/stdout" 2> "$fixture/stderr"
-flow_assert F-startup-05 jq -e '.answer == "Startup turn answered."' "$fixture/stdout"
+flow_assert F-startup-05 flow_answer '.answer == "Startup turn answered."' "$fixture/stdout"
 flow_assert F-startup-05 bash -c '! grep -Eq "^(Installing|Building|Using) " "$1"' -- "$fixture/stderr"
 flow_assert F-startup-05 test -z "$(find "$NEFOR_DATA_DIR" -name '*lockfile*' -o -name 'packages.lock')"
 
@@ -107,7 +107,7 @@ cp "$plugins/"* "$HOME/.local/share/nefor/bin/"
 ln -s "$HOME/.local/share/nefor/bin/nefor" "$fixture/user-prefix/bin/nefor"
 NEFOR_CONFIG_DIR="$fixture/user-config" flow_assert F-startup-05 turn "$fixture/user-prefix/bin/nefor" \
   > "$fixture/stdout" 2> "$fixture/stderr"
-flow_assert F-startup-05 jq -e '.answer == "Startup turn answered."' "$fixture/stdout"
+flow_assert F-startup-05 flow_answer '.answer == "Startup turn answered."' "$fixture/stdout"
 
 # The same-named binary still exists in the user install and on PATH. Neither
 # can stand in for a missing binary in the selected distribution.

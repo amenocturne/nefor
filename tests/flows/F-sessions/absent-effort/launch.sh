@@ -27,7 +27,7 @@ launch() {
   (cd "$work"; HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" \
     XDG_CACHE_HOME="$work/cache" XDG_STATE_HOME="$work/state" NEFOR_DATA_DIR="$work/data" \
     FIXTURE_EFFORT="$effort" NEFOR_DEFAULT_MODEL="$boot_model" NEFOR_SESSIONS_DIR="$work/sessions" \
-    "$NEFOR_FLOW_BIN" --config "$fixture" run "$@")
+    "$NEFOR_FLOW_BIN" --config "$fixture" "$@")
 }
 launch "$workspace/live" prior-model low
 set -- "$workspace/live/sessions/"*.jsonl
@@ -50,7 +50,7 @@ for ((i=0; i<200; i++)); do
   sleep 0.05
 done
 [[ $ready == 1 ]]
-FIXTURE_REOPEN=1 launch "$workspace/reopened" effortless-model high --resume "${name%.jsonl}"
+FIXTURE_REOPEN=1 launch "$workspace/reopened" effortless-model high resume "${name%.jsonl}"
 jq -ens --slurpfile tui "$workspace/reopened/restored-selection.jsonl" \
   --slurpfile requests "$workspace/reopened/requests.jsonl" '
   {provider:"effortless", model:"effortless-model"} as $expected

@@ -3,9 +3,9 @@ set -euo pipefail
 source "$NEFOR_FLOW_ASSERTIONS"
 export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_PROVIDER"
 source "$NEFOR_FLOW_DIR/setup.sh"
-"$NEFOR_FLOW_BIN" run --frontend cli --mode yolo --format json --prompt 'Check project skill announcements' > "$NEFOR_FLOW_DATA/skills.json"
+"$NEFOR_FLOW_BIN" exec --one-shot --json --permission-mode yolo 'Check project skill announcements' > "$NEFOR_FLOW_DATA/skills.json"
 answer_contains() {
-  jq -e --arg text "$1" '.answer | contains($text)' "$NEFOR_FLOW_DATA/skills.json"
+  flow_answer --arg text "$1" '.answer | contains($text)' "$NEFOR_FLOW_DATA/skills.json"
 }
 flow_assert F-input-and-skills-21 answer_contains 'Initial skills startup-probe and global-probe'
 flow_assert F-input-and-skills-23 answer_contains 'Lead first project-a notice alpha-probe'

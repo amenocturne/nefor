@@ -130,7 +130,7 @@ run_example() {
         CARGO_NET_OFFLINE=true just run-example "$@"
 }
 run_example --prepare-packages
-run_example run --frontend cli --mode auto --prompt 'count to 3'
+run_example exec --one-shot --permission-mode auto 'count to 3'
 find "$home/.local/share/nefor-example/sessions" -name '*.jsonl' -size +0c -print
 test -s "$home/.local/share/nefor-example/logs/nefor.log"
 test ! -e "$home/.local/share/nefor"

@@ -4,7 +4,7 @@ export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_DIR/provider.lua"
 manifest="$NEFOR_CONFIG_DIR/mag/lib/nefor/toolsets.json"
 jq '.lead.tools += ["mag-await"]' "$manifest" > "$manifest.fixture"
 mv "$manifest.fixture" "$manifest"
-"$NEFOR_FLOW_BIN" run --mode yolo
+"$NEFOR_FLOW_BIN" --permission-mode yolo
 [[ -f await-child-ready && -f await-child-release && -f await-child-finished ]]
 [[ $(cat await-provider-calls.txt) == $'user:Start and await the held child\ntool:mag-apply\nuser:Fresh input while child is still held\nuser:await-child-nudge' ]]
 jq -es '

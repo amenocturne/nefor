@@ -4,7 +4,7 @@
     "argv": [
       "bash",
       "-c",
-      "export NEFOR_MOCK_PROVIDER_SCRIPT=\"$NEFOR_FLOW_PROVIDER\"; exec \"$NEFOR_FLOW_BIN\" run"
+      "export NEFOR_MOCK_PROVIDER_SCRIPT=\"$NEFOR_FLOW_PROVIDER\"; exec \"$NEFOR_FLOW_BIN\""
     ],
     "cwd": ".",
     "cols": 180,

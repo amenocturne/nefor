@@ -2,11 +2,11 @@
 set -euo pipefail
 source "$NEFOR_FLOW_ASSERTIONS"
 export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_PROVIDER"
-flow_assert F-tools-03 "$NEFOR_FLOW_BIN" run --frontend cli --mode yolo --format json \
-  --prompt 'Check unavailable writing tool' > "$NEFOR_FLOW_DATA/tools.json"
-flow_assert F-tools-03 jq -e '.answer | contains("unknown tool `write_file`")' "$NEFOR_FLOW_DATA/tools.json"
+flow_assert F-tools-03 "$NEFOR_FLOW_BIN" exec --one-shot --json --permission-mode yolo \
+  'Check unavailable writing tool' > "$NEFOR_FLOW_DATA/tools.json"
+flow_assert F-tools-03 flow_answer '.answer | contains("unknown tool `write_file`")' "$NEFOR_FLOW_DATA/tools.json"
 # Compare membership, not formatting or authored order.
-flow_assert F-tools-04 jq -e '.answer | capture("available tools: (?<names>[^\\n]+)").names | split(", ") | sort == (["read_file", "read_image", "discover_instruction_files", "skill", "mag-status", "mag-terminate", "mag-write-file", "mag-preview", "mag-apply"] | sort)' "$NEFOR_FLOW_DATA/tools.json"
+flow_assert F-tools-04 flow_answer '.answer | capture("available tools: (?<names>[^\\n]+)").names | split(", ") | sort == (["read_file", "read_image", "discover_instruction_files", "skill", "mag-status", "mag-terminate", "mag-write-file", "mag-preview", "mag-apply"] | sort)' "$NEFOR_FLOW_DATA/tools.json"
 flow_assert F-tools-05 test ! -e "$NEFOR_FLOW_WORKSPACE/must-not-exist.txt"
 
 # Configure the fixture tool only after the stock unavailable-tool assertions.
@@ -20,8 +20,8 @@ bun --no-env-file -e '
   });
   if (result.signalCode) console.error("Ordering turn terminated:", result.signalCode);
   process.exit(result.exitCode ?? 1);
-' -- "$NEFOR_FLOW_BIN" run --frontend cli --mode yolo --format json \
-  --prompt 'Check tool result order' > "$NEFOR_FLOW_DATA/tool-order.json"
+' -- "$NEFOR_FLOW_BIN" exec --one-shot --json --permission-mode yolo \
+  'Check tool result order' > "$NEFOR_FLOW_DATA/tool-order.json"
 
 assert_completion_order() {
   local -a colors=()
@@ -32,7 +32,7 @@ assert_completion_order() {
 flow_assert F-tools-02 assert_completion_order
 
 assert_model_order() {
-  jq -e '.answer | fromjson | . == [
+  flow_answer '.answer | fromjson | . == [
     {id: "call_order_z", content: "violet order payload"},
     {id: "call_order_a", content: "[tool error] copper order payload"},
     {id: "call_order_m", content: "amber order payload"}
@@ -44,7 +44,7 @@ flow_assert F-tools-02 assert_model_order "$NEFOR_FLOW_DATA/tool-order.json"
 # in the observed settlement order. The same oracle must reject that answer.
 arrival_order="$NEFOR_FLOW_DATA/tool-order-by-settlement.json"
 jq --rawfile receipts order-settled.txt '
-  ($receipts | split("\n") | map(select(length > 0))) as $colors
+  select(.type == "turn_finished") | ($receipts | split("\n") | map(select(length > 0))) as $colors
   | (.answer | fromjson | INDEX(.id)) as $results
   | .answer = ($colors | map($results[({violet: "call_order_z", copper: "call_order_a", amber: "call_order_m"})[.]]) | tojson)
 ' "$NEFOR_FLOW_DATA/tool-order.json" > "$arrival_order"

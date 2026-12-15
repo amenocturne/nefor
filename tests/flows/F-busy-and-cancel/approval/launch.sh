@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_DIR/provider.lua"
-"$NEFOR_FLOW_BIN" run --mode safe
+"$NEFOR_FLOW_BIN" --permission-mode safe
 [[ ! -e approval-cancel-must-stay-absent ]]
 [[ $(cat approval-provider-calls.txt) == $'user:Stop pending approval\nuser:Fresh input after approval cancellation' ]]
 jq -es '

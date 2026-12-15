@@ -7,12 +7,11 @@ export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_PROVIDER"
 
 run_review() {
   local mode=$1 probe=$2
-  "$NEFOR_FLOW_BIN" run --frontend cli --mode "$mode" --format json \
-    --prompt "Review workflow $probe" > "$NEFOR_FLOW_DATA/$probe.json"
+  "$NEFOR_FLOW_BIN" exec --one-shot --json --permission-mode "$mode" \
+    "Review workflow $probe" > "$NEFOR_FLOW_DATA/$probe.json"
 }
 
-# Safe/uncertain is covered by the TUI popup (F-approval-02); the CLI
-# automatically refuses permission requests, so it cannot assert that cell.
+# Safe needs a person, so all three safe assessments run in the TUI.
 while read -r mode assessment outcome id; do
   probe="$mode-$assessment"
   marker="$NEFOR_FLOW_WORKSPACE/approval-$probe.txt"
@@ -22,7 +21,7 @@ while read -r mode assessment outcome id; do
   run_review "$mode" "$probe"
   case $outcome in
     run)
-      flow_assert "$id" jq -e '.answer | rtrimstr("\n") == "Workflow wrote: amber"' "$response"
+      flow_assert "$id" flow_answer '.answer | rtrimstr("\n") == "Workflow wrote: amber"' "$response"
       # Only the uncertain command writes its marker.
       if [[ $assessment == uncertain ]]; then
         flow_assert "$id" cmp "$marker" <(printf 'amber\n')
@@ -32,19 +31,17 @@ while read -r mode assessment outcome id; do
       reason="forbidden by the command classifier"
       if [[ $assessment == uncertain ]]; then
         reason="auto mode refuses uncertain calls"
-        flow_assert "$id" jq -e '.answer | contains("not shown to be safe")' "$response"
+        flow_assert "$id" flow_answer '.answer | contains("not shown to be safe")' "$response"
       fi
-      flow_assert "$id" jq -e --arg reason "$reason" '.answer | startswith("Workflow review returned: [tool error]") and contains($reason)' "$response"
+      flow_assert "$id" flow_answer --arg reason "$reason" '.answer | startswith("Workflow review returned: [tool error]") and contains($reason)' "$response"
       flow_assert "$id" test ! -e "$marker"
       ;;
   esac
 done <<'TABLE'
-safe allowed   run    F-approval-01
 auto allowed   run    F-approval-01
 yolo allowed   run    F-approval-01
 auto uncertain refuse F-approval-03
 yolo uncertain run    F-approval-04
-safe denied    refuse F-approval-05
 auto denied    refuse F-approval-05
 yolo denied    run    F-approval-06
 TABLE

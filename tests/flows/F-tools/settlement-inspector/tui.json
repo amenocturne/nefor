@@ -1,7 +1,7 @@
 {
   "name": "F-tools settlement inspector",
   "command": {
-    "argv": ["bash", "tests/tui/run-nefor-under-test.sh", "run", "--mode", "yolo"],
+    "argv": ["bash", "tests/tui/run-nefor-under-test.sh", "--permission-mode", "yolo"],
     "cwd": ".",
     "cols": 240,
     "rows": 65

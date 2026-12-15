@@ -3,6 +3,10 @@ set -euo pipefail
 source "$NEFOR_FLOW_ASSERTIONS"
 
 status=0
-"$NEFOR_FLOW_BIN" run --frontend cli --prompt 'Trigger provider overload' --format json > failure.json || status=$?
-flow_assert F-status-and-errors-09 test "$status" -ne 0
-flow_assert F-status-and-errors-09 jq -e '.status == "error" and (.error.message | contains("provider is overloaded"))' failure.json
+"$NEFOR_FLOW_BIN" exec --one-shot --json 'Trigger provider overload' > failure.json || status=$?
+flow_assert F-status-and-errors-09 test "$status" -eq 1
+flow_turn failure.json > failed-turn.json
+flow_assert F-status-and-errors-09 jq -e '
+  (.status | strings | length > 0) and .status != "success" and
+  (.error | tostring | contains("provider is overloaded"))
+' failed-turn.json

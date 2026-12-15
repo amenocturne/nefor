@@ -16,10 +16,10 @@ launch() {
   (cd "$work"; HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" \
     XDG_CACHE_HOME="$work/cache" XDG_STATE_HOME="$work/state" NEFOR_DATA_DIR="$work/data" \
     NEFOR_SESSIONS_DIR="$work/sessions" "$NEFOR_FLOW_BIN" \
-    --config "$fixture" run "$@")
+    --config "$fixture" "$@")
 }
 
-launch "$workspace/live" --mode yolo
+launch "$workspace/live" --permission-mode yolo
 shopt -s nullglob
 sessions=("$workspace/live/sessions"/*.jsonl)
 [[ ${#sessions[@]} == 1 ]]
@@ -50,7 +50,7 @@ for ((i=0; i<200; i++)); do
 done
 [[ $ready == 1 ]]
 export NEFOR_FLOW_REOPEN=1
-launch "$workspace/reopened" --resume "${name%.jsonl}"
+launch "$workspace/reopened" resume "${name%.jsonl}"
 [[ ! -e "$workspace/reopened/unexpected-generation" && ! -e "$workspace/reopened/unexpected-sibling" && ! -e "$workspace/reopened/unexpected-private-body" ]]
 if [[ ! -s "$workspace/reopened/terminal-sidebar.json" ]]; then
   echo 'Missing terminal-witness row after private JSONL-only reopen' >&2

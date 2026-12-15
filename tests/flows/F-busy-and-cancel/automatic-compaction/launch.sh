@@ -10,4 +10,4 @@ awk '/compaction_policy = \{ kind = "Disabled" \}/ {
   sub(/kind = "Disabled"/, "soft_percent = 60, step_percent = 10, hard_percent = 90"); n++
 } {print} END {if(n!=1) exit 1}' "$init" > "$init.fixture"
 mv "$init.fixture" "$init"
-exec "$NEFOR_FLOW_BIN" run --mode yolo
+exec "$NEFOR_FLOW_BIN" --permission-mode yolo

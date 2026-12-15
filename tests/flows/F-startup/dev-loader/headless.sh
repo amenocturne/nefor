@@ -27,10 +27,10 @@ GIT
 chmod +x bin/git
 
 start() {
-  "$NEFOR_FLOW_BIN" run --frontend cli --format json --prompt 'Start the example'
+  "$NEFOR_FLOW_BIN" exec --one-shot --json 'Start the example'
 }
 flow_assert F-startup-05 start > answer.json 2> startup.err
-flow_assert F-startup-05 jq -e '.answer == "Startup turn answered."' answer.json
+flow_assert F-startup-05 flow_answer '.answer == "Startup turn answered."' answer.json
 flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/package-loader"
 flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/packages/nefor"
 flow_assert F-startup-05 test ! -e "$UNEXPECTED_GIT"
@@ -51,7 +51,7 @@ flow_assert F-startup-05 reject
 flow_assert F-startup-05 grep -Fxq 'nefor: package_bootstrap: Package loader returned no packages or error.' rejected.err
 reject_prepare() {
   local status=0
-  "$NEFOR_FLOW_BIN" run --prepare-packages > rejected.out 2> rejected.err || status=$?
+  "$NEFOR_FLOW_BIN" --prepare-packages > rejected.out 2> rejected.err || status=$?
   test "$status" -eq 2 && test ! -s rejected.out
 }
 flow_assert F-startup-05 reject_prepare

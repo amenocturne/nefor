@@ -17,3 +17,22 @@ flow_assert() {
         return "$status"
     fi
 }
+
+# One prompt produces one live lead completion, even after replay.
+flow_turn() {
+    jq -es '
+      map(select(.type == "turn_finished"))
+      | select(length == 1) | .[0]
+      | select(.request_id | strings | length > 0)
+    ' "$1"
+}
+
+flow_answer() {
+    local file=${!#}
+    flow_turn "$file" | jq -e 'select(.status == "success")' | jq -e "${@:1:$#-1}"
+}
+
+flow_session() {
+    jq -ers 'map(select(.type == "ready")) | select(length == 1)
+      | .[0].session_id | strings | select(length > 0)' "$1"
+}

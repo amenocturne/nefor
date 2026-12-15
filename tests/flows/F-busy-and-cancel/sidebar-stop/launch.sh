@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-"$NEFOR_FLOW_BIN" run --mode yolo
+"$NEFOR_FLOW_BIN" --permission-mode yolo
 # Exit alone is not evidence that the stop preserved the lead. Correlate
 # the two command deliveries with the conversation manager's recorded facts.
 # /quit teardown kills the host: MAG answers "killed" when its stdin closes,

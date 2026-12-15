@@ -4,7 +4,7 @@
     "argv": [
       "bash",
       "-c",
-      "export NEFOR_MOCK_PROVIDER_SCRIPT=\"$NEFOR_FLOW_PROVIDER\"; source \"$NEFOR_FLOW_DIR/setup.sh\" && exec \"$NEFOR_FLOW_BIN\" run --mode yolo"
+      "export NEFOR_MOCK_PROVIDER_SCRIPT=\"$NEFOR_FLOW_PROVIDER\"; source \"$NEFOR_FLOW_DIR/setup.sh\" && exec \"$NEFOR_FLOW_BIN\" --permission-mode yolo"
     ],
     "cwd": ".",
     "cols": 160,

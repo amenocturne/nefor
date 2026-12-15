@@ -5,5 +5,5 @@ set -euo pipefail
 mv "$NEFOR_CONFIG_DIR/init.lua" "$NEFOR_CONFIG_DIR/example_agent.lua"
 cat "$NEFOR_FLOW_DIR/tap.lua" > "$NEFOR_CONFIG_DIR/init.lua"
 printf '\ndofile(NEFOR_CONFIG_DIR .. "/example_agent.lua")\n' >> "$NEFOR_CONFIG_DIR/init.lua"
-"$NEFOR_FLOW_BIN" run
+"$NEFOR_FLOW_BIN"
 exec bun --no-env-file "$NEFOR_FLOW_DIR/assert-routing.ts"

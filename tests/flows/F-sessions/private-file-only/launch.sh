@@ -18,7 +18,7 @@ launch() {
   (cd "$work"; HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" \
     XDG_CACHE_HOME="$work/cache" XDG_STATE_HOME="$work/state" NEFOR_DATA_DIR="$work/data" \
     NEFOR_DEFAULT_MODEL="$boot_model" NEFOR_SESSIONS_DIR="$work/sessions" "$NEFOR_FLOW_BIN" \
-    --config "$fixture" run "$@")
+    --config "$fixture" "$@")
 }
 launch "$workspace/live" file-origin-model
 shopt -s nullglob
@@ -41,7 +41,7 @@ for ((i=0; i<200; i++)); do
 done
 [[ $ready == 1 ]]
 export NEFOR_FLOW_REOPEN=1
-launch "$workspace/reopened" boot-default-model --resume "${name%.jsonl}"
+launch "$workspace/reopened" boot-default-model resume "${name%.jsonl}"
 [[ ! -e "$workspace/reopened/provider-requests" ]]
 jq -e --slurpfile before "$local_tmp/before.json" '
   . == $before[0] and .model == "file-origin-model" and

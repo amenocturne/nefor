@@ -12,6 +12,7 @@ compile_graph(script("write-approval-probe", ShellScriptParams {
 -- directory is denied.
 local function command(variant, assessment)
   local marker = 'approval-' .. variant .. '.txt'
+  if variant == 'safe-allowed' then return "printf '%s\\\\n' jade" end
   if assessment == 'allowed' then return "printf '%s\\\\n' amber" end
   if assessment == 'denied' then
     return "rm -rf approval-" .. variant .. "-absent; printf '%s\\\\n' amber"

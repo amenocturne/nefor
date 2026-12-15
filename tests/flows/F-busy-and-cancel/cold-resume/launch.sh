@@ -3,7 +3,7 @@ set -euo pipefail
 export NEFOR_BUSY_TTY=$(tty)
 export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_DIR/provider.lua"
 export NEFOR_COLD_FLOW_STAGE=old
-"$NEFOR_FLOW_BIN" run --mode yolo
+"$NEFOR_FLOW_BIN" --permission-mode yolo
 shopt -s nullglob
 sessions=("$NEFOR_SESSIONS_DIR"/*.jsonl)
 [[ ${#sessions[@]} == 1 ]]
@@ -21,7 +21,7 @@ for ((i=0; i<200; i++)); do
 done
 [[ $ready == 1 ]]
 export NEFOR_COLD_FLOW_STAGE=reopened
-"$NEFOR_FLOW_BIN" run --mode yolo --resume "${session%.jsonl}"
+"$NEFOR_FLOW_BIN" --permission-mode yolo resume "${session%.jsonl}"
 # Capture every native mock request in the reopened process, not merely the
 # response that happened to paint. Only one request, from the new human turn.
 [[ $(cat cold-provider-prompts.txt) == 'Human input after cold reopen' ]]

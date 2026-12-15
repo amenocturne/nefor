@@ -367,8 +367,7 @@ function observeLeadBuilds(env: FlowEnv, openings: readonly number[], seedHash?:
 
 function prewarm(env: FlowEnv) {
   const cache = freshCache(env);
-  const result = Bun.spawnSync([env.NEFOR_FLOW_BIN, "run", "--frontend", "cli",
-    "--prompt", "Remember this phrase: Indigo-42"], {
+  const result = Bun.spawnSync([env.NEFOR_FLOW_BIN, "exec", "--one-shot", "Remember this phrase: Indigo-42"], {
     env, cwd: env.NEFOR_FLOW_WORKSPACE, stdout: "inherit", stderr: "inherit", timeout: 60_000,
   });
   if (!result.success) throw new Error(`setup turn failed (exit ${result.exitCode}, signal ${result.signalCode})`);

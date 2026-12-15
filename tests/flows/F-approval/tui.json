@@ -4,7 +4,7 @@
     "argv": [
       "bash",
       "-c",
-      "export NEFOR_MOCK_PROVIDER_SCRIPT=\"$NEFOR_FLOW_PROVIDER\"; exec bash \"$NEFOR_DEV_DIR/tests/tui/run-nefor-under-test.sh\" --supervised --mode safe"
+      "export NEFOR_MOCK_PROVIDER_SCRIPT=\"$NEFOR_FLOW_PROVIDER\"; exec bash \"$NEFOR_DEV_DIR/tests/tui/run-nefor-under-test.sh\" --supervised --permission-mode safe"
     ],
     "cwd": ".",
     "cols": 160,
@@ -12,6 +12,12 @@
   },
   "steps": [
     {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
+    {"kind":"paste","text":"Review workflow safe-allowed"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Workflow wrote: jade","timeout_ms":20000},
+    {"kind":"paste","text":"Review workflow safe-denied"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"forbidden by the command classifier","timeout_ms":20000},
     {"kind":"paste","text":"Review workflow deny"},
     {"kind":"key","key":"Enter"},
     {"kind":"wait_text","text":"permission requested · mag-apply","timeout_ms":20000},

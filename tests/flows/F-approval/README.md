@@ -4,14 +4,9 @@ The original TUI cases use the prepared real `da`. They cover the
 safe/uncertain permission popup, including approval and refusal, and exercise
 live mode and session switches.
 
-The Default decision-table matrix runs headless with a deterministic
-classifier fixture: it returns allowed, uncertain, or denied for the named
-`amber` marker scripts and fails closed on unexpected commands. The rows
-check CLI output and whether each marker was written. The separate ReadOnly
-TUI matrix also uses a fixture, as described below.
-
-The existing headless failure probe uses a failing classifier fixture to
-check that a classifier error does not run the workflow even in yolo.
+Safe allowed and denied commands also run in the TUI. Headless checks
+exercise auto and yolo using the attested classifier, checking the answer
+and marker files.
 
 The permission popup waits allow 20 seconds for a cold workflow compile on
 the debug build.

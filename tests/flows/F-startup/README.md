@@ -1,9 +1,8 @@
 # Startup coverage
 
 - `F-startup-05`–`09`, `12`–`13`: preparation without a turn, broken local
-  config, local model precedence, help, invalid mode, and both headless
-  safe-mode outcomes. The CLI overhaul will replace `12`–`13` with an earlier
-  safe-mode refusal.
+  config, local model precedence, help, invalid mode, and rejection of safe mode
+  before either a plain prompt or a write request can run.
 - `F-startup/dev-loader`: a CLI turn from a disposable local source tree without Git metadata. The runner stages
   `da` separately; startup has no URL rewrite and allows read-only Git
   queries but no clone. The scenario also checks diagnostics for a missing or invalid
@@ -12,8 +11,8 @@
   with a Cargo tripwire and checks the startup error for a missing binary.
 - The headless flow also removes the mock provider's selection callback from
   the staged example agent init and checks the startup diagnostic and exit code.
-- `F-startup-10`–`11`: initial and resumed TUI prompts generate answers without
-  keyboard submission. The resumed answer depends on restored history.
+- `F-startup-10`–`11`: the initial positional prompt submits automatically.
+  After `resume ID`, a typed follow-up depends on restored history.
 
 The offline runner supplies its own data and session roots, so it does not
 exercise the stock `just run-example` launcher (`01`–`03`). First-launch
