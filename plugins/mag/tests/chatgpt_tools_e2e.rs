@@ -27,7 +27,85 @@ use tokio::time::timeout;
 mod canonical_conversation;
 #[path = "support/canonical_conversation_service.rs"]
 mod canonical_conversation_service;
+#[path = "support/stock_turn.rs"]
+mod stock_turn;
 mod support;
+
+struct Peer {
+    canonical: canonical_conversation_service::CanonicalConversation,
+    stock: stock_turn::StockTurn,
+    facts: Vec<Value>,
+}
+
+impl Peer {
+    fn new(specs: &[Value]) -> Self {
+        let canonical =
+            canonical_conversation_service::CanonicalConversation::new("openai-provider");
+        let stock = stock_turn::StockTurn::new(&canonical, specs);
+        Self {
+            canonical,
+            stock,
+            facts: Vec::new(),
+        }
+    }
+
+    async fn step(
+        &mut self,
+        stdin: &mut ChildStdin,
+        from: &str,
+        body: &Map<String, Value>,
+    ) -> Option<Map<String, Value>> {
+        let mut thin = None;
+        for row in self.stock.step(&self.canonical, from, body) {
+            if let Some(append) = row.get("private_append") {
+                self.facts.push(append["fact"].clone());
+            }
+            let event = &row["event"]["body"];
+            match event["kind"].as_str() {
+                Some("conversation.provider.invoke.request") => {
+                    assert!(thin.replace(object(event.clone())).is_none());
+                }
+                Some("conversation.fact.append") => self.facts.push(event["fact"].clone()),
+                Some(kind) if kind.ends_with(".tool.invoke") || kind == "tool.invoke" => {
+                    panic!("stock actor bypassed the graph: {event}");
+                }
+                _ => {}
+            }
+            for native in row["delivered"].as_array().into_iter().flatten() {
+                assert!(self
+                    .canonical
+                    .native_request
+                    .replace(object(native.clone()))
+                    .is_none());
+            }
+            if let Some(done) = row.get("done") {
+                send(
+                    stdin,
+                    done["from"].as_str().unwrap(),
+                    object(done["body"].clone()),
+                )
+                .await;
+            }
+        }
+        thin
+    }
+
+    async fn reply(
+        &mut self,
+        stdin: &mut ChildStdin,
+        request: &Map<String, Value>,
+        mut body: Value,
+    ) {
+        body["conversation_id"] = request["conversation_id"].clone();
+        body["request_id"] = request["request_id"].clone();
+        body["provider"] = request["provider"].clone();
+        body["kind"] = json!("conversation.provider.event");
+        assert!(self
+            .step(stdin, "conversation-manager", body.as_object().unwrap())
+            .await
+            .is_none());
+    }
+}
 
 const READ_TIMEOUT: Duration = Duration::from_secs(90);
 const PROVIDER: &str = "chatgpt-tools-e2e";
@@ -179,12 +257,26 @@ fn object(value: Value) -> Map<String, Value> {
 async fn next_mag_kind(
     reader: &mut BufReader<ChildStdout>,
     stdin: &mut ChildStdin,
-    manager: &mut canonical_conversation_service::CanonicalConversation,
+    manager: &mut Peer,
     kind: &str,
 ) -> Map<String, Value> {
     loop {
         if let Body::Event(body) = outgoing(reader, kind).await.body {
-            manager.service(&body, stdin, &mut |_| true).await;
+            if matches!(
+                body["kind"].as_str(),
+                Some("mag.model_turn" | "graph.node.signal" | "graph.node.cancel")
+            ) {
+                if let Some(request) = manager.step(stdin, "mag", &body).await {
+                    assert_eq!(request["kind"], kind);
+                    return request;
+                }
+                continue;
+            }
+            manager.canonical.service(&body, stdin, &mut |_| true).await;
+            assert_ne!(body["kind"], "conversation.provider.invoke.request");
+            if body["kind"] == "mag.run_result" {
+                assert_eq!(kind, "mag.run_result", "early result: {body:?}");
+            }
             if body["kind"] == kind {
                 return body;
             }
@@ -241,6 +333,10 @@ async fn chatgpt_projects_stale_allowlist_and_returns_tool_result_through_gate()
         .expect("read Lua basic-tools advertisement fixture"),
     )
     .expect("advertisement fixture is JSON");
+    let mut specs = advertisement["tools"].as_array().unwrap().clone();
+    for spec in &mut specs {
+        spec["owner"] = advertisement["source"].clone();
+    }
     send(&mut gate_in, "basic-tools", object(advertisement)).await;
     let register = next_kind(&mut gate_out, "tool.register").await;
     send(&mut mag_in, "tool-gate", register.clone()).await;
@@ -313,7 +409,11 @@ nefor.artifact.compile(topology)
         "artifact": artifact, "params_overlay": {"actor:10:answer.llm": {"provider": PROVIDER}}
     }))).await;
 
-    let mut manager = canonical_conversation_service::CanonicalConversation::new("openai-provider");
+    let read = specs
+        .iter()
+        .find(|spec| spec["name"] == "read_file")
+        .unwrap();
+    let mut manager = Peer::new(&specs);
     let mut companion_conversation_id = None;
     for round in 0..2 {
         let request = next_mag_kind(
@@ -341,75 +441,57 @@ nefor.artifact.compile(topology)
             request.get("system").is_none(),
             "thin invoke has no system prompt"
         );
-        assert!(
-            // With compaction disabled no intrinsic is advertised at all.
-            request
-                .get("tool_specs")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .all(|spec| spec["name"] == "self_compact" && spec["owner"] == "mag-runtime"),
-            "ordinary tool schemas stay provider-owned; only runtime self_compact is intrinsic"
-        );
-        let request_id = request["request_id"]
-            .as_str()
-            .expect("provider request id")
-            .to_owned();
+        let advertised = request["tool_specs"].as_array().unwrap();
+        assert_eq!(advertised.len(), 1);
+        assert_eq!(advertised[0]["name"], "read_file");
+        assert_eq!(advertised[0]["owner"], "basic-tools");
+        assert_eq!(advertised[0]["parameters"], read["parameters"]);
+        let native = manager.canonical.native_request.take().unwrap();
+        assert!(request["request_id"].is_string());
+        assert_eq!(native["request_id"], request["request_id"]);
+        let history = native["messages"].as_array().unwrap();
         if round == 0 {
-            send(
-                &mut mag_in,
-                "conversation-manager",
-                object(json!({
-                    "kind": "conversation.provider.event",
-                    "provider": PROVIDER,
-                    "request_id": request_id,
-                    "event": "tool_call",
-                    "id": "call_1",
-                    "name": "read_file",
-                    "arguments": {"path": "fixture.txt"}
-                })),
-            )
-            .await;
-            send(
-                &mut mag_in,
-                "conversation-manager",
-                object(json!({
-                    "kind": "conversation.provider.event",
-                    "provider": PROVIDER,
-                    "request_id": request_id,
-                    "event": "completed",
-                    "text": "",
-                    "finish_reason": "tool_calls"
-                })),
-            )
-            .await;
+            manager
+                .reply(
+                    &mut mag_in,
+                    &request,
+                    json!({
+                        "event":"tool_call", "id":"call_1", "name":"read_file",
+                        "arguments":{"path":"fixture.txt"}
+                    }),
+                )
+                .await;
+            manager
+                .reply(
+                    &mut mag_in,
+                    &request,
+                    json!({
+                        "event":"completed", "text":"", "finish_reason":"tool_calls"
+                    }),
+                )
+                .await;
         } else {
+            let tools: Vec<_> = history.iter().filter(|msg| msg["role"] == "tool").collect();
+            assert_eq!(tools.len(), 1);
+            assert_eq!(tools[0]["tool_call_id"], "call_1");
+            assert_eq!(tools[0]["content"], FIXTURE_CONTENT);
             let answer = "done after read_file";
-            send(
-                &mut mag_in,
-                "conversation-manager",
-                object(json!({
-                    "kind": "conversation.provider.event",
-                    "provider": PROVIDER,
-                    "request_id": request_id,
-                    "event": "text_delta",
-                    "text": answer
-                })),
-            )
-            .await;
-            send(
-                &mut mag_in,
-                "conversation-manager",
-                object(json!({
-                    "kind": "conversation.provider.event",
-                    "provider": PROVIDER,
-                    "request_id": request_id,
-                    "event": "completed",
-                    "text": answer,
-                    "finish_reason": "stop"
-                })),
-            )
-            .await;
+            manager
+                .reply(
+                    &mut mag_in,
+                    &request,
+                    json!({"event":"text_delta", "text":answer}),
+                )
+                .await;
+            manager
+                .reply(
+                    &mut mag_in,
+                    &request,
+                    json!({
+                        "event":"completed", "text":answer, "finish_reason":"stop"
+                    }),
+                )
+                .await;
         }
         if round == 0 {
             let invoke = next_mag_kind(
@@ -595,7 +677,11 @@ nefor.artifact.compile(topology)
     )
     .await;
 
-    let mut manager = canonical_conversation_service::CanonicalConversation::new("openai-provider");
+    let mut manager = Peer::new(&[json!({
+        "name":"web_search", "owner":PROVIDER, "description":"Search the web",
+        "parameters":{"type":"object", "properties":{"query":{"type":"string"}}},
+        "execution":{"kind":"provider"}
+    })]);
     let request = next_mag_kind(
         &mut mag_out,
         &mut mag_in,
@@ -629,10 +715,14 @@ nefor.artifact.compile(topology)
             "text": "native answer", "finish_reason": "stop"
         })),
     ] {
-        send(&mut mag_in, "conversation-manager", body).await;
+        manager
+            .reply(&mut mag_in, &request, Value::Object(body))
+            .await;
     }
 
-    let mut facts = Vec::new();
+    let native = manager.canonical.native_request.take().unwrap();
+    assert_eq!(native["request_id"], request_id);
+    let mut facts = std::mem::take(&mut manager.facts);
     let result = loop {
         let Body::Event(body) = outgoing(&mut mag_out, "native lifecycle result").await.body else {
             continue;
@@ -652,7 +742,18 @@ nefor.artifact.compile(topology)
         {
             panic!("provider-executed observation activated the tools actor: {body:?}");
         }
-        manager.service(&body, &mut mag_in, &mut |_| true).await;
+        if matches!(
+            kind,
+            Some("graph.node.cancel" | "graph.node.signal" | "mag.model_turn")
+        ) {
+            assert!(manager.step(&mut mag_in, "mag", &body).await.is_none());
+            facts.append(&mut manager.facts);
+            continue;
+        }
+        manager
+            .canonical
+            .service(&body, &mut mag_in, &mut |_| true)
+            .await;
         if kind == Some("conversation.fact.append") {
             facts.push(body["fact"].clone());
         }

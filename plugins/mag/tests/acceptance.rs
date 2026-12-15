@@ -53,8 +53,17 @@ use tokio::process::Child;
 mod canonical_conversation;
 #[path = "support/canonical_conversation_service.rs"]
 mod canonical_conversation_service;
+fn gate_specs(_: &mlua::Lua) -> Vec<Value> {
+    vec![
+        json!({"name":"echo","owner":"fixture-tools","description":"Echo a slot",
+        "parameters":{"type":"object","properties":{"slot":{"type":["integer","string"]}},"required":["slot"]}}),
+    ]
+}
+
 #[path = "support/regression_conversation_process.rs"]
 mod regression_conversation_process;
+#[path = "support/stock_turn.rs"]
+mod stock_turn;
 use regression_conversation_process::ProcessStream as ProcessReader;
 use tokio::time::timeout;
 
@@ -2067,7 +2076,10 @@ async fn check_isolated_feedback(stdin: &mut ChildStdin, reader: &mut ProcessRea
                     }
                 }
             }
-            "mag.arrival" if body["wire"] == "nefor.agent.Result" => {
+            "mag.arrival"
+                if body["wire"] == "nefor.llm.TurnOutput"
+                    && body["value"]["value"]["constructor"] == "Finished" =>
+            {
                 let actor = body["from"].as_str().unwrap();
                 let label = match actor {
                     "model" => "A",
@@ -2075,7 +2087,7 @@ async fn check_isolated_feedback(stdin: &mut ChildStdin, reader: &mut ProcessRea
                     _ => panic!("unexpected answer: {body:?}"),
                 };
                 assert_eq!(
-                    body["value"]["value"],
+                    body["value"]["value"]["value"],
                     json!({"constructor":"Ok", "value":label})
                 );
                 assert!(answers.insert(actor.to_owned()));
@@ -2217,8 +2229,12 @@ async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader, c
             "mag.actor_resumed" | "mag.host.admitted" | "mag.host.rejected" => {
                 panic!("routed options must not produce a control-plane receipt: {body:?}")
             }
-            "mag.arrival" if body["from"] == "model" && body["wire"] == "nefor.options.Applied" => {
-                assert_eq!(body["value"]["value"]["model"], "new-model");
+            "mag.arrival"
+                if body["from"] == "model"
+                    && body["wire"] == "nefor.llm.TurnOutput"
+                    && body["value"]["value"]["constructor"] == "OptionsApplied" =>
+            {
+                assert_eq!(body["value"]["value"]["value"]["model"], "new-model");
                 assert_eq!(requests, 1, "selection must not generate");
                 ack += 1;
             }
@@ -2429,13 +2445,13 @@ async fn check_authored_model(case: ModelCase) {
                 assert_eq!(transcript, expected);
                 assert_eq!(
                     request["model"],
-                    if native_round == 2 {
-                        "new-model"
-                    } else {
+                    if native_round == 0 {
                         "opus"
+                    } else {
+                        "new-model"
                     }
                 );
-                if native_round == 2 {
+                if native_round > 0 {
                     assert_eq!(request["reasoning_effort"], "high");
                 }
                 native_round += 1;
@@ -2794,8 +2810,21 @@ async fn check_authored_model(case: ModelCase) {
                 assert_eq!(body["value"]["kind"], "tool_result_status");
                 raw_batches += 1;
             }
-            "mag.arrival" if body["from"] == "model" && body["wire"] == "nefor.agent.Result" => {
-                let answer = &body["value"]["value"];
+            "mag.arrival"
+                if body["from"] == "model"
+                    && (if prompt_only {
+                        body["wire"] == "nefor.agent.Result"
+                    } else {
+                        body["wire"] == "nefor.llm.TurnOutput"
+                            && body["value"]["value"]["constructor"] == "Finished"
+                    }) =>
+            {
+                let output = &body["value"]["value"];
+                let answer = if prompt_only {
+                    output
+                } else {
+                    &output["value"]
+                };
                 match answers.len() {
                     0 if matches!(case, ModelCase::UnexpectedExternalTool) => {
                         assert_eq!(answer["constructor"], "Error");

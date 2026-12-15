@@ -15,8 +15,52 @@ use tokio::process::Child;
 mod canonical_conversation;
 #[path = "support/canonical_conversation_service.rs"]
 mod canonical_conversation_service;
+fn gate_specs(lua: &mlua::Lua) -> Vec<Value> {
+    use mlua::LuaSerdeExt;
+    let specs = lua
+        .load(
+            r#"
+        local example, gate = ...
+        package.path = example .. '/?.lua;' .. example .. '/?/init.lua;' .. package.path
+        -- Only advertisements cross this peer; the process test answers invocations.
+        local function unused() error('unexpected execution while collecting tool specs') end
+        local files = require('libs.basic-tools').tools {
+          max_read_bytes = 32768, decide_write = 'safe', invoke = unused,
+        }
+        local discovery = assert(require('read-only-tools').build({}, gate, example, 32768))
+        local workflow, err = require('libs.lead-workflow').new {
+          tool_gate = gate, sessions_root = example, current_session_id = unused,
+          resolve_model_snapshot = unused, decide_capability = unused,
+          agentic_loop = {
+            capability_lost = unused, acquire_request_obligation = unused,
+            settle_request_obligation = unused, record_request_outcome = unused,
+            relay_run_completion = unused, fail_request = unused, interrupt_request = unused,
+            lead_scoped_id = unused, current_request_ids = unused, mag_authority_lost = unused,
+          },
+        }
+        assert(workflow, err and err.message)
+        local sources = { {name = 'basic-tools', tools = files}, discovery.source, workflow.source }
+        local catalog = require('runtime.mag-catalog')(sources)
+        local specs = nefor.json.mark_array({})
+        for _, source in ipairs(sources) do
+          for _, definition in ipairs(source.tools) do
+            if not definition.workflow_only then
+              specs[#specs + 1] = assert(catalog[definition.spec().name])
+            end
+          end
+        end
+        return specs
+        "#,
+        )
+        .call::<mlua::Value>((example_dir().display().to_string(), GATE))
+        .unwrap();
+    lua.from_value(specs).unwrap()
+}
+
 #[path = "support/regression_conversation_process.rs"]
 mod regression_conversation_process;
+#[path = "support/stock_turn.rs"]
+mod stock_turn;
 use regression_conversation_process::ProcessStream;
 
 /// The process stream plus the conversation facts seen on it, retained
@@ -24,7 +68,23 @@ use regression_conversation_process::ProcessStream;
 struct ProcessReader {
     stream: ProcessStream,
     facts: Vec<Value>,
+    firings: Vec<Map<String, Value>>,
 }
+
+#[derive(Debug)]
+struct ProviderRequest {
+    body: Map<String, Value>,
+    run_id: String,
+    actor_id: String,
+}
+
+impl std::ops::Deref for ProviderRequest {
+    type Target = Map<String, Value>;
+    fn deref(&self) -> &Self::Target {
+        &self.body
+    }
+}
+
 impl std::ops::Deref for ProcessReader {
     type Target = ProcessStream;
     fn deref(&self) -> &Self::Target {
@@ -38,22 +98,46 @@ impl std::ops::DerefMut for ProcessReader {
 }
 impl ProcessReader {
     fn new((stdin, stream): (ChildStdin, ProcessStream)) -> (ChildStdin, Self) {
-        let facts = Vec::new();
-        (stdin, Self { stream, facts })
+        let reader = Self {
+            stream,
+            facts: Vec::new(),
+            firings: Vec::new(),
+        };
+        (stdin, reader)
     }
 
-    // Barrier acknowledgements interleave actors. Retain unconsumed facts for
-    // other conversations, but return each round's facts only once.
-    fn facts_for(&mut self, request: &Map<String, Value>) -> Vec<Value> {
+    // The thin request names the conversation. Its input facts carry the
+    // run and node that produced them, even when other actors interleave.
+    fn provider_round(&mut self, body: Map<String, Value>) -> (ProviderRequest, Vec<Value>) {
+        let input = self
+            .facts
+            .iter()
+            .rev()
+            .find(|fact| {
+                fact["conversation_id"] == body["conversation_id"]
+                    && fact["kind"] == "message_completed"
+            })
+            .expect("provider round has a completed input message");
+        let fire = self
+            .firings
+            .iter()
+            .rev()
+            .find(|fire| fire["run_id"] == input["run_id"] && fire["node_id"] == input["actor_id"])
+            .expect("provider input belongs to a model firing");
+        let request = ProviderRequest {
+            body,
+            run_id: fire["run_id"].as_str().unwrap().to_owned(),
+            actor_id: fire["node_id"].as_str().unwrap().to_owned(),
+        };
         let (selected, pending) =
             std::mem::take(&mut self.facts)
                 .into_iter()
                 .partition(|fact: &Value| {
                     fact["conversation_id"] == request["conversation_id"]
-                        && fact["run_id"] == request["invocation"]["run_id"]
+                        && fact["run_id"] == request.run_id
                 });
         self.facts = pending;
-        selected
+        (request, selected)
     }
 }
 use tokio::time::timeout;
@@ -166,6 +250,13 @@ async fn read_outgoing(reader: &mut ProcessReader, expecting: &str) -> PluginOut
             if let Body::Event(body) = &outgoing.body {
                 if body.get("kind").and_then(Value::as_str) == Some("conversation.fact.append") {
                     reader.facts.push(body["fact"].clone());
+                } else if body.get("kind").and_then(Value::as_str) == Some("mag.model_turn")
+                    && !matches!(
+                        body["input"]["constructor"].as_str(),
+                        Some("Options" | "Steer" | "StopTurn" | "Cancel")
+                    )
+                {
+                    reader.firings.push(body.clone());
                 }
             }
             outgoing
@@ -275,7 +366,7 @@ fn assert_thin_provider_request(request: &Map<String, Value>, provider: &str) {
 async fn next_provider_request_with_facts(
     reader: &mut ProcessReader,
     provider: &str,
-) -> (Map<String, Value>, Vec<Value>) {
+) -> (ProviderRequest, Vec<Value>) {
     loop {
         let body = next_event(reader, "conversation.provider.invoke.request").await;
         match body.get("kind").and_then(Value::as_str) {
@@ -284,8 +375,7 @@ async fn next_provider_request_with_facts(
             }
             Some("conversation.provider.invoke.request") => {
                 assert_thin_provider_request(&body, provider);
-                let facts = reader.facts_for(&body);
-                return (body, facts);
+                return reader.provider_round(body);
             }
             Some("mag.error" | "mag.run_failed") => {
                 panic!("MAG failure while expecting provider request: {body:?}");
@@ -300,7 +390,7 @@ async fn next_provider_request_with_facts(
     }
 }
 
-async fn next_provider_request(reader: &mut ProcessReader, provider: &str) -> Map<String, Value> {
+async fn next_provider_request(reader: &mut ProcessReader, provider: &str) -> ProviderRequest {
     next_provider_request_with_facts(reader, provider).await.0
 }
 
@@ -817,10 +907,8 @@ async fn load_dynamic_program(
     loaded
 }
 
-fn request_actor(request: &Map<String, Value>) -> &str {
-    request
-        .pointer_str("/invocation/actor_id")
-        .expect("provider request carries the authoritative actor id")
+fn request_actor(request: &ProviderRequest) -> &str {
+    &request.actor_id
 }
 
 fn assert_occurrence_actor(actor_id: &str, original_actor: &str, index: usize) {
@@ -859,7 +947,7 @@ async fn next_provider_request_recording(
     provider: &str,
     trace: &mut Vec<String>,
     events: &mut Vec<Value>,
-) -> (Map<String, Value>, Vec<Value>) {
+) -> (ProviderRequest, Vec<Value>) {
     loop {
         let body = next_event(reader, "conversation.provider.invoke.request").await;
         events.push(Value::Object(body.clone()));
@@ -875,8 +963,7 @@ async fn next_provider_request_recording(
             }
             "conversation.provider.invoke.request" => {
                 assert_thin_provider_request(&body, provider);
-                let facts = reader.facts_for(&body);
-                return (body, facts);
+                return reader.provider_round(body);
             }
             "mag.error" | "mag.run_failed" => {
                 panic!("MAG failure while expecting provider request: {body:?}");
@@ -1347,6 +1434,7 @@ async fn dynamic_tasks_zero_uses_empty_collection_identity_and_reaches_summarize
         if event.get("kind").and_then(Value::as_str) == Some("conversation.provider.invoke.request")
         {
             assert_thin_provider_request(&event, "mock-provider");
+            let (event, _) = reader.provider_round(event);
             assert_eq!(request_actor(&event), "summarizer.llm");
             break event;
         }
@@ -1537,7 +1625,7 @@ async fn retained_dynamic_program_survives_source_disposal_and_process_restart()
     assert_eq!(request_actor(&planner_a), "planner.llm");
     assert_eq!(request_actor(&planner_b), "planner.llm");
     for planner in [&planner_a, &planner_b] {
-        let run = planner["invocation"]["run_id"].as_str().unwrap();
+        let run = planner.run_id.as_str();
         send_event(
             &mut stdin,
             completed(
@@ -1559,13 +1647,10 @@ async fn retained_dynamic_program_survives_source_disposal_and_process_restart()
     }
     let worker_a = next_provider_request(&mut reader, "mock-provider").await;
     let worker_b = next_provider_request(&mut reader, "mock-provider").await;
-    assert_ne!(
-        worker_a["invocation"]["run_id"],
-        worker_b["invocation"]["run_id"]
-    );
+    assert_ne!(worker_a.run_id, worker_b.run_id);
     for worker in [&worker_b, &worker_a] {
         assert_occurrence_actor(request_actor(worker), "worker.llm", 0);
-        let run = worker["invocation"]["run_id"].as_str().unwrap();
+        let run = worker.run_id.as_str();
         send_event(
             &mut stdin,
             completed(
@@ -1593,7 +1678,7 @@ async fn retained_dynamic_program_survives_source_disposal_and_process_restart()
             next_provider_request_recording(&mut reader, "mock-provider", &mut trace, &mut events)
                 .await;
         assert_eq!(request_actor(&summary), "summarizer.llm");
-        let run = summary["invocation"]["run_id"].as_str().unwrap();
+        let run = summary.run_id.as_str();
         let input = facts
             .iter()
             .find_map(|fact| {
@@ -1612,7 +1697,7 @@ async fn retained_dynamic_program_survives_source_disposal_and_process_restart()
         summaries.push(summary);
     }
     for summary in &summaries {
-        let run = summary["invocation"]["run_id"].as_str().unwrap();
+        let run = summary.run_id.as_str();
         send_event(
             &mut stdin,
             completed(
@@ -1821,6 +1906,7 @@ async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
         assert_eq!(request["model"], model, "{request:?}");
         assert_eq!(request["reasoning_effort"], effort, "{request:?}");
         let messages = native.try_recv().unwrap();
+        assert!(!messages.to_string().contains("unused steer"), "{messages}");
         if occurrence == 2 {
             let transcript: Vec<_> = messages
                 .as_array()
@@ -1876,7 +1962,16 @@ async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
             assert_eq!(owner["capability_id"], invoke["id"]);
             assert_eq!(owner["actor_id"], invoke["from"]);
             let tools = request["tools"].as_array().unwrap();
-            for name in ["read_file", "mag-write-file", "mag-preview", "mag-apply"] {
+            for name in [
+                "read_file",
+                "discover_instruction_files",
+                "skill",
+                "mag-write-file",
+                "mag-preview",
+                "mag-apply",
+                "mag-status",
+                "mag-terminate",
+            ] {
                 assert!(tools.contains(&json!(name)), "missing lead tool {name}");
             }
             for name in ["list_dir", "search_text", "bash", "mag-env", "write-review"] {
@@ -1900,6 +1995,18 @@ async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
         } else {
             request_id
         };
+        if occurrence <= 2 {
+            send_event(
+                &mut stdin,
+                obj(json!({
+                    "kind":"mag.signal_node", "run_id":RUN, "node_id":"lead-model",
+                    "name":"steer", "message":{"text":"unused steer"}
+                })),
+            )
+            .await;
+            let signal = next_event_of_kind(&mut reader, "graph.node.signal").await;
+            assert_eq!(signal["message"]["text"], "unused steer");
+        }
         if failed {
             send_event(
                 &mut stdin,
@@ -1920,8 +2027,16 @@ async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
             )
             .await;
         }
+        let mut report = None;
         loop {
             let event = next_event(&mut reader, "hosted turn outcome").await;
+            if event["kind"] == "mag.arrival" && event["from"] == "lead-model" {
+                assert_eq!(event["wire"], "nefor.llm.TurnOutput");
+                let output = &event["value"]["value"];
+                assert_eq!(output["constructor"], "Report");
+                assert_eq!(output["value"][0], occurrence);
+                assert!(report.replace(output["value"][1].clone()).is_none());
+            }
             match event["kind"].as_str() {
                 Some("mag.error" | "mag.run_result" | "mag.run_failed" | "mag.run_started") => {
                     panic!("unexpected graph lifecycle: {event:?}")
@@ -1929,6 +2044,7 @@ async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
                 Some("mag.host.outcome") => {
                     assert_eq!(event["run_id"], RUN);
                     assert_eq!(event["packet"]["occurrence"], occurrence);
+                    assert_eq!(report.as_ref(), Some(&event["packet"]["value"]));
                     assert_eq!(event["packet"]["value"]["constructor"], "Settled");
                     assert_eq!(
                         event["packet"]["value"]["value"]["constructor"],
@@ -2053,6 +2169,7 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
     let mut child = spawn_mag(data.path()).await;
     let (receipt_tx, receipt_rx) = tokio::sync::oneshot::channel();
     let mut receipt_tx = Some(receipt_tx);
+    let (usage_tx, mut usage_rx) = tokio::sync::mpsc::unbounded_channel();
     let (settled_tx, mut settled_rx) = tokio::sync::mpsc::unbounded_channel();
     let (mut stdin, mut reader) =
         ProcessReader::new(regression_conversation_process::attach_with_routing(
@@ -2062,6 +2179,11 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
             |_| {},
             move |event| {
                 let body = &event["body"];
+                if body["kind"] == "conversation.fact.recorded"
+                    && body["event"]["kind"] == "response_usage_recorded"
+                {
+                    usage_tx.send(body["event"].clone()).unwrap();
+                }
                 if body["kind"] == "conversation.fact.recorded"
                     && matches!(
                         body["event"]["kind"].as_str(),
@@ -2092,7 +2214,7 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
     send_event(
         &mut stdin,
         obj(json!({
-            "kind": "conversation.provider.event", "event": "usage", "provider": PROVIDER,
+            "kind": "conversation.provider.event.reported", "event": "usage", "provider": PROVIDER,
             "request_id": a["request_id"], "latest_response_usage": a_usage,
         })),
     )
@@ -2184,25 +2306,14 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
     send_event(&mut stdin, command("stale-stop-a", 4, "Cancel", stop)).await;
     let b_usage =
         b_tokens.map(|tokens| json!({"kind": "completed_response", "total_tokens": tokens}));
+    let mut completion = obj(json!({
+        "kind": "conversation.provider.event.reported", "event": "completed", "provider": PROVIDER,
+        "request_id": b["request_id"], "text": "B finished", "finish_reason": "stop",
+    }));
     if let Some(usage) = &b_usage {
-        send_event(
-            &mut stdin,
-            obj(json!({
-                "kind": "conversation.provider.event", "event": "usage", "provider": PROVIDER,
-                "request_id": b["request_id"], "latest_response_usage": usage,
-            })),
-        )
-        .await;
+        completion.insert("latest_response_usage".into(), usage.clone());
     }
-    send_event(
-        &mut stdin,
-        completed(
-            PROVIDER,
-            b["request_id"].as_str().unwrap(),
-            json!({"text": "B finished", "finish_reason": "stop"}),
-        ),
-    )
-    .await;
+    send_event(&mut stdin, completion).await;
     let outcome = expect(&mut reader, OUTCOME).await;
     assert_eq!(outcome["packet"]["occurrence"], 2);
     assert_eq!(outcome["packet"]["value"]["constructor"], "Settled");
@@ -2271,28 +2382,35 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
             "duplicate committed settlement"
         );
     }
-    let usage_facts: Vec<_> = reader
+    // Manager measurements identify the invocation, not the actor's turn.
+    let mut check_usage = |request: &Map<String, Value>, usage: &Value| {
+        let fact = usage_rx
+            .try_recv()
+            .expect("manager recorded provider usage");
+        assert_eq!(fact["conversation_id"], request["conversation_id"]);
+        assert_eq!(fact["request_id"], request["request_id"]);
+        assert_eq!(fact["provider"], PROVIDER);
+        assert_eq!(fact["model"], request["model"]);
+        assert_eq!(fact["latest_response_usage"], *usage);
+    };
+    check_usage(&a, &a_usage);
+    if let Some(usage) = &b_usage {
+        check_usage(&b, usage);
+    }
+    assert!(usage_rx.try_recv().is_err(), "unexpected usage receipt");
+    let answer = reader
         .facts
         .iter()
-        .filter(|fact| fact["kind"] == "response_usage_recorded")
-        .collect();
-    if let Some(usage) = b_usage {
-        assert_eq!(usage_facts.len(), 1, "{usage_facts:?}");
-        let fact = usage_facts[0];
-        assert_eq!(fact["turn_id"], "turn-b");
-        assert_eq!(fact["provider"], PROVIDER);
-        assert_eq!(fact["model"], "model-b");
-        assert_eq!(fact["latest_response_usage"], usage);
-    } else if tool {
-        assert_eq!(usage_facts.len(), 1);
-        assert_eq!(usage_facts[0]["turn_id"], "turn-a");
-        assert_eq!(usage_facts[0]["latest_response_usage"], a_usage);
-    } else {
-        assert!(
-            usage_facts.is_empty(),
-            "unexpected response usage: {usage_facts:?}"
-        );
-    }
+        .find(|fact| {
+            fact["kind"] == "message_completed"
+                && fact["turn_id"] == "turn-b"
+                && fact["model"] == "model-b"
+        })
+        .expect("queued turn completed its own assistant message");
+    assert_eq!(
+        answer["completion"].get("latest_response_usage"),
+        b_usage.as_ref()
+    );
     shutdown(stdin, child).await;
 }
 
