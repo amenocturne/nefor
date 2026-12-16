@@ -28,7 +28,7 @@ assert subprocess.check_output([classifier, '--version'], text=True).strip() == 
 prefix = area / 'prefix'
 bin_dir = prefix / 'bin'
 bin_dir.mkdir(parents=True)
-for name in ('nefor', 'nefor-engine', 'nefor-lua-executor', 'nefor-connector'):
+for name in ('nefor', 'nefor-engine', 'nefor-lua-executor'):
     shutil.copy2(bins / name, bin_dir)
 example = prefix / 'share/nefor/examples/nefor-agent'
 shutil.copytree(root / 'examples/nefor-agent', example)
