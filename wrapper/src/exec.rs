@@ -160,8 +160,9 @@ fn output(opts: &Exec, line: &str, event: &Value) -> Result<()> {
     Ok(())
 }
 
-/// The answer to a stop request once the graceful shutdown already asked for
-/// is not finishing: end the engine's whole process group without a flush.
+/// The answer to a second stop signal, once the graceful shutdown the first
+/// one started or joined is not finishing: end the engine's whole process
+/// group without a flush.
 async fn killed(engine: &mut Child, code: u8) -> Result<(ExitStatus, u8)> {
     kill_engine_group(engine)?;
     Ok((engine.wait().await?, code))
@@ -201,6 +202,8 @@ pub(crate) async fn run(
     let mut phase = Phase::Starting;
     let mut projecting = false;
     let mut output_failed = false;
+    // The first signal is graceful in every phase; only a second one kills.
+    let mut signalled = false;
     loop {
         let live = matches!(phase, Phase::Live);
         let open = live || matches!(phase, Phase::Starting);
@@ -212,8 +215,12 @@ pub(crate) async fn run(
         let incoming = tokio::select! {
             biased;
             code = stops.recv() => {
-                if !open {
+                if std::mem::replace(&mut signalled, true) {
                     return killed(engine, code).await;
+                }
+                if !open {
+                    // A stop is already flushing; this signal joins it.
+                    continue;
                 }
                 Incoming::Signal(code)
             }
@@ -298,10 +305,17 @@ pub(crate) async fn run(
         send(writer, json!({"type":"shutdown"})).await?;
     }
     drop(lines);
-    let status = tokio::select! {
-        biased;
-        status = engine.wait() => status?,
-        code = stops.recv() => return killed(engine, code).await,
+    let status = loop {
+        tokio::select! {
+            biased;
+            status = engine.wait() => break status?,
+            code = stops.recv() => {
+                if std::mem::replace(&mut signalled, true) {
+                    return killed(engine, code).await;
+                }
+                terminate_engine(engine)?;
+            }
+        }
     };
     let code = match phase {
         Phase::Confirmed(code) if status.success() && !output_failed => code,
@@ -413,5 +427,66 @@ mod tests {
         assert_eq!(status.signal(), Some(libc::SIGKILL));
         assert_eq!(code, 143);
         assert_group_killed(child).await;
+    }
+
+    #[tokio::test]
+    async fn one_signal_during_a_one_shot_flush_lets_it_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = dir.path().join("channel");
+        let listener = UnixListener::bind(&channel).unwrap();
+        let opts = Exec {
+            json: false,
+            output_last_message: None,
+            control_socket: Some(dir.path().join("control")),
+            one_shot: true,
+            prompt: Some("hi".into()),
+        };
+        let input = Input::new(&opts).unwrap();
+        let done = dir.path().join("done");
+        let mut engine = tokio::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("while [ ! -e \"$1\" ]; do sleep 0.05; done")
+            .arg("engine")
+            .arg(&done)
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let (stop, mut stops) = Stops::manual();
+        let config = async {
+            let stream = UnixStream::connect(&channel).await.unwrap();
+            let mut lines = BufReader::new(stream).lines();
+            let writer = lines.get_mut().get_mut();
+            writer.write_all(b"{\"type\":\"ready\"}\n").await.unwrap();
+            let prompt: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            let finished = json!({"type":"turn_finished","request_id":prompt["request_id"],"status":"success","answer":"hi"});
+            let writer = lines.get_mut().get_mut();
+            writer
+                .write_all(format!("{finished}\n").as_bytes())
+                .await
+                .unwrap();
+            let shutdown = lines.next_line().await.unwrap().unwrap();
+            assert_eq!(shutdown, r#"{"type":"shutdown"}"#);
+            // Ctrl-C once while the journal flushes after the one-shot answer.
+            stop.send(130).unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let writer = lines.get_mut().get_mut();
+            writer.write_all(b"{\"type\":\"flushed\"}\n").await.unwrap();
+            let receipt = lines.next_line().await.unwrap().unwrap();
+            assert_eq!(receipt, r#"{"type":"flush_received"}"#);
+            std::fs::write(&done, "").unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                run(&listener, &opts, input, &mut stops, &mut engine),
+                config
+            )
+        })
+        .await
+        .expect("the flush must finish");
+        let (status, code) = result.unwrap();
+        assert!(status.success(), "{status}");
+        assert_eq!(code, 0);
     }
 }
