@@ -183,7 +183,15 @@ local function preflight(node, turn)
   local function invoke()
     if not current() then return end
     turn.phase, turn.request = "provider", id
+    local context = turn.fire.context
+    local invocation = context and {
+      session_id = context.session_id, run_id = node.run_id, run_scope = context.scope,
+      actor_id = node.node_id, model_actor_id = node.node_id, capability_id = id,
+      principal = context.principal, conversation_id = node.id, root_conversation_id = context.conversation_id,
+      turn_id = turn.turn_id, provider = selection.provider, model = selection.model,
+    }
     node.publish(provider.invoke_requested {
+      invocation = invocation,
       request_id = id, conversation_id = node.id, context_watermark = turn.watermark,
       provider = selection.provider, model = selection.model, approval_policy = turn.policy,
       reasoning_effort = M.optional(selection.reasoning_effort), provider_options = selection.provider_options,
