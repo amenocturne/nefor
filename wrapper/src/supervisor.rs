@@ -428,23 +428,32 @@ pub(super) fn terminate_engine(engine: &Child) -> io::Result<()> {
 pub(super) fn kill_engine_group(engine: &Child) -> io::Result<()> {
     match engine.id() {
         // The engine leads its own process group.
-        Some(pid) => signal_pid(-(pid as libc::pid_t), libc::SIGKILL),
+        // macOS answers EPERM for a group whose members are all zombies.
+        Some(pid) => signal_pid(
+            -(pid as libc::pid_t),
+            libc::SIGKILL,
+            &[libc::ESRCH, libc::EPERM],
+        ),
         None => Ok(()),
     }
 }
 
 fn signal_engine(engine: &Child, signal: libc::c_int) -> io::Result<()> {
     match engine.id() {
-        Some(pid) => signal_pid(pid as libc::pid_t, signal),
+        Some(pid) => signal_pid(pid as libc::pid_t, signal, &[libc::ESRCH]),
         None => Ok(()),
     }
 }
 
-fn signal_pid(pid: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
+/// Signals `pid`; `gone` lists the errors that mean nothing is left to signal.
+fn signal_pid(pid: libc::pid_t, signal: libc::c_int, gone: &[libc::c_int]) -> io::Result<()> {
     // SAFETY: an unreaped child's PID, or the group it leads, cannot have been reused.
     if unsafe { libc::kill(pid, signal) } == -1 {
         let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ESRCH) {
+        if !error
+            .raw_os_error()
+            .is_some_and(|code| gone.contains(&code))
+        {
             return Err(error);
         }
     }
