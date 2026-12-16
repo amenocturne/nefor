@@ -50,3 +50,27 @@ pub(crate) fn resolve(
         .unwrap_or_else(|| data_dir.join("logs/nefor.log"));
     LogDestination::File(file)
 }
+
+/// The terminal interface owns the screen, so its warnings, errors and panics
+/// go where the engine's stderr goes.
+pub(crate) fn install_terminal_diagnostics(destination: &LogDestination) -> anyhow::Result<()> {
+    use tracing_subscriber::{fmt, EnvFilter};
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
+    let subscriber = fmt().with_env_filter(filter).with_ansi(false);
+    match destination {
+        LogDestination::File(path) => subscriber
+            .with_writer(std::sync::Mutex::new(open_file(path)?))
+            .try_init(),
+        LogDestination::Stderr => subscriber.with_writer(std::io::stderr).try_init(),
+    }
+    .map_err(|err| anyhow::anyhow!(err))?;
+    std::panic::set_hook(Box::new(|info| {
+        let backtrace = std::backtrace::Backtrace::capture();
+        if backtrace.status() == std::backtrace::BacktraceStatus::Captured {
+            tracing::error!("{info}\n{backtrace}");
+        } else {
+            tracing::error!("{info}");
+        }
+    }));
+    Ok(())
+}

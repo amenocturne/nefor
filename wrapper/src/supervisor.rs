@@ -86,7 +86,9 @@ pub(crate) fn supervise(
     // otherwise a caller's open pipe can be kept alive by the engine tree.
     seal_inherited_fds()?;
     let destination = if matches!(frontend, Frontend::Tui) {
-        log::resolve(None, artifacts.data, |name| env::var(name).ok())
+        let destination = log::resolve(None, artifacts.data, |name| env::var(name).ok());
+        log::install_terminal_diagnostics(&destination)?;
+        destination
     } else {
         LogDestination::Stderr
     };
