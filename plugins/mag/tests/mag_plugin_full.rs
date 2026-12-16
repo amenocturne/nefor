@@ -666,13 +666,17 @@ pub mod kernel {
         }
 
         fn stock_request(events: &[Event]) -> &Event {
+            stock_request_for(events, "mock-provider")
+        }
+
+        fn stock_request_for<'a>(events: &'a [Event], provider: &str) -> &'a Event {
             let mut requests = events
                 .iter()
                 .filter(|e| e["kind"] == "conversation.provider.invoke.request");
             let request = requests
                 .next()
                 .unwrap_or_else(|| panic!("missing request: {events:?}"));
-            assert_eq!(request["provider"], "mock-provider");
+            assert_eq!(request["provider"], provider);
             assert!(requests.next().is_none());
             request
         }
@@ -1828,7 +1832,11 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 .iter()
                 .find(|e| turn_output(e, "ToolCalls") && e["from"] == "worker.llm")
                 .unwrap();
-            assert!(!tool_arrival.contains_key("control_metadata"));
+            let metadata = tool_arrival["control_metadata"].as_object().unwrap();
+            assert_eq!(metadata.len(), 1, "only lookup references are public");
+            let refs = metadata["tool_result_refs"].as_array().unwrap();
+            assert_eq!(refs.len(), 1);
+            assert_eq!(refs[0]["tool_call_id"], "child-a");
             let child_a = tool_invoke(&calls, "mag-apply");
             ack(child_a);
             let a_final = drain();
@@ -3567,6 +3575,25 @@ nefor.artifact.compile_graph(contextual)
                 .expect("end shared source run");
         }
 
+        fn assert_selection_error(
+            host: &crate::rust_runtime::RustRuntime,
+            run: &str,
+            message: &str,
+        ) {
+            let events = drain_canonical(host).unwrap();
+            assert!(!events.iter().any(dispatched), "{events:?}");
+            let result = host
+                .take_run_complete(run)
+                .unwrap()
+                .unwrap()
+                .result
+                .unwrap();
+            assert_eq!(result["value"]["constructor"], "Error");
+            let reason = &result["value"]["value"]["reason"];
+            assert_eq!(reason["constructor"], "ProviderError");
+            assert_eq!(reason["value"]["message"], message);
+        }
+
         #[test]
         fn launch_selection_requires_an_authored_profile_and_stays_fixed_for_the_run() {
             let host = shipped_host();
@@ -3647,22 +3674,31 @@ nefor.artifact.compile_graph(contextual)
             let first = launch_snapshot("first-provider", "first-model", "low");
             for (run_id, source) in [("fixed-text", direct), ("fixed-structured", &structured)] {
                 let emits = launch(run_id, source, &first);
-                let invoke = tool_invoke(&emits, "authored-provider");
-                assert_eq!(invoke["args"]["model"], "authored-model");
-                assert_eq!(invoke["args"]["reasoning_effort"], "authored-effort");
-                assert!(invoke["args"].get("provider_options").is_none());
+                let invoke = if run_id == "fixed-text" {
+                    let request = stock_request_for(&emits, "authored-provider");
+                    assert_eq!(request["provider_options"], serde_json::json!({}));
+                    request
+                } else {
+                    let args = tool_invoke(&emits, "authored-provider")["args"]
+                        .as_object()
+                        .unwrap();
+                    assert!(args.get("provider_options").is_none());
+                    args
+                };
+                assert_eq!(invoke["model"], "authored-model");
+                assert_eq!(invoke["reasoning_effort"], "authored-effort");
             }
             let emits = launch("old-worker", &opted_in, &first);
-            let invoke = tool_invoke(&emits, "first-provider");
-            assert_eq!(invoke["args"]["model"], "first-model");
-            assert_eq!(invoke["args"]["reasoning_effort"], "low");
-            assert_eq!(invoke["args"]["provider_options"]["service_tier"], "fast");
+            let invoke = stock_request_for(&emits, "first-provider");
+            assert_eq!(invoke["model"], "first-model");
+            assert_eq!(invoke["reasoning_effort"], "low");
+            assert_eq!(invoke["provider_options"]["service_tier"], "fast");
 
             let later = launch_snapshot("later-provider", "later-model", "high");
             let emits = launch("new-worker", &opted_in, &later);
-            let invoke = tool_invoke(&emits, "later-provider");
-            assert_eq!(invoke["args"]["model"], "later-model");
-            assert_eq!(invoke["args"]["reasoning_effort"], "high");
+            let invoke = stock_request_for(&emits, "later-provider");
+            assert_eq!(invoke["model"], "later-model");
+            assert_eq!(invoke["reasoning_effort"], "high");
 
             // Even a newly constructed actor in the older run uses that run's launch selection.
             let patch_source = opted_in
@@ -3677,9 +3713,9 @@ nefor.artifact.compile_graph(contextual)
             let outcome = host.apply("old-worker", &patch).expect("apply patch");
             assert!(outcome.ok, "patch failed: {:?}", outcome.error);
             let emits = drain_canonical(&host).expect("drain patch invoke");
-            let invoke = tool_invoke(&emits, "first-provider");
-            assert_eq!(invoke["args"]["model"], "first-model");
-            assert_eq!(invoke["args"]["reasoning_effort"], "low");
+            let invoke = stock_request_for(&emits, "first-provider");
+            assert_eq!(invoke["model"], "first-model");
+            assert_eq!(invoke["reasoning_effort"], "low");
 
             let modification = compile_mag_source(&host, "malformed-effort", direct);
             let mut malformed = modification;
@@ -3699,16 +3735,11 @@ nefor.artifact.compile_graph(contextual)
                 .start("malformed-effort", &malformed)
                 .expect("start malformed run");
             assert!(outcome.ok, "initial modification still applies");
-            let failure = host
-                .take_run_failed("malformed-effort")
-                .expect("take malformed failure")
-                .expect("malformed effort fails construction");
-            assert!(failure.contains("present=true requires a non-empty value"));
-            assert!(host
-                .drain_emits()
-                .expect("drain malformed failure")
-                .iter()
-                .all(|event| event["kind"] != "tool.invoke"));
+            assert_selection_error(
+                &host,
+                "malformed-effort",
+                "invalid reasoning_effort binding",
+            );
         }
 
         #[test]
@@ -3814,11 +3845,17 @@ nefor.artifact.compile_graph(contextual)
                     })
                     .expect("profiled llm spawn");
                 assert_eq!(spawned["factory"], factory);
-                let invoke = tool_invoke(&emits, "fast-provider");
-                assert_eq!(invoke["args"]["model"], "fast-model");
-                assert_eq!(invoke["args"]["reasoning_effort"], "low");
-                assert_eq!(invoke["args"]["provider_options"]["service_tier"], "fast");
-                assert!(invoke["args"].get("model_profile").is_none());
+                let invoke = if run_id == "profile-direct" {
+                    stock_request_for(&emits, "fast-provider")
+                } else {
+                    tool_invoke(&emits, "fast-provider")["args"]
+                        .as_object()
+                        .unwrap()
+                };
+                assert_eq!(invoke["model"], "fast-model");
+                assert_eq!(invoke["reasoning_effort"], "low");
+                assert_eq!(invoke["provider_options"]["service_tier"], "fast");
+                assert!(invoke.get("model_profile").is_none());
 
                 if run_id == "profile-direct" {
                     let patch_source = direct
@@ -3833,8 +3870,8 @@ nefor.artifact.compile_graph(contextual)
                     let outcome = host.apply(run_id, &patch).expect("apply profiled patch");
                     assert!(outcome.ok, "patch failed: {:?}", outcome.error);
                     let patch_emits = drain_canonical(&host).expect("drain profiled patch");
-                    let patch_invoke = tool_invoke(&patch_emits, "fast-provider");
-                    assert_eq!(patch_invoke["args"]["model"], "fast-model");
+                    let patch_invoke = stock_request_for(&patch_emits, "fast-provider");
+                    assert_eq!(patch_invoke["model"], "fast-model");
                 }
 
                 host.end_run(run_id, TeardownReason::Killed)
@@ -3886,10 +3923,10 @@ nefor.artifact.compile_graph(contextual)
                 .expect("start standard-profile run");
             assert!(outcome.ok, "start failed: {:?}", outcome.error);
             let emits = drain_canonical(&host).expect("drain standard-profile invoke");
-            let invoke = tool_invoke(&emits, "standard-provider");
-            assert_eq!(invoke["args"]["model"], "standard-model");
+            let invoke = stock_request_for(&emits, "standard-provider");
+            assert_eq!(invoke["model"], "standard-model");
             assert!(
-                invoke["args"].get("provider_options").is_none(),
+                invoke["provider_options"] == serde_json::json!({}),
                 "profile omission clears root provider options: {invoke:?}"
             );
             host.end_run("profile-clears-options", TeardownReason::Killed)
@@ -3922,16 +3959,11 @@ nefor.artifact.compile_graph(contextual)
                 .start("missing-profile", &modification)
                 .expect("start missing-profile run");
             assert!(outcome.ok, "initial modification still applies");
-            let failure = host
-                .take_run_failed("missing-profile")
-                .expect("take missing-profile failure")
-                .expect("missing profile fails construction");
-            assert!(failure.contains("model profile \"fast\" is absent"));
-            assert!(host
-                .drain_emits()
-                .expect("drain missing-profile failure")
-                .iter()
-                .all(|event| event["kind"] != "tool.invoke"));
+            assert_selection_error(
+                &host,
+                "missing-profile",
+                r#"model profile "fast" is absent from the run model_snapshot"#,
+            );
         }
 
         #[test]

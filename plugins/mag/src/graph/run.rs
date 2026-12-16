@@ -535,7 +535,7 @@ impl<H: WorkHost> Routing<'_, H> {
                 }
             }
         };
-        // External reply metadata belongs to the delivery, not the public arrival or result.
+        // Keep external delivery controls out of the observed result.
         let mut fields = fields;
         let private = if self
             .inventory
@@ -566,6 +566,11 @@ impl<H: WorkHost> Routing<'_, H> {
         };
         if observed_outcome == Observed::Rejected {
             return Ok(());
+        }
+        // The inspector follows a tool firing back to its input arrival.
+        // Publish only its lookup keys, never cancellation or batch context.
+        if let Some(refs) = private.as_ref().and_then(|m| m.get("tool_result_refs")) {
+            source.control_metadata = Some(json!({"tool_result_refs": refs}));
         }
         publish(&mut self.published, &mut self.hooks.events, &source);
         if let Some(metadata) = private {
