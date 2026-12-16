@@ -98,6 +98,8 @@ fn work_host_factory_declarations_match_nodes_json() {
             ("retry-gate".to_owned(), "graph.node.retry_gate"),
             ("model-prompt".to_owned(), "graph.node.model_prompt"),
             ("process-exec".to_owned(), "graph.node.process_exec"),
+            ("provider-round".to_owned(), "mag.provider_round"),
+            ("model-turn".to_owned(), "mag.model_turn"),
         ])
     );
     let registered_count = registered.pairs::<String, mlua::Value>().count();
