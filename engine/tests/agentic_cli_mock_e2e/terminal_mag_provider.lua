@@ -40,8 +40,15 @@ local function respond(request)
   end
   assert(type(prompt) == 'string')
   if prompt == 'Start unfinished witness' then
-    assert(#results == 0)
-    return mock.tool_call('mag-apply', {file = 'unfinished-witness.mag', content = unfinished})
+    if #results > 0 then
+      assert(#results == 1 and results[1].name == 'mag-apply')
+      assert(nefor.json.decode(results[1].content).run_id)
+      return mock.text('unfinished witness submitted')
+    end
+    return mock.tool_calls {{
+      id = 'unfinished-apply', name = 'mag-apply',
+      arguments = {file = 'unfinished-witness.mag', content = unfinished},
+    }}
   end
   local run_id, sibling = prompt:match('^Inspect terminal witness (mag%-run%-%S+) (mag%-run%-%S+)$')
   if run_id then
