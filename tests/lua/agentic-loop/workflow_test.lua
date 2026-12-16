@@ -2661,7 +2661,7 @@ do
             done[body.firing_id] = output
             if output.constructor == "Report" then
               assert_eq(output.value[1], active.packet.occurrence)
-              outcome(active, output.value[2])
+              if not active.resumed then outcome(active, output.value[2]) end
             elseif output.constructor ~= "ToolCalls" then
               assert_eq(output.constructor, "ControlAck")
             end
@@ -2672,7 +2672,17 @@ do
     end
     fire(active.id, active.packet.value)
     pump()
-    return { invocations = invocations, pump = pump, done = done,
+    return { invocations = invocations, pump = pump, done = done, store = store, cid = cid,
+      retire = function()
+        receive({ kind = "graph.node.cancel", run_id = run, node_id = "lead.llm", reason = "retired" })
+        pump()
+      end,
+      -- A later run reopens the same root conversation, as after a session switch and resume.
+      resume = function(id, input)
+        run, active = run .. ":resumed", { resumed = true, packet = { occurrence = input.value.occurrence } }
+        fire(id, input)
+        pump()
+      end,
       feedback = function(result)
         local calls = assert(done[exec.body.id])
         assert_eq(calls.constructor, "ToolCalls")
@@ -2740,6 +2750,46 @@ do
       end
       assert_eq(agentic_loop._internals.state.pending_steer, nil, "canonical receipts settle delivery ledger")
     end
+  end
+
+  -- Retirement while a tool call awaits approval, then a later run on the
+  -- same root conversation: the interrupted turn must not block the next one.
+  do
+    fresh_loop()
+    local exec = begin_bound_turn("original", "retire-active")
+    _test.calls_clear()
+    local t = coupled(exec)
+    t.reply({ text = "", finish_reason = "tool_calls", tool_calls = {{ id = "read-1", name = "read", args = {} }} })
+    assert_eq(t.done[exec.body.id].constructor, "ToolCalls")
+    t.retire()
+    local conversation = t.store:peek(t.cid)
+    local retired = conversation.turns[#conversation.turns]
+    assert_eq(retired.status, "interrupted", "retirement closes the open root turn")
+    local begin = exec.body.packet.value
+    local message = begin.value.messages[1]
+    t.resume("resumed", { constructor = "Begin", value = {
+      occurrence = begin.value.occurrence + 1, turn_id = "resumed-turn", selection = begin.value.selection,
+      messages = { { content = "after retirement", submission_ids = { "resumed" },
+        delivery_id = { present = true, value = "resumed-delivery" },
+        input_cause = message.input_cause, authored_prompt = { present = true, value = "after retirement" } } } } })
+    assert_eq(#t.invocations, 2, "the resumed turn reaches the provider")
+    -- The retired graph never delivered feedback, so read-1 stays unanswered
+    -- before the next user message; providers repair exactly that shape.
+    local messages = t.invocations[2].context.messages
+    assert_eq(messages[#messages].role, "user")
+    assert_eq(messages[#messages].content, "after retirement")
+    local unanswered = {}
+    for _, m in ipairs(messages) do
+      for _, call in ipairs(m.tool_calls or {}) do unanswered[call.id] = true end
+      if m.role == "tool" then unanswered[m.tool_call_id] = nil end
+    end
+    assert_eq(next(unanswered), "read-1")
+    assert_eq(next(unanswered, "read-1"), nil)
+    t.reply({ text = "resumed answer", finish_reason = "stop" })
+    local report = assert(t.done["resumed"])
+    assert_eq(report.constructor, "Report")
+    assert_eq(report.value[2].constructor, "Settled")
+    assert_eq(report.value[2].value.value, "resumed answer")
   end
 end
 
