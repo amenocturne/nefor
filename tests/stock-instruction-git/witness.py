@@ -28,19 +28,17 @@ assert subprocess.check_output([classifier, '--version'], text=True).strip() == 
 prefix = area / 'prefix'
 bin_dir = prefix / 'bin'
 bin_dir.mkdir(parents=True)
-for name in ('nefor', 'nefor-engine', 'nefor-lua-executor'):
+for name in ('nefor', 'nefor-engine', 'nefor-lua-executor', 'nefor-connector'):
     shutil.copy2(bins / name, bin_dir)
 example = prefix / 'share/nefor/examples/nefor-agent'
 shutil.copytree(root / 'examples/nefor-agent', example)
 subprocess.run([root / 'tools/stamp-example-packages.sh', example / 'config/packages.lua', revision], check=True)
-plugins = prefix / 'share/nefor/plugins'
-plugins.mkdir()
 for name in ('mock-plugin', 'mag-plugin', 'basic-tools', 'tool-gate'):
-    shutil.copy2(bins / name, plugins)
-shutil.copy2(bins / 'git-worktree', plugins / 'git-worktree-real')
-shutil.copy2(fixture / 'tap.py', plugins / 'tap.py')
-tap = plugins / 'git-worktree'
-tap.write_text('#!/bin/sh\nexec ' + shlex.join([sys.executable, str(plugins / 'tap.py')]) + '\n')
+    shutil.copy2(bins / name, bin_dir)
+shutil.copy2(bins / 'git-worktree', bin_dir / 'git-worktree-real')
+shutil.copy2(fixture / 'tap.py', bin_dir / 'tap.py')
+tap = bin_dir / 'git-worktree'
+tap.write_text('#!/bin/sh\nexec ' + shlex.join([sys.executable, str(bin_dir / 'tap.py')]) + '\n')
 tap.chmod(0o755)
 sandbox = area / 'no-ip.sb'
 sandbox.write_text('(version 1)\n(allow default)\n(deny network*)\n'
@@ -55,6 +53,11 @@ for folder in ('lua', 'mag'):
     shutil.copytree(root / folder, runtime / folder)
 for folder in (root / 'plugins').glob('*/lua'):
     shutil.copytree(folder, runtime / 'plugins' / folder.parent.name / 'lua')
+mag = Path(subprocess.check_output(['bun', '--no-env-file', 'tools/example-package-fixtures.ts', root],
+                                   cwd=root, text=True).strip())
+mag_revision = subprocess.check_output(['git', '-C', mag, 'rev-parse', 'HEAD'], text=True).strip()
+for folder in ('lib', 'book'):
+    shutil.copytree(mag / folder, packages / 'mag' / f'commit-{mag_revision}' / folder)
 da = packages / 'da/tag-v0%2e3%2e0/bin/da'
 da.parent.mkdir(parents=True)
 shutil.copy2(classifier, da)
@@ -115,8 +118,6 @@ def run(case, cwd, expected_root=None, extra=None, failure=None, live=False):
     stderr = (folder / 'stderr').read_text()
     assert proc.returncode == (1 if failure else 0), (case, raw_out, stderr)
     frames = [json.loads(line) for line in raw_out.splitlines()]
-    result, = [event for event in frames if event.get('type') == 'turn_finished' or
-               (failure and event.get('error', {}).get('message', '').find(failure) >= 0)]
     inbound = lines(trace.with_suffix('.in'))
     outbound = lines(trace.with_suffix('.out'))
     roots = [line for line in inbound if line.get('operation') == 'git_worktree_root']
@@ -131,9 +132,11 @@ def run(case, cwd, expected_root=None, extra=None, failure=None, live=False):
     if case == 'invalid-git-dir':
         assert results[0]['output']['error']['kind'] == 'git-failed', results
     if failure:
-        assert result['status'] == 'error' and failure in result['error']['message'] and failure in stderr, (case, result)
+        # Instruction discovery fails before exec has a session or a turn to report.
+        assert not raw_out and 'nefor: Instruction scope startup failed: ' in stderr and failure in stderr, (case, raw_out, stderr)
         assert not list((data / 'sessions').glob('*.jsonl')), (case, stderr)
     else:
+        result, = [event for event in frames if event.get('type') == 'turn_finished']
         assert result['status'] == 'success', (case, result)
         if live:
             assert result['answer'] == 'Stock managed instruction scope settled', result
