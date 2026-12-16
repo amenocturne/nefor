@@ -2943,9 +2943,10 @@ async fn check_typed_prompt(stdin: &mut ChildStdin, reader: &mut ProcessReader) 
             }
             Some("mag.arrival") if body["from"] == "model" => {
                 assert_eq!(requests, 1);
+                assert_eq!(body["wire"], "nefor.llm.TurnOutput");
                 assert_eq!(
                     body["value"]["value"],
-                    json!({"constructor":"Ok", "value":"reviewed"})
+                    json!({"constructor":"Finished", "value":{"constructor":"Ok", "value":"reviewed"}})
                 );
                 return;
             }

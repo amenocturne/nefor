@@ -345,6 +345,57 @@ fn assert_pairing(messages: &[Value]) {
     assert_eq!(calls, paired, "incomplete tool pairing");
 }
 
+fn assert_worker_tool_batches(case: &str, events: &[Value]) {
+    use serde_json::json;
+
+    const TURN: &str = "nefor.llm.TurnOutput";
+    const CALLS: &str = "nefor.tools.ToolCalls";
+    let direct = matches!(case, "structured" | "dynamic");
+    let mut batches = Vec::new();
+    for event in events {
+        let body = &event["body"];
+        if body["kind"] != "mag.arrival" || body["from"] != "worker.llm" {
+            continue;
+        }
+        if direct && body["wire"] == "nefor.agent.Result" {
+            continue;
+        }
+        let wire = if direct { CALLS } else { TURN };
+        assert_eq!(body["wire"], wire, "{case}");
+        assert_eq!(body["value"]["kind"], wire, "{case}");
+        let ty = &body["semantic_type"];
+        assert_eq!(ty["name"], wire, "{case}");
+        let output = &body["value"]["value"];
+        if direct {
+            batches.push(output);
+        } else {
+            assert_eq!(ty["kind"], "adt", "{case}");
+            if output["constructor"] != "ToolCalls" {
+                continue;
+            }
+            let variant = ty["constructors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["name"] == "ToolCalls")
+                .expect("TurnOutput.ToolCalls");
+            assert_eq!(variant["payload"]["name"], CALLS, "{case}");
+            batches.push(&output["value"]);
+        }
+    }
+
+    let empty = json!({"calls": []});
+    let sibling = json!({"calls": [{"id": "sibling", "name": "echo", "args": {}}]});
+    let expected = match case {
+        "missing" => vec![],
+        "hard" | "partial" => vec![&empty],
+        "soft" | "disabled" | "unsupported" | "cancel" => vec![&empty, &sibling],
+        "structured" | "dynamic" => vec![&empty, &sibling, &empty],
+        _ => unreachable!(),
+    };
+    assert_eq!(batches, expected, "{case}: ordered worker ToolCalls");
+}
+
 #[test]
 fn production_compaction_process() {
     for case in [
@@ -391,19 +442,7 @@ fn production_compaction_process() {
         }
         assert_barriers(&result);
         let events = result["events"].as_array().unwrap();
-        if !["hard", "missing"].contains(&case) {
-            assert!(
-                events.iter().any(|event| {
-                    event["body"]["kind"] == "mag.arrival"
-                        && event["body"]["wire"] == "nefor.tools.ToolCalls"
-                        && event["body"]["semantic_type"]["name"] == "nefor.tools.ToolCalls"
-                        && event["body"]["value"]["value"]["calls"]
-                            .as_array()
-                            .is_some_and(Vec::is_empty)
-                }),
-                "{case}: expected a self-only nefor.tools.ToolCalls arrival with calls: [], not {{}}"
-            );
-        }
+        assert_worker_tool_batches(case, events);
         for event in events {
             let body = &event["body"];
             if body["kind"] == "conversation.compaction.prepared"
