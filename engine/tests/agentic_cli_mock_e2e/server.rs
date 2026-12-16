@@ -121,7 +121,7 @@ fn server_eof_is_not_shutdown_and_signals_persist_end() {
     if deadline::supervise() {
         return;
     }
-    for (signal, code) in [("-INT", 130), ("-TERM", 143)] {
+    for (signal, code) in [("-INT", 130), ("-TERM", 143), ("-HUP", 129)] {
         let dir = isolated_example("server-signal-");
         let mut child = start(&dir, &["exec", "--json", "hello"]);
         drop(child.stdin.take());

@@ -16,6 +16,7 @@ use tokio::{
     net::UnixListener,
     process::{Child, Command},
     signal::unix::{signal, SignalKind},
+    sync::mpsc,
 };
 
 const SESSION_REQUEST_ENV: &str = "NEFOR_PRIVATE_SESSION_REQUEST_ID";
@@ -43,6 +44,39 @@ impl LaunchArgs<'_> {
     }
 }
 
+/// Stop requests from signals, as the exit code each one asks for.
+pub(crate) struct Stops(mpsc::UnboundedReceiver<u8>);
+impl Stops {
+    fn from_signals() -> io::Result<Self> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        // A closed terminal sends SIGHUP; without handling it the engine,
+        // in its own process group, would outlive nefor.
+        for (kind, code) in [
+            (SignalKind::interrupt(), 130),
+            (SignalKind::terminate(), 143),
+            (SignalKind::hangup(), 129),
+        ] {
+            let mut stream = signal(kind)?;
+            let tx = tx.clone();
+            tokio::task::spawn_local(async move {
+                while stream.recv().await.is_some() && tx.send(code).is_ok() {}
+            });
+        }
+        Ok(Self(rx))
+    }
+    #[cfg(test)]
+    pub(crate) fn manual() -> (mpsc::UnboundedSender<u8>, Self) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (tx, Self(rx))
+    }
+    pub(crate) async fn recv(&mut self) -> u8 {
+        match self.0.recv().await {
+            Some(code) => code,
+            None => std::future::pending().await,
+        }
+    }
+}
+
 pub(crate) fn supervise(
     artifacts: MatchedArtifacts<'_>,
     frontend: &Frontend,
@@ -59,8 +93,25 @@ pub(crate) fn supervise(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let (status, startup_offset, code) = tokio::task::LocalSet::new()
-        .block_on(&runtime, run(&artifacts, frontend, &args, &destination))?;
+    let input = match frontend {
+        Frontend::Exec(opts) => {
+            // Listen before any engine starts, so a socket that cannot be
+            // bound is a usage error with nothing to stop.
+            let _entered = runtime.enter();
+            match exec::Input::new(opts) {
+                Ok(input) => Some(input),
+                Err(err) => {
+                    eprintln!("nefor: {err:#}");
+                    return Ok(ExitCode::from(2));
+                }
+            }
+        }
+        _ => None,
+    };
+    let (status, startup_offset, code) = tokio::task::LocalSet::new().block_on(
+        &runtime,
+        run(&artifacts, frontend, input, &args, &destination),
+    )?;
     if let (false, LogDestination::File(path)) = (status.success(), &destination) {
         eprintln!("nefor: engine exited with {status}; see {destination} for details");
         if let Some(offset) = startup_offset {
@@ -257,11 +308,12 @@ type Outcome = (ExitStatus, Option<u64>, Option<u8>);
 async fn run(
     artifacts: &MatchedArtifacts<'_>,
     frontend: &Frontend,
+    input: Option<exec::Input>,
     args: &LaunchArgs<'_>,
     destination: &LogDestination,
 ) -> Result<Outcome> {
     let mut screen = None;
-    let result = run_engines(artifacts, frontend, args, destination, &mut screen).await;
+    let result = run_engines(artifacts, frontend, input, args, destination, &mut screen).await;
     if let Some(screen) = screen {
         let closed = screen.close().await;
         if result.as_ref().is_ok_and(|(status, ..)| status.success()) {
@@ -273,12 +325,12 @@ async fn run(
 async fn run_engines(
     artifacts: &MatchedArtifacts<'_>,
     frontend: &Frontend,
+    mut input: Option<exec::Input>,
     args: &LaunchArgs<'_>,
     destination: &LogDestination,
     screen: &mut Option<Screen>,
 ) -> Result<Outcome> {
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
+    let mut stops = Stops::from_signals()?;
     let mut next: Option<Session> = None;
     loop {
         let (_directory, path) = socket_directory(&env::temp_dir(), Path::new("/tmp"))?;
@@ -303,9 +355,8 @@ async fn run_engines(
 
         command.stdin(Stdio::null());
         let mut engine = command.spawn().context("launching private engine")?;
-        if let Frontend::Exec(opts) = frontend {
-            let (status, code) =
-                exec::run(&listener, opts, &mut interrupt, &mut terminate, &mut engine).await?;
+        if let (Frontend::Exec(opts), Some(input)) = (frontend, input.take()) {
+            let (status, code) = exec::run(&listener, opts, input, &mut stops, &mut engine).await?;
             return Ok((status, None, Some(code)));
         }
         let mut stopping = false;
@@ -327,13 +378,13 @@ async fn run_engines(
                         done = true;
                     }
                     status = engine.wait() => break status?,
-                    _ = terminate.recv(), if !stopping => {
-                        terminate_engine(&engine)?;
-                        stopping = true;
-                    }
-                    _ = interrupt.recv(), if !stopping => {
-                        terminate_engine(&engine)?;
-                        stopping = true;
+                    _ = stops.recv() => {
+                        if stopping {
+                            kill_engine_group(&engine)?;
+                        } else {
+                            terminate_engine(&engine)?;
+                            stopping = true;
+                        }
                     }
                 }
             }
@@ -353,13 +404,32 @@ async fn run_engines(
 }
 
 pub(super) fn terminate_engine(engine: &Child) -> io::Result<()> {
-    if let Some(pid) = engine.id() {
-        // SAFETY: an unreaped child's positive PID cannot have been reused.
-        if unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } == -1 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
-                return Err(error);
-            }
+    signal_engine(engine, libc::SIGTERM)
+}
+
+/// Ends the engine and the rest of its process group without a flush: the
+/// answer to a second stop request after the graceful one did not finish.
+pub(super) fn kill_engine_group(engine: &Child) -> io::Result<()> {
+    match engine.id() {
+        // The engine leads its own process group.
+        Some(pid) => signal_pid(-(pid as libc::pid_t), libc::SIGKILL),
+        None => Ok(()),
+    }
+}
+
+fn signal_engine(engine: &Child, signal: libc::c_int) -> io::Result<()> {
+    match engine.id() {
+        Some(pid) => signal_pid(pid as libc::pid_t, signal),
+        None => Ok(()),
+    }
+}
+
+fn signal_pid(pid: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
+    // SAFETY: an unreaped child's PID, or the group it leads, cannot have been reused.
+    if unsafe { libc::kill(pid, signal) } == -1 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(error);
         }
     }
     Ok(())

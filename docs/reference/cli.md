@@ -75,7 +75,9 @@ produces a diagnostic. EOF stops input, not the server.
 
 `--control-socket PATH` selects a local Unix socket instead of stdin. One
 client can attach and send the same controls. It receives the config's current
-projection first, then live events in order.
+projection first, then live events in order. `nefor` binds the socket before
+starting the engine; if it cannot, for example because a file is left at
+`PATH`, it exits with status 2.
 
 ## Exit status
 
@@ -87,8 +89,10 @@ projection first, then live events in order.
   the process.
 - **2:** usage or startup configuration error. `--one-shot` requires a nonblank
   positional prompt.
-- **130**, **143:** exec interrupted by SIGINT or terminated by SIGTERM,
-  respectively, after flushing the session.
+- **130**, **143**, **129:** exec interrupted by SIGINT, terminated by SIGTERM
+  or hung up by SIGHUP, respectively, after flushing the session. A second
+  signal while that flush is still running kills the engine and its process
+  group without waiting, and exits with that signal's status.
 
 ## Directory resolution
 

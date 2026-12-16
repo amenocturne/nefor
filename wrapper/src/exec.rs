@@ -1,5 +1,6 @@
 //! Headless half of the private channel. Only the config projects session state.
 use crate::args::Exec;
+use crate::supervisor::{kill_engine_group, terminate_engine, Stops};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -13,7 +14,6 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     net::{UnixListener, UnixStream},
     process::Child,
-    signal::unix::Signal,
     sync::mpsc,
 };
 
@@ -40,7 +40,7 @@ async fn send(stream: &mut UnixStream, value: Value) -> Result<()> {
     stream.write_all(&bytes).await?;
     Ok(())
 }
-struct Socket {
+pub(crate) struct Socket {
     path: PathBuf,
     listener: UnixListener,
 }
@@ -49,7 +49,7 @@ impl Drop for Socket {
         let _ = std::fs::remove_file(&self.path);
     }
 }
-enum Input {
+pub(crate) enum Input {
     Stdin(mpsc::UnboundedReceiver<String>),
     Listening(Socket),
     Attached(Socket, Lines<BufReader<UnixStream>>),
@@ -60,10 +60,11 @@ enum Action {
     Line(String),
 }
 impl Input {
-    fn new(opts: &Exec) -> Result<Self> {
+    pub(crate) fn new(opts: &Exec) -> Result<Self> {
         if let Some(path) = &opts.control_socket {
             return Ok(Self::Listening(Socket {
-                listener: UnixListener::bind(path)?,
+                listener: UnixListener::bind(path)
+                    .with_context(|| format!("control socket {}", path.display()))?,
                 path: path.clone(),
             }));
         }
@@ -159,23 +160,30 @@ fn output(opts: &Exec, line: &str, event: &Value) -> Result<()> {
     Ok(())
 }
 
+/// The answer to a stop request once the graceful shutdown already asked for
+/// is not finishing: end the engine's whole process group without a flush.
+async fn killed(engine: &mut Child, code: u8) -> Result<(ExitStatus, u8)> {
+    kill_engine_group(engine)?;
+    Ok((engine.wait().await?, code))
+}
+
 pub(crate) async fn run(
     listener: &UnixListener,
     opts: &Exec,
-    interrupt: &mut Signal,
-    terminate: &mut Signal,
+    mut input: Input,
+    stops: &mut Stops,
     engine: &mut Child,
 ) -> Result<(ExitStatus, u8)> {
-    let mut input = Input::new(opts)?;
     let (stream, _) = tokio::select! {
         biased;
         socket = listener.accept() => socket?,
-        code = async { tokio::select! {
-            _ = interrupt.recv() => 130,
-            _ = terminate.recv() => 143,
-        }} => {
-            crate::supervisor::terminate_engine(engine)?;
-            return Ok((engine.wait().await?, code));
+        code = stops.recv() => {
+            terminate_engine(engine)?;
+            return tokio::select! {
+                biased;
+                status = engine.wait() => Ok((status?, code)),
+                code = stops.recv() => killed(engine, code).await,
+            };
         }
         status = engine.wait() => {
             let status = status?;
@@ -203,8 +211,12 @@ pub(crate) async fn run(
         }
         let incoming = tokio::select! {
             biased;
-            _ = interrupt.recv(), if open => Incoming::Signal(130),
-            _ = terminate.recv(), if open => Incoming::Signal(143),
+            code = stops.recv() => {
+                if !open {
+                    return killed(engine, code).await;
+                }
+                Incoming::Signal(code)
+            }
             frame = lines.next_line() => Incoming::Frame(frame?),
             action = input.next(), if live && !projecting => Incoming::Control(action?),
         };
@@ -286,7 +298,11 @@ pub(crate) async fn run(
         send(writer, json!({"type":"shutdown"})).await?;
     }
     drop(lines);
-    let status = engine.wait().await?;
+    let status = tokio::select! {
+        biased;
+        status = engine.wait() => status?,
+        code = stops.recv() => return killed(engine, code).await,
+    };
     let code = match phase {
         Phase::Confirmed(code) if status.success() && !output_failed => code,
         Phase::Confirmed(_) if status.success() => 1,
@@ -297,4 +313,105 @@ pub(crate) async fn run(
         }
     };
     Ok((status, code))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{os::unix::process::ExitStatusExt, path::Path, time::Duration};
+
+    /// A stand-in engine that never exits on its own and keeps a child in
+    /// its process group, as the engine keeps the Lua executor.
+    fn engine(dir: &Path) -> Child {
+        tokio::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 60 & echo $! > \"$1\"; wait")
+            .arg("engine")
+            .arg(dir.join("child"))
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    }
+
+    fn alive(pid: libc::pid_t) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// Plays the config: ready, then the shutdown it is asked for, then
+    /// `after_shutdown`.
+    async fn stop_twice(after_shutdown: &'static str) -> (ExitStatus, u8, libc::pid_t) {
+        let dir = tempfile::tempdir().unwrap();
+        let channel = dir.path().join("channel");
+        let listener = UnixListener::bind(&channel).unwrap();
+        let opts = Exec {
+            json: false,
+            output_last_message: None,
+            control_socket: Some(dir.path().join("control")),
+            one_shot: false,
+            prompt: None,
+        };
+        let input = Input::new(&opts).unwrap();
+        let mut engine = engine(dir.path());
+        let (stop, mut stops) = Stops::manual();
+        let config = async {
+            let mut stream = UnixStream::connect(&channel).await.unwrap();
+            stream.write_all(b"{\"type\":\"ready\"}\n").await.unwrap();
+            stop.send(130).unwrap();
+            let mut lines = BufReader::new(stream).lines();
+            let shutdown = lines.next_line().await.unwrap().unwrap();
+            assert_eq!(shutdown, r#"{"type":"shutdown"}"#);
+            let open = if after_shutdown == "flush and close" {
+                let writer = lines.get_mut().get_mut();
+                writer.write_all(b"{\"type\":\"flushed\"}\n").await.unwrap();
+                let receipt = lines.next_line().await.unwrap().unwrap();
+                assert_eq!(receipt, r#"{"type":"flush_received"}"#);
+                None
+            } else {
+                Some(lines)
+            };
+            // Let nefor settle into waiting before the second request.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            stop.send(143).unwrap();
+            open
+        };
+        let (result, _open) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                run(&listener, &opts, input, &mut stops, &mut engine),
+                config
+            )
+        })
+        .await
+        .expect("a second stop request must end nefor");
+        let (status, code) = result.unwrap();
+        let child = std::fs::read_to_string(dir.path().join("child")).unwrap();
+        (status, code, child.trim().parse().unwrap())
+    }
+
+    async fn assert_group_killed(child: libc::pid_t) {
+        for _ in 0..100 {
+            if !alive(child) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the engine's process group outlived nefor");
+    }
+
+    #[tokio::test]
+    async fn second_stop_kills_an_engine_that_never_flushes() {
+        let (status, code, child) = stop_twice("never flush").await;
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        assert_eq!(code, 143);
+        assert_group_killed(child).await;
+    }
+
+    #[tokio::test]
+    async fn second_stop_kills_an_engine_that_closed_the_channel_but_never_exits() {
+        let (status, code, child) = stop_twice("flush and close").await;
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        assert_eq!(code, 143);
+        assert_group_killed(child).await;
+    }
 }
