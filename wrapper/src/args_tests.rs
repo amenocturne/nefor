@@ -138,3 +138,47 @@ fn help_and_version_return_without_a_launch() {
         assert_eq!(attempt(args).unwrap_err().exit_code(), 0);
     }
 }
+
+#[test]
+fn launch_flags_with_values_are_the_ones_the_example_parses() {
+    let mut sent = std::collections::BTreeSet::new();
+    for args in [
+        &[
+            "-m",
+            "p/m",
+            "--effort",
+            "low",
+            "--permission-mode",
+            "auto",
+            "hi",
+        ][..],
+        &["resume", "id"],
+        &["exec", "resume", "id"],
+    ] {
+        let argv = launch(args).argv;
+        for pair in argv.windows(2) {
+            let [flag, value] = pair else { unreachable!() };
+            if flag.to_str().unwrap().starts_with("--")
+                && !value.to_str().unwrap().starts_with("--")
+            {
+                sent.insert(flag.to_str().unwrap().to_owned());
+            }
+        }
+    }
+    let lua = mlua::Lua::new();
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../examples/nefor-agent/runtime/launch-arguments.lua"
+    );
+    let launch: mlua::Table = lua
+        .load(std::fs::read_to_string(path).unwrap())
+        .eval()
+        .unwrap();
+    let parsed = launch
+        .get::<mlua::Table>("value_flags")
+        .unwrap()
+        .pairs::<String, mlua::Value>()
+        .map(|pair| pair.unwrap().0)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(sent, parsed);
+}

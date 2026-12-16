@@ -1603,6 +1603,7 @@ dependencies = [
  "anyhow",
  "clap",
  "libc",
+ "mlua",
  "nefor-plugin-sdk",
  "nefor-tui",
  "serde",
