@@ -75,6 +75,9 @@ return function(node, fire)
   if input.constructor ~= "Right" or not calls then return nil, "no outstanding tool batch" end
   local round = input.value
   local results = round.feedback.results
+  if type(results) ~= "table" then
+    return nil, "Expected the tool executor's result batch to continue the provider turn"
+  end
   if not json.is_array(results) or not model.list(results) then
     return nil, "Tool result batch must be an ordered array"
   end

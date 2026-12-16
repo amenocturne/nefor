@@ -150,7 +150,7 @@ function M.stop(node, reason, interrupted)
         provider = turn.selection.provider })
     end
     events.close(turn, reason)
-    local detail = { reason = reason }
+    local detail = { reason = reason, error = turn.feedback_error }
     if turn.measurement then
       detail.completion = { latest_response_usage = turn.measurement, provider = turn.selection.provider }
     end
@@ -158,7 +158,7 @@ function M.stop(node, reason, interrupted)
       turn.recorder:interrupt_message(turn.message, detail)
       turn.message = nil
     end
-    -- A failed batch still needs one terminal fact per open exchange.
+    -- Close remaining calls before a reusable conversation continues.
     for _, call in ipairs(turn.calls or {}) do
       turn.recorder:message({ role = "tool", tool_call_id = call.id, name = call.name,
         error = "Tool result unavailable: " .. reason }, nil, "continuation")
@@ -285,7 +285,9 @@ function M.receiver(publish, actor)
     if not kind or (not rejection and event.kind ~= kind) then return end
     turn.pending[event.event_id] = nil
     if rejection then
-      M.stop(node, "conversation fact rejected: " .. rejection)
+      local reason = "conversation fact rejected: " .. rejection
+      if turn.feedback_error then turn.feedback_error = turn.feedback_error .. "; " .. reason end
+      M.stop(node, reason)
     elseif event.event_id == turn.input_end then
       turn.watermark = event.sequence
     end

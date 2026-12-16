@@ -31,6 +31,11 @@ fn malformed_feedback_cannot_start_another_request() {
 }
 
 #[test]
+fn malformed_stock_feedback_fails_without_settling_self_calls_or_releasing_prompts() {
+    check("stock_bad_feedback");
+}
+
+#[test]
 fn duplicate_firing_and_terminal_do_not_repeat_writes_or_results() {
     check("duplicate");
 }

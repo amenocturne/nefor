@@ -60,6 +60,10 @@ function M.new(publish, deps)
   end
 
   function actor.finished(node, fire, result, turn)
+    if turn.feedback_error then
+      return publish { kind = "graph.node.done", run_id = fire.run_id, node_id = fire.node_id,
+        firing_id = fire.firing_id, error = turn.feedback_error }
+    end
     -- Only a requested stop cancels the firing. A provider interruption
     -- still interrupts the recorded turn, but settles the graph with Error.
     local cancellation = not turn.provider_interrupted and turn.interruption
@@ -133,7 +137,11 @@ function M.new(publish, deps)
 
   function actor.interrupt(node, body)
     if body.reason == "retired" then
-      if node.turn and node.turn.phase ~= "closing" then model.stop(node, body.reason, true) end
+      if node.turn and node.turn.phase ~= "closing" then
+        -- A retired graph cannot deliver feedback. Detached actions may still succeed.
+        node.turn.calls = nil
+        model.stop(node, body.reason, true)
+      end
       return
     end
     interrupt(node, body.reason or "interrupted")
@@ -152,7 +160,12 @@ function M.new(publish, deps)
     end
     turn.fire = fire
     local messages, err = tools.prepare(node, fire)
-    if not messages then return model.stop(node, err) end
+    if not messages then
+      -- Invalid graph feedback fails the firing, not the provider. No part
+      -- of the batch belongs in the conversation, including synthetic errors.
+      turn.calls, turn.feedback_error = nil, err
+      return model.stop(node, err)
+    end
     local origin = fire.metadata and fire.metadata[1]
     local control = origin and origin.control_metadata
     local reason = turn.stopping or (control and control.interruption)

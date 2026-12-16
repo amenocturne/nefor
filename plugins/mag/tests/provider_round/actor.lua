@@ -193,7 +193,7 @@ local function stock()
 end
 
 local absent = { present = false, value = "" }
-local function prompt(id, occurrence, control)
+local function prompt(id, occurrence, control, thresholds)
   local input = control or { constructor = "Left", value = id }
   if occurrence then
     input = { constructor = "Begin", value = { occurrence = occurrence, turn_id = id,
@@ -203,9 +203,9 @@ local function prompt(id, occurrence, control)
   end
   receive { kind = "mag.model_turn", run_id = "run", node_id = "model", firing_id = id,
     context = { conversation_id = "root", scope = "run-scope" }, input = input,
-    params = { system = "", tools = {}, tool_approval_policy = { constructor = "Default" },
+    params = { system = "", tools = thresholds and { "echo" } or {}, tool_approval_policy = { constructor = "Default" },
       live_report = occurrence ~= nil, provider = "mock", model = "test", model_profile = absent,
-      reasoning_effort = absent, provider_options = {}, compaction_policy = { constructor = "Disabled" } } }
+      reasoning_effort = absent, provider_options = {}, compaction_policy = thresholds or { constructor = "Disabled" } } }
 end
 
 local function terminal(id, occurrence, constructor)
@@ -224,6 +224,41 @@ local function observe(request, event)
   event.conversation_id, event.provider = request.conversation_id, request.provider
   event.request_id = request.request_id
   receive(provider.event(event))
+end
+
+function cases.stock_bad_feedback()
+  local thresholds = { constructor = "Thresholds", value = { soft_percent = 60, step_percent = 10, hard_percent = 90 } }
+  for _, mixed in ipairs({ false, true }) do
+    stock()
+    published, cursor = {}, 0
+    prompt("A", 41, nil, thresholds)
+    receipts()
+    local prepare = only(conversation.compaction_prepare_request.kind)
+    receive(conversation.compaction_prepared { request_id = prepare.request_id, provider = prepare.provider,
+      outcome = { kind = "Ready", regular_window = 10000 } })
+    local read = only(conversation.context_request.kind)
+    receive(conversation.context_snapshot { request_id = read.request_id, conversation_id = read.conversation_id,
+      found = true, context = { watermark = read.min_watermark, history_length = 1, policy_state = {} } })
+    local calls = { { id = "self", name = "self_compact", args = {} } }
+    if mixed then calls[2] = { id = "external", name = "echo", args = {} } end
+    complete(only(provider.invoke_requested.kind), { finish_reason = "tool_calls", tool_calls = calls })
+    receipts()
+    local siblings = terminal("A", nil, "ToolCalls").calls
+    assert(#siblings == (mixed and 1 or 0))
+    published, cursor = {}, 0
+    prompt("B", 42, nil, thresholds)
+    prompt("C", 43, nil, thresholds)
+    local wrong = nefor.json.mark_array({ { id = "wrong", name = "echo", output = "unexpected" } })
+    prompt("feedback", nil, { constructor = "Right", value = { feedback = { results = wrong }, following = {} } })
+    assert(#published == 1 and published[1].fact.kind == "turn_failed")
+    receipts(mixed and "turn_failed" or nil)
+    receive { kind = "graph.node.cancel", run_id = "run", node_id = "model", reason = "retired" }
+    receipts()
+    local done = only("graph.node.done")
+    assert(#published == 2 and done.firing_id == "feedback" and not done.output)
+    assert(done.error:find(mixed and "does not match" or "more results", 1, true))
+    if mixed then assert(done.error:find("conversation fact rejected: invalid_message", 1, true)) end
+  end
 end
 
 function cases.stock_interruption()

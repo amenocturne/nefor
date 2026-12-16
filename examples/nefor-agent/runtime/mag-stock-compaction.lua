@@ -301,6 +301,11 @@ function M.new(publish, _deps)
   local function cancel(node, close)
     local round = active[node.id]
     if not round then return close() end
+    -- Rejected sibling feedback invalidates the whole batch before any self call runs.
+    if round.turn.feedback_error then
+      active[node.id] = nil
+      return close()
+    end
     local function finish(receipt, err)
       active[node.id] = nil
       settle(round, receipt, err)
