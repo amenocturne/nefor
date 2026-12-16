@@ -251,7 +251,7 @@ async fn bad_config_prevents_composition() {
 }
 
 #[tokio::test]
-async fn unknown_provider_is_an_init_failure_not_a_usage_error() {
+async fn unknown_provider_stops_startup_with_exit_2() {
     let cli = ["exec", "--one-shot", "fixture prompt"];
     for args in [&[][..], &cli[..]] {
         let output = run_example("unknown-provider", args).await;
