@@ -14,7 +14,9 @@ require("libs.generic-provider").declare()
 require("libs.generic-tool").declare()
 
 local service = require("libs.conversation-manager.service").new()
-actor.spawn(require("libs.conversation-manager.runtime").build { service = service })
+local private = require("runtime.private-results").new()
+local settlements = private.settlement { item_limit = require("libs.model-context-policy").item_limit }
+actor.spawn(require("libs.conversation-manager.runtime").build { service = service, settlement_ingress = settlements })
 actor.spawn(require("libs.compositors.provider").spawn_spec("gpt",
   { BIN .. "/mock-plugin", "--script", DIR .. "/provider.lua", "--lua-root", ROOT .. "/lua" },
   { selected_provider = function() return "gpt" end, translator = require("openai-provider").translator,
@@ -37,20 +39,14 @@ local function kill()
   end
 end
 
-local mag = actor.identity_spec("mag", { BIN .. "/mag-plugin", "--nodes", ROOT .. "/examples/nefor-agent/runtime/mag-nodes.json", "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate", "--file-tool-source", "basic-tools" })
-local mag_delivery, delayed_approvals = mag.to_plugin, {}
+local mag = require("runtime.mag-transport")({
+  BIN .. "/mag-plugin", "--nodes", ROOT .. "/examples/nefor-agent/runtime/mag-nodes.json",
+  "--lua-root", ROOT .. "/lua", "--tool-gate", "tool-gate", "--file-tool-source", "basic-tools",
+}, {
+  settlement_ingress = settlements, private_tool_transport = private.file_reply { source = "basic-tools" },
+})
+local delayed_approvals = {}
 local canceled, detached = false, false
-mag.to_plugin = function(envs)
-  for _, env in ipairs(envs) do
-    -- Approval was already processed in the gate. Exercise the schedule where
-    -- a separate approval notification does not reach the node before cancel.
-    if (CASE == "approval-first" or CASE == "interrupt-first") and not canceled and env.body.kind == "tool.file_allowed" then
-      delayed_approvals[#delayed_approvals + 1] = env
-    else
-      mag_delivery { env }
-    end
-  end
-end
 actor.spawn(mag)
 local actions = require("libs.actions.actor").new { name = "actions", on_loss = function() end }
 actor.spawn(actions)
@@ -65,6 +61,13 @@ local basic = assert(require("libs.compositors.tools").basic_actor_spec {
 local operations = {}
 local deliver = nefor.engine.deliver
 nefor.engine.deliver = function(peer, payload)
+  -- Hold the real verdict after MAG's log cursor advances, so both late
+  -- deliveries reach the process without replaying a log position.
+  if peer == 'mag' and (CASE == 'approval-first' or CASE == 'interrupt-first') and not canceled
+      and nefor.json.decode(payload).body.kind == 'tool.file_allowed' then
+    delayed_approvals[#delayed_approvals + 1] = payload
+    return
+  end
   if peer == 'basic-tools' then
     local line = nefor.json.decode(payload)
     operations[line.id] = line.operation
@@ -97,6 +100,7 @@ basic.from_plugin_lines = function(lines)
     end
   end
 end
+local advertised = basic.source
 if CASE == "alternate-owner" then
   local tool = require("libs.tool")
   local definitions = require("libs.basic-tools").tools {
@@ -109,9 +113,13 @@ if CASE == "alternate-owner" then
     end,
   }
   basic.source.advertise = function() end
-  actor.spawn(tool.actor { source = tool.source { name = "alternate-files", tools = definitions }, gate = "tool-gate" })
+  advertised = tool.source { name = "alternate-files", tools = definitions }
+  actor.spawn(tool.actor { source = advertised, gate = "tool-gate" })
 end
 actor.spawn(basic)
+actor.spawn(require("runtime.mag-stock-turn")(mag.stock_node_actor, {
+  catalog = require("runtime.mag-catalog")({ advertised }), settlement_ingress = settlements,
+}))
 
 local popup, ready, registered, started, killed, drained = nil, false, false, false, false, false
 local mixed_first, mixed_sibling, sibling_settled
@@ -222,7 +230,10 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
       killed = true
       if CASE ~= "cancel-first" then
         canceled = true
-        for _, verdict in ipairs(delayed_approvals) do mag_delivery { verdict, verdict } end
+        for _, verdict in ipairs(delayed_approvals) do
+          nefor.engine.deliver("mag", verdict)
+          nefor.engine.deliver("mag", verdict)
+        end
         delayed_approvals = {}
         approve()
         emit { kind = "tool-gate.set_mode", mode = "safe" }
