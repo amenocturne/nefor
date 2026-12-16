@@ -2007,6 +2007,7 @@ async fn check_isolated_feedback(stdin: &mut ChildStdin, reader: &mut ProcessRea
     use std::collections::{BTreeMap, BTreeSet};
 
     let object = |v: Value| v.as_object().unwrap().clone();
+    let mut owners = BTreeMap::new();
     let mut started = BTreeSet::new();
     let mut continued = BTreeSet::new();
     let mut invocations = BTreeMap::new();
@@ -2015,8 +2016,15 @@ async fn check_isolated_feedback(stdin: &mut ChildStdin, reader: &mut ProcessRea
         let outgoing = read_outgoing(reader, "two-model feedback event").await;
         let body = event_body(&outgoing).unwrap();
         match body_kind(body).unwrap() {
+            "conversation.fact.append" if body["fact"]["kind"] == "turn_started" => {
+                let fact = &body["fact"];
+                assert_eq!(fact["run_id"], "standalone-model");
+                let conversation = fact["conversation_id"].as_str().unwrap().to_owned();
+                let actor = fact["actor_id"].as_str().unwrap().to_owned();
+                assert!(owners.insert(conversation, actor).is_none());
+            }
             "conversation.provider.invoke.request" => {
-                let actor = body["invocation"]["actor_id"].as_str().unwrap();
+                let actor = owners[body["conversation_id"].as_str().unwrap()].as_str();
                 let request = body["request_id"].as_str().unwrap();
                 let label = match actor {
                     "model" => "A",
@@ -2568,6 +2576,7 @@ async fn check_authored_model(case: ModelCase) {
     }
 
     let mut requests = 0;
+    let mut model_conversation = None;
     let mut accepted_prompts = 0;
     let mut recorded = Vec::new();
     let mut users = std::collections::BTreeSet::new();
@@ -2625,6 +2634,14 @@ async fn check_authored_model(case: ModelCase) {
         }
         match body_kind(body).unwrap() {
             "mag.firing" if body["id"] == "model" && requests < 2 => accepted_prompts += 1,
+            "conversation.fact.append"
+                if !prompt_only && body["fact"]["kind"] == "turn_started" =>
+            {
+                let fact = &body["fact"];
+                assert_eq!(fact["run_id"], "standalone-model");
+                assert_eq!(fact["actor_id"], "model");
+                model_conversation = Some(fact["conversation_id"].as_str().unwrap().to_owned());
+            }
             "conversation.fact.append"
                 if matches!(
                     body["fact"]["kind"].as_str(),
@@ -2698,7 +2715,10 @@ async fn check_authored_model(case: ModelCase) {
                     assert_eq!(body["model"], "opus");
                     assert!(body.get("tools").is_none());
                 } else {
-                    assert_eq!(body["invocation"]["actor_id"], "model");
+                    assert_eq!(
+                        body["conversation_id"],
+                        model_conversation.as_ref().unwrap().as_str()
+                    );
                 }
                 let mut deliver = |mut event: Map<String, Value>| {
                     if let Some(receive) = &actor {

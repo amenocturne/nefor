@@ -122,12 +122,12 @@ impl ProcessReader {
             .firings
             .iter()
             .rev()
-            .find(|fire| fire["run_id"] == input["run_id"] && fire["node_id"] == input["actor_id"])
+            .find(|fire| fire["run_id"] == input["run_id"] && fire["id"] == input["actor_id"])
             .expect("provider input belongs to a model firing");
         let request = ProviderRequest {
             body,
             run_id: fire["run_id"].as_str().unwrap().to_owned(),
-            actor_id: fire["node_id"].as_str().unwrap().to_owned(),
+            actor_id: fire["id"].as_str().unwrap().to_owned(),
         };
         let (selected, pending) =
             std::mem::take(&mut self.facts)
@@ -250,12 +250,7 @@ async fn read_outgoing(reader: &mut ProcessReader, expecting: &str) -> PluginOut
             if let Body::Event(body) = &outgoing.body {
                 if body.get("kind").and_then(Value::as_str) == Some("conversation.fact.append") {
                     reader.facts.push(body["fact"].clone());
-                } else if body.get("kind").and_then(Value::as_str) == Some("mag.model_turn")
-                    && !matches!(
-                        body["input"]["constructor"].as_str(),
-                        Some("Options" | "Steer" | "StopTurn" | "Cancel")
-                    )
-                {
+                } else if body.get("kind").and_then(Value::as_str) == Some("mag.firing") {
                     reader.firings.push(body.clone());
                 }
             }
