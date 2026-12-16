@@ -58,9 +58,9 @@ impl Stops {
         ] {
             let mut stream = signal(kind)?;
             let tx = tx.clone();
-            tokio::task::spawn_local(async move {
-                while stream.recv().await.is_some() && tx.send(code).is_ok() {}
-            });
+            tokio::spawn(
+                async move { while stream.recv().await.is_some() && tx.send(code).is_ok() {} },
+            );
         }
         Ok(Self(rx))
     }
@@ -95,11 +95,14 @@ pub(crate) fn supervise(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    let entered = runtime.enter();
+    // Before binding the control socket, so a signal from here on is a stop
+    // request that unwinds and removes it rather than killing nefor.
+    let stops = Stops::from_signals()?;
     let input = match frontend {
         Frontend::Exec(opts) => {
             // Listen before any engine starts, so a socket that cannot be
             // bound is a usage error with nothing to stop.
-            let _entered = runtime.enter();
             match exec::Input::new(opts) {
                 Ok(input) => Some(input),
                 Err(err) => {
@@ -110,9 +113,10 @@ pub(crate) fn supervise(
         }
         _ => None,
     };
+    drop(entered);
     let (status, startup_offset, code) = tokio::task::LocalSet::new().block_on(
         &runtime,
-        run(&artifacts, frontend, input, &args, &destination),
+        run(&artifacts, frontend, input, stops, &args, &destination),
     )?;
     if let (false, LogDestination::File(path)) = (status.success(), &destination) {
         eprintln!("nefor: engine exited with {status}; see {destination} for details");
@@ -311,11 +315,21 @@ async fn run(
     artifacts: &MatchedArtifacts<'_>,
     frontend: &Frontend,
     input: Option<exec::Input>,
+    stops: Stops,
     args: &LaunchArgs<'_>,
     destination: &LogDestination,
 ) -> Result<Outcome> {
     let mut screen = None;
-    let result = run_engines(artifacts, frontend, input, args, destination, &mut screen).await;
+    let result = run_engines(
+        artifacts,
+        frontend,
+        input,
+        stops,
+        args,
+        destination,
+        &mut screen,
+    )
+    .await;
     if let Some(screen) = screen {
         let closed = screen.close().await;
         if result.as_ref().is_ok_and(|(status, ..)| status.success()) {
@@ -328,11 +342,11 @@ async fn run_engines(
     artifacts: &MatchedArtifacts<'_>,
     frontend: &Frontend,
     mut input: Option<exec::Input>,
+    mut stops: Stops,
     args: &LaunchArgs<'_>,
     destination: &LogDestination,
     screen: &mut Option<Screen>,
 ) -> Result<Outcome> {
-    let mut stops = Stops::from_signals()?;
     let mut next: Option<Session> = None;
     loop {
         let (_directory, path) = socket_directory(&env::temp_dir(), Path::new("/tmp"))?;
