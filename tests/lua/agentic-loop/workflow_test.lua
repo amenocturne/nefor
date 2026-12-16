@@ -2639,6 +2639,16 @@ do
             local change = projection.change(c, event)
             if change then manager_delta(change) end
             receive({ kind = "conversation.fact.recorded", event = event })
+          elseif body.kind == "conversation.compaction.prepare.request" then
+            receive({ kind = "conversation.compaction.prepared", request_id = body.request_id,
+              provider = body.provider, outcome = { kind = "Ready", capability = { kind = "supported" } } })
+          elseif body.kind == "conversation.context.request" then
+            assert_eq(body.conversation_id, cid)
+            assert_eq(body.view, "model")
+            local context = projection.context(store:peek(cid), body)
+            assert(context.watermark >= body.min_watermark)
+            receive({ kind = "conversation.context.snapshot", request_id = body.request_id,
+              conversation_id = cid, found = true, context = context })
           elseif body.kind == "conversation.provider.invoke.request" then
             local context = projection.context(store:peek(cid))
             assert_eq(body.context_watermark, context.watermark)

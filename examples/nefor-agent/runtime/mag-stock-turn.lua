@@ -60,9 +60,9 @@ function M.new(publish, deps)
   end
 
   function actor.finished(node, fire, result, turn)
-    if turn.feedback_error then
+    if turn.firing_error then
       return publish { kind = "graph.node.done", run_id = fire.run_id, node_id = fire.node_id,
-        firing_id = fire.firing_id, error = turn.feedback_error }
+        firing_id = fire.firing_id, error = turn.firing_error }
     end
     -- Only a requested stop cancels the firing. A provider interruption
     -- still interrupts the recorded turn, but settles the graph with Error.
@@ -163,7 +163,7 @@ function M.new(publish, deps)
     if not messages then
       -- Invalid graph feedback fails the firing, not the provider. No part
       -- of the batch belongs in the conversation, including synthetic errors.
-      turn.calls, turn.feedback_error = nil, err
+      turn.calls, turn.firing_error = nil, err
       return model.stop(node, err)
     end
     local origin = fire.metadata and fire.metadata[1]

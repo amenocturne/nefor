@@ -302,7 +302,7 @@ function M.new(publish, _deps)
     local round = active[node.id]
     if not round then return close() end
     -- Rejected sibling feedback invalidates the whole batch before any self call runs.
-    if round.turn.feedback_error then
+    if round.turn.firing_error then
       active[node.id] = nil
       return close()
     end

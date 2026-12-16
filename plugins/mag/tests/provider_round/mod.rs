@@ -56,6 +56,11 @@ fn final_round_steer_expires_on_success_and_failure() {
 }
 
 #[test]
+fn provider_failure_preserves_terminal_metadata() {
+    check("stock_failure");
+}
+
+#[test]
 fn provider_interruption_fails_current_turn_and_releases_queued_prompt() {
     check("stock_interruption");
 }

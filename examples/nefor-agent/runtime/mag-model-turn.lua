@@ -91,8 +91,7 @@ local function open(node, fire, selection, policy, settings)
   turn.recorder = facts.new {
     conversation_id = node.id, turn_id = turn.turn_id, provenance = provenance,
     emit = function(fact)
-      -- Both compaction paths can derive terminal usage. The manager already
-      -- records measurements carried directly on provider events.
+      -- The manager already records measurements carried directly on provider events.
       if fact.kind == "response_usage_recorded" and fact.request_id == turn.managed_usage then return end
       turn.pending[fact.event_id] = fact.kind
       if fact.kind == "message_completed" or fact.kind == "generation_pair_selected" then
@@ -135,7 +134,7 @@ function M.input(node, fire, selection, policy, messages, surface, settings)
   end
 end
 
-function M.stop(node, reason, interrupted)
+function M.stop(node, reason, interrupted, terminal)
   local turn = node.turn
   turn.result = M.failure(reason)
   turn.interruption = interrupted and reason or nil
@@ -150,7 +149,9 @@ function M.stop(node, reason, interrupted)
         provider = turn.selection.provider })
     end
     events.close(turn, reason)
-    local detail = { reason = reason, error = turn.feedback_error }
+    local detail = terminal or {}
+    detail.reason = detail.reason or reason
+    detail.error = detail.error or turn.firing_error
     if turn.measurement then
       detail.completion = { latest_response_usage = turn.measurement, provider = turn.selection.provider }
     end
@@ -199,10 +200,30 @@ local function preflight(node, turn)
       notice_id = turn.notice_id, epoch_id = turn.epoch_id,
     })
   end
-  if not turn.compaction_policy or turn.compaction_policy.kind == "Disabled" then return invoke() end
+  -- Disabled suppresses automatic compaction, not the model-view read or
+  -- capability check needed to answer unsolicited self_compact calls.
+  if not node.compaction then return invoke() end
   node.compaction.before(node, turn, invoke, function(reason)
-    if node.turn == turn and turn.attempt_id == id and turn.phase ~= "closing" then M.stop(node, reason) end
+    if node.turn ~= turn or turn.attempt_id ~= id or turn.phase == "closing" then return end
+    -- Failure to admit a request is not a response from the provider.
+    if current() then turn.firing_error = reason end
+    M.stop(node, reason)
   end)
+end
+
+local function provider_stop(node, body, ending)
+  local detail = {}
+  for key, value in pairs(body) do
+    if key ~= "result" then detail[key] = value end
+  end
+  if type(body.result) == "table" then
+    for key, value in pairs(body.result) do detail[key] = value end
+  end
+  local err = detail.error
+  if type(err) == "table" then err = err.message or err.code end
+  local interrupted = ending == "interrupted"
+  if interrupted then node.turn.provider_interrupted = true end
+  M.stop(node, tostring(detail.message or err or ending), interrupted, detail)
 end
 
 local function complete(node, body, actor, request, measurement)
@@ -210,18 +231,13 @@ local function complete(node, body, actor, request, measurement)
   local result = body.result or body
   if type(result) ~= "table" then return M.stop(node, "invalid provider completion") end
   if result.finish_reason == "error" or result.finish_reason == "interrupted" then
-    if result.finish_reason == "interrupted" then turn.provider_interrupted = true end
-    return M.stop(node, tostring(result.error or result.finish_reason), result.finish_reason == "interrupted")
+    return provider_stop(node, body, result.finish_reason)
   end
-  if turn.compaction_policy and turn.compaction_policy.kind ~= "Disabled" and turn.phase == "provider" then
+  if node.compaction and turn.phase == "provider" then
     turn.phase = "delivery"
     return node.compaction.success(node, body, function(measured)
       if node.turn == turn and turn.phase == "delivery" then complete(node, body, actor, request, measured) end
     end)
-  elseif node.compaction and turn.phase == "provider" then
-    measurement = usage.measurement(result.latest_response_usage or body.latest_response_usage)
-    if not measurement and not result.billing_components then measurement = usage.from_response(result.usage or body.usage) end
-    turn.recorder:response_usage(request, turn.selection.provider, turn.selection.model, measurement)
   end
   events.close(turn, "provider completion ended before native tool execution completed")
   local calls, err, retry = actor.normalize(result, turn.observed, turn.surface)
@@ -274,10 +290,7 @@ local function response(node, body, actor)
     end
   elseif event == "failed" or event == "error" or event == "interrupted" then
     turn.request = nil
-    local err = body.error
-    local message = type(err) == "table" and (err.message or err.code) or err
-    if event == "interrupted" then turn.provider_interrupted = true end
-    M.stop(node, tostring(body.message or message or event), event == "interrupted")
+    provider_stop(node, body, event)
   else
     events.observe(turn, body)
   end
@@ -294,7 +307,7 @@ function M.receiver(publish, actor)
     turn.pending[event.event_id] = nil
     if rejection then
       local reason = "conversation fact rejected: " .. rejection
-      if turn.feedback_error then turn.feedback_error = turn.feedback_error .. "; " .. reason end
+      if turn.firing_error then turn.firing_error = turn.firing_error .. "; " .. reason end
       M.stop(node, reason)
     elseif event.event_id == turn.input_end then
       turn.watermark = event.sequence

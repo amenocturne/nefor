@@ -33,7 +33,14 @@ local function receipts(reject)
   while cursor < #published do
     cursor = cursor + 1
     local body = published[cursor]
-    if body.kind == conversation.fact_append.kind then
+    if body.kind == conversation.compaction_prepare_request.kind and body.policy.kind == "Disabled" then
+      receive(conversation.compaction_prepared { request_id = body.request_id, provider = body.provider,
+        outcome = { kind = "Ready", capability = { kind = "supported" } } })
+    elseif body.kind == conversation.context_request.kind then
+      assert(body.view == "model" and body.min_watermark <= sequence)
+      receive(conversation.context_snapshot { request_id = body.request_id, conversation_id = body.conversation_id,
+        found = true, context = { watermark = sequence, history_length = 1, policy_state = {} } })
+    elseif body.kind == conversation.fact_append.kind then
       local fact = body.fact
       if fact.kind == reject then
         receive(conversation.fact_rejected { conversation_id = fact.conversation_id,
@@ -258,6 +265,32 @@ function cases.stock_bad_feedback()
     assert(#published == 2 and done.firing_id == "feedback" and not done.output)
     assert(done.error:find(mixed and "does not match" or "more results", 1, true))
     if mixed then assert(done.error:find("conversation fact rejected: invalid_message", 1, true)) end
+  end
+end
+
+function cases.stock_failure()
+  for _, nested in ipairs({ false, true }) do
+    stock()
+    prompt("A")
+    receipts()
+    local request = only(provider.invoke_requested.kind)
+    published, cursor = {}, 0
+    local effects = nested and "none" or "unknown"
+    local failure = { error = { code = "delivery", message = "lost" }, effects = effects, duration_ms = 31 }
+    if nested then
+      failure.finish_reason = "error"
+      complete(request, failure)
+    else
+      failure.event = "error"
+      observe(request, failure)
+    end
+    local fact = only(conversation.fact_append.kind).fact
+    assert(fact.kind == "turn_failed" and fact.detail.effects == effects)
+    assert(fact.detail.error.code == "delivery" and fact.detail.duration_ms == 31)
+    receipts()
+    local result = terminal("A", nil, "Finished")
+    assert(result.constructor == "Error" and result.value.reason.value.message == "lost")
+    published, cursor = {}, 0
   end
 end
 
