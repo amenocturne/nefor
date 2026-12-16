@@ -194,6 +194,8 @@ function M.new(publish, deps)
       end
       if not model.selection(value) then return reject("invalid generation selection") end
       node.selection = value
+      -- A Begin queued before these Options was built with the older choice.
+      for _, slot in ipairs(node.queue) do slot.settings.selection = value end
       return done(fire, "OptionsApplied", value)
     elseif kind == "Right" then
       return feedback(node, fire)

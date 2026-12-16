@@ -363,6 +363,23 @@ function cases.stop_queued()
   assert(terminal("B", 22, "Cancelled").reason == "skip")
 end
 
+function cases.queued_begin_options()
+  stock()
+  prompt("A", 31)
+  receipts()
+  local first = only(provider.invoke_requested.kind)
+  published, cursor = {}, 0
+  prompt("B", 32)
+  local next = { provider = "mock", model = "next", reasoning_effort = absent, provider_options = {} }
+  prompt("options", nil, { constructor = "Options", value = next })
+  assert(terminal("options", nil, "OptionsApplied").model == "next")
+  published, cursor = {}, 0
+  complete(first)
+  receipts()
+  local second = only(provider.invoke_requested.kind)
+  assert(second.model == "next", "queued Begin kept the model from before Options")
+end
+
 function cases.stock_options()
   stock()
   prompt("invalid", nil, { constructor = "Options", value = {
