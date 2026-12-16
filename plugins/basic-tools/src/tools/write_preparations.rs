@@ -12,7 +12,6 @@ use crate::error::ToolError;
 
 // A reservation follows a call from prepare admission through execution, so
 // the execute queue cannot fill independently of already approved calls.
-// This also bounds queued execute frames to 16 times the SDK's frame cap.
 const MAX_PREPARATIONS: usize = 16;
 const MAX_ID_BYTES: usize = 1024;
 
@@ -210,11 +209,9 @@ impl WritePreparations {
             Completion::Prepared(_) if matches!(state, Active::Discarded) => Ok(None),
             Completion::Prepared(outcome) => {
                 let result = outcome.and_then(|write| self.remember(&id, write));
-                Ok(Some(reply("basic-tools.write.prepared", &id, result)))
+                Ok(Some(reply(&id, result)))
             }
-            Completion::Executed(result) => {
-                Ok(Some(reply("basic-tools.write.result", &id, result)))
-            }
+            Completion::Executed(result) => Ok(Some(reply(&id, result))),
         }
     }
 
@@ -234,8 +231,8 @@ impl WritePreparations {
     }
 }
 
-pub(crate) fn reply(kind: &str, id: &str, result: Result<Value, ToolError>) -> Map<String, Value> {
-    let mut reply = Map::from_iter([("kind".into(), kind.into()), ("id".into(), id.into())]);
+pub(crate) fn reply(id: &str, result: Result<Value, ToolError>) -> Map<String, Value> {
+    let mut reply = Map::from_iter([("id".into(), id.into())]);
     match result {
         Ok(output) => {
             reply.insert("output".into(), output);

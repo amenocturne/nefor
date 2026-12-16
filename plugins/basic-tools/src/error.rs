@@ -1,12 +1,10 @@
 // Domain errors for the basic-tools plugin.
 //
-// Plugin-level transport errors come from [`nefor_plugin_sdk::TransportError`].
-// [`ToolError`] covers capability failures surfaced on the wire as
-// `capability.result { error }`. These are *not* fatal — they're a
-// capability's normal error channel and the plugin keeps serving the bus.
+// [`ToolError`] covers capability failures written as a result line
+// `{ id, error }`. These are *not* fatal — they're a capability's normal
+// error channel and the plugin keeps serving requests.
 
-/// Capability failure modes. These surface on the wire as
-/// `capability.result { id, error: "<message>" }`. The variant carries enough
+/// Capability failure modes. These are written as `{ id, error: "<message>" }`. The variant carries enough
 /// context to format a useful diagnostic without leaking internal types.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ToolError {

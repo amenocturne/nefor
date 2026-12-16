@@ -28,9 +28,9 @@ enum Operation {
     Edit,
 }
 
-// Disk input does not pass through NCP framing. Bound it by the same byte
-// ceiling as one backend request, not the separate read_file result budget.
-const EDIT_INPUT_CAP: usize = nefor_plugin_sdk::MAX_FRAME_BYTES;
+// An edit holds the whole file in memory; this bound is separate from the
+// read_file result budget.
+const EDIT_INPUT_CAP: usize = 16 * 1024 * 1024;
 const EDIT_OUTPUT_CAP: usize = 2 * EDIT_INPUT_CAP;
 
 #[derive(Debug)]

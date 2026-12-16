@@ -29,11 +29,14 @@ end
 local function tap(peer, payload)
   local ev = event.decode { payload = payload }
   local kind = ev and ev.kind or ''
-  -- git-worktree takes its own request lines. Executor instruction discovery
-  -- looks up Git roots through Actions; that is not an effect of the reopened
-  -- history.
-  local worktree_effect = peer == 'git-worktree' and json.decode(payload).operation ~= 'git_worktree_root'
-  if worktree_effect or kind:match('%.completion%.request$') or kind:match('%.capability%.invoke$')
+  -- git-worktree and basic-tools take their own request lines. Executor
+  -- instruction discovery looks up Git roots through Actions; that is not an
+  -- effect of the reopened history. Cancels and prepared-write traffic are not
+  -- recorded.
+  local line = (peer == 'git-worktree' or peer == 'basic-tools') and json.decode(payload)
+  local native_effect = line and line.operation ~= 'git_worktree_root'
+    and line.operation ~= 'capability.cancel' and not line.operation:match('^write%.')
+  if native_effect or kind:match('%.completion%.request$') or kind:match('%.capability%.invoke$')
       or kind:match('%.tool%.invoke$') or kind:match('%.tool%.prepare$')
       or kind:match('permission_request$') or kind == 'tool.file_allowed' then
     write('linked-ingress.jsonl', json.encode { phase = phase, peer = peer, payload = payload } .. '\n', 'ab')

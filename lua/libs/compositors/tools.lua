@@ -311,8 +311,11 @@ function M.gate_spec(gate_name, command, opts)
   }
 end
 
--- Registration still waits for the native plugin to be ready (the NCP egress
--- hook only runs for a ready plugin). Execution is exclusively an action request.
+-- The plugin speaks JSON lines: Actions requests `{ id, operation, args }` go to
+-- it and its `{ id, output | error }` results and `{ id, stream, text }`
+-- previews go back to Actions; prepared writes use the same lines. The tools
+-- are advertised to the gate once both are ready, and the plugin is announced
+-- on the bus as `<name>.hello`. Execution is exclusively an action request.
 function M.capability_tools_spec(opts)
   if type(opts) ~= "table" then error("tools.capability_tools_spec: options must be a table", 2) end
   local on_capability_lost = opts.on_capability_lost
@@ -356,8 +359,9 @@ function M.capability_tools_spec(opts)
     return id
   end
 
+  local plugin
   local writes = opts.prepared_writes and require('libs.basic-tools.write-continuation').new(name,
-    opts.prepared_writes, on_capability_lost)
+    opts.prepared_writes, on_capability_lost, function(line) return plugin.send(line) end)
   local source
   -- MAG file dispatches waiting for their instruction scope, in sequence order.
   local file_dispatches = {}
@@ -473,12 +477,17 @@ function M.capability_tools_spec(opts)
     if writes then writes.loss(peer, gate) end
   end
 
+  local gate_ready, plugin_ready = false, false
   local cancel_kind = tool_protocol.addressed(name, tool_protocol.cancel).kind
   local function receive(entry, before_attachment)
     if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= name) then return end
     local ev = event.decode(entry)
     if not ev or ev.decoded.type ~= "event" then return end
     local body, from = ev.body, ev.decoded.from
+    if from == gate and body.kind == gate .. ".hello" and not entry.historical then
+      gate_ready = true
+      if plugin_ready then source.advertise(gate) end
+    end
     if before_attachment or entry.historical then return end
     if result_transport and entry.target == nil and from == "engine"
         and body.kind == ncp_protocol.delivery_failed.kind and body.peer == "mag"
@@ -572,32 +581,34 @@ function M.capability_tools_spec(opts)
     end
   end
 
-  -- NCP catch-up may run when the native backend readies after the gate.
-  -- Only discovery belongs there; raw live commands run in bus order above.
-  local function to_plugin(envs)
-    for _, env in ipairs(envs) do
-      if env.from == gate and type(env.body) == "table"
-          and env.body.kind == gate .. ".hello" then
-        source.advertise(gate)
-      end
-    end
-  end
-
-  local native_ingress = actions.bind_peer(name)
-  return {
-    name = name,
-    command = command,
-    source = source,
-    from_plugin = writes and function(envs)
-      for _, env in ipairs(envs) do
-        if not writes.ingress(env.body) then native_ingress { env } end
-      end
-    end or native_ingress,
-    to_plugin   = to_plugin,
-    to_plugin_readonly = true,
+  local backend
+  plugin = json_lines_plugin.new {
+    name = name, command = command,
+    on_ready = function()
+      if writes then writes.ready() end
+      if not backend.ready() then return end
+      plugin_ready = true
+      if gate_ready then source.advertise(gate) end
+      envelope.emit_as(name, nil, { kind = name .. ".hello" })
+    end,
+    on_line = function(line)
+      if writes and writes.ingress(line) then return end
+      if line.stream ~= nil then backend.stream(line.id, line) else backend.result(line.id, line) end
+    end,
     receive_msg = receive,
-    dependency_lost = dependency_lost,
   }
+  backend = actions.attach_peer(name, {
+    invoke = function(id, operation, args)
+      return plugin.send { id = id, operation = operation, args = args }
+    end,
+    cancel = function(id)
+      local delivered, fault = plugin.send { id = id, operation = "capability.cancel" }
+      return delivered, fault
+    end,
+  })
+  plugin.source = source
+  plugin.dependency_lost = dependency_lost
+  return plugin
 end
 
 function M.basic_actor_spec(options)

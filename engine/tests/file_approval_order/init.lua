@@ -60,35 +60,40 @@ local basic = assert(require("libs.compositors.tools").basic_actor_spec {
   decide_write = { 'unsure', 'fixture review' }, on_capability_lost = function() end,
   prepared_writes = prepared and { cwd = nefor.engine.cwd(), decide = function() return 'unsure', 'fixture review' end } or nil,
 })
-if prepared then
-  local deliver = nefor.engine.deliver
-  nefor.engine.deliver = function(peer, payload)
-    if peer == 'basic-tools' then
-      local body = nefor.json.decode(payload).body
-      if body.kind == 'basic-tools.write.execute' or body.kind == 'basic-tools.write.discard' then
-        witness { kind = body.kind, id = body.id }
-      end
-      assert(not (body.kind == 'basic-tools.capability.invoke' and body.capability == 'write_file'))
+-- basic-tools speaks JSON lines. The trace keeps one row per native write
+-- request and per native result, named as below.
+local operations = {}
+local deliver = nefor.engine.deliver
+nefor.engine.deliver = function(peer, payload)
+  if peer == 'basic-tools' then
+    local line = nefor.json.decode(payload)
+    operations[line.id] = line.operation
+    if line.operation == 'write.execute' or line.operation == 'write.discard' then
+      witness { kind = 'basic-tools.' .. line.operation, id = line.id }
     end
-    return deliver(peer, payload)
+    assert(not (prepared and line.operation == 'write_file'))
   end
+  return deliver(peer, payload)
 end
-local basic_publish, held_results = basic.from_plugin, {}
+local basic_lines, held_results = basic.from_plugin_lines, {}
 local function release_results()
-  basic_publish(held_results)
+  basic_lines(held_results)
   held_results = {}
 end
-basic.from_plugin = function(envs)
-  for _, env in ipairs(envs) do
-    if env.body.kind == 'capability.result' or env.body.kind == 'basic-tools.write.result' then
+basic.from_plugin_lines = function(lines)
+  for _, raw_line in ipairs(lines) do
+    local line = nefor.json.decode(raw_line)
+    local operation = operations[line.id]
+    if operation and operation ~= 'write.prepare' and (line.output ~= nil or line.error ~= nil) then
       -- The actual native process has executed; delay only the acknowledgement.
-      witness(env.body)
+      witness { kind = operation == 'write.execute' and 'basic-tools.write.result' or 'capability.result',
+        id = line.id, output = line.output, error = line.error }
       emit { kind = "test.native_seen" }
-      held_results[#held_results + 1] = env
+      held_results[#held_results + 1] = raw_line
       if CASE == "after-dispatch" then kill() end
       if CASE == "settles" or CASE == "mixed" or CASE == "read-only" or detached then release_results() end
     else
-      basic_publish { env }
+      basic_lines { raw_line }
     end
   end
 end
@@ -103,7 +108,7 @@ if CASE == "alternate-owner" then
       call.ok("alternate owner wrote " .. args.path)
     end,
   }
-  basic.to_plugin = function() end
+  basic.source.advertise = function() end
   actor.spawn(tool.actor { source = tool.source { name = "alternate-files", tools = definitions }, gate = "tool-gate" })
 end
 actor.spawn(basic)

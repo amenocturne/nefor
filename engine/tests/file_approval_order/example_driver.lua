@@ -10,12 +10,12 @@ return function(case, session, roots, gate, backend, agentic_loop)
   local delivery = nefor.engine.deliver
   local function observe(peer, payload)
     if peer == backend then
-      local body = nefor.json.decode(payload).body
-      if body.kind == backend .. '.write.execute' then
+      local line = nefor.json.decode(payload)
+      if line.operation == 'write.execute' then
         local f = assert(io.open('file-loss-trace.jsonl', 'a'))
-        assert(f:write(nefor.json.encode({kind="fixture.native_write_execute", id=body.id}), "\n")); assert(f:close())
+        assert(f:write(nefor.json.encode({kind="fixture.native_write_execute", id=line.id}), "\n")); assert(f:close())
       end
-      assert(not (body.kind == backend .. '.capability.invoke' and body.capability == 'write_file'))
+      assert(line.operation ~= 'write_file')
     end
   end
   nefor.engine.deliver = function(peer, payload)

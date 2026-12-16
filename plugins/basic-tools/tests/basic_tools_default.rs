@@ -768,45 +768,31 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn hello_body_advertises_plugin_version() {
-        let b = hello_body();
-        assert_eq!(
-            b.get("kind").and_then(Value::as_str),
-            Some("basic-tools.hello")
-        );
-        assert_eq!(
-            b.get("version").and_then(Value::as_str),
-            Some(PLUGIN_VERSION)
-        );
+    fn ready_line_is_the_bare_readiness_object() {
+        assert_eq!(Value::Object(ready_line()), json!({ "ready": true }));
     }
 
     #[test]
     fn result_ok_body_carries_id_and_output() {
         let b = result_ok_body("call-1", Value::String("hello".into()));
         assert_eq!(
-            b.get("kind").and_then(Value::as_str),
-            Some("capability.result")
+            Value::Object(b),
+            json!({ "id": "call-1", "output": "hello" })
         );
-        assert_eq!(b.get("id").and_then(Value::as_str), Some("call-1"));
-        assert_eq!(b.get("output").and_then(Value::as_str), Some("hello"));
-        assert!(!b.contains_key("error"));
     }
 
     #[test]
     fn result_error_body_carries_id_and_error() {
         let b = result_error_body("call-2", "boom");
-        assert_eq!(
-            b.get("kind").and_then(Value::as_str),
-            Some("capability.result")
-        );
-        assert_eq!(b.get("id").and_then(Value::as_str), Some("call-2"));
-        assert_eq!(b.get("error").and_then(Value::as_str), Some("boom"));
-        assert!(!b.contains_key("output"));
+        assert_eq!(Value::Object(b), json!({ "id": "call-2", "error": "boom" }));
     }
 
-    // End-to-end dispatch: feed a `basic-tools.capability.invoke` event into
-    // `handle_invoke` and verify a matching `capability.result { output }`
-    // emerges on the writer channel.
+    fn request(value: Value) -> Line {
+        value.as_object().expect("obj").clone()
+    }
+
+    // End-to-end dispatch: feed a read_file request into `handle_invoke` and
+    // verify a matching `{ id, output }` line emerges on the writer channel.
     #[tokio::test]
     async fn dispatch_invoke_read_file_emits_result() {
         use std::io::Write;
@@ -817,159 +803,93 @@ mod tests {
         write!(f, "abc").expect("write");
         let path = f.path().to_str().expect("utf8 path").to_owned();
 
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
-        let body = json!({
-            "kind": "basic-tools.capability.invoke",
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
+        let body = request(json!({
             "id": "call-7",
-            "capability": "read_file",
+            "operation": "read_file",
             "args": { "path": path }
-        })
-        .as_object()
-        .expect("obj")
-        .clone();
+        }));
 
         handle_invoke(&tx, &body, None).await.expect("dispatch ok");
 
-        let msg = rx.recv().await.expect("got reply");
-        let line = msg.to_line();
-        let v: Value = serde_json::from_str(&line).expect("json");
-        let body = v.get("body").expect("body");
+        let line = rx.recv().await.expect("got reply");
         assert_eq!(
-            body.get("kind").and_then(Value::as_str),
-            Some("capability.result")
+            Value::Object(line),
+            json!({ "id": "call-7", "output": "abc" })
         );
-        assert_eq!(body.get("id").and_then(Value::as_str), Some("call-7"));
-        assert_eq!(body.get("output").and_then(Value::as_str), Some("abc"));
     }
 
-    // Invoke with a non-existent path produces a `capability.result { error }`.
+    // Invoke with a non-existent path produces `{ id, error }`.
     #[tokio::test]
     async fn dispatch_invoke_missing_file_emits_error() {
         crate::tools::read_file::configure_max_bytes(1024 * 1024).ok();
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
-        let body = json!({
-            "kind": "basic-tools.capability.invoke",
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
+        let body = request(json!({
             "id": "call-8",
-            "capability": "read_file",
+            "operation": "read_file",
             "args": { "path": "/definitely/does/not/exist/qzx" }
-        })
-        .as_object()
-        .expect("obj")
-        .clone();
+        }));
 
         handle_invoke(&tx, &body, None).await.expect("dispatch ok");
 
-        let msg = rx.recv().await.expect("got reply");
-        let line = msg.to_line();
-        let v: Value = serde_json::from_str(&line).expect("json");
-        let body = v.get("body").expect("body");
-        assert_eq!(
-            body.get("kind").and_then(Value::as_str),
-            Some("capability.result")
-        );
-        assert_eq!(body.get("id").and_then(Value::as_str), Some("call-8"));
-        let err = body.get("error").and_then(Value::as_str).expect("error");
+        let line = rx.recv().await.expect("got reply");
+        assert_eq!(line.get("id").and_then(Value::as_str), Some("call-8"));
+        let err = line.get("error").and_then(Value::as_str).expect("error");
         assert!(err.contains("file not found"), "got: {err}");
-        assert!(body.get("output").is_none());
+        assert!(line.get("output").is_none());
     }
 
     // Missing `id` is dropped silently (no caller to address) — verify no
     // reply is emitted.
     #[tokio::test]
     async fn dispatch_invoke_missing_id_is_dropped() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
-        let body = json!({
-            "kind": "basic-tools.capability.invoke",
-            "capability": "read_file",
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
+        let body = request(json!({
+            "operation": "read_file",
             "args": { "path": "/tmp/whatever" }
-        })
-        .as_object()
-        .expect("obj")
-        .clone();
+        }));
         handle_invoke(&tx, &body, None).await.expect("dispatch ok");
-        // Drop the sender so try_recv returns Disconnected (or Empty if
-        // we got here too fast).
         drop(tx);
-        match rx.recv().await {
-            None => {}
-            Some(unexpected) => panic!("expected no reply, got {}", unexpected.to_line()),
+        if let Some(unexpected) = rx.recv().await {
+            panic!("expected no reply, got {unexpected:?}");
         }
     }
 
-    // Missing `capability` — but with a valid `id` — produces a result with
-    // an error so the caller can correlate.
+    // An unknown or missing operation — but with a valid `id` — produces a
+    // result with an error so the caller can correlate.
     #[tokio::test]
-    async fn dispatch_invoke_missing_capability_emits_error() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
-        let body = json!({
-            "kind": "basic-tools.capability.invoke",
-            "id": "call-9"
-        })
-        .as_object()
-        .expect("obj")
-        .clone();
-        handle_invoke(&tx, &body, None).await.expect("dispatch ok");
-        let msg = rx.recv().await.expect("reply");
-        let line = msg.to_line();
-        let v: Value = serde_json::from_str(&line).expect("json");
-        let body = v.get("body").expect("body");
-        assert_eq!(body.get("id").and_then(Value::as_str), Some("call-9"));
-        assert!(body.get("error").is_some());
-    }
-
-    // The plugin event loop must not let one long-running tool invocation
-    // block later independent invocations. Graphs rely on this for async
-    // branch execution: a fast node should not wait behind a slow sibling.
-    #[tokio::test]
-    async fn dispatch_ignores_unrelated_events() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
-        let body = json!({ "kind": "ollama.stream.delta", "text": "hi" })
-            .as_object()
-            .expect("obj")
-            .clone();
-        handle_invoke(&tx, &body, None).await.expect("dispatch ok");
-        drop(tx);
-        assert!(rx.recv().await.is_none());
+    async fn dispatch_invoke_unknown_operation_emits_error() {
+        for body in [
+            json!({ "id": "call-9" }),
+            json!({ "id": "call-9", "operation": "ollama.stream.delta" }),
+        ] {
+            let (tx, mut rx) = mpsc::channel::<Line>(8);
+            handle_invoke(&tx, &request(body), None)
+                .await
+                .expect("dispatch ok");
+            let line = rx.recv().await.expect("reply");
+            assert_eq!(line.get("id").and_then(Value::as_str), Some("call-9"));
+            assert!(line.get("error").is_some());
+        }
     }
 }
 
 #[cfg(test)]
 mod admission_tests {
     use super::*;
-    use serde_json::json;
     use tokio::time::{timeout, Duration};
 
     #[tokio::test]
-    async fn minimal_fallback_failure_reaches_supervisor_and_releases_registration() {
-        let (out, mut incoming) = mpsc::channel(4);
-        let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
-        let body =
-            json!({"kind": "basic-tools.capability.invoke", "id": "x".repeat(16 * 1024 * 1024),
-            "capability": "process.exec", "args": {"argv": []}})
-            .as_object()
-            .unwrap()
-            .clone();
-        let task = spawn_tool_invoke(&out, &body, &cancels);
-        assert!(matches!(
-            task.await.unwrap(),
-            Err(TransportError::FrameTooLarge { .. })
-        ));
-        assert!(cancels.lock().unwrap().is_empty());
-        assert!(incoming.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn idle_writer_closure_and_terminal_stdin_are_not_parse_noise() {
+    async fn idle_writer_closure_and_terminal_stdin_end_the_service() {
         for fault in [
             None,
-            Some(TransportError::InvalidUtf8),
-            Some(TransportError::FrameTooLarge {
-                bytes: 99,
-                limit_bytes: 1,
-            }),
+            Some(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "stream did not contain valid UTF-8",
+            )),
         ] {
             let (out, incoming) = mpsc::channel(4);
-            let (input, mut envelopes) = mpsc::channel(4);
+            let (input, mut requests) = mpsc::channel(4);
             if let Some(error) = fault {
                 input.send(Err(error)).await.unwrap();
             } else {
@@ -977,7 +897,7 @@ mod admission_tests {
             }
             assert!(timeout(
                 Duration::from_secs(2),
-                run_dispatch_loop(&out, &mut envelopes, false)
+                run_dispatch_loop(&out, &mut requests, false)
             )
             .await
             .unwrap()
@@ -1025,9 +945,9 @@ mod prepared_write_wire {
     }
 
     struct Backend {
-        input: mpsc::Sender<Result<Envelope, TransportError>>,
-        output: mpsc::Receiver<PluginOutgoing>,
-        task: tokio::task::JoinHandle<Result<(), TransportError>>,
+        input: mpsc::Sender<io::Result<Line>>,
+        output: mpsc::Receiver<Line>,
+        task: tokio::task::JoinHandle<io::Result<()>>,
     }
 
     impl Backend {
@@ -1049,51 +969,47 @@ mod prepared_write_wire {
             }
         }
 
-        async fn send(&self, body: Value) {
-            let line =
-                json!({"type":"event", "from":"engine", "ts":"2026-12-02T00:00:00Z", "body":body});
+        async fn send(&self, line: Value) {
             self.input
-                .send(Ok(Envelope::parse_line(&line.to_string()).unwrap()))
+                .send(Ok(line.as_object().unwrap().clone()))
                 .await
                 .unwrap();
         }
 
-        async fn request(&mut self, body: Value, response_kind: &str) -> Value {
-            let id = body["id"].clone();
-            self.send(body).await;
-            self.receive(id, response_kind).await
+        async fn request(&mut self, line: Value) -> Value {
+            let id = line["id"].clone();
+            self.send(line).await;
+            self.receive(id).await
         }
 
-        async fn receive(&mut self, id: Value, kind: &str) -> Value {
-            let message = tokio::time::timeout(TEST_WAIT, self.output.recv())
+        async fn receive(&mut self, id: Value) -> Value {
+            let response = tokio::time::timeout(TEST_WAIT, self.output.recv())
                 .await
                 .unwrap()
                 .unwrap();
-            let response: Value = serde_json::from_str(&message.to_line()).unwrap();
-            assert_eq!(response["body"]["id"], id);
-            assert_eq!(response["body"]["kind"], kind);
-            response["body"].clone()
+            let response = Value::Object(response);
+            assert_eq!(response["id"], id);
+            response
         }
 
         async fn ingress_barrier(&mut self) {
-            let reply = self.request(json!({"kind":"basic-tools.capability.invoke", "id":"barrier", "capability":"write_file"}), "capability.result").await;
+            let reply = self
+                .request(json!({"id":"barrier", "operation":"write_file"}))
+                .await;
             assert!(reply["error"].is_string());
         }
 
         async fn prepare(&mut self, cwd: &Path, id: &str, args: Value) -> Value {
-            self.request(
-                json!({"kind":"basic-tools.write.prepare", "id":id, "cwd":cwd, "args":args}),
-                "basic-tools.write.prepared",
-            )
-            .await
+            self.request(json!({"id":id, "operation":"write.prepare", "cwd":cwd, "args":args}))
+                .await
         }
 
         async fn execute(&mut self, id: &str, handle: Option<&Value>, args: Value) -> Value {
-            let mut body = json!({"kind":"basic-tools.write.execute", "id":id, "args":args});
+            let mut line = json!({"id":id, "operation":"write.execute", "args":args});
             if let Some(handle) = handle {
-                body["handle"] = handle.clone();
+                line["handle"] = handle.clone();
             }
-            self.request(body, "basic-tools.write.result").await
+            self.request(line).await
         }
 
         async fn finish(self) {
@@ -1110,14 +1026,14 @@ mod prepared_write_wire {
         let (writes, waiting, release) = pause_work("late", 0);
         let mut backend = Backend::with_writes(writes);
         backend
-            .send(json!({"kind":"basic-tools.write.prepare", "id":"late", "cwd":cwd, "args":args}))
+            .send(json!({"id":"late", "operation":"write.prepare", "cwd":cwd, "args":args}))
             .await;
         tokio::time::timeout(TEST_WAIT, waiting)
             .await
             .unwrap()
             .unwrap();
         backend
-            .send(json!({"kind":"basic-tools.write.discard", "id":"late"}))
+            .send(json!({"id":"late", "operation":"write.discard"}))
             .await;
         backend.ingress_barrier().await;
         release.send(()).unwrap();
@@ -1139,26 +1055,24 @@ mod prepared_write_wire {
         let mut backend = Backend::with_writes(writes);
         let a = backend.prepare(cwd, "first", first.clone()).await;
         let b = backend.prepare(cwd, "second", second.clone()).await;
-        let a = json!({"kind":"basic-tools.write.execute", "id":"first", "handle":a["output"]["handle"], "args":first});
+        let a = json!({"id":"first", "operation":"write.execute", "handle":a["output"]["handle"], "args":first});
         backend.send(a.clone()).await;
         tokio::time::timeout(TEST_WAIT, waiting)
             .await
             .unwrap()
             .unwrap();
-        backend.send(json!({"kind":"basic-tools.write.execute", "id":"second", "handle":b["output"]["handle"], "args":second})).await;
+        backend.send(json!({"id":"second", "operation":"write.execute", "handle":b["output"]["handle"], "args":second})).await;
         backend.send(a).await;
         for id in ["first", "second"] {
             backend
-                .send(json!({"kind":"basic-tools.write.discard", "id":id}))
+                .send(json!({"id":id, "operation":"write.discard"}))
                 .await;
         }
         backend.ingress_barrier().await;
         assert_eq!(fs::read_to_string(&leaf).unwrap(), "start");
         release.send(()).unwrap();
         for id in ["first", "second"] {
-            assert!(
-                backend.receive(json!(id), "basic-tools.write.result").await["output"].is_string()
-            );
+            assert!(backend.receive(json!(id)).await["output"].is_string());
         }
         assert_eq!(fs::read_to_string(&leaf).unwrap(), "done");
         backend.finish().await;
@@ -1170,7 +1084,7 @@ mod prepared_write_wire {
         let cwd = dir.path();
         let (writes, waiting, release) = pause_work("slow", 0);
         let backend = Backend::with_writes(writes);
-        backend.send(json!({"kind":"basic-tools.write.prepare", "id":"slow", "cwd":cwd, "args":{"path":"leaf","new_string":"unused"}})).await;
+        backend.send(json!({"id":"slow", "operation":"write.prepare", "cwd":cwd, "args":{"path":"leaf","new_string":"unused"}})).await;
         tokio::time::timeout(TEST_WAIT, waiting)
             .await
             .unwrap()
@@ -1181,7 +1095,7 @@ mod prepared_write_wire {
                 .await
                 .unwrap()
                 .unwrap(),
-            Err(TransportError::WriterClosed)
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe
         ));
         release.send(()).unwrap();
         assert!(!cwd.join("leaf").exists());
@@ -1192,7 +1106,7 @@ mod prepared_write_wire {
         let dir = tempfile::tempdir().unwrap();
         let (writes, waiting, release) = pause_work("slow", 0);
         let backend = Backend::with_writes(writes);
-        backend.send(json!({"kind":"basic-tools.write.prepare", "id":"slow", "cwd":dir.path(), "args":{"path":"leaf","new_string":"unused"}})).await;
+        backend.send(json!({"id":"slow", "operation":"write.prepare", "cwd":dir.path(), "args":{"path":"leaf","new_string":"unused"}})).await;
         tokio::time::timeout(TEST_WAIT, waiting)
             .await
             .unwrap()
@@ -1218,7 +1132,7 @@ mod prepared_write_wire {
         let (writes, waiting, release) = pause_work("slow", 1);
         let mut backend = Backend::with_writes(writes);
         let prepared = backend.prepare(cwd, "slow", args.clone()).await;
-        backend.send(json!({"kind":"basic-tools.write.execute", "id":"slow", "handle":prepared["output"]["handle"], "args":args})).await;
+        backend.send(json!({"id":"slow", "operation":"write.execute", "handle":prepared["output"]["handle"], "args":args})).await;
         tokio::time::timeout(TEST_WAIT, waiting)
             .await
             .unwrap()
@@ -1232,13 +1146,13 @@ mod prepared_write_wire {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!task.is_finished(), "quit must wait for the started write");
         release.send(()).unwrap();
-        let message = tokio::time::timeout(TEST_WAIT, output.recv())
+        let reply = tokio::time::timeout(TEST_WAIT, output.recv())
             .await
             .unwrap()
             .unwrap();
-        let reply: Value = serde_json::from_str(&message.to_line()).unwrap();
-        assert_eq!(reply["body"]["kind"], "basic-tools.write.result");
-        assert!(reply["body"]["output"].is_string(), "{reply}");
+        let reply = Value::Object(reply);
+        assert_eq!(reply["id"], "slow");
+        assert!(reply["output"].is_string(), "{reply}");
         tokio::time::timeout(TEST_WAIT, task)
             .await
             .unwrap()
@@ -1255,7 +1169,7 @@ mod prepared_write_wire {
         let leaf = cwd.join("leaf");
         let original = json!({"path":"leaf", "new_string":"original"});
         let edited = json!({"path":"leaf", "new_string":"edited"});
-        let raw = backend.request(json!({"kind":"basic-tools.capability.invoke", "id":"raw", "capability":"write_file", "args":{"path":leaf, "new_string":"bypass"}}), "capability.result").await;
+        let raw = backend.request(json!({"id":"raw", "operation":"write_file", "args":{"path":leaf, "new_string":"bypass"}})).await;
         assert!(raw["error"]
             .as_str()
             .unwrap()
@@ -1296,7 +1210,7 @@ mod prepared_write_wire {
         assert!(c["output"]["handle"].is_string());
         for _ in 0..2 {
             backend
-                .send(json!({"kind":"basic-tools.write.discard", "id":"c"}))
+                .send(json!({"id":"c", "operation":"write.discard"}))
                 .await;
         }
         assert!(backend
@@ -1379,23 +1293,11 @@ async fn plugin_stdin_eof_reaps_shell_and_kills_its_child_without_sweeping_reape
     let mut input = plugin.stdin.take().unwrap();
     let mut output = BufReader::new(plugin.stdout.take().unwrap()).lines();
     let dir = tempfile::tempdir().unwrap();
-    let ts = "2026-12-02T00:00:00Z";
     tokio::time::timeout(Duration::from_secs(5), async {
-        let ready: Value =
-            serde_json::from_str(&output.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(ready["body"]["kind"], "ready");
-        input
-            .write_all(
-                format!(
-                    "{}\n",
-                    json!({
-                        "type":"system", "from":"composition", "ts":ts, "body":{"kind":"ready_ok"}
-                    })
-                )
-                .as_bytes(),
-            )
-            .await
-            .unwrap();
+        assert_eq!(
+            output.next_line().await.unwrap().unwrap(),
+            r#"{"ready":true}"#
+        );
 
         let mut jobs = Vec::new();
         for (id, script) in [
@@ -1405,24 +1307,30 @@ async fn plugin_stdin_eof_reaps_shell_and_kills_its_child_without_sweeping_reape
             ),
             ("active", "sleep 30 & printf '%s %s\n' \"$$\" \"$!\"; wait"),
         ] {
-            input.write_all(format!("{}\n", json!({
-                "type":"event", "from":"composition", "ts":ts, "body":{
-                    "kind":"basic-tools.capability.invoke", "id":id, "capability":"process.exec",
-                    "args":{"argv":["/bin/sh", "-c", script], "cwd":dir.path(),
-                        "timeout":{"present":false,"milliseconds":0}}
-                }
-            })).as_bytes()).await.unwrap();
+            input
+                .write_all(
+                    format!(
+                        "{}\n",
+                        json!({
+                            "id":id, "operation":"process.exec",
+                            "args":{"argv":["/bin/sh", "-c", script], "cwd":dir.path(),
+                                "timeout":{"present":false,"milliseconds":0}}
+                        })
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
             loop {
                 let line: Value =
                     serde_json::from_str(&output.next_line().await.unwrap().unwrap()).unwrap();
-                let body = &line["body"];
-                if body["id"] != id {
+                if line["id"] != id {
                     continue;
                 }
-                let row = if id == "active" && body["kind"] == "capability.stream" {
-                    &body["text"]
-                } else if id == "background" && body["kind"] == "capability.result" {
-                    &body["output"]["stdout"]
+                let row = if id == "active" && line.get("stream").is_some() {
+                    &line["text"]
+                } else if id == "background" && line.get("output").is_some() {
+                    &line["output"]["stdout"]
                 } else {
                     continue;
                 };

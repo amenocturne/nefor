@@ -31,33 +31,37 @@ local adapter = assert(require("libs.compositors.tools").basic_actor_spec {
   on_capability_lost = function() check(false, "unexpected source loss") end,
 })
 adapter.command = { "/bin/sh", "-c", [=[
-  printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}'
-  IFS= read -r ready || exit 1
-  printf '%s\n' '{"type":"event","body":{"kind":"basic-tools.hello"}}'
-  while IFS= read -r frame; do
-    case "$frame" in
-      *basic-tools.capability.invoke*)
-        id=$(printf '%s\n' "$frame" | /usr/bin/sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  printf '%s\n' '{"ready":true}'
+  while IFS= read -r line; do
+    case "$line" in
+      *'"operation":"read_file"'*)
+        id=$(printf '%s\n' "$line" | /usr/bin/sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
         [ -n "$id" ] || exit 2
-        case "$frame" in
+        case "$line" in
           *direct-input*) value=direct-result-plain;;
           *private-input*) value=routed-result-private;;
           *detached-input*) value=detached-result-absent;;
           *) exit 3;;
         esac
-        printf '%s\n' "$frame" >> "$1"
-        printf '{"type":"event","body":{"kind":"capability.result","id":"%s","output":"%s"}}\n' "$id" "$value"
-        if [ "$value" = detached-result-absent ]; then
-          printf '%s\n' '{"type":"event","body":{"kind":"fixture.native_fence"}}'
-        fi
+        printf '%s\n' "$line" >> "$1"
+        printf '{"id":"%s","output":"%s"}\n' "$id" "$value"
         ;;
     esac
   done
 ]=], "fixture", nefor.fs.data_root() .. "/native.jsonl" }
-local to_plugin = adapter.to_plugin
-adapter.to_plugin = function(envs)
-  for _, env in ipairs(envs) do check(env.body.kind ~= "action.result.pending", "private marker leaked to native egress") end
-  to_plugin(envs)
+local deliver = nefor.engine.deliver
+nefor.engine.deliver = function(peer, payload)
+  check(peer ~= "basic-tools" or not payload:find("action.result.pending", 1, true),
+    "private marker leaked to native egress")
+  return deliver(peer, payload)
+end
+-- Mark on the bus that the detached result line has been handled.
+local from_plugin_lines = adapter.from_plugin_lines
+adapter.from_plugin_lines = function(lines)
+  from_plugin_lines(lines)
+  for _, line in ipairs(lines) do
+    if line:find("detached-result-absent", 1, true) then emit("fixture", nil, { kind = "fixture.native_fence" }) end
+  end
 end
 runtime.install()
 runtime.spawn(actions)

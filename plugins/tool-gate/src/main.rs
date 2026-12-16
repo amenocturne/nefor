@@ -2501,9 +2501,10 @@ mod tests {
         lua.load(
             r#"
             local json, engine = nefor.json, nefor.engine
+            -- basic-tools takes request lines; record each as a native event.
             engine.deliver = function(peer, payload)
               assert(peer == "basic-tools")
-              engine.send(payload)
+              engine.send(json.encode { type = "event", from = "native", body = json.decode(payload) })
             end
             local actions = require("libs.actions.actor").new {
               name = "actions", on_loss = function() error("unexpected capability loss") end,
@@ -2518,15 +2519,13 @@ mod tests {
               decide_write = { approval.unsure, "writes require approval" },
             })
             function from_gate(payload)
-              local body = json.decode(payload)
-              local env = { type = "event", from = "tool-gate", body = body }
-              if body.kind == "tool-gate.hello" then basic.to_plugin({env})
-              else basic.receive_msg({ origin = "step", payload = json.encode(env) }) end
+              local env = { type = "event", from = "tool-gate", body = json.decode(payload) }
+              basic.receive_msg({ origin = "step", payload = json.encode(env) })
             end
             function from_native(payload)
-              basic.from_plugin({{ from = "basic-tools", body = json.decode(payload) }})
+              basic.from_plugin_lines({ payload })
             end
-            basic.from_plugin({{ body = { kind = "basic-tools.hello" } }})
+            basic.from_plugin_lines({ '{"ready":true}' })
             _engine_calls = {}
             local rows = {}
             function read_image_reference(payload)
@@ -2658,8 +2657,7 @@ mod tests {
             let native = one();
             let native_id = native["id"].as_str().unwrap();
             assert_ne!(native_id, id.as_str().unwrap());
-            assert_eq!(native["kind"], "basic-tools.capability.invoke");
-            assert_eq!(native["capability"], name);
+            assert_eq!(native["operation"], name);
             assert_eq!(native["args"], args);
             assert!(
                 rx.try_recv().is_err(),
@@ -2683,7 +2681,7 @@ mod tests {
                 assert_eq!(canceled["id"], outer);
                 assert_eq!(canceled["error"], "tool invocation canceled");
             }
-            let mut reply = json!({"kind": "capability.result", "id": native_id});
+            let mut reply = json!({"id": native_id});
             reply[field] = value.clone();
             from_native.call::<()>(reply.to_string()).unwrap();
             if outer == "cancel" {

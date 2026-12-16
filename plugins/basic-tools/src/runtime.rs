@@ -1,27 +1,22 @@
-// basic-tools — NCP v0.1 plugin: file, image, and process capabilities.
+// basic-tools: file, image, and process operations over JSON lines.
 //
-// This plugin executes capabilities; it does not define model-facing tools.
+// This plugin executes operations; it does not define model-facing tools.
 // The Lua tool definitions in `lua/libs/basic-tools` (wrapped around this
 // process by `libs.compositors.tools`) own names, descriptions, parameter
 // schemas, display contracts, argument validation, and gate advertisement.
 //
-// Wire contract:
-//
-// - Inbound `basic-tools.capability.invoke { id, capability, args }` runs one
-//   capability. `basic-tools.capability.cancel { id }` kills an in-flight
-//   process capability's process group.
-// - Outbound `capability.result { id, output }` on success or
-//   `capability.result { id, error }` on failure; process capabilities also
-//   emit `capability.stream { id, stream, text }` while running.
+// The plugin first writes `{"ready":true}`. Each request line is
+// `{ id, operation, args }`: an operation in `CAPABILITIES` runs, and
+// `capability.cancel` kills the process group of the running request `id`.
+// Each result line is `{ id, output }` or `{ id, error }`; process operations
+// also write `{ id, stream, text, skipped_bytes }` lines while running.
 
 use std::collections::HashMap;
+use std::io;
 use std::sync::{Arc, Mutex};
 
-use nefor_plugin_sdk::{
-    await_ready_ok, checked_send, spawn_stdin_reader, spawn_stdout_writer, TransportError,
-};
-use nefor_protocol::{Body, Envelope, PluginOutgoing, SystemBody};
 use serde_json::{Map, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::error::ToolError;
@@ -29,20 +24,13 @@ use crate::tools::{process, process_exec, run_capability, shell_script, CAPABILI
 
 const CHANNEL_CAP: usize = 256;
 
+/// One JSON object, written or read as one line.
+type Line = Map<String, Value>;
+
 /// Keep cancel handles only for invocations backed by a killable process group.
 type Cancels = Arc<Mutex<HashMap<String, oneshot::Sender<()>>>>;
 
-/// NCP version this plugin speaks.
-const PROTOCOL_VERSION: &str = "0.1";
-
-/// Plugin name on the bus. Must match the `name` the example agent spawns us under:
-/// capability requests are addressed as `<name>.capability.invoke`.
-/// Hard-coded here rather than parsed from CLI: the kind-prefix is part of the
-/// wire contract, not a per-spawn detail.
-pub(crate) const PLUGIN_NAME: &str = "basic-tools";
-
-/// Plugin version, advertised in `basic-tools.hello`.
-const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
+const CANCEL_OPERATION: &str = "capability.cancel";
 
 #[tokio::main]
 async fn main() {
@@ -63,8 +51,7 @@ async fn main() {
     }
     // Force exit: `tokio::io::stdin()` parks a non-cancellable blocking
     // reader thread; letting the runtime drop naturally would hang the
-    // process and keep the engine's `child.wait()` pending. Same fix as
-    // mock-plugin.
+    // process and keep the engine's `child.wait()` pending.
     std::process::exit(0);
 }
 
@@ -94,19 +81,13 @@ fn parse_args() -> bool {
     matches.get_flag("prepared-writes-only")
 }
 
-async fn run(prepared_writes_only: bool) -> Result<(), TransportError> {
-    let (out_tx, writer) = spawn_stdout_writer(CHANNEL_CAP);
-    let (in_tx, mut in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(CHANNEL_CAP);
+async fn run(prepared_writes_only: bool) -> io::Result<()> {
+    let (out_tx, writer) = spawn_stdout_writer();
+    let (in_tx, mut in_rx) = mpsc::channel::<io::Result<Line>>(CHANNEL_CAP);
     let _reader_handle = spawn_stdin_reader(in_tx);
 
-    send_ready(&out_tx).await?;
-    tokio::select! {
-        result = await_ready_ok(&mut in_rx) => result?,
-        _ = out_tx.closed() => return Err(TransportError::WriterClosed),
-    };
+    send_event(&out_tx, ready_line()).await?;
     tracing::info!(capabilities = CAPABILITIES.len(), "ready");
-
-    send_event(&out_tx, hello_body()).await?;
 
     let result = run_dispatch_loop(&out_tx, &mut in_rx, prepared_writes_only).await;
     // Let the writer finish results queued before EOF before the process exits.
@@ -115,11 +96,59 @@ async fn run(prepared_writes_only: bool) -> Result<(), TransportError> {
     result
 }
 
+/// Write each queued object as one line. A failed write ends the task, which
+/// closes the channel: senders observe that as a closed writer.
+fn spawn_stdout_writer() -> (mpsc::Sender<Line>, tokio::task::JoinHandle<()>) {
+    let (tx, mut rx) = mpsc::channel::<Line>(CHANNEL_CAP);
+    let handle = tokio::spawn(async move {
+        let mut stdout = tokio::io::stdout();
+        while let Some(line) = rx.recv().await {
+            let mut text = Value::Object(line).to_string();
+            text.push('\n');
+            let written = async {
+                stdout.write_all(text.as_bytes()).await?;
+                stdout.flush().await
+            };
+            if let Err(error) = written.await {
+                tracing::error!(%error, "stdout write failed");
+                return;
+            }
+        }
+    });
+    (tx, handle)
+}
+
+/// Read one JSON object per line. A line that is not one is reported and
+/// skipped; a read failure ends input after it is passed on.
+fn spawn_stdin_reader(tx: mpsc::Sender<io::Result<Line>>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(tokio::io::stdin()).lines();
+        loop {
+            let next = match lines.next_line().await {
+                Ok(Some(line)) if line.trim().is_empty() => continue,
+                Ok(Some(line)) => match serde_json::from_str::<Line>(&line) {
+                    Ok(request) => Ok(request),
+                    Err(error) => {
+                        tracing::warn!(%error, "ignoring a line that is not a JSON object");
+                        continue;
+                    }
+                },
+                Ok(None) => return,
+                Err(error) => Err(error),
+            };
+            let failed = next.is_err();
+            if tx.send(next).await.is_err() || failed {
+                return;
+            }
+        }
+    })
+}
+
 async fn run_dispatch_loop(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    in_rx: &mut mpsc::Receiver<Result<Envelope, TransportError>>,
+    out_tx: &mpsc::Sender<Line>,
+    in_rx: &mut mpsc::Receiver<io::Result<Line>>,
     prepared_writes_only: bool,
-) -> Result<(), TransportError> {
+) -> io::Result<()> {
     dispatch(
         out_tx,
         in_rx,
@@ -131,13 +160,13 @@ async fn run_dispatch_loop(
 }
 
 async fn dispatch(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    in_rx: &mut mpsc::Receiver<Result<Envelope, TransportError>>,
+    out_tx: &mpsc::Sender<Line>,
+    in_rx: &mut mpsc::Receiver<io::Result<Line>>,
     prepared_writes_only: bool,
     #[cfg(any(target_os = "macos", target_os = "linux"))] mut writes: Option<
         crate::tools::write_preparations::WritePreparations,
     >,
-) -> Result<(), TransportError> {
+) -> io::Result<()> {
     let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
     let mut tasks = tokio::task::JoinSet::new();
     let (service, quitting) = watch::channel(());
@@ -152,56 +181,49 @@ async fn dispatch(
             reply = async {
                 #[cfg(any(target_os = "macos", target_os = "linux"))]
                 if let Some(writes) = &mut writes { return writes.next_reply().await; }
-                std::future::pending::<std::io::Result<Option<Map<String, Value>>>>().await
+                std::future::pending::<io::Result<Option<Line>>>().await
             } => {
                 match reply {
                     Ok(Some(reply)) => if let Err(error) = send_write_event(out_tx, reply).await { break Err(error); },
                     Ok(None) => {},
-                    Err(error) => break Err(TransportError::Io(error)),
+                    Err(error) => break Err(error),
                 }
             }
             maybe = in_rx.recv() => {
                 match maybe {
-                    Some(Ok(env)) => match env.body {
-                        Body::System(_) => {
-                            tracing::warn!(?env, "unexpected system envelope after handshake");
-                        }
-                        Body::Event(map) => {
-                            #[cfg(any(target_os = "macos", target_os = "linux"))]
-                            if let Some(writes) = &mut writes {
-                                if matches!(map.get("kind").and_then(Value::as_str), Some("basic-tools.write.prepare" | "basic-tools.write.execute" | "basic-tools.write.discard")) {
-                                    if let Some(reply) = prepared_write_message(writes, map) {
-                                        if let Err(error) = send_write_event(out_tx, reply).await { break Err(error); }
-                                    }
-                                    continue;
+                    Some(Ok(request)) => {
+                        let operation = request.get("operation").and_then(Value::as_str);
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        if let Some(writes) = &mut writes {
+                            if matches!(operation, Some("write.prepare" | "write.execute" | "write.discard")) {
+                                if let Some(reply) = prepared_write_message(writes, request) {
+                                    if let Err(error) = send_write_event(out_tx, reply).await { break Err(error); }
                                 }
-                            }
-                            if is_kind(&map, INVOKE_SUFFIX) {
-                                if prepared_writes_only && map.get("capability").and_then(Value::as_str) == Some("write_file") {
-                                    if let Some(id) = map.get("id").and_then(Value::as_str) {
-                                        if let Err(error) = send_write_event(out_tx, result_error_body(id, "write_file requires a prepared write")).await { break Err(error); }
-                                    }
-                                    continue;
-                                }
-                                let invocation = tool_invocation(out_tx, &map, &cancels);
-                                if finishes_at_quit(&map) {
-                                    tasks.spawn(invocation);
-                                } else {
-                                    let mut quitting = quitting.clone();
-                                    tasks.spawn(async move {
-                                        tokio::select! {
-                                            _ = quitting.changed() => Ok(()),
-                                            result = invocation => result,
-                                        }
-                                    });
-                                }
-                            } else if is_kind(&map, CANCEL_SUFFIX) {
-                                handle_cancel(&cancels, &map);
+                                continue;
                             }
                         }
-                    },
-                    Some(Err(TransportError::Parse(e))) => {
-                        tracing::warn!(error = %e, "stdin parse error; dropping line");
+                        if operation == Some(CANCEL_OPERATION) {
+                            handle_cancel(&cancels, &request);
+                            continue;
+                        }
+                        if prepared_writes_only && operation == Some(crate::tools::write_file::NAME) {
+                            if let Some(id) = request.get("id").and_then(Value::as_str) {
+                                if let Err(error) = send_write_event(out_tx, result_error_body(id, "write_file requires a prepared write")).await { break Err(error); }
+                            }
+                            continue;
+                        }
+                        let invocation = tool_invocation(out_tx, &request, &cancels);
+                        if finishes_at_quit(&request) {
+                            tasks.spawn(invocation);
+                        } else {
+                            let mut quitting = quitting.clone();
+                            tasks.spawn(async move {
+                                tokio::select! {
+                                    _ = quitting.changed() => Ok(()),
+                                    result = invocation => result,
+                                }
+                            });
+                        }
                     }
                     Some(Err(error)) => break Err(error),
                     None => {
@@ -218,12 +240,12 @@ async fn dispatch(
                 tracing::info!("termination signal; cancelling active tools");
                 break Ok(());
             }
-            _ = out_tx.closed() => break Err(TransportError::WriterClosed),
+            _ = out_tx.closed() => break Err(writer_closed()),
             joined = tasks.join_next(), if !tasks.is_empty() => {
                 match joined {
                     Some(Ok(Ok(()))) => {}
                     Some(Ok(Err(error))) => break Err(error),
-                    Some(Err(error)) => break Err(TransportError::Io(std::io::Error::other(error))),
+                    Some(Err(error)) => break Err(io::Error::other(error)),
                     None => {}
                 }
             }
@@ -267,8 +289,8 @@ async fn termination_signal() {
 
 async fn quit_and_wait(
     cancels: &Cancels,
-    mut tasks: tokio::task::JoinSet<Result<(), TransportError>>,
-) -> Result<(), TransportError> {
+    mut tasks: tokio::task::JoinSet<io::Result<()>>,
+) -> io::Result<()> {
     let pending = match cancels.lock() {
         Ok(mut registrations) => registrations.drain().map(|(_, tx)| tx).collect::<Vec<_>>(),
         Err(error) => {
@@ -280,7 +302,7 @@ async fn quit_and_wait(
     // Let each invocation reap its group leader before main exits.
     let mut failure = None;
     while let Some(result) = tasks.join_next().await {
-        let result = result.unwrap_or_else(|error| Err(TransportError::Io(std::io::Error::other(error))));
+        let result = result.unwrap_or_else(|error| Err(io::Error::other(error)));
         if let Err(error) = result {
             tracing::error!(%error, "tool task failed during teardown");
             if failure.is_none() { failure = Some(error); }
@@ -289,24 +311,17 @@ async fn quit_and_wait(
     match failure { Some(error) => Err(error), None => Ok(()) }
 }
 
-const INVOKE_SUFFIX: &str = "capability.invoke";
-const CANCEL_SUFFIX: &str = "capability.cancel";
-
-fn is_kind(body: &Map<String, Value>, suffix: &str) -> bool {
-    body.get("kind")
-        .and_then(Value::as_str)
-        .and_then(|kind| kind.strip_prefix(PLUGIN_NAME))
-        .and_then(|rest| rest.strip_prefix('.'))
-        == Some(suffix)
+fn writer_closed() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "stdout writer closed")
 }
 
-/// Handle a `basic-tools.capability.cancel { id }` (the Lua tool wrapper
-/// forwards the gate's cancel for the in-flight invocation id). Fire the matching sender so
+/// Handle a `capability.cancel` request (the Lua tool wrapper forwards the
+/// gate's cancel for the in-flight invocation id). Fire the matching sender so
 /// the running process task kills its process group and returns
 /// [`ToolError::ProcessCancelled`]. No entry means the invocation already
 /// finished (or was never a process capability) — a clean no-op.
-fn handle_cancel(cancels: &Cancels, body: &Map<String, Value>) {
-    let id = match body.get("id").and_then(Value::as_str) {
+fn handle_cancel(cancels: &Cancels, request: &Line) {
+    let id = match request.get("id").and_then(Value::as_str) {
         Some(i) => i,
         None => return,
     };
@@ -331,31 +346,31 @@ fn handle_cancel(cancels: &Cancels, body: &Map<String, Value>) {
 
 // Process jobs are killed by group and reaped; a started write runs to the
 // end so quitting never leaves a file half written. Reads are simply dropped.
-fn finishes_at_quit(body: &Map<String, Value>) -> bool {
-    is_process_invocation(body)
-        || body.get("capability").and_then(Value::as_str) == Some(crate::tools::write_file::NAME)
+fn finishes_at_quit(request: &Line) -> bool {
+    is_process_invocation(request)
+        || request.get("operation").and_then(Value::as_str) == Some(crate::tools::write_file::NAME)
 }
 
-fn is_process_invocation(body: &Map<String, Value>) -> bool {
+fn is_process_invocation(request: &Line) -> bool {
     matches!(
-        body.get("capability").and_then(Value::as_str),
+        request.get("operation").and_then(Value::as_str),
         Some(process_exec::NAME | shell_script::NAME)
     )
 }
 
 fn tool_invocation(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    body: &Map<String, Value>,
+    out_tx: &mpsc::Sender<Line>,
+    request: &Line,
     cancels: &Cancels,
-) -> impl std::future::Future<Output = Result<(), TransportError>> + Send + 'static {
+) -> impl std::future::Future<Output = io::Result<()>> + Send + 'static {
     let out_tx = out_tx.clone();
-    let body = body.clone();
+    let request = request.clone();
     let cancels = Arc::clone(cancels);
     // Register cancellation for either capability backed by an OS process.
-    let id = body
+    let id = request
         .get("id")
         .and_then(Value::as_str)
-        .filter(|_| is_process_invocation(&body))
+        .filter(|_| is_process_invocation(&request))
         .map(str::to_owned);
     let cancel_rx = match &id {
         Some(id) => {
@@ -373,7 +388,7 @@ fn tool_invocation(
         _ => None,
     };
     async move {
-        let result = handle_invoke(&out_tx, &body, cancel_rx).await;
+        let result = handle_invoke(&out_tx, &request, cancel_rx).await;
         // Clear the registration on completion so a late cancel is a no-op and
         // the map doesn't leak finished invocations.
         if let Some(id) = id {
@@ -389,22 +404,22 @@ fn tool_invocation(
 }
 
 async fn handle_invoke(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    body: &Map<String, Value>,
+    out_tx: &mpsc::Sender<Line>,
+    request: &Line,
     cancel: Option<oneshot::Receiver<()>>,
-) -> Result<(), TransportError> {
+) -> io::Result<()> {
     // `id` is the caller's correlation token; without it there is nobody to
     // answer.
-    let id = match body.get("id").and_then(Value::as_str) {
+    let id = match request.get("id").and_then(Value::as_str) {
         Some(s) => s.to_owned(),
         None => {
-            tracing::warn!("capability.invoke missing required string field `id`; dropping");
+            tracing::warn!("request missing required string field `id`; dropping");
             return Ok(());
         }
     };
 
-    let name = match body
-        .get("capability")
+    let name = match request
+        .get("operation")
         .and_then(Value::as_str)
         .filter(|name| CAPABILITIES.contains(name))
     {
@@ -412,17 +427,14 @@ async fn handle_invoke(
         None => {
             send_event(
                 out_tx,
-                result_error_body(
-                    &id,
-                    "capability.invoke requires `capability` naming a basic-tools capability",
-                ),
+                result_error_body(&id, "request requires `operation` naming a basic-tools operation"),
             )
             .await?;
             return Ok(());
         }
     };
 
-    let args = body
+    let args = request
         .get("args")
         .cloned()
         .unwrap_or(Value::Object(Map::new()));
@@ -456,10 +468,9 @@ async fn handle_invoke(
         tokio::pin!(execution);
         tokio::select! {
             result = &mut execution => {
-                match join_publisher(&mut forward, &mut cancelled).await {
-                    Ok(Publication::Finished) => result,
-                    Ok(Publication::Quit) => return Ok(()),
-                    Err(error) => return delivery_failure(out_tx, &id, error).await,
+                match join_publisher(&mut forward, &mut cancelled).await? {
+                    Publication::Finished => result,
+                    Publication::Quit => return Ok(()),
                 }
             }
             published = &mut forward => {
@@ -468,7 +479,7 @@ async fn handle_invoke(
                     Err(error) => {
                         drop(stop_tx);
                         let _ = execution.await;
-                        return delivery_failure(out_tx, &id, error).await;
+                        return Err(error);
                     }
                 }
             }
@@ -482,16 +493,14 @@ async fn handle_invoke(
                 cancellation_seen = true;
                 let _ = stop_tx.send(());
                 let result = execution.await;
-                if let Err(error) = publisher_result(forward.await) {
-                    return delivery_failure(out_tx, &id, error).await;
-                }
+                publisher_result(forward.await)?;
                 result
             }
             _ = out_tx.closed() => {
                 drop(stop_tx);
                 forward.abort();
                 let _ = execution.await;
-                return Err(TransportError::WriterClosed);
+                return Err(writer_closed());
             }
         }
     } else {
@@ -506,9 +515,9 @@ async fn handle_invoke(
     }
 }
 
-fn blocked_cancellation() -> TransportError {
-    TransportError::Io(std::io::Error::new(std::io::ErrorKind::Interrupted,
-        "outbound delivery interrupted by cancellation; accepted work has unknown attribution"))
+fn blocked_cancellation() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted,
+        "outbound delivery interrupted by cancellation; accepted work has unknown attribution")
 }
 
 enum Publication {
@@ -517,9 +526,9 @@ enum Publication {
 }
 
 async fn join_publisher<F: std::future::Future<Output = Result<(), oneshot::error::RecvError>>>(
-    forward: &mut tokio::task::JoinHandle<Result<(), TransportError>>,
+    forward: &mut tokio::task::JoinHandle<io::Result<()>>,
     cancelled: &mut std::pin::Pin<&mut F>,
-) -> Result<Publication, TransportError> {
+) -> io::Result<Publication> {
     tokio::select! {
         biased;
         result = &mut *forward => publisher_result(result).map(|()| Publication::Finished),
@@ -536,59 +545,39 @@ async fn join_publisher<F: std::future::Future<Output = Result<(), oneshot::erro
     }
 }
 
-async fn publish_outcome(out_tx: &mpsc::Sender<PluginOutgoing>, id: &str, outcome: Result<Value, ToolError>) -> Result<(), TransportError> {
+async fn publish_outcome(out_tx: &mpsc::Sender<Line>, id: &str, outcome: Result<Value, ToolError>) -> io::Result<()> {
     let urgent = is_deadline_outcome(&outcome);
     let terminal = match outcome {
         Ok(output) => result_ok_body(id, output),
         Err(error) => result_error_body(id, &error.to_string()),
     };
-    match send_terminal(out_tx, terminal, urgent).await {
-        Ok(()) => Ok(()),
-        Err(error) => delivery_failure_mode(out_tx, id, error, urgent).await,
-    }
+    send_terminal(out_tx, terminal, urgent).await
 }
 
 fn publisher_result(
-    result: Result<Result<(), TransportError>, tokio::task::JoinError>,
-) -> Result<(), TransportError> {
-    result.map_err(|error| TransportError::Io(std::io::Error::other(error)))?
+    result: Result<io::Result<()>, tokio::task::JoinError>,
+) -> io::Result<()> {
+    result.map_err(io::Error::other)?
 }
 
-async fn delivery_failure(
-    out_tx: &mpsc::Sender<PluginOutgoing>, id: &str, error: TransportError,
-) -> Result<(), TransportError> {
-    // A failed publisher has already stopped/reaped execution. Do not wait on
-    // a blocked peer to report that publication failure.
-    delivery_failure_mode(out_tx, id, error, true).await
-}
-
-async fn delivery_failure_mode(out_tx: &mpsc::Sender<PluginOutgoing>, id: &str, error: TransportError, urgent: bool) -> Result<(), TransportError> {
-    let message = match error {
-        TransportError::FrameTooLarge { .. } => "Output admission failed: frame_too_large; earlier/external effects may have occurred.",
-        TransportError::InvalidFraming => "Output admission failed: invalid_framing; earlier/external effects may have occurred.",
-        other => return Err(other),
-    };
-    send_terminal(out_tx, result_error_body(id, message), urgent).await
-}
-
-/// Live output is a lossy preview; the authoritative output is the
-/// `tool.result`. Flushing on a fixed cadence caps `tool.stream` traffic at
-/// one event per stream per interval, however fast the child writes.
+/// Live output is a lossy preview; the authoritative output is the result
+/// line. Flushing on a fixed cadence caps stream lines at one per stream per
+/// interval, however fast the child writes.
 const PREVIEW_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
 
 fn is_deadline_outcome(result: &Result<Value, ToolError>) -> bool {
     matches!(result, Err(ToolError::ProcessTimeout { .. } | ToolError::ProcessCancelled { .. }))
 }
 
-// A blocked live peer must not make an invocation wait beyond its deadline.
+// A blocked reader must not make an invocation wait beyond its deadline.
 async fn send_terminal(
-    out: &mpsc::Sender<PluginOutgoing>, body: Map<String, Value>, urgent: bool,
-) -> Result<(), TransportError> {
+    out: &mpsc::Sender<Line>, body: Line, urgent: bool,
+) -> io::Result<()> {
     if urgent {
         tokio::time::timeout(std::time::Duration::ZERO, send_event(out, body))
-            .await.map_err(|_| TransportError::Io(std::io::Error::new(
-                std::io::ErrorKind::TimedOut, "outbound queue blocked at process deadline/cancellation",
-            )))?
+            .await.map_err(|_| io::Error::new(
+                io::ErrorKind::TimedOut, "outbound queue blocked at process deadline/cancellation",
+            ))?
     } else {
         send_event(out, body).await
     }
@@ -606,10 +595,10 @@ fn decode_preview(decoder: &mut process::StreamDecoder, chunk: process::PreviewC
 
 async fn forward_preview(
     preview: Arc<process::LivePreview>,
-    out_tx: mpsc::Sender<PluginOutgoing>,
+    out_tx: mpsc::Sender<Line>,
     id: String,
     mut finished: oneshot::Receiver<bool>,
-) -> Result<(), TransportError> {
+) -> io::Result<()> {
     let mut ticks = tokio::time::interval(PREVIEW_FLUSH_INTERVAL);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut decoders = [process::StreamDecoder::default(), process::StreamDecoder::default()];
@@ -620,7 +609,7 @@ async fn forward_preview(
             tokio::select! {
                 _ = ticks.tick() => {},
                 result = &mut finished => { done = true; urgent = result.unwrap_or(true); },
-                _ = out_tx.closed() => return Err(TransportError::WriterClosed),
+                _ = out_tx.closed() => return Err(writer_closed()),
             }
         }
         let mut rows = Vec::new();
@@ -659,7 +648,7 @@ async fn forward_preview(
                     result = &mut finished => {
                         done = true;
                         urgent = result.unwrap_or(true);
-                        // The interrupted checked send has not enqueued this row.
+                        // The interrupted send has not enqueued this row.
                         send_terminal(&out_tx, row, urgent).await?;
                     }
                 }
@@ -692,97 +681,71 @@ async fn forward_preview(
     }
 }
 
-
-fn hello_body() -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert("kind".into(), Value::String(format!("{PLUGIN_NAME}.hello")));
-    m.insert("version".into(), Value::String(PLUGIN_VERSION.into()));
-    m
+fn ready_line() -> Line {
+    Line::from_iter([("ready".into(), Value::Bool(true))])
 }
 
-fn stream_body(id: &str, stream: &str, text: &str) -> Map<String, Value> {
+fn stream_body(id: &str, stream: &str, text: &str) -> Line {
     let mut m = Map::new();
-    m.insert("kind".into(), Value::String("capability.stream".into()));
     m.insert("id".into(), Value::String(id.to_owned()));
     m.insert("stream".into(), Value::String(stream.to_owned()));
     m.insert("text".into(), Value::String(text.to_owned()));
     m
 }
 
-fn result_ok_body(id: &str, output: Value) -> Map<String, Value> {
+fn result_ok_body(id: &str, output: Value) -> Line {
     let mut m = Map::new();
-    m.insert("kind".into(), Value::String("capability.result".into()));
     m.insert("id".into(), Value::String(id.to_owned()));
     m.insert("output".into(), output);
     m
 }
 
-fn result_error_body(id: &str, message: &str) -> Map<String, Value> {
+fn result_error_body(id: &str, message: &str) -> Line {
     let mut m = Map::new();
-    m.insert("kind".into(), Value::String("capability.result".into()));
     m.insert("id".into(), Value::String(id.to_owned()));
     m.insert("error".into(), Value::String(message.to_owned()));
     m
 }
 
-async fn send_event(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    body: Map<String, Value>,
-) -> Result<(), TransportError> {
-    checked_send(out_tx, PluginOutgoing::event(body)).await
+async fn send_event(out_tx: &mpsc::Sender<Line>, body: Line) -> io::Result<()> {
+    out_tx.send(body).await.map_err(|_| writer_closed())
 }
 
-async fn send_write_event(
-    out: &mpsc::Sender<PluginOutgoing>,
-    body: Map<String, Value>,
-) -> Result<(), TransportError> {
+async fn send_write_event(out: &mpsc::Sender<Line>, body: Line) -> io::Result<()> {
     // Never let a stalled writer block discard or teardown indefinitely. A
     // private reply we cannot enqueue ends the service, just like writer loss.
     tokio::time::timeout(std::time::Duration::ZERO, send_event(out, body))
         .await
         .map_err(|_| {
-            TransportError::Io(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
+            io::Error::new(
+                io::ErrorKind::TimedOut,
                 "outbound queue blocked during prepared write delivery",
-            ))
+            )
         })?
 }
 
-async fn send_ready(out_tx: &mpsc::Sender<PluginOutgoing>) -> Result<(), TransportError> {
-    checked_send(
-        out_tx,
-        PluginOutgoing::system(SystemBody::Ready {
-            protocol_version: PROTOCOL_VERSION.into(),
-        }),
-    )
-    .await
-}
-
-// Private composition/backend exchange, consumed by the Lua plugin ingress hook
-// instead of being republished onto the replayable bus.
+// The owning actor's prepared-write exchange: `write.prepare { id, cwd, args }`
+// answers `{ id, output: { handle, resolved } }`, `write.execute { id, handle,
+// args }` answers the write's result, and `write.discard { id }` answers nothing.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn prepared_write_message(
     writes: &mut crate::tools::write_preparations::WritePreparations,
-    mut body: Map<String, Value>,
-) -> Option<Map<String, Value>> {
+    mut request: Line,
+) -> Option<Line> {
     use crate::tools::write_preparations::reply;
-    let id = body.remove("id")?;
+    let id = request.remove("id")?;
     let id = id.as_str()?;
-    if is_kind(&body, "write.prepare") {
-        writes
-            .prepare(id, &body)
-            .err()
-            .map(|error| reply("basic-tools.write.prepared", id, Err(error)))
-    } else if is_kind(&body, "write.execute") {
-        let args = body.remove("args");
-        let handle = body.get("handle").and_then(Value::as_str);
-        tracing::debug!(target: "basic_tools::invocation", id, "prepared write execute received");
-        writes
-            .accept(id, args, handle)
-            .err()
-            .map(|error| reply("basic-tools.write.result", id, Err(error)))
-    } else {
-        writes.discard(id);
-        None
+    match request.get("operation").and_then(Value::as_str) {
+        Some("write.prepare") => writes.prepare(id, &request).err().map(|error| reply(id, Err(error))),
+        Some("write.execute") => {
+            let args = request.remove("args");
+            let handle = request.get("handle").and_then(Value::as_str);
+            tracing::debug!(target: "basic_tools::invocation", id, "prepared write execute received");
+            writes.accept(id, args, handle).err().map(|error| reply(id, Err(error)))
+        }
+        _ => {
+            writes.discard(id);
+            None
+        }
     }
 }

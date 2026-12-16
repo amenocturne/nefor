@@ -11,33 +11,33 @@ return function(basic)
   local deliver = nefor.engine.deliver
   nefor.engine.deliver = function(peer, payload)
     if peer == basic.name then
-      local body = nefor.json.decode(payload).body
-      if body.kind == 'basic-tools.capability.invoke' and body.capability == 'read_file' then
-        local path = body.args.path
+      local line = nefor.json.decode(payload)
+      if line.operation == 'read_file' then
+        local path = line.args.path
         if path == 'old-read.txt' or path == 'new-read.txt' then
-          calls[body.id] = path
+          calls[line.id] = path
           note('dispatched:' .. path)
         end
       end
     end
     return deliver(peer, payload)
   end
-  local from_plugin = basic.from_plugin
-  basic.from_plugin = function(envelopes)
-    for _, env in ipairs(envelopes) do
-      local b = env.body
-      if b.kind == 'capability.result' and calls[b.id] == 'old-read.txt' then
+  local from_plugin_lines = basic.from_plugin_lines
+  basic.from_plugin_lines = function(lines)
+    for _, line in ipairs(lines) do
+      local b = nefor.json.decode(line)
+      if b.output ~= nil and calls[b.id] == 'old-read.txt' then
         assert(not old_reply and nefor.json.encode(b.output):find('OLD_NATIVE_RESULT', 1, true))
-        old_reply = env
+        old_reply = line
         note('withheld:old-read.txt')
         emit(nil, { kind = 'chat.interrupt', turn_id = assert(old_turn), drop_queued = true })
-      elseif b.kind == 'capability.result' and calls[b.id] == 'new-read.txt' then
+      elseif b.output ~= nil and calls[b.id] == 'new-read.txt' then
         assert(old_reply and nefor.json.encode(b.output):find('NEW_NATIVE_RESULT', 1, true))
         note('released:old-before-new')
-        from_plugin({ old_reply, env })
+        from_plugin_lines({ old_reply, line })
         old_reply = nil
       else
-        from_plugin({ env })
+        from_plugin_lines({ line })
       end
     end
   end

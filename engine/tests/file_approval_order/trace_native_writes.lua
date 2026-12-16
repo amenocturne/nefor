@@ -1,14 +1,15 @@
 -- Private native writes bypass the bus. Record attempts before forwarding them,
--- whether delivered plainly or with a drain registration.
+-- whether delivered plainly or with a drain registration. Rows keep the names
+-- `<backend>.write.<operation>` and `<backend>.capability.invoke`.
 return function(backend, witness)
   local function trace(peer, payload)
     if peer == backend then
-      local body = nefor.json.decode(payload).body
-      if body.kind == backend .. '.write.prepare' or body.kind == backend .. '.write.execute'
-          or body.kind == backend .. '.write.discard'
-          or (body.kind == backend .. '.capability.invoke' and body.capability == 'write_file') then
-        witness { kind = body.kind, id = body.id, cwd = body.cwd,
-          path = body.args and body.args.path, handle = body.handle }
+      local line = nefor.json.decode(payload)
+      if line.operation == 'write.prepare' or line.operation == 'write.execute'
+          or line.operation == 'write.discard' or line.operation == 'write_file' then
+        local kind = line.operation == 'write_file' and 'capability.invoke' or line.operation
+        witness { kind = backend .. '.' .. kind, id = line.id, cwd = line.cwd,
+          path = line.args and line.args.path, handle = line.handle }
       end
     end
   end

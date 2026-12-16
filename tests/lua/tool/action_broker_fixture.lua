@@ -13,7 +13,6 @@ assert(imported)
 nefor.bus.set_resumed_predicate(function(position) return position <= count end)
 local emit = require("core.envelope").emit_as
 local event = require("core.event")
-local scenario = assert(os.getenv("FIXTURE_SCENARIO"))
 local ncp = require("core.ncp")
 ncp.set_protocol_name("fixture-config")
 function dispatch(log) ncp.dispatch(log) end
@@ -33,17 +32,12 @@ local adapter = assert(require("libs.compositors.tools").basic_actor_spec {
   decide_write = "safe", on_capability_lost = function() error("unexpected adapter loss") end,
 })
 adapter.command = { "/bin/sh", "-c", [=[
-  printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}'
-  IFS= read -r ready || exit 1
-  printf '%s\n' '{"type":"event","body":{"kind":"basic-tools.hello"}}'
+  printf '%s\n' '{"ready":true}'
   for n in 1 2; do
-    IFS= read -r frame || exit 1
-    printf '%s\n' "$frame" >> "$1"
+    IFS= read -r line || exit 1
+    printf '%s\n' "$line" >> "$1"
   done
-  if [ "$2" = goodbye ]; then
-    printf '%s\n' '{"type":"event","body":{"kind":"basic-tools.goodbye"}}'
-  fi
-]=], "fixture", nefor.fs.data_root() .. "/native.jsonl", scenario }
+]=], "fixture", nefor.fs.data_root() .. "/native.jsonl" }
 
 local function direct(id, path)
   emit("fixture", nil, { kind = "action.request", executor = "actions", id = id,
@@ -108,9 +102,8 @@ function on_process_observation(observation)
   -- Allow both Lua action settlements (including the routed mapping) to drain.
   local function finish()
     if terminals["live-direct"] and terminals["live-routed"] then
-      check(losses == 1, "termination and goodbye settled the same outage twice")
-      local detail = scenario == "goodbye" and "backend stopped" or "backend lost"
-      check(terminals["live-direct"]:find(detail, 1, true), "wrong loss fact settled the action")
+      check(losses == 1, "termination settled the same outage twice")
+      check(terminals["live-direct"]:find("backend lost", 1, true), "wrong loss fact settled the action")
       direct("after-loss", "after-loss")
     else
       nefor.engine.defer(finish)

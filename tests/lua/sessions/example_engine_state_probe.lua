@@ -60,10 +60,12 @@ local deliver = nefor.engine.deliver
 nefor.engine.deliver = function(peer, payload)
   local env = nefor.json.decode(payload)
   local kind = type(env.body) == 'table' and env.body.kind
-  -- git-worktree takes its own request lines. Instruction discovery looks up
-  -- the Git root at every opening; that is not an effect of the history
-  -- being reopened.
-  if peer == 'git-worktree' and env.operation ~= 'git_worktree_root' then
+  -- git-worktree and basic-tools take their own request lines. Instruction
+  -- discovery looks up the Git root at every opening; that is not an effect
+  -- of the history being reopened. Cancels and prepared-write traffic are not
+  -- counted.
+  if (peer == 'git-worktree' or peer == 'basic-tools') and env.operation ~= 'git_worktree_root'
+      and env.operation ~= 'capability.cancel' and not tostring(env.operation):match('^write%.') then
     native_work[peer] = (native_work[peer] or 0) + 1
   end
   if type(kind) == 'string' and (kind:match('%.completion%.request$') or kind:match('%.compact%.request$') or kind:match('%.chat%.compact$')

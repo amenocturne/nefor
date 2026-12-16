@@ -1,16 +1,15 @@
 -- Own the correlation from gate assessment to ordered MAG dispatch. Only the
--- engine's direct plugin transport carries the backend's handle and target.
+-- lines between the plugin and its owning actor carry the backend's handle and
+-- target. `send_line(line)` writes one request line and returns whether it was
+-- delivered; the plugin answers a request with `{ id, output | error }`.
 local M = {}
 
-function M.new(name, options, lost)
+function M.new(name, options, lost, send_line)
   local outer, assessment, executing = {}, {}, {}
   local backend_live, gate_live, mag_live = false, true, true
-  local function encode(fields)
-    return nefor.json.encode { type = 'event', from = name, ts = nefor.engine.now(), body = fields }
-  end
-  local function send(kind, fields)
-    fields.kind = name .. '.write.' .. kind
-    return pcall(function() nefor.engine.deliver(name, encode(fields)) end)
+  local function send(operation, fields)
+    fields.operation = 'write.' .. operation
+    return (send_line(fields))
   end
 
   local function discard(entry)
@@ -94,14 +93,18 @@ function M.new(name, options, lost)
     end
   end
 
-  function continuation.ingress(body)
-    if body.kind == name .. '.hello' then backend_live = true end
-    if body.kind == name .. '.write.prepared' then
-      local entry = assessment[body.id]
-      if not entry or entry.phase ~= 'preparing' then return true end
-      local output = body.output
+  function continuation.ready()
+    backend_live = true
+  end
+
+  -- True when the line answers a write request, which this continuation owns.
+  function continuation.ingress(line)
+    local entry = assessment[line.id]
+    if entry then
+      if entry.phase ~= 'preparing' then return true end
+      local output = line.output
       if type(output) ~= 'table' or type(output.handle) ~= 'string' or type(output.resolved) ~= 'string' then
-        entry.call.err(body.error or 'Invalid write preparation response')
+        entry.call.err(line.error or 'Invalid write preparation response')
         discard(entry)
         return true
       end
@@ -113,12 +116,11 @@ function M.new(name, options, lost)
         discard(entry)
       end
       return true
-    elseif body.kind == name .. '.write.result' then
-      local call = executing[body.id]
-      if call then
-        executing[body.id] = nil
-        if body.error then call.err(body.error) else call.ok(body.output) end
-      end
+    end
+    local call = executing[line.id]
+    if call then
+      executing[line.id] = nil
+      if line.error then call.err(line.error) else call.ok(line.output) end
       return true
     end
     return false

@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "NCP v0.1 plugin: file, image, and process capabilities behind Lua-defined tools."
+description = "File, image, and process operations behind Lua-defined tools, over JSON lines."
 
 [[bin]]
 name = "basic-tools"
@@ -13,8 +13,6 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
-nefor-protocol = { path = "../../crates/nefor-protocol" }
-nefor-plugin-sdk = { path = "../../crates/nefor-plugin-sdk" }
 tokio = { workspace = true }
 thiserror = { workspace = true }
 serde_json = { workspace = true }

@@ -156,8 +156,6 @@ dependencies = [
  "clap",
  "image",
  "libc",
- "nefor-plugin-sdk",
- "nefor-protocol",
  "serde_json",
  "tempfile",
  "thiserror 2.0.18",

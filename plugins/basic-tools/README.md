@@ -1,6 +1,6 @@
 # basic-tools
 
-NCP plugin: file, image, edit, and process capabilities.
+File, image, edit, and process operations over JSON lines.
 
 The shipped capabilities are `read_file`, `read_image`, `write_file`,
 `process.exec`, and `shell.script`. The plugin defines no model-facing tools:
@@ -13,18 +13,29 @@ tools to `tool-gate` as source `basic-tools` and forwards each validated
 invocation to the capability. Destructive or long-running operations are run
 behind `tool-gate` in the example agent composition.
 
-## Wire contract
+## Input and output
 
-| Event                                                    | Direction            |
-| -------------------------------------------------------- | -------------------- |
-| `basic-tools.capability.invoke { id, capability, args }` | caller → basic-tools |
-| `basic-tools.capability.cancel { id }`                   | caller → basic-tools |
-| `capability.stream { id, stream, text }`                 | basic-tools → caller |
-| `capability.result { id, output \| error }`              | basic-tools → caller |
+The plugin speaks JSON lines and knows nothing about nefor. It first writes
+`{"ready":true}`, then reads one request per line on stdin and writes its
+answers on stdout, in completion order:
 
-Each capability still parses its own typed input and reports malformed
-arguments as `capability.result { error }`; model-facing argument validation
-happens in Lua before a request reaches the plugin. `--read-file-max-bytes`
+```text
+in:  {"id":"7","operation":"read_file","args":{"path":"README.md"}}
+out: {"id":"7","output":"..."}
+in:  {"id":"8","operation":"shell.script","args":{"script":"make","cwd":"/repo","timeout":{"present":false,"milliseconds":0}}}
+out: {"id":"8","stream":"stdout","text":"...","skipped_bytes":0}
+in:  {"id":"8","operation":"capability.cancel"}
+out: {"id":"8","error":"..."}
+```
+
+A result is `{ id, output }` or `{ id, error }`; process operations also write
+`{ id, stream, text, skipped_bytes }` previews while they run. A line that is
+not a JSON object is reported on stderr and skipped; a request with an unknown
+operation is answered with an error.
+
+Each operation still parses its own typed input and reports malformed
+arguments as `{ id, error }`; model-facing argument validation happens in Lua
+before a request reaches the plugin. `--read-file-max-bytes`
 supplies the read_file cap; the composition passes the same value to the Lua
 `read_file` definition, which advertises it as the `max_bytes` maximum.
 
@@ -125,7 +136,7 @@ translates the raw capability result into the nominal `ProcessExited {code}` or
 data. Validation, spawn, I/O, timeout, and cancellation
 failures use the error channel; timeout and cancellation diagnostics retain
 partial stdout/stderr after killing and reaping the dedicated process group.
-Both capabilities support `basic-tools.capability.cancel { id }`.
+Both capabilities support `{ id, operation: "capability.cancel" }`.
 
 These two names replace the old ambiguous command helpers; there is no current
 `bash`, `BashOptions`, `command-with-options`, or `pipe-command` API.
@@ -136,8 +147,12 @@ active policy/mode.
 
 ## Running
 
-basic-tools is composed into the default example. To run it ad-hoc against a
-fake engine, see [`tools/fake-engine`](../../tools/fake-engine).
+basic-tools is composed into the default example. Run ad hoc, it reads
+requests from stdin:
+
+```sh
+basic-tools --read-file-max-bytes 65536
+```
 
 Process capture retains the first and last 512KiB of each stream. Up to 1MiB
 is complete; larger output omits the middle with an exact raw-byte count.
@@ -166,25 +181,24 @@ tail per stream after push; transient overshoot is at most one read. Finalized
 raw capture is at most 1MiB plus its marker. These are not Vec capacity, RSS,
 serialized-frame or global/concurrent invocation bounds.
 
-## Output admission and transport loss
+## Output and teardown
 
-Every outgoing frame is checked before enqueue (16 MiB including LF). Admission
-is not proof of write, receipt, or execution. A rejected result or stream stops
-that invocation's output and produces one checked `capability.result {id, error}` with
-the actual invocation ID, `frame_too_large` or `invalid_framing`, and an explicit
-warning that earlier/external effects may have occurred. No operation is retried.
-Stream publication failure cancels, kills, and reaps its owned process group
-before the terminal error; the cancellation registration is released, and later
-independent invocations remain usable.
+There is no limit on the size of a result line. If the writer closes, the
+plugin cancels and joins its running work before exiting; terminal stdin I/O
+faults take the same path. Accepted effects are unknown after such a loss. At
+EOF on stdin the plugin kills the process groups of its running jobs before
+reaping their leaders, lets a write that already started finish, then exits.
+IDs, rendered errors and serialization add memory beyond the per-stream
+capture and preview bounds.
 
-If the constant diagnostic plus unmodified ID also cannot fit, or the writer is
-closed, the error reaches the task supervisor. It cancels and joins owned work
-before exiting. Terminal stdin framing, UTF-8, and I/O faults take the same
-cleanup path; malformed bounded JSON remains parse noise. Accepted effects are
-unknown after transport loss. Required startup/advertisement failures are fatal.
-At EOF on stdin the plugin kills the process groups of its running jobs before
-reaping their leaders, then exits. Frame admission is separate from the per-stream logical capture and preview
-bounds; IDs, rendered errors and serialization add further memory.
+## Prepared writes
+
+With `--prepared-writes-only` the plain `write_file` operation is refused and
+the owning actor writes through prepared writes instead:
+`{ id, operation: "write.prepare", cwd, args }` answers
+`{ id, output: { handle, resolved } }`, `{ id, operation: "write.execute",
+handle, args }` answers the write's result, and `{ id, operation:
+"write.discard" }` releases a preparation without an answer.
 
 ## Native prepared-write candidate (not wired)
 

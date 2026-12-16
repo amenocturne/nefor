@@ -345,7 +345,7 @@ mod tests {
     #[tokio::test]
     async fn forwarding_flushes_invalid_suffixes_independently_before_terminal_result() {
         let (tx, mut rx) = mpsc::channel(32);
-        let body = json!({"id":"suffix", "capability":"shell.script", "args":{
+        let body = json!({"id":"suffix", "operation":"shell.script", "args":{
             "script": "printf '\\320\\226\\342\\202'; printf '\\360\\237\\230\\200\\320' >&2",
             "cwd":".", "timeout":{"present":false,"milliseconds":0}
         }})
@@ -360,19 +360,17 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            if let Body::Event(body) = message.body {
-                match body["kind"].as_str().unwrap() {
-                    "capability.stream" => {
-                        let text = body["text"].as_str().unwrap();
-                        match body["stream"].as_str().unwrap() {
-                            "stdout" => stdout.push_str(text),
-                            "stderr" => stderr.push_str(text),
-                            other => panic!("unexpected stream {other}"),
-                        }
+            let body = message;
+            match body.get("stream").and_then(Value::as_str) {
+                Some(stream) => {
+                    let text = body["text"].as_str().unwrap();
+                    match stream {
+                        "stdout" => stdout.push_str(text),
+                        "stderr" => stderr.push_str(text),
+                        other => panic!("unexpected stream {other}"),
                     }
-                    "capability.result" => break body,
-                    other => panic!("unexpected message {other}"),
                 }
+                None => break body,
             }
         };
         task.await.unwrap().unwrap();
@@ -385,12 +383,11 @@ mod tests {
 
     #[tokio::test]
     async fn spawned_invocations_run_concurrently() {
-        let (out_tx, mut out_rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (out_tx, mut out_rx) = mpsc::channel::<Line>(8);
 
         let slow = json!({
-            "kind": "basic-tools.capability.invoke",
             "id": "slow-call",
-            "capability": "shell.script",
+            "operation": "shell.script",
             "args": {
                 "script": "sleep 0.2; echo SLOW_DONE",
                 "cwd": ".",
@@ -401,9 +398,8 @@ mod tests {
         .expect("obj")
         .clone();
         let fast = json!({
-            "kind": "basic-tools.capability.invoke",
             "id": "fast-call",
-            "capability": "shell.script",
+            "operation": "shell.script",
             "args": {
                 "script": "echo FAST_DONE",
                 "cwd": ".",
@@ -445,11 +441,10 @@ mod tests {
     // per pipe read.
     #[tokio::test]
     async fn flooding_process_streams_at_the_flush_cadence() {
-        let (out_tx, mut out_rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (out_tx, mut out_rx) = mpsc::channel::<Line>(8);
         let flood = json!({
-            "kind": "basic-tools.capability.invoke",
             "id": "flood",
-            "capability": "shell.script",
+            "operation": "shell.script",
             "args": {
                 "script": "head -c 536870912 /dev/zero | tr '\\0' a | tee /dev/stderr; printf END",
                 "cwd": ".",
@@ -470,18 +465,15 @@ mod tests {
                 .await
                 .expect("timed out waiting for tool.result")
                 .expect("event");
-            let Body::Event(body) = msg.body else {
-                continue;
-            };
-            match body.get("kind").and_then(Value::as_str) {
-                Some("capability.stream") => {
+            let body = msg;
+            match body.get("stream").and_then(Value::as_str) {
+                Some(stream) => {
                     stream_events += 1;
-                    if body.get("stream").and_then(Value::as_str) == Some("stdout") {
+                    if stream == "stdout" {
                         last_stdout = body["text"].as_str().expect("text").to_owned();
                     }
                 }
-                Some("capability.result") => break body,
-                _ => {}
+                None => break body,
             }
         };
         let elapsed = started.elapsed().as_millis();
@@ -501,20 +493,14 @@ mod tests {
             .is_some_and(|s| s.ends_with("aaaEND")));
     }
 
-    async fn recv_result_body(rx: &mut mpsc::Receiver<PluginOutgoing>) -> Map<String, Value> {
+    async fn recv_result_body(rx: &mut mpsc::Receiver<Line>) -> Map<String, Value> {
         loop {
-            let msg = timeout(Duration::from_secs(2), rx.recv())
+            let line = timeout(Duration::from_secs(2), rx.recv())
                 .await
-                .expect("timed out waiting for capability.result")
-                .expect("capability.result message");
-            match msg.body {
-                Body::Event(body)
-                    if body.get("kind").and_then(Value::as_str) == Some("capability.result") =>
-                {
-                    return body;
-                }
-                Body::Event(_) => {}
-                Body::System(other) => panic!("expected event body, got {other:?}"),
+                .expect("timed out waiting for a result")
+                .expect("result line");
+            if !line.contains_key("stream") {
+                return line;
             }
         }
     }
@@ -527,7 +513,7 @@ mod producer_failure_tests {
     use tokio::time::{timeout, Duration};
 
     fn request(id: &str, script: &str) -> Map<String, Value> {
-        json!({"kind": "basic-tools.capability.invoke", "id": id, "capability": "shell.script",
+        json!({"id": id, "operation": "shell.script",
             "args": {"script": script, "cwd": "/", "timeout": {"present": false, "milliseconds": 0}}})
             .as_object().unwrap().clone()
     }
@@ -541,13 +527,11 @@ mod producer_failure_tests {
         let mut streamed = 0;
         let terminal = timeout(Duration::from_secs(20), async {
             loop {
-                let message = incoming.recv().await.unwrap();
-                if let Body::Event(body) = message.body {
-                    if body["kind"] == "capability.result" {
-                        break body;
-                    }
-                    streamed += body["text"].as_str().unwrap().len();
+                let body = incoming.recv().await.unwrap();
+                if !body.contains_key("stream") {
+                    break body;
                 }
+                streamed += body["text"].as_str().unwrap().len();
             }
         })
         .await
@@ -564,10 +548,9 @@ mod producer_failure_tests {
         let later = spawn_tool_invoke(&out, &request("later", "printf ok"), &cancels);
         let terminal = timeout(Duration::from_secs(2), async {
             loop {
-                if let Body::Event(body) = incoming.recv().await.unwrap().body {
-                    if body["kind"] == "capability.result" {
-                        break body;
-                    }
+                let body = incoming.recv().await.unwrap();
+                if !body.contains_key("stream") {
+                    break body;
                 }
             }
         })
@@ -578,103 +561,6 @@ mod producer_failure_tests {
         assert_eq!(terminal["output"]["stdout"], "ok");
         assert!(incoming.try_recv().is_err());
         assert!(cancels.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn rejected_stream_promptly_kills_and_reaps_active_process_group() {
-        let directory = tempfile::tempdir().unwrap();
-        let pid_path = directory.path().join("pid");
-        let id = "x".repeat(16 * 1024 * 1024 - 1000);
-        let body = request(
-            &id,
-            &format!(
-                "echo $$ > {}; head -c 8192 /dev/zero; sleep 30",
-                pid_path.display()
-            ),
-        );
-        // The invocation itself fits; the required stream frame does not.
-        let (admission, mut admitted) = mpsc::channel(1);
-        checked_send(&admission, PluginOutgoing::event(body.clone()))
-            .await
-            .unwrap();
-        assert!(admitted.recv().await.is_some());
-        let (out, mut incoming) = mpsc::channel(4);
-        let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
-        let task = spawn_tool_invoke(&out, &body, &cancels);
-        timeout(Duration::from_secs(5), task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let terminal = incoming.recv().await.unwrap();
-        let Body::Event(terminal) = terminal.body else {
-            panic!("event")
-        };
-        assert_eq!(terminal["id"], id);
-        assert!(terminal["error"]
-            .as_str()
-            .unwrap()
-            .contains("frame_too_large"));
-        assert!(incoming.try_recv().is_err());
-        assert!(cancels.lock().unwrap().is_empty());
-        let pid: i32 = std::fs::read_to_string(pid_path)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert_eq!(
-            unsafe { libc::kill(pid, 0) },
-            -1,
-            "leader must be reaped before terminal"
-        );
-    }
-
-    #[tokio::test]
-    async fn detached_transport_error_supervises_and_reaps_active_sibling() {
-        let directory = tempfile::tempdir().unwrap();
-        let pid_path = directory.path().join("pid");
-        let active = request(
-            "sibling",
-            &format!("echo $$ > {}; exec sleep 30", pid_path.display()),
-        );
-        let (out, _incoming) = mpsc::channel(4);
-        let (input, mut envelopes) = mpsc::channel(4);
-        let supervisor =
-            tokio::spawn(async move { run_dispatch_loop(&out, &mut envelopes, false).await });
-        let envelope =
-            |body: Map<String, Value>| {
-                Envelope::parse_line(&serde_json::json!({
-            "type": "event", "from": "engine", "ts": "2026-01-01T00:00:00Z", "body": body
-        }).to_string()).unwrap()
-            };
-        input.send(Ok(envelope(active))).await.unwrap();
-        timeout(Duration::from_secs(2), async {
-            while std::fs::read_to_string(&pid_path)
-                .ok()
-                .and_then(|value| value.trim().parse::<i32>().ok())
-                .is_none()
-            {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
-        let failed = serde_json::json!({"kind": "basic-tools.capability.invoke", "id": "x".repeat(16 * 1024 * 1024),
-            "capability": "process.exec", "args": {"argv": []}}).as_object().unwrap().clone();
-        input.send(Ok(envelope(failed))).await.unwrap();
-        assert!(matches!(
-            timeout(Duration::from_secs(5), supervisor)
-                .await
-                .unwrap()
-                .unwrap(),
-            Err(TransportError::FrameTooLarge { .. })
-        ));
-        let pid: i32 = std::fs::read_to_string(pid_path)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
     }
 
     #[tokio::test]
@@ -705,7 +591,7 @@ mod producer_failure_tests {
                 .await
                 .unwrap()
                 .unwrap(),
-            Err(TransportError::WriterClosed)
+            Err(ref error) if error.kind() == std::io::ErrorKind::BrokenPipe
         ));
         assert!(cancels.lock().unwrap().is_empty());
         let pid: i32 = std::fs::read_to_string(pid_path)
@@ -743,7 +629,7 @@ mod producer_failure_tests {
                 .await
                 .unwrap()
                 .unwrap(),
-            Err(TransportError::WriterClosed)
+            Err(ref error) if error.kind() == std::io::ErrorKind::BrokenPipe
         ));
         assert!(cancels.lock().unwrap().is_empty());
         let pid: i32 = std::fs::read_to_string(pid_path)
@@ -786,7 +672,7 @@ mod producer_failure_tests {
                 .await
                 .unwrap()
                 .unwrap(),
-            Err(TransportError::WriterClosed)
+            Err(ref error) if error.kind() == std::io::ErrorKind::BrokenPipe
         ));
         assert!(cancels.lock().unwrap().is_empty());
         let pid: i32 = std::fs::read_to_string(pid_path)
@@ -815,61 +701,6 @@ mod runtime_boundary_contract_tests {
     use super::*;
     use serde_json::json;
     use tokio::time::{timeout, Duration};
-
-    #[tokio::test]
-    async fn actual_id_escape_and_diagnostic_envelopes_reject_once_without_enqueueing_oversize() {
-        let id = "x".repeat(5 * 1024 * 1024);
-        let text = "\u{1}".repeat(1024 * 1024);
-        let outcomes = [
-            Ok(json!({"stdout": text, "stderr": text})),
-            Err(ToolError::ProcessTimeout {
-                timeout_ms: 1,
-                stdout: text.clone(),
-                stderr: text.clone(),
-            }),
-            Err(ToolError::ProcessCancelled {
-                stdout: text.clone(),
-                stderr: text.clone(),
-            }),
-        ];
-        for outcome in outcomes {
-            let (tx, mut rx) = mpsc::channel(2);
-            publish_outcome(&tx, &id, outcome).await.unwrap();
-            let row = rx.recv().await.unwrap();
-            assert!(row.to_line().len() < nefor_plugin_sdk::MAX_FRAME_BYTES);
-            let Body::Event(body) = row.body else {
-                panic!("event")
-            };
-            assert_eq!(body["id"], id);
-            assert!(body["error"].as_str().unwrap().contains("frame_too_large"));
-            assert!(body.get("output").is_none());
-            assert!(rx.try_recv().is_err());
-        }
-    }
-
-    #[tokio::test]
-    async fn lf_inclusive_exact_full_envelope_cap_and_unencodable_fallback() {
-        let (tx, mut rx) = mpsc::channel(2);
-        let overhead = PluginOutgoing::event(result_ok_body("", json!("")))
-            .to_line()
-            .len()
-            + 1;
-        let id = "x".repeat(nefor_plugin_sdk::MAX_FRAME_BYTES - overhead);
-        publish_outcome(&tx, &id, Ok(json!(""))).await.unwrap();
-        assert_eq!(
-            rx.recv().await.unwrap().to_line().len() + 1,
-            nefor_plugin_sdk::MAX_FRAME_BYTES
-        );
-        let id = format!("{id}x");
-        assert!(matches!(
-            publish_outcome(&tx, &id, Ok(json!(""))).await,
-            Err(TransportError::FrameTooLarge { .. })
-        ));
-        assert!(
-            rx.try_recv().is_err(),
-            "fallback too large must fail supervision"
-        );
-    }
 
     #[test]
     fn decoder_gap_resets_suffix_before_marker_and_new_span() {
@@ -911,7 +742,7 @@ mod runtime_boundary_contract_tests {
     async fn blocked_peer_at_timeout_reaps_process_and_returns_transport_failure() {
         let directory = tempfile::tempdir().unwrap();
         let pid = directory.path().join("pid");
-        let body = json!({"kind": "basic-tools.capability.invoke", "id": "blocked", "capability": "shell.script",
+        let body = json!({"id": "blocked", "operation": "shell.script",
             "args": {"script": format!("echo $$ > {}; printf first; exec sleep 30", pid.display()), "cwd": "/",
                 "timeout": {"present": true, "milliseconds": 100}}}).as_object().unwrap().clone();
         let (tx, _rx) = mpsc::channel(1);
@@ -926,9 +757,7 @@ mod runtime_boundary_contract_tests {
         .await
         .unwrap()
         .unwrap();
-        assert!(
-            matches!(result, Err(TransportError::Io(ref error)) if error.kind() == std::io::ErrorKind::TimedOut)
-        );
+        assert!(matches!(result, Err(ref error) if error.kind() == std::io::ErrorKind::TimedOut));
         assert!(cancels.lock().unwrap().is_empty());
         let leader: i32 = std::fs::read_to_string(pid)
             .unwrap()
@@ -940,7 +769,7 @@ mod runtime_boundary_contract_tests {
 
     #[tokio::test]
     async fn slow_receiver_keeps_loss_metadata_and_final_eof_before_once_only_terminal() {
-        let body = json!({"kind": "basic-tools.capability.invoke", "id": "slow", "capability": "shell.script",
+        let body = json!({"id": "slow", "operation": "shell.script",
             "args": {"script": "head -c 2097152 /dev/zero | tr '\\000' x; printf '\\342'; printf '\\360' >&2", "cwd": "/",
                 "timeout": {"present": false, "milliseconds": 0}}}).as_object().unwrap().clone();
         let (tx, mut rx) = mpsc::channel(1);
@@ -956,10 +785,8 @@ mod runtime_boundary_contract_tests {
         let mut stderr = String::new();
         timeout(Duration::from_secs(3), async {
             loop {
-                let Body::Event(row) = rx.recv().await.unwrap().body else {
-                    panic!("event")
-                };
-                if row["kind"] == "capability.result" {
+                let row = rx.recv().await.unwrap();
+                if !row.contains_key("stream") {
                     assert!(row.get("output").is_some());
                     break;
                 }
@@ -983,65 +810,15 @@ mod runtime_boundary_contract_tests {
 }
 
 #[cfg(test)]
-mod runtime_cancellation_and_real_frame_tests {
+mod runtime_cancellation_tests {
     use super::*;
     use serde_json::json;
     use tokio::time::{timeout, Duration};
 
     fn request(id: &str, script: &str) -> Map<String, Value> {
-        json!({"kind": "basic-tools.capability.invoke", "id": id, "capability": "shell.script",
+        json!({"id": id, "operation": "shell.script",
             "args": {"script": script, "cwd": "/", "timeout": {"present": false, "milliseconds": 0}}})
             .as_object().unwrap().clone()
-    }
-
-    #[tokio::test]
-    async fn real_five_mib_id_and_escaped_both_streams_reject_then_later_work_succeeds() {
-        let id = "x".repeat(5 * 1024 * 1024);
-        let body = request(
-            &id,
-            "head -c 2097152 /dev/zero | tr '\\000' '\\001' | tee /dev/stderr",
-        );
-        let (tx, mut rx) = mpsc::channel(1);
-        let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
-        let task = spawn_tool_invoke(&tx, &body, &cancels);
-        let terminal = timeout(Duration::from_secs(15), async {
-            loop {
-                let row = rx.recv().await.unwrap();
-                assert!(row.to_line().len() < nefor_plugin_sdk::MAX_FRAME_BYTES);
-                let Body::Event(body) = row.body else {
-                    panic!("event")
-                };
-                if body["kind"] == "capability.result" {
-                    break body;
-                }
-            }
-        })
-        .await
-        .unwrap();
-        task.await.unwrap().unwrap();
-        assert_eq!(terminal["id"], id);
-        assert!(terminal["error"]
-            .as_str()
-            .unwrap()
-            .contains("frame_too_large"));
-        assert!(terminal.get("output").is_none());
-        assert!(cancels.lock().unwrap().is_empty());
-        let later = spawn_tool_invoke(&tx, &request("later", "printf ok"), &cancels);
-        timeout(Duration::from_secs(5), async {
-            loop {
-                let Body::Event(body) = rx.recv().await.unwrap().body else {
-                    panic!("event")
-                };
-                if body["kind"] == "capability.result" {
-                    assert_eq!(body["output"]["stdout"], "ok");
-                    break;
-                }
-            }
-        })
-        .await
-        .unwrap();
-        later.await.unwrap().unwrap();
-        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]
@@ -1072,7 +849,7 @@ mod runtime_cancellation_and_real_frame_tests {
             .unwrap()
             .unwrap();
         assert!(
-            matches!(result, Err(TransportError::Io(ref error)) if error.kind() == std::io::ErrorKind::Interrupted)
+            matches!(result, Err(ref error) if error.kind() == std::io::ErrorKind::Interrupted)
         );
         assert!(cancels.lock().unwrap().is_empty());
     }
@@ -1107,9 +884,7 @@ mod runtime_cancellation_and_real_frame_tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(
-            matches!(result, Err(TransportError::Io(ref error)) if error.kind() == std::io::ErrorKind::TimedOut)
-        );
+        assert!(matches!(result, Err(ref error) if error.kind() == std::io::ErrorKind::TimedOut));
         assert!(cancels.lock().unwrap().is_empty());
         let leader: i32 = std::fs::read_to_string(pid)
             .unwrap()
@@ -1148,9 +923,7 @@ mod runtime_cancellation_and_real_frame_tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(
-            matches!(result, Err(TransportError::Io(ref error)) if error.kind() == std::io::ErrorKind::TimedOut)
-        );
+        assert!(matches!(result, Err(ref error) if error.kind() == std::io::ErrorKind::TimedOut));
         assert!(cancels.lock().unwrap().is_empty());
         let leader: i32 = std::fs::read_to_string(pid)
             .unwrap()

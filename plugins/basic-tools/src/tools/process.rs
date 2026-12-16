@@ -389,8 +389,6 @@ fn lock(buffer: &Mutex<PreviewBuffer>) -> MutexGuard<'_, PreviewBuffer> {
 }
 
 /// Bytes of each stream kept from the start and from the end of the output.
-/// This is a raw payload bound, not full-frame admission: IDs, escaping and
-/// the outer envelope remain the checked publisher's responsibility.
 pub(crate) const RETAINED_EDGE_BYTES: usize = 512 * 1024;
 
 /// Head and tail of one output stream; the middle of an oversized stream is

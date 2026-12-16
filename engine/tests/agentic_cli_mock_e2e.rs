@@ -2119,6 +2119,12 @@ fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
     local deliver = nefor.engine.deliver
     nefor.engine.deliver = function(target, payload, ...)
       local ok, decoded = pcall(nefor.json.decode, payload)
+      -- basic-tools takes its own request lines; the trace names a native read
+      -- `basic-tools.capability.invoke`.
+      if ok and target == "basic-tools" and decoded.operation == "read_file" then
+        local f = assert(io.open("read-wire.jsonl", "a"))
+        f:write(nefor.json.encode({target=target, kind="basic-tools.capability.invoke", id=decoded.id}), "\n"); f:close()
+      end
       if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then
         return deliver(target, payload, ...)
       end
@@ -2126,8 +2132,7 @@ fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
       local kind = body.kind
       if kind == "basic-tools.file.execute" or kind == "basic-tools.file.detach"
           or kind == "basic-tools.file.abandon" or kind == "action.result.pending" or kind == "tool.result.pending"
-          or (kind == "tool.result" and body.name == "read_file")
-          or (kind == "basic-tools.capability.invoke" and body.capability == "read_file") then
+          or (kind == "tool.result" and body.name == "read_file") then
         local f = assert(io.open("read-wire.jsonl", "a"))
         f:write(nefor.json.encode({target=target, source=decoded.from, ts=decoded.ts, kind=kind, id=body.id, output=body.output}), "\n"); f:close()
       end
@@ -4715,22 +4720,37 @@ return function(phase, value)
   if phase ~= "actor-start" then return value end
   for _, spec in ipairs(value) do
       if spec.name == "basic-tools" then
-        local native_ingress = spec.from_plugin
-        spec.from_plugin = function(envs)
-          for _, env in ipairs(envs) do
-            local b = env.body
-            if b.kind == 'basic-tools.write.prepared' or b.kind == 'basic-tools.write.result' then
+        -- basic-tools answers a request line with `{{ id, output | error }}`;
+        -- the trace names the answers to prepare and execute
+        -- `basic-tools.write.prepared` and `basic-tools.write.result`.
+        local operations = {{}}
+        local deliver = nefor.engine.deliver
+        nefor.engine.deliver = function(peer, payload, ...)
+          if peer == "basic-tools" then
+            local line = nefor.json.decode(payload)
+            operations[line.id] = line.operation
+          end
+          return deliver(peer, payload, ...)
+        end
+        local native_ingress = spec.from_plugin_lines
+        spec.from_plugin_lines = function(lines)
+          for _, raw_line in ipairs(lines) do
+            local b = nefor.json.decode(raw_line)
+            local operation = (b.output ~= nil or b.error ~= nil) and operations[b.id] or nil
+            local kind = operation == 'write.prepare' and 'basic-tools.write.prepared'
+              or operation == 'write.execute' and 'basic-tools.write.result' or nil
+            if kind then
               local f = assert(io.open('file-loss-trace.jsonl', 'a'))
-              assert(f:write(nefor.json.encode({{kind=b.kind, id=b.id,
-                output=b.kind == 'basic-tools.write.result' and b.output or nil, error=b.error}}), '\n'))
+              assert(f:write(nefor.json.encode({{kind=kind, id=b.id,
+                output=kind == 'basic-tools.write.result' and b.output or nil, error=b.error}}), '\n'))
               assert(f:close())
             end
-            if {case:?} == 'native-result-withheld' and b.kind == 'basic-tools.write.result' then
+            if {case:?} == 'native-result-withheld' and kind == 'basic-tools.write.result' then
               -- Fault injection at authenticated native ingress, before the stock consumer.
               -- Do not translate, publish, or synthesize the missing result.
               nefor.engine.exit(0)
             else
-              native_ingress {{ env }}
+              native_ingress {{ raw_line }}
             end
           end
         end
@@ -6835,10 +6855,16 @@ fn assert_linked_image_effects(
         one_delivery("mag", &|b| b["kind"] == "tool.file_allowed"),
         *allowed
     );
-    let native = one_delivery("basic-tools", &|b| {
-        b["kind"] == "basic-tools.capability.invoke"
-    });
-    assert_eq!(native["capability"], "read_image");
+    let native: Vec<_> = ingress
+        .iter()
+        .filter(|row| row["peer"] == "basic-tools")
+        .collect();
+    let [native] = native.as_slice() else {
+        panic!("expected one delivery to basic-tools: {native:?}")
+    };
+    assert_eq!(native["phase"], "live");
+    let native = decode(native);
+    assert_eq!(native["operation"], "read_image");
     assert_eq!(native["args"], args);
     let reopened: Vec<_> = ingress
         .iter()
