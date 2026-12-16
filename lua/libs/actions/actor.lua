@@ -1,7 +1,6 @@
 local action = require("nefor.action_protocol")
 local native = require("nefor.tool_protocol")
 local contracts = require("libs.actions.contracts")
-local transport = require("libs.actions.client")
 local envelope = require("core.envelope")
 local event = require("core.event")
 local model_context = require("libs.model-context")
@@ -220,34 +219,7 @@ function M.new(opts)
           if cancel_native(entry) and not replied then response_lost(entry) end
         end
       end,
-      stopped = function()
-        lose(peer, backend, "Capability backend stopped; accepted outcomes are unknown")
-      end,
     }
-  end
-
-  -- An NCP backend: its envelopes carry results, streams, hello and goodbye.
-  local function bind_peer(peer)
-    local backend = attach_peer(peer, transport.new(peer))
-    return function(envs)
-      for _, env in ipairs(envs) do
-        local body = env.body
-        if type(body) == "table" then
-          if body.kind == native.capability_result.kind then
-            backend.result(body.id, body)
-          elseif body.kind == native.capability_stream.kind then
-            backend.stream(body.id, body)
-          elseif body.kind == peer .. ".goodbye" then
-            backend.stopped()
-            envelope.emit_as(peer, nil, body)
-          elseif body.kind == peer .. ".hello" then
-            if backend.ready() then envelope.emit_as(peer, nil, body) end
-          else
-            envelope.emit_as(peer, nil, body)
-          end
-        end
-      end
-    end
   end
 
   local function private_reply_binding(requester)
@@ -257,7 +229,7 @@ function M.new(opts)
     return { request = binding.request, detach = binding.detach, take = binding.take }
   end
 
-  return { name = name, receive_msg = receive, attach_peer = attach_peer, bind_peer = bind_peer,
+  return { name = name, receive_msg = receive, attach_peer = attach_peer,
     private_reply_binding = private_reply_binding, on_process_observation = on_process_observation }
 end
 

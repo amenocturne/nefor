@@ -15,10 +15,7 @@ local M = {
   set_mode = message("tool-gate.set_mode"),
   mode_changed = message("tool-gate.mode_changed"),
   capability_invoke = message("capability.invoke"),
-  capability_cancel = message("capability.cancel"),
-  capability_result = message("capability.result"),
   pending_result_kind = "tool.result.pending",
-  capability_stream = message("capability.stream"),
 }
 
 -- Settlement is selected by field presence, not the diagnostic's text.
