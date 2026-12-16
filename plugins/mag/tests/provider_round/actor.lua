@@ -276,7 +276,8 @@ function cases.stock_failure()
     local request = only(provider.invoke_requested.kind)
     published, cursor = {}, 0
     local effects = nested and "none" or "unknown"
-    local failure = { error = { code = "delivery", message = "lost" }, effects = effects, duration_ms = 31 }
+    local failure = { error = { code = "delivery", message = "lost" }, effects = effects, duration_ms = 31,
+      text = "partial", provider_context = { history = "private" } }
     if nested then
       failure.finish_reason = "error"
       complete(request, failure)
@@ -287,6 +288,7 @@ function cases.stock_failure()
     local fact = only(conversation.fact_append.kind).fact
     assert(fact.kind == "turn_failed" and fact.detail.effects == effects)
     assert(fact.detail.error.code == "delivery" and fact.detail.duration_ms == 31)
+    assert(fact.detail.text == nil and fact.detail.provider_context == nil and fact.detail.result == nil)
     receipts()
     local result = terminal("A", nil, "Finished")
     assert(result.constructor == "Error" and result.value.reason.value.message == "lost")

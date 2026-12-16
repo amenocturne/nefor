@@ -211,13 +211,16 @@ local function preflight(node, turn)
   end)
 end
 
+-- Only the failure description reaches the recorded terminal, never the
+-- streamed result or the provider's context.
+local failure_fields = { "error", "message", "code", "effects", "duration_ms" }
+
 local function provider_stop(node, body, ending)
   local detail = {}
-  for key, value in pairs(body) do
-    if key ~= "result" then detail[key] = value end
-  end
-  if type(body.result) == "table" then
-    for key, value in pairs(body.result) do detail[key] = value end
+  for _, source in ipairs({ body, type(body.result) == "table" and body.result or {} }) do
+    for _, key in ipairs(failure_fields) do
+      if source[key] ~= nil then detail[key] = source[key] end
+    end
   end
   local err = detail.error
   if type(err) == "table" then err = err.message or err.code end
