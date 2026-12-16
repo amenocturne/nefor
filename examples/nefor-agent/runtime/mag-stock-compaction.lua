@@ -169,6 +169,17 @@ function M.new(publish, _deps)
       end)
   end
 
+  -- A native response can consume the notice even if a later response in
+  -- the same invocation fails. Bind and acknowledge once before closing.
+  local function deliver(round)
+    if not round.bound or not round.completed or round.acknowledging then return end
+    round.acknowledging = true
+    ask(round, conversation.context_notice_acknowledge(round.inclusion), function()
+      round.delivered = true
+      if round.resume then round.resume() end
+    end)
+  end
+
   local function included(round, body)
     local notice = round.notice
     if not notice or round.inclusion or body.notice_id ~= notice.notice_id or body.epoch_id ~= notice.epoch_id
@@ -179,7 +190,7 @@ function M.new(publish, _deps)
       history_id = body.history_id, provider = round.provider, model = round.model }
     ask(round, conversation.context_notice_bind(round.inclusion), function()
       round.bound = true
-      if round.resume then round.resume() end
+      deliver(round)
     end)
   end
 
@@ -187,9 +198,14 @@ function M.new(publish, _deps)
     local round = active[body.conversation_id]
     if round and round.request and body.request_id == round.request and body.provider == round.provider then
       if body.kind == provider.context_included.kind then included(round, body); return true end
-      if body.kind == provider.event.kind and body.event == "usage"
-          and (body.model == nil or body.model == round.model) then
-        round.measurement = usage.measurement(body.latest_response_usage) or round.measurement
+      if body.kind == provider.event.kind and (body.model == nil or body.model == round.model) then
+        if body.event == "usage" then
+          round.measurement = usage.measurement(body.latest_response_usage) or round.measurement
+        end
+        if round.inclusion and (body.event == "response_completed" or round.measurement) then
+          round.completed = true
+          deliver(round)
+        end
       end
     end
     local event = body.kind == conversation.fact_recorded.kind and body.event
@@ -235,11 +251,9 @@ function M.new(publish, _deps)
     end
     if not round.notice then return finish() end
     if not round.inclusion then return round.fail("notice_inclusion_missing") end
-    local function acknowledge()
-      round.resume = nil
-      ask(round, conversation.context_notice_acknowledge(round.inclusion), finish)
-    end
-    if round.bound then acknowledge() else round.resume = acknowledge end
+    if round.delivered then return finish() end
+    round.completed, round.resume = true, finish
+    deliver(round)
   end
 
   -- Record the full assistant batch. Only siblings cross the graph, including
@@ -310,6 +324,11 @@ function M.new(publish, _deps)
       active[node.id] = nil
       settle(round, receipt, err)
       close()
+    end
+    if round.completed and not round.delivered then
+      round.resume = function() finish(nil, "compaction_interrupted") end
+      round.fail = function(err) finish(nil, err) end
+      return
     end
     local wait = pending[round.wait]
     if wait and wait.command.kind == conversation.context_compact_request.kind then
