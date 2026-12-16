@@ -81,6 +81,48 @@ impl Peer {
     }
 }
 
+// basic-tools speaks JSON lines: `{"ready":true}` first, then one request per
+// line in and one result per line out.
+struct Lines {
+    child: Child,
+    reader: BufReader<ChildStdout>,
+}
+
+impl Lines {
+    async fn spawn(binary: &Path, args: &[&str]) -> Self {
+        let mut child = tokio::process::Command::new(binary)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let reader = BufReader::new(child.stdout.take().unwrap());
+        let mut lines = Self { child, reader };
+        assert_eq!(lines.next("ready").await, json!({ "ready": true }));
+        lines
+    }
+
+    async fn send(&mut self, line: Value) {
+        let stdin = self.child.stdin.as_mut().unwrap();
+        stdin
+            .write_all(format!("{line}\n").as_bytes())
+            .await
+            .unwrap();
+        stdin.flush().await.unwrap();
+    }
+
+    async fn next(&mut self, expecting: &str) -> Value {
+        let mut line = String::new();
+        match timeout(READ_TIMEOUT, self.reader.read_line(&mut line)).await {
+            Ok(Ok(0)) => panic!("basic-tools closed while expecting {expecting}"),
+            Ok(Ok(_)) => serde_json::from_str(&line).expect("parse basic-tools line"),
+            Ok(Err(e)) => panic!("read basic-tools while expecting {expecting}: {e}"),
+            Err(_) => panic!("timed out waiting for basic-tools {expecting}"),
+        }
+    }
+}
+
 fn config() -> impl Fn(Value) -> Vec<Value> {
     let lua = config_lua::harness();
     let json: Table = lua
@@ -203,7 +245,7 @@ fn abandoned_batches_close_before_conversation_reuse() {
 
 async fn read_file(
     gate: &mut Peer,
-    tools: &mut Peer,
+    tools: &mut Lines,
     pump: &impl Fn(Value) -> Vec<Value>,
     invoke: Value,
 ) -> Value {
@@ -220,9 +262,13 @@ async fn read_file(
     assert_eq!(approved["caller_id"], id);
     let call = one(&pump(approved), "basic-tools.capability.invoke");
     assert_eq!(call["capability"], "read_file");
-    tools.send("basic-tools", call).await;
-    let read = tools.next("capability.result").await;
-    assert_eq!(read["output"], CONTENT, "{read}");
+    tools
+        .send(json!({"id": call["id"], "operation": call["capability"], "args": call["args"]}))
+        .await;
+    let line = tools.next("result").await;
+    assert_eq!(line["id"], call["id"]);
+    assert_eq!(line["output"], CONTENT, "{line}");
+    let read = json!({"kind": "capability.result", "id": line["id"], "output": line["output"]});
     gate.send("basic-tools", one(&pump(read), "tool.result"))
         .await;
     let result = gate.next("tool.result").await;
@@ -246,8 +292,7 @@ async fn controls_during_request_then_approved_tool_feedback() {
     std::fs::write(&file, CONTENT).unwrap();
     let bins = support::require_prepared_binaries("acceptance", &[GATE, "basic-tools"]);
     let mut gate = Peer::spawn(&bins[GATE], &[]).await;
-    let mut tools = Peer::spawn(&bins["basic-tools"], &["--read-file-max-bytes", "32768"]).await;
-    tools.next("basic-tools.hello").await;
+    let mut tools = Lines::spawn(&bins["basic-tools"], &["--read-file-max-bytes", "32768"]).await;
     let mut mag = Peer::connect(spawn_mag(temp.path()).await).await;
     let pump = config();
     let advertisement = one(

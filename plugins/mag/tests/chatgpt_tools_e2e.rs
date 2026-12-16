@@ -1,13 +1,14 @@
 //! Canonical MAG → conversation-manager → tool-gate regression.
 //!
-//! This routes real MAG, tool-gate, and basic-tools processes over NCP. The
+//! This routes real MAG and tool-gate processes over NCP and a real
+//! basic-tools process over its JSON lines. The
 //! harness plays the provider behind conversation-manager's generic relay: the
 //! first response calls the shipped `read_file` tool and the second returns the
 //! structured final answer after observing the real file contents. It also
 //! plays the Lua basic-tools tool source: it advertises the Lua-owned tool
 //! definitions (the fixture `tests/lua/tool/capability_tools_test.lua` proves
 //! equal to `libs.basic-tools`) and turns the gate's forwarded invocation into
-//! a real `basic-tools.capability.invoke`. Provider native request/HTTP
+//! a real basic-tools request line. Provider native request/HTTP
 //! lowering is covered by the provider-owned suites.
 
 use std::collections::HashMap;
@@ -101,6 +102,16 @@ async fn outgoing(reader: &mut BufReader<ChildStdout>, expecting: &str) -> Plugi
     match timeout(READ_TIMEOUT, reader.read_line(&mut line)).await {
         Ok(Ok(0)) => panic!("plugin closed while expecting {expecting}"),
         Ok(Ok(_)) => PluginOutgoing::parse_line(line.trim_end()).expect("parse output"),
+        Ok(Err(error)) => panic!("read {expecting}: {error}"),
+        Err(_) => panic!("timed out waiting for {expecting}"),
+    }
+}
+
+async fn json_line(reader: &mut BufReader<ChildStdout>, expecting: &str) -> Value {
+    let mut line = String::new();
+    match timeout(READ_TIMEOUT, reader.read_line(&mut line)).await {
+        Ok(Ok(0)) => panic!("plugin closed while expecting {expecting}"),
+        Ok(Ok(_)) => serde_json::from_str(&line).expect("parse output line"),
         Ok(Err(error)) => panic!("read {expecting}: {error}"),
         Err(_) => panic!("timed out waiting for {expecting}"),
     }
@@ -219,7 +230,10 @@ async fn chatgpt_projects_stale_allowlist_and_returns_tool_result_through_gate()
     let mut basic_tools_in = basic_tools.stdin.take().expect("basic-tools stdin");
     let mut basic_tools_out =
         BufReader::new(basic_tools.stdout.take().expect("basic-tools stdout"));
-    handshake(&mut basic_tools_out, &mut basic_tools_in).await;
+    assert_eq!(
+        json_line(&mut basic_tools_out, "basic-tools ready").await,
+        json!({ "ready": true })
+    );
     let advertisement: Value = serde_json::from_str(
         &std::fs::read_to_string(
             repo_root().join("tests/lua/tool/fixtures/basic-tools-advertisement.json"),
@@ -493,14 +507,16 @@ nefor.artifact.compile(topology)
             assert!(source_invoke["invocation"]["run_scope"]
                 .as_str()
                 .is_some_and(|scope| scope.starts_with('r')));
-            let capability_invoke = object(json!({
-                "kind": "basic-tools.capability.invoke",
+            let request = json!({
                 "id": source_invoke["id"],
-                "capability": source_invoke["name"],
+                "operation": source_invoke["name"],
                 "args": source_invoke["args"],
-            }));
-            send(&mut basic_tools_in, "basic-tools", capability_invoke).await;
-            let capability_result = next_kind(&mut basic_tools_out, "capability.result").await;
+            });
+            basic_tools_in
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .expect("write basic-tools request");
+            let capability_result = json_line(&mut basic_tools_out, "basic-tools result").await;
             assert_eq!(capability_result["output"], FIXTURE_CONTENT);
             let source_result = object(json!({
                 "kind": "tool.result",
