@@ -1545,7 +1545,12 @@ pub mod kernel {
             assert!(after.iter().any(|e| e["kind"] == "mag.arrival"
                 && e["from"] == "parent.inbox"
                 && e["value"]["value"]["value"] == "Task B published"));
-            assert!(!after.iter().any(dispatched));
+            // Publishing ends B's work: no further provider round or worker tool call.
+            // The barrier's own script still fires on B's answer.
+            assert!(!after
+                .iter()
+                .any(|e| e["kind"] == "conversation.provider.invoke.request"
+                    || (e["kind"] == "tool.invoke" && e["from"] != "keep-run-live")));
         }
 
         #[test]
