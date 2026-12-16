@@ -27,10 +27,26 @@ pub(crate) struct MatchedArtifacts<'a> {
     pub(crate) dev_dir: Option<&'a Path>,
 }
 
+/// Launch arguments as `parse` split them: the first engine gets `initial`,
+/// every engine after a switch gets `overrides` after its session selector.
+pub(crate) struct LaunchArgs<'a> {
+    pub(crate) initial: &'a [OsString],
+    pub(crate) overrides: &'a [OsString],
+}
+impl LaunchArgs<'_> {
+    fn after_switch(&self, session: &Session) -> Vec<OsString> {
+        let resume = session
+            .resume
+            .iter()
+            .flat_map(|id| ["--resume".into(), id.into()]);
+        resume.chain(self.overrides.iter().cloned()).collect()
+    }
+}
+
 pub(crate) fn supervise(
     artifacts: MatchedArtifacts<'_>,
     frontend: &Frontend,
-    initial_args: &[OsString],
+    args: LaunchArgs<'_>,
 ) -> Result<ExitCode> {
     // Do this before starting the runtime. Only stdio should cross exec;
     // otherwise a caller's open pipe can be kept alive by the engine tree.
@@ -43,10 +59,8 @@ pub(crate) fn supervise(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let (status, startup_offset, code) = tokio::task::LocalSet::new().block_on(
-        &runtime,
-        run(&artifacts, frontend, initial_args, &destination),
-    )?;
+    let (status, startup_offset, code) = tokio::task::LocalSet::new()
+        .block_on(&runtime, run(&artifacts, frontend, &args, &destination))?;
     if let (false, LogDestination::File(path)) = (status.success(), &destination) {
         eprintln!("nefor: engine exited with {status}; see {destination} for details");
         if let Some(offset) = startup_offset {
@@ -243,11 +257,11 @@ type Outcome = (ExitStatus, Option<u64>, Option<u8>);
 async fn run(
     artifacts: &MatchedArtifacts<'_>,
     frontend: &Frontend,
-    initial_args: &[OsString],
+    args: &LaunchArgs<'_>,
     destination: &LogDestination,
 ) -> Result<Outcome> {
     let mut screen = None;
-    let result = run_engines(artifacts, frontend, initial_args, destination, &mut screen).await;
+    let result = run_engines(artifacts, frontend, args, destination, &mut screen).await;
     if let Some(screen) = screen {
         let closed = screen.close().await;
         if result.as_ref().is_ok_and(|(status, ..)| status.success()) {
@@ -259,14 +273,13 @@ async fn run(
 async fn run_engines(
     artifacts: &MatchedArtifacts<'_>,
     frontend: &Frontend,
-    initial_args: &[OsString],
+    args: &LaunchArgs<'_>,
     destination: &LogDestination,
     screen: &mut Option<Screen>,
 ) -> Result<Outcome> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut next: Option<Session> = None;
-    let mut picker = initial_args.strip_prefix(&[OsString::from("--picker")]);
     loop {
         let (_directory, path) = socket_directory(&env::temp_dir(), Path::new("/tmp"))?;
         let listener = UnixListener::bind(&path)?;
@@ -280,23 +293,12 @@ async fn run_engines(
             None
         };
         if let Some(session) = next.take() {
-            if let Some(request_id) = session.request_id {
+            if let Some(request_id) = &session.request_id {
                 command.env(SESSION_REQUEST_ENV, request_id);
             }
-            if let Some(id) = session.resume {
-                command.arg("--resume").arg(id);
-            }
-            command.arg("--mode").arg(session.permission_mode);
-            if let Some(overrides) = picker.take() {
-                // The picker opens a temporary session before the selected one.
-                for pair in overrides.chunks_exact(2) {
-                    if pair[0] == "--model" || pair[0] == "--effort" {
-                        command.args(pair);
-                    }
-                }
-            }
+            command.args(args.after_switch(&session));
         } else {
-            command.args(initial_args);
+            command.args(args.initial);
         }
 
         command.stdin(Stdio::null());
@@ -367,6 +369,43 @@ pub(super) fn terminate_engine(engine: &Child) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn new_and_resumed_sessions_start_with_the_launch_choices() {
+        let launch = crate::args::parse(
+            [
+                "resume",
+                "-m",
+                "p/m",
+                "--effort",
+                "high",
+                "--permission-mode",
+                "yolo",
+            ]
+            .map(OsString::from)
+            .into(),
+        )
+        .unwrap();
+        let args = LaunchArgs {
+            initial: &launch.argv,
+            overrides: &launch.overrides,
+        };
+        let choices = ["--mode", "yolo", "--model", "p/m", "--effort", "high"];
+        assert_eq!(launch.argv, [&["--picker"][..], &choices].concat());
+        let fresh = Session {
+            resume: None,
+            request_id: Some("new".into()),
+        };
+        assert_eq!(args.after_switch(&fresh), choices);
+        let resumed = Session {
+            resume: Some("saved".into()),
+            request_id: Some("resume".into()),
+        };
+        assert_eq!(
+            args.after_switch(&resumed),
+            [&["--resume", "saved"][..], &choices].concat()
+        );
+    }
 
     #[test]
     fn channel_socket_moves_to_the_short_root_when_tmpdir_is_too_long() {

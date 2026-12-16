@@ -106,7 +106,8 @@ def verify_handoff(root, expected_version, large):
         assert not (root / boot["argv"][1]).exists(), "wrapper left a channel socket behind"
     session_id = accepted["session_id"]
     assert session_id == second["argv"][3] == replayed["session_id"], events
-    assert second["argv"][4:] == ["--mode", "auto"], second
+    # The replacement gets the launch mode, not the one the session asked for.
+    assert second["argv"][4:] == ["--mode", "safe"], second
     assert replayed["texts"] == ["before-request", "after-ack"], replayed
 
     session = root / "data/sessions" / f"{session_id}.jsonl"

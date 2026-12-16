@@ -48,7 +48,6 @@ function M.prepare(opts)
     validate_import = opts.validate_import,
     when_terminal_projection_ready = opts.when_terminal_projection_ready,
     replacement = opts.replacement_request_id ~= nil,
-    startup_mode = startup.mode or "safe",
     expected_opening = { session_id = startup.session_id, producer_id = sessions.producer_id(),
       resume_id = opts.resume_id, request_id = request_id },
     shutdown = opts.shutdown.stop,

@@ -14,10 +14,10 @@ local start = require('frontend.switch').install {
   handoff = function(request, accepted) requested, ack = request, accepted end,
   publish = function(body) effects[#effects + 1] = body end,
 }
-start({resume = 'missing', permission_mode = 'auto'})
+start({resume = 'missing'})
 assert(rejected == 'missing: session not found' and requested == nil and #effects == 0)
-start({resume = 'selected', permission_mode = 'auto'})
-assert(requested.resume == 'selected' and requested.permission_mode == 'auto')
+start({resume = 'selected'})
+assert(requested.resume == 'selected')
 assert(#effects == 0)
 on_flushed({request_id = 'unrelated'})
 on_flushed({request_id = 'opening-flush'})

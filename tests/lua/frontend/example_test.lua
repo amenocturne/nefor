@@ -70,7 +70,7 @@ local function install(expected, replacement, current_id)
       end,
     },
     channel = 'channel', tool_gate = 'custom-gate', provider_peers = { ['mock-plugin'] = true },
-    expected_opening = expected, replacement = replacement, validate_import = validate, startup_mode = 'auto',
+    expected_opening = expected, replacement = replacement, validate_import = validate,
     sessions = {
       producer_id = function() return 'recorder' end,
       current_id = function() if current_id ~= false then return 'current' end end,
@@ -214,12 +214,12 @@ input { input = { kind = 'sessions.resume_request', session_id = 'next' } }
 input { input = conversation.fact_recorded {} }
 input { input = { kind = 'chat.unrecognized' } }
 assert(#bus == 0)
-input { next_session = { resume = 'bad', request_id = 'bad-request', permission_mode = 'auto' } }
+input { next_session = { resume = 'bad', request_id = 'bad-request' } }
 assert(#outputs == 7 and outputs[7].from == 'frontend' and outputs[7].body.kind == outcomes.preflight_rejected and outputs[7].body.request_id == 'bad-request'
   and outputs[7].body.session_id == 'bad' and outputs[7].body.operation == 'resume' and #bus == 0 and #shutdowns == 0)
 local_effect(chat.submitted { text = 'still active' })
 assert(bus[1].envelope.from == 'nefor-tui' and bus[1].target == nil)
-input { next_session = { resume = 'next', request_id = 'next-request', permission_mode = 'auto' } }
+input { next_session = { resume = 'next', request_id = 'next-request' } }
 assert(#preflights == 2 and #outputs == 8 and outputs[8].next_session.request_id == 'next-request' and #bus == 1)
 local_effect(sessions.model_selected { model = "too late" })
 assert(#bus == 1, "ordinary input admitted before connector ACK")
@@ -300,7 +300,7 @@ end
 
 -- Only an original correlated recorder rejection plus private pipe input permits recovery.
 install(expected, false, false)
-local recovery = { resume = 'saved', request_id = 'retry', permission_mode = 'yolo', recover = expected }
+local recovery = { resume = 'saved', request_id = 'retry', recover = expected }
 input { next_session = recovery }
 activation_failure({request_id = 'different'})
 activation_failure({producer_id = 'different'})
@@ -317,7 +317,7 @@ activation_failure()
 assert(#outputs == 1 and outputs[1].body.kind == outcomes.startup_rejected and not on_timeout)
 local_effect(chat.submitted { text = 'blocked after failure' })
 event(recovery, 'nefor-tui')
-input { next_session = { resume = 'saved', request_id = 'retry', permission_mode = 'auto' } }
+input { next_session = { resume = 'saved', request_id = 'retry' } }
 input { next_session = { resume = 'saved', request_id = expected.request_id, recover = expected } }
 input { next_session = { resume = 'saved', request_id = 'retry', recover = { request_id = expected.request_id } } }
 assert(#outputs == 1 and #bus == 0 and #preflights == 0 and #shutdowns == 0)
@@ -326,7 +326,7 @@ assert(outputs[2].body.kind == outcomes.preflight_rejected and #preflights == 1 
 input { next_session = recovery }
 input { next_session = recovery }
 assert(#outputs == 3 and #preflights == 2 and #shutdowns == 0 and #bus == 0)
-assert(outputs[3].next_session.permission_mode == 'auto' and outputs[3].next_session.request_id == 'retry'
+assert(outputs[3].next_session.permission_mode == nil and outputs[3].next_session.request_id == 'retry'
   and outputs[3].next_session.recover == nil)
 input { accepted = true }
 input { accepted = true }
@@ -349,7 +349,7 @@ activation_failure()
 activation_failure()
 local_effect(chat.submitted { text = 'blocked after failure' })
 local_effect(chat.surface_ready {})
-input { next_session = { resume = 'newer', request_id = 'r', permission_mode = 'safe' } }
+input { next_session = { resume = 'newer', request_id = 'r' } }
 assert(#outputs == 1 and #bus == 0 and #shutdowns == 0 and #stderr == 0 and not on_timeout)
 assert(outputs[1].from == 'frontend' and outputs[1].body.kind == outcomes.startup_rejected
   and outputs[1].body.operation == 'resume' and outputs[1].body.attempt.request_id == 'switch'

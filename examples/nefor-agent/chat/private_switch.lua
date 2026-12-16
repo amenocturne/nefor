@@ -230,12 +230,13 @@ function M.wrap(update, slash)
     end
 
     -- Keep slash completion and picker behavior in the TUI's Lua. Send the
-    -- chosen session, mode, request ID and optional rejection recovery privately.
+    -- chosen session, request ID and optional rejection recovery privately.
+    -- The nefor program starts the next engine with its own launch flags, so
+    -- a mode changed in this session does not carry over.
     for index, effect in ipairs(effects) do
       if effect.kind == "session_switch" then
         effects[index] = { kind = "emit", body = { next_session = {
           resume = effect.session_id,
-          permission_mode = state.gate_mode,
           request_id = effect.request_id,
           recover = rejected_startup,
         } } }

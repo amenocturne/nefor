@@ -334,14 +334,13 @@ function M.new(options)
     admit_switch = function(request)
       if retiring or flush or closed or type(request) ~= "table" or not replay.optional_id(request.resume)
           or request.request_id == nil or not replay.optional_id(request.request_id) then return end
-      if active and not stopped and request.recover == nil
-          and type(request.permission_mode) == "string" and request.permission_mode ~= "" then
-        return { resume = request.resume, permission_mode = request.permission_mode, request_id = request.request_id }, "flush"
+      if active and not stopped and request.recover == nil then
+        return { resume = request.resume, request_id = request.request_id }, "flush"
       end
       if rejected_startup and type(request.recover) == "table" and api.current_id() == nil
           and request.request_id ~= rejected_startup.request_id
           and replay.same_opening(rejected_startup, request.recover) then
-        return { resume = request.resume, permission_mode = options.startup_mode, request_id = request.request_id }, "unopened"
+        return { resume = request.resume, request_id = request.request_id }, "unopened"
       end
     end,
   }

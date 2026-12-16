@@ -1,6 +1,6 @@
 //! The public `nefor`. Every launch runs the engine with the Lua executor;
 //! there is no other route to a Lua host.
-use crate::supervisor::{supervise, MatchedArtifacts};
+use crate::supervisor::{supervise, LaunchArgs, MatchedArtifacts};
 use anyhow::{ensure, Context, Result};
 use std::{env, fs, os::unix::fs::PermissionsExt, path::PathBuf, process::ExitCode};
 
@@ -61,7 +61,11 @@ pub fn launch_installed() -> Result<ExitCode> {
         data: &data,
         dev_dir: dev_dir.as_deref(),
     };
-    supervise(artifacts, &cli.frontend, &cli.argv)
+    let args = LaunchArgs {
+        initial: &cli.argv,
+        overrides: &cli.overrides,
+    };
+    supervise(artifacts, &cli.frontend, args)
 }
 fn paths(config: Option<PathBuf>, data: Option<PathBuf>) -> Result<(PathBuf, PathBuf)> {
     let config = resolve(config, "NEFOR_CONFIG_DIR", "XDG_CONFIG_HOME", ".config")?;

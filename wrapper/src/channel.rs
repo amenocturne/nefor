@@ -355,7 +355,8 @@ mod tests {
         Ok(())
     }
 
-    const HANDOFF: &[u8] = b"{\"next_session\":{\"resume\":\"saved\",\"permission_mode\":\"auto\",\"request_id\":\"resume-4\"}}\n";
+    const HANDOFF: &[u8] =
+        b"{\"next_session\":{\"resume\":\"saved\",\"request_id\":\"resume-4\"}}\n";
 
     #[tokio::test]
     async fn handoff_observes_failed_terminal_before_engine_eof() -> Result<()> {
@@ -491,7 +492,6 @@ mod tests {
         )?;
         let request = accepted.context("session handoff was not received")?;
         assert_eq!(request.resume.as_deref(), Some("saved"));
-        assert_eq!(request.permission_mode, "auto");
         assert_eq!(request.request_id.as_deref(), Some("resume-4"));
         Ok(())
     }

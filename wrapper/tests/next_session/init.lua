@@ -1,7 +1,6 @@
 -- Provider-free composition for the real frontend/engine handoff.
 local json = nefor.json
 local trace_path = assert(os.getenv("FIXTURE_TRACE"))
-local mode = "auto"
 local scenario = os.getenv("FIXTURE_CASE")
 local corrupt = scenario == "large-invalid-tail"
 local large = scenario == "large" or corrupt
@@ -10,7 +9,7 @@ assert(argv[1] == "--channel" and argv[2] and argv[2] ~= "", "missing wrapper ch
 local channel, resume = argv[2], argv[3] == "--resume" and argv[4]
 local phase = resume and "second" or "first"
 assert(#argv == 2 or (#argv == 4 and argv[3] == "--mode" and argv[4] == "safe") or (#argv == 6 and argv[3] == "--resume"
-  and argv[5] == "--mode" and argv[6] == mode), "unexpected wrapper argv")
+  and argv[5] == "--mode" and argv[6] == "safe"), "unexpected wrapper argv")
 
 local function record(event, fields)
   fields.event = event
@@ -108,7 +107,7 @@ local function request_next(session_id)
   end, function(reason)
     fail("handoff channel closed: " .. reason)
   end)
-  local request = { next_session = { resume = session_id, permission_mode = mode } }
+  local request = { next_session = { resume = session_id } }
   local sent, err = enqueue(json.encode(request) .. "\n")
   if not sent then fail(tostring(err)) end
 end

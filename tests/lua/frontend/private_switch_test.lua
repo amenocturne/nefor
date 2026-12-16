@@ -15,7 +15,7 @@ local function check(session_id, request_id)
   assert(changed == state and #sent == 2 and sent[2] == other)
   local handoff = sent[1].body.next_session
   assert(sent[1].kind == 'emit' and handoff.resume == session_id)
-  assert(handoff.permission_mode == 'auto' and handoff.request_id == request_id)
+  assert(handoff.permission_mode == nil and handoff.request_id == request_id)
 end
 check(nil, 'new')
 check('chosen', 'resume')

@@ -9,6 +9,9 @@ pub(crate) struct Launch {
     pub(crate) cd: Option<PathBuf>,
     pub(crate) frontend: Frontend,
     pub(crate) argv: Vec<OsString>,
+    /// Launch choices every engine this process starts gets, including the
+    /// ones after `/new` and `/resume`; changes made inside a session stay there.
+    pub(crate) overrides: Vec<OsString>,
 }
 
 #[derive(Debug)]
@@ -172,27 +175,28 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Launch, clap::Error> {
             Frontend::Exec(opts)
         }
     };
+    let mut overrides = Vec::new();
     if !matches!(frontend, Frontend::Prepare) {
         let default_mode = if matches!(frontend, Frontend::Exec(_)) {
             "auto"
         } else {
             "safe"
         };
-        argv.extend([
+        overrides.extend([
             "--mode".into(),
             cli.permission_mode
                 .as_deref()
                 .unwrap_or(default_mode)
                 .into(),
         ]);
-        for (flag, value) in [
-            ("--model", cli.model),
-            ("--effort", cli.effort),
-            ("--prompt", cli.prompt),
-        ] {
+        for (flag, value) in [("--model", cli.model), ("--effort", cli.effort)] {
             if let Some(value) = value {
-                argv.extend([flag.into(), value.into()]);
+                overrides.extend([flag.into(), value.into()]);
             }
+        }
+        argv.extend(overrides.iter().cloned());
+        if let Some(prompt) = cli.prompt {
+            argv.extend(["--prompt".into(), prompt.into()]);
         }
     }
     Ok(Launch {
@@ -202,6 +206,7 @@ pub(crate) fn parse(args: Vec<OsString>) -> Result<Launch, clap::Error> {
         cd: cli.cd,
         frontend,
         argv,
+        overrides,
     })
 }
 

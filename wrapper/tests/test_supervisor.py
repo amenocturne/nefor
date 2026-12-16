@@ -17,7 +17,7 @@ from pathlib import Path
 
 WAIT = 5
 DIAGNOSTIC = b'engine diagnostic: \xff\n'
-HANDOFF = b'{"next_session":{"resume":"saved","permission_mode":"auto","request_id":"switch"}}\n'
+HANDOFF = b'{"next_session":{"resume":"saved","request_id":"switch"}}\n'
 
 
 def wait_file(path):
@@ -44,7 +44,7 @@ def mock_engine(argv):
     assert list(Path(channel).parent.iterdir()) == [Path(channel)]
     request = os.environ.get('NEFOR_PRIVATE_SESSION_REQUEST_ID')
     if request:
-        assert request == 'switch' and args == ['--resume', 'saved', '--mode', 'auto']
+        assert request == 'switch' and args == ['--resume', 'saved', '--mode', 'safe']
         try:
             os.kill(int((data / 'engine.pid').read_text()), 0)
         except ProcessLookupError:

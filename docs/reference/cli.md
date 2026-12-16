@@ -33,6 +33,10 @@ nefor exec --one-shot --json resume --last 'What changed since then?'
   waiting for a person. The refusal is visible to the agent.
 - `--config DIR`, `--data-dir DIR`, `--log-file PATH`: see below.
 - `--prepare-packages`: install missing packages without starting a session.
+
+`-m`, `--effort` and `--permission-mode` apply to every session the process
+opens, including ones started with `/new` and `/resume`. Changes made inside a
+session stay in that session.
 - `-h`, `--help` and `-V`, `--version`: print and exit without loading Lua.
 
 ## Exec output and controls

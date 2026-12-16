@@ -19,6 +19,5 @@ struct Handoff {
 #[serde(deny_unknown_fields)]
 struct Session {
     resume: Option<String>,
-    permission_mode: String,
     request_id: Option<String>,
 }
