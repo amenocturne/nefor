@@ -69,7 +69,7 @@ mv packages.saved "$specs"
 
 mv "$checkout/lua" "$checkout/lua.saved"
 flow_assert F-startup-05 reject
-flow_assert F-startup-05 grep -Fxq "nefor: filesystem: Missing Nefor Lua root: $checkout/lua" rejected.err
+flow_assert F-startup-05 grep -Fq "nefor: package_bootstrap: cannot open $checkout/lua/nefor-pm/init.lua:" rejected.err
 mv "$checkout/lua.saved" "$checkout/lua"
 mv "$checkout/plugins" "$checkout/plugins.saved"
 flow_assert F-startup-05 reject

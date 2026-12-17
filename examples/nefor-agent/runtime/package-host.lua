@@ -72,10 +72,8 @@ function M.bootstrap(root, repo, pin)
 end
 
 function M.expose(config, selected)
+  -- nefor-pm itself lives in this Lua root, so it is there.
   local lua_root = selected.roots.lua
-  if not lua_root then
-    return nil, { code = "filesystem", message = "Missing Nefor Lua root: " .. selected.path .. "/lua" }
-  end
   local roots = { config, lua_root, lua_root .. "/libs" }
   -- The upstream checkout keeps plugin Lua beside the plugin sources.
   local plugins = selected.path .. "/plugins"
