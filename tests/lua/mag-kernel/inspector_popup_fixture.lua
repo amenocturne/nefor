@@ -14,8 +14,8 @@ return function()
   local now = 0
   tui = { now_ms = function() return now end, text = identity, column = identity,
     scroll_to = function() end, scroll_reveal = function() end }
-  local controller = require("libs.chat.controller").build()
-  local popups = require("libs.chat.popups")
+  local controller = require("frontend.chat.controller").build()
+  local popups = require("frontend.chat.popups")
   local state = { inspector_result_timeout_ms = 137, runs = {}, entries = {}, focus = "sidebar" }
   local function dispatch(kind, msg)
     msg = msg or {}; msg.kind = kind

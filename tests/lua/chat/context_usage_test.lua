@@ -21,7 +21,7 @@ eq(context_usage.from_response({ prompt_tokens = 80, completion_tokens = 20 }).t
   100, "generic per-response exact sum")
 eq(context_usage.from_response({ total_tokens = 12, billing_components = {} }), nil,
   "operation billing totals are not responses")
-local controller = require("libs.chat.controller")
+local controller = require("frontend.chat.controller")
 local handlers = controller.default_handlers()
 local state = { provider = "p", model = "same", conversation_id = "c",
   current_context_tokens = 80 }
@@ -65,7 +65,7 @@ eq(other.max_context_tokens, 872000, "same slug cannot replace max")
 local cleared = handlers["chat.models.listed"]({ provider = "p", models = { "same" } }, other)
 eq(cleared.max_tokens, nil, "new catalog without default clears old capacity")
 eq(cleared.max_context_tokens, nil, "new catalog without maximum clears old capacity")
-local selection = require("libs.chat.model_selection")
+local selection = require("frontend.chat.model_selection")
 local requested = selection.request(other, "q", "same")
 local switched = handlers["chat.model.set_ack"]({ provider = "q", model = "same" }, requested)
 eq(switched.max_tokens, 100, "switch to same slug adopts the other provider default")

@@ -29,8 +29,8 @@ end
 
 local sidebar = os.getenv("NEFOR_TEST_SIDEBAR_OVERFLOW") == "1"
 if path or sidebar then
-  package.preload["chat.init"] = function()
-    local chat = dofile(root .. "/chat/init.lua")
+  package.preload["frontend.chat.init"] = function()
+    local chat = dofile(root .. "/frontend/chat/init.lua")
     local new = chat.new
     chat.new = function(...)
       local spec = new(...)

@@ -2,12 +2,12 @@
 -- transcript. Both are pure view functions — they read state and
 -- return tui nodes.
 
-local common = require("libs.chat.common")
+local common = require("frontend.chat.common")
 local C       = common.C
 local STYLE   = common.STYLE
-local context_bar = require("chat.context_bar")
+local context_bar = require("frontend.chat.context_bar")
 local usage_view = require("nefor.usage_view")
-local quota_policy = require("libs.chat.quota_policy")
+local quota_policy = require("frontend.chat.quota_policy")
 local M = {}
 
 M.MODE_BORDER_STYLES = {

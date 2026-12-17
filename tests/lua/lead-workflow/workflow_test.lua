@@ -2856,7 +2856,7 @@ end
 
 -- Stub the TUI host only; use the shared chat controller for the transcript.
 tui = { now_ms = function() return 1000 end }
-local chat = require("libs.chat.controller").default_handlers()
+local chat = require("frontend.chat.controller").default_handlers()
 
 -- Show one error if the owner is gone at completion or the delivery receipt
 -- is negative, even when the parent terminal crosses the receipt in flight.

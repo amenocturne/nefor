@@ -1,7 +1,7 @@
 -- Session-picker data layer. Lists saved sessions; selection is a
 -- private frontend request, not a message to the engine bus.
 local chat_protocol = require("nefor.chat_protocol")
-local common = require("libs.chat.common")
+local common = require("frontend.chat.common")
 
 local M = {}
 

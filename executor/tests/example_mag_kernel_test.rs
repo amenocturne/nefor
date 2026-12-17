@@ -233,11 +233,13 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let kernel_dir = kernel_dir.display().to_string();
     let lua_root = repo_root().join("lua");
     let lua_root = lua_root.display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     let script = format!(
         r#"
         package.path = table.concat({{
           "{kernel_dir}/?.lua",
           "{kernel_dir}/?/init.lua",
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,

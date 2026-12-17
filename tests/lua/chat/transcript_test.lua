@@ -1,5 +1,5 @@
 tui = { now_ms = function() return 1000 end }
-local transcript = require("libs.chat.transcript")
+local transcript = require("frontend.chat.transcript")
 
 local function eq(actual, expected, message)
   if actual ~= expected then
@@ -152,7 +152,7 @@ eq(partial_text.entries[1].output_tokens, 3)
 -- Retracting a provisional provider round removes exactly its entries and
 -- releases the in-flight slot, so the next attempt streams into the position
 -- the retracted one occupied.
-local Entry = require("libs.chat.entry")
+local Entry = require("frontend.chat.entry")
 local discardable = { entries = {}, pending = true, turn_started_at = 900 }
 discardable = transcript.push_entry(discardable,
   Entry.bind_canonical(Entry.assistant_stream(), "kept", "turn"))

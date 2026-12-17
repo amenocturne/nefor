@@ -1,4 +1,4 @@
-local controls = require("libs.chat.exit_controls")
+local controls = require("frontend.chat.exit_controls")
 
 local function eq(actual, expected, message)
   if actual ~= expected then

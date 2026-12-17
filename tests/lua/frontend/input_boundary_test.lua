@@ -2,14 +2,14 @@ local root = assert(arg[1])
 package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
 nefor = { json = {}, engine = {} }
 tui = { now_ms = function() return 100 end, scroll_into_view = function() end, scroll_to = function() end }
-local init = require('chat.init')
-local history = require('libs.chat.history')
+local init = require('frontend.chat.init')
+local history = require('frontend.chat.history')
 local persisted
 history.load = function() return {} end
 history.persist = function() persisted = persisted + 1 end
 local session = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
-local outcomes = require('chat.switch_contract')
+local outcomes = require('frontend.chat.switch_contract')
 
 local function fixture()
   local spec = init.new { local_options = {} }

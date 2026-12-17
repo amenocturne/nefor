@@ -2,11 +2,11 @@ tui = { now_ms = function() return 0 end }
 
 local manager = require("libs.conversation-manager")
 local canonical_projection = require("libs.conversation-manager.projection")
-local surface_projection = require("libs.chat.conversation_projection")
-local semantic = require("libs.chat.semantic_projection")
-local queued_input = require("libs.chat.queued_input")
-local transcript = require("libs.chat.transcript")
-local Entry = require("libs.chat.entry")
+local surface_projection = require("frontend.chat.conversation_projection")
+local semantic = require("frontend.chat.semantic_projection")
+local queued_input = require("frontend.chat.queued_input")
+local transcript = require("frontend.chat.transcript")
+local Entry = require("frontend.chat.entry")
 
 local function fail(message) error(message, 2) end
 local function eq(actual, expected, message)
@@ -330,7 +330,7 @@ do
   local live_context = require("libs.agentic-loop.conversation_projection").new()
   local store = manager.new()
   local id, sequence = "batch", 0
-  local handlers = require("libs.chat.controller").default_handlers()
+  local handlers = require("frontend.chat.controller").default_handlers()
   local activate = { kind = "conversation.active.changed", conversation_id = id }
   local live_state = handlers[activate.kind](activate, { entries = {} })
   local function tools(state)

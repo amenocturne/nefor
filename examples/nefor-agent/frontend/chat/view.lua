@@ -7,12 +7,12 @@
 local tui_lib = require("libs.tui")
 local W       = tui_lib.widget
 
-local common      = require("libs.chat.common")
+local common      = require("frontend.chat.common")
 local chat_format = require("nefor.chat_format")
-local entries_mod = require("libs.chat.entries")
-local queued_input = require("libs.chat.queued_input")
-local run_panel   = require("libs.chat.run_panel")
-local popups      = require("libs.chat.popups")
+local entries_mod = require("frontend.chat.entries")
+local queued_input = require("frontend.chat.queued_input")
+local run_panel   = require("frontend.chat.run_panel")
+local popups      = require("frontend.chat.popups")
 
 local STYLE   = common.STYLE
 local compact = common.compact

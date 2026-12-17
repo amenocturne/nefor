@@ -4,7 +4,7 @@
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local provider_protocol = require("nefor.provider_protocol")
-local common = require("libs.chat.common")
+local common = require("frontend.chat.common")
 local shallow_merge = common.shallow_merge
 
 local M = { STALE_MS = 30000 }

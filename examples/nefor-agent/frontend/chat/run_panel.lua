@@ -3,8 +3,8 @@
 -- (mag_run_started, actor_* transitions, mag_run_complete, prune) the
 -- chat reducer calls.
 
-local common = require("libs.chat.common")
-local preview_state = require("libs.chat.preview_state")
+local common = require("frontend.chat.common")
+local preview_state = require("frontend.chat.preview_state")
 local run_projection = require("nefor.mag_run_projection")
 local STYLE   = common.STYLE
 local CURSOR_ROW_STYLE = common.CURSOR_ROW_STYLE

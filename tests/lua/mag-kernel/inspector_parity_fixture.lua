@@ -50,7 +50,7 @@ return function(send, replies, run_id, conversation_id, calls_event, external, p
   end
   record_run(run_id .. ":other", "other-conversation")
   record_run(run_id, conversation_id)
-  local panel = require("libs.chat.run_panel")
+  local panel = require("frontend.chat.run_panel")
   local function open(id, actor)
     for i, row in ipairs(panel.row_model(state(), 0)) do
       if row.run_id == id and ((not actor and row.kind == "run_header")

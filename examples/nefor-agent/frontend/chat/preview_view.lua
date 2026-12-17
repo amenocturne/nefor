@@ -1,8 +1,8 @@
 -- TUI-owned rendering of the TUI's local projection of generic MAG facts.
 -- No factory or producer supplies presentation instructions.
 local utf8_prefix = require("nefor.utf8_prefix")
-local common = require("libs.chat.common")
-local preview_state = require("libs.chat.preview_state")
+local common = require("frontend.chat.common")
+local preview_state = require("frontend.chat.preview_state")
 local STYLE = common.STYLE
 
 local M = {}

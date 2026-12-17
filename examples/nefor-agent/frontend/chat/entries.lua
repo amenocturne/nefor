@@ -2,7 +2,7 @@
 -- and `role`; this module owns the visual shape of each variant and
 -- the small helpers (tool_salient, humanize_duration_ms) it pulls in.
 
-local common = require("libs.chat.common")
+local common = require("frontend.chat.common")
 local chat_format = require("nefor.chat_format")
 
 local C        = common.C
@@ -13,8 +13,8 @@ local pretty_json = chat_format.pretty_json
 local humanize_duration_ms = chat_format.humanize_duration_ms
 local format_wall_clock_duration_ms = chat_format.format_wall_clock_duration_ms
 local bordered_box = common.bordered_box
-local tool_presentation = require("libs.chat.tool_presentation")
-local raw_selector = require("libs.chat.raw_selector")
+local tool_presentation = require("frontend.chat.tool_presentation")
+local raw_selector = require("frontend.chat.raw_selector")
 
 local M = {}
 

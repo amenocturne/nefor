@@ -1,5 +1,5 @@
 tui = { scroll_to = function() end, scroll_into_view = function() end }
-local controller = require("libs.chat.controller")
+local controller = require("frontend.chat.controller")
 local handlers = controller.default_handlers()
 local function apply(kind, body, state) return handlers["sessions." .. kind](body, state) end
 -- Model a private replacement at the lifecycle reducer boundary, without a bus.

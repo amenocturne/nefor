@@ -1,4 +1,4 @@
-local projection = require("libs.chat.conversation_projection")
+local projection = require("frontend.chat.conversation_projection")
 
 local function eq(actual, expected, message)
   if actual ~= expected then

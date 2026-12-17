@@ -1,4 +1,4 @@
-local tool_presentation = require("libs.chat.tool_presentation")
+local tool_presentation = require("frontend.chat.tool_presentation")
 
 local M = {}
 

@@ -1,5 +1,5 @@
-local preview_state = require("libs.chat.preview_state")
-local run_panel = require("libs.chat.run_panel")
+local preview_state = require("frontend.chat.preview_state")
+local run_panel = require("frontend.chat.run_panel")
 local run_projection = require("nefor.mag_run_projection")
 
 local function eq(actual, expected, message)
@@ -576,7 +576,7 @@ do
 end
 
 do
-  local preview_view = require("libs.chat.preview_view")
+  local preview_view = require("frontend.chat.preview_view")
   local display = require("nefor.tool_display")
   local contract = display.generic("sample")
   local args = { text = "sample text" }
@@ -601,7 +601,7 @@ end
 do
   -- A failed tool's concise error is clipped to 160 bytes; a two-byte
   -- character straddling that budget is dropped whole.
-  local preview_view = require("libs.chat.preview_view")
+  local preview_view = require("frontend.chat.preview_view")
   local original_tui = tui
   tui = { text = function(spec) return spec end }
   local before = string.rep("e", 159)

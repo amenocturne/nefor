@@ -95,7 +95,7 @@ informational; no code change is needed for that path. Paths are repo-relative.
 | `lua/core/ids.lua` | Keep unchanged. |
 | `lua/core/ncp.lua` | Keep unchanged. |
 | `lua/libs/README.md` | Keep unchanged. |
-| `lua/libs/chat/at_path.lua` | Keep unchanged. |
+| `examples/nefor-agent/frontend/chat/at_path.lua` | Keep unchanged. |
 | `lua/libs/generic-provider/init.lua` | Keep unchanged. |
 | `lua/libs/generic-tool/init.lua` | Keep unchanged. |
 | `lua/libs/lead-workflow/init.lua` | Keep unchanged. |

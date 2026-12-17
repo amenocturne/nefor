@@ -1,9 +1,9 @@
-local Entry   = require("libs.chat.entry")
-local log     = require("libs.chat.log")
-local common  = require("libs.chat.common")
+local Entry   = require("frontend.chat.entry")
+local log     = require("frontend.chat.log")
+local common  = require("frontend.chat.common")
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL  = common.NIL_SENTINEL
-local raw_selector = require("libs.chat.raw_selector")
+local raw_selector = require("frontend.chat.raw_selector")
 
 local M = {}
 

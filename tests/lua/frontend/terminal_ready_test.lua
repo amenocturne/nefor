@@ -33,7 +33,7 @@ local history = require('libs.lead-workflow.terminal-history')
 local replay = require('libs.sessions.replay')
 local session = require('nefor.session_protocol')
 local graph = require('nefor.graph_protocol')
-local restore = require('chat.restore_contract')
+local restore = require('frontend.chat.restore_contract')
 local terminal_mag = require('nefor.terminal_mag')
 local expected = { session_id = 'session', producer_id = 'new', request_id = 'request', resume_id = 'resume' }
 local function frame(body, from, flags)

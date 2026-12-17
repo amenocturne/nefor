@@ -1100,16 +1100,16 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
       "row", "scrollable", "stack", "text", "text_input" }) do
     tui[name] = function(opts) return opts end
   end
-  local history = require("libs.chat.history")
+  local history = require("frontend.chat.history")
   local previous_persist = history.persist
   history.persist = function() end
-  local dispatch = require("libs.chat.dispatch")
-  local update = require("libs.chat.controller").build { handler_groups = {
-    dispatch.group("example agent commands", { ["input.submit"] = require("chat.commands").build(require("chat.slash"), {}) }),
+  local dispatch = require("frontend.chat.dispatch")
+  local update = require("frontend.chat.controller").build { handler_groups = {
+    dispatch.group("example agent commands", { ["input.submit"] = require("frontend.chat.commands").build(require("frontend.chat.slash"), {}) }),
   } }
-  local view = require("libs.chat.view").build {
+  local view = require("frontend.chat.view").build {
     statusline = { view = function() end },
-    slash = require("chat.slash").bind({}, { max_entries = 1, hide_dotfiles = true, excluded_names = {} }),
+    slash = require("frontend.chat.slash").bind({}, { max_entries = 1, hide_dotfiles = true, excluded_names = {} }),
   }
   local function count_nodes(node, field, value)
     if type(node) ~= "table" then return 0 end
@@ -1117,7 +1117,7 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
     for _, child in ipairs(node.children or {}) do count = count + count_nodes(child, field, value) end
     return count + count_nodes(node.child, field, value)
   end
-  local Entry = require("libs.chat.entry")
+  local Entry = require("frontend.chat.entry")
   local canonical = Entry.bind_canonical(Entry.user("A"), "canonical-A", first.id)
   local chat = { entries = { canonical }, runs = {}, session_id = session_id }
   local submission

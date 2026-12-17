@@ -92,7 +92,7 @@ local function fixture(with_sibling)
     update("tool.result", { id = cap, result = "raw-transport:" .. n })
   end
   local function open()
-    local panel = require("libs.chat.run_panel")
+    local panel = require("frontend.chat.run_panel")
     for i, row in ipairs(panel.row_model(state(), 0)) do
       if row.kind == "logical_node" and row.logical_node.members[1].id == actor then
         state().sidebar_cursor = i

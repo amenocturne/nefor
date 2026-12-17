@@ -1,4 +1,4 @@
-local Entry = require("libs.chat.entry")
+local Entry = require("frontend.chat.entry")
 
 local M = {}
 

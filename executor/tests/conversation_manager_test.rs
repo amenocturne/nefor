@@ -20,8 +20,10 @@ fn conversation_manager_domain_laws() {
 
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -48,8 +50,10 @@ fn conversation_manager_shared_service_contract() {
 
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -76,8 +80,10 @@ fn conversation_manager_runtime_contract() {
 
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -104,11 +110,13 @@ fn conversation_manager_compaction_contract() {
 
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     let plugins = root.join("plugins");
     let chatgpt = plugins.join("chatgpt-provider/lua");
     let openai = plugins.join("openai-provider/lua");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           "{chatgpt}/?/init.lua",
@@ -145,8 +153,10 @@ fn conversation_manager_async_wire_contract() {
 
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -173,8 +183,10 @@ fn conversation_manager_provider_operation_contract() {
 
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -201,8 +213,10 @@ fn conversation_manager_provider_history_contract() {
 
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -229,8 +243,10 @@ fn conversation_manager_tool_result_lookup_contract() {
 
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,

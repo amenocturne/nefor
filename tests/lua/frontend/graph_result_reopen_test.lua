@@ -12,10 +12,10 @@ local conversation = require('nefor.conversation_protocol')
 local session = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local prepare = require('frontend.cold_open').prepare
-local controller = require('libs.chat.controller')
-local dispatch = require('libs.chat.dispatch')
-local private_switch = require('chat.private_switch')
-local slash = require('chat.slash')
+local controller = require('frontend.chat.controller')
+local dispatch = require('frontend.chat.dispatch')
+local private_switch = require('frontend.chat.private_switch')
+local slash = require('frontend.chat.slash')
 
 local identity = { session_id = 'saved', producer_id = 'recorder', request_id = 'request', resume_id = 'resume' }
 local function frame(from, body)

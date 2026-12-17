@@ -1,5 +1,5 @@
 -- Run the example chat reducer and view inside the config, not the terminal.
-local chat = require("chat.init")
+local chat = require("frontend.chat.init")
 local primitives = require("libs.tui.primitives")
 
 local M = {}

@@ -4,8 +4,8 @@
 -- module owns the data (slash list, @-path filesystem source).
 
 local M = {}
-local quota_policy = require("libs.chat.quota_policy")
-local raw_selector = require("libs.chat.raw_selector")
+local quota_policy = require("frontend.chat.quota_policy")
+local raw_selector = require("frontend.chat.raw_selector")
 
 M.BASE_COMMANDS = {
   { name = "new",     aliases = { "clear" }, hint = "start a fresh chat (clears transcript)", takes_args = false },

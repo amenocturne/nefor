@@ -1,4 +1,4 @@
-local log = require("libs.chat.log")
+local log = require("frontend.chat.log")
 
 local M = {}
 

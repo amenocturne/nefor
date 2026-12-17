@@ -115,9 +115,11 @@ fn install_mocks(lua: &Lua, shared: std::sync::Arc<Shared>) -> mlua::Result<()> 
 
 fn set_package_path(lua: &Lua) -> mlua::Result<()> {
     let lua_root = lua_dir().display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     let script = format!(
         r#"
         package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,

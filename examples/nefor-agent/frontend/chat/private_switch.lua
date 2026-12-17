@@ -4,14 +4,14 @@
 
 local session = require("nefor.session_protocol")
 local chat = require("nefor.chat_protocol")
-local Entry = require("libs.chat.entry")
+local Entry = require("frontend.chat.entry")
 local conversation = require("nefor.conversation_protocol")
-local projection = require("libs.chat.conversation_projection")
-local controller = require("libs.chat.controller")
-local exit_controls = require("libs.chat.exit_controls")
+local projection = require("frontend.chat.conversation_projection")
+local controller = require("frontend.chat.controller")
+local exit_controls = require("frontend.chat.exit_controls")
 local replay = require("libs.sessions.replay")
-local restore = require("chat.restore_contract")
-local outcomes = require("chat.switch_contract")
+local restore = require("frontend.chat.restore_contract")
+local outcomes = require("frontend.chat.switch_contract")
 local terminal_mag = require("nefor.terminal_mag")
 local M = {}
 

@@ -9,10 +9,10 @@ local conversation = require("nefor.conversation_protocol")
 local decode_owned = require("core.json_decode").owned
 local cold_open = require("frontend.cold_open")
 local routes = require("frontend.routes")
-local restore = require("chat.restore_contract")
+local restore = require("frontend.chat.restore_contract")
 local live_preview = require("frontend.live_preview")
 local frontend = require("frontend.init")
-local outcomes = require("chat.switch_contract")
+local outcomes = require("frontend.chat.switch_contract")
 
 local M = {}
 local screen = "nefor-tui"

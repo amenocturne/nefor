@@ -195,11 +195,11 @@ do
   local function identity(value) return value end
   tui = { text = identity, column = identity }
   local body = report.body
-  local handlers = require("libs.chat.controller").default_handlers()
+  local handlers = require("frontend.chat.controller").default_handlers()
   local state, effects = handlers[body.kind](body, { entries = {}, pending = true, turn_started_at = 42 })
   assert_true(state.pending and state.turn_started_at == 42, "report does not settle a turn")
   assert_eq(#effects, 0)
-  local widget = require("libs.chat.entries").render(state.entries[1])
+  local widget = require("frontend.chat.entries").render(state.entries[1])
   assert_eq(widget.children[1].content, "✗ Lua actor failed: throwing")
   assert_eq(widget.children[2].content, "  " .. reason)
 

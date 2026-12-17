@@ -1,6 +1,6 @@
 -- Observe the exact row model consumed by the real frontend, without changing it.
-local panel = require('libs.chat.run_panel')
-local restore = require('chat.restore_contract')
+local panel = require('frontend.chat.run_panel')
+local restore = require('frontend.chat.restore_contract')
 local terminal = require('nefor.terminal_mag')
 local reopening = os.getenv('NEFOR_FLOW_REOPEN') == '1'
 local function observe(state)

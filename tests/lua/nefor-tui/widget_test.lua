@@ -539,7 +539,7 @@ do
 end
 
 -- chat entries
-local entries = require("libs.chat.entries")
+local entries = require("frontend.chat.entries")
 
 do
   local tree = entries.render({

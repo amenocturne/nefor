@@ -3,15 +3,15 @@ package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .
 local now = 0
 nefor = { json = { mark_array = function(value) return value end },
   engine = { now = function() return ('2026-01-01T00:00:00.%03dZ'):format(now) end } }
-local history = require('libs.chat.history')
+local history = require('frontend.chat.history')
 history.load = function() return {} end
 history.persist = function() end
 local model = require('frontend.model')
 local sessions = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local conversation = require('nefor.conversation_protocol')
-local restore = require('chat.restore_contract')
-local warning = require('libs.chat.exit_controls').WARNING_TEXT
+local restore = require('frontend.chat.restore_contract')
+local warning = require('frontend.chat.exit_controls').WARNING_TEXT
 
 local function surface(opening)
   local spec = model.new({ local_options = {} }, opening)

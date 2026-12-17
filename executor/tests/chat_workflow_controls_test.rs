@@ -20,8 +20,10 @@ fn run_pure_chat_fixture(filename: &str) {
     lua.globals().set("nefor", nefor).expect("set nefor global");
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -54,8 +56,10 @@ fn workflow_controls_transition_laws() {
     let lua = Lua::new();
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -78,8 +82,10 @@ fn exit_controls_transition_laws() {
     let lua = Lua::new();
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -102,8 +108,10 @@ fn assistant_transcript_transition_laws() {
     let lua = Lua::new();
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -126,8 +134,10 @@ fn queued_input_ownership_laws() {
     let lua = Lua::new();
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -178,8 +188,10 @@ fn conversation_projection_surface_contract() {
     lua.globals().set("nefor", nefor).expect("set nefor global");
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -205,8 +217,10 @@ fn semantic_projection_oracle_contract() {
     lua.globals().set("nefor", nefor).expect("set nefor global");
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,
@@ -235,8 +249,10 @@ fn mag_runtime_projection_surface_contract() {
     let lua = Lua::new();
     let root = repo_root();
     let lua_root = root.join("lua").display().to_string();
+    let example_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/nefor-agent");
     lua.load(format!(
         r#"package.path = table.concat({{
+          "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",
           package.path,

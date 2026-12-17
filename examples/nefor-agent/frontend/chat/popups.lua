@@ -5,12 +5,12 @@
 
 local tui_lib = require("libs.tui")
 local W       = tui_lib.widget
-local common  = require("libs.chat.common")
-local sessions = require("libs.chat.sessions")
-local preview_state = require("libs.chat.preview_state")
-local preview_view  = require("libs.chat.preview_view")
-local run_panel     = require("libs.chat.run_panel")
-local model_selection = require("libs.chat.model_selection")
+local common  = require("frontend.chat.common")
+local sessions = require("frontend.chat.sessions")
+local preview_state = require("frontend.chat.preview_state")
+local preview_view  = require("frontend.chat.preview_view")
+local run_panel     = require("frontend.chat.run_panel")
+local model_selection = require("frontend.chat.model_selection")
 
 local STYLE         = common.STYLE
 local MARKDOWN_THEME = common.MARKDOWN_THEME

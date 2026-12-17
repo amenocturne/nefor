@@ -101,7 +101,7 @@ local approval_settings = {
 local defaults = require("config.defaults")
 local cfg, config_err = require("runtime.preferences").resolve(defaults)
 if config_err then return stop_startup(config_err) end
-local _, session_err = launch_arguments.resolve_session(startup, require("libs.chat.sessions").list_recent)
+local _, session_err = launch_arguments.resolve_session(startup, require("frontend.chat.sessions").list_recent)
 if session_err then return stop_startup(session_err) end
 cfg.initial_popup = startup.popup
 cfg.default_provider = startup.provider or cfg.default_provider

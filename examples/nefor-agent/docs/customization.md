@@ -7,7 +7,7 @@ provider usage IDs. Engine actor settings live in `init.lua`, and the bounds
 they run with in `config/limits.lua`; the startup plumbing behind them is in
 `runtime/`. The TUI's usage
 display, inspector timeout, welcome banner, and `@` path suggestions are set in
-`chat/init.lua`.
+`frontend/chat/init.lua`.
 
 Keep machine-local preferences in `config/local.lua`, which is ignored by Git. The file must return a table; if it fails to load, startup stops.
 

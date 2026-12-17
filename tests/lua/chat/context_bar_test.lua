@@ -1,8 +1,4 @@
--- Load the example agent opinion explicitly, not from config search precedence.
-local common_path = assert(package.searchpath("libs.chat.common", package.path))
-local root = assert(common_path:match("^(.*)/lua/libs/chat/common.lua$"))
-local bar = assert(loadfile(root .. "/examples/nefor-agent/chat/context_bar.lua"))()
-package.loaded["chat.context_bar"] = bar
+local bar = require("frontend.chat.context_bar")
 local usage = { statusline_ids = { "fixture/quota" } }
 tui = {
   text = function(value) return value end,
@@ -17,7 +13,7 @@ tui = {
     return value
   end,
 }
-local statusline = assert(loadfile(root .. "/examples/nefor-agent/chat/statusline.lua"))()
+local statusline = require("frontend.chat.statusline")
 local footer = statusline.build(usage, false, {})
 local private = statusline.build(usage, true, {})
 

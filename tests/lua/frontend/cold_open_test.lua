@@ -25,15 +25,15 @@ local protocol = require('nefor.conversation_protocol')
 local sessions = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local graph = require('nefor.graph_protocol')
-local restore = require('chat.restore_contract')
+local restore = require('frontend.chat.restore_contract')
 local input_count = 0
-local dispatch = require('libs.chat.dispatch')
-local update = require('chat.private_switch').wrap(require('libs.chat.controller').build {
+local dispatch = require('frontend.chat.dispatch')
+local update = require('frontend.chat.private_switch').wrap(require('frontend.chat.controller').build {
   handler_groups = { dispatch.group('submit probe', { ['input.submit'] = function(_, state)
     input_count = input_count + 1
     return state, {}
   end }) },
-}, require('chat.slash'))
+}, require('frontend.chat.slash'))
 
 local function envelope(from, body, ts)
   return { type = 'event', from = from, ts = ts or 'saved', body = body }
@@ -165,7 +165,7 @@ apply(receipt, 'frontend')
 assert(state == initial)
 apply(frames[2].body, frames[2].from) -- data before start is stale
 local good_update = update
-update = require('chat.private_switch').wrap(require('libs.chat.controller').build {}, require('chat.slash'))
+update = require('frontend.chat.private_switch').wrap(require('frontend.chat.controller').build {}, require('frontend.chat.slash'))
 apply(opening.body, opening.from)
 assert(state.resume_opening)
 apply({ kind = restore.failed, _restore = restore.identity(opening.body), message = 'interrupted' }, 'frontend')
@@ -328,15 +328,15 @@ do
       return true
     end
   end }
-  local slash = require('chat.slash')
-  local history = require('libs.chat.history')
+  local slash = require('frontend.chat.slash')
+  local history = require('frontend.chat.history')
   local original_persist = history.persist
   history.persist = function(values) history_writes[#history_writes + 1] = values end
   tui.scroll_into_view = function() end
   tui.scroll_to = function() end
-  local reduce = require('chat.private_switch').wrap(require('libs.chat.controller').build {
+  local reduce = require('frontend.chat.private_switch').wrap(require('frontend.chat.controller').build {
     handler_groups = { dispatch.group('stock input', {
-      ['input.submit'] = require('chat.commands').build(slash, {}),
+      ['input.submit'] = require('frontend.chat.commands').build(slash, {}),
     }) },
   }, slash)
   local engine_frontend = require('frontend.example_agent').new {
@@ -422,7 +422,7 @@ apply(protocol.projection_delta { conversation_id = 'lead', sequence = body.even
 assert(#state.entries == 0 and state.input_value == 'real prompt')
 -- Compare display actions from resolved canonical images with the metadata
 -- stream. A large image must not take any of its sibling's text allocation.
-local display = require('libs.chat.conversation_projection')
+local display = require('frontend.chat.conversation_projection')
 local image_metadata = require('libs.conversation-manager.image-occurrences')
 local id = 'image-fixture'
 local begin_image = #rows + 1
@@ -477,8 +477,8 @@ print('cold_open: resolved and metadata-only continuation images render alike wi
 -- A reopened engine cannot finish a compaction its predecessor started: a
 -- restored pending entry without a terminal fact is not shown as in progress.
 do
-  local controller = require('libs.chat.controller')
-  local Entry = require('libs.chat.entry')
+  local controller = require('frontend.chat.controller')
+  local Entry = require('frontend.chat.entry')
   local stale = Entry.compaction({ request_id = 'stale', status = 'pending', trigger = 'manual' })
   local done_entry = Entry.compaction({ request_id = 'done', status = 'complete' })
   local staged = { entries = { done_entry, stale }, conversation_projection = display.new() }

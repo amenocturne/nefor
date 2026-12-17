@@ -14,7 +14,7 @@
 -- model's reasoning effort or context window.
 
 local session_protocol = require("nefor.session_protocol")
-local common = require("libs.chat.common")
+local common = require("frontend.chat.common")
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL = common.NIL_SENTINEL
 

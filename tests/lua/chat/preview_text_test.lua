@@ -1,5 +1,5 @@
-local sessions = require("libs.chat.sessions")
-local popups = require("libs.chat.popups")
+local sessions = require("frontend.chat.sessions")
+local popups = require("frontend.chat.popups")
 local function contents(tree, out)
   out = out or {}
   if type(tree) ~= "table" then return out end

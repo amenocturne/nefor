@@ -2,7 +2,7 @@
 -- reducer and its model per engine; the terminal only displays its view.
 local defaults = require("config.defaults")
 local usage_ids = defaults.usage_ids
-local history = require("libs.chat.history")
+local history = require("frontend.chat.history")
 local presentation = {
   -- One centered line per entry. Use {} to hide the welcome banner.
   welcome_banner_lines = {
@@ -33,19 +33,19 @@ local M = {}
 
 function M.new(cfg, opening)
   local usage = presentation.usage
-  local statusline = require("chat.statusline").build(usage, true, presentation.welcome_banner_lines)
-  local slash = require("chat.slash").bind(usage, presentation.path_completion)
-  local dispatch = require("libs.chat.dispatch")
-  local controller = require("libs.chat.controller")
+  local statusline = require("frontend.chat.statusline").build(usage, true, presentation.welcome_banner_lines)
+  local slash = require("frontend.chat.slash").bind(usage, presentation.path_completion)
+  local dispatch = require("frontend.chat.dispatch")
+  local controller = require("frontend.chat.controller")
   local reduce = controller.build {
     manager_preview = true,
     usage_policy = usage,
     handler_groups = {
-      dispatch.group("example agent commands", { ["input.submit"] = require("chat.commands").build(slash, usage) }),
+      dispatch.group("example agent commands", { ["input.submit"] = require("frontend.chat.commands").build(slash, usage) }),
     },
   }
-  reduce = require("chat.private_switch").wrap(reduce, slash)
-  local view = require("libs.chat.view").build { statusline = statusline, slash = slash }
+  reduce = require("frontend.chat.private_switch").wrap(reduce, slash)
+  local view = require("frontend.chat.view").build { statusline = statusline, slash = slash }
 
   local state = controller.initial_state(opening)
   state.popup = cfg.initial_popup

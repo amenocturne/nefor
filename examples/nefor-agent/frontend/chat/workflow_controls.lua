@@ -1,5 +1,5 @@
 local M = {}
-local queued_input = require("libs.chat.queued_input")
+local queued_input = require("frontend.chat.queued_input")
 
 M.ESCAPE_DELAY_MS = 600
 

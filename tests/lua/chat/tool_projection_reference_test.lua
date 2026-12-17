@@ -1,4 +1,4 @@
-local chat = require("libs.chat.conversation_projection")
+local chat = require("frontend.chat.conversation_projection")
 local lead_factory = require("libs.agentic-loop.conversation_projection")
 local manager = require("libs.conversation-manager")
 local projection = require("libs.conversation-manager.projection")

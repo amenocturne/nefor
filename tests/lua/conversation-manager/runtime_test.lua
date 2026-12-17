@@ -851,7 +851,7 @@ do
   local manager = require("libs.conversation-manager")
   local projection = require("libs.conversation-manager.projection")
   local codec = require("nefor.completed_text_projection")
-  local chat = require("libs.chat.conversation_projection")
+  local chat = require("frontend.chat.conversation_projection")
   local lead = require("libs.agentic-loop.conversation_projection")
   local domain_equal = manager.domain.equal
   local store = manager.new()

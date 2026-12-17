@@ -1,5 +1,5 @@
-local controls = require("libs.chat.workflow_controls")
-local queued_input = require("libs.chat.queued_input")
+local controls = require("frontend.chat.workflow_controls")
+local queued_input = require("frontend.chat.queued_input")
 
 local function eq(actual, expected, message)
   if actual ~= expected then

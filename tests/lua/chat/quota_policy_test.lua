@@ -1,4 +1,4 @@
-local quota_policy = require("libs.chat.quota_policy")
+local quota_policy = require("frontend.chat.quota_policy")
 
 local function eq(actual, expected, message)
   assert(actual == expected, message .. ": expected " .. tostring(expected)

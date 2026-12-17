@@ -40,7 +40,7 @@ nefor = {
 local example = require('frontend.example_agent')
 local sessions = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
-local outcomes = require('chat.switch_contract')
+local outcomes = require('frontend.chat.switch_contract')
 local graph = require('nefor.graph_protocol')
 local conversation = require('nefor.conversation_protocol')
 local approval = require('nefor.approval_protocol')
@@ -432,7 +432,7 @@ package.preload['libs.tui'] = function()
     return out
   end } }
 end
-local preview = require('libs.chat.preview_state')
+local preview = require('frontend.chat.preview_state')
 local provider = require('nefor.provider_protocol')
 local tool = require('nefor.tool_protocol')
 local gate_invoke = tool.addressed('custom-gate', tool.invoke)

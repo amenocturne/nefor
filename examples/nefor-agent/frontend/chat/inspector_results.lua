@@ -1,8 +1,8 @@
 -- Keep lookup replies only in the inspector that requested them.
 local protocol = require("nefor.conversation_protocol")
-local preview_state = require("libs.chat.preview_state")
-local popups = require("libs.chat.popups")
-local merge = require("libs.chat.common").shallow_merge
+local preview_state = require("frontend.chat.preview_state")
+local popups = require("frontend.chat.popups")
+local merge = require("frontend.chat.common").shallow_merge
 local uuid = require("core.envelope").uuid_lite
 
 local M = { timeout_kind = "chat.inspector.tool_result_timeout" }

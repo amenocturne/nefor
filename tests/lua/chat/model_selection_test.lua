@@ -1,7 +1,7 @@
 -- Selection laws for the cross-provider model switch. One primitive serves the
 -- picker and every `/model` argument form; acknowledgements are correlated
 -- against the pending pair so a stale ack can never move the surface.
-local selection = require("libs.chat.model_selection")
+local selection = require("frontend.chat.model_selection")
 
 local function eq(actual, expected, message)
   if actual ~= expected then
@@ -193,7 +193,7 @@ eq(selection.acknowledge(picked_without_history, boot_ack, lookups), picked_with
 
 -- Run the real lifecycle handlers, reopening the same session rather than
 -- using a different session ID to bypass the stale-history check.
-local handlers = require("libs.chat.controller").default_handlers()
+local handlers = require("frontend.chat.controller").default_handlers()
 local protocol = require("nefor.session_protocol")
 local start = { session_id = "resumed", producer_id = "recorder-1", resume_id = "resume-1", from_resume = true }
 local active_opening = handlers[protocol.session_start.kind](start, {})

@@ -1,4 +1,4 @@
-local dispatch = require("libs.chat.dispatch")
+local dispatch = require("frontend.chat.dispatch")
 
 local function assert_eq(actual, expected, label)
   assert(actual == expected, label .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual))

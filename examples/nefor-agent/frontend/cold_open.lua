@@ -11,7 +11,7 @@ local replay = require("libs.sessions.replay")
 local images = require("libs.conversation-manager.image-occurrences")
 local image = require("nefor.image_media")
 local recorded_notices = require("frontend.recorded_notices")
-local restore = require("chat.restore_contract")
+local restore = require("frontend.chat.restore_contract")
 
 local M = {}
 
