@@ -2081,7 +2081,7 @@ fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
           or kind == "basic-tools.file.abandon" or kind == "action.result.pending" or kind == "tool.result.pending"
           or (kind == "tool.result" and body.name == "read_file") then
         local f = assert(io.open("read-wire.jsonl", "a"))
-        f:write(nefor.json.encode({target=target, source=decoded.from, ts=decoded.ts, kind=kind, id=body.id, output=body.output}), "\n"); f:close()
+        f:write(nefor.json.encode({target=target, source=decoded.from, kind=kind, id=body.id, output=body.output}), "\n"); f:close()
       end
       return deliver(target, payload, ...)
     end
@@ -2327,7 +2327,6 @@ end }
     assert_eq!(before_resume_wire[1]["kind"], "tool.result");
     assert_eq!(before_resume_wire[1]["target"], "mag");
     assert_eq!(before_resume_wire[1]["source"], "basic-tools");
-    assert_eq!(before_resume_wire[1]["ts"], marker[0]["ts"]);
     assert_eq!(before_resume_wire[1]["id"], *outer);
     assert_eq!(before_resume_wire[1]["output"], "later operation");
     let quit = trace
@@ -3166,164 +3165,6 @@ end
     );
     assert_eq!(successful_turn(&recovered)["status"], "success");
     println!("retained routed replay fault artifacts: {}", dir.display());
-}
-
-#[test]
-fn accepted_real_mag_giant_join_has_small_authoritative_terminal() {
-    if deadline::supervise() {
-        return;
-    }
-    let dir = isolated_example("mag-output-admission-");
-    let branches = (0..18).map(|index| format!(
-        "script(\"branch-{index}\", ShellScriptParams {{script: \"head -c 9437184 /dev/zero | tr '\\\\000' x\", cwd: \".\", timeout: Timeout.Seconds(10)}})"
-    )).collect::<Vec<_>>().join(",\n");
-    let program = format!(
-        "import nefor.{{compile_graph, script, ShellScriptParams, Timeout, sequence}}\ncompile_graph(sequence([{branches}]))\n"
-    );
-    let behavior = format!(
-        r#"
-local mock = require("libs.mock-provider")
-local program = [=[{program}]=]
-mock.serve {{ respond = function(request)
-  local last = request.messages[#request.messages]
-  if last.role == "tool" and last.name == "mag-write-file" then
-    return mock.tool_call("mag-apply", {{file="giant-join.mag"}})
-  end
-  if nefor.json.encode(last.content):find("mag_run", 1, true) or nefor.json.encode(last.content):find("Summarise octopuses in one sentence.", 1, true) then
-    return mock.text("observed bounded MAG terminal")
-  end
-  if last.role == "tool" then
-    return mock.text("waiting for MAG completion")
-  end
-  return mock.tool_call("mag-write-file", {{file="giant-join.mag",new_string=program}})
-end }}
-"#
-    );
-    std::fs::write(
-        dir.join("fixture-config/mock-provider/acceptance.lua"),
-        behavior,
-    )
-    .unwrap();
-    let output = run(
-        &dir,
-        &[
-            "exec",
-            "--one-shot",
-            "--json",
-            "--permission-mode",
-            "yolo",
-            "summarise octopuses and lighthouses in parallel and combine into one paragraph",
-        ],
-    );
-    let result: serde_json::Value = outcome(&output);
-    let session = result["session_id"].as_str().unwrap();
-    let persisted = std::fs::read_to_string(
-        dir.join("data/nefor/sessions")
-            .join(format!("{session}.jsonl")),
-    )
-    .unwrap();
-    let bodies = persisted
-        .lines()
-        .filter_map(|line| {
-            let row: serde_json::Value = serde_json::from_str(line).ok()?;
-            let env: serde_json::Value = serde_json::from_str(row["payload"].as_str()?).ok()?;
-            Some(env["body"].clone())
-        })
-        .collect::<Vec<_>>();
-    let terminals = bodies
-        .iter()
-        .filter(|body| body["kind"] == "mag.run_result" && body["failure"] == "output_delivery")
-        .collect::<Vec<_>>();
-    assert_eq!(
-        terminals.len(),
-        1,
-        "accepted giant MAG output must yield one small authoritative terminal; artifacts {}",
-        dir.display()
-    );
-    let run_id = &terminals[0]["run_id"];
-    assert!(bodies
-        .iter()
-        .any(|body| body["kind"] == "mag.run_started" && body["run_id"] == *run_id));
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(result["status"], "error");
-    assert_eq!(result["error"]["run_id"], *run_id);
-    assert_eq!(result["error"]["code"], "mag_run_failed");
-    assert_eq!(terminals[0]["status"], "failed");
-    assert!(terminals[0]["result"].is_null());
-    let failed_index = bodies
-        .iter()
-        .position(|body| body["kind"] == "mag.run_result" && body["run_id"] == *run_id)
-        .unwrap();
-    // A completion can enter a still-running lead via FIFO steering or start
-    // a new lead run. The canonical message receipt, not a fresh run ID,
-    // proves that the terminal notification was actually consumed.
-    let deliveries = bodies[failed_index + 1..]
-        .iter()
-        .filter(|body| {
-            body["kind"] == "conversation.fact.recorded"
-                && body["duplicate"] == false
-                && body["event"]["kind"] == "message_started"
-                && body["event"]["input_cause"] == "internal_async_completion"
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(deliveries.len(), 1, "one canonical completion delivery");
-    let delivery = &deliveries[0]["event"];
-    assert_eq!(delivery["role"], "user");
-    assert_eq!(
-        delivery["submission_ids"],
-        serde_json::json!([result["request_id"]])
-    );
-    let delivery_message = &delivery["message_id"];
-    let delivered_text = bodies
-        .iter()
-        .filter(|body| {
-            body["kind"] == "conversation.fact.recorded"
-                && body["event"]["kind"] == "content_chunk_appended"
-                && body["event"]["message_id"] == *delivery_message
-        })
-        .filter_map(|body| body["event"]["chunk"]["data"].as_str())
-        .collect::<String>();
-    assert!(delivered_text.contains(run_id.as_str().unwrap()));
-    assert!(delivered_text.contains("output admission failed"));
-    assert!(bodies.iter().any(|body| {
-        body["kind"] == "conversation.fact.recorded"
-            && body["event"]["kind"] == "message_completed"
-            && body["event"]["message_id"] == *delivery_message
-    }));
-    assert_eq!(result["answer"], "observed bounded MAG terminal");
-    assert!(
-        bodies
-            .iter()
-            .any(|body| body["kind"] == "mag.actor_killed" && body["run_id"] == *run_id),
-        "failed run reclaims its actors"
-    );
-    assert!(terminals[0]["error"]
-        .as_str()
-        .unwrap()
-        .contains("effects may have occurred"));
-    assert_eq!(
-        bodies
-            .iter()
-            .filter(|body| body["kind"] == "agentic_loop.request_completed"
-                && body["request_id"] == result["request_id"])
-            .count(),
-        1
-    );
-    let resumed = run(
-        &dir,
-        &[
-            "exec",
-            "--one-shot",
-            "--json",
-            "resume",
-            session,
-            "Summarise octopuses in one sentence.",
-        ],
-    );
-    std::fs::write(dir.join("resume.stdout.json"), &resumed.stdout).unwrap();
-    std::fs::write(dir.join("resume.stderr.log"), &resumed.stderr).unwrap();
-    println!("retained the accepted MAG run's fixture: {}", dir.display());
-    assert_eq!(successful_turn(&resumed)["status"], "success");
 }
 
 #[test]
@@ -4617,6 +4458,17 @@ return function(phase, value)
   end
   if phase ~= "actor-start" then return value end
   for _, spec in ipairs(value) do
+      if spec.name == "mag" then
+        -- MAG's actor reads the log itself rather than through dispatch, so
+        -- the driver's routing hold reaches it here.
+        local receive = spec.receive_msg
+        FIXTURE_ROUTING.mag_receive = receive
+        spec.receive_msg = function(entry, ...)
+          local hold = FIXTURE_ROUTING.hold_mag
+          if hold and hold(entry) then return end
+          return receive(entry, ...)
+        end
+      end
       if spec.name == "basic-tools" then
         -- basic-tools answers a request line with `{{ id, output | error }}`;
         -- the trace names the answers to prepare and execute

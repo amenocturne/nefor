@@ -52,6 +52,15 @@ return function(case, session, roots, gate, backend, agentic_loop)
     if peer == gate then witness { kind = "fixture.gate_fallback" } end
     return capability_lost(peer, message)
   end
+  -- Hold MAG's rows with the routed ones, from the same trigger on.
+  local mag_held = {}
+  FIXTURE_ROUTING.hold_mag = function(entry)
+    if released then return false end
+    local env = event(entry)
+    if env and trigger(env) then holding = true end
+    if holding then mag_held[#mag_held + 1] = entry end
+    return holding
+  end
   dispatch = function(log)
     for i = seen + 1, #log do
       local env = event(log[i])
@@ -131,6 +140,8 @@ return function(case, session, roots, gate, backend, agentic_loop)
     released, holding = true, false
     witness { kind = "fixture.process_exit", peer = observation.peer, outcome = observation.outcome }
     if held_log then route(held_log); held_log = nil end
+    for _, entry in ipairs(mag_held) do FIXTURE_ROUTING.mag_receive(entry) end
+    mag_held = {}
     consume(observation)
     if case == "verdict-first" then
       -- A clean exit need not produce a transport fault. Attempt delivery
