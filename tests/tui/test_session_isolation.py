@@ -378,7 +378,9 @@ def main():
     # SIGTERM is ignored by the shell before the exec, so the child resists it from its first
     # instruction and the verdict does not depend on how fast the interpreter starts.
     # 137 alone proves escalation: the alarm would end an unkilled child with 142.
-    expired = command(launch('own', '--timeout', '0.3', '--kill-after', '0.2', '--',
+    # The timeout also covers the launcher's own interpreter start before the exec, which
+    # took over 0.3 s on CI runners; 5 s only delays a child that never ends without SIGKILL.
+    expired = command(launch('own', '--timeout', '5', '--kill-after', '0.2', '--',
                              '/bin/sh', '-c', 'trap "" TERM; exec "$@"', 'sh', *code(
         'import signal; signal.alarm(8); signal.pause()')))
     assert expired.returncode == 137, expired
