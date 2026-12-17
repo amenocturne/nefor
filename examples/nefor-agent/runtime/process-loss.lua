@@ -10,7 +10,7 @@ return function(opts)
     for _, spec in ipairs(opts.providers) do spec.on_process_observation(observation) end
 
     if peer == opts.file_source or peer == opts.tool_gate then
-      ncp.deliver_event(opts.mag, { kind = "mag.tool_dependency_lost", dependency = peer })
+      opts.mag.deliver { kind = "mag.tool_dependency_lost", dependency = peer }
     end
     if peer == opts.file_source then
       -- Queue the notice behind the gate's inputs held for instruction discovery.

@@ -1,7 +1,7 @@
 //! Canonical MAG → conversation-manager → tool-gate regression.
 //!
-//! This routes real MAG and tool-gate processes over NCP and a real
-//! basic-tools process over its JSON lines. The
+//! This routes a real MAG process over its JSON lines, a real tool-gate
+//! process over NCP, and a real basic-tools process over its JSON lines. The
 //! harness plays the provider behind conversation-manager's generic relay: the
 //! first response calls the shipped `read_file` tool and the second returns the
 //! structured final answer after observing the real file contents. It also
@@ -17,7 +17,6 @@ use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, SystemBody, Timestamp};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
@@ -175,11 +174,16 @@ async fn spawn_basic_tools() -> Child {
         .expect("spawn basic-tools")
 }
 
-async fn outgoing(reader: &mut BufReader<ChildStdout>, expecting: &str) -> PluginOutgoing {
+/// The next message body from MAG or the tool-gate; `None` for a line that is
+/// not a message (see `support::wire::message_body`).
+async fn outgoing(
+    reader: &mut BufReader<ChildStdout>,
+    expecting: &str,
+) -> Option<Map<String, Value>> {
     let mut line = String::new();
     match timeout(READ_TIMEOUT, reader.read_line(&mut line)).await {
         Ok(Ok(0)) => panic!("plugin closed while expecting {expecting}"),
-        Ok(Ok(_)) => PluginOutgoing::parse_line(line.trim_end()).expect("parse output"),
+        Ok(Ok(_)) => support::wire::message_body(line.trim_end()),
         Ok(Err(error)) => panic!("read {expecting}: {error}"),
         Err(_) => panic!("timed out waiting for {expecting}"),
     }
@@ -200,7 +204,7 @@ async fn expect_denial_without_source_invocation(
     blocked_id: &str,
 ) -> Map<String, Value> {
     loop {
-        let Body::Event(body) = outgoing(reader, "correlated gate denial").await.body else {
+        let Some(body) = outgoing(reader, "correlated gate denial").await else {
             continue;
         };
         let kind = body.get("kind").and_then(Value::as_str);
@@ -216,38 +220,32 @@ async fn expect_denial_without_source_invocation(
     }
 }
 
-async fn write_envelope(stdin: &mut ChildStdin, envelope: Envelope) {
-    stdin
-        .write_all(envelope.to_line().as_bytes())
-        .await
-        .expect("write");
+async fn write_line(stdin: &mut ChildStdin, line: &str) {
+    stdin.write_all(line.as_bytes()).await.expect("write");
     stdin.write_all(b"\n").await.expect("newline");
     stdin.flush().await.expect("flush");
 }
 
-async fn handshake(reader: &mut BufReader<ChildStdout>, stdin: &mut ChildStdin) {
-    assert!(matches!(
-        outgoing(reader, "ready").await.body,
-        Body::System(SystemBody::Ready { .. })
-    ));
-    write_envelope(
-        stdin,
-        Envelope::system(
-            PluginName::new("test-composition").unwrap(),
-            Timestamp::now(),
-            SystemBody::ReadyOk,
-        ),
-    )
-    .await;
+/// MAG's first line is `{"ready":true}`; nothing is sent back.
+async fn expect_ready(reader: &mut BufReader<ChildStdout>) {
+    assert_eq!(json_line(reader, "MAG ready").await, json!({"ready": true}));
 }
 
+/// The tool-gate still speaks NCP: answer its `ready` with `ready_ok`.
+async fn ncp_handshake(reader: &mut BufReader<ChildStdout>, stdin: &mut ChildStdin) {
+    let ready = json_line(reader, "tool-gate ready").await;
+    assert!(support::wire::is_ncp_ready(&ready.to_string()), "{ready}");
+    write_line(stdin, &support::wire::ncp_ready_ok()).await;
+}
+
+/// Send one message to MAG.
 async fn send(stdin: &mut ChildStdin, from: &str, body: Map<String, Value>) {
-    let origin = if from == "engine" {
-        PluginName::engine()
-    } else {
-        PluginName::new(from).expect("plugin name")
-    };
-    write_envelope(stdin, Envelope::event(origin, Timestamp::now(), body)).await;
+    write_line(stdin, &support::wire::mag_line(from, body)).await;
+}
+
+/// Send one NCP event to the tool-gate.
+async fn send_gate(stdin: &mut ChildStdin, from: &str, body: Map<String, Value>) {
+    write_line(stdin, &support::wire::ncp_event(from, body)).await;
 }
 
 fn object(value: Value) -> Map<String, Value> {
@@ -261,7 +259,7 @@ async fn next_mag_kind(
     kind: &str,
 ) -> Map<String, Value> {
     loop {
-        if let Body::Event(body) = outgoing(reader, kind).await.body {
+        if let Some(body) = outgoing(reader, kind).await {
             if matches!(
                 body["kind"].as_str(),
                 Some("mag.model_turn" | "graph.node.signal" | "graph.node.cancel")
@@ -290,7 +288,7 @@ async fn next_mag_kind(
 
 async fn next_kind(reader: &mut BufReader<ChildStdout>, kind: &str) -> Map<String, Value> {
     loop {
-        if let Body::Event(body) = outgoing(reader, kind).await.body {
+        if let Some(body) = outgoing(reader, kind).await {
             if body.get("kind").and_then(Value::as_str) == Some(kind) {
                 return body;
             }
@@ -311,12 +309,12 @@ async fn chatgpt_projects_stale_allowlist_and_returns_tool_result_through_gate()
     let mut mag = spawn_mag(temp.path()).await;
     let mut mag_in = mag.stdin.take().expect("MAG stdin");
     let mut mag_out = BufReader::new(mag.stdout.take().expect("MAG stdout"));
-    handshake(&mut mag_out, &mut mag_in).await;
+    expect_ready(&mut mag_out).await;
 
     let mut gate = spawn_tool_gate().await;
     let mut gate_in = gate.stdin.take().expect("gate stdin");
     let mut gate_out = BufReader::new(gate.stdout.take().expect("gate stdout"));
-    handshake(&mut gate_out, &mut gate_in).await;
+    ncp_handshake(&mut gate_out, &mut gate_in).await;
 
     let mut basic_tools = spawn_basic_tools().await;
     let mut basic_tools_in = basic_tools.stdin.take().expect("basic-tools stdin");
@@ -339,12 +337,12 @@ async fn chatgpt_projects_stale_allowlist_and_returns_tool_result_through_gate()
         .iter()
         .find(|spec| spec["name"] == "read_file")
         .unwrap();
-    send(&mut gate_in, "basic-tools", object(advertisement.clone())).await;
+    send_gate(&mut gate_in, "basic-tools", object(advertisement.clone())).await;
     let register = next_kind(&mut gate_out, "tool.register").await;
     send(&mut mag_in, "tool-gate", register.clone()).await;
 
     // A disallowed call is rejected by the real gate before policy or source dispatch.
-    send(
+    send_gate(
         &mut gate_in,
         "mag",
         object(json!({
@@ -520,7 +518,7 @@ nefor.artifact.compile(topology)
                 .and_then(Value::as_str)
                 .expect("tool-gate.tool.invoke.id must be a string")
                 .to_owned();
-            send(&mut gate_in, "mag", invoke).await;
+            send_gate(&mut gate_in, "mag", invoke).await;
 
             // The gate asks the source what the call means before deciding.
             // The source says it is unsure, so the Default caller's user is
@@ -528,7 +526,7 @@ nefor.artifact.compile(topology)
             let prepare = next_kind(&mut gate_out, "basic-tools.tool.prepare").await;
             assert_eq!(prepare["name"], "read_file");
             assert_eq!(prepare["approval_policy"], "Default");
-            send(
+            send_gate(
                 &mut gate_in,
                 "basic-tools",
                 object(json!({
@@ -544,7 +542,7 @@ nefor.artifact.compile(topology)
                 permission["allowlist"],
                 json!(["read_file", "unavailable_fixture_tool"])
             );
-            send(
+            send_gate(
                 &mut gate_in,
                 "tool-validator",
                 object(json!({
@@ -612,7 +610,7 @@ nefor.artifact.compile(topology)
                 "id": capability_result["id"],
                 "output": capability_result["output"],
             }));
-            send(&mut gate_in, "basic-tools", source_result).await;
+            send_gate(&mut gate_in, "basic-tools", source_result).await;
             let gated_result = next_kind(&mut gate_out, "tool.result").await;
             assert_eq!(gated_result["name"], "read_file");
             assert_eq!(gated_result["output"], FIXTURE_CONTENT);
@@ -635,7 +633,7 @@ async fn provider_executed_lifecycle_records_facts_without_activating_run_tool()
     let mut mag = spawn_mag(temp.path()).await;
     let mut mag_in = mag.stdin.take().expect("MAG stdin");
     let mut mag_out = BufReader::new(mag.stdout.take().expect("MAG stdout"));
-    handshake(&mut mag_out, &mut mag_in).await;
+    expect_ready(&mut mag_out).await;
 
     let source = r#"
 import core.types.{}
@@ -731,7 +729,7 @@ nefor.artifact.compile(topology)
     assert_eq!(native["request_id"], request_id);
     let mut facts = std::mem::take(&mut manager.facts);
     let result = loop {
-        let Body::Event(body) = outgoing(&mut mag_out, "native lifecycle result").await.body else {
+        let Some(body) = outgoing(&mut mag_out, "native lifecycle result").await else {
             continue;
         };
         let kind = body.get("kind").and_then(Value::as_str);

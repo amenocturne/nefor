@@ -5,7 +5,6 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use mag::json::concrete_type_from_json;
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, SystemBody, Timestamp};
 use serde_json::{json, Map, Value};
 use tokio::io::DuplexStream as ChildStdin;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -241,20 +240,20 @@ async fn spawn_mag(data_dir: &std::path::Path) -> Child {
     child
 }
 
-async fn read_outgoing(reader: &mut ProcessReader, expecting: &str) -> PluginOutgoing {
+/// Read one MAG output line: a message body, or the first `{"ready":true}`.
+async fn read_outgoing(reader: &mut ProcessReader, expecting: &str) -> Map<String, Value> {
     let mut line = String::new();
     match timeout(READ_TIMEOUT, reader.read_line(&mut line)).await {
         Ok(Ok(0)) => panic!("mag stdout closed while expecting {expecting}"),
         Ok(Ok(_)) => {
-            let outgoing = PluginOutgoing::parse_line(line.trim_end()).expect("parse outgoing");
-            if let Body::Event(body) = &outgoing.body {
-                if body.get("kind").and_then(Value::as_str) == Some("conversation.fact.append") {
-                    reader.facts.push(body["fact"].clone());
-                } else if body.get("kind").and_then(Value::as_str) == Some("mag.firing") {
-                    reader.firings.push(body.clone());
-                }
+            let body: Map<String, Value> =
+                serde_json::from_str(line.trim_end()).expect("parse output line");
+            if body.get("kind").and_then(Value::as_str) == Some("conversation.fact.append") {
+                reader.facts.push(body["fact"].clone());
+            } else if body.get("kind").and_then(Value::as_str) == Some("mag.firing") {
+                reader.firings.push(body.clone());
             }
-            outgoing
+            body
         }
         Ok(Err(e)) => panic!("read mag stdout while expecting {expecting}: {e}"),
         Err(_) => panic!("timed out waiting for mag output while expecting {expecting}"),
@@ -262,12 +261,7 @@ async fn read_outgoing(reader: &mut ProcessReader, expecting: &str) -> PluginOut
 }
 
 async fn next_event(reader: &mut ProcessReader, expecting: &str) -> Map<String, Value> {
-    loop {
-        let out = read_outgoing(reader, expecting).await;
-        if let Body::Event(map) = out.body {
-            return map;
-        }
-    }
+    read_outgoing(reader, expecting).await
 }
 
 /// Read events until one of kind `kind` arrives; returns it. Other events
@@ -287,13 +281,12 @@ async fn next_event_of_kind(reader: &mut ProcessReader, kind: &str) -> Map<Strin
     }
 }
 
-async fn write_env(stdin: &mut ChildStdin, env: Envelope) {
-    stdin
-        .write_all(env.to_line().as_bytes())
-        .await
-        .expect("write envelope");
-    stdin.write_all(b"\n").await.expect("write newline");
-    stdin.flush().await.expect("flush envelope");
+/// Write one input line: `{"from": <sender>, "body": <message>}`.
+async fn send_from(stdin: &mut ChildStdin, from: &str, body: Map<String, Value>) {
+    let mut line = json!({"from": from, "body": body}).to_string();
+    line.push('\n');
+    stdin.write_all(line.as_bytes()).await.expect("write line");
+    stdin.flush().await.expect("flush line");
 }
 
 fn model_snapshot(provider: &str, model: &str) -> Value {
@@ -309,27 +302,21 @@ async fn send_event(stdin: &mut ChildStdin, mut body: Map<String, Value>) {
     let source = if kind == Some("mag.execute") {
         body.entry("model_snapshot")
             .or_insert_with(|| model_snapshot("mock-provider", "mock-model"));
-        PluginName::new("agentic-loop").expect("agentic-loop plugin name")
+        "agentic-loop"
     } else if kind == Some("conversation.provider.event") {
-        PluginName::new("conversation-manager").expect("conversation-manager plugin name")
+        "conversation-manager"
     } else {
-        PluginName::engine()
+        "engine"
     };
-    write_env(stdin, Envelope::event(source, Timestamp::now(), body)).await;
+    send_from(stdin, source, body).await;
 }
 
-async fn handshake(reader: &mut ProcessReader, stdin: &mut ChildStdin) {
-    let ready = read_outgoing(reader, "system ready").await;
-    assert!(matches!(ready.body, Body::System(SystemBody::Ready { .. })));
-    write_env(
-        stdin,
-        Envelope::system(
-            PluginName::new("test-composition").unwrap(),
-            Timestamp::now(),
-            SystemBody::ReadyOk,
-        ),
-    )
-    .await;
+/// MAG's first line is `{"ready":true}`; nothing is sent back.
+async fn expect_ready(reader: &mut ProcessReader) {
+    assert_eq!(
+        Value::Object(read_outgoing(reader, "ready").await),
+        json!({"ready": true})
+    );
 }
 
 async fn shutdown(stdin: ChildStdin, mut child: Child) {
@@ -442,7 +429,7 @@ async fn typed_task_contract_lowers_and_corrects_mock_provider_json() {
         "openai-provider",
         Some(CONVERSATION_ID),
     ));
-    handshake(&mut reader, &mut stdin).await;
+    expect_ready(&mut reader).await;
 
     let artifact = load_typed_task_program(&mut reader, &mut stdin).await;
     let actors = program_initial(&artifact)
@@ -565,7 +552,7 @@ async fn whole_agent_error_union_can_drive_a_recovery_agent() {
         "openai-provider",
         Some(CONVERSATION_ID),
     ));
-    handshake(&mut reader, &mut stdin).await;
+    expect_ready(&mut reader).await;
 
     send_event(
         &mut stdin,
@@ -1103,7 +1090,7 @@ async fn dynamic_tasks_real_agents_complete_out_of_order_and_preserve_planner_or
         "openai-provider",
         Some(CONVERSATION_ID),
     ));
-    handshake(&mut reader, &mut stdin).await;
+    expect_ready(&mut reader).await;
     let assert_snapshot = |request: &Map<String, Value>| {
         assert_eq!(
             request.get("model").and_then(Value::as_str),
@@ -1398,7 +1385,7 @@ async fn dynamic_tasks_zero_uses_empty_collection_identity_and_reaches_summarize
         "openai-provider",
         Some(CONVERSATION_ID),
     ));
-    handshake(&mut reader, &mut stdin).await;
+    expect_ready(&mut reader).await;
     let loaded = load_dynamic_program(&mut reader, &mut stdin, "zero-load").await;
     send_event(
         &mut stdin,
@@ -1478,7 +1465,7 @@ async fn dynamic_tasks_one_runs_one_real_worker_and_static_summarizer() {
         "openai-provider",
         Some(CONVERSATION_ID),
     ));
-    handshake(&mut reader, &mut stdin).await;
+    expect_ready(&mut reader).await;
     let loaded = load_dynamic_program(&mut reader, &mut stdin, "one-load").await;
     let artifact = loaded["artifact"].clone();
     send_event(
@@ -1566,7 +1553,7 @@ async fn retained_dynamic_program_survives_source_disposal_and_process_restart()
             "openai-provider",
             Some(CONVERSATION_ID),
         ));
-    handshake(&mut compiler_reader, &mut compiler_stdin).await;
+    expect_ready(&mut compiler_reader).await;
     std::fs::write(root.join("source/mag.toml"), "version = 1\n").unwrap();
     let mut retained = None;
     for status in ["miss", "hit", "bypass"] {
@@ -1603,7 +1590,7 @@ async fn retained_dynamic_program_survives_source_disposal_and_process_restart()
         "openai-provider",
         Some(CONVERSATION_ID),
     ));
-    handshake(&mut reader, &mut stdin).await;
+    expect_ready(&mut reader).await;
     for run_id in ["retained-a", "retained-b"] {
         send_event(
             &mut stdin,
@@ -1742,7 +1729,7 @@ async fn dynamic_tasks_invalid_planner_spawns_nothing_and_returns_typed_error() 
         "openai-provider",
         Some(CONVERSATION_ID),
     ));
-    handshake(&mut reader, &mut stdin).await;
+    expect_ready(&mut reader).await;
     let loaded = load_dynamic_program(&mut reader, &mut stdin, "invalid-load").await;
     send_event(
         &mut stdin,
@@ -1871,7 +1858,7 @@ async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
             Some(CONVERSATION_ID),
             move |request| tx.send(request["messages"].clone()).unwrap(),
         ));
-    handshake(&mut reader, &mut stdin).await;
+    expect_ready(&mut reader).await;
     let started = start_lead(&mut reader, &mut stdin, RUN).await;
     let prefix = format!("{}/", started["scope"].as_str().unwrap());
     let mut ids = std::collections::HashSet::new();
@@ -2197,7 +2184,7 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
                 true
             },
         ));
-    handshake(&mut reader, &mut stdin).await;
+    expect_ready(&mut reader).await;
     start_lead(&mut reader, &mut stdin, RUN).await;
 
     send_event(&mut stdin, begin("turn-a", 1, "model-a", "low")).await;
@@ -2283,13 +2270,10 @@ async fn check_hosted_model_stop_turn(b_tokens: Option<u64>, tool: bool) {
         expect(&mut reader, "mag.pong").await["in_reply_to"],
         "before-interruption-receipt"
     );
-    write_env(
+    send_from(
         &mut stdin,
-        Envelope::event(
-            PluginName::new(receipt["from"].as_str().unwrap()).unwrap(),
-            Timestamp::now(),
-            receipt["body"].as_object().unwrap().clone(),
-        ),
+        receipt["from"].as_str().unwrap(),
+        receipt["body"].as_object().unwrap().clone(),
     )
     .await;
 
@@ -2427,7 +2411,7 @@ async fn check_lead_teardown(terminate: bool) {
         "openai-provider",
         Some(CONVERSATION_ID),
     ));
-    handshake(&mut reader, &mut stdin).await;
+    expect_ready(&mut reader).await;
     start_lead(&mut reader, &mut stdin, RUN).await;
     send_event(&mut stdin, begin("turn-a", 1, "model-a", "low")).await;
     let request = expect(&mut reader, INVOKE).await;

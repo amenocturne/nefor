@@ -1061,8 +1061,8 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
     let (tx, rx) = std::sync::mpsc::channel();
     let reader = std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
-            let wire: Value = serde_json::from_str(&line.unwrap()).unwrap();
-            if wire["body"]["in_reply_to"].is_string() && tx.send(wire).is_err() {
+            let body: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            if body["in_reply_to"].is_string() && tx.send(body).is_err() {
                 break;
             }
         }
@@ -1071,39 +1071,27 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
     std::thread::spawn(move || {
         let _ = exit_tx.send(child.wait());
     });
-    let send = |stdin: &mut std::process::ChildStdin, kind: &str, body: Value| {
-        let from = if body["kind"] == "ready_ok" {
-            "test-composition"
-        } else {
-            "engine"
-        };
-        writeln!(
-            stdin,
-            "{}",
-            json!({"type":kind,"from":from,"ts":"2026-04-21T00:00:00.000Z","body":body})
-        )
-        .map_err(|e| e.to_string())
+    // MAG reads `{"from", "body"}` lines and writes each message body as a line.
+    let send = |stdin: &mut std::process::ChildStdin, body: Value| {
+        writeln!(stdin, "{}", json!({"from": "engine", "body": body})).map_err(|e| e.to_string())
     };
     let receive = |id: &str, kind: &str| -> Result<Value, String> {
-        let wire = rx.recv_timeout(Duration::from_secs(5)).map_err(|e| {
+        let body = rx.recv_timeout(Duration::from_secs(5)).map_err(|e| {
             // Still a failure; measure whether the reply is late or never comes.
             let late = match rx.recv_timeout(Duration::from_secs(60)) {
-                Ok(wire) => format!("a reply arrived 5-65 s late: {}", wire["body"]),
+                Ok(body) => format!("a reply arrived 5-65 s late: {body}"),
                 Err(_) => "no reply within 65 s".to_owned(),
             };
             format!("{kind} for {id}: {e}; {late}")
         })?;
-        let body = &wire["body"];
         if body["in_reply_to"] != id || body["kind"] != kind {
             return Err(format!("expected {kind} for {id}, received {body}"));
         }
-        Ok(body.clone())
+        Ok(body)
     };
     let exit = (|| {
-        send(&mut stdin, "system", json!({"kind":"ready_ok"}))?;
         send(
             &mut stdin,
-            "event",
             json!({"kind":"mag.build","id":"held","project_root":dir.path(),"entry":"main.mag","module_roots":roots,"cache_dir":dir.path().join("cache"),"no_cache":true}),
         )?;
         let writer = await_manifest_reader(&fifo, Instant::now() + Duration::from_secs(15))
@@ -1111,15 +1099,10 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
         for i in 1..=5 {
             send(
                 &mut stdin,
-                "event",
                 json!({"kind":"mag.load","id":format!("pending-{i}"),"source_dir":pending,"entry":"main.mag","module_roots":roots}),
             )?;
         }
-        send(
-            &mut stdin,
-            "event",
-            json!({"kind":"mag.ping","id":"while-held"}),
-        )?;
+        send(&mut stdin, json!({"kind":"mag.ping","id":"while-held"}))?;
         receive("while-held", "mag.pong")?;
 
         let held_writer = if matches!(after, AfterHold::Drain) {
@@ -1138,11 +1121,7 @@ artifacts.compile_graph_value(graph.graph([graph.edge(graph.source("task", "begi
                     return Err(format!("unexpected artifact for pending-{i}"));
                 }
             }
-            send(
-                &mut stdin,
-                "event",
-                json!({"kind":"mag.ping","id":"after-drain"}),
-            )?;
+            send(&mut stdin, json!({"kind":"mag.ping","id":"after-drain"}))?;
             receive("after-drain", "mag.pong")?;
             None
         } else {

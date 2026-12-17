@@ -226,14 +226,6 @@ impl RustRuntime {
         Ok(self.kernel.borrow().run_ids())
     }
 
-    pub(crate) fn fail_output(&self, run_id: &str) -> Result<bool, MagError> {
-        Ok(self.kernel.borrow_mut().fail_output(run_id))
-    }
-
-    pub(crate) fn output_failed(&self, run_id: &str) -> Result<bool, MagError> {
-        Ok(self.kernel.borrow().output_failed(run_id))
-    }
-
     /// Gracefully interrupts a run's in-flight work; returns how many
     /// requests settled.
     pub(crate) fn interrupt_run(&self, run_id: &str, failure: &str) -> Result<u64, MagError> {

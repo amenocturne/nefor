@@ -1364,11 +1364,7 @@ mod project_build_tests {
                 .await
                 .unwrap();
         }
-        let body = rx.recv().await.unwrap().body;
-        let Body::Event(body) = body else {
-            panic!("body")
-        };
-        body
+        rx.recv().await.unwrap()
     }
 
     #[test]
@@ -1380,12 +1376,11 @@ mod project_build_tests {
         assert!(decode_build_artifact(b"{} {}").is_err());
     }
 
-    fn ingress_event(body: Value) -> Result<Envelope, TransportError> {
-        Ok(Envelope::event(
-            nefor_protocol::PluginName::engine(),
-            nefor_protocol::Timestamp::now(),
-            body.as_object().unwrap().clone(),
-        ))
+    fn ingress_event(body: Value) -> Input {
+        Ok(Incoming {
+            from: "engine".to_owned(),
+            body: body.as_object().unwrap().clone(),
+        })
     }
 
     #[tokio::test]
@@ -1507,9 +1502,7 @@ mod project_build_tests {
         assert!(in_rx.is_closed() && !in_rx.is_empty());
 
         run_dispatch_loop(&out_tx, &mut in_rx, &host).await.unwrap();
-        let Body::Event(reply) = out_rx.try_recv().unwrap().body else {
-            panic!("expected pong");
-        };
+        let reply = out_rx.try_recv().unwrap();
         assert_eq!(reply["kind"], "mag.pong");
         assert_eq!(reply["in_reply_to"], "drain");
         assert!(out_rx.try_recv().is_err());
@@ -1661,9 +1654,7 @@ mod project_build_tests {
         finish_compile(&tx, Some("hit"), &lacking, outcome)
             .await
             .unwrap();
-        let Body::Event(reply) = rx.recv().await.unwrap().body else {
-            panic!("an event reply");
-        };
+        let reply = rx.recv().await.unwrap();
         assert_eq!(reply["kind"], "mag.error", "{reply:?}");
         let message = reply["message"].as_str().unwrap();
         assert!(
@@ -1734,7 +1725,7 @@ artifact(Envelope {{
 }
 
 #[cfg(test)]
-mod output_admission_tests {
+mod execute_tests {
     use super::*;
     use serde_json::json;
 
@@ -1764,25 +1755,6 @@ mod output_admission_tests {
             mag::SyntaxMode::New,
         )
         .unwrap()
-    }
-
-    fn program(host: &crate::rust_runtime::RustRuntime) -> Value {
-        compile(
-            host,
-            r#"import nefor.{compile_graph, source, identity, >>>}
-compile_graph(source("input", "MARKER") >>> identity<String>("answer"))"#,
-        )
-    }
-
-    fn replace_marker(value: &mut Value, text: &str) {
-        match value {
-            Value::String(s) if s == "MARKER" => *s = text.to_owned(),
-            Value::Array(items) => items.iter_mut().for_each(|item| replace_marker(item, text)),
-            Value::Object(fields) => fields
-                .values_mut()
-                .for_each(|item| replace_marker(item, text)),
-            _ => (),
-        }
     }
 
     #[tokio::test]
@@ -1821,9 +1793,7 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
             .await
             .unwrap();
             let first = rx.try_recv().unwrap();
-            let Body::Event(started) = first.body else {
-                panic!("expected a run start")
-            };
+            let started = first;
             assert_eq!(started["kind"], "mag.run_started");
             assert_eq!(started["run_id"], run_id);
             assert_eq!(
@@ -1849,9 +1819,7 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
         )
         .await
         .unwrap();
-        let Body::Event(error) = rx.try_recv().unwrap().body else {
-            panic!("expected an error")
-        };
+        let error = rx.try_recv().unwrap();
         assert_eq!(error["kind"], "mag.error");
         assert_eq!(
             error["message"],
@@ -1871,14 +1839,12 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
         .await
         .unwrap();
         let mut applied = false;
-        while let Ok(message) = rx.try_recv() {
-            if let Body::Event(body) = message.body {
-                assert_ne!(body["kind"], "mag.run_started");
-                if body["kind"] == "mag.applied" {
-                    assert_eq!(body["in_reply_to"], "continue");
-                    assert_eq!(body["ok"], true);
-                    applied = true;
-                }
+        while let Ok(body) = rx.try_recv() {
+            assert_ne!(body["kind"], "mag.run_started");
+            if body["kind"] == "mag.applied" {
+                assert_eq!(body["in_reply_to"], "continue");
+                assert_eq!(body["ok"], true);
+                applied = true;
             }
         }
         assert!(applied);
@@ -1887,191 +1853,6 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
             active["grandchild"].in_reply_to.as_deref(),
             Some("grandchild")
         );
-    }
-
-    #[tokio::test]
-    async fn accepted_giant_terminal_releases_kernel_and_allows_later_run() {
-        let host = host();
-        let mut artifact = program(&host);
-        replace_marker(&mut artifact, &"x".repeat(16 * 1024 * 1024));
-        let (tx, mut rx) = mpsc::channel(128);
-        let mut active = ActiveExecutes::new();
-        let mut bridge = CapabilityBridge::new("gate", "actions");
-        let request = json!({"artifact":artifact,"run_id":"giant","session_id":"admission-test"});
-        handle_execute(
-            &tx,
-            "test",
-            request.as_object().unwrap(),
-            Some("execute-giant"),
-            (&host, &mut active, &mut bridge),
-        )
-        .await
-        .unwrap();
-        assert!(active.is_empty());
-        assert!(host.run_ids().unwrap().is_empty());
-        let mut terminal = Vec::new();
-        while let Ok(message) = rx.try_recv() {
-            if let Body::Event(body) = message.body {
-                assert_ne!(body["kind"], "mag.error");
-                if body["kind"] == RUN_RESULT_KIND {
-                    terminal.push(body);
-                }
-            }
-        }
-        assert_eq!(terminal.len(), 1);
-        assert_eq!(terminal[0]["status"], "failed");
-        assert_eq!(terminal[0]["failure"], "output_delivery");
-        assert_eq!(terminal[0]["in_reply_to"], "execute-giant");
-        assert!(terminal[0]["error"]
-            .as_str()
-            .unwrap()
-            .contains("effects may have occurred"));
-        let request =
-            json!({"artifact":program(&host),"run_id":"later","session_id":"admission-test"});
-        handle_execute(
-            &tx,
-            "test",
-            request.as_object().unwrap(),
-            Some("execute-later"),
-            (&host, &mut active, &mut bridge),
-        )
-        .await
-        .unwrap();
-        let mut completed = false;
-        while let Ok(message) = rx.try_recv() {
-            if let Body::Event(body) = message.body {
-                if body["kind"] == RUN_RESULT_KIND {
-                    assert_eq!(body["status"], "completed");
-                    completed = true;
-                }
-            }
-        }
-        assert!(completed);
-    }
-
-    #[tokio::test]
-    async fn giant_capability_request_fails_its_firing_without_wire_publication() {
-        let host = host();
-        let mut artifact = compile(
-            &host,
-            r#"import nefor.{compile_graph, script, ShellScriptParams, Timeout}
-compile_graph(script("shell", ShellScriptParams {script: "MARKER", cwd: ".", timeout: Timeout.Seconds(30)}))"#,
-        );
-        replace_marker(&mut artifact, &"x".repeat(16 * 1024 * 1024));
-        let (tx, mut rx) = mpsc::channel(128);
-        let mut active = ActiveExecutes::new();
-        let mut bridge = CapabilityBridge::new("gate", "actions");
-        let request =
-            json!({"artifact":artifact,"run_id":"capability","session_id":"admission-test"});
-        handle_execute(
-            &tx,
-            "test",
-            request.as_object().unwrap(),
-            Some("execute-capability"),
-            (&host, &mut active, &mut bridge),
-        )
-        .await
-        .unwrap();
-        assert!(host.run_ids().unwrap().is_empty());
-        assert!(active.is_empty());
-        let mut terminal = Vec::new();
-        while let Ok(message) = rx.try_recv() {
-            if let Body::Event(body) = message.body {
-                assert_ne!(body["kind"], "gate.tool.invoke");
-                assert_ne!(body["kind"], "mag.error");
-                if body["kind"] == RUN_RESULT_KIND {
-                    terminal.push(body);
-                }
-            }
-        }
-        assert_eq!(terminal.len(), 1);
-        assert_eq!(terminal[0]["in_reply_to"], "execute-capability");
-        assert!(serde_json::to_string(&terminal[0])
-            .unwrap()
-            .contains("output admission failed"));
-    }
-
-    #[tokio::test]
-    async fn deferred_giant_output_cancels_parallel_branch_and_late_reply_is_inert() {
-        let host = host();
-        let artifact = compile(
-            &host,
-            r#"import nefor.{compile_graph, script, ShellScriptParams, Timeout, &&&}
-let left = script("left", ShellScriptParams {script: "left", cwd: ".", timeout: Timeout.Seconds(30)})
-let right = script("right", ShellScriptParams {script: "right", cwd: ".", timeout: Timeout.Seconds(30)})
-compile_graph(left &&& right)"#,
-        );
-        let (tx, mut rx) = mpsc::channel(128);
-        let mut active = ActiveExecutes::new();
-        let mut bridge = CapabilityBridge::new("gate", "actions");
-        let request =
-            json!({"artifact":artifact,"run_id":"parallel","session_id":"admission-test"});
-        handle_execute(
-            &tx,
-            "test",
-            request.as_object().unwrap(),
-            Some("execute-parallel"),
-            (&host, &mut active, &mut bridge),
-        )
-        .await
-        .unwrap();
-        let mut calls = Vec::new();
-        while let Ok(message) = rx.try_recv() {
-            if let Body::Event(body) = message.body {
-                if body["kind"] == "action.request" {
-                    calls.push(body["id"].as_str().unwrap().to_owned());
-                }
-            }
-        }
-        assert_eq!(calls.len(), 2);
-        let unrelated = json!({"kind": "action.result", "caller": "basic-tools", "id": calls[0], "error": "wrong caller"});
-        handle_event(
-            &tx,
-            "actions",
-            unrelated.as_object().unwrap(),
-            &host,
-            &mut active,
-            &mut bridge,
-        )
-        .await
-        .unwrap();
-        assert!(bridge.owns_action(&calls[0]));
-        assert!(!active.is_empty());
-        let reply = json!({"kind": "action.result", "caller": "mag", "id": calls[0], "output": {"stdout": "x".repeat(16 * 1024 * 1024), "stderr": "", "termination": {"kind":"code","code":0}}});
-        handle_event(
-            &tx,
-            "actions",
-            reply.as_object().unwrap(),
-            &host,
-            &mut active,
-            &mut bridge,
-        )
-        .await
-        .unwrap();
-        assert!(active.is_empty());
-        assert!(host.run_ids().unwrap().is_empty());
-        let mut cancelled = false;
-        let mut terminals = 0;
-        while let Ok(message) = rx.try_recv() {
-            if let Body::Event(body) = message.body {
-                if body["kind"] == "action.cancel" && body["id"] == calls[1] {
-                    cancelled = true;
-                }
-                if body["kind"] == RUN_RESULT_KIND {
-                    assert!(cancelled, "teardown must be visible before terminal consumers query canonical context");
-                    assert_eq!(body["status"], "failed");
-                    assert_eq!(body["failure"], "output_delivery");
-                    terminals += 1;
-                }
-            }
-        }
-        assert!(cancelled);
-        assert_eq!(terminals, 1);
-        assert!(host
-            .bus_response(&calls[1], None, Some("late"), None)
-            .unwrap()
-            .is_none());
-        assert!(host.drain_emits().unwrap().is_empty());
     }
 
     fn stock_nodes() -> Vec<Value> {
@@ -2196,9 +1977,7 @@ compile_graph(first_step *> source("last", "done"))"#,
         )
         .await
         .unwrap();
-        let Body::Event(body) = rx.try_recv().unwrap().body else {
-            panic!("expected rejection")
-        };
+        let body = rx.try_recv().unwrap();
         assert_eq!(body["kind"], "mag.error", "{body:?}");
         assert!(
             body["message"]
@@ -2228,37 +2007,11 @@ compile_graph(first_step *> source("last", "done"))"#,
         )
         .await
         .unwrap();
-        let Body::Event(body) = rx.recv().await.unwrap().body else {
-            panic!("event")
-        };
+        let body = rx.recv().await.unwrap();
         assert_eq!(body["kind"], "mag.error");
         assert_eq!(body["in_reply_to"], "rejected");
         assert!(host.run_ids().unwrap().is_empty());
         assert!(active.is_empty());
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn rejected_terminal_fallback_is_once_only() {
-        let (tx, mut rx) = mpsc::channel(4);
-        let rc = RunCompletion {
-            image_references: None,
-            result: Some(json!("x".repeat(16 * 1024 * 1024))),
-        };
-        send_terminal(&tx, run_result_ok(Some("execute"), "run", &rc, 1))
-            .await
-            .unwrap();
-        let Body::Event(body) = rx.recv().await.unwrap().body else {
-            panic!("event")
-        };
-        assert_eq!(body["status"], "failed");
-        assert!(rx.try_recv().is_err());
-        let long_id = "x".repeat(16 * 1024 * 1024);
-        assert!(
-            send_terminal(&tx, run_result_ok(Some(&long_id), "run", &rc, 1))
-                .await
-                .is_err()
-        );
         assert!(rx.try_recv().is_err());
     }
 
@@ -2270,7 +2023,7 @@ compile_graph(first_step *> source("last", "done"))"#,
                 host.begin_run_with_metadata(crate::kernel::RunMetadata {
                     run_id: "idle",
                     run_name: "idle",
-                    session_id: Some("admission-test"),
+                    session_id: Some("teardown-test"),
                     principal: None,
                     conversation_id: None,
                     model_snapshot: None,
@@ -2284,7 +2037,13 @@ compile_graph(first_step *> source("last", "done"))"#,
             if writer_closed {
                 drop(rx);
             } else {
-                input.send(Err(TransportError::InvalidUtf8)).await.unwrap();
+                input
+                    .send(Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "stream did not contain valid UTF-8",
+                    )))
+                    .await
+                    .unwrap();
             }
             let outcome = tokio::time::timeout(
                 std::time::Duration::from_secs(2),
@@ -2300,9 +2059,8 @@ compile_graph(first_step *> source("last", "done"))"#,
 
 #[tokio::test]
 async fn mag_data_root_precedence() {
-    use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, SystemBody, Timestamp};
     use std::{fs, path::Path, process::Stdio, time::Duration};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::process::Command;
     use tokio::time::timeout;
 
@@ -2366,25 +2124,12 @@ async fn mag_data_root_precedence() {
                 let Some(line) = stdout.next_line().await.unwrap() else {
                     panic!("MAG exited before ready: {}", child.wait().await.unwrap());
                 };
-                let ready = PluginOutgoing::parse_line(&line).unwrap();
-                assert!(matches!(ready.body, Body::System(SystemBody::Ready { .. })));
-                let ready_ok = Envelope::system(
-                    PluginName::new("test-composition").unwrap(),
-                    Timestamp::now(),
-                    SystemBody::ReadyOk,
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+                    serde_json::json!({"ready": true})
                 );
-                child
-                    .stdin
-                    .as_mut()
-                    .unwrap()
-                    .write_all(format!("{}\n", ready_ok.to_line()).as_bytes())
-                    .await
-                    .unwrap();
-                let hello = PluginOutgoing::parse_line(&stdout.next_line().await.unwrap().unwrap())
-                    .unwrap();
-                let Body::Event(hello) = hello.body else {
-                    panic!("expected mag.hello")
-                };
+                let hello: serde_json::Value =
+                    serde_json::from_str(&stdout.next_line().await.unwrap().unwrap()).unwrap();
                 assert_eq!(hello["kind"], "mag.hello");
                 serde_json::from_str::<serde_json::Value>(hello["kernel"].as_str().unwrap())
                     .unwrap()
@@ -2463,7 +2208,7 @@ async fn mag_data_root_precedence() {
 }
 
 #[tokio::test]
-async fn mag_data_root_invalid_value_is_reported_before_handshake() {
+async fn mag_data_root_invalid_value_is_reported_before_ready() {
     use std::ffi::OsStr;
     use std::process::Stdio;
     use std::time::Duration;

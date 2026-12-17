@@ -75,12 +75,8 @@ impl CanonicalConversation {
             if !forward(event) {
                 continue;
             }
-            let line = nefor_protocol::Envelope::event(
-                nefor_protocol::PluginName::new(event["from"].as_str().unwrap()).unwrap(),
-                nefor_protocol::Timestamp::now(),
-                event["body"].as_object().unwrap().clone(),
-            )
-            .to_line();
+            let line =
+                serde_json::json!({"from": event["from"], "body": event["body"]}).to_string();
             stdin.write_all(line.as_bytes()).await.unwrap();
             stdin.write_all(b"\n").await.unwrap();
         }

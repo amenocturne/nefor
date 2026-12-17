@@ -43,7 +43,6 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, SystemBody, Timestamp};
 use serde_json::{json, Map, Value};
 use tokio::io::DuplexStream as ChildStdin;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -105,47 +104,59 @@ async fn spawn_mag(data_dir: &std::path::Path) -> Child {
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-async fn read_outgoing(
-    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
-    expecting: &str,
-) -> PluginOutgoing {
+async fn read_line(reader: &mut (impl tokio::io::AsyncBufRead + Unpin), expecting: &str) -> String {
     let mut line = String::new();
     match timeout(READ_TIMEOUT, reader.read_line(&mut line)).await {
         Ok(Ok(0)) => panic!("mag stdout closed while expecting {expecting}"),
-        Ok(Ok(_)) => PluginOutgoing::parse_line(line.trim_end()).expect("parse outgoing"),
+        Ok(Ok(_)) => line.trim_end().to_owned(),
         Ok(Err(e)) => panic!("read mag stdout while expecting {expecting}: {e}"),
         Err(_) => panic!("timed out waiting for mag output while expecting {expecting}"),
     }
 }
 
-async fn write_env(stdin: &mut (impl tokio::io::AsyncWrite + Unpin), env: Envelope) {
-    stdin
-        .write_all(env.to_line().as_bytes())
-        .await
-        .expect("write envelope");
+/// Read one MAG output line: a message body, or the first `{"ready":true}`.
+async fn read_outgoing(
+    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    expecting: &str,
+) -> Map<String, Value> {
+    serde_json::from_str(&read_line(reader, expecting).await).expect("parse output line")
+}
+
+async fn write_line(stdin: &mut (impl tokio::io::AsyncWrite + Unpin), line: &str) {
+    stdin.write_all(line.as_bytes()).await.expect("write line");
     stdin.write_all(b"\n").await.expect("write newline");
-    stdin.flush().await.expect("flush envelope");
+    stdin.flush().await.expect("flush line");
+}
+
+/// Write one input line: `{"from": <sender>, "body": <message>}`.
+async fn send_from(
+    stdin: &mut (impl tokio::io::AsyncWrite + Unpin),
+    from: &str,
+    body: Map<String, Value>,
+) {
+    write_line(stdin, &support::wire::mag_line(from, body)).await;
+}
+
+/// MAG's first line is `{"ready":true}`; nothing is sent back.
+async fn expect_ready(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) {
+    assert_eq!(
+        Value::Object(read_outgoing(reader, "ready").await),
+        json!({"ready": true})
+    );
 }
 
 async fn send_event(stdin: &mut ChildStdin, body: Map<String, Value>) {
     let kind = body.get("kind").and_then(Value::as_str);
     let source = if kind == Some("mag.execute") {
-        PluginName::new("custom-runner").expect("custom runner plugin name")
+        "custom-runner"
     } else if kind == Some("action.result") {
-        PluginName::new("actions").expect("actions plugin name")
+        "actions"
     } else if kind == Some("conversation.provider.event") {
-        PluginName::new("conversation-manager").expect("manager plugin name")
+        "conversation-manager"
     } else {
-        PluginName::engine()
+        "engine"
     };
-    write_env(stdin, Envelope::event(source, Timestamp::now(), body)).await;
-}
-
-fn event_body(out: &PluginOutgoing) -> Option<&Map<String, Value>> {
-    match &out.body {
-        Body::Event(map) => Some(map),
-        _ => None,
-    }
+    send_from(stdin, source, body).await;
 }
 
 fn body_kind(body: &Map<String, Value>) -> Option<&str> {
@@ -487,17 +498,7 @@ async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
     let mut child = spawn_mag(scratch.path()).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, PROVIDER, None);
-    let ready = read_outgoing(&mut reader, "system ready").await;
-    assert!(matches!(ready.body, Body::System(SystemBody::Ready { .. })));
-    write_env(
-        &mut stdin,
-        Envelope::system(
-            PluginName::new("test-composition").unwrap(),
-            Timestamp::now(),
-            SystemBody::ReadyOk,
-        ),
-    )
-    .await;
+    expect_ready(&mut reader).await;
     let object = |value: Value| value.as_object().expect("event object").clone();
     send_event(&mut stdin, object(json!({
         "kind": "mag.build", "id": "build-interrupted", "project_root": scratch.path(),
@@ -506,7 +507,7 @@ async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
     }))).await;
     let artifact = loop {
         let event = read_outgoing(&mut reader, "mag.loaded").await;
-        let body = event_body(&event).expect("build event");
+        let body = &event;
         if body_kind(body) != Some("mag.hello") {
             assert_eq!(body_kind(body), Some("mag.loaded"), "{body:?}");
             break body["artifact"].clone();
@@ -525,7 +526,7 @@ async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
     let mut request_id = None;
     let result = loop {
         let event = read_outgoing(&mut reader, "interrupted turn result").await;
-        let body = event_body(&event).expect("runtime event");
+        let body = &event;
         assert_ne!(
             body.get("wire").and_then(Value::as_str),
             Some("nefor.turn.Completed")
@@ -623,17 +624,7 @@ async fn actor_free_result_has_an_output_arrival() {
     let mut child = spawn_mag(scratch.path()).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
-    let ready = read_outgoing(&mut reader, "system ready").await;
-    assert!(matches!(ready.body, Body::System(SystemBody::Ready { .. })));
-    write_env(
-        &mut stdin,
-        Envelope::system(
-            PluginName::new("test-composition").unwrap(),
-            Timestamp::now(),
-            SystemBody::ReadyOk,
-        ),
-    )
-    .await;
+    expect_ready(&mut reader).await;
     let item = json!({"kind":"primitive", "name":"String"});
     let list = json!({"kind":"list", "item":item});
     let type_id = mag::json::concrete_type_from_json(&list)
@@ -657,9 +648,7 @@ async fn actor_free_result_has_an_output_arrival() {
     let mut arrival = None;
     loop {
         let event = read_outgoing(&mut reader, "actor-free completion").await;
-        let Some(body) = event_body(&event) else {
-            continue;
-        };
+        let body = &event;
         match body_kind(body) {
             Some("mag.error") => panic!("actor-free graph rejected: {body:?}"),
             Some("mag.arrival") => {
@@ -697,17 +686,7 @@ async fn assert_survivor(shape: ResultShape) {
     });
 
     // Handshake.
-    let ready = read_outgoing(&mut reader, "system ready").await;
-    assert!(matches!(ready.body, Body::System(SystemBody::Ready { .. })));
-    write_env(
-        &mut stdin,
-        Envelope::system(
-            PluginName::new("test-composition").unwrap(),
-            Timestamp::now(),
-            SystemBody::ReadyOk,
-        ),
-    )
-    .await;
+    expect_ready(&mut reader).await;
 
     // Start the run. Both agents register at apply; both `llm`s construct and
     // fire their first provider turn inside `start` (lazy construction), so two
@@ -746,10 +725,7 @@ async fn assert_survivor(shape: ResultShape) {
 
     loop {
         let out = read_outgoing(&mut reader, "acceptance event").await;
-        let body = match event_body(&out) {
-            Some(b) => b.clone(),
-            None => continue,
-        };
+        let body = out;
         let kind = match body_kind(&body) {
             Some(k) => k.to_owned(),
             None => continue,
@@ -1233,9 +1209,7 @@ async fn load_worktree_program(
     .await;
     loop {
         let outgoing = read_outgoing(reader, id).await;
-        let Some(body) = event_body(&outgoing) else {
-            continue;
-        };
+        let body = &outgoing;
         if body.get("in_reply_to").and_then(Value::as_str) == Some(id) {
             assert_eq!(
                 body_kind(body),
@@ -1273,9 +1247,7 @@ async fn execute_worktree_program(
 
     loop {
         let outgoing = read_outgoing(reader, id).await;
-        let Some(body) = event_body(&outgoing) else {
-            continue;
-        };
+        let body = &outgoing;
         match body_kind(body) {
             Some("action.request") => {
                 let request_id = body.get("id").and_then(Value::as_str).expect("tool id");
@@ -1357,17 +1329,7 @@ async fn worktree_create_persists_opens_and_rejects_implicit_reuse() {
     let mut child = spawn_mag(&data_dir).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
-    let ready = read_outgoing(&mut reader, "system ready").await;
-    assert!(matches!(ready.body, Body::System(SystemBody::Ready { .. })));
-    write_env(
-        &mut stdin,
-        Envelope::system(
-            PluginName::new("test-composition").unwrap(),
-            Timestamp::now(),
-            SystemBody::ReadyOk,
-        ),
-    )
-    .await;
+    expect_ready(&mut reader).await;
 
     let create_artifact = load_worktree_program(
         &mut reader,
@@ -1469,19 +1431,7 @@ async fn project_build_process_restart_hit_and_cold_load_equivalence() {
         let mut child = spawn_mag(data.path()).await;
         let (mut stdin, mut reader) =
             regression_conversation_process::attach(&mut child, "chatgpt-provider", None);
-        assert!(matches!(
-            read_outgoing(&mut reader, "ready").await.body,
-            Body::System(SystemBody::Ready { .. })
-        ));
-        write_env(
-            &mut stdin,
-            Envelope::system(
-                PluginName::new("test-composition").unwrap(),
-                Timestamp::now(),
-                SystemBody::ReadyOk,
-            ),
-        )
-        .await;
+        expect_ready(&mut reader).await;
         for kind in ["mag.build", "mag.load"] {
             send_event(
                 &mut stdin,
@@ -1495,10 +1445,8 @@ async fn project_build_process_restart_hit_and_cold_load_equivalence() {
             .await;
             let reply = loop {
                 let outgoing = read_outgoing(&mut reader, "compiled").await;
-                if let Some(body) = event_body(&outgoing) {
-                    if body.get("in_reply_to").and_then(Value::as_str) == Some("project-build") {
-                        break body.clone();
-                    }
+                if outgoing.get("in_reply_to").and_then(Value::as_str) == Some("project-build") {
+                    break outgoing;
                 }
             };
             assert_eq!(reply["kind"], "mag.loaded", "{reply:?}");
@@ -1614,17 +1562,7 @@ async fn run_authored_tools(
     let mut child = spawn_mag(temp.path()).await;
     let (mut stdin, mut reader) =
         regression_conversation_process::attach(&mut child, PROVIDER, None);
-    let ready = read_outgoing(&mut reader, "system ready").await;
-    assert!(matches!(ready.body, Body::System(SystemBody::Ready { .. })));
-    write_env(
-        &mut stdin,
-        Envelope::system(
-            PluginName::new("test-composition").unwrap(),
-            Timestamp::now(),
-            SystemBody::ReadyOk,
-        ),
-    )
-    .await;
+    expect_ready(&mut reader).await;
     let object = |v: Value| v.as_object().expect("event object").clone();
     send_event(
         &mut stdin,
@@ -1640,7 +1578,7 @@ async fn run_authored_tools(
     .await;
     let loaded = loop {
         let outgoing = read_outgoing(&mut reader, "mag.loaded").await;
-        let body = event_body(&outgoing).expect("build event");
+        let body = &outgoing;
         if body_kind(body) == Some("mag.hello") {
             continue;
         }
@@ -1659,7 +1597,7 @@ async fn run_authored_tools(
     if let Some(expected) = rejection {
         loop {
             let outgoing = read_outgoing(&mut reader, "tools error result").await;
-            let body = event_body(&outgoing).expect("runtime event");
+            let body = &outgoing;
             let kind = body_kind(body).expect("event kind");
             assert_ne!(
                 kind,
@@ -1696,7 +1634,7 @@ async fn run_authored_tools(
     let mut prepared = false;
     while ids.len() < 3 {
         let outgoing = read_outgoing(&mut reader, "tool invocation").await;
-        let body = event_body(&outgoing).expect("runtime event");
+        let body = &outgoing;
         match body_kind(body).expect("event kind") {
             k if k == format!("{GATE}.tool.invoke") => {
                 assert_eq!(body["name"], tool);
@@ -1736,22 +1674,14 @@ async fn run_authored_tools(
             reply.remove("output");
             reply.insert("error".into(), json!("gate rejected slot 2"));
         }
-        write_env(
-            &mut stdin,
-            Envelope::event(
-                PluginName::new(result_source).expect("tool result source"),
-                Timestamp::now(),
-                reply,
-            ),
-        )
-        .await;
+        send_from(&mut stdin, result_source, reply).await;
         // Pong is an input-processing barrier: a premature handle/result would
         // appear before it, without relying on a timeout for absence.
         let ping = format!("after-slot-{slot}");
         send_event(&mut stdin, object(json!({"kind":"mag.ping", "id": ping}))).await;
         loop {
             let outgoing = read_outgoing(&mut reader, "batch result or pong").await;
-            let body = event_body(&outgoing).expect("runtime event");
+            let body = &outgoing;
             match body_kind(body).expect("event kind") {
                 "mag.diagnostic" if body["diagnostic"]["kind"] == "unused_tool_results" => {
                     panic!("terminal leaf consumes this batch: {body:?}");
@@ -2014,7 +1944,7 @@ async fn check_isolated_feedback(stdin: &mut ChildStdin, reader: &mut ProcessRea
     let mut answers = BTreeSet::new();
     loop {
         let outgoing = read_outgoing(reader, "two-model feedback event").await;
-        let body = event_body(&outgoing).unwrap();
+        let body = &outgoing;
         match body_kind(body).unwrap() {
             "conversation.fact.append" if body["fact"]["kind"] == "turn_started" => {
                 let fact = &body["fact"];
@@ -2072,15 +2002,7 @@ async fn check_isolated_feedback(stdin: &mut ChildStdin, reader: &mut ProcessRea
                 if invocations.len() == 2 {
                     for label in ["B", "A"] {
                         let reply = tool_result(&invocations[label], json!(label));
-                        write_env(
-                            stdin,
-                            Envelope::event(
-                                PluginName::new(GATE).unwrap(),
-                                Timestamp::now(),
-                                reply,
-                            ),
-                        )
-                        .await;
+                        send_from(stdin, GATE, reply).await;
                     }
                 }
             }
@@ -2195,7 +2117,7 @@ async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader, c
     let mut sent_replies = false;
     loop {
         let event = read_outgoing(reader, "split ports").await;
-        let body = event_body(&event).unwrap();
+        let body = &event;
         match body_kind(body).unwrap() {
             "conversation.provider.invoke.request" => {
                 requests += 1;
@@ -2291,11 +2213,7 @@ async fn check_split_ports(stdin: &mut ChildStdin, reader: &mut ProcessReader, c
                         reply.remove("output");
                         reply.insert("error".into(), json!("slot two failed"));
                     }
-                    write_env(
-                        stdin,
-                        Envelope::event(PluginName::new(GATE).unwrap(), Timestamp::now(), reply),
-                    )
-                    .await;
+                    send_from(stdin, GATE, reply).await;
                 }
             }
         }
@@ -2508,19 +2426,7 @@ async fn check_authored_model(case: ModelCase) {
             native_round += 1;
         },
     );
-    assert!(matches!(
-        read_outgoing(&mut reader, "ready").await.body,
-        Body::System(SystemBody::Ready { .. })
-    ));
-    write_env(
-        &mut stdin,
-        Envelope::system(
-            PluginName::new("test-composition").unwrap(),
-            Timestamp::now(),
-            SystemBody::ReadyOk,
-        ),
-    )
-    .await;
+    expect_ready(&mut reader).await;
     let object = |v: Value| v.as_object().unwrap().clone();
     send_event(&mut stdin, object(json!({
         "kind":"mag.build", "id":"build-model", "project_root":project, "cache_dir":temp.path().join("cache"),
@@ -2528,7 +2434,7 @@ async fn check_authored_model(case: ModelCase) {
     }))).await;
     let artifact = loop {
         let outgoing = read_outgoing(&mut reader, "compiled model").await;
-        let body = event_body(&outgoing).unwrap();
+        let body = &outgoing;
         if body_kind(body) == Some("mag.hello") {
             continue;
         }
@@ -2604,8 +2510,7 @@ async fn check_authored_model(case: ModelCase) {
         let body = if let Some(row) = pending.pop_front() {
             row
         } else {
-            let outgoing = read_outgoing(&mut reader, "standalone model event").await;
-            event_body(&outgoing).unwrap().clone()
+            read_outgoing(&mut reader, "standalone model event").await
         };
         let body = &body;
         match body_kind(body).unwrap() {
@@ -2807,11 +2712,7 @@ async fn check_authored_model(case: ModelCase) {
                         _ => unreachable!(),
                     };
                     reply.insert("completion_delivery".into(), json!("async"));
-                    write_env(
-                        &mut stdin,
-                        Envelope::event(PluginName::new(GATE).unwrap(), Timestamp::now(), reply),
-                    )
-                    .await;
+                    send_from(&mut stdin, GATE, reply).await;
                 }
             }
             "mag.arrival" if body["from"] == "execute" && expected_failure.is_none() => {
@@ -2927,7 +2828,7 @@ async fn check_typed_prompt(stdin: &mut ChildStdin, reader: &mut ProcessReader) 
     let mut requests = 0;
     loop {
         let event = read_outgoing(reader, "typed model turn").await;
-        let body = event_body(&event).unwrap();
+        let body = &event;
         match body_kind(body) {
             Some("conversation.provider.invoke.request") => {
                 requests += 1;

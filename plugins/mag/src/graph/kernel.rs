@@ -83,7 +83,6 @@ struct RunContext<'r, W: WorkRun + 'static> {
     services: RunServices,
     logical_paths: HashSet<String>,
     logical_actors: HashMap<String, Vec<Value>>,
-    output_failed: bool,
 }
 
 fn outcome(result: Result<(), String>) -> ApplyOutcome {
@@ -328,7 +327,6 @@ where
             meta,
             logical_paths: HashSet::new(),
             logical_actors: HashMap::new(),
-            output_failed: false,
         })
     }
 
@@ -666,22 +664,6 @@ where
             .map_or(Lifecycle::NeverExisted, |context| {
                 context.run.inventory().state_of(actor_id)
             })
-    }
-
-    pub(crate) fn fail_output(&mut self, run_id: &str) -> bool {
-        match self.runs.get_mut(run_id) {
-            Some(context) => {
-                context.output_failed = true;
-                true
-            }
-            None => false,
-        }
-    }
-
-    pub(crate) fn output_failed(&self, run_id: &str) -> bool {
-        self.runs
-            .get(run_id)
-            .is_some_and(|context| context.output_failed)
     }
 
     /// Gracefully interrupts a run's in-flight work; the run stays alive and

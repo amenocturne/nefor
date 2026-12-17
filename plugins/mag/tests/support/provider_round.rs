@@ -6,61 +6,67 @@ use tokio::process::ChildStdout;
 const STEER: &str = "Quote the file verbatim.";
 const CONTENT: &str = "blue heron";
 
+// MAG speaks JSON lines; the tool-gate still speaks NCP (see `support::wire`).
 struct Peer {
     child: Child,
     reader: BufReader<ChildStdout>,
+    ncp: bool,
 }
 
 impl Peer {
     async fn connect(mut child: Child) -> Self {
         let mut reader = BufReader::new(child.stdout.take().unwrap());
-        assert!(matches!(
-            read_outgoing(&mut reader, "ready").await.body,
-            Body::System(SystemBody::Ready { .. })
-        ));
-        write_env(
-            child.stdin.as_mut().unwrap(),
-            Envelope::system(
-                PluginName::new("test-composition").unwrap(),
-                Timestamp::now(),
-                SystemBody::ReadyOk,
-            ),
-        )
-        .await;
-        Self { child, reader }
+        expect_ready(&mut reader).await;
+        Self {
+            child,
+            reader,
+            ncp: false,
+        }
     }
 
-    async fn spawn(binary: &Path, args: &[&str]) -> Self {
-        Self::connect(
-            tokio::process::Command::new(binary)
-                .args(args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .unwrap(),
+    async fn spawn_ncp(binary: &Path, args: &[&str]) -> Self {
+        let mut child = tokio::process::Command::new(binary)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        assert!(support::wire::is_ncp_ready(
+            &read_line(&mut reader, "ready").await
+        ));
+        write_line(
+            child.stdin.as_mut().unwrap(),
+            &support::wire::ncp_ready_ok(),
         )
-        .await
+        .await;
+        Self {
+            child,
+            reader,
+            ncp: true,
+        }
     }
 
     async fn send(&mut self, from: &str, body: Value) {
-        let event = Envelope::event(
-            PluginName::new(from).unwrap(),
-            Timestamp::now(),
-            body.as_object().unwrap().clone(),
-        );
-        write_env(self.child.stdin.as_mut().unwrap(), event).await;
+        let body = body.as_object().unwrap().clone();
+        let line = if self.ncp {
+            support::wire::ncp_event(from, body)
+        } else {
+            support::wire::mag_line(from, body)
+        };
+        write_line(self.child.stdin.as_mut().unwrap(), &line).await;
     }
 
     async fn next(&mut self, expected: &str) -> Value {
         loop {
-            let out = read_outgoing(&mut self.reader, expected).await;
-            let Some(body) = event_body(&out) else {
+            let line = read_line(&mut self.reader, expected).await;
+            let Some(body) = support::wire::message_body(&line) else {
                 continue;
             };
-            let kind = body_kind(body).unwrap();
+            let kind = body_kind(&body).unwrap();
             if kind == expected {
-                return Value::Object(body.clone());
+                return Value::Object(body);
             }
             if kind == "tool-gate.mode_changed"
                 || kind == "graph.node.cancel"
@@ -291,7 +297,7 @@ async fn controls_during_request_then_approved_tool_feedback() {
     let file = temp.path().join("bird.txt");
     std::fs::write(&file, CONTENT).unwrap();
     let bins = support::require_prepared_binaries("acceptance", &[GATE, "basic-tools"]);
-    let mut gate = Peer::spawn(&bins[GATE], &[]).await;
+    let mut gate = Peer::spawn_ncp(&bins[GATE], &[]).await;
     let mut tools = Lines::spawn(&bins["basic-tools"], &["--read-file-max-bytes", "32768"]).await;
     let mut mag = Peer::connect(spawn_mag(temp.path()).await).await;
     let pump = config();

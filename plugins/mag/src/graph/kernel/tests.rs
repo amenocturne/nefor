@@ -1319,10 +1319,6 @@ fn host_facing_calls_find_their_run() {
             .unwrap(),
         ["run-A"]
     );
-
-    assert!(h.kernel.fail_output("run-A"));
-    assert!(h.kernel.output_failed("run-A"));
-    assert!(!h.kernel.output_failed("ghost"));
 }
 
 #[test]
@@ -1547,10 +1543,7 @@ fn external_retirement_covers_every_instance_once_on_each_run_exit() {
                 h.kernel.external_done(&external_answer()).unwrap();
                 assert!(h.kernel.take_run_complete("r").is_some());
             }
-            Some(TeardownReason::RunFailed) => {
-                assert!(h.kernel.fail_output("r"));
-            }
-            Some(TeardownReason::Killed) => {}
+            Some(TeardownReason::RunFailed | TeardownReason::Killed) => {}
             None => assert_eq!(h.begin("replacement", "next").reaped, ["r"]),
         }
         if let Some(reason) = reason {

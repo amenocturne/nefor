@@ -11,9 +11,18 @@ function M.new(opts)
   local cap, limit = opts.max_count or 128, opts.max_bytes or 4 * 1024 * 1024
   local source = assert(opts.source)
 
-  local function encode(ts, body)
-    local ok, wire = pcall(opts.encode, { type = "event", from = source, ts = ts, body = body })
+  local function admit(value)
+    local ok, wire = pcall(opts.encode, value)
     if ok and type(wire) == "string" and opts.check_frame(wire) then return wire end
+  end
+
+  -- A marker is a bus row; a reply is a line for MAG, from the file source.
+  local function encode(ts, body)
+    return admit { type = "event", from = source, ts = ts, body = body }
+  end
+
+  local function line(body)
+    return admit { from = source, body = body }
   end
 
   local function release(slot)
@@ -28,7 +37,7 @@ function M.new(opts)
         or name ~= "read_file" then return end
     local token, ts = opts.mint(), opts.now()
     if pending[token] then return end
-    local fallback = encode(ts, { kind = "tool.result", id = id, name = name,
+    local fallback = line({ kind = "tool.result", id = id, name = name,
       error = "Capability response publication failed; prior effects are unknown", error_code = "output_rejected" })
     local marker = encode(ts, { kind = M.marker, token = token, id = id, failed = true })
     if not fallback or not marker or bytes + #fallback + #marker > limit then return end
@@ -43,7 +52,7 @@ function M.new(opts)
     if not slot or not reserved[slot] or slot.wire then return false end
     if not wire_open then release(slot); return true end
     if body.kind ~= "tool.result" or body.id ~= slot.id or body.name ~= slot.name then release(slot); return false end
-    local wire = encode(slot.ts, body)
+    local wire = line(body)
     local marker = encode(slot.ts, { kind = M.marker, token = slot.token, id = slot.id,
       failed = tool.has_error(body) })
     if wire and marker and bytes - #slot.marker + #marker + #wire <= limit then
@@ -99,7 +108,7 @@ function M.mag_egress(opts)
       -- The owner reports the pipe failure separately. Leave Lua custody
       -- untouched until that observation, so earlier accepted work still folds.
       opts.transport.close_wire()
-      -- Keep normal NCP failure reporting and stop the ordered batch; the
+      -- Raise so the failure is reported, and stop the ordered batch; the
       -- private reply must not overtake an unattempted prefix member.
       error(err, 0)
     end

@@ -506,7 +506,7 @@ require("runtime.executor-hooks")(ncp, {
 }, {
   basic_tools = basic_tools, actions = actions, lead_workflow = lead_workflow,
   providers = provider_specs, gate = gate_spec, tool_gate = TOOL_GATE,
-  file_source = FILE_SOURCE, mag = mag.name, shutdown = shutdown,
+  file_source = FILE_SOURCE, mag = mag, shutdown = shutdown,
   instructions = function() return instructions end,
   cli_process_exit = function() return opening and opening.cli_process_exit end,
 })

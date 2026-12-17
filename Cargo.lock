@@ -1370,8 +1370,6 @@ dependencies = [
  "mag",
  "mlua",
  "nefor-cargo-test-harness",
- "nefor-plugin-sdk",
- "nefor-protocol",
  "serde",
  "serde_json",
  "sha2",

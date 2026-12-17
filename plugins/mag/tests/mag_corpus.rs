@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, SystemBody, Timestamp};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
@@ -84,45 +83,30 @@ async fn spawn_mag(data_dir: &Path) -> Child {
 async fn read_outgoing<R: AsyncBufReadExt + Unpin>(
     reader: &mut R,
     expecting: &str,
-) -> PluginOutgoing {
+) -> Map<String, Value> {
     let mut line = String::new();
     match timeout(READ_TIMEOUT, reader.read_line(&mut line)).await {
         Ok(Ok(0)) => panic!("mag stdout closed while expecting {expecting}"),
-        Ok(Ok(_)) => PluginOutgoing::parse_line(line.trim_end()).expect("parse mag output"),
+        Ok(Ok(_)) => serde_json::from_str(line.trim_end()).expect("parse mag output"),
         Ok(Err(error)) => panic!("read mag stdout while expecting {expecting}: {error}"),
         Err(_) => panic!("timed out waiting for mag output while expecting {expecting}"),
     }
 }
 
-async fn write_envelope(stdin: &mut ChildStdin, envelope: Envelope) {
-    stdin
-        .write_all(envelope.to_line().as_bytes())
-        .await
-        .expect("write envelope");
-    stdin.write_all(b"\n").await.expect("write newline");
-    stdin.flush().await.expect("flush envelope");
-}
-
+/// Send one message to MAG as `{"from": "engine", "body": <message>}`.
 async fn send_event(stdin: &mut ChildStdin, body: Map<String, Value>) {
-    write_envelope(
-        stdin,
-        Envelope::event(PluginName::engine(), Timestamp::now(), body),
-    )
-    .await;
+    let mut line = json!({"from": "engine", "body": body}).to_string();
+    line.push('\n');
+    stdin.write_all(line.as_bytes()).await.expect("write line");
+    stdin.flush().await.expect("flush line");
 }
 
-async fn handshake<R: AsyncBufReadExt + Unpin>(reader: &mut R, stdin: &mut ChildStdin) {
-    let ready = read_outgoing(reader, "system ready").await;
-    assert!(matches!(ready.body, Body::System(SystemBody::Ready { .. })));
-    write_envelope(
-        stdin,
-        Envelope::system(
-            PluginName::new("test-composition").unwrap(),
-            Timestamp::now(),
-            SystemBody::ReadyOk,
-        ),
-    )
-    .await;
+/// MAG's first line is `{"ready":true}`; nothing is sent back.
+async fn expect_ready<R: AsyncBufReadExt + Unpin>(reader: &mut R) {
+    assert_eq!(
+        Value::Object(read_outgoing(reader, "ready").await),
+        json!({"ready": true})
+    );
 }
 
 async fn load<R: AsyncBufReadExt + Unpin>(
@@ -149,11 +133,9 @@ async fn load<R: AsyncBufReadExt + Unpin>(
     .await;
 
     loop {
-        let outgoing = read_outgoing(reader, id).await;
-        if let Body::Event(body) = outgoing.body {
-            if body.get("in_reply_to").and_then(Value::as_str) == Some(id) {
-                return body;
-            }
+        let body = read_outgoing(reader, id).await;
+        if body.get("in_reply_to").and_then(Value::as_str) == Some(id) {
+            return body;
         }
     }
 }
@@ -416,7 +398,7 @@ async fn shipped_mag_corpus_compiles_with_runtime_contracts() {
             eprintln!("[mag stderr] {line}");
         }
     });
-    handshake(&mut reader, &mut stdin).await;
+    expect_ready(&mut reader).await;
 
     let configured_entrypoint = load(
         &mut reader,

@@ -539,8 +539,6 @@ fn context_receipts_require_the_open_matching_provider_edge() {
         bridge.context_inclusion_request_id("p", "other", body),
         None
     );
-    bridge.forget("native-1");
-    assert_eq!(bridge.context_inclusion_request_id("p", kind, body), None);
 }
 
 #[path = "../../../tests/mag_checkout.rs"]

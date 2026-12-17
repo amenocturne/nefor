@@ -30,7 +30,7 @@ impl StockTurn {
 
     /// Supply MAG fires, signals and cancels, and manager-relayed provider
     /// replies. Each row includes the visible `event`, optionally a resolved
-    /// `done` envelope to send to MAG or `delivered` native provider bodies.
+    /// `done` message (`from` and `body`) to send to MAG or `delivered` native provider bodies.
     /// Manager receipts are already consumed; never service these rows again.
     pub(crate) fn step(
         &self,

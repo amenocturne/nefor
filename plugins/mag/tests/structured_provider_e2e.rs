@@ -1,7 +1,8 @@
 //! Structured-output regression through the shipped MAG actor, conversation-manager boundary,
 //! and real provider dispatchers.
 //!
-//! These tests deliberately route NCP envelopes between separate plugin processes. The MAG
+//! These tests deliberately route messages between separate plugin processes: MAG over its JSON
+//! lines, the provider plugins over NCP. The MAG
 //! runtime owns canonical draft validation and typed completion, while its public provider request
 //! stays thin. The harness runs the shipped canonical manager and provider compositor in Lua,
 //! services append acknowledgments and preparation/context reads, and delivers the compositor's
@@ -16,7 +17,6 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use mag::json::concrete_type_from_json;
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, SystemBody, Timestamp};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -217,46 +217,52 @@ async fn spawn_provider(kind: ProviderKind, base_url: &str, data_dir: &Path) -> 
     command.spawn().expect("spawn provider")
 }
 
-async fn read_outgoing(reader: &mut BufReader<ChildStdout>, expecting: &str) -> PluginOutgoing {
+async fn read_line(reader: &mut BufReader<ChildStdout>, expecting: &str) -> String {
     let mut line = String::new();
     match timeout(READ_TIMEOUT, reader.read_line(&mut line)).await {
         Ok(Ok(0)) => panic!("plugin stdout closed while expecting {expecting}"),
-        Ok(Ok(_)) => PluginOutgoing::parse_line(line.trim_end()).expect("parse plugin output"),
+        Ok(Ok(_)) => line.trim_end().to_owned(),
         Ok(Err(error)) => panic!("read plugin output while expecting {expecting}: {error}"),
         Err(_) => panic!("timed out waiting for {expecting}"),
     }
 }
 
-async fn handshake(reader: &mut BufReader<ChildStdout>, stdin: &mut ChildStdin) {
-    let ready = read_outgoing(reader, "system ready").await;
-    assert!(matches!(ready.body, Body::System(SystemBody::Ready { .. })));
-    write_envelope(
-        stdin,
-        Envelope::system(
-            PluginName::new("test-composition").unwrap(),
-            Timestamp::now(),
-            SystemBody::ReadyOk,
-        ),
-    )
-    .await;
+/// The next message body from MAG or a provider; `None` for a line that is not
+/// a message (see `support::wire::message_body`).
+async fn read_outgoing(
+    reader: &mut BufReader<ChildStdout>,
+    expecting: &str,
+) -> Option<Map<String, Value>> {
+    support::wire::message_body(&read_line(reader, expecting).await)
 }
 
-async fn write_envelope(stdin: &mut ChildStdin, envelope: Envelope) {
-    stdin
-        .write_all(envelope.to_line().as_bytes())
-        .await
-        .expect("write envelope");
+/// MAG's first line is `{"ready":true}`; nothing is sent back.
+async fn expect_ready(reader: &mut BufReader<ChildStdout>) {
+    let ready: Value = serde_json::from_str(&read_line(reader, "MAG ready").await).unwrap();
+    assert_eq!(ready, json!({"ready": true}));
+}
+
+/// The provider plugins still speak NCP: answer their `ready` with `ready_ok`.
+async fn ncp_handshake(reader: &mut BufReader<ChildStdout>, stdin: &mut ChildStdin) {
+    let ready = read_line(reader, "provider ready").await;
+    assert!(support::wire::is_ncp_ready(&ready), "{ready}");
+    write_line(stdin, &support::wire::ncp_ready_ok()).await;
+}
+
+async fn write_line(stdin: &mut ChildStdin, line: &str) {
+    stdin.write_all(line.as_bytes()).await.expect("write line");
     stdin.write_all(b"\n").await.expect("write newline");
-    stdin.flush().await.expect("flush envelope");
+    stdin.flush().await.expect("flush line");
 }
 
+/// Send one message to MAG.
 async fn send_event(stdin: &mut ChildStdin, from: &str, body: Map<String, Value>) {
-    let origin = if from == "engine" {
-        PluginName::engine()
-    } else {
-        PluginName::new(from).expect("valid plugin name")
-    };
-    write_envelope(stdin, Envelope::event(origin, Timestamp::now(), body)).await;
+    write_line(stdin, &support::wire::mag_line(from, body)).await;
+}
+
+/// Send one NCP event to the provider.
+async fn send_provider(stdin: &mut ChildStdin, from: &str, body: Map<String, Value>) {
+    write_line(stdin, &support::wire::ncp_event(from, body)).await;
 }
 
 fn object(value: Value) -> Map<String, Value> {
@@ -265,7 +271,7 @@ fn object(value: Value) -> Map<String, Value> {
 
 async fn next_event(reader: &mut BufReader<ChildStdout>, expecting: &str) -> Map<String, Value> {
     loop {
-        if let Body::Event(body) = read_outgoing(reader, expecting).await.body {
+        if let Some(body) = read_outgoing(reader, expecting).await {
             return body;
         }
     }
@@ -686,14 +692,14 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
     let mut mag = spawn_mag(temp.path()).await;
     let mut mag_in = mag.stdin.take().expect("mag stdin");
     let mut mag_out = BufReader::new(mag.stdout.take().expect("mag stdout"));
-    handshake(&mut mag_out, &mut mag_in).await;
+    expect_ready(&mut mag_out).await;
 
     let mut provider = spawn_provider(kind, &base_url, temp.path()).await;
     let mut provider_in = provider.stdin.take().expect("provider stdin");
     let mut provider_out = BufReader::new(provider.stdout.take().expect("provider stdout"));
-    handshake(&mut provider_out, &mut provider_in).await;
+    ncp_handshake(&mut provider_out, &mut provider_in).await;
     if matches!(kind, ProviderKind::ChatGpt) {
-        send_event(
+        send_provider(
             &mut provider_in,
             "engine",
             object(json!({"kind": format!("{}.auth.set", kind.name()), "token": "test-token"})),
@@ -825,12 +831,13 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
             .map(|message| json!({"role": message["role"], "content": message["content"]}))
             .collect();
         assert_eq!(projected, expected_projected);
-        send_event(&mut provider_in, "conversation-manager", private_request).await;
+        send_provider(&mut provider_in, "conversation-manager", private_request).await;
 
         let completion_kind = format!("{}.completion.event", kind.name());
         let completed = loop {
-            let outgoing = read_outgoing(&mut provider_out, "structured provider completion").await;
-            let Body::Event(body) = outgoing.body else {
+            let Some(body) =
+                read_outgoing(&mut provider_out, "structured provider completion").await
+            else {
                 continue;
             };
             assert_ne!(

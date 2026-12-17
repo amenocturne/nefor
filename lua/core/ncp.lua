@@ -610,26 +610,20 @@ function M.dispatch(current_log, route)
       end
     elseif entry.origin == "step" then
       local decoded = select(1, try_decode(entry.payload))
-      if M.step_event(decoded) then
+      -- A private tool reply's marker is for its owning actor, never a peer.
+      if M.step_event(decoded) and decoded.body.kind ~= private_tool_marker then
         local from = (type(decoded.from) == "string") and decoded.from or "engine"
         local session_control = replay.bus_control(entry, decoded)
         local original_broadcast_step = replay.original_broadcast_step(entry)
         local shared_env
         for _, name in ipairs(plugins_snapshot) do
           if ready_plugins[name] then
-            local private_tool = decoded.body.kind == private_tool_marker
-            if private_tool and (not route or name ~= "mag" or not original_broadcast_step
-                or not plugin_transforms[name] or not plugin_transforms[name].to_plugin) then goto next_peer end
-            if route then
-              local allowed, route_scope = route(decoded, name, "step")
-              if not allowed or (private_tool and route_scope ~= "private_tool_reply") then goto next_peer end
-            end
+            if route and not route(decoded, name, "step") then goto next_peer end
             if not shared_env then
               shared_env = { type = decoded.type, from = from, ts = decoded.ts,
                 body = decoded.body,
                 session_control = session_control, original_broadcast_step = original_broadcast_step,
-                entry_target = entry.target,
-                private_tool_marker_payload = private_tool and entry.payload or nil }
+                entry_target = entry.target }
             end
             local transform = plugin_transforms[name]
             local pure = transform == nil or transform.to_plugin == nil
@@ -646,7 +640,6 @@ function M.dispatch(current_log, route)
                 session_control = session_control,
                 original_broadcast_step = original_broadcast_step,
                 entry_target = entry.target,
-                private_tool_marker_payload = private_tool and entry.payload or nil,
               }
             end
             local tgts = per_peer_targets[name]

@@ -1,15 +1,18 @@
 // Domain errors for the mag plugin.
 //
-// Transport failures fold in from the shared plugin SDK; Lua and kernel
-// loading failures are mag-specific. `anyhow` is not used — the binary
+// Line I/O failures, Lua and kernel loading failures. `anyhow` is not used — the binary
 // surfaces `MagError` directly at the `main.rs` boundary.
 
 /// Errors the mag plugin can fail with.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum MagError {
-    /// NCP stdio transport failure (handshake, reader/writer tasks).
-    #[error(transparent)]
-    Transport(#[from] nefor_plugin_sdk::TransportError),
+    /// Reading a line from stdin failed.
+    #[error("stdin read failed: {0}")]
+    Input(#[from] std::io::Error),
+
+    /// The stdout writer stopped, so nothing more can be written.
+    #[error("stdout writer closed")]
+    WriterClosed,
 
     #[error("MAG compiler task failed: {0}")]
     CompilerTask(#[from] tokio::task::JoinError),

@@ -1,26 +1,29 @@
-// mag — NCP v0.1 plugin hosting the MAG actor-kernel runtime.
+// mag: the MAG actor-kernel runtime over JSON lines.
 //
-// Completes the NCP ready handshake, hosts a Lua VM that loads the kernel from
-// the config-resolved Lua path, and answers the mag protocol: `mag.ping`
-// (liveness), `mag.load` (compile and return an immutable versioned artifact),
-// `mag.execute` (run an inline immutable program artifact —
-// register the constellation, deliver its initial messages (actors construct
-// lazily at first firing), stream lifecycle events, and reply
-// `mag.run_result` with the sink's final result).
+// The process first writes `{"ready":true}`, loads the kernel from the
+// config-resolved Lua path, and writes `mag.hello` with the kernel's
+// registry. After that it reads one line per bus message,
+// `{ "from": <sender>, "body": { "kind": ..., ... } }`, and writes one line
+// per message it publishes: the body alone, which its owning actor puts on
+// the bus as sent by MAG. The message kinds are MAG's protocol: `mag.ping`
+// (liveness), `mag.load`/`mag.build` (compile and return an immutable
+// versioned artifact), `mag.execute` (run an inline immutable program
+// artifact: register the constellation, deliver its initial messages, stream
+// lifecycle events, and reply `mag.run_result` with the sink's final result),
+// and the control and reply kinds below.
 //
-// Layering mirrors the sibling plugins (`reasoner-graph`, `tool-gate`):
-// - `main.rs` — entry, handshake, dispatch loop, execute drive, bus encoding.
-// - `rust_runtime.rs` — the graph runtime the dispatch loop drives.
-// - `kernel.rs` — the embedded Lua VM and its host bindings.
-// - `error.rs` — `MagError` domain error hierarchy.
+// Layering:
+// - `runtime.rs`: entry, dispatch loop, execute drive, line encoding.
+// - `rust_runtime.rs`: the graph runtime the dispatch loop drives.
+// - `kernel.rs`: the embedded Lua VM and its host bindings.
+// - `error.rs`: `MagError` domain error hierarchy.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
-use nefor_plugin_sdk::{await_ready_ok, checked_send, spawn_stdin_reader, spawn_stdout_writer, TransportError};
-use nefor_protocol::{Body, Envelope, PluginOutgoing, SystemBody};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
@@ -45,14 +48,24 @@ struct ActiveExecute {
 /// The in-flight async runs, keyed by run_id.
 type ActiveExecutes = HashMap<String, ActiveExecute>;
 
-/// Outbound/inbound channel capacity for the stdio transport tasks.
+/// Outbound/inbound channel capacity for the stdio tasks.
 const CHANNEL_CAP: usize = 128;
 
-/// NCP version this plugin speaks.
-const PROTOCOL_VERSION: &str = "0.1";
+/// One line MAG writes: the body of a message its owning actor publishes.
+type Line = Map<String, Value>;
 
-/// Plugin name (bus identity is assigned by the engine from spawn-config;
-/// this is what we prefix our own event kinds with).
+/// One line MAG reads: a bus message and the name of its sender.
+#[derive(Debug)]
+struct Incoming {
+    from: String,
+    body: Map<String, Value>,
+}
+
+/// A read from stdin: a message, or the read failure that ends input.
+type Input = Result<Incoming, std::io::Error>;
+
+/// The name the owning actor publishes MAG's messages under, and the prefix
+/// of MAG's own message kinds.
 const PLUGIN_NAME: &str = "mag";
 
 /// Plugin version, advertised in `mag.hello`.
@@ -81,7 +94,7 @@ const EXECUTE_KIND: &str = "mag.execute";
 const RUN_RESULT_KIND: &str = "mag.run_result";
 
 async fn handle_host_input(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     in_reply_to: Option<&str>,
     host: &RustRuntime,
@@ -210,19 +223,15 @@ async fn main() {
 
 async fn run() -> Result<(), MagError> {
     let data_root = resolve_data_root()?;
-    let (out_tx, writer) = spawn_stdout_writer(CHANNEL_CAP);
-    let (in_tx, mut in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(CHANNEL_CAP);
+    let (out_tx, writer) = spawn_stdout_writer();
+    let (in_tx, mut in_rx) = mpsc::channel::<Input>(CHANNEL_CAP);
     let _reader_handle = spawn_stdin_reader(in_tx);
 
-    send_ready(&out_tx).await?;
-    tokio::select! {
-        result = await_ready_ok(&mut in_rx) => result?,
-        _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
-    };
+    send_event(&out_tx, Map::from_iter([("ready".into(), Value::Bool(true))])).await?;
     tracing::info!("ready");
 
-    // Host the Lua VM and load the kernel before advertising liveness, so
-    // `mag.hello` truthfully reports the loaded kernel. `host` is held for
+    // Load the kernel before `mag.hello`, so the hello truthfully reports the
+    // loaded kernel and its registry. `host` is held for
     // the whole session — the VM is the kernel's entire world.
     let lua_root = arg_value("--lua-root").map(PathBuf::from);
     let kernel_path = resolve_kernel_path(lua_root.as_deref())?;
@@ -262,8 +271,8 @@ async fn run() -> Result<(), MagError> {
 
     run_dispatch_loop(&out_tx, &mut in_rx, host).await?;
 
-    if let Err(error) = checked_send(&out_tx, PluginOutgoing::event(goodbye_body())).await {
-        tracing::warn!(%error, "goodbye admission failed during teardown");
+    if let Err(error) = send_event(&out_tx, goodbye_body()).await {
+        tracing::warn!(%error, "goodbye could not be written during teardown");
     }
     // main exits the process right after this returns. Let the writer finish
     // the queued lines first: the killed results of runs ended at EOF are
@@ -374,8 +383,8 @@ fn arg_value(flag: &str) -> Option<String> {
 }
 
 async fn run_dispatch_loop(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    in_rx: &mut mpsc::Receiver<Result<Envelope, TransportError>>,
+    out_tx: &mpsc::Sender<Line>,
+    in_rx: &mut mpsc::Receiver<Input>,
     host: &RustRuntime,
 ) -> Result<(), MagError> {
     // The in-flight async runs, keyed by run_id (deferred-completion path).
@@ -391,35 +400,19 @@ async fn run_dispatch_loop(
     let result = async { loop {
         compiler.abandon_if_ingress_closed(in_rx);
         tokio::select! {
-            _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
+            _ = out_tx.closed() => return Err(MagError::WriterClosed),
             maybe = in_rx.recv() => {
                 match maybe {
-                    Some(Ok(env)) => match &env.body {
-                        Body::System(_) => {
-                            tracing::warn!(?env, "unexpected system envelope after handshake");
+                    Some(Ok(Incoming { from, body })) => {
+                        if body.get("kind").and_then(Value::as_str) == Some(RECORD_PREPARED_WRITE) {
+                            record_draining_write(out_tx, host, &mut bridge, &body).await?;
+                            continue;
                         }
-                        Body::Event(map) => {
-                            if map.get("kind").and_then(Value::as_str) == Some(RECORD_PREPARED_WRITE) {
-                                record_draining_write(out_tx, host, &mut bridge, map).await?;
-                                continue;
-                            }
-                            if let Some(kind @ (LOAD_KIND | BUILD_KIND)) = map.get("kind").and_then(Value::as_str) {
-                                compiler.admit(out_tx, in_rx, host, kind, map).await?;
-                                continue;
-                            }
-                            handle_event(
-                                out_tx,
-                                env.from.as_str(),
-                                map,
-                                host,
-                                &mut active,
-                                &mut bridge,
-                            )
-                            .await?;
+                        if let Some(kind @ (LOAD_KIND | BUILD_KIND)) = body.get("kind").and_then(Value::as_str) {
+                            compiler.admit(out_tx, in_rx, host, kind, &body).await?;
+                            continue;
                         }
-                    },
-                    Some(Err(TransportError::Parse(e))) => {
-                        tracing::warn!(error = %e, "stdin parse error; dropping line");
+                        handle_event(out_tx, &from, &body, host, &mut active, &mut bridge).await?;
                     }
                     Some(Err(e)) => return Err(e.into()),
                     None => {
@@ -466,7 +459,7 @@ async fn run_dispatch_loop(
 const RECORD_PREPARED_WRITE: &str = "mag.record_prepared_write";
 
 async fn record_draining_write(
-    out: &mpsc::Sender<PluginOutgoing>,
+    out: &mpsc::Sender<Line>,
     host: &RustRuntime,
     bridge: &mut CapabilityBridge,
     body: &Map<String, Value>,
@@ -487,18 +480,17 @@ async fn record_draining_write(
             return Ok(());
         }
     };
-    checked_send(out, PluginOutgoing::event(diagnostic)).await?;
-    Ok(())
+    send_event(out, diagnostic).await
 }
 
 /// Forward everything the kernel emitted since the last drain (capability
-/// requests + lifecycle events) onto the NCP wire, in order. Each drained body
+/// requests + lifecycle events) to stdout, in order. Each drained body
 /// passes through the capability bridge first: a provider-class `tool.invoke`
 /// becomes a single-shot completion request, a tool-class `tool.invoke` goes to
 /// the gate's `<gate>.tool.invoke` contract (bridge.rs); everything else
 /// forwards unchanged.
 async fn flush_emits(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     host: &RustRuntime,
     bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
@@ -508,16 +500,9 @@ async fn flush_emits(
             break;
         }
         for body in emits {
-            let kind = body.get("kind").and_then(Value::as_str).unwrap_or("").to_owned();
             let id = body.get("id").and_then(Value::as_str).map(str::to_owned);
-            let run_id = body.get("run_id").and_then(Value::as_str).map(str::to_owned);
-            if let Some(run_id) = &run_id {
-                if host.output_failed(run_id)? && kind != "graph.node.cancel" && kind != "tool.cancel" && kind != "conversation.context.compact.cancel" && kind != "mag.actor_killed" {
-                    continue;
-                }
-            }
-            let envelopes = match bridge.translate_emit(body) {
-                Ok(envelopes) => envelopes,
+            let lines = match bridge.translate_emit(body) {
+                Ok(lines) => lines,
                 Err(reason) => {
                     if let Some(id) = &id {
                         host.bus_response(id, None, Some(reason), None)?;
@@ -525,23 +510,8 @@ async fn flush_emits(
                     continue;
                 }
             };
-            for envelope in envelopes {
-                if let Err(error) = send_event(out_tx, envelope).await {
-                    if !admission_rejection(&error) || kind == "graph.node.cancel" || kind == "tool.cancel" || kind == "conversation.context.compact.cancel" { return Err(error); }
-                    if kind == "tool.invoke" {
-                        if let Some(id) = &id {
-                            bridge.forget(id);
-                            if host.bus_response(id, None, Some(OUTPUT_FAILURE), None)?.is_some() {
-                                continue;
-                            }
-                        }
-                    } else if let Some(run_id) = &run_id {
-                        // Cancellation and teardown observers cannot be recovered by
-                        // failing an already-ended context: authority loss is unknown.
-                        if host.fail_output(run_id)? { continue; }
-                    }
-                    return Err(error);
-                }
+            for line in lines {
+                send_event(out_tx, line).await?;
             }
         }
     }
@@ -557,7 +527,7 @@ async fn flush_emits(
 /// a parallel branch is cancelled — and the reap's envelopes are flushed.
 /// Other runs are untouched: kill semantics are per run.
 async fn settle_run(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     host: &RustRuntime,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
@@ -574,14 +544,8 @@ async fn settle_run(
         return Ok(());
     };
     let duration_ms = elapsed_ms(active_run.started_at);
-    let output_failed = host.output_failed(run_id)?;
     let (mut reply, reason) = if let Some(rc) = host.take_run_complete(run_id)? {
-        (
-            if output_failed { delivery_failure_reply(None, run_id, duration_ms) } else { run_result_ok(None, run_id, &rc, duration_ms) },
-            TeardownReason::RunComplete,
-        )
-    } else if output_failed {
-        (delivery_failure_reply(None, run_id, duration_ms), TeardownReason::RunFailed)
+        (run_result_ok(None, run_id, &rc, duration_ms), TeardownReason::RunComplete)
     } else if let Some(error) = host.take_run_failed(run_id)? {
         (
             run_result_failed(None, run_id, &error, duration_ms),
@@ -600,14 +564,14 @@ async fn settle_run(
     // teardown facts before that boundary, just as the explicit kill path does.
     host.end_run(run_id, reason)?;
     flush_emits(out_tx, host, bridge).await?;
-    send_terminal(out_tx, reply).await
+    send_event(out_tx, reply).await
 }
 
 /// Fail the still-pending execute replies of runs the kernel reaped at a
 /// session boundary (begin_run's `reaped` list) and flush the reap's
 /// envelopes (actor_killed events, abort/cancel emits).
 async fn settle_reaped(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     host: &RustRuntime,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
@@ -699,7 +663,7 @@ fn provider_tool_lifecycle_observation(body: &Map<String, Value>) -> Option<Valu
 }
 
 async fn handle_event(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     source: &str,
     body: &Map<String, Value>,
     host: &RustRuntime,
@@ -891,23 +855,7 @@ async fn handle_event(
         }
         bridge::FILE_ALLOWED => {
             if let Some(command) = bridge.file_allowed(source, body) {
-                if let Err(error) = send_event(out_tx, command.clone()).await {
-                    if !admission_rejection(&error) { return Err(error); }
-                    if let Some(kind) = command.get("kind").and_then(Value::as_str).and_then(|kind| kind.strip_suffix(".execute")) {
-                        send_event(out_tx, Map::from_iter([
-                            ("kind".into(), format!("{kind}.abandon").into()),
-                            ("id".into(), command["id"].clone()),
-                        ])).await?;
-                    }
-                    if let Some(id) = in_reply_to {
-                        bridge.forget(id);
-                        let advanced = host.bus_response(id, None, Some(OUTPUT_FAILURE), None)?;
-                        flush_emits(out_tx, host, bridge).await?;
-                        if let Some(run_id) = advanced {
-                            settle_run(out_tx, host, active, bridge, &run_id).await?;
-                        }
-                    }
-                }
+                send_event(out_tx, command).await?;
             }
             Ok(())
         }
@@ -918,9 +866,7 @@ async fn handle_event(
                         let closed = Map::from_iter([
                             ("kind".into(), "chat.tool.permission_closed".into()), ("id".into(), id.clone().into()),
                         ]);
-                        if let Err(error) = send_event(out_tx, closed).await {
-                            if !admission_rejection(&error) { return Err(error); }
-                        }
+                        send_event(out_tx, closed).await?;
                     }
                     if !subscribed { continue; }
                     let advanced = host.bus_response(&id, None, Some("Tool service unavailable; outcome may be unknown"), None)?;
@@ -984,7 +930,7 @@ struct CompilerQueue {
 impl CompilerQueue {
     fn abandon_if_ingress_closed(
         &mut self,
-        in_rx: &mpsc::Receiver<Result<Envelope, TransportError>>,
+        in_rx: &mpsc::Receiver<Input>,
     ) -> bool {
         if !in_rx.is_closed() {
             return false;
@@ -998,14 +944,14 @@ impl CompilerQueue {
 
     async fn admit(
         &mut self,
-        out_tx: &mpsc::Sender<PluginOutgoing>,
-        in_rx: &mpsc::Receiver<Result<Envelope, TransportError>>,
+        out_tx: &mpsc::Sender<Line>,
+        in_rx: &mpsc::Receiver<Input>,
         host: &RustRuntime,
         kind: &str,
         body: &Map<String, Value>,
     ) -> Result<(), MagError> {
         if out_tx.is_closed() {
-            return Err(TransportError::WriterClosed.into());
+            return Err(MagError::WriterClosed);
         }
         if self.abandon_if_ingress_closed(in_rx) {
             return Ok(());
@@ -1036,13 +982,13 @@ impl CompilerQueue {
 
     async fn settle(
         &mut self,
-        out_tx: &mpsc::Sender<PluginOutgoing>,
-        in_rx: &mpsc::Receiver<Result<Envelope, TransportError>>,
+        out_tx: &mpsc::Sender<Line>,
+        in_rx: &mpsc::Receiver<Input>,
         host: &RustRuntime,
         completion: Result<CompileCompletion, tokio::task::JoinError>,
     ) -> Result<(), MagError> {
         if out_tx.is_closed() {
-            return Err(TransportError::WriterClosed.into());
+            return Err(MagError::WriterClosed);
         }
         if self.abandon_if_ingress_closed(in_rx) {
             return Ok(());
@@ -1091,7 +1037,7 @@ fn compile(request: CompileRequest, contracts: Value) -> CompileOutcome {
 }
 
 async fn finish_compile(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     in_reply_to: Option<&str>,
     host: &RustRuntime,
     outcome: CompileOutcome,
@@ -1326,7 +1272,7 @@ fn parse_model_snapshot(
 /// accepted within a session. A successful begin_run commits session handover
 /// before bootstrap, which can fail without restoring the reaped runs.
 async fn handle_execute(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     source: &str,
     body: &Map<String, Value>,
     in_reply_to: Option<&str>,
@@ -1446,16 +1392,13 @@ async fn handle_execute(
         in_reply_to: in_reply_to.map(str::to_owned), started_at,
     });
     settle_reaped(out_tx, host, active, bridge, &begun.reaped).await?;
-    if host.output_failed(&run_id)? {
-        return settle_run(out_tx, host, active, bridge, &run_id).await;
-    }
     let outcome = host.start_bound_program(&run_id, &execution.initial, &execution.operations, binding)?;
     if !outcome.ok {
         let msg = outcome.error.unwrap_or_else(|| "start failed".into());
         host.end_run(&run_id, TeardownReason::RunFailed)?;
         active.remove(&run_id);
         flush_emits(out_tx, host, bridge).await?;
-        return send_terminal(out_tx, run_result_failed(in_reply_to, &run_id, &msg, elapsed_ms(started_at))).await;
+        return send_event(out_tx, run_result_failed(in_reply_to, &run_id, &msg, elapsed_ms(started_at))).await;
     }
     settle_run(out_tx, host, active, bridge, &run_id).await
 }
@@ -1657,7 +1600,7 @@ const APPLY_AMBIGUOUS_RUN: &str =
 /// events the apply emits stream on the wire; a completion it triggers
 /// settles that run.
 async fn handle_apply(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     in_reply_to: Option<&str>,
     host: &RustRuntime,
@@ -1769,7 +1712,7 @@ async fn handle_apply(
 /// treats the reply as "turn closed" observes the aborts first. A kill for
 /// a run without a live execute is a logged no-op.
 async fn handle_kill_run(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     host: &RustRuntime,
     active: &mut ActiveExecutes,
@@ -1800,7 +1743,7 @@ async fn handle_kill_run(
 }
 
 async fn handle_kill_all_runs(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     host: &RustRuntime,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
@@ -1827,7 +1770,7 @@ async fn handle_kill_all_runs(
 }
 
 async fn handle_resume_actor(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     host: &RustRuntime,
     active: &mut ActiveExecutes,
@@ -1875,7 +1818,7 @@ async fn handle_resume_actor(
 ///
 /// A run that is not live is a logged no-op.
 async fn handle_interrupt_run(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     host: &RustRuntime,
     active: &mut ActiveExecutes,
@@ -1929,7 +1872,7 @@ async fn handle_interrupt_run(
 }
 
 async fn handle_tool_stream(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     host: &RustRuntime,
     bridge: &mut CapabilityBridge,
@@ -1963,7 +1906,7 @@ async fn handle_tool_stream(
 /// settle that run if it completed. Correlation ids are run-scoped, so the
 /// kernel names the run the response advanced.
 async fn handle_tool_result(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     host: &RustRuntime,
     active: &mut ActiveExecutes,
@@ -1991,7 +1934,7 @@ async fn handle_tool_result(
 /// correlated capability response. The reply may re-fire the requesting actor
 /// or complete the run, so forward whatever the kernel produced and settle.
 async fn handle_provider_reply(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     reply: bridge::ProviderReply,
     host: &RustRuntime,
     active: &mut ActiveExecutes,
@@ -2546,49 +2489,68 @@ fn goodbye_body() -> Map<String, Value> {
     m
 }
 
-async fn send_event(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    body: Map<String, Value>,
-) -> Result<(), MagError> {
-    let fallback_id = body.get("in_reply_to").and_then(Value::as_str).map(str::to_owned);
-    let pre_start_reply = matches!(body.get("kind").and_then(Value::as_str), Some(LOADED_KIND | ERROR_KIND));
-    match checked_send(out_tx, PluginOutgoing::event(body)).await {
-        Err(error @ (TransportError::FrameTooLarge { .. } | TransportError::InvalidFraming)) if pre_start_reply => {
-            if let Some(id) = fallback_id {
-                checked_send(out_tx, PluginOutgoing::event(error_body(Some(&id), "output admission failed before execution"))).await?;
-                Ok(())
-            } else { Err(error.into()) }
+async fn send_event(out_tx: &mpsc::Sender<Line>, body: Line) -> Result<(), MagError> {
+    out_tx.send(body).await.map_err(|_| MagError::WriterClosed)
+}
+
+/// Write each queued body as one line. A failed write ends the task, which
+/// closes the channel: senders observe that as a closed writer.
+fn spawn_stdout_writer() -> (mpsc::Sender<Line>, tokio::task::JoinHandle<()>) {
+    let (tx, mut rx) = mpsc::channel::<Line>(CHANNEL_CAP);
+    let handle = tokio::spawn(async move {
+        let mut stdout = tokio::io::stdout();
+        while let Some(line) = rx.recv().await {
+            let mut text = Value::Object(line).to_string();
+            text.push('\n');
+            let written = async {
+                stdout.write_all(text.as_bytes()).await?;
+                stdout.flush().await
+            };
+            if let Err(error) = written.await {
+                tracing::error!(%error, "stdout write failed");
+                return;
+            }
         }
-        result => result.map_err(MagError::from),
-    }
+    });
+    (tx, handle)
 }
 
-
-async fn send_ready(out_tx: &mpsc::Sender<PluginOutgoing>) -> Result<(), MagError> {
-    checked_send(out_tx, PluginOutgoing::system(SystemBody::Ready {
-            protocol_version: PROTOCOL_VERSION.into(),
-        })).await?;
-    Ok(())
-}
-
-const OUTPUT_FAILURE: &str = "output admission failed; earlier or external effects may have occurred";
-
-fn admission_rejection(error: &MagError) -> bool {
-    matches!(error, MagError::Transport(TransportError::FrameTooLarge { .. } | TransportError::InvalidFraming))
-}
-
-fn delivery_failure_reply(id: Option<&str>, run_id: &str, duration: u64) -> Map<String, Value> {
-    let mut reply = run_result_failed(id, run_id, OUTPUT_FAILURE, duration);
-    reply.insert("failure".into(), Value::String("output_delivery".into()));
-    reply
-}
-
-async fn send_terminal(out_tx: &mpsc::Sender<PluginOutgoing>, reply: Map<String, Value>) -> Result<(), MagError> {
-    match send_event(out_tx, reply.clone()).await {
-        Err(error) if admission_rejection(&error) => {
-            let fallback = delivery_failure_reply(reply.get("in_reply_to").and_then(Value::as_str), reply.get("run_id").and_then(Value::as_str).unwrap_or(""), reply.get("duration_ms").and_then(Value::as_u64).unwrap_or(0));
-            send_event(out_tx, fallback).await
+/// Read one `{ "from", "body" }` object per line. A line of another shape is
+/// reported and skipped; a read failure ends input after it is passed on.
+fn spawn_stdin_reader(tx: mpsc::Sender<Input>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(tokio::io::stdin()).lines();
+        loop {
+            let next = match lines.next_line().await {
+                Ok(Some(line)) if line.trim().is_empty() => continue,
+                Ok(Some(line)) => match parse_incoming(&line) {
+                    Some(incoming) => Ok(incoming),
+                    None => {
+                        tracing::warn!(line = %line.chars().take(200).collect::<String>(),
+                            "ignoring a line that is not {{\"from\": string, \"body\": object}}");
+                        continue;
+                    }
+                },
+                Ok(None) => return,
+                Err(error) => Err(error),
+            };
+            let failed = next.is_err();
+            if tx.send(next).await.is_err() || failed {
+                return;
+            }
         }
-        result => result,
-    }
+    })
+}
+
+fn parse_incoming(line: &str) -> Option<Incoming> {
+    let Value::Object(mut fields) = serde_json::from_str::<Value>(line).ok()? else {
+        return None;
+    };
+    let Some(Value::String(from)) = fields.remove("from") else {
+        return None;
+    };
+    let Some(Value::Object(body)) = fields.remove("body") else {
+        return None;
+    };
+    Some(Incoming { from, body })
 }

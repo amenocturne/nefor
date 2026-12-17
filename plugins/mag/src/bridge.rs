@@ -109,13 +109,6 @@ impl CapabilityBridge {
         }
     }
 
-    pub(crate) fn forget(&mut self, request_id: &str) {
-        self.pending_providers.remove(request_id);
-        self.pending_actions.remove(request_id);
-        self.gate_calls.remove(request_id);
-        self.files.remove(request_id);
-    }
-
     pub(crate) fn clear(&mut self) {
         self.pending_providers.clear();
         self.pending_actions.clear();

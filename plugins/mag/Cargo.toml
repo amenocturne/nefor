@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "NCP v0.1 plugin: MAG actor-kernel runtime for immutable versioned program and delta envelopes."
+description = "MAG actor-kernel runtime over JSON lines, for immutable versioned program and delta envelopes."
 
 [[bin]]
 name = "mag-plugin"
@@ -13,8 +13,6 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
-nefor-protocol = { path = "../../crates/nefor-protocol" }
-nefor-plugin-sdk = { path = "../../crates/nefor-plugin-sdk" }
 mag = { workspace = true }
 tokio = { workspace = true }
 thiserror = { workspace = true }

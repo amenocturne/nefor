@@ -1,7 +1,6 @@
 use crate::canonical_conversation_service::CanonicalConversation;
 use crate::stock_turn::StockTurn;
 use mlua::LuaSerdeExt;
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
@@ -65,8 +64,8 @@ pub(crate) fn attach_with_routing(
             let rows = tokio::select! {
                 command = commands.next_line() => {
                     let Some(text) = command.unwrap() else { break };
-                    let mut env: Value = serde_json::from_str(&text).unwrap();
-                    let body = &mut env["body"];
+                    let mut input: Value = serde_json::from_str(&text).unwrap();
+                    let body = &mut input["body"];
                     let conversation = body["request_id"].as_str().and_then(|id| requests.get(id));
                     let source = match body["kind"].as_str() {
                         Some("conversation.provider.event.reported") => {
@@ -87,10 +86,12 @@ pub(crate) fn attach_with_routing(
                 }
                 event = events.next_line() => {
                     let Some(text) = event.unwrap() else { break };
-                    let Body::Event(body) = PluginOutgoing::parse_line(&text).unwrap().body else {
+                    // MAG's first line, `{"ready":true}`, is not a message: pass it on.
+                    let body: Map<String, Value> = serde_json::from_str(&text).unwrap();
+                    if !body.contains_key("kind") {
                         line(&mut bus, &text).await;
                         continue;
-                    };
+                    }
                     let mut route = |event: &Value| filter.call::<bool>(lua.to_value(event).unwrap()).unwrap();
                     if let Some(id) = root.take() {
                         let seed = json!({"kind":"conversation.fact.append","fact":{
@@ -114,19 +115,11 @@ pub(crate) fn attach_with_routing(
             };
             for row in rows {
                 if let Some(done) = row.get("done") {
-                    let envelope = Envelope::event(
-                        PluginName::new(done["from"].as_str().unwrap()).unwrap(),
-                        Timestamp::now(),
-                        done["body"].as_object().unwrap().clone(),
-                    );
-                    line(&mut stdin, &envelope.to_line()).await;
+                    let input = json!({"from": done["from"], "body": done["body"]});
+                    line(&mut stdin, &input.to_string()).await;
                 }
                 if let Some(append) = row.get("private_append") {
-                    line(
-                        &mut bus,
-                        &PluginOutgoing::event(append.as_object().unwrap().clone()).to_line(),
-                    )
-                    .await;
+                    line(&mut bus, &append.to_string()).await;
                 }
                 let event = &row["event"];
                 if event["from"] == "mag" || event["from"] == "conversation-manager" {
@@ -144,7 +137,7 @@ pub(crate) fn attach_with_routing(
                         .insert(id, body["conversation_id"].clone())
                         .is_none());
                 }
-                line(&mut bus, &PluginOutgoing::event(body.clone()).to_line()).await;
+                line(&mut bus, &Value::Object(body.clone()).to_string()).await;
             }
         }
     });

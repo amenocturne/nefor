@@ -1,7 +1,7 @@
 //! Liveness integration test for the mag plugin.
 //!
-//! Spawns the compiled `mag-plugin` binary as an NCP peer over stdio,
-//! completes the ready handshake, asserts it loaded the stub kernel (via
+//! Spawns the compiled `mag-plugin` binary over stdio JSON lines, waits for
+//! its `{"ready":true}` line, asserts it loaded the stub kernel (via
 //! the `mag.hello` advertisement), and round-trips a `mag.ping`/`mag.pong`.
 //! Mirrors the subprocess-driving pattern from
 //! `plugins/basic-tools/tests/concurrency.rs`.
@@ -10,7 +10,6 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, SystemBody, Timestamp};
 use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
@@ -50,54 +49,38 @@ const READ_TIMEOUT: Duration = Duration::from_secs(120);
 async fn read_outgoing<R: AsyncBufReadExt + Unpin>(
     reader: &mut R,
     expecting: &str,
-) -> PluginOutgoing {
+) -> Map<String, Value> {
     let mut line = String::new();
     match timeout(READ_TIMEOUT, reader.read_line(&mut line)).await {
         Ok(Ok(0)) => panic!("mag stdout closed while expecting {expecting}"),
-        Ok(Ok(_)) => PluginOutgoing::parse_line(line.trim_end()).expect("parse outgoing"),
+        Ok(Ok(_)) => serde_json::from_str(line.trim_end()).expect("parse output line"),
         Ok(Err(e)) => panic!("read mag stdout while expecting {expecting}: {e}"),
         Err(_) => panic!("timed out waiting for mag output while expecting {expecting}"),
     }
 }
 
-async fn write_env(stdin: &mut ChildStdin, env: Envelope) {
-    stdin
-        .write_all(env.to_line().as_bytes())
-        .await
-        .expect("write envelope");
-    stdin.write_all(b"\n").await.expect("write newline");
-    stdin.flush().await.expect("flush envelope");
-}
-
-async fn send_ready_ok(stdin: &mut ChildStdin) {
-    write_env(
-        stdin,
-        Envelope::system(
-            PluginName::new("test-composition").unwrap(),
-            Timestamp::now(),
-            SystemBody::ReadyOk,
-        ),
-    )
-    .await;
-}
-
 async fn send_event(stdin: &mut ChildStdin, body: Map<String, Value>) {
-    write_env(
-        stdin,
-        Envelope::event(PluginName::engine(), Timestamp::now(), body),
-    )
-    .await;
+    let mut line = serde_json::json!({"from": "engine", "body": body}).to_string();
+    line.push('\n');
+    stdin.write_all(line.as_bytes()).await.expect("write line");
+    stdin.flush().await.expect("flush line");
 }
 
-fn event_kind(out: &PluginOutgoing) -> Option<&str> {
-    match &out.body {
-        Body::Event(map) => map.get("kind").and_then(Value::as_str),
-        _ => None,
-    }
+/// MAG's first line is `{"ready":true}`; nothing is sent back.
+async fn expect_ready<R: AsyncBufReadExt + Unpin>(reader: &mut R) {
+    assert_eq!(
+        Value::Object(read_outgoing(reader, "ready").await),
+        serde_json::json!({"ready": true}),
+        "first line must be ready"
+    );
+}
+
+fn event_kind(out: &Map<String, Value>) -> Option<&str> {
+    out.get("kind").and_then(Value::as_str)
 }
 
 #[tokio::test]
-async fn handshakes_loads_kernel_and_answers_ping() {
+async fn reports_ready_loads_kernel_and_answers_ping() {
     let mut child = spawn_mag().await;
     let mut stdin = child.stdin.take().expect("stdin");
     let stdout = child.stdout.take().expect("stdout");
@@ -113,25 +96,18 @@ async fn handshakes_loads_kernel_and_answers_ping() {
         }
     });
 
-    // 1. Handshake: plugin emits `ready`, we reply `ready_ok`.
-    let ready = read_outgoing(&mut reader, "system ready").await;
-    assert!(
-        matches!(ready.body, Body::System(SystemBody::Ready { .. })),
-        "first message must be system ready"
-    );
-    send_ready_ok(&mut stdin).await;
+    // 1. Ready: the plugin's first line is `{"ready":true}`.
+    expect_ready(&mut reader).await;
 
     // 2. Kernel loaded: the next event is `mag.hello`, and because the
     //    stub kernel returns `{ name = "mag-kernel" }`, hello carries it.
     let hello = read_outgoing(&mut reader, "mag.hello").await;
     assert_eq!(event_kind(&hello), Some("mag.hello"));
-    if let Body::Event(map) = &hello.body {
-        assert_eq!(
-            map.get("kernel").and_then(Value::as_str),
-            Some("mag-kernel"),
-            "hello must report the loaded stub kernel name"
-        );
-    }
+    assert_eq!(
+        hello.get("kernel").and_then(Value::as_str),
+        Some("mag-kernel"),
+        "hello must report the loaded stub kernel name"
+    );
 
     // 3. Liveness: ping -> pong echoing the id.
     let mut ping = Map::new();
@@ -145,13 +121,11 @@ async fn handshakes_loads_kernel_and_answers_ping() {
             break out;
         }
     };
-    if let Body::Event(map) = &pong.body {
-        assert_eq!(
-            map.get("in_reply_to").and_then(Value::as_str),
-            Some("ping-1"),
-            "pong must echo the ping id"
-        );
-    }
+    assert_eq!(
+        pong.get("in_reply_to").and_then(Value::as_str),
+        Some("ping-1"),
+        "pong must echo the ping id"
+    );
 
     drop(stdin);
     let _ = timeout(Duration::from_secs(10), child.wait()).await;
@@ -182,11 +156,7 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
     let mut stdin = child.stdin.take().unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());
     let mut seen = Vec::new();
-    assert!(matches!(
-        read_outgoing(&mut reader, "ready").await.body,
-        Body::System(SystemBody::Ready { .. })
-    ));
-    send_ready_ok(&mut stdin).await;
+    expect_ready(&mut reader).await;
 
     async fn send(stdin: &mut ChildStdin, body: Value) {
         send_event(stdin, body.as_object().unwrap().clone()).await;
@@ -199,21 +169,18 @@ async fn named_host_ports_rearm_on_the_real_process_wire() {
         value: &str,
     ) -> Value {
         loop {
-            let out = read_outgoing(reader, value).await;
-            if let Body::Event(map) = out.body {
-                let event = Value::Object(map);
-                let matches = event[field] == value
-                    || (field == "in_reply_to"
-                        && value.starts_with("bad-endpoint")
-                        && event["kind"] == "mag.run_started"
-                        && event["run_id"] == "candidate");
-                if field == "kind" && value == "mag.host.outcome" {
-                    assert_ne!(event["kind"], "mag.run_result", "{event}");
-                }
-                seen.push(event.clone());
-                if matches {
-                    return event;
-                }
+            let event = Value::Object(read_outgoing(reader, value).await);
+            let matches = event[field] == value
+                || (field == "in_reply_to"
+                    && value.starts_with("bad-endpoint")
+                    && event["kind"] == "mag.run_started"
+                    && event["run_id"] == "candidate");
+            if field == "kind" && value == "mag.host.outcome" {
+                assert_ne!(event["kind"], "mag.run_result", "{event}");
+            }
+            seen.push(event.clone());
+            if matches {
+                return event;
             }
         }
     }

@@ -59,3 +59,61 @@ pub(crate) fn require_prepared_binaries(
     });
     binaries
 }
+
+/// MAG reads `{"from": <sender>, "body": <message>}` lines and writes each
+/// message body as its own line, after a first `{"ready":true}` line. The
+/// tool-gate and provider plugins these tests run next to it still speak
+/// NCP: every line is a `type`-tagged envelope, the first one is a `ready`
+/// system message the reader answers with `ready_ok`, and the lines they read
+/// carry `from` and `ts` stamps.
+// Each test target uses a different subset of these.
+#[allow(dead_code)]
+pub(crate) mod wire {
+    use serde_json::{json, Map, Value};
+
+    /// A fixed, well-formed stamp: the NCP peers check only its shape.
+    const TS: &str = "2026-01-01T00:00:00.000Z";
+
+    /// One input line for MAG.
+    pub(crate) fn mag_line(from: &str, body: Map<String, Value>) -> String {
+        json!({"from": from, "body": body}).to_string()
+    }
+
+    /// One NCP event line for a peer that still speaks NCP.
+    pub(crate) fn ncp_event(from: &str, body: Map<String, Value>) -> String {
+        json!({"type": "event", "from": from, "ts": TS, "body": body}).to_string()
+    }
+
+    /// The NCP reply to a peer's `ready` system message.
+    pub(crate) fn ncp_ready_ok() -> String {
+        json!({"type": "system", "from": "test-composition", "ts": TS, "body": {"kind": "ready_ok"}})
+            .to_string()
+    }
+
+    /// Whether `line` is an NCP peer's `ready` system message.
+    pub(crate) fn is_ncp_ready(line: &str) -> bool {
+        let value: Value = serde_json::from_str(line).expect("parse NCP line");
+        value["type"] == "system" && value["body"]["kind"] == "ready"
+    }
+
+    /// The message body of an output line from either side. A MAG line is the
+    /// body itself and carries `kind`; an NCP envelope has `type` and no
+    /// top-level `kind`, and yields its event body, or `None` for a system
+    /// message.
+    pub(crate) fn message_body(line: &str) -> Option<Map<String, Value>> {
+        let Value::Object(mut line) = serde_json::from_str(line).expect("parse output line") else {
+            panic!("output line is not an object");
+        };
+        if line.contains_key("kind") {
+            return Some(line);
+        }
+        match line.get("type").and_then(Value::as_str) {
+            None => Some(line),
+            Some("event") => match line.remove("body") {
+                Some(Value::Object(body)) => Some(body),
+                other => panic!("NCP event without an object body: {other:?}"),
+            },
+            Some(_) => None,
+        }
+    }
+}

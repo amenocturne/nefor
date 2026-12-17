@@ -7,18 +7,10 @@ pub(crate) fn install(lua: &Lua) {
     let package: Table = lua.globals().get("package").unwrap();
     let current: String = package.get("path").unwrap();
     package.set("path", format!("{0}/lua/?.lua;{0}/lua/?/init.lua;{0}/plugins/openai-provider/lua/?.lua;{0}/plugins/openai-provider/lua/?/init.lua;{0}/plugins/chatgpt-provider/lua/?.lua;{0}/plugins/chatgpt-provider/lua/?/init.lua;{current}", root.display())).unwrap();
+    // The config's frame check always admits here: these tests do not exercise
+    // the engine's frame size limit.
     let check_frame = lua
-        .create_function(
-            |lua, payload: String| match nefor_protocol::frame::admit_frame(payload) {
-                Ok(_) => Ok((Some(true), None)),
-                Err(error) => {
-                    let detail = lua.create_table()?;
-                    detail.set("code", error.kind())?;
-                    detail.set("message", error.to_string())?;
-                    Ok((None, Some(detail)))
-                }
-            },
-        )
+        .create_function(|_, _payload: String| Ok((Some(true), None::<mlua::Table>)))
         .unwrap();
     let log_error = lua
         .create_function(|_, (message, fields): (String, LuaValue)| {

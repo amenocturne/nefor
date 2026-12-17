@@ -5009,10 +5009,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
             .await
             .expect("load reply");
 
-        let outgoing = out_rx.try_recv().expect("load result");
-        let Body::Event(body) = outgoing.body else {
-            panic!("expected event response")
-        };
+        let body = out_rx.try_recv().expect("load result");
         assert_eq!(body["kind"], LOADED_KIND, "{body:?}");
         let program = artifact_program(&body["artifact"]).expect("loaded program");
         preflight_output_schemas(&program).expect("runtime owns canonical output validation");

@@ -1245,88 +1245,76 @@ local function test_positioned_middle_callback_failure_is_scoped()
   assert_eq(failures, 1)
 end
 
+-- The MAG actor speaks JSON lines to its process: `{ from, body }` in, bare
+-- bodies out. It reads the bus itself rather than through NCP egress.
 local function mag_owner()
   reset()
-  _test.set_plugins({ "mag" })
-  local spec = require("runtime.mag-transport")({ "mag-plugin" }, {
-    private_tool_transport = { wire_open = function() return true end },
+  return require("runtime.mag-transport")({ "mag-plugin" }, {
+    private_tool_transport = { wire_open = function() return true end, close_wire = function() end },
     settlement_ingress = { publish = function() return false end },
   })
-  ncp._test_set_transforms("mag", spec)
+end
+
+local function lines_to_mag()
+  local lines = {}
+  for _, call in ipairs(_test.calls()) do
+    if call.target == "mag" then lines[#lines + 1] = json.decode(call.payload) end
+  end
+  return lines
 end
 
 local function test_mag_live_inputs()
-  mag_owner()
-  local function row(body)
-    return { origin = "step", payload = json.encode { from = "worker", type = "event", body = body } }
+  local spec = mag_owner()
+  local function row(body, historical)
+    return { origin = "step", historical = historical,
+      payload = json.encode { from = "worker", type = "event", body = body } }
   end
   local done = { kind = "graph.node.done", node_id = "node", firing_id = "fire", run_id = "run",
     output = { wire = "example", value = 42 } }
-  local log = { row(done), row { kind = "mag.execute" }, row { kind = "mag.host.input" } }
-  log[1].historical, log[2].historical = true, true
-  ncp.dispatch(log)
-  ncp.invoke_from_plugin("mag", make_ready("0.1"))
-  log[4] = row { kind = "graph.node.signal" }
-  log[5] = row(done)
-  log[6] = row { kind = "mag.interrupt_run" }
-  log[7] = row { kind = "mag.kill_run" }
-  log[8] = row(done)
-  log[8].historical = true
-  log[9] = row { kind = "mag.signal_node" }
-  ncp.dispatch(log)
-  ncp.dispatch(log)
+  -- Rows from before MAG is ready still reach it, in order; seeded rows never do.
+  for _, entry in ipairs({ row(done, true), row({ kind = "mag.execute" }, true), row { kind = "mag.host.input" } }) do
+    spec.receive_msg(entry, true)
+  end
+  spec.from_plugin_lines({ '{"ready":true}' })
+  for _, entry in ipairs({ row { kind = "graph.node.signal" }, row(done), row { kind = "mag.interrupt_run" },
+      row { kind = "mag.kill_run" }, row(done, true), row { kind = "mag.signal_node" } }) do
+    spec.receive_msg(entry)
+  end
   local kinds = {}
-  for _, call in ipairs(_test.calls()) do
-    if call.target == "mag" then
-      local env = json.decode(call.payload)
-      if env.type == "event" then
-        assert_eq(env.from, "worker")
-        kinds[#kinds + 1] = env.body.kind
-        if env.body.kind == done.kind then assert_eq(env.body.output.value, 42) end
-      end
-    end
+  for _, line in ipairs(lines_to_mag()) do
+    assert_eq(line.from, "worker")
+    kinds[#kinds + 1] = line.body.kind
+    if line.body.kind == done.kind then assert_eq(line.body.output.value, 42) end
   end
   assert_eq(table.concat(kinds, ","), "mag.host.input,graph.node.done,mag.interrupt_run,mag.kill_run,mag.signal_node")
 end
 
 local function test_mag_addressed_inputs()
-  mag_owner()
-  local dispatch = require("runtime.delivery-route").new {
-    graph_host = "mag", gate = "tool-gate", file_source = "basic-tools",
-    conversation_reader = "reader", screen = "chat",
-  }
-  local function step(kind, target)
-    local event = { type = "event", from = "agentic-loop", body = { kind = kind } }
+  local spec = mag_owner()
+  local function step(kind, target, from)
+    local event = { type = "event", from = from or "agentic-loop", body = { kind = kind } }
     return { origin = "step", target = target, payload = json.encode(event) }
   end
-  local log = { step("mag.load", "other"), step("mag.build", "mag") }
-  dispatch(log)
-  ncp.invoke_from_plugin("mag", make_ready("0.1"))
-  log[3] = step("mag.execute", "mag")
-  log[4] = step("mag.kill_run", "other")
-  log[5] = step("graph.node.done")
-  log[6] = step("mag.host.input", "mag")
-  log[7] = step("mag.execute", "mag")
-  log[7].historical = true
-  dispatch(log)
-  local kinds = {}
-  for _, call in ipairs(_test.calls()) do
-    if call.target == "mag" then
-      local env = json.decode(call.payload)
-      if env.type == "event" then kinds[#kinds + 1] = env.body.kind end
-    end
+  local historical = step("mag.execute", "mag")
+  historical.historical = true
+  for _, entry in ipairs({ step("mag.load", "other"), step("mag.build", "mag"), step("mag.execute", "mag"),
+      step("mag.kill_run", "other"), step("graph.node.done"), step("mag.host.input", "mag"), historical,
+      step("mag.ping", nil, "mag"),
+      { origin = "engine", payload = json.encode { type = "event", from = "engine", body = { kind = "mag.ping" } } } }) do
+    spec.receive_msg(entry)
   end
+  local kinds = {}
+  for _, line in ipairs(lines_to_mag()) do kinds[#kinds + 1] = line.body.kind end
   assert_eq(table.concat(kinds, ","), "mag.build,mag.execute,graph.node.done,mag.host.input")
 end
 
 local function test_mag_publications()
-  mag_owner()
-  ready("mag")
-  _test.calls_clear()
-  drive_inbound("mag", make_event { kind = "mag.hello", factory_contracts = { { identity = "custom" } },
-    factory_approvals = { custom = "safe" } })
+  local spec = mag_owner()
+  local lines = { '{"ready":true}', json.encode { kind = "mag.hello", factory_contracts = { { identity = "custom" } },
+    factory_approvals = { custom = "safe" } } }
   local kinds = { "mag.actor_spawned", "custom.fire", "graph.node.signal", "graph.node.cancel", "mag.actor_killed" }
-  for _, kind in ipairs(kinds) do drive_inbound("mag", make_event { kind = kind, node_id = "node" }) end
+  for _, kind in ipairs(kinds) do lines[#lines + 1] = json.encode { kind = kind, node_id = "node" } end
+  spec.from_plugin_lines(lines)
   local log = _test.bus_log()
   assert_eq(#log, #kinds + 1)
   local hello = json.decode(log[1].payload).body
@@ -1337,7 +1325,8 @@ local function test_mag_publications()
     assert_eq(env.body.kind, kind)
     assert_eq(env.body.node_id, "node")
   end
-  for _, call in ipairs(_test.calls()) do assert_true(call.target ~= "mag", "no echo") end
+  for _, entry in ipairs(log) do spec.receive_msg(entry) end
+  assert_eq(#lines_to_mag(), 0, "no echo")
 end
 
 local tests = {
