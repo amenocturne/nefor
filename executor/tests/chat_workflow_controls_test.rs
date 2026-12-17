@@ -171,6 +171,11 @@ fn input_history_line_format_contract() {
 }
 
 #[test]
+fn session_preview_text_keeps_utf8_boundaries() {
+    run_pure_chat_fixture("preview_text_test.lua");
+}
+
+#[test]
 fn usage_reset_display_contract() {
     run_pure_chat_fixture("usage_test.lua");
 }

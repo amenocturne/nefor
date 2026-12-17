@@ -1,3 +1,7 @@
+-- Capture real widget description trees, with only the constructors stubbed.
+tui = setmetatable({}, { __index = function(_, kind)
+  return function(desc) desc.type = kind; return desc end
+end })
 local sessions = require("frontend.chat.sessions")
 local popups = require("frontend.chat.popups")
 local function contents(tree, out)
