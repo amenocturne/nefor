@@ -27,12 +27,11 @@ local chat = require('nefor.chat_protocol')
 local graph = require('nefor.graph_protocol')
 local restore = require('frontend.chat.restore_contract')
 local input_count = 0
-local dispatch = require('frontend.chat.dispatch')
 local update = require('frontend.chat.private_switch').wrap(require('frontend.chat.controller').build {
-  handler_groups = { dispatch.group('submit probe', { ['input.submit'] = function(_, state)
+  submit = function(_, state)
     input_count = input_count + 1
     return state, {}
-  end }) },
+  end,
 }, require('frontend.chat.slash'))
 
 local function envelope(from, body, ts)
@@ -335,9 +334,7 @@ do
   tui.scroll_into_view = function() end
   tui.scroll_to = function() end
   local reduce = require('frontend.chat.private_switch').wrap(require('frontend.chat.controller').build {
-    handler_groups = { dispatch.group('stock input', {
-      ['input.submit'] = require('frontend.chat.commands').build(slash, {}),
-    }) },
+    submit = require('frontend.chat.commands').build(slash, {}),
   }, slash)
   local engine_frontend = require('frontend.example_agent').new {
     model = {

@@ -495,7 +495,7 @@ emits(graph.actor_spawned { run_id = 'other', id = 'model', factory = 'llm' }, '
 local state = preview.spawn({}, 'run', 'model', 'llm', {}, 1)
 state = preview.spawn(state, 'run', 'tools', 'run-tool', {}, 1)
 state = preview.spawn(state, 'other', 'model', 'llm', {}, 1)
-local function reduce(body) state = preview.observe_capability(state, body, 2, true) end
+local function reduce(body) state = preview.observe_capability(state, body, 2) end
 
 drops(delta {}, 'conversation-manager')
 drops(invoke_request, 'conversation-manager')
@@ -512,7 +512,6 @@ drops(bad, 'mag')
 local start = emits(invoke_request, 'mag')
 exact(start, { kind = true, request_id = true, provider = true, conversation_id = true, invocation = true })
 exact(start.invocation, { capability_id = true, actor_id = true, run_id = true, run_scope = true })
-assert(preview.observe_capability(state, start, 2) == state) -- not the stock path
 reduce(start)
 drops(invoke_request, 'mag')
 drops(delta {}, 'mock-plugin')

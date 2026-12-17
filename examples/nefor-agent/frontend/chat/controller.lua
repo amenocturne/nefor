@@ -32,7 +32,6 @@ local workflow_controls = require("frontend.chat.workflow_controls")
 local exit_controls = require("frontend.chat.exit_controls")
 local queued_input = require("frontend.chat.queued_input")
 local model_selection = require("frontend.chat.model_selection")
-local dispatch      = require("frontend.chat.dispatch")
 local mag_run_bindings = require("libs.mag-run-bindings")
 local raw_selector = require("frontend.chat.raw_selector")
 local error_value  = require("nefor.error")
@@ -2269,7 +2268,7 @@ local function route_keys_and_popups(msg, state)
 end
 
 
-local function reduce(msg, state, handlers, manager_preview)
+local function reduce(msg, state, handlers)
   state = prune_expired(state)
   local kind = msg.kind or ""
   if (kind == "scroll" or kind == "mouse.wheel") and type(msg.scroll_y) == "number" then
@@ -2303,7 +2302,7 @@ local function reduce(msg, state, handlers, manager_preview)
   else
     local observed = state
     if not state.replay_mode then
-      observed = preview_state.observe_capability(state, msg, tui.now_ms(), manager_preview)
+      observed = preview_state.observe_capability(state, msg, tui.now_ms())
     end
     if observed ~= state then
       local invocation = msg.invocation
@@ -2333,19 +2332,13 @@ local function reduce(msg, state, handlers, manager_preview)
   return transcript.flush_graph_results_if_stable(next_state), effects
 end
 
+-- `submit` handles what the person sends from the prompt (`input.submit`).
 function M.build(options)
   options = options or {}
-  local groups = {
-    dispatch.group("chat controller", M.default_handlers(options.usage_policy)),
-  }
-  for _, group in ipairs(options.handler_groups or {}) do
-    groups[#groups + 1] = group
-  end
-  local handlers = dispatch.combine(groups, {
-    duplicate = options.duplicate_handlers or "error",
-  })
+  local handlers = M.default_handlers(options.usage_policy)
+  handlers["input.submit"] = options.submit
   return function(msg, state)
-    return reduce(msg, state, handlers, options.manager_preview)
+    return reduce(msg, state, handlers)
   end
 end
 

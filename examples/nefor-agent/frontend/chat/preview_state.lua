@@ -330,21 +330,14 @@ local function mark_capability_phase(state, id, phase)
   return shallow_merge(state, { capability_phases = phases }), true
 end
 
-function M.observe_capability(state, msg, now_ms, manager_preview)
+function M.observe_capability(state, msg, now_ms)
   local kind = msg.kind or ""
   local id = causal_capability_id(msg)
   local owners = state.capability_owners or {}
   local owner = owners[id]
 
-  local tool_start
-  if manager_preview then
-    tool_start = type(msg.gate) == "string" and kind == tool_protocol.addressed(msg.gate, tool_protocol.invoke).kind
-  else
-    tool_start = tool_protocol.has_addressed_kind(kind, tool_protocol.invoke) or kind == tool_protocol.invoke.kind
-  end
-  local manager_start = manager_preview and kind == provider_protocol.invoke_requested.kind
-  local manager_event = manager_preview and kind == provider_protocol.event.kind
-  if manager_start or tool_start or (not manager_preview and kind:match("%.completion%.request$")) then
+  local tool_start = type(msg.gate) == "string" and kind == tool_protocol.addressed(msg.gate, tool_protocol.invoke).kind
+  if tool_start or kind == provider_protocol.invoke_requested.kind then
     local envelope_id = msg.request_id or msg.id
     -- A gate-private transport envelope keeps the public capability ID in its
     -- provenance but substitutes its own message ID. Project only the public
@@ -371,7 +364,7 @@ function M.observe_capability(state, msg, now_ms, manager_preview)
   end
 
   if not owner then return state end
-  if manager_event or (not manager_preview and kind:match("%.completion%.event$")) then
+  if kind == provider_protocol.event.kind then
     local event = msg.event
     if event == "text_delta" and type(msg.text) == "string" then
       return append_stream(state, owner.run_id, owner.actor_id, "provider",
@@ -388,8 +381,7 @@ function M.observe_capability(state, msg, now_ms, manager_preview)
     return append_stream(state, owner.run_id, owner.actor_id, "capability",
       { kind = msg.stream or msg.channel or "stdout", text = msg.text or msg.delta or "" }, now_ms,
       { batch_id = owner.batch_id, capability_id = id })
-  elseif kind == tool_protocol.result.kind
-      or (not manager_preview and tool_protocol.has_addressed_kind(kind, tool_protocol.result)) then
+  elseif kind == tool_protocol.result.kind then
     local admitted
     state, admitted = mark_capability_phase(state, id, "terminal")
     if not admitted then return state end

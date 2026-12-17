@@ -36,7 +36,7 @@ return function(send, replies, run_id, conversation_id, calls_event, external, p
     firing("worker.run-tool", "firing:1", "calls")
     for i, result in ipairs(external) do
       local cap = id .. "/cap:" .. i
-      dispatch("tool-gate.tool.invoke", { id = cap, name = result.name, args = {}, invocation = {
+      dispatch("tool-gate.tool.invoke", { gate = "tool-gate", id = cap, name = result.name, args = {}, invocation = {
         capability_id = cap, run_id = id, actor_id = "worker.run-tool", tool_slot = { firing_id = "firing:1", index = i },
       } })
       dispatch("tool.stream", { id = cap, stream = "stdout", text = "raw-stream-sentinel" })

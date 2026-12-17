@@ -381,7 +381,7 @@ local capabilities = {
 }
 capabilities = preview_state.spawn(capabilities, "run", "worker.run-tool", "tool", {}, 0)
 local public_process = {
-  kind = "tool-gate.tool.invoke", id = "scope/process-1", name = "process.exec",
+  kind = "tool-gate.tool.invoke", gate = "tool-gate", id = "scope/process-1", name = "process.exec",
   args = { command = { "printf", "same" } }, invocation = invocation("scope/process-1"),
 }
 capabilities = preview_state.observe_capability(capabilities, public_process, 1)
@@ -413,7 +413,7 @@ capabilities = preview_state.observe_capability(capabilities, {
 eq(#capability_values(capabilities), 2, "repeated canonical terminals are idempotent")
 
 local public_read = {
-  kind = "tool-gate.tool.invoke", id = "scope/read-1", name = "read_file",
+  kind = "tool-gate.tool.invoke", gate = "tool-gate", id = "scope/read-1", name = "read_file",
   args = { path = "same" }, invocation = invocation("scope/read-1"),
 }
 capabilities = preview_state.observe_capability(capabilities, public_read, 7)
@@ -422,7 +422,7 @@ capabilities = preview_state.observe_capability(capabilities, {
   args = public_read.args, invocation = invocation("scope/read-1"),
 }, 8)
 capabilities = preview_state.observe_capability(capabilities, {
-  kind = "tool-gate.tool.invoke", id = "scope/read-2", name = "read_file",
+  kind = "tool-gate.tool.invoke", gate = "tool-gate", id = "scope/read-2", name = "read_file",
   args = { path = "same" }, invocation = invocation("scope/read-2"),
 }, 9)
 eq(#capability_values(capabilities), 4,
@@ -474,16 +474,16 @@ eq(#preview_state.latest_tool_batch(batches, "run", "worker.run-tool"), 0,
   "never-fired run-tool has an explicit empty latest batch")
 batches = fire_batch(batches, "tool-calls:1", 1)
 batches = observe(batches, {
-  kind = "tool-gate.tool.invoke", id = "old-1", name = "old-tool", args = {},
+  kind = "tool-gate.tool.invoke", gate = "tool-gate", id = "old-1", name = "old-tool", args = {},
 }, 2)
 eq(#preview_state.latest_tool_batch(batches, "run", "worker.run-tool"), 1,
   "one invocation renders normally")
 batches = fire_batch(batches, "tool-calls:2", 4)
 batches = observe(batches, {
-  kind = "tool-gate.tool.invoke", id = "new-1", name = "first", args = {},
+  kind = "tool-gate.tool.invoke", gate = "tool-gate", id = "new-1", name = "first", args = {},
 }, 5)
 batches = observe(batches, {
-  kind = "tool-gate.tool.invoke", id = "new-2", name = "second", args = {},
+  kind = "tool-gate.tool.invoke", gate = "tool-gate", id = "new-2", name = "second", args = {},
 }, 6)
 batches = observe(batches, {
   kind = "tool.stream", id = "new-2", stream = "stdout", text = "second-stream",

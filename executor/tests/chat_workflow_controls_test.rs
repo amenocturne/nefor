@@ -42,11 +42,6 @@ fn run_pure_chat_fixture(filename: &str) {
 }
 
 #[test]
-fn dispatch_registration_contract() {
-    run_pure_chat_fixture("dispatch_test.lua");
-}
-
-#[test]
 fn model_selection_correlation_laws() {
     run_pure_chat_fixture("model_selection_test.lua");
 }

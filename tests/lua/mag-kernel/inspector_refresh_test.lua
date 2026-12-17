@@ -86,7 +86,7 @@ local function fixture(with_sibling)
         { conversation_id = conv, tool_call_id = call, index = 1 },
       } } })
     update("mag.firing", { run_id = run, id = actor, firing_id = firing, arrivals = { { arrival_id = arrival } } })
-    update("tool-gate.tool.invoke", { id = cap, name = "fixture", args = {}, invocation = {
+    update("tool-gate.tool.invoke", { gate = "tool-gate", id = cap, name = "fixture", args = {}, invocation = {
       capability_id = cap, run_id = run, actor_id = actor, tool_slot = { firing_id = firing, index = 1 },
     } })
     update("tool.result", { id = cap, result = "raw-transport:" .. n })

@@ -13,7 +13,6 @@ local session = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local prepare = require('frontend.cold_open').prepare
 local controller = require('frontend.chat.controller')
-local dispatch = require('frontend.chat.dispatch')
 local private_switch = require('frontend.chat.private_switch')
 local slash = require('frontend.chat.slash')
 
@@ -99,11 +98,9 @@ local function restore(mode, omit_block)
   local start = session.session_start(identity); start.from_resume = true
   local done = session.resume_ended(identity); done.replayed = #rows
   local admitted = 0
-  local update = private_switch.wrap(controller.build { handler_groups = {
-    dispatch.group('submit probe', { ['input.submit'] = function(_, state)
-      admitted = admitted + 1; return state, {}
-    end }),
-  } }, slash)
+  local update = private_switch.wrap(controller.build {
+    submit = function(_, state) admitted = admitted + 1; return state, {} end,
+  }, slash)
   local frames = assert(prepare(rows, frame('sessions', start), frame('sessions', done)))
   local state = { entries = {}, runs = {}, usage = {}, input_value = '' }
   for index, value in ipairs(frames) do

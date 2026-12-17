@@ -1103,10 +1103,9 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
   local history = require("frontend.chat.history")
   local previous_persist = history.persist
   history.persist = function() end
-  local dispatch = require("frontend.chat.dispatch")
-  local update = require("frontend.chat.controller").build { handler_groups = {
-    dispatch.group("example agent commands", { ["input.submit"] = require("frontend.chat.commands").build(require("frontend.chat.slash"), {}) }),
-  } }
+  local update = require("frontend.chat.controller").build {
+    submit = require("frontend.chat.commands").build(require("frontend.chat.slash"), {}),
+  }
   local view = require("frontend.chat.view").build {
     statusline = { view = function() end },
     slash = require("frontend.chat.slash").bind({}, { max_entries = 1, hide_dotfiles = true, excluded_names = {} }),
