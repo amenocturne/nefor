@@ -22,8 +22,13 @@ pub(crate) fn open_file(log_path: &Path) -> anyhow::Result<File> {
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
     {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
+        std::fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "creating directory {} for log file {}",
+                parent.display(),
+                log_path.display()
+            )
+        })?;
     }
     OpenOptions::new()
         .create(true)
