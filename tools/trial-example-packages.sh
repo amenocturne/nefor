@@ -80,7 +80,7 @@ start() {
 status=0
 start mismatch 30s || status=$?
 test "$status" -eq 2
-test ! -e "$trial/mismatch-data/package-loader"
+test ! -e "$trial/mismatch-data/nefor-pm"
 test ! -s "$trial/mismatch-git.log"
 grep -F 'nefor: engine_version: This example needs engine 99.0.0; running ' "$trial/mismatch.err"
 
@@ -88,12 +88,12 @@ start match 3m
 grep -Fq '**MOCK PROVIDER**' "$trial/match.out"
 test ! -e "$TRIAL_RUST_LOG"
 data="$trial/match-data"
-grep -Fx "Installing package loader at $pin" "$trial/match.err"
+grep -Fx "Installing nefor-pm at $pin" "$trial/match.err"
 if grep -Fxq 'Building nefor' "$trial/match.err"; then
   echo 'Unexpected Nefor build during packaged startup.' >&2
   exit 1
 fi
-test "$(git -C "$data/package-loader/commit-$pin" rev-parse HEAD)" = "$pin"
+test "$(git -C "$data/nefor-pm/commit-$pin" rev-parse HEAD)" = "$pin"
 package="$data/packages/nefor/commit-$pin"
 test "$(git -C "$package" rev-parse HEAD)" = "$pin"
 test ! -e "$package/target"

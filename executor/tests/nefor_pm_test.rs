@@ -13,7 +13,7 @@ fn io_value(result: io::Result<Value>) -> mlua::Result<(Value, Option<String>)> 
 }
 
 #[test]
-fn git_only_loader_with_local_repositories() -> mlua::Result<()> {
+fn installs_from_local_git_repositories_and_directories() -> mlua::Result<()> {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     fs::create_dir_all(repo.join("tmp")).unwrap();
     let temp = tempfile::tempdir_in(repo.join("tmp")).unwrap();
@@ -90,12 +90,12 @@ fn git_only_loader_with_local_repositories() -> mlua::Result<()> {
     )?;
     host.set("fs", fs)?;
     let load: Function = lua
-        .load(include_str!("../../package-loader/load.lua"))
-        .set_name("package-loader/load.lua")
+        .load(include_str!("../../lua/nefor-pm/init.lua"))
+        .set_name("lua/nefor-pm/init.lua")
         .eval()?;
     let test: Function = lua
-        .load(include_str!("../../package-loader/test.lua"))
-        .set_name("package-loader/test.lua")
+        .load(include_str!("../../lua/nefor-pm/test.lua"))
+        .set_name("lua/nefor-pm/test.lua")
         .eval()?;
     test.call::<()>((load, host, scratch.to_str().unwrap()))
 }

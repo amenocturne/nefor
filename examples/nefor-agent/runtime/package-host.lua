@@ -1,11 +1,11 @@
--- Adapter from the example agent's engine bindings to the Git loader's host contract.
+-- Adapter from the example agent's engine bindings to nefor-pm's host contract.
 local fs = nefor.fs
 local M = {}
 
 function M.run(argv, cwd)
   local ran, result, err = pcall(nefor.engine.exec, argv, { cwd = cwd })
   if not ran then return { stdout = "", stderr = tostring(result) } end
-  -- Startup and the Git loader inspect the host result, even on failure.
+  -- Startup and nefor-pm inspect the host result, even on failure.
   return result or { stdout = "", stderr = err }
 end
 
@@ -46,7 +46,7 @@ function M.bootstrap(root, repo, pin)
   local path = root .. "/commit-" .. pin
   local kind = M.fs.kind(path)
   if kind == "missing" then
-    M.progress("Installing package loader at " .. pin)
+    M.progress("Installing nefor-pm at " .. pin)
     local stage, err = M.fs.stage(root)
     if not stage then return nil, err end
     local result = M.run { "git", "clone", "--no-local", "--no-checkout", "--", repo, stage }
@@ -66,9 +66,9 @@ function M.bootstrap(root, repo, pin)
   elseif kind ~= "directory" then
     return nil, "not a directory: " .. path
   end
-  local loader, err = loadfile(path .. "/package-loader/load.lua")
-  if not loader then return nil, err end
-  return loader()
+  local pm, err = loadfile(path .. "/lua/nefor-pm/init.lua")
+  if not pm then return nil, err end
+  return pm()
 end
 
 function M.expose(config, selected)

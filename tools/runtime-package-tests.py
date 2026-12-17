@@ -116,13 +116,13 @@ class ProducerTests(unittest.TestCase):
             source = root / "source"
             source.mkdir()
             # A distinct source revision tests the prepared-input override used locally.
-            for name in ("tools", "lua", "mag", "plugins/example/lua", "examples/nefor-agent/config"):
+            for name in ("tools", "lua/nefor-pm", "mag", "plugins/example/lua", "examples/nefor-agent/config"):
                 (source / name).mkdir(parents=True)
             plugins = subprocess.check_output([str(repo / "tools/plugin-binaries.sh")], text=True).splitlines()
             script = source / "tools/plugin-binaries.sh"
             script.write_text("#!/bin/sh\nprintf '%s\\n' " + " ".join(plugins) + "\n")
             script.chmod(0o755)
-            for name in ("LICENSE", "README.md", "lua/init.lua", "examples/nefor-agent/init.lua"):
+            for name in ("LICENSE", "README.md", "lua/nefor-pm/init.lua", "examples/nefor-agent/init.lua"):
                 (source / name).write_text("fixture\n")
             (source / "examples/nefor-agent/config/packages.lua").write_text(
                 'local nefor_commit = nil -- installed nefor commit\n')

@@ -141,7 +141,7 @@ Before starting the TUI scenario clocks, the recipe installs the example agent's
 external packages once into a private suite data directory through `nefor-pm`.
 `examples/nefor-agent/config/packages.lua` owns the same release pins and
 verification for both preparation and normal startup. Each scenario gets a copy
-of the prepared package tree and lockfile, while its sessions and other mutable
+of the prepared package tree, while its sessions and other mutable
 data remain isolated. Startup still resolves and verifies those packages; UI
 readiness assertions do not include public-network transfer time. Preparation
 requires network access unless an explicit local executable is selected.

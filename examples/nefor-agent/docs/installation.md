@@ -19,7 +19,7 @@ installer expect a Unix-like environment and Git. Building requires the stable
 Rust toolchain and Cargo; repository recipes require current Just and Bun.
 
 The example agent pins a prebuilt `da` command classifier. In ordinary direct
-runs the package loader obtains the pinned runtime and classifier on demand,
+runs nefor-pm obtains the pinned runtime and classifier on demand,
 verifies the classifier release archive and caches both under `<data-dir>/packages`.
 The classifier's Linux binaries require glibc 2.39 or newer; x86-64 also requires
 an x86-64-v3 CPU. Intel macOS is not a target for this classifier build.
@@ -135,7 +135,7 @@ nefor --config /path/to/config --data-dir /path/to/data \
 nefor checkout to install nefor from instead of the pinned commit, which is
 how `just run-example` develops against this repository. Other packages stay pinned.
 After checking `nefor.engine.release_version`, the example loads
-`package-loader/load.lua` from that checkout without cloning Nefor.
+`lua/nefor-pm/init.lua` from that checkout without cloning Nefor.
 Leave `NEFOR_DEV_DIR` unset to use the installed distribution’s pin.
 
 Headless runs keep all diagnostics, including `nefor.log` output, on stderr.

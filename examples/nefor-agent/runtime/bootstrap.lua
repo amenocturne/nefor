@@ -5,9 +5,9 @@
 --   3. hand back the packages and a way to find nefor's native binaries.
 -- It returns `packages, err`; init.lua decides what an error means.
 --
--- The package manager is bootstrapped the way lazy.nvim is: from a local
--- nefor checkout when one is named, otherwise cloned at the pinned commit into
--- nefor's data directory if it is missing.
+-- The package manager, nefor-pm, is a library inside nefor, bootstrapped the
+-- way lazy.nvim is: from a local nefor checkout when one is named, otherwise
+-- cloned at the pinned commit into nefor's data directory if it is missing.
 local host
 
 -- Install what is missing and load the packages. Every launch installs a
@@ -15,25 +15,25 @@ local host
 -- if that fails; `nefor --prepare-packages` does it ahead of time.
 local function install(specs)
   local data = nefor.fs.data_root()
-  local loader
+  local pm
   local checkout = specs.nefor.path
   if checkout then
-    local path = checkout .. "/package-loader/load.lua"
+    local path = checkout .. "/lua/nefor-pm/init.lua"
     local chunk, err = loadfile(path)
     if not chunk then return nil, { code = "package_bootstrap", message = err } end
-    loader = chunk()
-    if type(loader) ~= "function" then
-      return nil, { code = "package_bootstrap", message = path .. ": expected the loader function" }
+    pm = chunk()
+    if type(pm) ~= "function" then
+      return nil, { code = "package_bootstrap", message = path .. ": expected the nefor-pm function" }
     end
   else
     local err
-    loader, err = host.bootstrap(data .. "/package-loader", specs.nefor.repo, specs.nefor.pin.value)
-    if not loader then return nil, { code = "package_bootstrap", message = err } end
+    pm, err = host.bootstrap(data .. "/nefor-pm", specs.nefor.repo, specs.nefor.pin.value)
+    if not pm then return nil, { code = "package_bootstrap", message = err } end
   end
-  local packages, package_err = loader(data .. "/packages", { specs.nefor, specs.da, specs.mag }, host)
+  local packages, package_err = pm(data .. "/packages", { specs.nefor, specs.da, specs.mag }, host)
   if package_err then return nil, package_err end
   if not packages then
-    return nil, { code = "package_bootstrap", message = "Package loader returned no packages or error." }
+    return nil, { code = "package_bootstrap", message = "nefor-pm returned no packages or error." }
   end
   local runtime, classifier, mag = table.unpack(packages)
   if not runtime or not classifier or not mag then

@@ -31,8 +31,8 @@ interfaces, providers, and tools are composition or plugin concerns.
 - [Plugin index](../plugins/README.md) — plugin capabilities and local docs.
 - [Lua core](../lua/core/README.md) and [Lua libraries](../lua/libs/README.md) —
   reusable composition mechanisms.
-- [nefor-pm](../lua/nefor-pm/README.md) — package, checkout, lock, and runtime
-  generation reference.
+- [nefor-pm](../lua/nefor-pm/README.md) — the package manager a config
+  bootstraps to install its pinned packages.
 - [The Nefor MAG Book](../mag/book/README.md) — building workflows with Nefor.
 - [MAG](https://github.com/amenocturne/mag) — language guide, core library, compiler and CLI.
 - [MAG runtime plugin](../plugins/mag/README.md) — actor kernel, lowering, and

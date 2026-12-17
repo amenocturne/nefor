@@ -10,7 +10,7 @@ real_git=$(command -v git)
 repo=$NEFOR_DEV_DIR
 checkout="$PWD/local-checkout"
 mkdir -p "$checkout" "$PWD/bin"
-git -C "$repo" archive HEAD lua mag plugins package-loader | tar -xf - -C "$checkout"
+git -C "$repo" archive HEAD lua mag plugins | tar -xf - -C "$checkout"
 export NEFOR_DEV_DIR="$checkout"
 export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_DIR/../provider.lua"
 export REAL_GIT="$real_git" GIT_CALLS="$PWD/git.calls" UNEXPECTED_GIT="$PWD/git.unexpected" PATH="$PWD/bin:$PATH"
@@ -31,7 +31,7 @@ start() {
 }
 flow_assert F-startup-05 start > answer.json 2> startup.err
 flow_assert F-startup-05 flow_answer '.answer == "Startup turn answered."' answer.json
-flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/package-loader"
+flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/nefor-pm"
 flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/packages/nefor"
 flow_assert F-startup-05 test ! -e "$UNEXPECTED_GIT"
 
@@ -40,23 +40,23 @@ reject() {
   start > rejected.out 2> rejected.err || status=$?
   test "$status" -eq 2 && test ! -s rejected.out
 }
-mv "$checkout/package-loader/load.lua" "$checkout/load.lua.saved"
+mv "$checkout/lua/nefor-pm/init.lua" "$checkout/nefor-pm.lua.saved"
 flow_assert F-startup-05 reject
-flow_assert F-startup-05 grep -Fq "nefor: package_bootstrap: cannot open $checkout/package-loader/load.lua:" rejected.err
-printf 'return {}\n' > "$checkout/package-loader/load.lua"
+flow_assert F-startup-05 grep -Fq "nefor: package_bootstrap: cannot open $checkout/lua/nefor-pm/init.lua:" rejected.err
+printf 'return {}\n' > "$checkout/lua/nefor-pm/init.lua"
 flow_assert F-startup-05 reject
-flow_assert F-startup-05 grep -Fxq "nefor: package_bootstrap: $checkout/package-loader/load.lua: expected the loader function" rejected.err
-printf 'return function() end\n' > "$checkout/package-loader/load.lua"
+flow_assert F-startup-05 grep -Fxq "nefor: package_bootstrap: $checkout/lua/nefor-pm/init.lua: expected the nefor-pm function" rejected.err
+printf 'return function() end\n' > "$checkout/lua/nefor-pm/init.lua"
 flow_assert F-startup-05 reject
-flow_assert F-startup-05 grep -Fxq 'nefor: package_bootstrap: Package loader returned no packages or error.' rejected.err
+flow_assert F-startup-05 grep -Fxq 'nefor: package_bootstrap: nefor-pm returned no packages or error.' rejected.err
 reject_prepare() {
   local status=0
   "$NEFOR_FLOW_BIN" --prepare-packages > rejected.out 2> rejected.err || status=$?
   test "$status" -eq 2 && test ! -s rejected.out
 }
 flow_assert F-startup-05 reject_prepare
-flow_assert F-startup-05 grep -Fxq 'nefor: package_bootstrap: Package loader returned no packages or error.' rejected.err
-mv "$checkout/load.lua.saved" "$checkout/package-loader/load.lua"
+flow_assert F-startup-05 grep -Fxq 'nefor: package_bootstrap: nefor-pm returned no packages or error.' rejected.err
+mv "$checkout/nefor-pm.lua.saved" "$checkout/lua/nefor-pm/init.lua"
 
 specs="$NEFOR_CONFIG_DIR/config/packages.lua"
 cp "$specs" packages.saved

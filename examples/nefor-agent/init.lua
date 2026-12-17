@@ -52,8 +52,9 @@ local settings = {
   package_checkouts = { nefor = env_value("NEFOR_DEV_DIR"), mag = env_value("NEFOR_TEST_MAG_DIR") },
 }
 
--- Let the package manager install the libraries and the command classifier
--- rather than asking everyone who tries the example to find matching copies.
+-- First we initialize nefor-pm, nefor's package manager, and let it install
+-- the libraries and the command classifier, rather than asking everyone who
+-- tries the example to find matching copies.
 local packages, package_err = dofile(EXAMPLE_ROOT .. "/runtime/bootstrap.lua")(EXAMPLE_ROOT,
   settings.package_checkouts, prepare_packages)
 if package_err then return stop_startup(package_err) end

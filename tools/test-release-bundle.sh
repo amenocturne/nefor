@@ -54,6 +54,7 @@ grep -Fxq 'local nefor_layout = "distribution" -- installed executable layout' \
 cmp "$dist_dir/share/nefor/examples/nefor-agent/config/packages.lua" \
     "$dist_dir/share/nefor/runtime/examples/nefor-agent/config/packages.lua"
 
+test -f "$dist_dir/share/nefor/runtime/lua/nefor-pm/init.lua"
 test -f "$dist_dir/share/nefor/runtime/lua/core/ncp.lua"
 test -f "$dist_dir/share/nefor/runtime/lua/libs/agentic-loop/init.lua"
 diff -qr "$repo_root/lua/nefor" "$dist_dir/share/nefor/runtime/lua/nefor"

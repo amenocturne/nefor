@@ -21,7 +21,7 @@ status=0
 prepare > "$fixture/stdout" 2> "$fixture/stderr" || status=$?
 flow_assert F-startup-05 test "$status" -eq 2
 flow_assert F-startup-05 test ! -s "$fixture/stdout"
-flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/package-loader"
+flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/nefor-pm"
 flow_assert F-startup-05 grep -Eq '^nefor: engine_version: This example needs engine 99\.0\.0; running .+\. Build and run the example from this checkout\.$' "$fixture/stderr"
 
 export NEFOR_DATA_DIR="$fixture/clone-failure" NEFOR_CONFIG_DIR="$fixture/installed" NEFOR_CONFIG_DIR="$fixture/installed"
@@ -29,14 +29,14 @@ status=0
 GIT_CONFIG_KEY_0="url.$fixture/missing.insteadOf" prepare > "$fixture/stdout" 2> "$fixture/stderr" || status=$?
 flow_assert F-startup-05 test "$status" -eq 2
 flow_assert F-startup-05 test ! -s "$fixture/stdout"
-flow_assert F-startup-05 grep -Fxq "Installing package loader at $pin" "$fixture/stderr"
+flow_assert F-startup-05 grep -Fxq "Installing nefor-pm at $pin" "$fixture/stderr"
 flow_assert F-startup-05 grep -Fq 'nefor: package_bootstrap: exit ' "$fixture/stderr"
 flow_assert F-startup-05 grep -Fq "fatal: '$fixture/missing'" "$fixture/stderr"
-entries=$(ls -A "$NEFOR_DATA_DIR/package-loader")
+entries=$(ls -A "$NEFOR_DATA_DIR/nefor-pm")
 flow_assert F-startup-05 test -z "$entries"
 flow_assert F-startup-05 test ! -e "$NEFOR_DATA_DIR/packages"
 
-# Exercise the production stop with an error returned by the reviewed loader.
+# Exercise the production stop with an error returned by nefor-pm.
 export NEFOR_DATA_DIR="$fixture/loader-error" NEFOR_CONFIG_DIR="$fixture/installed"
 blocked="$NEFOR_DATA_DIR/packages/nefor/commit-$pin"
 mkdir -p "$(dirname "$blocked")"
@@ -80,9 +80,9 @@ turn() {
 }
 flow_assert F-startup-05 turn "$bundle/bin/nefor" > "$fixture/stdout" 2> "$fixture/stderr"
 flow_assert F-startup-05 flow_answer '.answer == "Startup turn answered."' "$fixture/stdout"
-flow_assert F-startup-05 grep -Fxq "Installing package loader at $pin" "$fixture/stderr"
+flow_assert F-startup-05 grep -Fxq "Installing nefor-pm at $pin" "$fixture/stderr"
 flow_assert F-startup-05 grep -Fxq 'Installing nefor' "$fixture/stderr"
-flow_assert F-startup-05 test "$(git -C "$NEFOR_DATA_DIR/package-loader/commit-$pin" rev-parse HEAD)" = "$pin"
+flow_assert F-startup-05 test "$(git -C "$NEFOR_DATA_DIR/nefor-pm/commit-$pin" rev-parse HEAD)" = "$pin"
 package="$NEFOR_DATA_DIR/packages/nefor/commit-$pin"
 flow_assert F-startup-05 test "$(git -C "$package" rev-parse HEAD)" = "$pin"
 flow_assert F-startup-05 test ! -e "$package/target"

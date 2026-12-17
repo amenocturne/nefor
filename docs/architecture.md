@@ -41,7 +41,7 @@ running until it is killed. Deliberately detached jobs, and SIGKILL of the
 process that started a job, are outside this.
 
 The example composition keeps package installation outside the running
-session: inside the executor the package loader only finds installed
+session: inside the executor nefor-pm only finds installed
 packages, and a missing one stops startup
 ([installation](../examples/nefor-agent/docs/installation.md#compatibility)).
 The engine knows nothing about which classifier the config uses. Each judgment
@@ -300,15 +300,14 @@ The example checks `nefor.engine.release_version` against its declared
 release before loading packages. It does not compare the package pin with
 checkout HEAD. With `NEFOR_DEV_DIR` set, the example loads the local checkout.
 Otherwise it uses the installed config’s pin.
-In the pinned case it clones the Git loader if missing and loads one nefor package
+In the pinned case it clones nefor-pm if missing and loads one nefor package
 (Lua, plugin executables and MAG) plus `da`. Builds are declared in the example agent's
 `config/packages.lua`. Nothing updates on startup and no lockfile is written.
 `nefor --prepare-packages` uses the same path but exits before actors start.
 Clone and build progress goes to stderr; cached packages and local checkouts are quiet.
 
-The previous `lua/nefor-pm` loader and its native Lua tree remain for other
-compositions and existing distribution tooling; the example agent no longer loads
-that tree. See [distribution tooling](source-install.md).
+[`nefor-pm`](../lua/nefor-pm/README.md) is an ordinary Lua library in this
+repository; the example bootstraps it the way lazy.nvim is bootstrapped.
 
 ## What belongs in Lua
 

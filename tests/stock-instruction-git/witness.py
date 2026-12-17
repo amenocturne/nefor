@@ -61,9 +61,9 @@ for folder in ('lib', 'book'):
 da = packages / 'da/tag-v0%2e3%2e0/bin/da'
 da.parent.mkdir(parents=True)
 shutil.copy2(classifier, da)
-loader = area / 'material/package-loader' / f'commit-{revision}/package-loader'
-loader.mkdir(parents=True)
-shutil.copy2(root / 'package-loader/load.lua', loader)
+pm = area / 'material/nefor-pm' / f'commit-{revision}/lua/nefor-pm'
+pm.mkdir(parents=True)
+shutil.copy2(root / 'lua/nefor-pm/init.lua', pm)
 home = area / 'home'
 home.mkdir()
 env = dict(HOME=str(home), PATH='/usr/bin:/bin', TMPDIR=str(area), LANG='C',
@@ -102,7 +102,7 @@ def run(case, cwd, expected_root=None, extra=None, failure=None, live=False):
     folder.mkdir()
     data = folder / 'data'
     shutil.copytree(packages, data / 'packages')
-    shutil.copytree(area / 'material/package-loader', data / 'package-loader')
+    shutil.copytree(area / 'material/nefor-pm', data / 'nefor-pm')
     trace = folder / 'wire'
     environment = dict(env, FIXTURE_TRACE=str(trace), NEFOR_LOG_FILE=str(folder / 'nefor.log'),
                        NEFOR_CONFIG_DIR=str(example), NEFOR_DATA_DIR=str(data))

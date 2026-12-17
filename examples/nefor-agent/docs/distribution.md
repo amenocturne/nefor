@@ -15,7 +15,7 @@ The first two preserve example agent assumptions. Replacing `init.lua` is intent
 
 The wrapper takes the local Git checkout from `NEFOR_DEV_DIR` and uses it for the TUI and the example config. Without that override, the TUI reads the installed package at the build's pinned path and the example config installs it if missing. Package preparation can install it before the first TUI launch.
 
-Config-local modules precede shared runtime modules on `package.path`. The example agent then registers already-materialized module directories with `nefor-pm`; immutable distributions should do the same rather than creating mutable lock state.
+Config-local modules precede shared runtime modules on `package.path`. The example agent installs its pinned packages with `nefor-pm` and puts the nefor package's Lua roots on `package.path`; there is no lock state.
 
 The example agent needs Rust only to build from a checkout, not to start. `just run-example` uses the checkout's debug binaries. `just install all source`
 builds release binaries before installing them. That route and the latest/nightly
@@ -66,4 +66,4 @@ Nix exposes `nefor`, `nefor-engine`, `nefor-agent`, and a Home Manager module ac
 
 Before a public stability commitment, compatibility is guaranteed only within a minor `0.y.x` line. A new minor line may break configuration, protocol, session, or module contracts rather than carrying compatibility shims. A distribution that pins/repackages Nefor must choose and document its own upgrade policy.
 
-For package resolution and immutable registration, see [`nefor-pm`[`nefor-pm`](../../../lua/nefor-pm/README.md).
+For package installation, see [`nefor-pm`](../../../lua/nefor-pm/README.md).
