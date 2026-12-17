@@ -36,27 +36,6 @@ end
 assert(not pcall(da.verify_version, "", "0.3.0"))
 assert(#calls == count, "invalid expectations fail without invoking processes")
 
--- Release verification uses the supplied version and the materialized package,
--- even if the caller later mutates its options. No package manager is called.
-nefor.engine.exec = function(argv)
-  assert(argv[1] == "uname")
-  return { code = 0, stdout = argv[2] == "-s" and "Linux\n" or "x86_64\n" }
-end
-local opts = { version = "0.3.0", checksums = { ["x86_64-unknown-linux-gnu"] = string.rep("a", 64) } }
-local spec = da.release_package(opts)
-opts.version = "0.4.0"
-assert(spec.archive.url:find("/v0.3.0/", 1, true))
-nefor.engine.exec = function(argv, _opts)
-  assert(argv[1] == path and argv[2] == "--version")
-  return { code = 0, stdout = "da 0.3.0\n" }
-end
-local evidence = spec.verify { name = "da", dir = "/managed/da", identity = { kind = "archive" } }
-assert(evidence.version == "0.3.0" and evidence.executable == path)
-assert(da.package { commit = string.rep("a", 40) }.verify == nil,
-  "source builds must not invent a release version")
-local source = da.package { commit = string.rep("a", 40), version = "0.3.0" }
-assert(source.verify { dir = "/managed/da" }.version == "0.3.0")
-
 local function build(check)
   return tv.build {
     classifier = path, classifier_check = check,

@@ -59,7 +59,6 @@ function installBinaries(from: string, names: string[]) {
 function installSource() {
   run("just", "check", "source-install");
   const revision = capture("git", "rev-parse", "--verify", "HEAD");
-  run("just", "prepare", "lua-dependencies", "target/lua-dependencies");
   run("/usr/bin/env", `NEFOR_BUILD_REVISION=${revision}`, "cargo", "build", "--workspace", "--release", "--locked", "--target-dir", "target");
   const stage = stagingDirectory("source-install");
   const plugins = capture("tools/plugin-binaries.sh").split(/\s+/).filter(Boolean);
@@ -72,7 +71,6 @@ function installSource() {
   mkdirSync(`${runtime}/examples`, { recursive: true });
   run("cp", "-R", "lua", "plugins", "mag", `${runtime}/`);
   run("cp", "-R", `${stage}/nefor-agent`, `${runtime}/examples/`);
-  run("cp", "-R", "target/lua-dependencies", `${runtime}/lua-dependencies`);
   installBinaries("target/release", [...plugins, "nefor", "nefor-engine", "nefor-lua-executor"]);
 }
 

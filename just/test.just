@@ -19,12 +19,8 @@ lanes-checker:
 install-routes:
     bash tools/test-install-routes.sh
 
-# Check native dependency relocation offline.
-lua-dylibs:
-    tools/test-lua-dylibs.sh
-
 # Run the bounded deterministic lane.
-default timeout="7200": source-prerequisites _check-lanes tty-isolation lanes-checker lua-dylibs install-routes package-release docs session-inspector prune-worktrees
+default timeout="7200": source-prerequisites _check-lanes tty-isolation lanes-checker install-routes package-release docs session-inspector prune-worktrees
     @echo "=== TEST LANE: default deterministic ==="
     cargo run --quiet -p nefor-cargo-test-harness -- --lane default "{{timeout}}"
 
@@ -36,21 +32,13 @@ docs:
 fast:
     $test_guard bun --no-env-file tools/test-fast.ts
 
-# Check HTTP with an explicit engine and Lua tree.
-pm-http engine tree scratch:
-    uv run --no-project python lua/nefor-pm/tests/transport.py --engine "{{engine}}" --tree "{{tree}}" --repo "{{justfile_directory()}}" --scratch "{{scratch}}"
-
-# Nefor package-manager checkout, locking, local-source, and build behavior.
-pm:
-    cargo test -p nefor-lua-executor --features full-tests --test nefor_pm_test
-
 # Exercise the example agent and bundled tools.
 example:
     bun --no-env-file tools/test-example.ts
 
 # Physical no-IP mock startup and live Git Actions check (Apple Silicon only).
-stock-instruction-git binaries classifier lua_deps:
-    uv run --offline --no-project tests/stock-instruction-git/witness.py '{{binaries}}' '{{classifier}}' '{{lua_deps}}'
+stock-instruction-git binaries classifier:
+    uv run --offline --no-project tests/stock-instruction-git/witness.py '{{binaries}}' '{{classifier}}'
 
 # Exercise headless startup and sessions with mocks.
 headless: _build-headless
@@ -121,7 +109,7 @@ tui-chat: tui
 
 # Run all deterministic targets and operational checks.
 [positional-arguments]
-full timeout="7200": source-prerequisites _check-lanes tty-isolation lanes-checker lua-dylibs install-routes package-release prune-worktrees
+full timeout="7200": source-prerequisites _check-lanes tty-isolation lanes-checker install-routes package-release prune-worktrees
     bun --no-env-file tools/test-full.ts "$@"
 
 # Validate that a built workspace becomes a complete installable distribution.
@@ -163,18 +151,9 @@ compaction: _build-headless
 source-config config:
     NEFOR_SOURCE_CONFIG="{{config}}" "{{just_executable()}}" test mag compaction_bridge source_config
 
-# Bounded prerequisite/discovery/download failure coverage (no public network).
+# Bounded prerequisite discovery and failure coverage.
 source-prerequisites:
     bun test --timeout 20000 ./tools/source-prerequisites.test.ts
-
-# Opt-in actual source install with empty user settings/cache and private destinations.
-source-install revision scratch:
-    tools/accept-source-install.sh "{{revision}}" "{{scratch}}"
-
-# Check native HTTPS in a relocated runtime.
-[positional-arguments]
-runtime-transport engine runtime scratch *args:
-    uv run --no-project python -B tools/runtime-native-transport.py "$@"
 
 # Offline package command, inventory and native closure checks.
 [positional-arguments]

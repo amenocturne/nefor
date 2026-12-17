@@ -128,7 +128,6 @@
             cp -r ${./lua/core}     $out/lua/core
             cp -r ${./lua/libs}     $out/lua/libs
             cp -r ${./lua/nefor}    $out/lua/nefor
-            cp -r ${./lua/nefor-pm} $out/lua/nefor-pm
             ${builtins.concatStringsSep "\n" (
               map (name: ''
                 mkdir -p $out/plugins/${name}

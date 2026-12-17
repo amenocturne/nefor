@@ -38,16 +38,6 @@ class ProducerTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "non-regular"):
                 producer.inventory(root)
 
-    def test_exact_locked_closure(self):
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent.parent / "tmp") as directory:
-            tree = Path(directory)
-            (tree / "dependencies.lock").write_text("# lock\na 1-1 all hash https://fixture/a.rock\n")
-            (tree / "installed-packages.tsv").write_text("a\t1-1\tinstalled\n")
-            producer.verify_packages(tree)
-            (tree / "installed-packages.tsv").write_text("a\t2-1\tinstalled\n")
-            with self.assertRaisesRegex(ValueError, "closure differs"):
-                producer.verify_packages(tree)
-
     def test_arguments_fail_before_commands(self):
         with patch.object(producer.subprocess, "run") as command, patch.object(producer, "run") as query:
             for target, output, revision in [("bad", "/unused", "HEAD"), (producer.TARGET, "", "HEAD")]:
@@ -75,13 +65,12 @@ class ProducerTests(unittest.TestCase):
                             stage = Path(args[1])
                             (stage / "RUNTIME.json").write_text("{}")
                             stage.with_suffix(".tar.gz").write_bytes(b"fixture")
-                    with patch.object(producer, "REPO", repo), patch.object(producer.platform, "system", return_value=host[0]), patch.object(producer.platform, "machine", return_value=host[1]), patch.object(producer, "run", side_effect=["a" * 40, "", "fixture-g" + "a" * 40]), patch.object(producer.subprocess, "run", side_effect=command), patch.dict(producer.os.environ, {"CARGO_TARGET_DIR": str(root / "cache"), "NEFOR_LUA_DEPENDENCIES_ROOT": "/stale"}):
+                    with patch.object(producer, "REPO", repo), patch.object(producer.platform, "system", return_value=host[0]), patch.object(producer.platform, "machine", return_value=host[1]), patch.object(producer, "run", side_effect=["a" * 40, "", "fixture-g" + "a" * 40]), patch.object(producer.subprocess, "run", side_effect=command), patch.dict(producer.os.environ, {"CARGO_TARGET_DIR": str(root / "cache")}):
                         producer.package(target, output, revision)
                     names = [args[0] for args, _ in calls]
-                    self.assertEqual(names[:3], ["git", str(repo / "tools/prepare-lua-dependencies.sh"), "cargo"])
-                    build = calls[2]
+                    self.assertEqual(names[:2], ["git", "cargo"])
+                    build = calls[1]
                     self.assertEqual(build[0], ["cargo", "build", "--workspace", "--release", "--locked", "--target", target])
-                    self.assertEqual(build[1]["env"]["NEFOR_LUA_DEPENDENCIES_ROOT"], str(output / "lua-dependencies"))
                     self.assertEqual(build[1]["env"]["NEFOR_VERSION_OVERRIDE"], "fixture-g" + "a" * 40)
                     self.assertEqual(calls[-1][0][:3], ["git", "worktree", "remove"])
                     self.assertEqual(names.count("codesign"), int(target == producer.TARGET))
@@ -89,7 +78,7 @@ class ProducerTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(dir=repo / "tmp") as directory:
             output = Path(directory) / "output"
-            with patch.object(producer.platform, "system", return_value="Darwin"), patch.object(producer.platform, "machine", return_value="arm64"), patch.object(producer, "run", side_effect=["a" * 40, "", "fixture-g" + "a" * 40]), patch.object(producer.subprocess, "run", side_effect=[None, subprocess.CalledProcessError(1, "prepare"), None]) as command:
+            with patch.object(producer.platform, "system", return_value="Darwin"), patch.object(producer.platform, "machine", return_value="arm64"), patch.object(producer, "run", side_effect=["a" * 40, "", "fixture-g" + "a" * 40]), patch.object(producer.subprocess, "run", side_effect=[None, subprocess.CalledProcessError(1, "cargo"), None]) as command:
                 with self.assertRaises(subprocess.CalledProcessError):
                     producer.package(producer.TARGET, output)
                 self.assertEqual(command.call_args.args[0][:3], ["git", "worktree", "remove"])
@@ -127,25 +116,20 @@ class ProducerTests(unittest.TestCase):
             source = root / "source"
             source.mkdir()
             # A distinct source revision tests the prepared-input override used locally.
-            for name in ("tools", "lua/nefor-pm", "mag", "plugins/example/lua", "examples/nefor-agent/config"):
+            for name in ("tools", "lua", "mag", "plugins/example/lua", "examples/nefor-agent/config"):
                 (source / name).mkdir(parents=True)
             plugins = subprocess.check_output([str(repo / "tools/plugin-binaries.sh")], text=True).splitlines()
             script = source / "tools/plugin-binaries.sh"
             script.write_text("#!/bin/sh\nprintf '%s\\n' " + " ".join(plugins) + "\n")
             script.chmod(0o755)
-            for name in ("LICENSE", "README.md", "lua/nefor-pm/init.lua", "examples/nefor-agent/init.lua"):
+            for name in ("LICENSE", "README.md", "lua/init.lua", "examples/nefor-agent/init.lua"):
                 (source / name).write_text("fixture\n")
             (source / "examples/nefor-agent/config/packages.lua").write_text(
                 'local nefor_commit = nil -- installed nefor commit\n')
-            (source / "lua/nefor-pm/dependencies.lock").write_text("a 1-1 all hash https://fixture/a.rock\n")
             subprocess.run(["git", "init", "-q", str(source)], check=True)
             subprocess.run(["git", "-C", str(source), "add", "."], check=True)
             subprocess.run(["git", "-C", str(source), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture"], check=True)
             pin = producer.run("git", "rev-parse", "HEAD", cwd=source)
-            dependencies = root / "dependencies"
-            dependencies.mkdir()
-            (dependencies / "dependencies.lock").write_text("a 1-1 all hash https://fixture/a.rock\n")
-            (dependencies / "installed-packages.tsv").write_text("a\t1-1\tinstalled\n")
             binaries = root / "binaries"
             binaries.mkdir()
             native_target = next(target for target, host in producer.PLATFORMS.items()
@@ -158,20 +142,13 @@ class ProducerTests(unittest.TestCase):
                 if native_target == producer.TARGET:
                     subprocess.run(["codesign", "--force", "--sign", "-", str(binary)], check=True)
             stage = root / f"nefor-{native_target}"
-            env = dict(os.environ, NEFOR_RELEASE_SOURCE_ROOT=str(source),
-                       NEFOR_LUA_DEPENDENCIES_ROOT=str(dependencies))
+            env = dict(os.environ, NEFOR_RELEASE_SOURCE_ROOT=str(source))
             subprocess.run([str(repo / "tools/bundle-release.sh"), str(binaries), str(stage)], env=env, check=True)
             archive_script = repo / "tools/archive-release.sh"
             wrong = root / "nefor-WORK"
             wrong.mkdir()
             self.assertNotEqual(subprocess.run([str(archive_script), str(wrong)], capture_output=True).returncode, 0)
             with patch.dict(os.environ, env):
-                lock = stage / "share/nefor/runtime/lua-dependencies/dependencies.lock"
-                original = lock.read_bytes()
-                lock.write_bytes(original + b"# wrong source lock\n")
-                with self.assertRaisesRegex(ValueError, "source dependency lock"):
-                    producer.finalize(stage)
-                lock.write_bytes(original)
                 manifest = stage / "share/nefor/plugins.manifest"
                 original_manifest = manifest.read_bytes()
                 manifest.write_text("stale-plugin\n")
@@ -230,7 +207,7 @@ class ProducerTests(unittest.TestCase):
         for target in producer.PLATFORMS:
             self.assertIn("target: " + target, workflow)
         self.assertIn('just build package "${{ matrix.target }}" "$PWD/release-output" "$GITHUB_SHA"', workflow)
-        for obsolete in ("tools/bundle-release.sh", "tools/archive-release.sh", "cargo build --release", "tools/prepare-lua-dependencies.sh"):
+        for obsolete in ("tools/bundle-release.sh", "tools/archive-release.sh", "cargo build --release"):
             self.assertNotIn(obsolete, workflow)
 
     def test_elf_header_rejects_stale_target(self):

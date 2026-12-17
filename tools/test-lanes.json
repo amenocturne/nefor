@@ -25,7 +25,6 @@
     { "recipe": "test::prune-worktrees", "lane": "default", "entrypoint": "tools/prune-worktrees.test.ts" },
     { "recipe": "test::install-routes", "lane": "default", "entrypoint": "tools/test-install-routes.sh" },
     { "recipe": "test::package-release", "lane": "default", "entrypoint": "tools/test-package-release.sh" },
-    { "recipe": "test::lua-dylibs", "lane": "default", "entrypoint": "tools/test-lua-dylibs.sh" },
     { "recipe": "test::docs", "lane": "default", "entrypoint": "tools/check-markdown-links.ts" },
     { "recipe": "test::session-inspector", "lane": "default", "entrypoint": "tools/session-inspector/server.test.ts" },
     { "recipe": "test::release-bundle", "lane": "full", "entrypoint": "tools/test-release-bundle.sh" },

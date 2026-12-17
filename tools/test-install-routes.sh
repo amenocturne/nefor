@@ -32,9 +32,6 @@ stub() {
 stub tools/preflight-source-install.sh <<'STUB'
 exit 0
 STUB
-stub tools/prepare-lua-dependencies.sh <<'STUB'
-mkdir -p "$3"
-STUB
 stub tools/plugin-binaries.sh <<'STUB'
 echo mock-plugin
 STUB

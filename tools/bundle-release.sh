@@ -26,12 +26,6 @@ for name in $private_bins; do
   fi
 done
 
-lua_dependencies=${NEFOR_LUA_DEPENDENCIES_ROOT:-"$target_bin/../lua-dependencies"}
-if [ ! -f "$lua_dependencies/dependencies.lock" ]; then
-  echo "missing prepared Lua dependencies: $lua_dependencies; run just prepare lua-dependencies" >&2
-  exit 1
-fi
-
 plugin_dir="$dist_dir/share/nefor/plugins"
 manifest="$dist_dir/share/nefor/plugins.manifest"
 runtime_root="$dist_dir/share/nefor/runtime"
@@ -58,7 +52,6 @@ fi
 
 
 cp -R "$source_root/lua/." "$runtime_root/lua/"
-cp -R "$lua_dependencies" "$runtime_root/lua-dependencies"
 cp -R "$source_root/mag/." "$runtime_root/mag/"
 for plugin_lua in "$source_root"/plugins/*/lua; do
   [ -d "$plugin_lua" ] || continue

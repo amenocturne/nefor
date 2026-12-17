@@ -47,7 +47,7 @@
 -- actor spec with `classify_command` and `classify_argv` on it. All three
 -- are required:
 --   * `classifier` — the classifier executable, normally resolved by
---     `nefor-pm.bin`.
+--     the package that ships it.
 --   * `classifier_args` — `{ [policy] = { flags } }`, the classifier flags
 --     for every approval policy. A flag such as the classifier's opt-in
 --     model flag is simply listed for the policies that should use it.

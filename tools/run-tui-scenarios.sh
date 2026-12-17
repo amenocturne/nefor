@@ -26,7 +26,6 @@ scenarios=(
   tests/tui/example-help-commands.json
   tests/tui/example-mock-process.json
 )
-export NEFOR_LUA_DEPENDENCIES_ROOT="${NEFOR_LUA_DEPENDENCIES_ROOT:-$repo/target/lua-dependencies}"
 bun tools/stage-tui-local-package.ts "$repo" "$suite_dir" "${NEFOR_TEST_DA_BINARY:-}"
 config_dir="$suite_dir/config"
 unset NEFOR_TEST_EXAMPLE_FIXTURE

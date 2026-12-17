@@ -12,13 +12,10 @@ This Lua configuration runs a terminal chat, a headless server or a single headl
 From the checkout or worktree you want to run:
 
 ```sh
-just prepare lua-dependencies
 just run-example
 ```
 
-Prepare the Lua dependencies once per checkout, and again when
-[`dependencies.lock`](../../lua/nefor-pm/dependencies.lock) changes. Each launch
-incrementally builds the engine and plugins. Lua and MAG edits are picked up on
+Each launch incrementally builds the engine and plugins. Lua and MAG edits are picked up on
 next startup without recompiling Rust.
 
 The launcher defaults to `~/.local/share/nefor-example`, with `sessions/` and

@@ -45,17 +45,6 @@ def inventory(root):
     return "".join(files)
 
 
-def locked_packages(lock):
-    rows = [line.split() for line in lock.read_text().splitlines() if line and not line.startswith("#")]
-    return sorted((row[0], row[1]) for row in rows)
-
-
-def verify_packages(tree):
-    installed = sorted(tuple(line.split()[:2]) for line in (tree / "installed-packages.tsv").read_text().splitlines() if line)
-    if installed != locked_packages(tree / "dependencies.lock"):
-        raise ValueError("installed Lua closure differs from dependencies.lock")
-
-
 def native_files(root):
     for path in sorted(root.rglob("*")):
         if path.is_file() and "Mach-O" in run("file", "-b", str(path)):
@@ -112,10 +101,6 @@ def finalize(stage):
     producer_commit = run("git", "rev-parse", "HEAD", cwd=repo)
     if any(not re.fullmatch("[a-f0-9]{40}", pin) for pin in (runtime_commit, producer_commit)):
         raise ValueError("release revisions must be full commit IDs")
-    tree = stage / "share/nefor/runtime/lua-dependencies"
-    verify_packages(tree)
-    if sha(tree / "dependencies.lock") != sha(source / "lua/nefor-pm/dependencies.lock"):
-        raise ValueError("source dependency lock differs")
     plugins = (stage / "share/nefor/plugins.manifest").read_text().splitlines()
     if plugins != run(str(source / "tools/plugin-binaries.sh")).splitlines():
         raise ValueError("source plugin manifest differs")
@@ -136,8 +121,6 @@ def finalize(stage):
         "target": target,
         "os": platforms[target][0],
         "arch": platforms[target][1],
-        "lua_abi": "5.4",
-        "dependencies_lock_sha256": sha(tree / "dependencies.lock"),
         "plugins": plugins,
         "engine_version": run(str(stage.resolve() / "bin/nefor"), "--version"),
     }
@@ -221,8 +204,7 @@ def package(target, output, revision="HEAD"):
         if shutil.which(tool) is None:
             raise ValueError(f"packaging requires installed {tool}")
     output.mkdir(parents=True)
-    env = dict(os.environ, CARGO_TARGET_DIR=str(cache),
-               NEFOR_LUA_DEPENDENCIES_ROOT=str(output / "lua-dependencies"))
+    env = dict(os.environ, CARGO_TARGET_DIR=str(cache))
     # Producer tools remain authoritative; all payload/build inputs come from pin.
     with tempfile.TemporaryDirectory(prefix="package-source-", dir=output) as temporary:
         source = Path(temporary) / "source"
@@ -233,10 +215,6 @@ def package(target, output, revision="HEAD"):
             env["NEFOR_RELEASE_SOURCE_ROOT"] = str(source)
             env["NEFOR_VERSION_OVERRIDE"] = source_version(source, pin)
             env["NEFOR_BUILD_REVISION"] = pin
-            subprocess.run([str(repo / "tools/prepare-lua-dependencies.sh"),
-                            str(source / "lua/nefor-pm/nefor-pm-dev-1.rockspec"),
-                            str(source / "lua/nefor-pm/dependencies.lock"),
-                            env["NEFOR_LUA_DEPENDENCIES_ROOT"]], cwd=source, env=env, check=True)
             subprocess.run(["cargo", "build", "--workspace", "--release", "--locked", "--target", target],
                            cwd=source, env=env, check=True)
             binaries = cache / target / "release"

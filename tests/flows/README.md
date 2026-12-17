@@ -114,8 +114,7 @@ has been observed.
 
 The automated pack supplies its own roots, so use the unmodified
 `just run-example` launcher from the checkout for these three checks.
-Prepare `target/lua-dependencies` first with
-`just prepare lua-dependencies`. Also prepare the pinned
+Prepare the pinned
 classifier in the disposable HOME with the stock launcher's
 `--prepare-packages`; that prerequisite may download the classifier and
 is not part of the offline turn check. If the package is already prepared

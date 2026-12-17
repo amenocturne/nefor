@@ -22,7 +22,6 @@ const expected = capture("git", "rev-parse", "--verify", `${commit}^{commit}`);
 if (actual !== expected) fail(`refusing runtime build: checkout HEAD ${actual} != expected ${expected}`);
 
 run("just", "check", "source-install");
-run("just", "prepare", "lua-dependencies", `${target}/lua-dependencies`);
 run("cargo", "build", "--workspace", "--release", "--locked", "--target-dir", target);
 mkdirSync(engine, { recursive: true });
 mkdirSync(plugins, { recursive: true });

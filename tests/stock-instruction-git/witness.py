@@ -13,7 +13,7 @@ from pathlib import Path
 
 
 assert (platform.system(), platform.machine()) == ('Darwin', 'arm64')
-bins, classifier, lua_deps = map(lambda path: Path(path).resolve(), sys.argv[1:])
+bins, classifier = map(lambda path: Path(path).resolve(), sys.argv[1:])
 root = Path(__file__).resolve().parents[2]
 fixture = Path(__file__).resolve().parent
 area = Path(tempfile.mkdtemp(prefix='nefor-stock-git-', dir='/private/tmp')).resolve()
@@ -69,7 +69,7 @@ home.mkdir()
 env = dict(HOME=str(home), PATH='/usr/bin:/bin', TMPDIR=str(area), LANG='C',
            LC_ALL='C', GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null',
            NEFOR_DEFAULT_PROVIDER='mock-plugin', NEFOR_DEFAULT_MODEL='mock-model',
-           NEFOR_LUA_DEPENDENCIES_ROOT=str(lua_deps), FIXTURE_EXAMPLE=str(example))
+           FIXTURE_EXAMPLE=str(example))
 
 
 def git(*args):
