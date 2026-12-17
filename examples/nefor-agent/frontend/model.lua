@@ -10,8 +10,8 @@ local function now_ms()
 end
 
 local function with_bindings(api, fn, ...)
-  -- Some shared chat handlers still resolve tui at call time. No call
-  -- yields, and the previous binding is restored even if the reducer fails.
+  -- The chat modules resolve the global tui at call time. No call yields,
+  -- and the previous binding is restored even if the reducer fails.
   local previous = rawget(_G, "tui")
   rawset(_G, "tui", api)
   local ok, a, b = pcall(fn, ...)
