@@ -10,7 +10,11 @@ fn script(path: &Path, body: &str) {
 fn staged(root: &Path) -> Command {
     let bin = root.join("bin");
     fs::create_dir_all(&bin).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_nefor"), bin.join("nefor")).unwrap();
+    // A hard link shares the built binary's inode and its code signature; a
+    // byte copy is a fresh file macOS can SIGKILL on first exec under load.
+    if !bin.join("nefor").exists() {
+        fs::hard_link(env!("CARGO_BIN_EXE_nefor"), bin.join("nefor")).unwrap();
+    }
     script(
         &bin.join("nefor-engine"),
         &format!("touch '{}'; exit 1", root.join("started").display()),
