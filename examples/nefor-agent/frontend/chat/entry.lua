@@ -1,5 +1,3 @@
-local log = require("frontend.chat.log")
-
 local M = {}
 
 local version = 0
@@ -30,7 +28,6 @@ end
 function M.user(text, submission_id)
   local v = next_v()
   local local_id = next_local_id()
-  log.log("entry", "create kind=text role=user v=%d", v)
   return {
     role = "user", kind = "text", text = text,
     local_id = local_id, submission_ids = { submission_id or local_id }, v = v,
@@ -39,13 +36,11 @@ end
 
 function M.system(text)
   local v = next_v()
-  log.log("entry", "create kind=text role=system v=%d", v)
   return { role = "system", kind = "text", text = text, v = v }
 end
 
 function M.error(title, message, retryable)
   local v = next_v()
-  log.log("entry", "create kind=error title=%s v=%d", title or "?", v)
   return {
     role = "system",
     kind = "error",
@@ -58,13 +53,11 @@ end
 
 function M.assistant_stream()
   local v = next_v()
-  log.log("entry", "create kind=stream role=assistant v=%d", v)
   return { role = "assistant", kind = "stream", text = "", streaming = true, v = v }
 end
 
 function M.tool_call(id, name, input, input_table, display, raw_input, turn_id, raw_number)
   local v = next_v()
-  log.log("entry", "create kind=tool_call name=%s v=%d", name or "?", v)
   return {
     role = "tool", kind = "tool_call",
     id = id, exchange_id = id, turn_id = turn_id,
@@ -78,7 +71,6 @@ end
 function M.graph_result(run_id, status, nodes, err, duration_ms, run_name,
     invocation_label, invocation_kind)
   local v = next_v()
-  log.log("entry", "create kind=graph_result run_id=%s v=%d", run_id or "?", v)
   return {
     role = "graph", kind = "graph_result",
     run_id = run_id, status = status, nodes = nodes,
@@ -91,7 +83,6 @@ end
 
 function M.agents_md(path, dir, text, notice_id)
   local v = next_v()
-  log.log("entry", "create kind=agents_md path=%s v=%d", path or "?", v)
   return {
     kind = "agents_md", role = "system",
     path = path, dir = dir, text = text, notice_id = notice_id,
@@ -102,7 +93,6 @@ end
 function M.compaction(opts)
   opts = opts or {}
   local v = next_v()
-  log.log("entry", "create kind=compaction request_id=%s v=%d", opts.request_id or "?", v)
   return {
     kind = "compaction", role = "system",
     submission_id = opts.submission_id,
@@ -125,35 +115,30 @@ end
 function M.append_text(entry, delta)
   local new = copy(entry)
   new.text = (entry.text or "") .. delta
-  log.log("entry", "mutate fn=append_text old_v=%d new_v=%d", entry.v, new.v)
   return new
 end
 
 function M.set_text(entry, text)
   local new = copy(entry)
   new.text = text
-  log.log("entry", "mutate fn=set_text old_v=%d new_v=%d", entry.v, new.v)
   return new
 end
 
 function M.set_streaming(entry, streaming)
   local new = copy(entry)
   new.streaming = streaming
-  log.log("entry", "mutate fn=set_streaming old_v=%d new_v=%d", entry.v, new.v)
   return new
 end
 
 function M.set_model(entry, model)
   local new = copy(entry)
   new.model = model
-  log.log("entry", "mutate fn=set_model old_v=%d new_v=%d", entry.v, new.v)
   return new
 end
 
 function M.set_duration(entry, ms)
   local new = copy(entry)
   new.duration_ms = ms
-  log.log("entry", "mutate fn=set_duration old_v=%d new_v=%d", entry.v, new.v)
   return new
 end
 
@@ -188,7 +173,6 @@ function M.set_output(entry, output, err_flag, completion_delivery)
   new.output = output
   new.error = err_flag
   new.completion_delivery = completion_delivery
-  log.log("entry", "mutate fn=set_output old_v=%d new_v=%d", entry.v, new.v)
   return new
 end
 
@@ -200,14 +184,12 @@ function M.set_tool_call(entry, name, input, input_table, display, raw_input, tu
   new.display = display
   new.raw_input = raw_input
   if turn_id ~= nil then new.turn_id = turn_id end
-  log.log("entry", "mutate fn=set_tool_call old_v=%d new_v=%d", entry.v, new.v)
   return new
 end
 
 function M.set_status(entry, status)
   local new = copy(entry)
   new.status = status
-  log.log("entry", "mutate fn=set_status old_v=%d new_v=%d", entry.v, new.v)
   return new
 end
 
@@ -226,7 +208,6 @@ function M.append_reasoning(entry, delta)
     streaming = true,
     duration_ms = prev.duration_ms,
   }
-  log.log("entry", "mutate fn=append_reasoning old_v=%d new_v=%d", entry.v, new.v)
   return new
 end
 
@@ -238,7 +219,6 @@ function M.finalize_reasoning(entry, duration_ms)
     streaming = false,
     duration_ms = duration_ms or prev.duration_ms,
   }
-  log.log("entry", "mutate fn=finalize_reasoning old_v=%d new_v=%d", entry.v, new.v)
   return new
 end
 
@@ -250,7 +230,6 @@ function M.finalize(entry, opts)
     if opts.duration_ms ~= nil then new.duration_ms = opts.duration_ms end
     if opts.text ~= nil then new.text = opts.text end
   end
-  log.log("entry", "mutate fn=finalize old_v=%d new_v=%d", entry.v, new.v)
   return new
 end
 

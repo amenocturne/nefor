@@ -1,5 +1,4 @@
 local Entry   = require("frontend.chat.entry")
-local log     = require("frontend.chat.log")
 local common  = require("frontend.chat.common")
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL  = common.NIL_SENTINEL
@@ -52,8 +51,6 @@ end
 
 function M.push_entry(state, entry)
   local new_entries = append_entry(state.entries, entry)
-  log.log("transcript", "push role=%s kind=%s v=%d count=%d",
-    entry.role or "?", entry.kind or "?", entry.v or 0, #new_entries)
   return shallow_merge(state, { entries = new_entries })
 end
 
@@ -107,8 +104,6 @@ function M.append_assistant_delta(state, delta, message_id, turn_id)
     local e = state.entries[idx]
     local new_entry = Entry.append_text(e, delta)
     local new_entries = replace_entry(state.entries, idx, new_entry)
-    log.log("transcript", "delta in_flight=%d len=%d new_v=%d",
-      idx, #delta, new_entry.v)
     return shallow_merge(state, {
       entries = new_entries,
       in_flight = live_entry_index(new_entries) or NIL_SENTINEL,
@@ -118,8 +113,6 @@ function M.append_assistant_delta(state, delta, message_id, turn_id)
   local new_entry = Entry.bind_canonical(Entry.assistant_stream(), message_id, turn_id)
   new_entry = Entry.append_text(new_entry, delta)
   local new_entries = append_entry(state.entries, new_entry)
-  log.log("transcript", "delta new_stream v=%d count=%d",
-    new_entry.v, #new_entries)
   return shallow_merge(state, {
     entries   = new_entries,
     in_flight = #new_entries,
@@ -133,8 +126,6 @@ function M.append_reasoning_delta(state, delta, message_id, turn_id)
     local new_entry = Entry.bind_canonical(Entry.assistant_stream(), message_id, turn_id)
     new_entry = Entry.append_reasoning(new_entry, delta)
     local new_entries = append_entry(state.entries, new_entry)
-    log.log("transcript", "reasoning_delta new_stream v=%d count=%d",
-      new_entry.v, #new_entries)
     return shallow_merge(state, {
       entries = new_entries, in_flight = #new_entries,
       pending = false,
@@ -143,8 +134,6 @@ function M.append_reasoning_delta(state, delta, message_id, turn_id)
   local e = state.entries[idx]
   local new_entry = Entry.append_reasoning(e, delta)
   local new_entries = replace_entry(state.entries, idx, new_entry)
-  log.log("transcript", "reasoning_delta in_flight=%d new_v=%d",
-    idx, new_entry.v)
   return shallow_merge(state, {
     entries = new_entries,
     in_flight = live_entry_index(new_entries) or NIL_SENTINEL,
@@ -166,8 +155,6 @@ function M.finalize_assistant(state, final_text, model, duration_ms, message_id,
         text = final_text, model = model, duration_ms = duration_ms,
       })
       local new_entries = append_entry(state.entries, new_entry)
-      log.log("transcript", "finalize_assistant no_inflight new_v=%d count=%d",
-        new_entry.v, #new_entries)
       return shallow_merge(state, {
         entries              = new_entries,
         pending              = false,
@@ -192,8 +179,6 @@ function M.finalize_assistant(state, final_text, model, duration_ms, message_id,
     if message_id ~= nil then e = Entry.bind_canonical(e, message_id, turn_id) end
     local new_entry = Entry.finalize(e, opts)
     local new_entries = replace_entry(state.entries, idx, new_entry)
-    log.log("transcript", "finalize_assistant in_flight=%d new_v=%d",
-      idx, new_entry.v)
     return shallow_merge(state, {
       entries              = new_entries,
       in_flight            = live_entry_index(new_entries) or NIL_SENTINEL,
@@ -273,7 +258,6 @@ function M.discard_message(state, message_id)
   else
     in_flight = in_flight - removed_before_in_flight
   end
-  log.log("transcript", "discard_message id=%s count=%d", message_id, #entries)
   return shallow_merge(state, { entries = entries, in_flight = in_flight })
 end
 
@@ -298,8 +282,6 @@ function M.attach_tool_end(state, id, output, error_flag, completion_delivery)
     if e.kind == "tool_call" and e.id == id then
       local new_entry = Entry.set_output(e, output or "", error_flag, completion_delivery)
       local new_entries = replace_entry(state.entries, i, new_entry)
-      log.log("transcript", "attach_tool_end id=%s idx=%d new_v=%d",
-        id or "?", i, new_entry.v)
       return shallow_merge(state, { entries = new_entries })
     end
   end

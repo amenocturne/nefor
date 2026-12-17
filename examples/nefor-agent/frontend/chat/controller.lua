@@ -26,7 +26,6 @@ local popups       = require("frontend.chat.popups")
 local usage_view   = require("frontend.chat.usage_view")
 local context_usage = require("nefor.context_usage")
 local Entry        = require("frontend.chat.entry")
-local log          = require("frontend.chat.log")
 local tool_display = require("nefor.tool_display")
 local workflow_controls = require("frontend.chat.workflow_controls")
 local exit_controls = require("frontend.chat.exit_controls")
@@ -2294,7 +2293,6 @@ local function reduce(msg, state, handlers)
   if user_action and kind ~= "key.ctrl_c" then
     state = exit_controls.reset(state)
   end
-  log.log("update", "dispatch kind=%s", kind)
   local handler = handlers[kind]
   local next_state, effects
   if handler then
