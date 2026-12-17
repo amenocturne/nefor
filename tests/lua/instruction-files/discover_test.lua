@@ -269,7 +269,7 @@ do
   write_file(root .. "/line\nbreak/AGENTS.md")
   write_file(root .. "/a 'quoted' name/CLAUDE.md")
   write_file(root .. "/blocked/AGENTS.md")
-  assert(os.execute("chmod 400 " .. quote(root .. "/blocked")))
+  assert(os.execute("chmod 000 " .. quote(root .. "/blocked")))
   assert(os.execute("mkfifo " .. quote(root .. "/CLAUDE.md")))
   link("a", root .. "/dir-link")
   link("../a/b/c/AGENTS.md", root .. "/file-link/AGENTS.md")
