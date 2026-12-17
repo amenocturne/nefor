@@ -347,8 +347,11 @@ function M.receiver(publish, actor)
         sequence = sequence + 1
         local prefix = actor.name .. ":" .. body.run_id .. ":" .. sequence
         local attempt_prefix = prefix
+        -- Provider request ids key recorded facts, and a resumed process restarts
+        -- both the run scope and this sequence, so the run id keeps them unique.
+        -- The scope stays in front because consumers match it as a prefix.
         if actor.kind == "mag.model_turn" then
-          attempt_prefix = body.context.scope .. "/" .. actor.name .. ":" .. sequence
+          attempt_prefix = body.context.scope .. "/" .. prefix
         end
         node = { id = prefix, prefix = attempt_prefix, visits = 0, run_id = body.run_id, node_id = body.node_id,
           attempt = 0, queue = {}, seen = {}, publish = publish, compaction = actor.compaction }

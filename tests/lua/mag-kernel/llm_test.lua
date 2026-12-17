@@ -1528,4 +1528,75 @@ local same_turn_checkpoint = generation_selection_with_compaction(95, true)
 for _, diagnostic in ipairs({ notice_error, compact_error, same_turn_notice, same_turn_checkpoint }) do
   assert(diagnostic:find("model must be a non-empty string", 1, true), diagnostic)
 end
+-- A resumed process restarts run numbering, so the same scope and sequence meet
+-- an already stored conversation; only the run id tells the two apart.
+local function usage_of_resumed_request()
+  local json = nefor.json
+  local cid = "session/conversation"
+  local service = require("libs.conversation-manager.service").new()
+  local commands, replies, requests, recorded, done, prepared = {}, {}, {}, {}, {}, {}
+  local runtime = require("libs.conversation-manager.runtime").build({ service = service,
+    emit = function(payload) replies[#replies + 1] = json.decode(payload).body end,
+    check_frame = function() return true end, now = function() return "test" end })
+  local function manager(body)
+    runtime.receive_msg({ origin = "step", payload = json.encode({ type = "event", from = "mag-stock-turn", ts = "test", body = body }) })
+  end
+  manager({ kind = "conversation.fact.append", fact = { event_id = "created", conversation_id = cid, kind = "created" } })
+  local receive
+  local function pump()
+    while #commands > 0 or #replies > 0 do
+      while #commands > 0 do
+        local body = table.remove(commands, 1)
+        if body.kind == "graph.node.done" then done[body.firing_id] = body.output.value
+        elseif body.kind == "conversation.compaction.prepare.request" then
+          prepared[#prepared + 1] = body.request_id
+          replies[#replies + 1] = { kind = "conversation.compaction.prepared", request_id = body.request_id,
+            provider = body.provider, outcome = { kind = "Ready", regular_window = 100, capability = { kind = "supported" } } }
+        else
+          if body.kind == "conversation.provider.invoke.request" then requests[#requests + 1] = body end
+          manager(body)
+        end
+      end
+      while #replies > 0 do
+        local body = table.remove(replies, 1)
+        if body.kind == "conversation.fact.recorded" then recorded[#recorded + 1] = body.event end
+        assert(not body.kind:find("rejected", 1, true), json.encode(body))
+        receive(body)
+      end
+    end
+  end
+  local params = { provider = "p", model = "m", conversation_id = cid, tools = {}, root_conversation = true,
+    live_report = false, model_profile = { present = false, value = "" },
+    reasoning_effort = { present = false, value = "" }, tool_approval_policy = { constructor = "Default" },
+    compaction_policy = { constructor = "Disabled", value = json.decode("null") } }
+  local function process(run_id, firing)
+    receive = stock(function(node, deps)
+      return node.new(function(body) commands[#commands + 1] = json.decode(json.encode(body)) end, deps)
+    end, { catalog = {} })
+    receive(json.decode(json.encode({ kind = "mag.model_turn", run_id = run_id, node_id = "model", firing_id = firing,
+      params = params, context = { scope = "r1", session_id = "session", conversation_id = cid },
+      input = { constructor = "Begin", value = { turn_id = "turn-" .. firing, occurrence = 1,
+        selection = { provider = "p", model = "m", reasoning_effort = { present = false, value = "" }, provider_options = {} },
+        messages = {{ content = firing, submission_ids = json.mark_array({}), delivery_id = { present = false, value = "" },
+          input_cause = { present = false, value = "" }, authored_prompt = { present = true, value = firing } }} } } })))
+    pump()
+    local request = requests[#requests]
+    manager({ kind = "conversation.provider.event.reported", event = "completed", provider = "p", request_id = request.request_id,
+      conversation_id = cid, result = { text = "answer" },
+      latest_response_usage = { kind = "completed_response", total_tokens = 10 * #requests } })
+    pump()
+    assert_eq(done[firing].constructor, "Finished", json.encode(done[firing]))
+    return request
+  end
+  local first, second = process("run-before-restart", "a"), process("run-after-restart", "b")
+  assert(first.request_id ~= second.request_id, "a resumed process must not reuse an earlier provider request id")
+  local usage = {}
+  for _, event in ipairs(recorded) do
+    if event.kind == "response_usage_recorded" then usage[event.request_id] = true end
+  end
+  assert(usage[first.request_id] and usage[second.request_id], "both processes' usage facts are recorded")
+  assert(#prepared == 2 and prepared[1] ~= prepared[2], "compaction request ids also differ across processes")
+end
+usage_of_resumed_request()
+
 print("mag-kernel llm_test: all assertions passed")

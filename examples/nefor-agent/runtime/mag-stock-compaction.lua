@@ -85,7 +85,8 @@ function M.new(publish, _deps)
   local pending, active, serial = {}, {}, 0
   local function ask(round, command, done)
     serial = serial + 1
-    local id = round.id .. ":compaction:" .. serial
+    -- The serial restarts with each process while the conversation persists.
+    local id = round.id .. ":" .. round.run_id .. ":compaction:" .. serial
     if notice_operations[command.kind] then command.command_id = id else command.request_id = id end
     round.wait = id
     pending[id] = { round = round, command = command, done = done }
@@ -120,7 +121,7 @@ function M.new(publish, _deps)
   local function before(node, turn, invoke, fail)
     if type(turn.watermark) ~= "number" then return fail("missing input watermark") end
     local selection = turn.selection
-    local round = { id = node.id, turn_id = turn.turn_id, turn = turn, policy = turn.compaction_policy,
+    local round = { id = node.id, run_id = node.run_id, turn_id = turn.turn_id, turn = turn, policy = turn.compaction_policy,
       provider = selection.provider, model = selection.model, options = selection.provider_options }
     active[node.id] = round
     round.fail = function(err)
