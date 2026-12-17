@@ -9,7 +9,6 @@ M.util = require("libs.tui.util")
 M.widget = {
   prompt    = require("libs.tui.widget.prompt"),
   chat      = require("libs.tui.widget.chat"),
-  text_pane = require("libs.tui.widget.text_pane"),
   popup     = require("libs.tui.widget.popup"),
   picker    = require("libs.tui.widget.picker"),
   toast     = require("libs.tui.widget.toast"),

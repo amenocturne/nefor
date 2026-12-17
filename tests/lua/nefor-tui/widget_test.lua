@@ -468,46 +468,6 @@ do
   assert_eq(scroll_calls[1].key, "transcript", "uses widget key")
 end
 
--- text_pane
-local text_pane = require("libs.tui.widget.text_pane")
-
-do
-  local tree = text_pane.view({ content = "hello" })
-  assert_eq(tree.__kind, "scrollable", "text_pane scrollable by default")
-  local text = find_child(tree, "text")
-  assert_eq(text.content, "hello", "string content wrapped in tui.text")
-end
-
-do
-  local tree = text_pane.view({
-    content = tui.column { children = { tui.text { content = "x" } } },
-  })
-  local col = find_child(tree, "column")
-  assert_true(col ~= nil, "column passed through")
-end
-
-do
-  local calls = 0
-  local tree = text_pane.view({
-    content = function() calls = calls + 1; return "computed" end,
-  })
-  assert_eq(calls, 1, "content fn called on view()")
-  local text = find_child(tree, "text")
-  assert_eq(text.content, "computed", "fn result wrapped")
-end
-
-do
-  local tree = text_pane.view({ content = "static", scrollable = false })
-  assert_eq(tree.__kind, "text", "non-scrollable returns leaf")
-end
-
-do
-  reset_scroll_calls()
-  text_pane.handle({ key = "info-pane" }, { kind = "key.pagedown" })
-  assert_eq(scroll_calls[1].key, "info-pane", "routed to widget's key")
-  assert_eq(scroll_calls[1].delta, 10, "pagedown delta = 10")
-end
-
 -- util input validation
 local util = require("libs.tui.util")
 
