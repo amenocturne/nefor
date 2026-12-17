@@ -56,7 +56,7 @@ This guide describes the chat interface shipped in `examples/nefor-agent/`. It i
 
 The main pane is a Markdown transcript above a multiline prompt. The status line reports the active provider/model, reasoning effort, permission mode, context use, configured provider quota/cost values, and runtime state. `/usage` opens the configured provider-owned account values. Those values are separate from the context bar: quota and cost describe provider accounts or the current session, while context use describes the active model request. `Ctrl+B` opens a sidebar for live MAG workflows; `Tab` moves focus between the prompt and that sidebar. The sidebar reconstructs the logical node paths carried by compiled MAG artifacts, so compound stages expand recursively without deriving hierarchy from dotted runtime actor ids.
 
-Send with `Enter`; insert a newline with `Shift+Enter`. While a turn is running, another submission is kept as one queued message. Repeated submissions coalesce into that queued entry rather than becoming separate pending turns. See [commands and keys](../../examples/nefor-agent/frontend/chat/slash.lua) for steering and interruption.
+Send with `Enter`; insert a newline with `Shift+Enter`. While a turn is running, another submission is kept as one queued message. Repeated submissions coalesce into that queued entry rather than becoming separate pending turns. See the [key bindings](../../examples/nefor-agent/frontend/chat/controller.lua) (`/help` shows them) for steering and interruption.
 
 The transcript deliberately favors semantic summaries:
 
@@ -85,7 +85,7 @@ The example agent begins in `safe` unless this invocation explicitly selects ano
 
 ### More
 
-- [Commands and keys](../../examples/nefor-agent/frontend/chat/slash.lua) — complete example agent command and key reference
+- [Commands](../../examples/nefor-agent/frontend/chat/slash.lua) and [keys](../../examples/nefor-agent/frontend/chat/controller.lua) — the example agent's slash commands and key bindings, which `/help` lists
 - [Sessions and context](../../examples/nefor-agent/docs/sessions.md) — persistence, replay, resume, and compaction
 - [Workflows and tools](../../examples/nefor-agent/docs/workflows.md) — sidebar, termination, paths, images, receipts, and links
 - [Permissions](../../examples/nefor-agent/docs/permissions.md) — safe/auto/yolo and all approval paths

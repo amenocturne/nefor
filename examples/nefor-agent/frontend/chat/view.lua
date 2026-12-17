@@ -13,6 +13,7 @@ local entries_mod = require("frontend.chat.entries")
 local queued_input = require("frontend.chat.queued_input")
 local run_panel   = require("frontend.chat.run_panel")
 local popups      = require("frontend.chat.popups")
+local controller  = require("frontend.chat.controller")
 
 local STYLE   = common.STYLE
 local compact = common.compact
@@ -242,7 +243,7 @@ local function render(state, statusline, slash)
   return tui.stack {
     children = compact {
       main_row,
-      popups.help(state, slash.help),
+      popups.help(state, controller.key_help, slash.help),
       popups.message(state),
       popups.model_picker(state),
       popups.rewind_picker(state),

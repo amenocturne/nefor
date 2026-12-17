@@ -19,26 +19,7 @@ local compact       = common.compact
 
 local M = {}
 
-local HELP_BODY = [[Keys:
-  Enter        send message
-  Shift+Enter  insert newline
-  Esc          steer queued message after current LLM exchange
-  Esc Esc      rewind when idle; stop lead and restore queued text when active
-  Esc Esc Esc  stop the active lead turn and all running workflows
-  Ctrl+B       toggle sidebar
-  Tab          focus sidebar ↔ prompt
-  (sidebar)    ↑/↓ move · Space view · Enter fold · x/X terminate one/all · Esc back
-  Ctrl+O       expand/collapse tool calls + reasoning
-  Ctrl+R       reveal raw for latest expanded tool
-  /raw <id>    reveal raw for a specific tool receipt
-  ?            this help (when input empty)
-  Up / Down    scroll transcript by one line
-  PgUp / PgDn  scroll transcript by one page
-  Home / End   jump to top / bottom
-  Ctrl+C ×2    quit
-  Ctrl+D       quit]]
-
-function M.help(state, slash_help)
+function M.help(state, key_help, slash_help)
   if not state.popup or state.popup.variant ~= "help" then return nil end
   return W.popup.view({
     open         = true,
@@ -49,7 +30,7 @@ function M.help(state, slash_help)
     title        = "── help ──",
     title_style  = STYLE.popup_user,
     child        = tui.column { gap = 1, children = {
-      tui.text { content = slash_help and (HELP_BODY .. "\n\n" .. slash_help()) or HELP_BODY, wrap = "word" },
+      tui.text { content = key_help() .. "\n\n" .. slash_help(), wrap = "word" },
       tui.text { content = "(Esc / Q / Enter to close)", style = STYLE.status_dim },
     }},
   })

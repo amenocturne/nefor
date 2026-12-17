@@ -1798,19 +1798,239 @@ local function handle_conversation_event(msg, state)
 end
 
 
+-- ── key bindings ──────────────────────────────────────────────────────
+-- Each binding lists the key events it handles (`on`), the rows the help
+-- popup shows for it, and what it does (`run`). The help popup is built from
+-- these lists, so every key the chat screen handles appears in the help.
+-- A binding without `run` describes keys handled elsewhere: the terminal's
+-- text input or another binding.
+
+local keys = {
+  { help = { { "Enter", "send message" }, { "Shift+Enter", "insert newline" } } },
+  { on = { "key.escape" }, run = handle_escape, help = {
+    { "Esc", "steer queued message after current LLM exchange" },
+    { "Esc Esc", "rewind when idle; stop lead and restore queued text when active" },
+    { "Esc Esc Esc", "stop the active lead turn and all running workflows" },
+  } },
+  { on = { "key.ctrl_b" }, run = handle_toggle_sidebar, help = { { "Ctrl+B", "toggle sidebar" } } },
+  { on = { "key.tab", "key.shift_tab" }, run = handle_focus_cycle,
+    help = { { "Tab", "focus sidebar ↔ prompt" } } },
+  { on = { "key.ctrl_o" }, run = handle_toggle_expand,
+    help = { { "Ctrl+O", "expand/collapse tool calls + reasoning" } } },
+  { on = { "key.ctrl_r" }, run = handle_toggle_tool_raw,
+    help = { { "Ctrl+R", "reveal raw for latest expanded tool" } } },
+  { on = { "key.?", "key.shift_?" }, run = handle_help_key, help = { { "?", "this help (when input empty)" } } },
+  { on = { "key.ctrl_c" }, run = handle_ctrl_c, help = { { "Ctrl+C ×2", "quit" } } },
+  { on = { "key.ctrl_d" }, run = function(_msg, state) return exit_effects(state) end,
+    help = { { "Ctrl+D", "quit" } } },
+}
+
+-- The sidebar, once focused with Tab, takes these keys before scrolling does.
+-- Enter changes structure (folds a group row); Space observes (opens the
+-- row's timeline: a leaf's own, a group's merged members, a run header's
+-- whole run).
+
+local function sidebar_cursor_moved(msg, state, now)
+  local kind = msg.kind
+  local rows = run_panel.row_model(state, now)
+  if #rows == 0 then return state, {} end
+  local cur = run_panel.clamp_cursor(state.sidebar_cursor, #rows)
+  if kind == "key.up" or kind == "key.down" then
+    -- Wheel scrolling is passive: it moves only the viewport. On the next
+    -- navigation key, resume from the nearest visible row rather than
+    -- snapping the viewport back to an off-screen cursor.
+    local viewport = state.sidebar_viewport
+    if viewport then
+      local viewport_start = viewport.offset
+      local viewport_end = viewport.offset + viewport.height
+      local selected = rows[cur]
+      if selected.visual_end <= viewport_start then
+        for i, row in ipairs(rows) do
+          if row.visual_end > viewport_start then cur = i break end
+        end
+      elseif selected.visual_start >= viewport_end then
+        for i = #rows, 1, -1 do
+          if rows[i].visual_start < viewport_end then cur = i break end
+        end
+      end
+    end
+    cur = cur + ((kind == "key.down") and 1 or -1)
+  elseif kind == "key.pageup" or kind == "key.pagedown" then
+    cur = cur + ((kind == "key.pagedown") and 10 or -10)
+  elseif kind == "key.home" then
+    cur = 1
+    tui.scroll_to("sidebar", 0)
+  else
+    cur = #rows
+    tui.scroll_into_view("sidebar")
+  end
+  if cur < 1 then cur = 1 elseif cur > #rows then cur = #rows end
+  local row = rows[cur]
+  tui.scroll_reveal("sidebar", row.visual_start, row.visual_end)
+  return shallow_merge(state, { sidebar_cursor = cur }), {}
+end
+
+local function sidebar_row_opened(_msg, state, now)
+  local rows = run_panel.row_model(state, now)
+  local row = rows[run_panel.clamp_cursor(state.sidebar_cursor, #rows)]
+  if row == nil then
+    local run_id = run_panel.recent_completed(state.runs, now)
+    if run_id == nil then return state, {} end
+    return shallow_merge(state, {
+      popup = { variant = "node_inspector", run_id = run_id,
+        whole_run = true, completed_archive = true },
+    }), {}
+  end
+  if row.kind == "logical_node" then
+    local actor_ids = {}
+    for _, member in ipairs(row.logical_node.members) do
+      actor_ids[#actor_ids + 1] = member.id
+    end
+    return shallow_merge(state, {
+      popup = { variant = "node_inspector", run_id = row.run_id,
+        node_path = row.logical_node.path, actor_ids = actor_ids },
+    }), {}
+  elseif row.kind == "run_header" then
+    return shallow_merge(state, {
+      popup = { variant = "node_inspector", run_id = row.run_id, whole_run = true },
+    }), {}
+  end
+  return state, {}
+end
+
+local function sidebar_row_folded(_msg, state, now)
+  local rows = run_panel.row_model(state, now)
+  local row = rows[run_panel.clamp_cursor(state.sidebar_cursor, #rows)]
+  if row ~= nil and row.kind == "logical_node" then
+    return run_panel.toggle_fold(state, row.run_id, row.logical_node.key), {}
+  end
+  return state, {}
+end
+
+local function sidebar_termination_asked(msg, state, now)
+  if msg.kind == "key.X" then
+    return shallow_merge(state, {
+      popup = { variant = "terminate_workflow", scope = "all" },
+    }), {}
+  end
+  local rows = run_panel.row_model(state, now)
+  local row = rows[run_panel.clamp_cursor(state.sidebar_cursor, #rows)]
+  if row == nil then return state, {} end
+  local run = (state.runs or {})[row.run_id]
+  if not run or run.completed_at_ms ~= nil then return state, {} end
+  local turn_id
+  if run.principal == "lead" then
+    turn_id = state.active_turn_id
+    if turn_id == nil then return state, {} end
+  end
+  return shallow_merge(state, {
+    popup = {
+      variant = "terminate_workflow",
+      scope = "one",
+      run_id = row.run_id,
+      turn_id = turn_id,
+      label = run.run_name or row.run_id,
+    },
+  }), {}
+end
+
+local sidebar_keys = {
+  { on = { "key.up", "key.down", "key.pageup", "key.pagedown", "key.home", "key.end" },
+    run = sidebar_cursor_moved, help = { { "↑/↓ PgUp/PgDn Home/End", "move" } } },
+  { on = { "key.space" }, run = sidebar_row_opened, help = { { "Space", "view" } } },
+  { on = { "key.enter" }, run = sidebar_row_folded, help = { { "Enter", "fold" } } },
+  { on = { "key.x", "key.X" }, run = sidebar_termination_asked, help = { { "x/X", "terminate one/all" } } },
+  -- handle_escape hands focus back to the prompt.
+  { help = { { "Esc", "back" } } },
+}
+
+-- Scrolling moves an open popup, or the transcript when none is open.
+
+local function popup_scroll_key(state)
+  return state.popup and popups.scroll_key(state.popup.variant)
+end
+
+local function scroll_target(state)
+  return popup_scroll_key(state) or "transcript"
+end
+
+local function scrolled_by_line(msg, state)
+  if popup_scroll_key(state) == nil then
+    local result = W.prompt.handle(prompt_widget_opts(state), msg)
+    if result ~= nil then
+      return fold_prompt_patch(state, result.state or {}), {}
+    end
+  end
+  tui.scroll_by(scroll_target(state), msg.kind == "key.up" and -1 or 1)
+  return state, {}
+end
+
+local function scrolled_by_page(msg, state)
+  tui.scroll_by(scroll_target(state), msg.kind == "key.pageup" and -10 or 10)
+  return state, {}
+end
+
+local function scrolled_to_edge(msg, state)
+  local target = scroll_target(state)
+  if msg.kind == "key.home" then
+    tui.scroll_to(target, 0)
+    return state, {}
+  end
+  tui.scroll_into_view(target)
+  if state.popup and state.popup.variant == "node_inspector" and state.popup.unseen then
+    return shallow_merge(state, { popup = shallow_merge(state.popup, { unseen = false }) }), {}
+  end
+  return state, {}
+end
+
+local scroll_keys = {
+  { on = { "key.up", "key.down" }, run = scrolled_by_line,
+    help = { { "Up / Down", "scroll transcript by one line" } } },
+  { on = { "key.pageup", "key.pagedown" }, run = scrolled_by_page,
+    help = { { "PgUp / PgDn", "scroll transcript by one page" } } },
+  { on = { "key.home", "key.end" }, run = scrolled_to_edge,
+    help = { { "Home / End", "jump to top / bottom" } } },
+}
+
+local function handlers_for(bindings)
+  local handlers = {}
+  for _, binding in ipairs(bindings) do
+    for _, event in ipairs(binding.on or {}) do
+      assert(handlers[event] == nil, "two key bindings handle " .. event)
+      handlers[event] = binding.run
+    end
+  end
+  return handlers
+end
+
+local sidebar_handlers = handlers_for(sidebar_keys)
+local scroll_handlers = handlers_for(scroll_keys)
+
+local function help_rows(bindings)
+  local rows = {}
+  for _, binding in ipairs(bindings) do
+    for _, row in ipairs(binding.help) do rows[#rows + 1] = row end
+  end
+  return rows
+end
+
+-- The key section of the help popup, generated from the bindings above.
+function M.key_help()
+  local lines = { "Keys:" }
+  local function line(label, text)
+    lines[#lines + 1] = "  " .. label .. string.rep(" ", 13 - utf8.len(label)) .. text
+  end
+  for _, row in ipairs(help_rows(keys)) do line(row[1], row[2]) end
+  local sidebar = {}
+  for _, row in ipairs(help_rows(sidebar_keys)) do sidebar[#sidebar + 1] = row[1] .. " " .. row[2] end
+  line("(sidebar)", table.concat(sidebar, " · "))
+  for _, row in ipairs(help_rows(scroll_keys)) do line(row[1], row[2]) end
+  return table.concat(lines, "\n")
+end
+
 local default_handlers = {
   ["input.changed"]               = handle_input_changed,
-  ["key.ctrl_c"]                  = handle_ctrl_c,
   [chat_protocol.exit_timeout.kind] = handle_exit_timeout,
-  ["key.ctrl_d"]                  = exit_effects,
-  ["key.ctrl_b"]                  = handle_toggle_sidebar,
-  ["key.tab"]                     = handle_focus_cycle,
-  ["key.shift_tab"]               = handle_focus_cycle,
-  ["key.ctrl_o"]                  = handle_toggle_expand,
-  ["key.ctrl_r"]                  = handle_toggle_tool_raw,
-  ["key.?"]                       = handle_help_key,
-  ["key.shift_?"]                 = handle_help_key,
-  ["key.escape"]                  = handle_escape,
   [chat_protocol.escape_timeout.kind] = handle_escape_timeout,
   [session_protocol.transition_failed.kind] = handle_transition_failed,
   [session_protocol.resume_ended.kind] = handle_resume_done,
@@ -2038,175 +2258,13 @@ local function route_keys_and_popups(msg, state)
     end
   end
 
-  -- Sidebar pane focus (popups above win the keyboard first). Keys split
-  -- by concern: Enter = STRUCTURE (fold/unfold a group row only; a no-op
-  -- on leaf and run-header rows), Space = OBSERVATION (toggle the row's
-  -- observability view uniformly — a leaf's own timeline, a group's merged
-  -- member timeline, a run-header's whole-run merged timeline). Up/Down
-  -- move the cursor over the row model (folded members are not rows, so
-  -- the cursor skips them by construction).
   if state.focus == "sidebar" and state.popup == nil then
-    local now = tui.now_ms()
-    if kind == "key.x" or kind == "key.X" then
-      if kind == "key.X" then
-        return shallow_merge(state, {
-          popup = { variant = "terminate_workflow", scope = "all" },
-        }), {}
-      end
-      local rows = run_panel.row_model(state, now)
-      local row = rows[run_panel.clamp_cursor(state.sidebar_cursor, #rows)]
-      if row == nil then return state, {} end
-      local run = (state.runs or {})[row.run_id]
-      if not run or run.completed_at_ms ~= nil then return state, {} end
-      local turn_id
-      if run.principal == "lead" then
-        turn_id = state.active_turn_id
-        if turn_id == nil then return state, {} end
-      end
-      return shallow_merge(state, {
-        popup = {
-          variant = "terminate_workflow",
-          scope = "one",
-          run_id = row.run_id,
-          turn_id = turn_id,
-          label = run.run_name or row.run_id,
-        },
-      }), {}
-    end
-    if kind == "key.up" or kind == "key.down" then
-      local rows = run_panel.row_model(state, now)
-      if #rows == 0 then return state, {} end
-      local cur = run_panel.clamp_cursor(state.sidebar_cursor, #rows)
-      -- Wheel scrolling is passive: it moves only the viewport. On the next
-      -- navigation key, resume from the nearest visible row rather than
-      -- snapping the viewport back to an off-screen cursor.
-      local viewport = state.sidebar_viewport
-      if viewport then
-        local viewport_start = viewport.offset
-        local viewport_end = viewport.offset + viewport.height
-        local selected = rows[cur]
-        if selected.visual_end <= viewport_start then
-          for i, row in ipairs(rows) do
-            if row.visual_end > viewport_start then cur = i break end
-          end
-        elseif selected.visual_start >= viewport_end then
-          for i = #rows, 1, -1 do
-            if rows[i].visual_start < viewport_end then cur = i break end
-          end
-        end
-      end
-      cur = cur + ((kind == "key.down") and 1 or -1)
-      if cur < 1 then cur = 1 elseif cur > #rows then cur = #rows end
-      local row = rows[cur]
-      tui.scroll_reveal("sidebar", row.visual_start, row.visual_end)
-      return shallow_merge(state, { sidebar_cursor = cur }), {}
-    end
-    if kind == "key.home" or kind == "key.end" then
-      local rows = run_panel.row_model(state, now)
-      if #rows == 0 then return state, {} end
-      local cur = (kind == "key.home") and 1 or #rows
-      local row = rows[cur]
-      if kind == "key.home" then
-        tui.scroll_to("sidebar", 0)
-      else
-        tui.scroll_into_view("sidebar")
-      end
-      tui.scroll_reveal("sidebar", row.visual_start, row.visual_end)
-      return shallow_merge(state, { sidebar_cursor = cur }), {}
-    end
-    if kind == "key.pageup" or kind == "key.pagedown" then
-      local rows = run_panel.row_model(state, now)
-      if #rows == 0 then return state, {} end
-      local cur = run_panel.clamp_cursor(state.sidebar_cursor, #rows)
-      cur = cur + ((kind == "key.pagedown") and 10 or -10)
-      if cur < 1 then cur = 1 elseif cur > #rows then cur = #rows end
-      local row = rows[cur]
-      tui.scroll_reveal("sidebar", row.visual_start, row.visual_end)
-      return shallow_merge(state, { sidebar_cursor = cur }), {}
-    end
-    if kind == "key.enter" then
-      local rows = run_panel.row_model(state, now)
-      local row = rows[run_panel.clamp_cursor(state.sidebar_cursor, #rows)]
-      if row ~= nil and row.kind == "logical_node" then
-        return run_panel.toggle_fold(state, row.run_id, row.logical_node.key), {}
-      end
-      -- Leaf and run-header Enter are no-ops: view-opening moved to Space.
-      return state, {}
-    end
-    if kind == "key.space" then
-      local rows = run_panel.row_model(state, now)
-      local row = rows[run_panel.clamp_cursor(state.sidebar_cursor, #rows)]
-      if row == nil then
-        local run_id = run_panel.recent_completed(state.runs, now)
-        if run_id == nil then return state, {} end
-        return shallow_merge(state, {
-          popup = { variant = "node_inspector", run_id = run_id,
-            whole_run = true, completed_archive = true },
-        }), {}
-      end
-      if row.kind == "logical_node" then
-        local actor_ids = {}
-        for _, member in ipairs(row.logical_node.members) do
-          actor_ids[#actor_ids + 1] = member.id
-        end
-        return shallow_merge(state, {
-          popup = { variant = "node_inspector", run_id = row.run_id,
-            node_path = row.logical_node.path, actor_ids = actor_ids },
-        }), {}
-      elseif row.kind == "run_header" then
-        -- Run-header Space observes the WHOLE run merged (every actor
-        -- under it) — the natural "observe this run" verb, more useful
-        -- than a no-op.
-        return shallow_merge(state, {
-          popup = { variant = "node_inspector", run_id = row.run_id, whole_run = true },
-        }), {}
-      end
-      return state, {}
-    end
+    local run = sidebar_handlers[kind]
+    if run then return run(msg, state, tui.now_ms()) end
   end
 
-  -- Scroll keys.
-  local function active_scroll_key()
-    if state.popup then return popups.scroll_key(state.popup.variant) end
-    return nil
-  end
-
-  local function route_scroll(delta_or_fn)
-    local target = active_scroll_key() or "transcript"
-    delta_or_fn(target)
-  end
-
-  if kind == "key.pageup" then
-    route_scroll(function(k) tui.scroll_by(k, -10) end)
-    return state, {}
-  end
-  if kind == "key.pagedown" then
-    route_scroll(function(k) tui.scroll_by(k, 10) end)
-    return state, {}
-  end
-  if kind == "key.up" or kind == "key.down" then
-    if active_scroll_key() == nil then
-      local result = W.prompt.handle(prompt_widget_opts(state), msg)
-      if result ~= nil then
-        return fold_prompt_patch(state, result.state or {}), {}
-      end
-    end
-    local delta = (kind == "key.up") and -1 or 1
-    route_scroll(function(k) tui.scroll_by(k, delta) end)
-    return state, {}
-  end
-  if kind == "key.home" then
-    route_scroll(function(k) tui.scroll_to(k, 0) end)
-    return state, {}
-  end
-  if kind == "key.end" then
-    route_scroll(function(k) tui.scroll_into_view(k) end)
-    if state.popup and state.popup.variant == "node_inspector" and state.popup.unseen then
-      return shallow_merge(state, { popup = shallow_merge(state.popup, { unseen = false }) }), {}
-    end
-    return state, {}
-  end
-
+  local run = scroll_handlers[kind]
+  if run then return run(msg, state) end
   return state, {}
 end
 
@@ -2296,8 +2354,11 @@ function M.default_handlers(usage_policy)
   for _, usage_id in ipairs((usage_policy or {}).account_ids or {}) do
     account_ids[usage_id] = true
   end
-  local copy = {}
-  for kind, handler in pairs(default_handlers) do copy[kind] = handler end
+  local copy = handlers_for(keys)
+  for kind, handler in pairs(default_handlers) do
+    assert(copy[kind] == nil, "a key binding and a handler both take " .. kind)
+    copy[kind] = handler
+  end
   copy[session_protocol.session_end.kind] = function(msg, state)
     return handle_session_end(msg, state, account_ids)
   end

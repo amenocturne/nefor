@@ -165,8 +165,20 @@ local function double_ctrl_c_exits_consistently_across_chat_contexts()
   end
 end
 
+local function help_lists_key_bindings_and_slash_commands()
+  local event, _, view = surface()
+  event(sessions.session_start { session_id = 'active', producer_id = 'recorder' }, 'sessions')
+  assert(event { kind = 'key.?' }.popup.variant == 'help')
+  local screen = view()
+  for _, row in ipairs { 'Ctrl+B       toggle sidebar', 'Esc Esc Esc', '(sidebar)', 'x/X terminate one/all',
+      'Home / End   jump to top / bottom', '/compact' } do
+    assert(contains(screen, row), row)
+  end
+end
+
 fresh_instances_do_not_share_mutable_state()
 slash_compact_settles_pending_entry_when_the_loop_refuses_it()
 reopened_pending_compaction_without_terminal_is_not_in_progress()
 superseded_resume_events_cannot_mutate_acknowledged_replacement()
 double_ctrl_c_exits_consistently_across_chat_contexts()
+help_lists_key_bindings_and_slash_commands()
