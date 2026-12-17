@@ -1,6 +1,6 @@
 -- Example agent opinion: token regions are backgrounds, not block-glyph progress.
 local common = require("frontend.chat.common")
-local chat_format = require("nefor.chat_format")
+local chat_format = require("frontend.chat.chat_format")
 local M = {}
 
 local COLORS = {

@@ -6,7 +6,7 @@
 
 local common = require("frontend.chat.common")
 
-local codec = require("nefor.input_history_codec")
+local codec = require("frontend.chat.input_history_codec")
 
 local M = {}
 

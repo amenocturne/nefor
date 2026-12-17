@@ -2,6 +2,7 @@
 -- private frontend request, not a message to the engine bus.
 local chat_protocol = require("nefor.chat_protocol")
 local common = require("frontend.chat.common")
+local utf8_prefix = require("nefor.utf8_prefix")
 
 local M = {}
 
@@ -148,7 +149,13 @@ function M.list_recent(limit)
 end
 
 -- Shared preview-only clipping leaves durable prompts unchanged.
-M.clip_preview = require("nefor.preview_text").clip
+-- Preview-only byte budgets, not display columns or grapheme layout.
+function M.clip_preview(text, n)
+  if text == nil then return "" end
+  text = tostring(text):gsub("\n", " "):gsub("\r", " ")
+  if #text <= n then return text end
+  return utf8_prefix.take(text, math.max(0, n - 1)) .. "…"
+end
 
 -- Format the started_at timestamp for picker rows. ISO 8601 →
 -- "MM-DD HH:MM". Falls back to the raw string on parse failure.

@@ -1,4 +1,4 @@
-local usage = require("nefor.usage_view")
+local usage = require("frontend.chat.usage_view")
 
 local current = os.time { year = 2026, month = 6, day = 15, hour = 12, min = 0, sec = 0 }
 local function read_clock() return current end
