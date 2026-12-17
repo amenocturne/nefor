@@ -11,15 +11,26 @@
 --     name = "git-worktree", command = { binary },
 --     on_ready = function() ... end,     -- the plugin wrote {"ready":true}
 --     on_line = function(value) ... end, -- every other object it wrote
+--     on_failed = function(id, message) ... end, -- optional, see below
 --   }
 --   plugin.send { id = "1", operation = "git_worktree_root", args = { ... } }
 --   include(plugin)                      -- the table is an actor spec
+--
+-- Each line is handled on its own: when `on_ready` or `on_line` raises, that
+-- line is logged and skipped and the rest of the batch is still handled. When
+-- the failed line carries a string `id`, `on_failed(id, message)` lets the
+-- owner answer that call with an error, so its caller does not wait forever.
 local M = {}
 
 function M.new(opts)
   local name = assert(opts.name, "json-lines-plugin: name is required")
   local on_ready = assert(opts.on_ready, "json-lines-plugin: on_ready is required")
   local on_line = assert(opts.on_line, "json-lines-plugin: on_line is required")
+  local on_failed = opts.on_failed
+
+  local function handle(value)
+    if value.ready == true then on_ready() else on_line(value) end
+  end
 
   local function receive(lines)
     for _, line in ipairs(lines) do
@@ -28,10 +39,20 @@ function M.new(opts)
         if not ok or type(value) ~= "table" then
           nefor.log.warn("json-lines-plugin: dropping a line that is not a JSON object",
             { plugin = name, line = line:sub(1, 200) })
-        elseif value.ready == true then
-          on_ready()
         else
-          on_line(value)
+          local handled, err = pcall(handle, value)
+          if not handled then
+            local id = type(value.id) == "string" and value.id or nil
+            nefor.log.error("json-lines-plugin: handling a line failed; skipping it",
+              { plugin = name, id = id, error = tostring(err) })
+            if id and on_failed then
+              local answered, answer_err = pcall(on_failed, id, tostring(err))
+              if not answered then
+                nefor.log.error("json-lines-plugin: answering a failed line failed",
+                  { plugin = name, id = id, error = tostring(answer_err) })
+              end
+            end
+          end
         end
       end
     end

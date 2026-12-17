@@ -19,6 +19,8 @@ local mag_run_bindings = require("libs.mag-run-bindings")
 
 local instruction_files = require("libs.instruction-files")
 local json_lines_plugin = require("libs.json-lines-plugin")
+-- The error a capability call settles with when its result line could not be handled.
+local unhandled_result = "Capability result could not be handled: "
 
 local settings = require("core.settings")
 local required_string = settings.required_string
@@ -595,6 +597,7 @@ function M.capability_tools_spec(opts)
       if writes and writes.ingress(line) then return end
       if line.stream ~= nil then backend.stream(line.id, line) else backend.result(line.id, line) end
     end,
+    on_failed = function(id, message) backend.result(id, { error = unhandled_result .. message }) end,
     receive_msg = receive,
   }
   backend = actions.attach_peer(name, {
@@ -660,6 +663,7 @@ function M.git_worktree_actor_spec(options)
       if backend.ready() then envelope.emit_as(name, nil, { kind = name .. ".hello" }) end
     end,
     on_line = function(line) backend.result(line.id, { output = line.output }) end,
+    on_failed = function(id, message) backend.result(id, { error = unhandled_result .. message }) end,
   }
   backend = options.actions.attach_peer(name, {
     invoke = function(id, operation, args)

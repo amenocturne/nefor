@@ -981,4 +981,50 @@ do
   eq(warned, 2, "both hook failures are logged")
   nefor.log.warn = warn
 end
+
+-- Plugin lines fail one at a time: a line whose handling raises is skipped,
+-- the rest of its batch is still handled, and its call is answered with an error.
+do
+  local error_log, logged = nefor.log.error, {}
+  nefor.log.error = function(message, fields) logged[#logged + 1] = { message = message, fields = fields } end
+  local settled = {}
+  local stub_actions = { attach_peer = function()
+    return {
+      ready = function() return true end,
+      result = function(id, body)
+        if id == "middle" and body.output then error("fixture: result handler raised") end
+        settled[#settled + 1] = { id = id, body = body }
+      end,
+    }
+  end }
+  local plugin = tools.git_worktree_actor_spec { binary = "/bin/git-worktree", actions = stub_actions }
+  plugin.from_plugin_lines({
+    json.encode { id = "first", output = { ok = true } },
+    json.encode { id = "middle", output = { ok = true } },
+    json.encode { id = "last", output = { ok = true } },
+  })
+  eq(#settled, 3, "every call in the batch settles")
+  eq(settled[1].id, "first")
+  eq(settled[1].body.output.ok, true, "earlier line handled")
+  eq(settled[2].id, "middle")
+  assert(settled[2].body.error:find("fixture: result handler raised", 1, true), "failed call answered with its error")
+  eq(settled[3].id, "last")
+  eq(settled[3].body.output.ok, true, "later line still handled")
+  eq(#logged, 1, "the failed line is logged once")
+  eq(logged[1].fields.id, "middle")
+
+  -- Without an id there is no call to answer; the line is only logged.
+  local seen = {}
+  local bare = require("libs.json-lines-plugin").new {
+    name = "bare", on_ready = function() end,
+    on_line = function(value)
+      if value.fail then error("fixture: bare line raised") end
+      seen[#seen + 1] = value.n
+    end,
+  }
+  bare.from_plugin_lines({ '{"n":1}', '{"fail":true}', '{"n":3}' })
+  eq(table.concat(seen, ","), "1,3", "lines around an unanswerable failure are handled")
+  eq(#logged, 2, "the line without an id is logged")
+  nefor.log.error = error_log
+end
 return true
