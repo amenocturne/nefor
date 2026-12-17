@@ -2,6 +2,7 @@
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)
+mkdir -p "$root/tmp"
 tmp=$(mktemp -d "$root/tmp/build-version-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 repo="$tmp/repo"
@@ -40,7 +41,13 @@ git -C "$repo" commit -qm initial
 git -C "$repo" tag v1.0.0
 
 build() {
-  cargo build --color never --manifest-path "$1/engine/Cargo.toml" --target-dir "$target" -v 2>&1
+  local out
+  if ! out=$(cargo build --color never --manifest-path "$1/engine/Cargo.toml" --target-dir "$target" -v 2>&1); then
+    echo "build failed in $1:" >&2
+    echo "$out" >&2
+    return 1
+  fi
+  printf '%s\n' "$out"
 }
 version() {
   "$target/debug/nefor" | sed -n 1p
@@ -122,6 +129,7 @@ assert_full_version "$(version) commit-g$(git -C "$linked" rev-parse HEAD)"
 snapshot="$tmp/snapshot"
 mkdir -p "$snapshot"
 cp -R "$repo/engine" "$snapshot/engine"
+cp "$repo/build-version.rs" "$snapshot/"
 export GIT_CEILING_DIRECTORIES="$tmp"
 NEFOR_VERSION_OVERRIDE="$short" build "$snapshot" >/dev/null
 assert_version "$short"
