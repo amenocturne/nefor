@@ -19,8 +19,8 @@ use super::{
     bindings::{
         bus::{dispatch_subscriptions, install_bus_with_attachment, EventSubscriptions},
         engine::{
-            install_check_frame, install_check_ncp_envelope, install_defer, install_delivery,
-            install_plugin_list, install_publish, install_send,
+            install_check_frame, install_defer, install_delivery, install_plugin_list,
+            install_publish, install_send,
         },
         plugins::install_remote_plugins,
         process::{self, RuntimeProcessRegistry},
@@ -158,7 +158,6 @@ fn run_owner(
     };
     install_publish(&lua, &engine, publish.clone())?;
     install_check_frame(&lua, &engine)?;
-    install_check_ncp_envelope(&lua, &engine)?;
     let send = publish.clone();
     install_send(&lua, &engine, move |lua, target, payload| {
         let payload = match normalize_line(payload) {

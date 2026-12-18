@@ -25,7 +25,6 @@ dirs = "5"
 futures = "0.3"
 bytes = "1"
 time = { version = "0.3", features = ["formatting", "parsing", "serde", "serde-well-known", "macros"] }
-semver = "1"
 
 [workspace.lints.rust]
 unreachable_pub = "warn"

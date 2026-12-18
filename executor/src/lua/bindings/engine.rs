@@ -37,7 +37,7 @@ use nefor_protocol::frame::{normalize_line, AdmissionError};
 pub type CooperativeTasks = Arc<Mutex<VecDeque<RegistryKey>>>;
 use mlua::LuaSerdeExt;
 use nefor_protocol::event_log::LogEntry;
-use nefor_protocol::{Envelope, PluginName, Timestamp};
+use nefor_protocol::{PluginName, Timestamp};
 
 /// Routing selected by Lua for an outbound publication.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -420,21 +420,6 @@ pub(crate) fn install_check_frame(lua: &Lua, engine: &Table) -> mlua::Result<()>
     )
 }
 
-// Opt-in check for Lua compositions that prepare stamped NCP output.
-// The string bus itself deliberately does not require NCP envelopes.
-pub(crate) fn install_check_ncp_envelope(lua: &Lua, engine: &Table) -> mlua::Result<()> {
-    engine.set(
-        "check_ncp_envelope",
-        lua.create_function(|_, payload: mlua::String| {
-            let payload = payload.to_str()?;
-            Ok(match Envelope::parse_line(payload.trim()) {
-                Ok(_) => (true, None),
-                Err(error) => (false, Some(error.to_string())),
-            })
-        })?,
-    )
-}
-
 pub(crate) fn install_engine_ops(
     lua: &Lua,
     engine: &Table,
@@ -446,8 +431,6 @@ pub(crate) fn install_engine_ops(
     })?;
 
     install_check_frame(lua, engine)?;
-
-    install_check_ncp_envelope(lua, engine)?;
 
     let single_ops = Arc::clone(&ops);
     let batch_ops = Arc::clone(&ops);

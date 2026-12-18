@@ -11,7 +11,7 @@ local fold, stdout, connector_exit, outputs, shutdowns, reject_write
 nefor = {
   json = { encode = encode, decode = decode },
   log = { error = function() end },
-  engine = { check_frame = function() return true end, check_ncp_envelope = function() return true end,
+  engine = { check_frame = function() return true end,
     now = function() return 'stamp' end,
     send = function(payload, target)
       assert(target == 'sessions' and decode(payload).body.kind == 'sessions.flush_requested')

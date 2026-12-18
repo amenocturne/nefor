@@ -35,7 +35,6 @@
 ---@field error_kind fun(value: any): string?
 ---@field check_log_entry fun(value: any): any
 ---@field check_frame fun(value: any): any
----@field check_ncp_envelope fun(value: any): any
 ---@field publish fun(...: any): any
 ---@field exit fun(code: integer)
 ---@field exec fun(argv: string[], opts?: nefor.ExecOptions): nefor.ExecResult?, string?

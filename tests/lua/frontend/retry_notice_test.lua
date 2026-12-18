@@ -15,7 +15,7 @@ nefor = {
   log = { error = error },
   engine = {
     now = function() return 'now' end, check_frame = function() return true end,
-    check_ncp_envelope = function() return true end,
+   
   },
   bus = { on_fold = function(callback) fold = callback end, on_event = function() end },
   process = { connect_unix_lines = function(channel)
