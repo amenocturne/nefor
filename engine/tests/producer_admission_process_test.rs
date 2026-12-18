@@ -28,13 +28,8 @@ mod producer_admission {
 
     impl Plugin {
         fn start(name: &str, args: &[&str]) -> Self {
-            let binary = std::env::current_exe()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join(name);
+            let binary =
+                std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name(name);
             let mut child = Command::new(&binary)
                 .args(args)
                 .stdin(Stdio::piped())

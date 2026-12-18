@@ -1,4 +1,5 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { realDa } from "./prepare-real-da.ts";
 
 function run(command: string, ...args: string[]) {
   const child = Bun.spawnSync([...command.split(" "), ...args], {
@@ -16,6 +17,8 @@ const cargo = Bun.spawnSync(["cargo", "metadata", "--no-deps", "--format-version
 });
 if (!cargo.success) process.exit(cargo.exitCode || 1);
 writeFileSync(metadata, cargo.stdout, { mode: 0o600 });
+// Tests never download; the lane fetches the pinned classifier once, unless the caller names one.
+process.env.NEFOR_TEST_REAL_DA ||= await realDa();
 run("just test build-version");
 console.log("=== TEST LANE: full deterministic ===");
 run("cargo run --quiet -p nefor-cargo-test-harness -- --lane full", timeout);

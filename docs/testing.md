@@ -34,6 +34,12 @@ and watchdog output beneath `tmp/prepared-tests/`. These artifacts are the
 evidence boundary for inventory, phase timing, process kind, failures, and
 timeouts.
 
+Tests never download anything. The full lane's example scenarios and the
+classifier check run against the released `da` that `packages.lua` pins, so
+`just test full` fetches that release once (checked against the pinned
+checksum, cached under `~/.cache/nefor-test`) and exports it as
+`NEFOR_TEST_REAL_DA`. A caller-provided `NEFOR_TEST_REAL_DA` is used as it is.
+
 ## Controlling-terminal isolation
 
 Piped stdio alone does not hide `/dev/tty`: direct TUI startup can still change

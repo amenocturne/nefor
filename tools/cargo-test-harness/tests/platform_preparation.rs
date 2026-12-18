@@ -114,7 +114,9 @@ fn prepared_runner_aggregates_failure_timeout_and_later_success() {
     let root = temp_root("controlled-outcomes");
     let repository = repository_root().canonicalize().unwrap();
     let fixture = std::env::current_exe().unwrap().canonicalize().unwrap();
-    let debug_dir = fixture.parent().unwrap().parent().unwrap();
+    let debug_dir = Path::new(env!("CARGO_BIN_EXE_nefor-cargo-test-harness"))
+        .parent()
+        .unwrap();
     let watchdog = debug_dir.join("nefor-test-watchdog").canonicalize().unwrap_or_else(|_| {
         panic!(
             "missing prepared watchdog {}; run this fixture through the canonical prepared full lane",
