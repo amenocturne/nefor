@@ -85,7 +85,7 @@ chatgpt-provider target *args:
 
 # Exercise routed web requests against a local endpoint.
 routed-web-e2e:
-    cargo build -p nefor -p tool-gate-plugin -p chatgpt-provider
+    cargo build -p nefor -p nefor-wrapper -p nefor-lua-executor -p tool-gate-plugin -p chatgpt-provider
     cargo test -p nefor --features full-tests --test routed_web_e2e -- --test-threads=1
 
 # Native TUI receiver, rendering, layout, input, and scrolling.
