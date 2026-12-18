@@ -2881,6 +2881,7 @@
       ]
     },
     "name": "shell-script",
+    "run": { "send": "graph.node.shell_script" },
     "outputs": [
       "nefor.process.Result",
       "nefor.process.CapabilityFailed"
@@ -2981,6 +2982,7 @@
       "input": "mag.Unit"
     },
     "name": "worktree-create",
+    "run": { "send": "graph.node.worktree_create" },
     "outputs": [
       "nefor.worktree.Ready",
       "nefor.worktree.Failed"
@@ -3075,6 +3077,7 @@
       "input": "mag.Unit"
     },
     "name": "worktree-open",
+    "run": { "send": "graph.node.worktree_open" },
     "outputs": [
       "nefor.worktree.Ready",
       "nefor.worktree.Failed"

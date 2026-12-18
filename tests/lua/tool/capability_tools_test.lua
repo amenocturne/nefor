@@ -261,20 +261,18 @@ local function direct(body)
   pump()
 end
 
--- Activate the shell factory and relay its declared action to the same executor.
+-- A MAG shell step asks the same executor for its action.
 do
   local output = {}
-  local shell = require("factories.process").script
-  local instance = assert(shell.construct("shell-node", {
-    script = "printf fixture", cwd = "/explicit",
-    timeout = { present = false, milliseconds = 0 },
-  }, function(body) output[#output + 1] = body end))
-  eq(instance.deliver({}).status, "pending", "shell node starts a pending action")
+  local steps = require("runtime.mag-actions")
+  local receive = steps.new(function(body) output[#output + 1] = body end, actions.name)
+  receive { kind = "graph.node.shell_script", run_id = "run", node_id = "shell-node", firing_id = "1",
+    params = { script = "printf fixture", cwd = "/explicit", timeout = { present = false, milliseconds = 0 } } }
   local shell_action = output[#output]
-  eq(shell_action.kind, require("nefor.tool_protocol").capability_invoke.kind, "typed capability request")
-  eq(shell_action.class, "action", "shell node declares the direct action contract")
+  eq(shell_action.kind, action.request.kind, "the step asks for an action")
   local shell_before = #delivered
-  direct { kind = "action.request", id = "shell-action", operation = shell_action.capability, args = shell_action.request }
+  actions.receive_msg(raw(steps.name, shell_action))
+  pump()
   eq(#delivered, shell_before + 1, "exactly one native execution")
   local command = delivered[#delivered]
   eq(command.target, request.target, "shell and read_file share the native endpoint")
@@ -282,10 +280,9 @@ do
   eq(command.envelope.args.cwd, "/explicit", "the node's explicit cwd is preserved")
   eq(command.envelope.workflow_node, nil, "native executor does not know the caller kind")
   basic_reply { id = native_id(), output = { stdout = "fixture", stderr = "", termination = { kind = "code", code = 0 } } }
-  local terminal = assert(last_sent("action.result", "shell-action"))
-  eq(instance.deliver({ kind = "reply", ref = shell_action.ref, result = terminal.output }).status,
-    "ok", "native result settles the shell node")
-  eq(output[#output].value.stdout, "fixture", "typed shell result retained")
+  receive(assert(last_sent("action.result", shell_action.id)))
+  eq(output[#output].kind, "graph.node.done", "the native result settles the shell step")
+  eq(output[#output].output.value.stdout, "fixture", "typed shell result retained")
 end
 
 -- Scope duplicate suppression and cancellation to the originating caller.

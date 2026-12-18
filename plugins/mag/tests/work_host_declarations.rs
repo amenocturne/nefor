@@ -98,6 +98,9 @@ fn work_host_factory_declarations_match_nodes_json() {
             ("retry-gate".to_owned(), "graph.node.retry_gate"),
             ("model-prompt".to_owned(), "graph.node.model_prompt"),
             ("process-exec".to_owned(), "graph.node.process_exec"),
+            ("shell-script".to_owned(), "graph.node.shell_script"),
+            ("worktree-create".to_owned(), "graph.node.worktree_create"),
+            ("worktree-open".to_owned(), "graph.node.worktree_open"),
             ("provider-round".to_owned(), "mag.provider_round"),
             ("model-turn".to_owned(), "mag.model_turn"),
         ])

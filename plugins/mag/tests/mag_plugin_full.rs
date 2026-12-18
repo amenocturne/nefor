@@ -551,6 +551,45 @@ pub mod kernel {
                 && e["value"]["value"]["constructor"] == constructor
         }
 
+        const SHELL: &str = "graph.node.shell_script";
+
+        /// The first shell step sent to the config, or the one for `node`.
+        fn shell_step<'a>(emits: &'a [Event], node: Option<&str>) -> &'a Event {
+            emits
+                .iter()
+                .find(|e| e["kind"] == SHELL && node.is_none_or(|node| e["node_id"] == node))
+                .unwrap_or_else(|| panic!("missing shell step {node:?}: {emits:#?}"))
+        }
+
+        /// Answers a shell step the way the config's actor does: an action
+        /// result `{stdout, stderr, termination: {kind, code|signal}}` becomes
+        /// one typed `nefor.process.Result`.
+        fn finish_shell(
+            host: &crate::rust_runtime::RustRuntime,
+            step: &Event,
+            result: &JsonValue,
+        ) -> Option<String> {
+            let termination = &result["termination"];
+            let (constructor, key) = match termination["kind"].as_str() {
+                Some("code") => ("ProcessExited", "code"),
+                _ => ("ProcessSignaled", "signal"),
+            };
+            let value = serde_json::json!({
+                "stdout": result["stdout"], "stderr": result["stderr"],
+                "termination": {"constructor": constructor, "value": {key: termination[key]}},
+            });
+            let mut done = Map::new();
+            done.insert("kind".into(), serde_json::json!("graph.node.done"));
+            for key in ["run_id", "node_id", "firing_id"] {
+                done.insert(key.into(), step[key].clone());
+            }
+            done.insert(
+                "output".into(),
+                serde_json::json!({"wire": "nefor.process.Result", "value": value}),
+            );
+            host.external_done(&done).unwrap()
+        }
+
         fn dispatched(e: &Event) -> bool {
             matches!(
                 e["kind"].as_str(),
@@ -841,9 +880,9 @@ pub mod kernel {
             assert!(!drain().iter().any(dispatched));
             let command_result =
                 json!({"stdout":"", "stderr":"", "termination":{"kind":"code","code":0}});
-            reply(
-                tool_invoke(&calls, "shell.script")["id"].as_str().unwrap(),
-                command_result.clone(),
+            assert_eq!(
+                finish_shell(&host, shell_step(&calls, None), &command_result).as_deref(),
+                Some(run)
             );
             let reason = "user cancelled";
             let stopped = drain();
@@ -912,11 +951,9 @@ pub mod kernel {
                 .unwrap()
                 .is_none());
             assert!(drain().is_empty());
-            reply(
-                tool_invoke(&stopped, "shell.script")["id"]
-                    .as_str()
-                    .unwrap(),
-                command_result,
+            assert_eq!(
+                finish_shell(&host, shell_step(&stopped, None), &command_result).as_deref(),
+                Some(run)
             );
             let next = drain();
             assert_ne!(
@@ -1338,7 +1375,7 @@ pub mod kernel {
 
             let start_b = initial
                 .iter()
-                .find(|e| e["kind"] == "tool.invoke" && e["from"] == "start-b")
+                .find(|e| e["kind"] == SHELL && e["node_id"] == "start-b")
                 .unwrap();
             mock_reply(&host, start_b, mock_barrier_result(), None);
             let next = drain();
@@ -1389,7 +1426,7 @@ pub mod kernel {
             assert!(!after
                 .iter()
                 .any(|e| e["kind"] == "conversation.provider.invoke.request"
-                    || (e["kind"] == "tool.invoke" && e["from"] != "keep-run-live")));
+                    || e["kind"] == "tool.invoke"));
         }
 
         #[test]
@@ -1423,6 +1460,10 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                     assert!(delivery.is_none());
                     return stock_reply_for(&host, call, value, Some(id));
                 }
+                if call["kind"] == SHELL {
+                    assert_eq!(finish_shell(&host, call, &value).as_deref(), Some(id));
+                    return;
+                }
                 assert_eq!(
                     host.bus_response(call["id"].as_str().unwrap(), Some(&value), None, delivery)
                         .unwrap()
@@ -1435,7 +1476,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let request = stock_request(&first);
             let note = first
                 .iter()
-                .find(|e| e["kind"] == "tool.invoke" && e["name"] != "mock-provider")
+                .find(|e| e["kind"] == SHELL)
                 .expect("delayed person nudge");
             reply(
                 parent,
@@ -1552,7 +1593,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             assert!(started.ok, "{:?}", started.error);
             let initial = drain_canonical(&host).unwrap();
             let request = stock_request(&initial);
-            let barrier = tool_invoke(&initial, "shell.script");
+            let barrier = shell_step(&initial, None);
             let mut cancelled = request["request_id"].as_str().unwrap().to_owned();
             if tools {
                 mock_reply(
@@ -1610,6 +1651,11 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             value: JsonValue,
             delivery: Option<&str>,
         ) {
+            if call["kind"] == SHELL {
+                assert!(delivery.is_none());
+                assert!(finish_shell(host, call, &value).is_some());
+                return;
+            }
             if call["kind"] == "conversation.provider.invoke.request" {
                 assert!(delivery.is_none());
                 return stock_reply(host, call, value);
@@ -1648,7 +1694,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let barrier = |from: &str| {
                 initial
                     .iter()
-                    .find(|e| e["kind"] == "tool.invoke" && e["from"] == from)
+                    .find(|e| e["kind"] == SHELL && e["node_id"] == from)
                     .unwrap()
             };
             let child_call = |request, id| {
@@ -1747,7 +1793,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             let observed = drain();
             mock_reply(
                 &host,
-                tool_invoke(&observed, "shell.script"),
+                shell_step(&observed, None),
                 mock_barrier_result(),
                 None,
             );
@@ -1794,7 +1840,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             };
             let queue_b = initial
                 .iter()
-                .find(|e| e["kind"] == "tool.invoke" && e["from"] == "queue-b")
+                .find(|e| e["kind"] == SHELL && e["node_id"] == "queue-b")
                 .unwrap();
             mock_reply(&host, queue_b, mock_barrier_result(), None);
             assert!(!drain().iter().any(|e| e["kind"] == "tool.invoke"));
@@ -1909,7 +1955,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 let barrier = |from: &str| {
                     initial
                         .iter()
-                        .find(|e| e["kind"] == "tool.invoke" && e["from"] == from)
+                        .find(|e| e["kind"] == SHELL && e["node_id"] == from)
                         .unwrap()
                 };
                 mock_reply(&host, barrier("deliver-note"), mock_barrier_result(), None);
@@ -3951,13 +3997,13 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
             )
         }
 
-        // Execute only the harmless command requested by the shipped shell factory;
-        // the capability response then re-enters the real kernel routing path.
+        // Execute only the harmless command a shell step asks for; its typed
+        // result then re-enters the real kernel routing path.
         fn execute_unit_root_command(
             host: &crate::rust_runtime::RustRuntime,
             invoke: &Map<String, JsonValue>,
         ) {
-            let args = &invoke["args"];
+            let args = &invoke["params"];
             let output = std::process::Command::new("/bin/sh")
                 .arg("-c")
                 .arg(args["script"].as_str().unwrap())
@@ -3966,17 +4012,12 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
                 .output()
                 .unwrap();
             assert!(output.status.success());
-            host.bus_response(
-                invoke["id"].as_str().unwrap(),
-                Some(&serde_json::json!({
-                    "stdout": String::from_utf8(output.stdout).unwrap(),
-                    "stderr": String::from_utf8(output.stderr).unwrap(),
-                    "termination": {"kind": "code", "code": output.status.code().unwrap()}
-                })),
-                None,
-                Some("async"),
-            )
-            .unwrap();
+            let result = serde_json::json!({
+                "stdout": String::from_utf8(output.stdout).unwrap(),
+                "stderr": String::from_utf8(output.stderr).unwrap(),
+                "termination": {"kind": "code", "code": output.status.code().unwrap()}
+            });
+            assert!(finish_shell(host, invoke, &result).is_some());
         }
 
         #[test]
@@ -3996,15 +4037,13 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
             assert!(started.ok, "{:?}", started.error);
             let emits = drain_canonical(&host).unwrap();
             assert_eq!(
-                emits
-                    .iter()
-                    .filter(|event| event["kind"] == "tool.invoke")
-                    .count(),
+                emits.iter().filter(|event| event["kind"] == SHELL).count(),
                 1,
                 "the documented graph dispatches one shell command"
             );
+            assert!(!emits.iter().any(dispatched));
             assert!(host.take_run_complete(run_id).unwrap().is_none());
-            execute_unit_root_command(&host, tool_invoke(&emits, "shell.script"));
+            execute_unit_root_command(&host, shell_step(&emits, None));
             let completion = host
                 .take_run_complete(run_id)
                 .unwrap()
@@ -4017,7 +4056,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
                     .drain_emits()
                     .unwrap()
                     .iter()
-                    .any(|event| event["kind"] == "tool.invoke"),
+                    .any(|event| event["kind"] == "tool.invoke" || event["kind"] == SHELL),
                 "command completion needs no agent or further tool invocation"
             );
         }
@@ -4051,12 +4090,13 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
                 let emits = drain_canonical(&host).unwrap();
                 let invocations: Vec<_> = emits
                     .iter()
-                    .filter(|event| event["kind"] == "tool.invoke")
+                    .filter(|event| event["kind"] == SHELL)
                     .collect();
                 assert_eq!(invocations.len(), 1, "only the root starts");
-                let invoke = tool_invoke(&emits, "shell.script");
+                assert!(!emits.iter().any(dispatched));
+                let invoke = shell_step(&emits, None);
                 assert_eq!(
-                    invoke["from"],
+                    invoke["node_id"],
                     if dependent { "dependency" } else { "command" }
                 );
                 assert!(host.take_run_complete(name).unwrap().is_none());
@@ -4065,17 +4105,14 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
                 if dependent {
                     assert!(host.take_run_complete(name).unwrap().is_none());
                     assert_eq!(
-                        emits
-                            .iter()
-                            .filter(|event| event["kind"] == "tool.invoke")
-                            .count(),
+                        emits.iter().filter(|event| event["kind"] == SHELL).count(),
                         1
                     );
-                    let invoke = tool_invoke(&emits, "shell.script");
-                    assert_eq!(invoke["from"], "command");
+                    let invoke = shell_step(&emits, None);
+                    assert_eq!(invoke["node_id"], "command");
                     execute_unit_root_command(&host, invoke);
                 } else {
-                    assert!(!emits.iter().any(|event| event["kind"] == "tool.invoke"));
+                    assert!(!emits.iter().any(|event| event["kind"] == SHELL));
                 }
                 let completion = host
                     .take_run_complete(name)
@@ -4087,7 +4124,7 @@ let operation = nefor.node.then("ordered", nefor.shell.script("dependency", para
                         .drain_emits()
                         .unwrap()
                         .iter()
-                        .any(|event| event["kind"] == "tool.invoke"),
+                        .any(|event| event["kind"] == SHELL),
                     "no duplicate execution after completion"
                 );
             }
@@ -4299,7 +4336,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [
         }
 
         #[test]
-        fn shell_capability_invocation_carries_authoritative_run_provenance() {
+        fn shell_step_carries_authoritative_run_context() {
             let host = shipped_host();
             let run_id = "provenance-run";
             let expression = r#"nefor.shell.script("command", nefor.shell.ShellScriptParams {script: "printf provenance", cwd: nefor.process.cwd, timeout: nefor.contracts.Timeout.Unlimited})"#;
@@ -4320,15 +4357,12 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [
             let outcome = host.start(run_id, &modification).expect("start run");
             assert!(outcome.ok, "start failed: {:?}", outcome.error);
             let emits = drain_canonical(&host).expect("drain start");
-            let invoke = tool_invoke(&emits, "shell.script");
-            assert_eq!(invoke["args"]["script"], "printf provenance");
-            let provenance = invoke["invocation"].as_object().expect("provenance");
-            assert_eq!(provenance["session_id"], "session-1");
-            assert_eq!(provenance["run_id"], run_id);
-            assert_eq!(provenance["principal"], "subagent");
-            assert_eq!(provenance["actor_id"], invoke["from"]);
-            assert_eq!(provenance["capability_id"], invoke["id"]);
-            assert_eq!(provenance["root_conversation_id"], "conversation-1");
+            let step = node_send(&emits, SHELL, run_id, "command");
+            assert_eq!(step["params"]["script"], "printf provenance");
+            let context = step["context"].as_object().expect("run context");
+            assert_eq!(context["session_id"], "session-1");
+            assert_eq!(context["principal"], "subagent");
+            assert_eq!(context["conversation_id"], "conversation-1");
         }
 
         #[test]
@@ -4336,25 +4370,19 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [
             let host = shipped_host();
             let expression = r#"nefor.shell.script("script", nefor.shell.ShellScriptParams {script: "printf output", cwd: nefor.process.cwd, timeout: nefor.contracts.Timeout.Milliseconds(30000)})"#;
             let emits = start_shell_expression(&host, "shell-script", expression);
-            let invoke = tool_invoke(&emits, "shell.script");
-            assert_eq!(invoke["args"]["cwd"], ".");
+            let step = node_send(&emits, SHELL, "shell-script", "script");
+            assert_eq!(step["params"]["cwd"], ".");
             assert_eq!(
-                invoke["args"]["timeout"],
+                step["params"]["timeout"],
                 serde_json::json!({"present": true, "milliseconds": 30000})
             );
-            let id = invoke["id"].as_str().expect("correlation id");
+            let result = serde_json::json!({
+                "stdout": "output", "stderr": "warning",
+                "termination": {"kind": "code", "code": 9}
+            });
             assert_eq!(
-                host.bus_response(
-                    id,
-                    Some(&serde_json::json!({
-                        "stdout": "output", "stderr": "warning",
-                        "termination": {"kind": "code", "code": 9}
-                    })),
-                    None,
-                    Some("async")
-                )
-                .expect("structured response"),
-                Some("shell-script".into())
+                finish_shell(&host, step, &result).as_deref(),
+                Some("shell-script")
             );
             let completion = host
                 .take_run_complete("shell-script")

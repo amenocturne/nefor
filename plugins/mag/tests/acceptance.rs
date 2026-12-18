@@ -1249,40 +1249,36 @@ async fn execute_worktree_program(
         let outgoing = read_outgoing(reader, id).await;
         let body = &outgoing;
         match body_kind(body) {
-            Some("action.request") => {
-                let request_id = body.get("id").and_then(Value::as_str).expect("tool id");
-                let name = body
-                    .get("operation")
-                    .and_then(Value::as_str)
-                    .expect("operation");
-                let args = body.get("args").cloned().expect("tool args");
-                let output = match name {
-                    git_worktree_plugin::CREATE_CAPABILITY => {
-                        let spec = serde_json::from_value(args).expect("create spec");
-                        match git_worktree_plugin::create(&spec) {
-                            Ok(worktree) => json!({"ok": true, "worktree": worktree}),
-                            Err(error) => json!({"ok": false, "error": error}),
-                        }
-                    }
-                    git_worktree_plugin::OPEN_CAPABILITY => {
-                        let spec = serde_json::from_value(args).expect("open spec");
-                        match git_worktree_plugin::open(&spec) {
-                            Ok(worktree) => json!({"ok": true, "worktree": worktree}),
-                            Err(error) => json!({"ok": false, "error": error}),
-                        }
-                    }
-                    other => panic!("unexpected worktree tool {other}"),
+            // The config's action actor runs worktree steps; here the test
+            // plays it, calling the git-worktree library directly.
+            Some(kind @ ("graph.node.worktree_create" | "graph.node.worktree_open")) => {
+                let args = body.get("params").cloned().expect("step params");
+                let result = if kind == "graph.node.worktree_create" {
+                    git_worktree_plugin::create(&serde_json::from_value(args).expect("create spec"))
+                } else {
+                    git_worktree_plugin::open(&serde_json::from_value(args).expect("open spec"))
                 };
-                send_event(
-                    stdin,
-                    Map::from_iter([
-                        ("kind".into(), json!("action.result")),
-                        ("caller".into(), json!("mag")),
-                        ("id".into(), json!(request_id)),
-                        ("output".into(), output),
-                    ]),
-                )
-                .await;
+                let mut done = Map::from_iter([("kind".into(), json!("graph.node.done"))]);
+                for key in ["run_id", "node_id", "firing_id"] {
+                    done.insert(
+                        key.into(),
+                        body.get(key).cloned().expect("step correlation"),
+                    );
+                }
+                match result {
+                    Ok(worktree) => done.insert(
+                        "output".into(),
+                        json!({"wire": "nefor.worktree.Ready", "value": worktree}),
+                    ),
+                    Err(error) => done.insert(
+                        "error".into(),
+                        json!(format!(
+                            "{}: {}: {}",
+                            error.operation, error.kind, error.message
+                        )),
+                    ),
+                };
+                send_event(stdin, done).await;
             }
             Some("mag.run_result")
                 if body.get("in_reply_to").and_then(Value::as_str) == Some(id) =>

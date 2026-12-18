@@ -1902,6 +1902,7 @@ or body.kind == "action.cancel" or body.kind == "mag.run_result"
 or body.kind == "mag.execute" or body.kind == "chat.tool.permission_request"
 or body.kind == "lead-workflow.tool.prepare" or body.kind == "basic-tools.tool.prepare"
 or body.kind == "lead-workflow.tool.invoke" or body.kind == "graph.node.process_exec"
+or body.kind == "graph.node.shell_script"
 or body.kind == "graph.node.retry_gate" or body.kind == "graph.node.done"
 or body.kind == "tool.prepared" then
     local f = assert(io.open("boundary-trace.jsonl", "a"))
@@ -2067,7 +2068,7 @@ end }
         .find(|row| {
             row["body"]["kind"] == "action.request"
                 && row["body"]["operation"] == "shell.script"
-                && row["from"] == "mag"
+                && row["from"] == "mag-actions"
         })
         .unwrap();
     let requests: Vec<_> = trace
@@ -2096,7 +2097,8 @@ end }
                 "mag" | "basic-tools" | "tool-gate" | "actions"
             ));
         } else {
-            assert_eq!(caller, "mag");
+            // MAG's worktree and shell steps run through the config's action actor.
+            assert_eq!(caller, "mag-actions");
         }
         assert_eq!(request["body"]["operation"], operation);
         assert_eq!(request["body"]["executor"], "actions");
@@ -2512,11 +2514,13 @@ end }
         })
         .collect();
     assert_eq!(requests.len(), 1);
+    // MAG sends the step to the config's action actor, which asks Actions.
+    assert_eq!(requests[0]["from"], "mag-actions");
     let id = &requests[0]["body"]["id"];
     assert_eq!(
         events
             .iter()
-            .filter(|row| row["from"] == "mag"
+            .filter(|row| row["from"] == "mag-actions"
                 && row["body"]["kind"] == "action.cancel"
                 && row["body"]["id"] == *id)
             .count(),
@@ -2525,7 +2529,11 @@ end }
     assert!(!events
         .iter()
         .any(|row| row["body"]["kind"] == "action.result" && row["body"]["id"] == *id));
-    let run_id = &requests[0]["body"]["invocation"]["run_id"];
+    let step = events
+        .iter()
+        .find(|row| row["from"] == "mag" && row["body"]["kind"] == "graph.node.shell_script")
+        .expect("MAG sends the shell step");
+    let run_id = &step["body"]["run_id"];
     assert!(run_id.is_string());
     assert_eq!(
         events

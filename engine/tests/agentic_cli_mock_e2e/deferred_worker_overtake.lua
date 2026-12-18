@@ -3,7 +3,7 @@
 -- held until the child's real relay has reached MAG.
 local function install(mag, gate)
   local receive, from_mag = mag.receive_msg, mag.from_plugin_lines
-  local action_id, action_result, worker_id, ack, released
+  local step, step_done, worker_id, ack, released
   local prefix = "test-overtake:"
 
   local function trace(stage, id)
@@ -19,9 +19,9 @@ local function install(mag, gate)
 
   -- Holding log rows and inserting a ping gives the fixture its own delivery order.
   local function advance_child()
-    if ack and action_result then
-      local entry = action_result
-      action_result = nil
+    if ack and step_done then
+      local entry = step_done
+      step_done = nil
       receive(entry)
     end
   end
@@ -29,9 +29,12 @@ local function install(mag, gate)
   mag.receive_msg = function(entry, ...)
     local env = entry.origin == "step" and not entry.historical and decode(entry.payload)
     local b = env and type(env.body) == "table" and env.body
-    if b and b.kind == "action.result" and b.id == action_id then
-      assert(not action_result and not released)
-      action_result = entry
+    -- The child's shell step finishes when the config's action actor
+    -- answers MAG with its done.
+    if b and step and b.kind == "graph.node.done" and b.node_id == step.node_id
+        and b.firing_id == step.firing_id then
+      assert(not step_done and not released)
+      step_done = entry
       advance_child()
     elseif b and env.from == gate and b.kind == "tool.result"
         and b.completion_delivery == "async" and b.id == worker_id then
@@ -54,9 +57,9 @@ local function install(mag, gate)
   mag.from_plugin_lines = function(lines)
     for _, line in ipairs(lines) do
       local b = decode(line) or {}
-      if b.kind == "action.request" and b.operation == "shell.script" then
-        assert(not action_id)
-        action_id = b.id
+      if b.kind == "graph.node.shell_script" then
+        assert(not step)
+        step = { node_id = b.node_id, firing_id = b.firing_id }
       elseif b.kind == gate .. ".tool.invoke" and b.invocation.principal == "subagent" then
         assert(not worker_id)
         worker_id = b.invocation.capability_id

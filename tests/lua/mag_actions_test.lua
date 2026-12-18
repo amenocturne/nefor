@@ -1,5 +1,5 @@
 package.path = 'lua/?.lua;examples/nefor-agent/?.lua;' .. package.path
-local process = require('runtime.mag-process')
+local process = require('runtime.mag-actions')
 local contracts = require('libs.actions.contracts')
 
 local function actor()
@@ -160,4 +160,46 @@ do
   done(sent[11], 'b', '1')
   receive(fire('b', '1'))
   assert(#sent == 11)
+end
+
+-- A shell script and the Git worktree steps go through the same queue.
+local function step(kind, params, firing)
+  return { kind = kind, run_id = 'w', node_id = kind, firing_id = firing or '1', params = params }
+end
+
+do
+  local receive, sent = actor()
+  receive(step('graph.node.shell_script',
+    { script = 'printf hello', cwd = '/repo', timeout = { present = false, milliseconds = 0 } }))
+  assert(sent[1].operation == 'shell.script' and sent[1].args.script == 'printf hello')
+  receive(reply(sent[1], { kind = 'code', code = 7 }))
+  assert(sent[2].output.wire == 'nefor.process.Result')
+  assert(sent[2].output.value.termination.value.code == 7)
+  receive(step('graph.node.shell_script',
+    { script = '', cwd = '/repo', timeout = { present = false, milliseconds = 0 } }, '2'))
+  assert(#sent == 3 and sent[3].firing_id == '2' and sent[3].error:find('script', 1, true))
+end
+
+do
+  local receive, sent = actor()
+  local create = { repository = '/repo', path = '/wt', branch = 'topic', base = 'main' }
+  receive(step('graph.node.worktree_create', create))
+  assert(sent[1].operation == 'git_worktree_create' and sent[1].args.base == 'main')
+  assert(contracts.validate(sent[1].operation, sent[1].args))
+  local worktree = { repository = '/repo', path = '/wt', branch = 'topic', head = 'abc' }
+  receive { kind = 'action.result', caller = process.name, id = sent[1].id, output = { ok = true, worktree = worktree } }
+  assert(sent[2].kind == 'graph.node.done' and sent[2].node_id == 'graph.node.worktree_create')
+  assert(sent[2].output.wire == 'nefor.worktree.Ready' and sent[2].output.value.head == 'abc')
+
+  receive(step('graph.node.worktree_open', { repository = '/repo', path = '/wt', branch = 'topic' }))
+  assert(sent[3].operation == 'git_worktree_open' and sent[3].args.base == nil)
+  receive { kind = 'action.result', caller = process.name, id = sent[3].id,
+    output = { ok = false, error = { kind = 'branch-mismatch', message = 'wrong branch' } } }
+  assert(sent[4].error == 'git_worktree_open: branch-mismatch: wrong branch')
+
+  local missing = { repository = '/repo', path = '/wt', branch = 'topic' }
+  receive(step('graph.node.worktree_create', missing, '2'))
+  assert(sent[5].error:find('base', 1, true))
+  receive(step('graph.node.worktree_open', { repository = '/repo', path = '', branch = 'topic' }, '2'))
+  assert(sent[6].error:find('path', 1, true))
 end

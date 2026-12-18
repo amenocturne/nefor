@@ -106,7 +106,7 @@ fn gate_approves_before_process_dispatch_and_retry_receives_the_nonzero_exit() {
         b["operation"] == "process.exec"
     });
     assert!(assessed < approved && approved < execute && execute < process && process < request);
-    assert_eq!(events[request]["from"], "mag-process");
+    assert_eq!(events[request]["from"], "mag-actions");
     assert_eq!(body(request)["executor"], "actions");
     assert_eq!(body(request)["args"]["argv"], argv);
     let id = body(request)["id"].as_str().unwrap();
@@ -116,7 +116,7 @@ fn gate_approves_before_process_dispatch_and_retry_receives_the_nonzero_exit() {
         body(exit)["output"]["termination"],
         json!({"kind":"code", "code":1})
     );
-    assert_eq!(body(exit)["caller"], "mag-process");
+    assert_eq!(body(exit)["caller"], "mag-actions");
     replay_after_retirement(body(process), body(exit));
     let done = |fire: usize| {
         assert_eq!(body(fire)["run_id"], run_id);
@@ -178,7 +178,7 @@ fn replay_after_retirement(fire: &Value, result: &Value) {
     lua.load(r#"
         package.path = root .. '/lua/?.lua;' .. root .. '/examples/nefor-agent/?.lua'
         local sent = {}
-        local receive = require('runtime.mag-process').new(function(b) sent[#sent+1] = b end, 'actions')
+        local receive = require('runtime.mag-actions').new(function(b) sent[#sent+1] = b end, 'actions')
         receive(fire)
         assert(sent[1].kind == 'action.request' and sent[1].id == held.id)
         receive {kind='graph.node.cancel', reason='retired', run_id=fire.run_id, node_id=fire.node_id}

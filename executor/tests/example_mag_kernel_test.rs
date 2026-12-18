@@ -50,18 +50,8 @@ fn example_mag_kernel_tool_primitives() {
 }
 
 #[test]
-fn example_mag_kernel_process_primitives() {
-    run_lua_test("tests/lua/mag-kernel/process_test.lua");
-}
-
-#[test]
 fn example_mag_kernel_adapter_factory() {
     run_lua_test("tests/lua/mag-kernel/adapter_test.lua");
-}
-
-#[test]
-fn example_mag_kernel_worktree_factories() {
-    run_lua_test("tests/lua/mag-kernel/worktree_test.lua");
 }
 
 #[test]

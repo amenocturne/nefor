@@ -1,19 +1,17 @@
--- Run an approved process step through actions. Each graph instance runs
--- one command at a time; other nodes and other runs need not wait for it.
+-- Run MAG's approved effect steps (a process, a script, a Git worktree)
+-- through actions. Each graph instance runs one step at a time; other nodes
+-- and other runs need not wait for it.
 local contracts = require("libs.actions.contracts")
 local action = require("nefor.action_protocol")
-local M = { name = "mag-process" }
+local M = { name = "mag-actions" }
 
-local function result(body)
-  if body.error ~= nil then
-    return nil, "process.exec: " .. tostring(body.error)
-  end
+local function process(body, operation)
   local output = body.output
   local term = type(output) == "table" and output.termination
   local key = type(term) == "table" and term.kind
   if (key ~= "code" and key ~= "signal") or math.type(term[key]) ~= "integer"
       or type(output.stdout) ~= "string" or type(output.stderr) ~= "string" then
-    return nil, "process.exec: capability returned malformed ProcessResult"
+    return nil, operation .. ": capability returned malformed ProcessResult"
   end
   -- A nonzero exit is still a result. The workflow decides what it means.
   return { wire = "nefor.process.Result", value = {
@@ -23,6 +21,40 @@ local function result(body)
       value = { [key] = term[key] },
     },
   } }
+end
+
+local function worktree(body, operation)
+  local output = body.output
+  if type(output) ~= "table" then return nil, operation .. ": capability returned a non-object result" end
+  if output.ok ~= true then
+    local failure = type(output.error) == "table" and output.error or {}
+    return nil, string.format("%s: %s: %s", operation, tostring(failure.kind or "git-failed"),
+      tostring(failure.message or "git-worktree operation failed"))
+  end
+  if type(output.worktree) ~= "table" then return nil, operation .. ": capability omitted the worktree" end
+  return { wire = "nefor.worktree.Ready", value = output.worktree }
+end
+
+-- The node's params are the action's arguments. Fields listed in `filled`
+-- must not be empty strings.
+local steps = {
+  ["graph.node.process_exec"] = { operation = "process.exec", result = process, filled = { "cwd" } },
+  ["graph.node.shell_script"] = { operation = "shell.script", result = process, filled = { "cwd", "script" } },
+  ["graph.node.worktree_create"] = { operation = "git_worktree_create", result = worktree,
+    filled = { "repository", "path", "branch", "base" } },
+  ["graph.node.worktree_open"] = { operation = "git_worktree_open", result = worktree,
+    filled = { "repository", "path", "branch" } },
+}
+
+local function validate(step, params)
+  local valid, err = contracts.validate(step.operation, params)
+  if not valid then return nil, err end
+  -- A step's input is never its stdin.
+  if params.stdin ~= nil then return nil, step.operation .. ": a graph step takes no stdin" end
+  for _, field in ipairs(step.filled) do
+    if params[field] == "" then return nil, step.operation .. ": expected non-empty " .. field end
+  end
+  return true
 end
 
 function M.new(publish, executor)
@@ -35,17 +67,16 @@ function M.new(publish, executor)
 
   local function start(queue)
     local fire = queue[1]
-    local params = fire.params
     sequence = sequence + 1
     queue.id = M.name .. ":" .. sequence
     pending[queue.id] = queue
     publish(action.request {
-      executor = executor, id = queue.id, operation = "process.exec",
-      args = { argv = params.argv, cwd = params.cwd, timeout = params.timeout },
+      executor = executor, id = queue.id, operation = steps[fire.kind].operation, args = fire.params,
     })
   end
 
   return function(body)
+    local step = steps[body.kind]
     if body.kind == action.result.kind then
       if body.caller ~= M.name then return end
       local queue = pending[body.id]
@@ -53,19 +84,25 @@ function M.new(publish, executor)
       pending[body.id] = nil
       queue.id = nil
       local fire = table.remove(queue, 1)
-      local output, err = result(body)
+      local operation = steps[fire.kind].operation
+      local output, err
+      if body.error ~= nil then
+        err = operation .. ": " .. tostring(body.error)
+      else
+        output, err = steps[fire.kind].result(body, operation)
+      end
       done(fire, output, err)
       -- A failed firing ends the run; don't launch another effect while
       -- the graph is processing that failure.
       if err then
         for i, waiting in ipairs(queue) do
           queue[i] = nil
-          done(waiting, nil, "process.exec skipped after failure")
+          done(waiting, nil, steps[waiting.kind].operation .. " skipped after failure")
         end
       elseif #queue > 0 then
         start(queue)
       end
-    elseif body.kind == "graph.node.process_exec" then
+    elseif step then
       local nodes = runs[body.run_id] or {}
       runs[body.run_id] = nodes
       local queue = nodes[body.node_id] or { seen = {} }
@@ -74,10 +111,9 @@ function M.new(publish, executor)
       -- settles firings but does not end this node's lifetime.
       if queue.seen[body.firing_id] then return end
       queue.seen[body.firing_id] = true
-      local params = body.params
-      local valid, err = contracts.validate("process.exec", params)
-      if not valid or params.cwd == "" or params.stdin ~= nil then
-        done(body, nil, err or "process.exec: expected non-empty cwd and no stdin")
+      local valid, err = validate(step, body.params)
+      if not valid then
+        done(body, nil, err)
         return
       end
       queue[#queue + 1] = body
@@ -99,7 +135,7 @@ function M.new(publish, executor)
         queue.id = nil
         for i, fire in ipairs(queue) do
           queue[i] = nil
-          done(fire, nil, "process.exec interrupted")
+          done(fire, nil, steps[fire.kind].operation .. " interrupted")
         end
       end
     end

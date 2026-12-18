@@ -1873,7 +1873,7 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
             stock.send("nefor.factory.model-turn"),
             Some("mag.model_turn")
         );
-        assert_eq!(stock.send("shell-script"), None);
+        assert_eq!(stock.send("shell-script"), Some("graph.node.shell_script"));
         assert_eq!(
             stock.send("nefor.factory.process-exec"),
             Some("graph.node.process_exec")

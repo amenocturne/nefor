@@ -1,19 +1,8 @@
-//! Exercise the embedded shell factory and the config process actor with JSON transport.
+//! Exercise the config actors MAG sends model and effect steps to.
 
 #[path = "support/config_lua.rs"]
 mod config_lua;
 use config_lua::harness;
-
-#[test]
-fn mag_kernel_process_factories() {
-    harness()
-        .load(include_str!(
-            "../../../tests/lua/mag-kernel/process_test.lua"
-        ))
-        .set_name("process_test.lua")
-        .exec()
-        .unwrap();
-}
 
 #[test]
 fn mag_model_actor() {
@@ -25,10 +14,10 @@ fn mag_model_actor() {
 }
 
 #[test]
-fn mag_process_actor() {
+fn mag_actions_actor() {
     harness()
-        .load(include_str!("../../../tests/lua/mag_process_test.lua"))
-        .set_name("mag_process_test.lua")
+        .load(include_str!("../../../tests/lua/mag_actions_test.lua"))
+        .set_name("mag_actions_test.lua")
         .exec()
         .unwrap();
 }

@@ -440,10 +440,11 @@ local mag = require("runtime.mag-transport")({
 include(mag)
 
 -- The graph schedules these steps, but the config counts retries and asks
--- actions to run commands after the gate has approved the workflow.
+-- actions to run commands and Git worktree steps after the gate has approved
+-- the workflow.
 local node_actor = require("runtime.mag-node")
 include(node_actor(require("runtime.mag-retry")))
-include(node_actor(require("runtime.mag-process"), actions.name))
+include(node_actor(require("runtime.mag-actions"), actions.name))
 include(node_actor(require("runtime.mag-model")))
 
 -- Check the toolsets against the tools the sources actually define before

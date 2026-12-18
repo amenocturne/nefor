@@ -6,7 +6,6 @@ local Registry = require("registry")
 local llm = require("factories.llm")
 local structured_output = require("factories.structured-output")
 local nudges = require("factories.nudges")
-local process = require("factories.process")
 
 local registry = Registry.new()
 local function seed(mod)
@@ -33,8 +32,5 @@ seed(require("factories.options"))
 seed(require("factories.run-tool"))
 seed(require("factories.tool-result"))
 seed(require("factories.adapter"))
-seed(process.script)
-seed(require("factories.worktree-create"))
-seed(require("factories.worktree-open"))
 
 return registry
