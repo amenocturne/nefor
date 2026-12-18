@@ -18,9 +18,19 @@ end
 function M._reset()
 end
 
-function M.translator(name)
+-- `options.wire` is how the process reads its lines: "json-lines" (the
+-- default; openai-provider and mock-plugin) or "ncp" (chatgpt-provider, which
+-- builds its translator on this one).
+local wires = {
+  ["json-lines"] = function(body) return { from = "engine", body = body } end,
+  ncp = function(body) return { type = "event", from = "engine", ts = nefor.engine.now(), body = body } end,
+}
+
+function M.translator(name, options)
   assert(type(name) == "string" and #name > 0,
     "openai-provider.translator: name required")
+  local wire = wires[(options and options.wire) or "json-lines"]
+  assert(wire, "openai-provider.translator: wire must be \"json-lines\" or \"ncp\"")
 
   local prefix = name .. "."
 
@@ -212,10 +222,10 @@ function M.translator(name)
     }))
   end
 
-  -- The process reads one `{ from, body }` object per line. Everything the
-  -- compositor hands it goes out under one sender, `engine`.
+  -- Everything the compositor hands the process goes out under one sender,
+  -- `engine`.
   local function deliver(body)
-    nefor.engine.deliver(name, json.encode({ from = "engine", body = body }))
+    nefor.engine.deliver(name, json.encode(wire(body)))
   end
 
   -- Once, when the binary's <prefix>.ready first arrives and
@@ -230,8 +240,8 @@ function M.translator(name)
     if type(opts) ~= "table" then return false end
     local token = opts.static_token
     if token == nil then return false end
-    injected_static = true
     deliver({ kind = kinds.auth_set, token = token })
+    injected_static = true
     return true
   end
 

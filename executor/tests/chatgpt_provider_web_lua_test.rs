@@ -398,3 +398,31 @@ fn private_request_does_not_invent_missing_model_or_scope() {
     assert!(request.get::<Option<String>>("model").unwrap().is_none());
     assert!(request.get::<Option<Table>>("scope").unwrap().is_none());
 }
+
+#[test]
+fn deliveries_to_the_chatgpt_process_are_ncp_envelopes_it_accepts() {
+    let lua = lua_with_adapter();
+    let lines: Vec<String> = lua
+        .load(
+            r#"
+            local lines = {}
+            nefor.engine.now = function() return "2026-01-01T00:00:00.000Z" end
+            nefor.engine.deliver = function(peer, line)
+              assert(peer == "chatgpt")
+              lines[#lines + 1] = line
+            end
+            local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate" })
+            t.deliver({ kind = "chatgpt.models.list_requested" })
+            assert(t.maybe_inject_static_token({ body = { kind = "chatgpt.ready" } }, { static_token = "token" }))
+            return lines
+            "#,
+        )
+        .eval()
+        .expect("deliver through the chatgpt translator");
+    assert_eq!(lines.len(), 2);
+    for line in &lines {
+        let envelope = nefor_protocol::Envelope::parse_line(line)
+            .unwrap_or_else(|error| panic!("chatgpt-provider rejects {line}: {error}"));
+        assert_eq!(envelope.from.as_str(), "engine");
+    }
+}
