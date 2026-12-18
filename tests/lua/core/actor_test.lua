@@ -73,8 +73,48 @@ do
   actor.invoke_from_plugin_batch("unknown", { "x" })
   assert_eq(#batches, 1, "lines of a process no actor spawned go nowhere")
 
+  local ok, err = pcall(actor.spawn, { name = "deaf", command = { "/bin/cat" }, receive_msg = function() end })
+  assert_true(not ok and tostring(err):find("from_plugin_lines", 1, true), "a process nobody reads is refused")
+  assert_eq(#spawned, 2, "the refused process is not started")
+
   actor._reset()
   nefor.plugins, nefor.log.error = previous_plugins, previous_error
+end
+
+-- A rejected duplicate spawn leaves the original actor and its line handler in place.
+do
+  local names, original, replacement = {}, {}, {}
+  local previous_plugins, previous_bus = nefor.plugins, nefor.bus
+  local subscriptions = 0
+  nefor.plugins = { spawn = function(spec)
+    assert(not names[spec.name], "duplicate native peer")
+    names[spec.name] = true
+  end }
+  nefor.bus = { on_event = function() subscriptions = subscriptions + 1 end }
+  actor.install()
+  local function spawn(sink)
+    actor.spawn { name = "p", command = { "unused" }, receive_msg = function() end,
+      from_plugin_lines = function(lines) sink[#sink + 1] = lines[1] end }
+  end
+  spawn(original)
+  local ok, err = pcall(spawn, replacement)
+  assert_eq(ok, false)
+  assert_true(tostring(err):find("duplicate native peer", 1, true) ~= nil)
+  assert_eq(#actor.actors, 1, "the duplicate is not registered")
+  assert_eq(subscriptions, 1, "the duplicate is not subscribed")
+  actor.invoke_from_plugin_batch("p", { "line" })
+  assert_eq(original[1], "line", "the original handler still reads the process")
+  assert_eq(#replacement, 0)
+  actor._reset()
+  nefor.plugins, nefor.bus = previous_plugins, previous_bus
+end
+
+-- Actors own decoded values through nefor.json_copy; a copied [] stays an array.
+do
+  local decoded = json.decode('{"arguments":[]}')
+  local copied = require("nefor.json_copy").copy(decoded)
+  assert_true(json.is_array(copied.arguments), "deep-copied [] retains JSON array identity")
+  assert_eq(json.encode(copied), '{"arguments":[]}')
 end
 
 -- The report crosses the ordinary bus and chat bridge, even when the actor

@@ -40,6 +40,10 @@ function M.spawn(spec)
   if spec.from_plugin_lines ~= nil and type(spec.from_plugin_lines) ~= "function" then
     error("actor.spawn: spec.from_plugin_lines must be a function or nil", 2)
   end
+  if spec.command and spec.from_plugin_lines == nil then
+    -- Nothing else reads a spawned process's output.
+    error("actor.spawn: spec.command needs spec.from_plugin_lines to read the process's output", 2)
+  end
 
   if spec.read_imported ~= nil and type(spec.read_imported) ~= "boolean" then
     error("actor.spawn: spec.read_imported must be a boolean or nil", 2)
@@ -54,7 +58,7 @@ function M.spawn(spec)
     line_handlers[spec.name] = spec.from_plugin_lines
   end
 
--- Only attach after native registration has accepted a command actor.
+  -- Only attach after native registration has accepted a command actor.
   M.actors[#M.actors + 1] = spec
   if M.installed then subscribe(spec) end
 end
@@ -132,9 +136,12 @@ end
 -- lines, as written, to the actor that spawned it.
 function M.invoke_from_plugin_batch(source, lines)
   local handler = line_handlers[source]
-  if not handler then return end
+  if not handler then
+    nefor.log.warn("actor: output from a process no actor spawned dropped", { plugin = source, lines = #lines })
+    return
+  end
   local ok, err = pcall(handler, lines)
-  if not ok and nefor.log then
+  if not ok then
     nefor.log.error("actor: process output dropped", {
       plugin = source, error = "from_plugin_lines callback raised: " .. tostring(err),
     })
