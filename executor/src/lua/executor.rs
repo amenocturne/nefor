@@ -30,8 +30,7 @@ use super::{
     },
     log::log_entry_to_lua_table,
     vm::{
-        config_dispatch, install_nefor_surface, install_runtime_options, load_init_chunk,
-        run_one_cooperative_task,
+        install_nefor_surface, install_runtime_options, load_init_chunk, run_one_cooperative_task,
     },
 };
 use crate::{
@@ -233,11 +232,12 @@ fn run_owner(
     install_runtime_options(&lua, &nefor, &runtime_argv)?;
     load_init_chunk(&lua, &init).map_err(mlua::Error::external)?;
     // A config that exits during init (help, package preparation, a
-    // startup error) has nothing more to run, and may define no dispatch.
+    // startup error) has nothing more to run.
     if lua.app_data_ref::<ExitRequested>().is_some() {
         return Ok(());
     }
-    let dispatch = config_dispatch(&lua).map_err(mlua::Error::external)?;
+    // A config whose actors read the log through `nefor.bus` defines no dispatch.
+    let dispatch = lua.globals().get::<Option<Function>>("dispatch")?;
     let globals = lua.globals();
     let ingress = PluginHooks {
         batch: globals.get::<Function>("invoke_from_plugin_batch").ok(),
@@ -340,8 +340,10 @@ fn run_owner(
             continue;
         }
         lua.set_app_data(SubscriptionPhase::Live);
-        if let Err(error) = dispatch.call::<()>(log.clone()) {
-            tracing::error!(%error, "dispatch invocation failed");
+        if let Some(dispatch) = &dispatch {
+            if let Err(error) = dispatch.call::<()>(log.clone()) {
+                tracing::error!(%error, "dispatch invocation failed");
+            }
         }
         dispatch_subscriptions(&lua, &subscriptions, rows.len(), |range| {
             (&rows[range]).into()

@@ -389,7 +389,7 @@ pub(super) fn install_runtime_options(
     nefor.set("runtime", runtime)
 }
 
-pub(super) fn config_dispatch(lua: &Lua) -> Result<mlua::Function, LuaError> {
+fn config_dispatch(lua: &Lua) -> Result<mlua::Function, LuaError> {
     match lua.globals().get::<mlua::Value>("dispatch") {
         Ok(mlua::Value::Function(f)) => Ok(f),
         _ => Err(LuaError::DispatchMissing),
