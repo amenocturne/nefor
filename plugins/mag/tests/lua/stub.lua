@@ -1,5 +1,5 @@
--- plugins/mag/lua/mag-kernel/factories/stub.lua — a minimal factory with a declared
--- contract, used by the contract/registry tests.
+-- A minimal factory with a declared contract, for tests only: the tests
+-- register it in the work host and declare it in tests/fixtures/test-nodes.json.
 --
 -- This file is the whole truth about the stub actor (actor-model.md, Signals:
 -- "reading a factory definition shows exactly which signals it handles").

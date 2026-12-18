@@ -36,7 +36,7 @@ fn nefor_book_graph_example_compiles() {
 
 // The runtime's own registry contracts, without creating a run.
 fn book_inputs() -> serde_json::Value {
-    let mut contracts = crate::graph::registry::Registry::shipped()
+    let mut contracts = crate::graph::registry::Registry::example()
         .expect("the shipped declarations register")
         .contracts();
     contracts.sort_all_objects();

@@ -227,7 +227,7 @@ fn dynamic_operations_current_behavior_item_delta() {
         "../../../tests/fixtures/dynamic-operations-current-behavior.json"
     ))
     .unwrap();
-    let registry = Registry::shipped().unwrap();
+    let registry = Registry::testing().unwrap();
     let artifact = compile_dynamic_tasks(&registry);
     let program = &artifact["program"];
     let topology = RecordingTopology(Default::default());
@@ -339,7 +339,7 @@ fn dynamic_operations_current_behavior_item_delta() {
 
 #[test]
 fn shipped_dynamic_template_passes_the_real_topology_check() {
-    let registry = Registry::shipped().unwrap();
+    let registry = Registry::testing().unwrap();
     let artifact = compile_dynamic_tasks(&registry);
     let program = &artifact["program"];
     let topology = super::super::topology::Topology::new();
@@ -355,7 +355,7 @@ fn shipped_dynamic_template_passes_the_real_topology_check() {
 
 #[test]
 fn preflight_rejects_a_trigger_outside_the_initial_outputs() {
-    let registry = Registry::shipped().unwrap();
+    let registry = Registry::testing().unwrap();
     let artifact = compile_dynamic_tasks(&registry);
     let program = &artifact["program"];
     let mut operations = program["operations"].clone();
@@ -417,7 +417,7 @@ fn preflight_reports_topology_rejections_under_the_operation_label() {
             Err("route does not type-check".into())
         }
     }
-    let registry = Registry::shipped().unwrap();
+    let registry = Registry::testing().unwrap();
     let artifact = compile_dynamic_tasks(&registry);
     let program = &artifact["program"];
     assert_eq!(

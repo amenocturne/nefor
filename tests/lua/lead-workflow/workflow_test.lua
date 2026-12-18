@@ -129,11 +129,12 @@ local function make_entry(origin, body, from)
   }
 end
 
--- Review the same declarations the stock config gives MAG.
+-- Review the same declarations the stock config gives MAG, plus the nodes
+-- only tests use.
 package.path = _repo_root .. "/plugins/mag/lua/mag-kernel/?.lua;" .. package.path
 local FACTORY_APPROVALS = {}
-do
-  local file = assert(io.open(_repo_root .. "/examples/nefor-agent/runtime/mag-nodes.json"))
+for _, path in ipairs({ "/examples/nefor-agent/runtime/mag-nodes.json", "/plugins/mag/tests/fixtures/test-nodes.json" }) do
+  local file = assert(io.open(_repo_root .. path))
   local declarations = json.decode(file:read("*a"))
   file:close()
   local validate = require("node-approval").validate

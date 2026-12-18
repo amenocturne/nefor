@@ -46,6 +46,23 @@ impl WorkBridge {
         Ok(Self { lua, entry })
     }
 
+    /// Registers the factories only tests use, from `tests/lua`.
+    #[cfg(test)]
+    pub(crate) fn with_test_factories(self) -> Result<Self, MagError> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lua");
+        let package: Table = self.lua.globals().get("package")?;
+        let path: String = package.get("path")?;
+        package.set("path", format!("{}/?.lua;{path}", dir.display()))?;
+        let registry: Table = self.entry.get("registry")?;
+        let register: Function = registry.get("register")?;
+        let stub: Table = self.lua.load("return require('stub')").eval()?;
+        let (_, error): (LuaValue, Option<String>) = register.call((registry, stub))?;
+        match error {
+            Some(error) => Err(mlua::Error::runtime(error).into()),
+            None => Ok(self),
+        }
+    }
+
     pub(crate) fn has_factory(&self, name: &str) -> Result<bool, MagError> {
         let registry = self.entry.get::<Table>("registry")?;
         Ok(registry.get::<Table>("factories")?.contains_key(name)?)

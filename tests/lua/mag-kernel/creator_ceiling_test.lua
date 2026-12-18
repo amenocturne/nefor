@@ -12,7 +12,6 @@ assert(approvals["run-tool"] == nil)
 assert(approvals["nefor.factory.run-tool"].judge.kind == "noop")
 assert(approvals["nefor.factory.shell-script"].judge.kind == "capability")
 assert(approvals["nefor.factory.process-exec"].judge.kind == "capability")
-assert(approvals["nefor.factory.stub"].permission.kind == "noop")
 for _, contract in pairs(approvals) do assert(contract.cancel.kind == "noop") end
 
 local function actor(name, factory, params, bindings)

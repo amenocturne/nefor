@@ -22,6 +22,7 @@ fn bridge() -> WorkBridge {
             .display()
             .to_string(),
     )
+    .and_then(WorkBridge::with_test_factories)
     .expect("the work host loads")
 }
 

@@ -1270,12 +1270,9 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
     let mut test_program_roots = module_roots.clone();
     test_program_roots.push(round_root);
     test_program_roots.push(test_data_root);
-    // `idle-typed-run.mag` evaluates to a record of artifacts that its harness
-    // compiles through the library API. MAG only loads a program or delta, so
-    // reaching that check proves the source compiled and evaluated. Any other
-    // test program returning a record still fails.
-    const NOT_AN_ENVELOPE: &str = "MAG requires a nefor.mag program or delta envelope";
-    let artifact_records = [root.join("plugins/mag/tests/fixtures/idle-typed-run.mag")];
+    // `idle-typed-run.mag` uses the test-only stub node, which this plugin's
+    // registry does not have; its harness compiles it against the test registry.
+    let test_registry_programs = [root.join("plugins/mag/tests/fixtures/idle-typed-run.mag")];
     // Keep the structured traversal and compile the same worker topology with
     // a text turn, whose calls and answer share one physical output.
     let text_traversal = temp_root.join("text-worker-traverse.mag");
@@ -1318,11 +1315,9 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
     ]
     .map(|name| model_root.join(name));
     let mut failed_programs = Vec::new();
-    for (index, path) in test_programs
-        .iter()
-        .enumerate()
-        .filter(|(_, path)| !acceptance_parts.contains(path))
-    {
+    for (index, path) in test_programs.iter().enumerate().filter(|(_, path)| {
+        !acceptance_parts.contains(path) && !test_registry_programs.contains(path)
+    }) {
         let directory = path.parent().expect("test program directory");
         let entry = path.strip_prefix(directory).expect("test program name");
         let result = load(
@@ -1334,10 +1329,7 @@ nefor.artifact.compile((|graph| => nefor.graph.add_edges(graph, [nefor.graph.edg
             &test_program_roots,
         )
         .await;
-        let loaded = result.get("kind").and_then(Value::as_str) == Some("mag.loaded");
-        let evaluated = artifact_records.contains(path)
-            && result.get("message").and_then(Value::as_str) == Some(NOT_AN_ENVELOPE);
-        if !loaded && !evaluated {
+        if result.get("kind").and_then(Value::as_str) != Some("mag.loaded") {
             failed_programs.push(format!("{}: {result:#?}", path.display()));
         }
     }

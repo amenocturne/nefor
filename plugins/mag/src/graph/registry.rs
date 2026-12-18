@@ -40,27 +40,41 @@ impl Registry {
         Self::default()
     }
 
+    /// The registry the plugin serves with the example config.
     #[cfg(test)]
-    pub(crate) fn shipped() -> Result<Self, RegistryError> {
+    pub(crate) fn example() -> Result<Self, RegistryError> {
         Self::from_json(include_str!(
             "../../../../examples/nefor-agent/runtime/mag-nodes.json"
         ))
     }
 
+    /// The example registry plus the nodes only tests use.
+    #[cfg(test)]
+    pub(crate) fn testing() -> Result<Self, RegistryError> {
+        let mut registry = Self::example()?;
+        registry.extend(include_str!("../../tests/fixtures/test-nodes.json"))?;
+        Ok(registry)
+    }
+
     pub(crate) fn from_json(json: &str) -> Result<Self, RegistryError> {
+        let mut registry = Self::new();
+        registry.extend(json)?;
+        Ok(registry)
+    }
+
+    /// Registers each declaration of a JSON list.
+    fn extend(&mut self, json: &str) -> Result<(), RegistryError> {
         let declarations: Vec<Value> =
             serde_json::from_str(json).map_err(|error| RegistryError::Nodes(error.to_string()))?;
-        let mut registry = Self::new();
         for declaration in declarations {
             let name = lua_tostring(declaration.get("name"));
-            registry
-                .register(declaration)
+            self.register(declaration)
                 .map_err(|error| RegistryError::Registration {
                     name,
                     error: error.to_string(),
                 })?;
         }
-        Ok(registry)
+        Ok(())
     }
 
     /// Registers a declaration. A name and an identity are each claimed once.

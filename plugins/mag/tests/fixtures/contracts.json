@@ -2805,33 +2805,6 @@
       }
     },
     {
-      "identity": "nefor.factory.stub",
-      "implementation": "stub",
-      "params": {
-        "canonical_from_message": "bool?",
-        "greeting": "string?",
-        "value": "data?"
-      },
-      "signals": [],
-      "template": {
-        "relocations": {}
-      },
-      "type_scheme": {
-        "input_tags": [
-          "stub.In",
-          "stub.Out"
-        ],
-        "inputs": {
-          "forward": "stub.Out",
-          "input": "stub.In"
-        },
-        "outputs": [
-          "stub.Out"
-        ],
-        "variables": []
-      }
-    },
-    {
       "identity": "nefor.factory.tool-result",
       "implementation": "tool-result",
       "params": {},
@@ -3345,18 +3318,6 @@
         "kind": "noop"
       },
       "noun": "model",
-      "permission": {
-        "kind": "noop"
-      }
-    },
-    "nefor.factory.stub": {
-      "cancel": {
-        "kind": "noop"
-      },
-      "judge": {
-        "kind": "noop"
-      },
-      "noun": "stub",
       "permission": {
         "kind": "noop"
       }

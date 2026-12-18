@@ -65,11 +65,14 @@ fn work_host_factory_declarations_match_nodes_json() {
         .eval()
         .expect("the shipped registry's declarations");
 
-    let nodes: Vec<Value> = serde_json::from_str(include_str!(
+    let mut nodes: Vec<Value> = serde_json::from_str(include_str!(
         "../../../examples/nefor-agent/runtime/mag-nodes.json"
     ))
     .expect("mag-nodes.json parses");
-    let registry = graph::registry::Registry::shipped().expect("mag-nodes.json registers");
+    let test_nodes: Vec<Value> = serde_json::from_str(include_str!("fixtures/test-nodes.json"))
+        .expect("test-nodes.json parses");
+    nodes.extend(test_nodes);
+    let registry = graph::registry::Registry::testing().expect("the declarations register");
     let mut external = std::collections::BTreeMap::new();
     let mut embedded = 0;
     for node in nodes {

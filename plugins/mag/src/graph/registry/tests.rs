@@ -71,8 +71,8 @@ fn registry_exposes_qualified_serializable_contracts() {
 }
 
 #[test]
-fn shipped_declarations_keep_the_stub_and_drop_the_sink() {
-    let registry = Registry::shipped().unwrap();
+fn test_declarations_keep_the_stub_and_drop_the_sink() {
+    let registry = Registry::testing().unwrap();
     assert!(registry.declaration("stub").is_some());
     assert!(registry.declaration("sink").is_none());
     assert!(registry.declaration("nefor.factory.sink").is_none());
@@ -80,7 +80,7 @@ fn shipped_declarations_keep_the_stub_and_drop_the_sink() {
 
 #[test]
 fn template_factory_contract_is_closed_to_single_result_workers() {
-    let registry = Registry::shipped().unwrap();
+    let registry = Registry::testing().unwrap();
     for name in [
         "adapter",
         "dynamic-index",

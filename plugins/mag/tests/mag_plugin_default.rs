@@ -1619,17 +1619,9 @@ mod project_build_tests {
             assert_eq!(reply["build"]["status"], status);
         }
 
-        let declarations: Vec<Value> = serde_json::from_str(include_str!(
-            "../../../examples/nefor-agent/runtime/mag-nodes.json"
-        ))
-        .unwrap();
-        let mut registry = crate::graph::registry::Registry::new();
-        for declaration in declarations {
-            if declaration["name"] != "stub" {
-                registry.register(declaration).unwrap();
-            }
-        }
-        let registry: &'static crate::graph::registry::Registry = Box::leak(Box::new(registry));
+        let registry: &'static crate::graph::registry::Registry = Box::leak(Box::new(
+            crate::graph::registry::Registry::example().unwrap(),
+        ));
         let lacking = crate::rust_runtime::RustRuntime::load_with_registry(
             &crate::work_host(),
             &[manifest.join("../../lua")],
@@ -1865,7 +1857,7 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
     #[test]
     fn configured_send_preserves_contract_bytes_and_approvals() {
         use crate::graph::registry::Registry;
-        let stock = Registry::shipped().unwrap();
+        let stock = Registry::example().unwrap();
         assert_eq!(stock.send("process-exec"), Some("graph.node.process_exec"));
         assert_eq!(stock.send("retry-gate"), Some("graph.node.retry_gate"));
         assert_eq!(stock.send("model-turn"), Some("mag.model_turn"));
@@ -2256,10 +2248,13 @@ mod contract_snapshot {
     #[test]
     fn exported_contracts_and_approvals_match_the_frozen_snapshot() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let host = crate::rust_runtime::RustRuntime::load(
+        let host = crate::rust_runtime::RustRuntime::load_with_registry(
             &crate::work_host(),
             &[root.join("../../lua")],
             concat!(env!("CARGO_TARGET_TMPDIR"), "/mag-data").to_owned(),
+            Box::leak(Box::new(
+                crate::graph::registry::Registry::example().unwrap(),
+            )),
         )
         .unwrap();
         let exported = serde_json::json!({

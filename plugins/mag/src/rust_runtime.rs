@@ -18,15 +18,15 @@ use crate::graph::run::RunError;
 use crate::kernel::{ApplyOutcome, BeginRunOutcome, RunCompletion, RunMetadata, TeardownReason};
 use crate::work_bridge::WorkBridge;
 
-/// The example registry shared by tests.
+/// The test registry shared by tests.
 #[cfg(test)]
-fn shipped() -> Result<&'static Registry, MagError> {
-    static SHIPPED: OnceLock<Registry> = OnceLock::new();
-    if let Some(registry) = SHIPPED.get() {
+fn testing() -> Result<&'static Registry, MagError> {
+    static TESTING: OnceLock<Registry> = OnceLock::new();
+    if let Some(registry) = TESTING.get() {
         return Ok(registry);
     }
-    let registry = Registry::shipped().map_err(|error| MagError::Graph(error.to_string()))?;
-    Ok(SHIPPED.get_or_init(|| registry))
+    let registry = Registry::testing().map_err(|error| MagError::Graph(error.to_string()))?;
+    Ok(TESTING.get_or_init(|| registry))
 }
 
 fn now_ms() -> i64 {
@@ -57,20 +57,20 @@ impl RustRuntime {
         lua_trees: &[PathBuf],
         data_root: String,
     ) -> Result<Self, MagError> {
-        Self::load_over(entry, lua_trees, data_root, shipped()?)
+        Self::load_with_registry(entry, lua_trees, data_root, testing()?)
     }
 
     /// [`Self::load`] over another registry, as a newer or older plugin
     /// would see the same work host.
     #[cfg(test)]
-    #[allow(dead_code)]
     pub(crate) fn load_with_registry(
         entry: &Path,
         lua_trees: &[PathBuf],
         data_root: String,
         registry: &'static Registry,
     ) -> Result<Self, MagError> {
-        Self::load_over(entry, lua_trees, data_root, registry)
+        let bridge = WorkBridge::load(entry, lua_trees, data_root)?.with_test_factories()?;
+        Self::over(bridge, registry)
     }
 
     pub(crate) fn load_over(
@@ -79,7 +79,10 @@ impl RustRuntime {
         data_root: String,
         registry: &'static Registry,
     ) -> Result<Self, MagError> {
-        let bridge = WorkBridge::load(entry, lua_trees, data_root)?;
+        Self::over(WorkBridge::load(entry, lua_trees, data_root)?, registry)
+    }
+
+    fn over(bridge: WorkBridge, registry: &'static Registry) -> Result<Self, MagError> {
         for factory in registry.names() {
             if registry.send(factory).is_none() && !bridge.has_factory(factory)? {
                 return Err(MagError::Graph(format!(
@@ -335,7 +338,7 @@ fn work_host_leaves_text_model_prompt_and_turn_to_config() {
         data.path().display().to_string(),
     )
     .unwrap();
-    let registry = shipped().unwrap();
+    let registry = testing().unwrap();
     assert_eq!(
         registry.send("model-prompt"),
         Some("graph.node.model_prompt")

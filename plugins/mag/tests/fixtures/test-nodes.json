@@ -1,0 +1,33 @@
+[
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "stub",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "forward": "stub.Out",
+      "input": "stub.In"
+    },
+    "name": "stub",
+    "outputs": [
+      "stub.Out"
+    ],
+    "params": {
+      "canonical_from_message": "bool?",
+      "greeting": "string?",
+      "value": "data?"
+    },
+    "signals": [],
+    "template": {
+      "relocations": {}
+    }
+  }
+]

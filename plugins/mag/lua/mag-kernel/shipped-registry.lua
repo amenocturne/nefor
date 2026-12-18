@@ -14,7 +14,6 @@ local function seed(mod)
     error("mag-kernel: failed to register factory '" .. tostring(mod.declaration and mod.declaration.name) .. "': " .. err)
   end
 end
-seed(require("factories.stub"))
 seed(require("factories.source"))
 seed(require("factories.host-port"))
 seed(llm)
