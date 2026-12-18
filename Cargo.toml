@@ -41,11 +41,6 @@ opt-level = 3
 
 # A resume seeds the whole session journal into the broker's log and the
 # executor reads it back, as JSON both ways. Unoptimized, that JSON work
-# alone (about 4 s for a 90 MB journal) pushes a large history past the
-# startup readiness deadline. The row codecs are generic, so they are
-# instantiated in nefor-protocol, which needs the same level.
+# alone takes about 4 s for a 90 MB journal.
 [profile.dev.package.serde_json]
-opt-level = 3
-
-[profile.dev.package.nefor-protocol]
 opt-level = 3

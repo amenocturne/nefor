@@ -129,12 +129,6 @@ Default routing skips self, honors an explicit `send` target, applies the legacy
 
 Use [`lua/libs/compositors/provider.lua`](../lua/libs/compositors/provider.lua) as the production example for provider translation and [agent example customization](../examples/nefor-agent/docs/customization.md) for supported compositor seams. Broker invocation helpers, `dispatch`, reset/test hooks, underscored actor fields, and MAG kernel factories are internal APIs.
 
-## Rust helpers
-
-Rust authors can use `nefor-protocol` for canonical envelope/body codecs.
-
-It is optional. Any language capable of reliable stdin/stdout JSON Lines can participate.
-
 ## Operational wrappers
 
 Shell features must be explicit:

@@ -3,9 +3,9 @@
 //! The command is an argument array, not a shell command; use a wrapper script
 //! for shell expansion, environment changes, or a working directory.
 
+use crate::newtypes::PluginName;
 use mlua::{Lua, Table, Value};
 use nefor::bus::{control::ProcessName, ProcessSpec, TerminalMode};
-use nefor_protocol::PluginName;
 
 use crate::plugin_registry::SharedPluginRegistry;
 

@@ -1,7 +1,7 @@
 for (const command of [
   "cargo test -p nefor --lib",
   "cargo test -p nefor-lua-executor --lib",
-  "cargo test -p nefor-wrapper -p nefor-protocol --features nefor-protocol/io",
+  "cargo test -p nefor-wrapper",
   "cargo test -p nefor-lua-executor --test conversation_manager_test",
   "cargo test -p nefor-lua-executor --test message_type_test",
   "cargo test -p nefor-lua-executor --test example_tool_gate_test",

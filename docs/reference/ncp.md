@@ -93,16 +93,11 @@ Custom mutating callbacks receive isolated decoded values by default. `to_plugin
 
 Higher-level naming and request/response conventions belong to the [plugin authoring guide](../plugin-authoring.md).
 
-## Rust helpers
-
-Rust plugins may use `nefor-protocol` for canonical codecs. It is a convenience, not a requirement; any language that reliably reads and writes JSON Lines can implement a plugin.
-
 ## Evidence
 
 - live behavior: [`docs/protocol.md`](../protocol.md)
 - Lua framework: [`lua/core/ncp.lua`](../../lua/core/ncp.lua)
 - behavior tests: `tests/lua/core/ncp_test.lua`
 - engine transport: `engine/src/bus/`
-- Rust codecs: `crates/nefor-protocol/`
 
 For authoring and operational patterns, continue with [Plugin authoring](../plugin-authoring.md).

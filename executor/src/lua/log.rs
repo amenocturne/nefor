@@ -15,7 +15,7 @@
 
 use mlua::{Lua, Table, Value};
 
-use nefor_protocol::event_log::{LogEntry, Origin};
+use crate::event_log::{LogEntry, Origin};
 
 /// Convert a single [`LogEntry`] to a Lua table with the canonical field
 /// layout described in the module doc.
@@ -50,21 +50,19 @@ pub fn log_entry_to_lua_table_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nefor_protocol::{PluginName, Timestamp};
+    use crate::newtypes::PluginName;
 
     fn lua() -> Lua {
         Lua::new()
     }
 
-    fn ts() -> Timestamp {
-        Timestamp::parse("2026-04-23T12:34:56.000Z").expect("valid ts")
-    }
+    const TS: &str = "2026-04-23T12:34:56.000Z";
 
     #[test]
     fn log_entry_to_lua_table_origin_and_target() {
         let l = lua();
         let entry = LogEntry {
-            ts: ts().to_iso8601(),
+            ts: TS.into(),
             origin: Origin::Plugin(PluginName::new("mock-plugin").unwrap()),
             target: Some(PluginName::new("nefor-tui").unwrap()),
             payload: "hello body".into(),
@@ -84,7 +82,7 @@ mod tests {
     fn log_entry_step_origin_serializes_as_step() {
         let l = lua();
         let entry = LogEntry {
-            ts: ts().to_iso8601(),
+            ts: TS.into(),
             origin: Origin::Step,
             target: None,
             payload: "p".into(),

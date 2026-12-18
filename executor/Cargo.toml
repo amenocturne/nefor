@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "nefor Lua executor — runs the Lua config as a peer of the engine over NCP stdio."
+description = "nefor Lua executor — runs the Lua config as the engine's initial process."
 
 [lib]
 name = "nefor_lua_executor"
@@ -19,7 +19,6 @@ bench = false
 
 [dependencies]
 nefor = { path = "../engine" }
-nefor-protocol = { path = "../crates/nefor-protocol" }
 mlua = { workspace = true }
 tokio = { workspace = true }
 anyhow = { workspace = true }
@@ -28,6 +27,7 @@ tracing = { workspace = true }
 tracing-subscriber.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
+time = { workspace = true }
 libc = "0.2"
 sha2 = "0.10"
 tempfile = "3"

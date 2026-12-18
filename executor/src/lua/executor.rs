@@ -1,13 +1,13 @@
 //! Lua owns composition. The pipe driver keeps running even when Lua blocks.
 
+use crate::{
+    event_log::{LogEntry, Origin},
+    newtypes::{PluginName, Timestamp},
+};
 use mlua::{Function, Lua, LuaSerdeExt, Table};
 use nefor::bus::{
     control::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
     frame::{normalize_line, AdmissionError, BoxedReader, BoxedWriter},
-};
-use nefor_protocol::{
-    event_log::{LogEntry, Origin},
-    PluginName, Timestamp,
 };
 use std::{
     collections::VecDeque,

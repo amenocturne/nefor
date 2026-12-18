@@ -1,12 +1,11 @@
 //! Distinct sender and timestamp types prevent field swaps at wire boundaries.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use time::format_description::well_known::Iso8601;
 use time::OffsetDateTime;
 
-/// A plugin’s wire identity, as carried in `envelope.from`.
+/// A process name, as a config spawns it and as log rows carry it.
 ///
-/// Use [`PluginName::new`] for identities taken from plugin spawn settings.
+/// Use [`PluginName::new`] for names taken from spawn settings.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PluginName(String);
 
@@ -39,20 +38,9 @@ impl PluginName {
         Ok(Self(name))
     }
 
-    /// Construct the reserved sender used for composition-authored messages.
-    /// Use [`PluginName::new`] to validate spawn names.
-    pub fn engine() -> Self {
-        Self(String::from("engine"))
-    }
-
     /// View the underlying string.
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    /// Returns true if this is the reserved engine identity.
-    pub fn is_engine(&self) -> bool {
-        self.0 == "engine"
     }
 }
 
@@ -84,11 +72,6 @@ impl<'de> Deserialize<'de> for PluginName {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Timestamp(OffsetDateTime);
 
-/// Error returned when parsing a [`Timestamp`] from a string fails.
-#[derive(Debug, thiserror::Error)]
-#[error("invalid ISO-8601 UTC timestamp: {0}")]
-pub struct TimestampParseError(String);
-
 impl Timestamp {
     /// Wrap an [`OffsetDateTime`] truncated to millisecond precision.
     /// The spec mandates millisecond precision on the wire; truncating at
@@ -107,18 +90,6 @@ impl Timestamp {
         Self::from_offset(OffsetDateTime::now_utc())
     }
 
-    /// Access the inner [`OffsetDateTime`].
-    pub fn as_offset(&self) -> OffsetDateTime {
-        self.0
-    }
-
-    /// Parse an ISO-8601 UTC timestamp.
-    pub fn parse(s: &str) -> Result<Self, TimestampParseError> {
-        let dt = OffsetDateTime::parse(s, &Iso8601::DEFAULT)
-            .map_err(|e| TimestampParseError(e.to_string()))?;
-        Ok(Self::from_offset(dt.to_offset(time::UtcOffset::UTC)))
-    }
-
     /// Format as ISO-8601 UTC with millisecond precision.
     pub fn to_iso8601(&self) -> String {
         // The default ISO 8601 formatter varies the number of fractional digits;
@@ -135,25 +106,6 @@ impl Timestamp {
             dt.second(),
             ms
         )
-    }
-}
-
-impl std::fmt::Display for Timestamp {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.to_iso8601())
-    }
-}
-
-impl Serialize for Timestamp {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&self.to_iso8601())
-    }
-}
-
-impl<'de> Deserialize<'de> for Timestamp {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(d)?;
-        Timestamp::parse(&raw).map_err(serde::de::Error::custom)
     }
 }
 
@@ -186,21 +138,13 @@ mod tests {
     fn plugin_name_accepts_normal() {
         let n = PluginName::new("mock-plugin").expect("valid");
         assert_eq!(n.as_str(), "mock-plugin");
-        assert!(!n.is_engine());
-    }
-
-    #[test]
-    fn plugin_name_engine_constructor() {
-        let e = PluginName::engine();
-        assert!(e.is_engine());
-        assert_eq!(e.as_str(), "engine");
     }
 
     #[test]
     fn plugin_name_deserialize_accepts_engine() {
         let n: PluginName =
             serde_json::from_str(r#""engine""#).expect("engine is valid on the wire");
-        assert!(n.is_engine());
+        assert_eq!(n.as_str(), "engine");
     }
 
     #[test]
@@ -210,30 +154,8 @@ mod tests {
     }
 
     #[test]
-    fn timestamp_round_trip() {
-        let s = "2026-04-21T12:34:56.789Z";
-        let t = Timestamp::parse(s).expect("valid");
-        assert_eq!(t.to_iso8601(), s);
-    }
-
-    #[test]
     fn timestamp_truncates_submillisecond() {
-        let s = "2026-04-21T12:34:56.789123456Z";
-        let t = Timestamp::parse(s).expect("valid");
+        let t = Timestamp::from_offset(time::macros::datetime!(2026-04-21 12:34:56.789123456 UTC));
         assert_eq!(t.to_iso8601(), "2026-04-21T12:34:56.789Z");
-    }
-
-    #[test]
-    fn timestamp_rejects_junk() {
-        assert!(Timestamp::parse("nope").is_err());
-    }
-
-    #[test]
-    fn timestamp_serde_is_string() {
-        let t = Timestamp::parse("2026-04-21T12:34:56.789Z").expect("valid");
-        let json = serde_json::to_string(&t).expect("serialize");
-        assert_eq!(json, r#""2026-04-21T12:34:56.789Z""#);
-        let back: Timestamp = serde_json::from_str(&json).expect("parse");
-        assert_eq!(back, t);
     }
 }

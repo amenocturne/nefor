@@ -616,8 +616,8 @@ not engine or Lua policy, and there is no custom-PEM configuration surface.
 ### The Lua executor
 
 The Lua executor is its own crate (`executor/`, binary `nefor-lua-executor`).
-It shares the bus wire, line framing and plugin spawn specs with the engine
-through `nefor-protocol`; it does not depend on the engine crate. The wrapper
+It takes the control channel's commands and frames, line framing and spawn
+specs from the engine crate (`engine/src/bus/`). The wrapper
 selects stderr and starts `nefor-engine` with the executor as its initial
 command. The engine runs that command unchanged with the bus socket on
 stdin. The executor parses its own private arguments. Native modules loaded

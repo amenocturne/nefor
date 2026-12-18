@@ -5,7 +5,7 @@ local M = {}
 -- Strings are quoted, numbers and booleans render verbatim, nested
 -- tables nest one indent level. Arrays vs objects are distinguished
 -- by whether the table has a numeric `[1]` key (the JSON-decoded
--- shape from nefor-protocol is reliable).
+-- shape is reliable).
 function M.pretty_json(value, indent)
   indent = indent or 0
   local pad   = string.rep("  ", indent)

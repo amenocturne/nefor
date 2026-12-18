@@ -6,7 +6,7 @@ This document describes the protocol behavior shipped by the current Nefor Lua/p
 
 The executor hosts Lua. The engine starts processes, carries opaque lines without a size limit and maintains the ordered in-memory bus. It does not parse NCP envelopes for routing, own sessions, choose a session root, or write an on-disk session log. The active composition selects the session root and wires persistence/resume through `lua/libs/sessions`. Plugin lines enter Lua through `core.ncp`; Lua decides whether a line is handshake traffic, a bus event, a direct delivery, or a dropped/error case.
 
-Rust code still shares protocol-adjacent newtypes such as plugin names and timestamps, and Rust plugins may use nefor-protocol codecs. Lua decides which process lines to publish.
+Lua decides which process lines to publish.
 
 ## Transport
 

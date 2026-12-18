@@ -395,7 +395,7 @@ impl nefor_lua_executor::lua::bindings::EngineOps for RecordingOps {
         Ok(rows.len())
     }
 
-    fn plugins(&self) -> Vec<nefor_protocol::PluginName> {
+    fn plugins(&self) -> Vec<nefor_lua_executor::newtypes::PluginName> {
         Vec::new()
     }
 }

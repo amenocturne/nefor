@@ -12,13 +12,13 @@ use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, LuaOptions, RegistryKey, StdLib, Table};
 
+use crate::event_log::LogEntry;
 use crate::events::EventBus;
 use crate::lua::bindings::{self, EngineOps, EventSubscriptions, SharedSubscriptions};
 use crate::lua::error::LuaError;
 use crate::lua::log::log_entry_to_lua_table;
 use crate::paths::DataDir;
 use crate::plugin_registry::SharedPluginRegistry;
-use nefor_protocol::event_log::LogEntry;
 
 pub(crate) fn run_one_cooperative_task(
     lua: &Lua,
@@ -450,16 +450,14 @@ pub(super) fn new_composition_lua() -> Lua {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::event_log::Origin;
     use crate::lua::bindings::SendTarget;
+    use crate::newtypes::PluginName;
     use crate::plugin_registry::PluginRegistry;
-    use nefor_protocol::event_log::Origin;
-    use nefor_protocol::{PluginName, Timestamp};
     use std::path::PathBuf;
     use std::sync::Mutex;
 
-    fn ts() -> Timestamp {
-        Timestamp::parse("2026-04-23T00:00:00.000Z").expect("valid ts")
-    }
+    const TS: &str = "2026-04-23T00:00:00.000Z";
 
     fn plugin(name: &str) -> PluginName {
         PluginName::new(name).expect("valid plugin name")
@@ -751,7 +749,7 @@ mod tests {
         h.cache_dispatch().expect("cache ok");
         let current: Vec<LogEntry> = (0..3)
             .map(|i| LogEntry {
-                ts: ts().to_iso8601(),
+                ts: TS.into(),
                 origin: Origin::Plugin(plugin("mock-plugin")),
                 target: None,
                 payload: format!("cp{i}"),
@@ -808,7 +806,7 @@ mod tests {
         .unwrap();
         h.cache_dispatch().expect("cache ok");
         let entry = LogEntry {
-            ts: ts().to_iso8601(),
+            ts: TS.into(),
             origin: Origin::Step,
             target: Some(plugin("mock-plugin")),
             payload: "pl".into(),
@@ -826,7 +824,7 @@ mod tests {
 
     fn entry(payload: &str) -> LogEntry {
         LogEntry {
-            ts: ts().to_iso8601(),
+            ts: TS.into(),
             origin: Origin::Plugin(plugin("p")),
             target: None,
             payload: payload.into(),

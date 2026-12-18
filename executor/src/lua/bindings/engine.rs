@@ -35,9 +35,9 @@ use mlua::{Lua, RegistryKey, Table, Value};
 use nefor::bus::frame::{normalize_line, AdmissionError};
 
 pub type CooperativeTasks = Arc<Mutex<VecDeque<RegistryKey>>>;
+use crate::event_log::LogEntry;
+use crate::newtypes::{PluginName, Timestamp};
 use mlua::LuaSerdeExt;
-use nefor_protocol::event_log::LogEntry;
-use nefor_protocol::{PluginName, Timestamp};
 
 /// Routing selected by Lua for an outbound publication.
 #[derive(Debug, Clone, PartialEq, Eq)]
