@@ -1,11 +1,10 @@
 -- Observe the real restore publication and redeliver it with distinct old
 -- values on the same opening, through the normal private frontend route.
-return function(dispatch)
+do
   local emit = require('core.envelope').emit
   local cursor, restored, split_reasoning, redelivered = 0, nil, nil, false
   return function(log)
     local tail = #log
-    dispatch(log)
     for i = cursor + 1, tail do
       local entry = log[i]
       if not entry.historical and entry.origin == 'step' and not entry.target then

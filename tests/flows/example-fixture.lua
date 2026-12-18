@@ -58,7 +58,7 @@ return function(phase, value)
       dofile(dir .. "/cancel-hook.lua")(basic)
     end
     if id == "F-sessions/private-file-only" and os.getenv("NEFOR_FLOW_REOPEN") == "1" then
-      dispatch = dofile(dir .. "/selection-engine.lua")(dispatch)
+      dispatch = dofile(dir .. "/selection-engine.lua")
     end
     if os.getenv("NEFOR_FLOW_GATE_FIRST") == "1" then gate_first(value) end
   elseif phase == "chat-update" then

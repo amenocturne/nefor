@@ -4347,13 +4347,12 @@ fn example_dispatch_preserves_file_order_across_authentic_process_exit() {
 local policy = assert(loadfile({policy:?}))()("review")
 local driver = assert(loadfile({driver:?}))()
 -- The executor takes the global dispatch when boot ends, so the driver's
--- routing hold is reached through a wrapper installed during boot. The hook
+-- log scan is reached through a wrapper installed during boot. The hook
 -- reloads this file for every phase; the routing state lives in a global.
 return function(phase, value)
   value = policy(phase, value)
   if phase == "session-open" then
     local wrapper = dispatch
-    dispatch = FIXTURE_ROUTING.stock
     FIXTURE_ROUTING.observe = driver({case:?}, value.session_id, value.module_roots, value.gate, value.basic_tools, value.agentic_loop)
     FIXTURE_ROUTING.held, dispatch = dispatch, wrapper
   end
@@ -4370,13 +4369,13 @@ return function(phase, value)
       opening.cli_process_exit = function(peer) if peer ~= expected then exit(peer) end end
       return opening
     end
-    FIXTURE_ROUTING = {{ stock = dispatch }}
+    FIXTURE_ROUTING = {{}}
     local consume = on_process_observation
     on_process_observation = function(observation)
       if FIXTURE_ROUTING.observe then FIXTURE_ROUTING.observe(observation, consume)
       else consume(observation) end
     end
-    dispatch = function(log) return (FIXTURE_ROUTING.held or FIXTURE_ROUTING.stock)(log) end
+    dispatch = function(log) if FIXTURE_ROUTING.held then FIXTURE_ROUTING.held(log) end end
   end
   if phase ~= "actor-start" then return value end
   for _, spec in ipairs(value) do

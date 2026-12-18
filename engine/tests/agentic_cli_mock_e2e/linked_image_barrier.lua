@@ -8,7 +8,7 @@ local event = require('core.event')
 local read_mag = require('libs.mag-run-result').read
 local read_action = require('libs.action-image').read
 local json = nefor.json
-local deliver, example = nefor.engine.deliver, dispatch
+local deliver = nefor.engine.deliver
 local captured = false
 
 local function write(path, bytes, mode)
@@ -108,7 +108,6 @@ end
 -- A quit flush has its own ID, independent of opening and turn requests.
 local seen, quit = 0, nil
 function dispatch(log)
-  example(log)
   if captured then return end
   for i = seen + 1, #log do
     local ev = not log[i].historical and event.decode(log[i])
