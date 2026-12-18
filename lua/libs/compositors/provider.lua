@@ -1356,7 +1356,18 @@ end
 -- the process. Each line the process writes goes through `spec.from_plugin`,
 -- which decides what is published. The process announces itself on the bus
 -- with its own hello, so its ready line needs nothing more.
-function M.json_lines(spec)
+--
+-- `passes(env)`, when given, says whether a live row may reach this process
+-- at all; the config uses it for rows that belong to one exchange between
+-- other actors. Pending-result markers and recorded instruction memory never
+-- do: they are for the actors that own them.
+local owner_only = {
+  [require("nefor.action_protocol").pending_result_kind] = true,
+  [tool_protocol.pending_result_kind] = true,
+  [tool_protocol.instruction_memory_recorded.kind] = true,
+}
+
+function M.json_lines(spec, passes)
   local name = spec.name
   local plugin = json_lines_plugin.new {
     name = name, command = spec.command,
@@ -1373,6 +1384,7 @@ function M.json_lines(spec)
         session_control = replay.bus_control(entry, ev.decoded),
         original_broadcast_step = replay.original_broadcast_step(entry),
         entry_target = entry.target }
+      if owner_only[ev.kind] or (passes and not passes(env)) then return end
       local ok, err = pcall(spec.to_plugin, { env })
       if not ok then
         -- A closed input means the process is gone; its observation reports that.

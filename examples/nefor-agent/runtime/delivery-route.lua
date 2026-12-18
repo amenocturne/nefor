@@ -1,6 +1,7 @@
--- Which NCP process receives each log row. Almost every row goes to every
--- such process. The exceptions are deliveries that belong to one exchange
--- between two known processes, and so name their peers:
+-- Which process receives each log row. Almost every row goes to every
+-- process; NCP peers get them from `dispatch` below, JSON-lines providers
+-- from their actors (init.lua). The exceptions are deliveries that belong to
+-- one exchange between two known processes, and so name their peers:
 --   - a file call's approval: MAG asks the gate and the gate's verdict is for
 --     MAG only; both actors read these rows from the log;
 --   - the conversation reader's private replies to the TUI's inspector;

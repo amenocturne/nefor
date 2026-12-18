@@ -401,6 +401,9 @@ local function selected_provider()
   return agentic_loop.model_snapshot().provider
 end
 local provider_command = require("runtime.provider-command")
+-- Which rows reach a provider process: the same rule as every other process
+-- (runtime/delivery-route.lua), set below once every actor's name is known.
+local delivers_to
 for _, descriptor in ipairs(providers) do
   local wire, p = descriptor.wire, descriptor.options
   provider_peers[p.name] = true
@@ -417,7 +420,9 @@ for _, descriptor in ipairs(providers) do
     usage = p.usage,
   })
   if err then return stop_startup(err) end
-  if wire.speaks == "json-lines" then spec = provider.json_lines(spec) end
+  if wire.speaks == "json-lines" then
+    spec = provider.json_lines(spec, function(env) return delivers_to(env, p.name, "step") end)
+  end
   provider_specs[#provider_specs + 1] = spec
   include(spec)
 end
@@ -503,10 +508,12 @@ local shutdown = require("runtime.shutdown").new {
 -- Install these before anything can publish or start. Keep routing and
 -- process-loss participants explicit here; the executor only calls the hooks.
 local opening, instructions
-require("runtime.executor-hooks")(ncp, {
+local delivery = {
   gate = TOOL_GATE, file_source = FILE_SOURCE, graph_host = mag.name,
   conversation_reader = conversation_manager_actor.name, screen = "nefor-tui",
-}, {
+}
+delivers_to = require("runtime.delivery-route").predicate(delivery)
+require("runtime.executor-hooks")(ncp, delivery, {
   basic_tools = basic_tools, actions = actions, lead_workflow = lead_workflow,
   providers = provider_specs, gate = gate_spec, tool_gate = TOOL_GATE,
   file_source = FILE_SOURCE, mag = mag, shutdown = shutdown,

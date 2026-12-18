@@ -132,7 +132,7 @@ local process = compositor.json_lines(assert(compositor.spawn_spec('p', {'unused
   selected_provider = function() return 'p' end,
   translator = function() return lines_translator end,
   conversations = require('libs.provider-history').new {},
-})))
+})), function(env) return env.body.request_id ~= 'withheld' end)
 assert(process.name == 'p' and process.read_imported and process.from_plugin_lines and not process.to_plugin)
 delivered, sent = {}, {}
 local function invocation(id, historical, target)
@@ -146,7 +146,9 @@ process.receive_msg(fresh)
 process.receive_msg(create)
 process.receive_msg(invocation('saved', true))
 process.receive_msg(invocation('elsewhere', false, 'other-provider'))
-assert(#delivered == 0, 'saved and other-addressed invocations stay off the process')
+process.receive_msg(invocation('withheld'))
+process.receive_msg(row({ kind = 'tool.result.pending', id = 'marker' }, 'basic-tools'))
+assert(#delivered == 0, 'saved, withheld, owner-only and other-addressed rows stay off the process')
 process.receive_msg(invocation('live'))
 assert(#delivered == 1 and delivered[1].request_id == 'live' and delivered[1].watermark == 1,
   'the folded prefix reaches a live invocation: ' .. json.encode(delivered))
