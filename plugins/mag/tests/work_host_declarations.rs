@@ -99,6 +99,7 @@ fn work_host_factory_declarations_match_nodes_json() {
         external,
         std::collections::BTreeMap::from([
             ("retry-gate".to_owned(), "graph.node.retry_gate"),
+            ("options".to_owned(), "graph.node.options"),
             ("model-prompt".to_owned(), "graph.node.model_prompt"),
             ("process-exec".to_owned(), "graph.node.process_exec"),
             ("shell-script".to_owned(), "graph.node.shell_script"),

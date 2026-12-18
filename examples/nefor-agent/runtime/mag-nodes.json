@@ -1950,6 +1950,7 @@
       "selection": "nefor.options.Input"
     },
     "name": "options",
+    "run": { "send": "graph.node.options" },
     "outputs": [
       "nefor.options.Changed"
     ],

@@ -57,6 +57,28 @@ pub(crate) fn attach_with_routing(
         .unwrap();
         let specs = crate::gate_specs(lua);
         let stock = StockTurn::new(&peer, &specs);
+        // The config's value nodes answer at once; play them with the
+        // example's own actors.
+        let value_nodes: mlua::Function = lua
+            .load(
+                r#"
+                local answers
+                local receivers = {}
+                for i, name in ipairs({ "runtime.mag-options" }) do
+                  local node = require(name)
+                  receivers[i] = node.new(function(body)
+                    answers[#answers + 1] = { from = node.name, body = body }
+                  end)
+                end
+                return function(body)
+                  answers = nefor.json.mark_array({})
+                  for _, receive in ipairs(receivers) do receive(body) end
+                  return answers
+                end
+            "#,
+            )
+            .eval()
+            .unwrap();
         let mut requests = HashMap::new();
         let mut commands = BufReader::new(commands).lines();
         let mut events = BufReader::new(stdout).lines();
@@ -97,6 +119,16 @@ pub(crate) fn attach_with_routing(
                         let seed = json!({"kind":"conversation.fact.append","fact":{
                             "kind":"created","conversation_id":id,"event_id":format!("{id}:fixture-created")}});
                         peer.service(seed.as_object().unwrap(), &mut stdin, &mut route).await;
+                    }
+                    let answers: Vec<Value> = lua
+                        .from_value(value_nodes.call(lua.to_value(&body).unwrap()).unwrap())
+                        .unwrap();
+                    if !answers.is_empty() {
+                        line(&mut bus, &text).await;
+                        for answer in answers {
+                            line(&mut stdin, &answer.to_string()).await;
+                        }
+                        continue;
                     }
                     if matches!(body["kind"].as_str(), Some("mag.model_turn" | "graph.node.signal" | "graph.node.cancel")) {
                         line(&mut bus, &text).await;
