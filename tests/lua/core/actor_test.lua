@@ -143,10 +143,9 @@ do
   actor.spawn { name = "observer", receive_msg = function(entry)
     received[#received + 1] = assert(event.decode(entry)).kind
   end }
-  local function dispatch_body(body)
-    dispatch { payload = json.encode({ type = "event", from = "engine", body = body }) }
+  local function dispatch_kind(kind)
+    dispatch { payload = json.encode({ type = "event", from = "engine", body = { kind = kind } }) }
   end
-  local function dispatch_kind(kind) dispatch_body { kind = kind } end
 
   dispatch_kind("test.input")
   assert_eq(received[1], "test.input", "sibling receives the original input")
@@ -164,15 +163,9 @@ do
   assert_eq(report.type, "event")
   assert_eq(report.ts, nefor.engine.now())
   dispatch(sent[1])
-  local report_correlation = { kind = "actor.handler_failed" }
-  local function failed_delivery(count, correlations)
-    dispatch_body { kind = "ncp.delivery_failed", count = count, correlations = correlations }
-  end
-  failed_delivery(1, { report_correlation })
   assert_eq(#_test.calls(), 1, "no recursive reports")
-  assert_eq(#logs, 3, "exceptions on diagnostics are still logged")
+  assert_eq(#logs, 2, "exceptions on diagnostics are still logged")
   assert_eq(received[2], "actor.handler_failed")
-  assert_eq(received[3], "ncp.delivery_failed")
 
   local function identity(value) return value end
   tui = { text = identity, column = identity }
@@ -189,31 +182,12 @@ do
   dispatch_kind("test.input")
   local clipped = json.decode(_test.calls()[2].payload).body.message
   assert_eq(clipped, string.rep("x", 2047) .. "… (see engine log)")
-  assert_eq(logs[4].error, reason, "log retains unclipped error")
+  assert_eq(logs[3].error, reason, "log retains unclipped error")
 
   reason = "bad byte: " .. string.char(255)
   dispatch_kind("test.input")
   assert_eq(json.decode(_test.calls()[3].payload).body.message, "bad byte: … (see engine log)")
-  assert_eq(logs[5].error, reason)
-
-  failed_delivery(2, { report_correlation, report_correlation })
-  assert_eq(#_test.calls(), 3, "a complete batch of reports is log-only")
-  local unrelated = { kind = "tool.invoke" }
-  for _, case in ipairs({
-    { count = 1, correlations = { unrelated }, label = "unrelated" },
-    { count = 2, correlations = { report_correlation, unrelated }, label = "mixed" },
-    { count = 17, correlations = { report_correlation }, label = "incomplete" },
-    { label = "uncorrelated" },
-  }) do
-    reason = case.label
-    local before = #_test.calls()
-    failed_delivery(case.count, case.correlations)
-    local calls = _test.calls()
-    assert_eq(#calls, before + 1, case.label .. " delivery failure still reports actor errors")
-    local failure_body = json.decode(calls[#calls].payload).body
-    assert_eq(failure_body.kind, "actor.handler_failed")
-    assert_eq(failure_body.message, case.label)
-  end
+  assert_eq(logs[4].error, reason)
 
   nefor.engine.try_send = function()
     return nil, { code = "invalid_framing", message = "report admission rejected" }

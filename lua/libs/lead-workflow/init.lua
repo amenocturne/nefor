@@ -24,7 +24,6 @@
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local session_protocol = require("nefor.session_protocol")
-local ncp_protocol = require("nefor.ncp_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local utf8_prefix = require("nefor.utf8_prefix")
 local json_decode = require("core.json_decode")
@@ -228,11 +227,6 @@ local function new(opts, test_hooks)
   local invoke_kind = tool_protocol.addressed(SOURCE_NAME, tool_protocol.invoke).kind
   local prepare_kind = tool_protocol.addressed(SOURCE_NAME, tool_protocol.prepare).kind
   local cancel_kind = tool_protocol.addressed(SOURCE_NAME, tool_protocol.cancel).kind
-  local tool_delivery_invocations = {
-    [tool_gate] = tool_protocol.addressed(tool_gate, tool_protocol.invoke).kind,
-    [SOURCE_NAME] = invoke_kind,
-  }
-
   local register_active_run
   local submit_loaded_run
   local invalidate_pending_mag_loads
@@ -2348,39 +2342,6 @@ local function new(opts, test_hooks)
       resume_pending_load(body)
       return
     end
-    if kind == ncp_protocol.delivery_failed.kind then
-      local peer = body.peer
-      -- Select the failed destination, not the actor reporting failure.
-      -- The surviving MAG loop gets gate loss directly after the folded prefix.
-      if peer == tool_gate then
-        -- A closed writer is followed by the ordered process observation.
-        -- The egress diagnostic may describe an already-admitted prefix.
-        if body.error_kind == "unavailable"
-            or body.error_kind == "writer_closed" then return end
-      end
-      local peer_invoke_kind = tool_delivery_invocations[peer]
-      if not peer_invoke_kind then return end
-      local identified = false
-      if body.extent == "none" then
-        for _, correlation in ipairs(body.correlations or {}) do
-          -- Source and id are supplied by the failed egress, never parsed from
-          -- opaque actor identities. The gate owns inner-to-outer rewriting.
-          if correlation.kind == peer_invoke_kind
-              and type(correlation.id) == "string" then
-            identified = true
-            emit_as(peer, nil, tool_protocol.result { id = correlation.id,
-              error = "Invocation was not delivered; earlier effects are unknown" })
-          end
-        end
-      end
-      if not identified then
-        al.capability_lost(peer,
-          "Capability delivery failed; accepted outcomes are unknown")
-        -- Do not invent run terminals while the MAG authority survives.
-        interrupt_active_runs()
-      end
-      return
-    end
     -- mag.error may reject either an in-flight load or a submitted execute
     -- before begin_run. The load owners consume their correlations first; a
     -- queued registry entry retains an admission rejection, not an invented
@@ -2493,7 +2454,7 @@ local function new(opts, test_hooks)
       local peer = observation.peer
       if peer == "mag" then
         reconcile_mag_authority_loss("MAG transport capability was lost; accepted outcomes are unknown")
-      elseif tool_delivery_invocations[peer] and peer ~= tool_gate then
+      elseif peer == SOURCE_NAME then
         al.capability_lost(peer, "Capability delivery failed; accepted outcomes are unknown")
         interrupt_active_runs()
       end

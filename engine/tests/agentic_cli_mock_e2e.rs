@@ -4544,24 +4544,7 @@ end
             "{case}: {trace}"
         );
         if case == "verdict-first" {
-            let failure = &rows[one("fixture.gate_delivery_failed")]["failure"];
-            assert!(
-                matches!(
-                    failure["error_kind"].as_str(),
-                    Some("unavailable" | "writer_closed")
-                ),
-                "{trace}"
-            );
             assert!(positions("fixture.gate_fallback").is_empty(), "{trace}");
-        }
-        if case == "result-first" {
-            let failure = one("ncp.delivery_failed");
-            let fallback = one("fixture.unrelated_fallback");
-            assert!(failure < fallback, "{trace}");
-            assert_eq!(
-                rows[fallback]["error"],
-                "Invocation was not delivered; earlier effects are unknown"
-            );
         }
         let exit = one("fixture.process_exit");
         let expected_peer = if case == "verdict-first" {

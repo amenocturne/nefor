@@ -2979,55 +2979,32 @@ for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
 end
 
 local function observe_loss(kind, peer)
-  if kind == "ncp.delivery_failed" then
-    feed("engine", { kind = kind, peer = peer, extent = "unknown" })
-  elseif kind == "exit" then
+  if kind == "exit" then
     lw.on_process_observation { kind = kind, peer = peer, outcome = { kind = "clean_exit" } }
   else
     lw.on_process_observation { kind = kind, peer = peer, phase = "write", reason = { kind = "write_io" } }
   end
 end
 
--- A gate write can fail before the OS exit is observed. This must fail the
--- whole request as unknown, while retaining the surviving MAG authority's
--- obligation until its real terminal arrives.
+-- The gate's process going away is not the workflow's to act on: MAG, which
+-- still holds the run, settles it.
 do
   fresh()
   local registry = lw._internals.run_registry
   local run_id = registry:mint_run_id()
-  local request_id = "gate-delivery-request"
   lw._internals.register_active_run(run_id, {}, "terminal", "gate-delivery-dispatch",
-    "gate-delivery-run", sessions.current_id(), nil, nil, { request_id })
+    "gate-delivery-run", sessions.current_id(), nil, nil, { "gate-delivery-request" })
   feed("mag", { kind = "mag.run_started", run_id = run_id })
   _test.calls_clear()
-  -- Native loss is routed to MAG by the composition after its ordered prefix.
   for _, signal in ipairs({ "transport_error", "exit" }) do
     observe_loss(signal, "tool-gate")
     assert_eq(#decode_calls(), 0, "native gate loss must not interrupt MAG out of band")
   end
-  observe_loss("ncp.delivery_failed", "tool-gate")
-  local calls = decode_calls()
-  assert_true(find_call(calls, function(c)
-    return c.body.kind == "mag.interrupt_run" and c.body.run_id == run_id
-  end) ~= nil, "gate loss cancels accepted work through the surviving kernel")
-  assert_eq(find_call(calls, function(c) return c.body.kind == "agentic_loop.request_completed" end), nil,
-    "gate loss cannot fabricate a MAG terminal")
-  feed("mag", { kind = "mag.run_result", run_id = run_id, status = "killed" })
-  local completed = assert(find_call(decode_calls(), function(c)
-    return c.body.kind == "agentic_loop.request_completed" and c.body.request_id == request_id
-  end))
-  assert_eq(completed.body.status, "error")
-  assert_eq(completed.body.error.code, "capability_lost")
-  assert_eq(completed.body.error.authority, "tool-gate")
-  assert_eq(completed.body.error.outcome, "unknown")
+  assert_eq(registry:get(run_id).status, "running")
 end
 
--- A failure report's origin and the failed delivery destination are distinct.
--- A provider or frontend failure does not invalidate the tool workflow.
+-- A frontend failure does not invalidate the tool workflow.
 for _, body in ipairs({
-  { kind = "ncp.delivery_failed", peer = "unrelated-provider", extent = "none",
-    correlations = {{ kind = "unrelated-provider.tool.invoke", id = "unrelated-call" }} },
-  { kind = "ncp.delivery_failed", peer = "unrelated-provider", extent = "unknown" },
   { kind = "transport_error", peer = "nefor-tui" },
   { kind = "exit", peer = "nefor-tui" },
 }) do
@@ -3039,8 +3016,7 @@ for _, body in ipairs({
   feed("mag", { kind = "mag.run_started", run_id = run_id })
   invoke_tool("surviving-waiter", "mag-await", { run_id = run_id })
   _test.calls_clear()
-  if body.kind == "ncp.delivery_failed" then feed("tool-gate", body)
-  else observe_loss(body.kind, body.peer) end
+  observe_loss(body.kind, body.peer)
   assert_eq(#decode_calls(), 0, "unrelated destination must not settle calls or interrupt runs")
   assert_eq(registry:get(run_id).status, "running")
   feed("mag", { kind = "mag.run_result", run_id = run_id, status = "completed",
@@ -3167,13 +3143,6 @@ do
   lw._internals.set_graph_status_now(function() return os.time() + 100 end)
   invoke_tool("next-status", "mag-status", {})
   assert_true(assert(tool_result("next-status")).body.error == nil, "subsequent work succeeds")
-end
-
-do
-  fresh()
-  feed("engine", { kind = "ncp.delivery_failed", peer = "basic-tools", extent = "none",
-    correlations = {{ kind = "basic-tools.capability.invoke", id = "actual-inner" }} })
-  assert_eq(tool_result("actual-inner"), nil, "private native correlations never settle a gate call")
 end
 
 -- A terminal delivery failure comes from surviving run authority, not a

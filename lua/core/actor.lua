@@ -2,7 +2,6 @@
 -- dispatch.
 
 local actor_protocol = require("nefor.actor_protocol")
-local ncp_protocol = require("nefor.ncp_protocol")
 
 local M = {
   actors = {},
@@ -64,19 +63,7 @@ function M.spawn(spec)
 end
 
 local function is_report_feedback(event)
-  if not event then return false end
-  if event.kind == actor_protocol.handler_failed.kind then return true end
-  if event.kind ~= ncp_protocol.delivery_failed.kind or event.decoded.from ~= "engine" then return false end
-
-  -- An egress failure can describe an entire batch. Only a complete batch
-  -- made up of reports is known to be feedback rather than unrelated work.
-  local correlations = event.body.correlations
-  if type(correlations) ~= "table" or #correlations == 0
-      or #correlations ~= event.body.count then return false end
-  for _, item in ipairs(correlations) do
-    if type(item) ~= "table" or item.kind ~= actor_protocol.handler_failed.kind then return false end
-  end
-  return true
+  return event ~= nil and event.kind == actor_protocol.handler_failed.kind
 end
 
 local function diagnostic_text(text)
