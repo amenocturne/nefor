@@ -39,7 +39,7 @@ function M.new(opts)
     if not sent then error(err and err.message or "could not report settlement admission failure", 0) end
   end
 
-  -- This is called only by the NCP wrapper registered for the MAG transport.
+  -- This is called only by the MAG transport actor.
   local function publish(env)
     local body = env.body
     if env.from ~= "mag" or body.kind ~= protocol.fact_append.kind

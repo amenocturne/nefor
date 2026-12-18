@@ -238,8 +238,7 @@ impl LuaHost {
         );
 
         // Optional: cache `invoke_from_plugin` if `init.lua` defines one.
-        // Production example agent wires this to `ncp.invoke_from_plugin`; test
-        // harnesses that drive dispatch directly (not through inbound
+        // Test harnesses that drive dispatch directly (not through inbound
         // lines) may omit it.
         if let Ok(mlua::Value::Function(f)) = globals.get::<mlua::Value>("invoke_from_plugin") {
             self.invoke_from_plugin = Some(self.lua.create_registry_value(f)?);
@@ -290,13 +289,8 @@ impl LuaHost {
 
     /// Invoke the global `invoke_from_plugin(source, payload)` Lua hook.
     ///
-    /// Called by the executor for each inbound plugin line (post-callback
-    /// refactor). The Lua side is responsible for:
-    /// - decoding the payload + handling NCP-level system messages (ready
-    ///   handshake, etc.) — these don't go through wrapper callbacks;
-    /// - dispatching the parsed envelope to the corresponding wrapper's
-    ///   `from_plugin(env)` callback (or the framework default which
-    ///   publishes it verbatim onto the bus via `nefor.engine.send`).
+    /// Called by the executor for each inbound plugin line; the Lua side
+    /// decides what the line means and what reaches the bus.
     ///
     /// Errors raised inside the hook are logged and swallowed — same
     /// policy as `invoke_dispatch`. A missing global is silently a no-op
