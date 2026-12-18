@@ -59,7 +59,7 @@ pub mod bridge {
 
         #[test]
         fn provider_invoke_emits_one_thin_manager_request() {
-            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
+            let mut bridge = CapabilityBridge::new("tool-gate");
             let messages = json!([
                 {"role": "user", "content": "first"},
                 {"role": "assistant", "content": "second"},
@@ -89,7 +89,7 @@ pub mod bridge {
 
         #[test]
         fn request_local_definitions_forward_without_global_registration() {
-            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
+            let mut bridge = CapabilityBridge::new("tool-gate");
             let specs = json!([{"name":"local_result", "owner":"runtime", "description":"scoped",
                 "parameters":{"type":"object", "required":["text"], "properties":{"text":{"type":"string"}}},
                 "execution":{"kind":"routed"}}]);
@@ -105,7 +105,7 @@ pub mod bridge {
 
         #[test]
         fn provider_results_correlate_out_of_order() {
-            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
+            let mut bridge = CapabilityBridge::new("tool-gate");
             bridge
                 .translate_emit(provider_invoke("req-a", "provider-a", json!([])))
                 .unwrap();
@@ -132,7 +132,7 @@ pub mod bridge {
 
         #[test]
         fn cancellation_uses_request_id_and_late_output_is_ignored() {
-            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
+            let mut bridge = CapabilityBridge::new("tool-gate");
             bridge
                 .translate_emit(provider_invoke("req-1", "provider-a", json!([])))
                 .unwrap();
@@ -155,7 +155,7 @@ pub mod bridge {
 
         #[test]
         fn canonical_events_are_self_correlated_and_only_terminal_settles() {
-            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
+            let mut bridge = CapabilityBridge::new("tool-gate");
             bridge
                 .translate_emit(provider_invoke("req-1", "provider-a", json!([])))
                 .unwrap();
@@ -188,7 +188,7 @@ pub mod bridge {
 
         #[test]
         fn provider_native_lifecycle_never_enters_terminal_tool_calls() {
-            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
+            let mut bridge = CapabilityBridge::new("tool-gate");
             bridge
                 .translate_emit(provider_invoke("req-native", "chatgpt", json!([])))
                 .unwrap();
@@ -234,7 +234,7 @@ pub mod bridge {
 
         #[test]
         fn provider_context_reaches_the_kernel_reply_unchanged() {
-            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
+            let mut bridge = CapabilityBridge::new("tool-gate");
             bridge
                 .translate_emit(provider_invoke("req-1", "chatgpt", json!([])))
                 .unwrap();
@@ -262,7 +262,7 @@ pub mod bridge {
 
         #[test]
         fn error_event_settles_as_kernel_error_and_unknown_is_ignored() {
-            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
+            let mut bridge = CapabilityBridge::new("tool-gate");
             bridge
                 .translate_emit(provider_invoke("req-1", "provider-a", json!([])))
                 .unwrap();
@@ -285,7 +285,7 @@ pub mod bridge {
 
         #[test]
         fn canonical_nested_result_settles_text_and_tool_calls_once() {
-            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
+            let mut bridge = CapabilityBridge::new("tool-gate");
             bridge
                 .translate_emit(provider_invoke("req-result", "chatgpt", json!([])))
                 .unwrap();
@@ -316,7 +316,7 @@ pub mod bridge {
 
         #[test]
         fn canonical_nested_result_and_top_level_shapes_settle_once() {
-            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
+            let mut bridge = CapabilityBridge::new("tool-gate");
             bridge
                 .translate_emit(provider_invoke("req-result", "provider-a", json!([])))
                 .unwrap();
@@ -356,7 +356,7 @@ pub mod bridge {
 
         #[test]
         fn terminal_tool_calls_do_not_duplicate_aggregated_stream_calls() {
-            let mut bridge = CapabilityBridge::new("tool-gate", "actions");
+            let mut bridge = CapabilityBridge::new("tool-gate");
             bridge
                 .translate_emit(provider_invoke("req-tools", "provider-a", json!([])))
                 .unwrap();
@@ -387,7 +387,7 @@ pub mod bridge {
 
         #[test]
         fn tool_gate_translation_is_unchanged() {
-            let mut bridge = CapabilityBridge::new("custom-gate", "actions");
+            let mut bridge = CapabilityBridge::new("custom-gate");
             let invocation = json!({"run_id": "run-1", "actor_id": "worker"});
             let out = bridge
                 .translate_emit(obj(json!({
@@ -417,7 +417,7 @@ pub mod bridge {
 
         #[test]
         fn obsolete_workflow_marker_does_not_fall_through_to_the_gate() {
-            let mut bridge = CapabilityBridge::new("custom-gate", "actions");
+            let mut bridge = CapabilityBridge::new("custom-gate");
             let request = json!({
                 "kind": "tool.invoke", "id": "cap-2", "name": "read_file",
                 "args": {"name": "read_file", "args": {"path": "test.txt"},
@@ -1767,7 +1767,7 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
         );
         let (tx, mut rx) = mpsc::channel(128);
         let mut active = ActiveExecutes::new();
-        let mut bridge = CapabilityBridge::new("gate", "actions");
+        let mut bridge = CapabilityBridge::new("gate");
         for (run_id, parent, source, principal) in [
             ("root", None, "agentic-loop", "lead"),
             ("child", Some("root"), "lead-workflow", "subagent"),
@@ -1962,7 +1962,7 @@ compile_graph(first_step *> source("last", "done"))"#,
         .unwrap();
         let (tx, mut rx) = mpsc::channel(128);
         let mut active = ActiveExecutes::new();
-        let mut bridge = CapabilityBridge::new("gate", "actions");
+        let mut bridge = CapabilityBridge::new("gate");
         let request = json!({
             "artifact": artifact, "run_id": "missing", "session_id": "registry-test",
             "principal": "lead", "conversation_id": "conversation",
@@ -1997,7 +1997,7 @@ compile_graph(first_step *> source("last", "done"))"#,
         let host = host();
         let (tx, mut rx) = mpsc::channel(4);
         let mut active = ActiveExecutes::new();
-        let mut bridge = CapabilityBridge::new("gate", "actions");
+        let mut bridge = CapabilityBridge::new("gate");
         handle_execute(
             &tx,
             "test",

@@ -511,7 +511,7 @@ fn live_provider_preparation_contract() {
 #[test]
 fn context_receipts_require_the_open_matching_provider_edge() {
     use serde_json::json;
-    let mut bridge = bridge::CapabilityBridge::new("tool-gate", "actions");
+    let mut bridge = bridge::CapabilityBridge::new("tool-gate");
     let invoke = json!({"kind":"tool.invoke","class":"provider","id":"native-1","name":"p",
         "args":{"conversation_id":"c","model":"m","context_watermark":17,"notice_id":"n","epoch_id":"e"}});
     let emitted = bridge

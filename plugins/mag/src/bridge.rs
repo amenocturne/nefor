@@ -11,12 +11,6 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
-pub(crate) const ACTION_CLASS: &str = "action";
-pub(crate) const ACTION_REQUEST: &str = "action.request";
-pub(crate) const ACTION_CANCEL: &str = "action.cancel";
-pub(crate) const ACTION_RESULT: &str = "action.result";
-pub(crate) const ACTION_STREAM: &str = "action.stream";
-
 const TOOL_INVOKE: &str = "tool.invoke";
 const TOOL_CANCEL: &str = "tool.cancel";
 const PROVIDER_INVOKE_REQUEST: &str = "conversation.provider.invoke.request";
@@ -59,12 +53,10 @@ pub(crate) struct ProviderReply {
 }
 
 /// Provider request ownership keyed by canonical correlation id, plus the
-/// composition-owned tool-gate and actions targets.
+/// composition-owned tool-gate target.
 pub(crate) struct CapabilityBridge {
     pending_providers: HashMap<String, PendingProvider>,
     gate: String,
-    actions: String,
-    pending_actions: HashSet<String>,
     gate_calls: HashSet<String>,
     files: HashMap<String, FileContinuation>,
     file_sequence: u64,
@@ -75,12 +67,10 @@ pub(crate) struct CapabilityBridge {
 }
 
 impl CapabilityBridge {
-    pub(crate) fn new(gate: impl Into<String>, actions: impl Into<String>) -> Self {
+    pub(crate) fn new(gate: impl Into<String>) -> Self {
         Self {
             pending_providers: HashMap::new(),
             gate: gate.into(),
-            actions: actions.into(),
-            pending_actions: HashSet::new(),
             gate_calls: HashSet::new(),
             files: HashMap::new(),
             file_sequence: 0,
@@ -93,7 +83,6 @@ impl CapabilityBridge {
 
     pub(crate) fn clear(&mut self) {
         self.pending_providers.clear();
-        self.pending_actions.clear();
         self.gate_calls.clear();
         self.files.clear();
     }
@@ -108,11 +97,6 @@ impl CapabilityBridge {
         Ok(match body.get("kind").and_then(Value::as_str) {
             Some(TOOL_CANCEL) => self.translate_cancel(&body),
             Some(TOOL_INVOKE) if body.contains_key(RETIRED_MARKER) => return Err(REJECTION),
-            Some(TOOL_INVOKE)
-                if body.get("class").and_then(Value::as_str) == Some(ACTION_CLASS) =>
-            {
-                self.action_request(body)
-            }
             Some(TOOL_INVOKE) if is_provider_invoke(&body) => self.translate_provider_invoke(body),
             Some(TOOL_INVOKE) => {
                 if body
@@ -305,43 +289,6 @@ impl CapabilityBridge {
         settle
     }
 
-    fn action_request(&mut self, mut body: Map<String, Value>) -> Vec<Map<String, Value>> {
-        if let Some(id) = body.get("id").and_then(Value::as_str) {
-            self.pending_actions.insert(id.to_owned());
-        }
-        body.insert("kind".into(), Value::String(ACTION_REQUEST.into()));
-        body.insert("executor".into(), Value::String(self.actions.clone()));
-        body.remove("class");
-        if let Some(operation) = body.remove("name") {
-            body.insert("operation".into(), operation);
-        }
-        vec![body]
-    }
-
-    pub(crate) fn owns_action(&self, id: &str) -> bool {
-        self.pending_actions.contains(id)
-    }
-
-    pub(crate) fn action_reply(
-        &mut self,
-        source: &str,
-        caller: &str,
-        body: &Map<String, Value>,
-        terminal: bool,
-    ) -> bool {
-        if source != self.actions || body.get("caller").and_then(Value::as_str) != Some(caller) {
-            return false;
-        }
-        let Some(id) = body.get("id").and_then(Value::as_str) else {
-            return false;
-        };
-        if terminal {
-            self.pending_actions.remove(id)
-        } else {
-            self.owns_action(id)
-        }
-    }
-
     fn translate_provider_invoke(&mut self, body: Map<String, Value>) -> Vec<Map<String, Value>> {
         let Some(request_id) = body.get("id").and_then(Value::as_str) else {
             return vec![body];
@@ -420,13 +367,6 @@ impl CapabilityBridge {
                     ])];
                 }
             }
-        }
-        if self.pending_actions.remove(request_id) {
-            return vec![Map::from_iter([
-                ("kind".into(), Value::String(ACTION_CANCEL.into())),
-                ("executor".into(), Value::String(self.actions.clone())),
-                ("id".into(), Value::String(request_id.to_owned())),
-            ])];
         }
         if let Some(pending) = self.pending_providers.remove(request_id) {
             let mut out = Map::new();
@@ -634,7 +574,7 @@ mod file_continuation_tests {
 
     #[test]
     fn configured_file_source_preserves_approval_and_provenance() {
-        let mut bridge = CapabilityBridge::new("gate", "actions");
+        let mut bridge = CapabilityBridge::new("gate");
         bridge.file_source = Some("files".into());
         let invocation = json!({"run_id":"run-1", "actor_id":"worker", "capability_id":"cap-1"});
         let invoke = json!({

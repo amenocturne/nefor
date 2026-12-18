@@ -432,7 +432,6 @@ local mag = require("runtime.mag-transport")({
   executables["mag-plugin"],
   "--nodes", config_root .. "/runtime/mag-nodes.json",
   "--tool-gate", TOOL_GATE,
-  "--actions", actions.name,
   "--file-tool-source", basic_tools.name,
   "--lua-root", LUA_ROOT,
   "--data-root=" .. nefor.fs.data_root(),

@@ -44,7 +44,6 @@ return function(command, opts)
   local function wanted(env)
     local body = env.body
     return requests[body.kind] or replies[body.kind] or body.file_approval_id
-      or (body.caller == name and (body.kind == "action.result" or body.kind == "action.stream"))
   end
 
   local function send(from, body)
