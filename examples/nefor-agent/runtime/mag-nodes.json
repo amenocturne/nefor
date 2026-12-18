@@ -2930,9 +2930,7 @@
         }
       ]
     },
-    "signals": [
-      "kill"
-    ],
+    "signals": [],
     "template": {
       "relocations": {}
     }
@@ -3032,9 +3030,7 @@
         }
       ]
     },
-    "signals": [
-      "kill"
-    ],
+    "signals": [],
     "template": {
       "relocations": {}
     }
@@ -3126,9 +3122,7 @@
         }
       ]
     },
-    "signals": [
-      "kill"
-    ],
+    "signals": [],
     "template": {
       "relocations": {}
     }

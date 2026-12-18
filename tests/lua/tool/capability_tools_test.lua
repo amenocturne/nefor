@@ -267,7 +267,8 @@ do
   local steps = require("runtime.mag-actions")
   local receive = steps.new(function(body) output[#output + 1] = body end, actions.name)
   receive { kind = "graph.node.shell_script", run_id = "run", node_id = "shell-node", firing_id = "1",
-    params = { script = "printf fixture", cwd = "/explicit", timeout = { present = false, milliseconds = 0 } } }
+    params = { script = "printf fixture", cwd = "/explicit", timeout = { present = false, milliseconds = 0 } },
+    context = { scope = "run-scope" } }
   local shell_action = output[#output]
   eq(shell_action.kind, action.request.kind, "the step asks for an action")
   local shell_before = #delivered

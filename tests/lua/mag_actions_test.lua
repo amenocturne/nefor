@@ -7,10 +7,14 @@ local function actor()
   return process.new(function(body) sent[#sent + 1] = body end, 'actions'), sent
 end
 
+local function context(run)
+  return { scope = 'scope-' .. run, session_id = 'session', principal = 'subagent', conversation_id = 'root' }
+end
+
 local function fire(run, firing)
   return { kind = 'graph.node.process_exec', run_id = run, node_id = 'step', firing_id = firing,
     params = { argv = { '/usr/bin/printf', '%s', '$literal' }, cwd = '.',
-      timeout = { present = false, milliseconds = 0 } } }
+      timeout = { present = false, milliseconds = 0 } }, context = context(run) }
 end
 
 local function reply(request, termination)
@@ -37,6 +41,13 @@ do
   assert(first.kind == 'action.request' and first.executor == 'actions' and first.operation == 'process.exec')
   assert(contracts.validate(first.operation, first.args))
   assert(first.args.argv[3] == '$literal' and first.args.cwd == '.' and first.args.timeout.present == false)
+  -- The request names its run, so the gate can scope instruction reminders.
+  local invocation = first.invocation
+  assert(first.from == 'step' and invocation.actor_id == 'step' and invocation.capability_id == first.id)
+  assert(invocation.run_id == 'a' and invocation.run_scope == 'scope-a' and first.id:sub(1, 8) == 'scope-a/')
+  assert(invocation.session_id == 'session' and invocation.principal == 'subagent')
+  assert(invocation.conversation_id == 'root')
+  assert(require('libs.chat-emitter').validate_invocation(invocation))
   receive(fire('b', '1'))
   assert(#sent == 2 and sent[2].id ~= first.id)
   receive { kind = 'action.result', caller = 'other', id = first.id, error = 'foreign' }
@@ -164,7 +175,8 @@ end
 
 -- A shell script and the Git worktree steps go through the same queue.
 local function step(kind, params, firing)
-  return { kind = kind, run_id = 'w', node_id = kind, firing_id = firing or '1', params = params }
+  return { kind = kind, run_id = 'w', node_id = kind, firing_id = firing or '1', params = params,
+    context = context('w') }
 end
 
 do

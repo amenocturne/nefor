@@ -2074,9 +2074,7 @@
         "script": "string",
         "timeout": "record"
       },
-      "signals": [
-        "kill"
-      ],
+      "signals": [],
       "template": {
         "relocations": {}
       },
@@ -3004,9 +3002,7 @@
         "path": "string",
         "repository": "string"
       },
-      "signals": [
-        "kill"
-      ],
+      "signals": [],
       "template": {
         "relocations": {}
       },
@@ -3071,9 +3067,7 @@
         "path": "string",
         "repository": "string"
       },
-      "signals": [
-        "kill"
-      ],
+      "signals": [],
       "template": {
         "relocations": {}
       },

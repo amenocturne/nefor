@@ -65,13 +65,24 @@ function M.new(publish, executor)
       firing_id = fire.firing_id, output = output, error = err }
   end
 
+  -- The request carries its run's provenance, so the tool gate can remind
+  -- the run of the instruction files the step touches while the run lives.
+  -- A request id under the run's scope is what ties the two together.
   local function start(queue)
     local fire = queue[1]
+    local context = fire.context
     sequence = sequence + 1
-    queue.id = M.name .. ":" .. sequence
+    queue.id = context.scope .. "/" .. M.name .. ":" .. sequence
     pending[queue.id] = queue
     publish(action.request {
-      executor = executor, id = queue.id, operation = steps[fire.kind].operation, args = fire.params,
+      executor = executor, id = queue.id, from = fire.node_id,
+      operation = steps[fire.kind].operation, args = fire.params,
+      invocation = {
+        session_id = context.session_id, run_id = fire.run_id, run_scope = context.scope,
+        actor_id = fire.node_id, model_actor_id = fire.node_id, capability_id = queue.id,
+        principal = context.principal, conversation_id = context.conversation_id,
+        root_conversation_id = context.conversation_id,
+      },
     })
   end
 

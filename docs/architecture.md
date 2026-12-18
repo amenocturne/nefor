@@ -232,12 +232,13 @@ node that cannot be assessed is an error naming the node, not a result. The
 result goes through the table like any other tool's. This holds for every
 `mag-apply`, including one made by an agent inside another workflow.
 
-Once a reviewed workflow runs, its shell, process and worktree nodes send
-`action.request` to the composition-selected actions actor. They have no
-second approval and no tool registration. The kernel selects that route
-from the factory's declared action contract, not the operation spelling or
-correlation ID. Model tool calls still state the agent's policy and use the
-gate. Runs start in two places only: `mag-apply`'s
+Once a reviewed workflow runs, MAG sends each shell, process and worktree
+step to the config actor its node declaration names (`run.send` in
+`mag-nodes.json`). That actor, `runtime/mag-actions.lua` in the example,
+sends `action.request` to the actions actor with the run's invocation and
+answers MAG with one typed result. The steps have no second approval and no
+tool registration. Model tool calls still state the agent's policy and use
+the gate. Runs start in two places only: `mag-apply`'s
 `execute`, after the gate's decision, and the agentic loop, which starts the
 lead's turn program. That program is authored by the configuration, not
 applied by a model, so it does not go through the gate and its nodes are

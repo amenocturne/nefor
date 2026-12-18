@@ -2535,6 +2535,7 @@ end }
         .expect("MAG sends the shell step");
     let run_id = &step["body"]["run_id"];
     assert!(run_id.is_string());
+    assert_eq!(requests[0]["body"]["invocation"]["run_id"], *run_id);
     assert_eq!(
         events
             .iter()
