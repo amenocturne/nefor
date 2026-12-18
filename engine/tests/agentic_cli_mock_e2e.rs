@@ -1853,6 +1853,19 @@ fn shipped_mock_keeps_submission_receipts_within_activation() {
     "#).exec().unwrap();
 }
 
+// Let the lead wait for a run that outlasts mag-apply's synchronous window, so a
+// mock provider can take the same path on a slow machine as on a fast one.
+fn enable_mag_await(dir: &Path) {
+    let manifest = dir.join("fixture-config/mag/lib/nefor/toolsets.json");
+    let mut toolsets: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    let tools = toolsets["lead"]["tools"].as_array_mut().unwrap();
+    if !tools.contains(&serde_json::json!("mag-await")) {
+        tools.push(serde_json::json!("mag-await"));
+    }
+    std::fs::write(manifest, serde_json::to_vec(&toolsets).unwrap()).unwrap();
+}
+
 fn isolated_example(prefix: &str) -> PathBuf {
     std::fs::create_dir_all(root().join("tmp")).unwrap();
     let dir = tempfile::Builder::new()
@@ -2345,6 +2358,7 @@ fn authored_mag_is_unavailable_after_a_file_only_reopen() {
             include_str!("agentic_cli_mock_e2e/mag_source_reopen_provider.lua"),
         )
         .unwrap();
+        enable_mag_await(dir);
     }
 
     fn probe(dir: &Path, id: &str) -> Value {

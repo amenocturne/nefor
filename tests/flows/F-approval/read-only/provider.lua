@@ -5,7 +5,7 @@ import nefor.{TextAnswer, Toolset, ToolApprovalPolicy, compile_graph}
 compile_graph(agents.agent<Unit, TextAnswer>("read-only-reviewer", agents.AgentConfig {
   system: "ReadOnly fixture task: %s",
   workflow_start: agents.start_workflows,
-  toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["mag-apply"]},
+  toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["mag-apply", "mag-await"]},
 }))
 ]=]
 local probe = [=[
@@ -43,8 +43,14 @@ local function respond(request)
       local marker = 'readonly-' .. task .. '.txt'
       return mock.tool_call('mag-apply', {file = 'probe.mag', content = probe:format(command(task, marker))})
     end
-    if last.role == 'tool' and last.name == 'mag-apply' then
+    if last.role == 'tool' and (last.name == 'mag-apply' or last.name == 'mag-await') then
       local receipt = decode(last.content)
+      -- A run that outlasts the tool's synchronous window answers with an
+      -- acknowledgment and delivers its result later; wait for it so a slow
+      -- machine takes the same path as a fast one.
+      if last.name == 'mag-apply' and receipt and receipt.status == 'executing' then
+        return mock.tool_call('mag-await', {run_id = receipt.run_id})
+      end
       local value = receipt and receipt.status == 'completed' and receipt.result and receipt.result.value
       if value and value.termination.constructor == 'ProcessExited' and value.termination.value.code == 0 then
         return mock.text('ReadOnly ran ' .. value.stdout:gsub('%s+$', ''))

@@ -8,7 +8,19 @@ mock.serve { respond = function(request)
     if message.role == "user" then results = {} end
     if message.role == "tool" then
       local content = message.content
-      results[#results + 1] = type(content) == "string" and content or nefor.json.encode(content)
+      local text = type(content) == "string" and content or nefor.json.encode(content)
+      -- An awaited run's result replaces the acknowledgment it followed.
+      if message.name == "mag-await" then results[#results] = text else results[#results + 1] = text end
+    end
+  end
+  local last = request.messages[#request.messages]
+  if last.role == "tool" and last.name == "mag-apply" then
+    -- A run that outlasts the tool's synchronous window answers with an
+    -- acknowledgment and delivers its result later; wait for it so a slow
+    -- machine takes the same path as a fast one.
+    local ok, receipt = pcall(nefor.json.decode, results[#results])
+    if ok and type(receipt) == "table" and receipt.status == "executing" then
+      return mock.tool_call("mag-await", { run_id = receipt.run_id })
     end
   end
   if program then

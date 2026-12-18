@@ -2,6 +2,7 @@
 set -euo pipefail
 source "$NEFOR_FLOW_ASSERTIONS"
 export NEFOR_MOCK_PROVIDER_SCRIPT="$NEFOR_FLOW_PROVIDER"
+flow_lead_may_await
 # The broker trusts only the attested da (Q12a); the provider picks commands
 # that da allows, defers or denies.
 

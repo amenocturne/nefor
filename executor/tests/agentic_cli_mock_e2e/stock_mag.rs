@@ -27,18 +27,34 @@ __PROGRAM__
 ]=]
 mock.serve { respond = function(request)
   local last = request.messages[#request.messages]
-  if last.role == "user" then
+  if last.role == "user" and last.content == "probe" then
     return mock.tool_call("mag-apply", {file="probe.mag", content=program})
   end
+  local text = type(last.content) == "string" and last.content or nefor.json.encode(last.content)
   if last.name == "mag-apply" then
-    return mock.text(type(last.content) == "string" and last.content or nefor.json.encode(last.content))
+    -- A run that outlasts the tool's synchronous window answers with an
+    -- acknowledgment and delivers its result later; wait for it so a slow
+    -- machine takes the same path as a fast one.
+    local ok, receipt = pcall(nefor.json.decode, text)
+    if ok and type(receipt) == "table" and receipt.status == "executing" then
+      return mock.tool_call("mag-await", {run_id=receipt.run_id})
+    end
   end
+  if last.name == "mag-apply" or last.name == "mag-await" then return mock.text(text) end
   return mock.error("Unexpected request after mag-apply")
 end }
 "#
         .replace("__PROGRAM__", program),
     )
     .unwrap();
+    // The lead waits for a run that outlasts the tool's synchronous window.
+    let manifest = dir.join("fixture-config/mag/lib/nefor/toolsets.json");
+    let mut toolsets: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    toolsets["lead"]["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("mag-await"));
+    fs::write(manifest, serde_json::to_vec(&toolsets).unwrap()).unwrap();
     let output = run(
         &dir,
         &[

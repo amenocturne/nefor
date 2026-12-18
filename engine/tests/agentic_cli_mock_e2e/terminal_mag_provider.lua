@@ -58,6 +58,15 @@ local function respond(request)
     if #results == 0 then return mock.tool_call('mag-apply', {file = 'terminal-witness.mag', content = program}) end
     assert(results[1].name == 'mag-apply')
     local applied = nefor.json.decode(results[1].content)
+    if applied.status == 'executing' then
+      -- A run that outlasts the tool's synchronous window acknowledges instead of
+      -- answering; wait for its result so a slow machine takes the same path as
+      -- a fast one. The awaited result replaces the acknowledgment.
+      if #results == 1 then return mock.tool_call('mag-await', {run_id = applied.run_id}) end
+      assert(results[2].name == 'mag-await')
+      applied = nefor.json.decode(results[2].content)
+      table.remove(results, 1)
+    end
     save('apply', applied)
     run_id = assert(applied.run_id)
     table.remove(results, 1)

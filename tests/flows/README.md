@@ -80,6 +80,9 @@ in a subdirectory still use the parent flow’s statement IDs.
   and `source "$NEFOR_FLOW_ASSERTIONS"`. Use `flow_assert F-id-NN command ...`
   for every product assertion (a shell function is also a valid command).
   A headless script that executes no named assertions fails the run.
+  A fixture whose mock lead needs a workflow's result calls `flow_lead_may_await`
+  (also from `assertions.sh`) before starting Nefor, so the mock can call
+  `mag-await` when a slow run answers `mag-apply` with an acknowledgment.
 - Both frontends receive absolute paths in `NEFOR_FLOW_BIN` (the actual Nefor
   executable), `NEFOR_FLOW_DIR` (scenario source), `NEFOR_FLOW_WORKSPACE`,
   `NEFOR_FLOW_DATA`, `NEFOR_FLOW_PROVIDER` (selected mock script), and
