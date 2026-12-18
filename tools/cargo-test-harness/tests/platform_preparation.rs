@@ -213,9 +213,8 @@ fn fixture_artifact(
             .insert("NEFOR_PREPARED_FIXTURE_CWD".into(), cwd.as_os_str().into());
         artifact.environment.insert(
             "NEFOR_PREPARED_FIXTURE_TARGET".into(),
-            fixture
+            Path::new(env!("CARGO_BIN_EXE_nefor-cargo-test-harness"))
                 .parent()
-                .and_then(Path::parent)
                 .and_then(Path::parent)
                 .unwrap()
                 .as_os_str()

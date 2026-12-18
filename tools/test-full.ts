@@ -4,6 +4,8 @@ import { realDa } from "./prepare-real-da.ts";
 function run(command: string, ...args: string[]) {
   const child = Bun.spawnSync([...command.split(" "), ...args], {
     stdio: ["inherit", "inherit", "inherit"],
+    // Bun does not hand later changes to its own environment to children.
+    env: { ...process.env },
   });
   if (!child.success) process.exit(child.exitCode || 1);
 }
