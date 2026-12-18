@@ -62,6 +62,7 @@ code already does.
 - `just test full` — every deterministic default and full target plus the registered non-Cargo full checks. Full Cargo targets require their package's `full-tests` feature and remain absent from bare Cargo. Rust targets and runtime helpers are produced once, captured in an immutable manifest, signed on macOS, and executed directly through the watchdog; stable doctests are the explicit conventional Cargo/rustdoc exception before signing. See `docs/testing.md`.
 - `just lint rust` — workspace-wide Clippy with `-D warnings`, as CI runs it; `just check default` already includes it.
 - `just lint lua` — selene over every tracked Lua file (also part of `just check default`); `just lint deps` — cargo-machete for unused Cargo dependencies (CI).
+- `just diagnostics lua [paths]` / `just diagnostics rust` — editor diagnostics (lua-language-server per `.luarc.json`, rust-analyzer); informational, not in CI or any gate. Run `just diagnostics lua <path>` on Lua files you touch and fix what you introduce. `nefor.*` and test-harness globals are declared in `lua/meta/`; a new injected global needs a declaration there. Rust results carry known false positives (inactive code, generated modules).
 - `just fmt rust` — rustfmt; `just fmt all` also formats Markdown with Prettier.
 - `just build release` — release build into `target/release/`.
 
