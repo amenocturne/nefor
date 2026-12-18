@@ -121,8 +121,9 @@ impl FullExecutionPlan {
         self.separate
             .iter()
             .find(|entry| entry.package == package)
-            .map(|entry| entry.test_args.iter().map(OsString::from).collect())
-            .unwrap_or_default()
+            .map_or_else(Vec::new, |entry| {
+                entry.test_args.iter().map(OsString::from).collect()
+            })
     }
 }
 

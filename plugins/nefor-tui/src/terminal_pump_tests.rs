@@ -437,7 +437,12 @@ fn rapid_pastes_and_submits_do_not_need_a_config_clear() {
     }));
     let messages = t.input();
     assert_eq!(messages.len(), 6);
-    for (pair, draft) in messages.chunks_exact(2).zip(["copper", "silver", "gold"]) {
+    for (pair, draft) in messages
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(["copper", "silver", "gold"])
+    {
         assert_eq!(pair[0]["kind"], "input.change");
         assert_eq!(pair[0]["value"], draft);
         assert_eq!(pair[1]["kind"], "input.submit");

@@ -760,16 +760,13 @@ mod tests {
             Some(clip),
         );
         // Row 0 cells should be reversed (range covers full row 0).
-        for col in 0..6 {
-            assert!(
-                buf.lines[0].cells[col].style.reverse,
-                "row 0 col {col} should be reversed"
-            );
+        for (col, cell) in buf.lines[0].cells.iter().enumerate().take(6) {
+            assert!(cell.style.reverse, "row 0 col {col} should be reversed");
         }
         // Row 1 outside clip — must stay un-reversed.
-        for col in 0..6 {
+        for (col, cell) in buf.lines[1].cells.iter().enumerate().take(6) {
             assert!(
-                !buf.lines[1].cells[col].style.reverse,
+                !cell.style.reverse,
                 "row 1 col {col} is past clip rect — must stay unreversed"
             );
         }

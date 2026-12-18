@@ -2298,7 +2298,7 @@ end }
     );
     assert_eq!(observed[0]["id"], *outer);
     assert_ne!(observed[2]["id"], *outer);
-    for pair in observed.chunks_exact(2) {
+    for pair in observed.as_chunks::<2>().0 {
         assert_eq!(pair[0]["phase"], "start");
         assert_eq!(pair[1]["phase"], "end");
         assert_eq!(pair[0]["id"], pair[1]["id"]);

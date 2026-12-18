@@ -249,8 +249,8 @@ fn blank_run(buf: &mut FrameBuffer, row: u16, col_start: u16, width: u16, style:
     let line = &mut buf.lines[row_idx];
     let start = col_start as usize;
     let end = start.saturating_add(width as usize).min(line.cells.len());
-    for col in start..end {
-        line.cells[col] = Cell {
+    for cell in &mut line.cells[start..end] {
+        *cell = Cell {
             text: " ".to_string(),
             style: *style,
             link: None,
@@ -2827,9 +2827,9 @@ mod tests {
             ..Style::default()
         };
         let buf = paint_root(fill("─", Some(red)), 3, 1);
-        for col in 0..3 {
-            assert_eq!(buf.lines[0].cells[col].style, red);
-            assert_eq!(buf.lines[0].cells[col].text.as_str(), "─");
+        for cell in &buf.lines[0].cells[..3] {
+            assert_eq!(cell.style, red);
+            assert_eq!(cell.text.as_str(), "─");
         }
     }
 
@@ -3468,8 +3468,7 @@ mod tests {
         // Cols 2..8 are the trailing blanks of the overlay rect — they
         // must carry the toast style (bg occludes), and the underlying
         // 'X' chars must be gone.
-        for col in 2..8 {
-            let cell = &buf.lines[0].cells[col];
+        for (col, cell) in buf.lines[0].cells.iter().enumerate().take(8).skip(2) {
             assert_eq!(
                 cell.text, " ",
                 "col {col} should be a blank, not bg-text leak"
