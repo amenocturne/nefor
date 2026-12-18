@@ -21,13 +21,14 @@ local wires = {
 }
 
 -- This order is both binary discovery order and provider actor order.
+-- Each `options` is called as options(getenv, usage_ids).
 local stock = {
   {
     name = "mock-plugin",
     kind = "mock",
     always = true,
     -- Relative scripts resolve against this example (runtime/provider-command.lua).
-    options = function(getenv)
+    options = function(getenv, _)
       return { mock_script = getenv("NEFOR_MOCK_PROVIDER_SCRIPT") or "mock-provider/init.lua" }
     end,
   },
