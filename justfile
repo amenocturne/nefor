@@ -17,6 +17,9 @@ mod install 'just/install.just'
 # Find Rust, Lua or dependency issues.
 mod lint 'just/lint.just'
 
+# Editor diagnostics for Lua and Rust; informational, not part of any gate.
+mod diagnostics 'just/diagnostics.just'
+
 # Format source files.
 mod fmt 'just/fmt.just'
 

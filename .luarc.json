@@ -1,0 +1,28 @@
+{
+  "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
+  "runtime": {
+    "version": "Lua 5.4",
+    "path": [
+      "?.lua",
+      "?/init.lua",
+      "lua/?.lua",
+      "lua/?/init.lua",
+      "examples/nefor-agent/?.lua",
+      "examples/nefor-agent/?/init.lua",
+      "plugins/mag/lua/?.lua",
+      "plugins/mag/lua/?/init.lua",
+      "plugins/chatgpt-provider/lua/?.lua",
+      "plugins/openai-provider/lua/?.lua",
+      "plugins/tool-gate/lua/?.lua"
+    ]
+  },
+  "workspace": {
+    "library": ["lua/meta"],
+    "ignoreDir": ["target", ".worktrees", "node_modules", "tmp"],
+    "checkThirdParty": false
+  },
+  "diagnostics": {
+    "disable": ["need-check-nil", "missing-fields"]
+  },
+  "telemetry": { "enable": false }
+}
