@@ -12,10 +12,10 @@ interfaces, providers, and tools are composition or plugin concerns.
 - [Principles](principles.md) — architecture and writing rules.
 - [CLI](reference/cli.md) — global wrapper options, paths, and config-owned
   forwarded arguments.
-- [NCP convention](reference/ncp.md) and [current behavior](protocol.md) — the
-  Lua/plugin convention layered over the string bus.
-- [Plugin authoring](plugin-authoring.md) — subprocess contract and composition
-  wrappers.
+- [Current protocol](protocol.md) — how the engine, the executor and plugins
+  talk today.
+- [Plugin authoring](plugin-authoring.md) — writing a plugin and its owning
+  actor.
 - [Glossary](glossary.md) — project terminology.
 
 ## Development

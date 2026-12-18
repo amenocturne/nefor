@@ -1,34 +1,42 @@
 # Current protocol
 
-This document describes the protocol behavior shipped by the current Nefor Lua/plugin convention. It is not a frozen conformance spec.
+How the engine, the executor and plugins talk today. It describes the shipped
+behaviour, not a frozen specification.
 
 ## Boundary
 
-The executor hosts Lua. The engine starts processes, carries opaque lines without a size limit and maintains the ordered in-memory bus. It does not parse NCP envelopes for routing, own sessions, choose a session root, or write an on-disk session log. The active composition selects the session root and wires persistence/resume through `lua/libs/sessions`. Plugin lines enter Lua through the actor that spawned the plugin (`core.actor`); that actor decides what to publish.
+The engine starts processes, carries their lines without parsing them or
+limiting their size, and keeps the ordered in-memory bus. The executor is the
+engine's initial process and hosts Lua. Sessions, persistence and resume belong
+to the config, through `lua/libs/sessions`.
 
-Lua decides which process lines to publish.
+A plugin is a process the config starts. It never touches the bus. Each
+plugin's stdout lines go, as written, to the Lua actor that spawned it
+(`actor.invoke_from_plugin_batch` in `lua/core/actor.lua`); that actor decides
+what to publish and what to write to the plugin's stdin.
 
-## Transport
+## Plugin lines
 
-Plugins are OS processes connected over stdin/stdout. Stdout lines from a plugin are complete JSON values encoded as JSON Lines. Stderr is logging, not bus traffic.
+Stdin and stdout carry lines; stderr is logging and never reaches the bus.
+Inside the repository every plugin speaks JSON lines, built on
+`lua/libs/json-lines-plugin`:
 
-The runner starts `command[0]` directly; it does not invoke a shell, set per-plugin cwd, manage per-plugin env maps, discover a plugin directory, inspect distribution inventory, or attach installation provenance. The wrapper exports resolved `NEFOR_CONFIG_DIR` and `NEFOR_DATA_DIR` before spawning. Lua registers the exact executable command; Lua/distribution code owns executable and immutable-runtime resolution, including packaged offline closure.
+- the plugin's first stdout line is `{"ready":true}`; its actor announces it on
+  the bus if other actors need to know;
+- a plugin whose actor forwards bus messages reads `{"from", "body"}` lines and
+  writes bare bodies, which the actor publishes under the plugin's name; a
+  plugin that only answers calls may use a request shape of its own
+  (`git-worktree` reads `{id, operation, args}`);
+- each line is handled on its own: a line that fails to decode or to handle is
+  logged and skipped, and a failed line with a string `id` is answered through
+  the actor's `on_failed`;
+- there are no size limits.
 
-## Plugin-authored lines
-
-The common plugin line shape is a JSON object with type set to system or event and body set to an object containing a kind.
-
-System lines are consumed by the Lua NCP framework. Event lines are plugin speech. Event body must be a JSON object.
-
-Current Lua accepts a plugin-supplied from field on event lines; if absent, it uses the source connection name. Plugins in the shipped ecosystem should not depend on spoofing or overriding sender identity. Treat plugin-authored from as compatibility behavior, not an authority model.
-
-## Ready handshake
-
-A plugin normally sends a system ready body with protocol_version 0.1. The composition replies directly with a timestamped ready_ok from its declared protocol name. The reply does not carry an engine version or enter the bus.
-
-Current checks are intentionally small: protocol_version must be the string 0.1, and duplicate ready messages are rejected. Extra ready-body fields are not rejected by the shipped Lua framework. There is no shipped ready timeout.
-
-Events sent before readiness are rejected with an error direct-delivered to the source plugin.
+The runner starts `command[1]` directly; it does not invoke a shell, set a
+per-plugin working directory or environment, or discover plugins. The wrapper
+exports resolved `NEFOR_CONFIG_DIR` and `NEFOR_DATA_DIR` before the engine
+starts. The config registers the exact command. See
+[`plugin-authoring.md`](plugin-authoring.md).
 
 ## Bus publishing and delivery
 
@@ -69,8 +77,7 @@ must not run effects for resumed rows.
 Pass `true` as the second argument to `on_fold` to receive
 `handler(entry, before_attachment, index)`, where `index` is the same
 one-based position as in `dispatch`'s log table. It is not a field of `entry`.
-Ordinary `on_event`/`on_entry` subscriptions and the legacy NCP peer adapter
-exclude imported rows; the `dispatch` log view includes them, so configs
+Ordinary `on_event`/`on_entry` subscriptions exclude imported rows; the `dispatch` log view includes them, so configs
 which enable seeding must honor the provenance there too.
 
 Only `Publish` appends to the log. The executor serializes each `LogEntry` as a string, both for individual sends and for imported batches. It decodes the strings on read. Process output, faults, exits and direct deliveries are not log entries. Lua decides what to publish and which rows to persist in the session journal.
@@ -97,20 +104,21 @@ when present it must be a non-empty string.
 
 The example agent switches sessions only through its supervised frontend.
 Its private handoff retires the old engine before booting the replacement;
-there is no live session-switch request on NCP.
+there is no live session-switch request.
 
-Plugin ingress attributes events to the sending peer. It does not reserve application kinds or police claimed sender names; the composition owns translation and actors own application correlation. Seeded originals retain their exact payloads and do not enter live dispatch.
+Seeded rows keep their exact payloads and are never written to a plugin again.
 
 ## Errors and shutdown
 
-Malformed JSON, invalid envelope type, event body that is not an object, unknown system kind, duplicate ready, and protocol-version mismatch produce direct error messages from the named composition to the source plugin. They do not enter the bus. A raising config hook is logged and its affected input dropped; it does not send an error reply.
+A line a plugin's actor cannot decode or handle is logged and skipped; it fails
+only itself. When an actor's `receive_msg` raises, `core.actor` logs it and
+publishes `actor.handler_failed`.
 
 Writer queues have no cap: a peer that reads slowly is never dropped or cut off; the engine logs how far behind it is (lines, bytes, the oldest line's age) and whether it is still reading. Frame admission does not bound serialization or value-construction allocations.
 
-Process observations queue for the spawning client until it opens a read with `ReadFrom`. They are never replayed. The executor passes stdout to `invoke_from_plugin` or its batch hook and reports faults and exits to `on_process_observation(observation)` on the Lua owner thread:
+Process observations queue for the spawning client until it opens a read with `ReadFrom`. They are never replayed. The executor passes stdout to `invoke_from_plugin_batch` and reports faults and exits to `on_process_observation(observation)` on the Lua owner thread:
 
 - `transport_error { peer, phase, reason }`: a framing, read or write fault on that process's pipes. `phase` is `read`, `write`, or `flush`; `reason.kind` is `invalid_utf8`, `read_io`, `write_io`, or `flush_io`. A pipe fault does not invent an exit.
 - `exit { peer, outcome }`: the OS wait outcome, `clean_exit`, `exit_code` (with `code`), `signal` (with `signal`), `crash`, or `unknown`. Every stdout line the process wrote before exiting has already reached Lua.
 
-A failed spawn returns a `ProcessResult` error, not an exit observation. Ordinary process exits do not stop the engine. The engine exits on `nefor.engine.exit(code)` or when the initial command terminates. There is no NCP shutdown message: the client can close stdin with `nefor.engine.close_input(peer)` and the plugin stops on EOF. See `examples/nefor-agent/runtime/shutdown.lua` for the example’s stop policy.
-
+A failed spawn returns a `ProcessResult` error, not an exit observation. Ordinary process exits do not stop the engine. The engine exits on `nefor.engine.exit(code)` or when the initial command terminates. There is no shutdown message: the config can close stdin with `nefor.engine.close_input(peer)` and the plugin stops on EOF. See `examples/nefor-agent/runtime/shutdown.lua` for the example’s stop policy.

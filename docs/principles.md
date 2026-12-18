@@ -23,14 +23,14 @@ nefor has four practical layers:
 
 1. **Engine / bus** — least opinion. Runs commands, bridges stdio and keeps an ordered in-memory log. The executor hosts Lua and calls the dispatch hook.
 2. **Plugins** — isolated capability processes. Providers, tools, interfaces, registries, and MAG run outside the engine and communicate through lines.
-3. **Lua composition and libraries** — bus-aware policy and wiring. NCP semantics, sessions, approval policy, provider/tool adaptation, actor spawning, UI reducers, and example defaults live here.
+3. **Lua composition and libraries** — bus-aware policy and wiring. The actors that own plugins, sessions, approval policy, provider/tool adaptation, actor spawning, UI reducers, and example defaults live here.
 4. **MAG programs/kernel** — graph execution used by the example agent lead workflow. MAG is a shipped capability, not the only place workflow logic exists.
 
 Every file gets one layer assignment. Mismatch is the most common architectural bug.
 
 ### Contracts, not implementations
 
-The APIs at layer boundaries are more valuable than the implementations behind them. The current public boundary is process + JSON Lines + Lua-owned NCP conventions, described in docs/protocol.md. A plugin or config that speaks that boundary should not depend on private implementation details of the engine or another plugin.
+The APIs at layer boundaries are more valuable than the implementations behind them. The current public boundary is a process speaking JSON lines to its owning Lua actor, described in docs/protocol.md. A plugin or config that speaks that boundary should not depend on private implementation details of the engine or another plugin.
 
 ### Unix philosophy, all the way down
 
@@ -60,10 +60,10 @@ Every piece of state that carries meaning — errors, kinds, reasons, codes, mod
 
 The engine binary has two relevant subsystems:
 
-- **Runner** — starts the exact command registered by Lua with direct `Command::new(binary).args(...)`, bridges stdio, and detects exit. It does not discover binaries or installation layouts, invoke a shell, set per-plugin cwd, or parse NCP.
+- **Runner** — starts the exact command registered by Lua with direct `Command::new(binary).args(...)`, bridges stdio, and detects exit. It does not discover binaries or installation layouts, invoke a shell, set per-plugin cwd, or parse lines.
 - **Broker** — reports process output to the client, appends published strings and writes direct deliveries to process stdin. The executor reads the log and calls Lua dispatch.
 
-Lua's NCP framework owns ready/ready_ok, event classification, default routing, replay-on-attach, and direct error replies.
+Each plugin's owning Lua actor reads its lines, decides when it is ready, and decides what reaches the bus.
 
 ### Do we even need it?
 
@@ -78,7 +78,7 @@ Before asking how do we build it, ask do we actually need it? Default to removin
 
 ## Engine / protocol principles
 
-These principles shape the current Lua-owned NCP/string-bus behavior. The behavior document is docs/protocol.md.
+These principles shape the current string bus and the Lua actors around it. The behavior document is docs/protocol.md.
 
 ### Minimal engine
 
@@ -88,15 +88,15 @@ When adding functionality: first ask can Lua or a plugin do this? If yes, keep i
 
 ### Lua-owned protocol semantics
 
-Each plugin's readiness, message handling and routing live in the Lua actor that owns it (`lua/core/actor.lua`, `lua/libs/json-lines-plugin`). Docs should describe that ownership plainly instead of attributing strict NCP behavior to Rust.
+Each plugin's readiness, message handling and routing live in the Lua actor that owns it (`lua/core/actor.lua`, `lua/libs/json-lines-plugin`). Docs should describe that ownership plainly instead of attributing it to Rust.
 
 ### Published events, not magical global broadcast
 
-The bus contains what Lua or wrappers explicitly publish, including imported batches. Default routing broadcasts to other ready peers unless a target, legacy peer prefix, or wrapper override narrows delivery. A line a plugin emits but its wrapper does not republish is not bus traffic.
+The bus contains what Lua explicitly publishes, including imported batches. Every actor reads every row; each actor decides what reaches its own process. A line a plugin writes but its actor does not publish is not bus traffic.
 
 ### The engine identifies processes; Lua stamps envelopes
 
-The engine reports which process wrote a line. The composition supplies NCP identity and time and decides how to route the envelope.
+The engine reports which process wrote a line. The owning actor publishes what the process said, under the process's name, and the composition stamps the time.
 
 ### Plugins are processes
 
@@ -118,7 +118,7 @@ When a rule is binding, state it flatly. When you've drawn a line, immediately p
 
 > ✅ "No other envelope fields are permitted. Plugins needing more metadata put it in body."
 >
-> ✅ "Plugins needing to move larger payloads should arrange that outside of NCP."
+> ✅ "The engine reports a plugin's exit. A config that wants a restart does it in its own actor."
 >
 > ❌ "Implementations MAY support larger payloads through out-of-band mechanisms not specified by this document."
 
@@ -128,9 +128,9 @@ The first form asserts authority and tells the reader what to do next. The secon
 
 The spec describes what the protocol implementation does. It does not prescribe what plugins do internally. Any sentence of the form "the plugin makes/decides/uses/avoids X" where X is plugin-internal is a smell — rewrite as engine-speak.
 
-> ✅ "The Lua NCP library rejects the ready with `protocol_version_mismatch` if the declared version does not match."
+> ✅ "`json-lines-plugin` logs and skips a line that is not a JSON object."
 >
-> ❌ "The plugin must check that its protocol version matches the engine's."
+> ❌ "The plugin must make sure every line it writes is a JSON object."
 
 The first is binding and describes observable protocol behaviour. The second is a wish about plugin implementation we cannot enforce and have no reason to care about.
 

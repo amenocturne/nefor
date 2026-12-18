@@ -2,12 +2,12 @@
 
 nefor runs as a small engine plus user-owned Lua composition. The shipped example agent layers MAG, providers, tools, approvals, sessions, and interfaces on top of that substrate; those choices are replaceable composition, not engine behavior.
 
-| Layer                         | What it owns                                                                                                                                                                                                                                                           | What it avoids                                                                                                                                                                                                         |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Engine / bus                  | Running the commands it is given, carrying their lines, keeping one ordered in-memory bus (batch publish and positioned reads), and reporting process output, exits and transport faults to the client that started each process.                                    | Parsing NCP bodies for routing, owning sessions or selecting their root, writing session jsonl, discovering plugin directories/inventory, deciding when a process or the runtime stops, or owning TLS policy.         |
-| Plugins                       | Self-contained capabilities over stdin/stdout: providers, tool capabilities, MAG runtime, registries, test actors. Provider plugins own HTTPS policy and construct clients through `nefor-provider-toolkit`, which adds native system roots to bundled WebPKI roots. | Cross-plugin policy or hard-coded knowledge of how another plugin is used.                                                                                                                                             |
-| Lua composition and libraries | Dispatch, NCP handshake/routing semantics, explicit plugin commands and distribution resolution, actor spawning, sessions and their root, lifecycle/shutdown policy, approvals, UI reducers, CLI/TUI surfaces.                                                         | Heavy provider/tool implementation that belongs in a process plugin.                                                                                                                                                   |
-| MAG                           | Pure namespaced evaluation; libraries define ordinary typed graph data, validation, and lowering into a generic `Artifact`. Nefor's library/runtime boundary uses immutable inline `nefor.mag` v4 program and delta envelopes.                                         | Knowing actors, factories, shell, sinks, or Nefor wire types; those live in libraries and runtime contracts. The runtime retains no artifact cache or callable compiler environment.                                   |
+| Layer                         | What it owns                                                                                                                                                                                                                                                         | What it avoids                                                                                                                                                                                              |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Engine / bus                  | Running the commands it is given, carrying their lines, keeping one ordered in-memory bus (batch publish and positioned reads), and reporting process output, exits and transport faults to the client that started each process.                                    | Parsing the lines it carries, owning sessions or selecting their root, writing session jsonl, discovering plugin directories/inventory, deciding when a process or the runtime stops, or owning TLS policy. |
+| Plugins                       | Self-contained capabilities over stdin/stdout: providers, tool capabilities, MAG runtime, registries, test actors. Provider plugins own HTTPS policy and construct clients through `nefor-provider-toolkit`, which adds native system roots to bundled WebPKI roots. | Cross-plugin policy or hard-coded knowledge of how another plugin is used.                                                                                                                                  |
+| Lua composition and libraries | The actors that own plugins (their readiness and what reaches the bus), explicit plugin commands and distribution resolution, actor spawning, sessions and their root, lifecycle/shutdown policy, approvals, UI reducers, CLI/TUI surfaces.                          | Heavy provider/tool implementation that belongs in a process plugin.                                                                                                                                        |
+| MAG                           | Pure namespaced evaluation; libraries define ordinary typed graph data, validation, and lowering into a generic `Artifact`. Nefor's library/runtime boundary uses immutable inline `nefor.mag` v4 program and delta envelopes.                                       | Knowing actors, factories, shell, sinks, or Nefor wire types; those live in libraries and runtime contracts. The runtime retains no artifact cache or callable compiler environment.                        |
 
 At the MAG protocol boundary, `mag.execute` accepts only a version-4 program
 envelope and `mag.apply` accepts only a version-4 delta envelope. Only
@@ -330,6 +330,7 @@ Lua owns behavior that is composition-specific or bus-aware:
 
   - Action request and cancel IDs are scoped to the envelope sender. An outstanding request cannot be replaced. The caller can reuse its ID after settlement or cancellation, but each native invocation uses a fresh private ID. Routed tools also use fresh action IDs so queued replies cannot cross tool-call generations.
   - Raw action subscribers fold replay delimiters at their own log positions and skip commands from before attachment. The basic-tools actor advertises its tools to the gate once both the gate and the plugin are ready. Engine-reported transport failure, delivery loss, or process exit closes a backend to further actions and fails its waiters without claiming rollback.
+
 - Repository instruction discovery and ordinary skill loading (`lua/libs/instruction-files`, `lua/libs/read-only-tools`). Discovery reports AGENTS.md/CLAUDE.md paths; `read_file` loads their contents. Configurations select skill loaders and custom read tools explicitly. Directory/search commands and Python analysis use the configured process capabilities; internal filesystem primitives remain independent of the callable tool catalog.
 - Process lifecycle and shutdown policy. A process's final stdout reaches Lua before its exit, which arrives at `on_process_observation`; composition decides what an exit means. The example config stops on an unexpected exit or a stop request (`runtime/shutdown.lua`): it cancels turns and runs, closes the graph host's stdin and then its dependencies', waits for their exits, seals the journal with `sessions.finish_after_flush`, and calls `nefor.engine.exit(code)`. Any timeout is the config's. The CLI exits 130 after the wrapper's interrupt; the TUI quits on a second Ctrl-C.
 
@@ -721,10 +722,7 @@ and a bounded `message`. This is an observation, not a request outcome: the
 runtime cannot know which work was affected or which effects already happened.
 The frontend reports the error without treating it as a turn completion.
 If the executor rejects the report, the runtime logs the returned error.
-Exceptions while handling `actor.handler_failed` are log-only, as are exceptions
-while handling an `ncp.delivery_failed` whose complete correlations name
-only these reports. Unrelated, mixed, or incompletely correlated delivery
-failures still produce a report if an actor raises while handling them.
+Exceptions while handling `actor.handler_failed` are log-only.
 
 ## Owner-local delivery failure settlement
 
@@ -733,15 +731,6 @@ rejections before publication to the emitting owner. JSON encoding retains the
 composition's explicit fail-fast policy; checked emission does not contain
 arbitrary application exceptions. Enqueue is not proof of peer consumption.
 
-NCP publishes bus-local `ncp.delivery_failed` observations with `peer`, `phase`
-(`admission`, `enqueue`, or `egress`), `extent` (`none` or `unknown`),
-`error_kind` when the executor classifies the failure, a bounded diagnostic, and a
-bounded list of correlation fields from envelopes it actually possesses. These
-observations are never sent to process peers, preventing recursive failure
-diagnostics. Default delivery rejection means no enqueue for
-that item. An egress callback exception can follow partial effects; NCP never
-replays that batch or claims it was atomic.
-
 The lead loop distinguishes current execute rejection from load failure and
 accepted-run terminals. It releases the never-started turn's obligation, emits
 one correlated request error, clears transient busy state, and follows the
@@ -749,8 +738,7 @@ existing queue policy without waiting for a manager terminal. Started, stale,
 and duplicate correlations cannot be reclassified as pre-start rejection. The
 detached-run registry retains `rejected` admission outcomes separately from
 executor terminals, with no fabricated `mag.run_result` or canonical body.
-Known MAG delivery rejection settles only the matching invocation. Unknown
-egress extent ordinarily makes accepted effects unknown. A typed `writer_closed`
+Known MAG delivery rejection settles only the matching invocation. A typed `writer_closed`
 observation for MAG is diagnostic: already received terminals are still
 dispatched before the transport fault reaches `on_process_observation`. That fact
 settles only work still outstanding. A normal MAG exit without a transport
@@ -762,9 +750,9 @@ even if they raise after returning a result. In `exec`, turn completion and
 shutdown are distinct. One-shot mode initiates shutdown when the matching
 turn finishes. Server mode continues until stopped or interrupted.
 
-### Local delivery observations and startup replay closure
+### Provider loss and startup replay closure
 
-NCP failure diagnostics never re-enter physical egress. A provider's loss
+A provider's loss
 arrives as its process observation, and a row its actor failed to hand over
 part way settles as unknown loss too; a failed generate request settles alone.
 The provider settles its pending completion, compaction and model-selection

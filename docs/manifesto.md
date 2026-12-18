@@ -14,7 +14,7 @@ This manifesto guides development inside the Nefor repository: the engine, shipp
 
 Every feature added to Nefor must fit the world described below. If it does not, discard it or redesign it. In the rare case where the feature exposes a fundamental mistake in that world, reconsider the world explicitly before changing the code. Existing code and an attractive feature are evidence, not automatic exceptions.
 
-The implementation will change. Rust, Lua, processes, JSON Lines, NCP, MAG, and the terminal interface are current choices unless a published contract deliberately makes one of them stable. What should survive those choices is the user's real ability to find, change, remove, and replace behavior without patching unrelated machinery.
+The implementation will change. Rust, Lua, processes, JSON Lines, MAG, and the terminal interface are current choices unless a published contract deliberately makes one of them stable. What should survive those choices is the user's real ability to find, change, remove, and replace behavior without patching unrelated machinery.
 
 ## Keep changes inside their boundary
 

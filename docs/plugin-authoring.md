@@ -1,109 +1,139 @@
 # Plugin authoring guide
 
-This guide covers plugins that speak NCP JSON Lines with a Lua composition. The engine carries lines without requiring NCP. This guide separates that process contract from the Lua wrapper API used by configuration authors. The concise wire reference is [`reference/ncp.md`](reference/ncp.md); [`protocol.md`](protocol.md) records detailed current implementation behavior. Neither is a frozen cross-version conformance specification.
+A plugin is a program that nefor runs as a separate process. It knows nothing
+about nefor: it reads lines on stdin and writes lines on stdout. A Lua actor in
+the config owns it, carries messages between it and the bus, and decides what
+the rest of nefor sees. Plugins never touch the bus themselves.
 
-## Independent process contract
+```text
+other actors <-> bus <-> owning Lua actor <-> stdin/stdout <-> plugin process
+```
+
+[`protocol.md`](protocol.md) records the engine and executor behaviour in more
+detail.
+
+## The process
+
+### Lines
+
+Inside this repository every plugin speaks JSON lines: one JSON object per
+line, in both directions. Stderr is for logging and never reaches the bus.
+
+1. The plugin's first line on stdout is `{"ready":true}`, written once it can
+   take work.
+2. After that, it reads one input per line and writes one output per line.
+
+Plugins whose owning actor forwards bus messages to them (MAG, tool-gate, the
+providers) read each message with its sender and write bare message bodies:
+
+```text
+in:  {"from":"lead-workflow","body":{"kind":"example.request","id":"42","text":"hi"}}
+out: {"kind":"example.result","id":"42","value":"done"}
+```
+
+The actor publishes each body under the plugin's name. A plugin that only
+answers calls can use a request shape of its own instead; `git-worktree`, for
+example, reads `{"id","operation","args"}` and writes `{"id","output"}` (see
+[its README](../plugins/git-worktree/README.md)).
+
+Each line stands on its own. A line the plugin cannot handle fails only that
+line: report it (an error result carrying its `id`, or a message on stderr) and
+go on with the next one. The same holds on the Lua side.
+
+There are no size limits on lines, in the engine or in the libraries.
+
+Prefix the kinds a plugin writes with its name (`example.result`), so they do
+not collide with other plugins' kinds.
 
 ### Command and environment
 
-The composition assigns the plugin's connection name and command:
+The config chooses the plugin's name and command. The engine starts
+`command[1]` directly with the remaining entries as arguments: no shell, no
+per-plugin working directory or environment. Children inherit the engine's
+working directory and environment, including the resolved `NEFOR_CONFIG_DIR`
+and `NEFOR_DATA_DIR`. The plugin owns its command-line flags; nefor does not
+interpret them. Names are lowercase letters, digits and hyphens.
+
+When a plugin needs a shell, its own environment or a daemon, start it through
+an explicit wrapper:
 
 ```lua
-nefor.plugins.spawn {
-  name = "example-provider",
-  command = { "/absolute/path/example-provider", "--model", "small" },
-}
+command = { "/bin/sh", "-c", "exec service --port \"$PORT\"" }
+command = { "docker", "run", "--rm", "-i", "image:tag" }
 ```
 
-Names should be lowercase alphanumeric with hyphens. Avoid dots because event kinds use `<plugin-name>.` prefixes.
+On Unix each plugin leads its own process group. A plugin that draws on the
+controlling terminal declares `terminal = "foreground"` in its spec; the engine
+hands it the terminal while it runs.
 
-The engine starts `command[0]` directly with the remaining entries as argv. It does not invoke a shell, manage per-plugin cwd/env maps, discover a plugin directory, inspect a manifest, or attach installation provenance. Children inherit the engine process cwd and environment. Resolved `NEFOR_CONFIG_DIR` and `NEFOR_DATA_DIR` are exported before spawn. Executable and immutable-runtime resolution—including packaged offline closure—belongs to the Lua composition and distribution.
+### Stopping
 
-A plugin owns its CLI and settings schema. The engine validates the composition's `name` and non-empty command strings; it does not interpret plugin flags. Use an explicit shell/wrapper when custom environment, cwd, shell expansion, supervision, or a daemon bridge is required.
-
-On Unix, subprocess plugins lead isolated process groups so shutdown can terminate their complete descendant trees. A plugin that directly owns the controlling terminal must declare that capability explicitly:
-
-```lua
-nefor.plugins.spawn {
-  name = "terminal-ui",
-  command = { bin("terminal-ui") },
-  terminal = "foreground",
-}
-```
-
-The engine gives that process group foreground terminal authority for its lifetime and restores the prior foreground group when it exits. Ordinary plugins remain detached from terminal foreground semantics.
-
-### JSON Lines and handshake
-
-Stdout contains one complete JSON value per line. Stderr is logging. The canonical startup exchange is:
-
-```json
-{ "type": "system", "body": { "kind": "ready", "protocol_version": "0.1" } }
-```
-
-After direct `ready_ok`, publish events:
-
-```json
-{"type":"event","body":{"kind":"example-provider.hello","version":"1.0.0"}}
-{"type":"event","body":{"kind":"example-provider.result","request_id":"42","value":"done"}}
-```
-
-Plugin-authored lines should omit `from` and `ts`; delivered bus envelopes add them. Current Lua accepts authored `from` for compatibility, but it is not an authority model and canonical Rust codecs reject that form. Never depend on spoofing connection identity.
-
-Events before readiness, duplicate readiness, malformed envelopes, and protocol-version mismatch receive direct errors. There is no shipped ready timeout.
-
-### Kinds and higher-level contracts
-
-Prefix event kinds with the plugin name to avoid global collisions. NCP does not define provider, tool, request/response, or state schemas. Declare the minimum higher-level shapes the plugin consumes and emits, and keep peer selection in composition/CLI arguments rather than hard-coding another binary.
-
-Optional ecosystem conventions include:
-
-- `<name>.hello`, `.goodbye`, `.heartbeat`, and `.manifest` events;
-- unique `request_id` plus exact response `in_reply_to`;
-- advisory `body.to`.
-
-These are ordinary event data. NCP does not enforce them, and `body.to` is not a routing primitive. Actual delivery may already be narrowed by explicit target, self-skip, ready-peer prefix, or wrappers.
-
-### Lifecycle
-
-A plugin runs until its stdin reaches EOF, then finishes or abandons its work,
-kills any job process groups it still holds, and exits. There is no shutdown
-message. The engine reports the plugin's exit only to the config, at
+A plugin runs until its stdin reaches EOF. It then finishes or abandons its
+work, kills any child process groups it still holds, and exits. There is no
+shutdown message. The config closes a plugin's stdin with
+`nefor.engine.close_input(name)`. The engine reports the exit to the config at
 `on_process_observation`, after the plugin's last stdout lines; it does not
-close other peers or decide which processes are essential. The config closes a
-plugin's stdin with `nefor.engine.close_input(peer)` and ends the engine with
-`nefor.engine.exit(code)`.
+restart the plugin or stop anything else.
 
-A plugin may publish a namespaced goodbye event before exiting.
+## The owning actor
 
-For restart/backoff, use an external supervisor or explicit wrapper. For a long-running daemon, spawn a small stdio bridge per engine session. Containers work when attached to stdin/stdout, for example:
+[`lua/libs/json-lines-plugin`](../lua/libs/json-lines-plugin/init.lua) builds
+the actor spec for a JSON-lines plugin. It decodes each stdout line, calls
+`on_ready` for `{"ready":true}` and `on_line` for every other object, and gives
+back `send(value)`, which writes one object to the plugin's stdin. The actor
+itself reads the bus in `receive_msg` and publishes what the plugin says:
 
 ```lua
-nefor.plugins.spawn {
-  name = "sandboxed-tool",
-  command = { "docker", "run", "--rm", "-i", "image:tag" },
+local envelope = require("core.envelope")
+local event = require("core.event")
+local json_lines_plugin = require("libs.json-lines-plugin")
+
+local name = "example"
+local plugin
+plugin = json_lines_plugin.new {
+  name = name,
+  command = { example_binary },
+  -- Announce the plugin once it can take work, if other actors need to know.
+  on_ready = function() envelope.emit_as(name, nil, { kind = name .. ".hello" }) end,
+  -- Publish each body the plugin writes under its name.
+  on_line = function(body) envelope.emit_as(name, nil, body) end,
+  -- A line whose handler raised: answer its call so nobody waits forever.
+  on_failed = function(id, message)
+    envelope.emit_as(name, nil, { kind = name .. ".result", id = id, error = message })
+  end,
+  -- Forward the live bus messages the plugin reads, with their sender.
+  receive_msg = function(entry)
+    local ev = event.decode(entry)
+    if ev and ev.kind == "example.request" then
+      plugin.send { from = ev.decoded.from or "engine", body = ev.body }
+    end
+  end,
 }
 ```
 
-## Config wrapper API
+The config adds `plugin` to its actor list like any other actor spec. By
+default `receive_msg` sees only live rows. An actor that also reads the rows
+restored from a saved session (`read_imported`) sees them with
+`entry.historical` set, and never sends those to its process again.
 
-A config connects a plugin through the actor that owns it, with `actor.spawn` from [`lua/core/actor.lua`](../lua/core/actor.lua): `from_plugin_lines(lines)` receives the plugin's stdout lines as written, and the actor writes to the plugin with `nefor.engine.deliver`. [`lua/libs/json-lines-plugin`](../lua/libs/json-lines-plugin/init.lua) builds such an actor for a plugin that speaks JSON lines.
+When `on_ready` or `on_line` raises, that line is logged and skipped, and the
+rest of the batch is still handled. If the line had a string `id`,
+`on_failed(id, message)` runs.
 
-`nefor.engine.send` publishes bus history. `deliver` writes directly without publishing. `deliver_batch` writes an ordered batch whole. No delivery path drops lines: writer queues have no cap.
+Real actors to read:
 
-Use [`lua/libs/compositors/provider.lua`](../lua/libs/compositors/provider.lua) as the production example for provider translation and [agent example customization](../examples/nefor-agent/docs/customization.md) for supported compositor seams. Broker invocation helpers, `dispatch`, reset/test hooks, underscored actor fields, and MAG kernel factories are internal APIs.
+- [`examples/nefor-agent/runtime/mag-transport.lua`](../examples/nefor-agent/runtime/mag-transport.lua):
+  MAG, which reads bus messages as `{from, body}`;
+- `git_worktree_actor_spec` in
+  [`lua/libs/compositors/tools.lua`](../lua/libs/compositors/tools.lua):
+  a plugin with its own request shape;
+- [`lua/libs/compositors/provider.lua`](../lua/libs/compositors/provider.lua):
+  provider translation.
 
-## Operational wrappers
+Underneath, `actor.spawn` in [`lua/core/actor.lua`](../lua/core/actor.lua)
+starts the command and hands the process's stdout lines, as written, to the
+spec's `from_plugin_lines`. A config that does not want JSON lines can write
+that function itself.
 
-Shell features must be explicit:
-
-```lua
-nefor.plugins.spawn {
-  name = "service",
-  command = { "/bin/sh", "-c", "exec service --port \"$PORT\"" },
-}
-```
-
-For secrets or environment setup, prefer a narrowly scoped launcher script that exports the values and `exec`s the real plugin. On Windows, invoke `cmd.exe /c` or PowerShell explicitly. Nefor itself makes no implicit shell choice.
-
-For tool-specific integration, continue with [the example provider and tool guide](../examples/nefor-agent/docs/providers-and-tools.md).
+For the tools and providers of the example agent, continue with
+[the example provider and tool guide](../examples/nefor-agent/docs/providers-and-tools.md).
