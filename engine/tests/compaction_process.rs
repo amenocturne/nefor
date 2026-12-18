@@ -831,6 +831,8 @@ fn drive_compile_barrier(dir: &std::path::Path) -> Result<(), String> {
     let mut writer = await_manifest_reader(&dir.join("mag.toml"), deadline)
         .map_err(|error| format!("compiler never opened the FIFO: {error}"))?;
     let held = Instant::now();
+    // The settle wait gets its own budget: a slow compiler start must not use it up.
+    let deadline = held + Duration::from_secs(30);
     // A nonblocking writer can only open once the compiler has opened for reading.
     // While this writer remains open, read_to_string cannot see EOF.
     fs::write(dir.join("stream-provider"), b"").map_err(|e| e.to_string())?;
@@ -844,7 +846,10 @@ fn drive_compile_barrier(dir: &std::path::Path) -> Result<(), String> {
                 .write_all(b"version = 1\n")
                 .map_err(|e| e.to_string());
         }
-        if dir.join("result.json").exists() || Instant::now() >= deadline {
+        if dir.join("result.json").exists() {
+            return Err("the run finished while the project read was held".into());
+        }
+        if Instant::now() >= deadline {
             return Err("provider did not settle during the held project read".into());
         }
         std::thread::sleep(Duration::from_millis(10));
