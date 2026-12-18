@@ -5,7 +5,10 @@ local program = os.getenv("NEFOR_TEST_AUTHORED_MAG")
 mock.serve { respond = function(request)
   local results = {}
   for _, message in ipairs(request.messages) do
-    if message.role == "user" then results = {} end
+    -- A finished run reports as a new user turn; it continues the same exchange.
+    local late = message.role == "user" and type(message.content) == "string"
+      and message.content:find("[mag_run(", 1, true)
+    if message.role == "user" and not late then results = {} end
     if message.role == "tool" then
       local content = message.content
       local text = type(content) == "string" and content or nefor.json.encode(content)
