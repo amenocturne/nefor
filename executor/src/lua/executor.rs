@@ -4,7 +4,7 @@ use mlua::{Function, Lua, LuaSerdeExt, Table};
 use nefor_protocol::{
     bus::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
     event_log::{LogEntry, Origin},
-    frame::{admit_frame, AdmissionError, BoxedReader, BoxedWriter},
+    frame::{normalize_line, AdmissionError, BoxedReader, BoxedWriter},
     PluginName, Timestamp,
 };
 use std::{
@@ -161,7 +161,7 @@ fn run_owner(
     install_check_ncp_envelope(&lua, &engine)?;
     let send = publish.clone();
     install_send(&lua, &engine, move |lua, target, payload| {
-        let payload = match admit_frame(payload) {
+        let payload = match normalize_line(payload) {
             Ok(payload) => payload,
             Err(error) => return Ok(Err(error)),
         };
@@ -212,7 +212,7 @@ fn run_owner(
         let peer = ProcessName::new(peer.as_str()).map_err(mlua::Error::external)?;
         let lines = lines
             .into_iter()
-            .map(admit_frame)
+            .map(normalize_line)
             .collect::<Result<Vec<_>, _>>()
             .map_err(mlua::Error::external)?;
         process_result(delivery.request(|request_id| BusCommand::Deliver {

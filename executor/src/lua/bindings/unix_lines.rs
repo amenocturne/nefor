@@ -2,9 +2,8 @@
 use std::{io, path::PathBuf, sync::Arc};
 
 use mlua::{Function, Lua, Table};
-use nefor_protocol::frame::MAX_LINE_BYTES as MAX_FRAME_BYTES;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
     sync::mpsc,
 };
@@ -34,17 +33,14 @@ pub(super) fn install(
                             let mut reader = BufReader::new(read);
                             loop {
                                 let mut bytes = Vec::new();
-                                let count = (&mut reader)
-                                    .take(MAX_FRAME_BYTES as u64)
-                                    .read_until(b'\n', &mut bytes)
-                                    .await?;
+                                let count = reader.read_until(b'\n', &mut bytes).await?;
                                 if count == 0 {
                                     return Ok(());
                                 }
                                 if bytes.pop() != Some(b'\n') {
                                     return Err(io::Error::new(
                                         io::ErrorKind::InvalidData,
-                                        "unterminated or oversized line",
+                                        "unterminated line",
                                     ));
                                 }
                                 if bytes.last() == Some(&b'\r') {
@@ -89,11 +85,8 @@ pub(super) fn install(
                 });
                 lua.create_function(move |_, bytes: mlua::String| {
                     let bytes = bytes.as_bytes();
-                    if bytes.len() > MAX_FRAME_BYTES
-                        || !bytes.ends_with(b"\n")
-                        || bytes[..bytes.len() - 1].contains(&b'\n')
-                    {
-                        return Ok((false, Some("expected one bounded LF-terminated line")));
+                    if !bytes.ends_with(b"\n") || bytes[..bytes.len() - 1].contains(&b'\n') {
+                        return Ok((false, Some("expected one LF-terminated line")));
                     }
                     let queued = send.send(bytes.to_vec()).is_ok();
                     Ok((queued, (!queued).then_some("socket closed")))
@@ -108,6 +101,7 @@ mod tests {
     use super::*;
     use crate::lua::bindings::process::invoke_runtime_callback;
     use tokio::{
+        io::AsyncReadExt,
         net::UnixListener,
         time::{timeout, Duration},
     };
@@ -125,7 +119,6 @@ mod tests {
             install(&lua, &process, send).unwrap();
             lua.globals().set("process", process).unwrap();
             lua.globals().set("path", path.to_str().unwrap()).unwrap();
-            lua.globals().set("limit", MAX_FRAME_BYTES).unwrap();
             lua.load(r#"
                 seen = {}
                 write = process.connect_unix_lines(path,
@@ -133,21 +126,16 @@ mod tests {
                     function(reason) table.insert(seen, reason) end)
                 assert(not write('not a complete line'))
                 assert(not write('two\nlines\n'))
-                local payload = ('é'):rep((limit - 2) // 2)
-                local queued, err = write(payload .. 'ab\n')
-                assert(not queued and err == 'expected one bounded LF-terminated line')
-                assert(write(payload .. 'a\n'))
+                local big = ('é'):rep(9 * 1024 * 1024) .. 'a'
+                assert(write(big .. '\n'))
                 assert(write('opening\n'))
                 assert(write('handoff\n'))
             "#).exec().unwrap();
             let (socket, _) = listener.accept().await.unwrap();
             let mut socket = BufReader::new(socket);
-            let mut boundary = vec![0; MAX_FRAME_BYTES];
-            socket.read_exact(&mut boundary).await.unwrap();
-            assert_eq!(&boundary[MAX_FRAME_BYTES - 2..], b"a\n");
-            assert!(boundary[..MAX_FRAME_BYTES - 2]
-                .chunks_exact(2)
-                .all(|pair| pair == "é".as_bytes()));
+            let mut big = vec![0; 18 * 1024 * 1024 + 2];
+            socket.read_exact(&mut big).await.unwrap();
+            assert_eq!(&big[big.len() - 2..], b"a\n");
             let mut line = String::new();
             socket.read_line(&mut line).await.unwrap();
             socket.read_line(&mut line).await.unwrap();

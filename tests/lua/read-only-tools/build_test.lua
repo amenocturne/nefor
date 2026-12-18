@@ -134,7 +134,7 @@ do
     local body = nefor.json.decode(payload).body
     if body.kind == "tool.result" and type(body.output) == "string" and #body.output > 1024 then
       rejected = rejected + 1
-      error("frame_too_large")
+      error("invalid_framing")
     end
     if body.kind == "tool.result" then terminals = terminals + 1 end
     return send(payload)

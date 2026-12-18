@@ -12,19 +12,6 @@ local images = require("libs.conversation-manager.image-occurrences")
 
 local M = {}
 
-local compact_advice = "The conversation is too large to send. Try /compact or start a new session."
--- Retrying compaction cannot shrink its own request metadata.
-local compaction_too_large = "The conversation is too large to compact. Start a new session to continue."
-local rewind_too_large = "This rewind is too large to apply. Try an earlier prompt or start a new session."
-local full_query_too_large = "The full conversation query reply is too large to send."
-
-local function admission_failure(err, message)
-  if err.code == "frame_too_large" then
-    return { code = "conversation_context_too_large", message = message }
-  end
-  error(err.message, 0)
-end
-
 local function nonempty(value)
   return type(value) == "string" and value ~= ""
 end
@@ -117,12 +104,6 @@ function M.build(options)
   local json = options.json or nefor.json
   local now = options.now or function() return nefor.engine.now() end
   local emit = options.emit or function(payload) nefor.engine.send(payload) end
-  local try_emit = options.try_emit or (options.emit and function(payload)
-    emit(payload)
-    return true
-  end) or function(payload) return nefor.engine.try_send(payload) end
-  local check_frame = options.check_frame
-    or function(payload) return nefor.engine.check_frame(payload) end
   local classify = evidence.reader()
 
   local service = options.service or service_lib.new()
@@ -145,18 +126,6 @@ function M.build(options)
   end
 
   local function send(body) emit(encode(body)) end
-
-  local function send_query_reply(reply, oversized_message)
-    local sent, err = try_emit(encode(reply))
-    if sent then return end
-    local failure = admission_failure(err, oversized_message)
-    send(conversation_protocol.query_rejected {
-      request_id = reply.request_id,
-      conversation_id = reply.conversation_id,
-      code = failure.code,
-      message = failure.message,
-    })
-  end
 
   local function reject(fact, e, acceptance)
     send(conversation_protocol.fact_rejected {
@@ -204,12 +173,7 @@ function M.build(options)
     send(recorded_fact(event, duplicate, attempt))
     if not duplicate then
       local delta = projection_delta(event, projection.wire_change(conversation, event, previous_tool_call_id))
-      if event.kind == "context_compaction_requested" then
-        local sent, err = try_emit(encode(delta))
-        if not sent then return admission_failure(err, compaction_too_large) end
-      else
-        send(delta)
-      end
+      send(delta)
     end
   end
 
@@ -222,52 +186,8 @@ function M.build(options)
     end
     local conversation, e, duplicate, event = store:append(fact)
     if not conversation then reject(fact, e, attempt and media:receipt(attempt)); return nil, nil, nil, e end
-    local publication_error = publish_recorded(event, duplicate, conversation, previous_tool_call_id, attempt)
-    if publication_error then
-      -- The request was recorded, but the provider never received its input.
-      -- Record its terminal so both manual and MAG compaction waiters settle.
-      local settled = append_fact({ kind = "context_compaction_failed",
-        event_id = "compaction:" .. event.request_id .. ":failed",
-        conversation_id = event.conversation_id, request_id = event.request_id,
-        epoch_id = event.epoch_id, history_id = domain.copy(event.history_id),
-        provider = event.provider, model = event.model, error = publication_error,
-      })
-      assert(settled, "failed to record compaction admission failure")
-    end
-    return conversation, duplicate, event, nil, publication_error
-  end
-
-  local function accept_tool_settlement(fact)
-    local frames
-    local function prepare(candidate, event, duplicate)
-      frames = { encode(recorded_fact(event, duplicate)) }
-      if not duplicate then
-        frames[2] = encode(projection_delta(event, projection.wire_change(candidate, event)))
-      end
-      local function admit(frame)
-        local ok, err = check_frame(frame)
-        if ok then return true end
-        return nil, { code = err and err.code == "frame_too_large" and "tool_settlement_frame_too_large"
-          or "tool_settlement_frame_rejected" }
-      end
-      for _, frame in ipairs(frames) do
-        local ok, err = admit(frame)
-        if not ok then return nil, err end
-      end
-      return true
-    end
-    local conversation, e = store:append_tool_settlement(fact, function(...)
-      local ok, admitted, failure = pcall(prepare, ...)
-      if not ok then
-        if nefor.log and nefor.log.error then
-          nefor.log.error("tool settlement publication preflight failed", { error = tostring(admitted) })
-        end
-        return nil, { code = "tool_settlement_preparation_failed" }
-      end
-      return admitted, failure
-    end)
-    if not conversation then reject(fact, e); return end
-    for _, frame in ipairs(frames) do emit(frame) end
+    publish_recorded(event, duplicate, conversation, previous_tool_call_id, attempt)
+    return conversation, duplicate, event
   end
 
   local function handle_append(body, attempt, observation_error)
@@ -300,12 +220,12 @@ function M.build(options)
       return
     end
     local conversation = reader:conversation(body.conversation_id)
-    send_query_reply(conversation_protocol.snapshot {
+    send(conversation_protocol.snapshot {
       request_id = body.request_id,
       conversation_id = body.conversation_id,
       found = conversation ~= nil,
       projection = conversation,
-    }, full_query_too_large)
+    })
   end
 
   local function handle_list(body)
@@ -316,14 +236,14 @@ function M.build(options)
       })
       return
     end
-    send_query_reply(conversation_protocol.list {
+    send(conversation_protocol.list {
       request_id = body.request_id,
       conversations = (function()
         local out = {}
         for _, conversation in ipairs(reader:list()) do out[#out + 1] = conversation end
         return out
       end)(),
-    }, full_query_too_large)
+    })
   end
 
   local function handle_tool_result(body, private_opening)
@@ -385,13 +305,13 @@ function M.build(options)
         code = "conversation_watermark_stale" })
       return
     end
-    send_query_reply(conversation_protocol.context_snapshot {
+    send(conversation_protocol.context_snapshot {
       request_id = body.request_id,
       conversation_id = conversation_id,
       found = context ~= nil,
       context = context,
       last_generation = last_generation,
-    }, body.view == "history" and compaction_too_large or compact_advice)
+    })
   end
 
   local function handle_rewind_request(body)
@@ -413,31 +333,14 @@ function M.build(options)
 
     local current = store:owned(body.conversation_id)
     local target = current and current.message_by_id[body.message_id]
-    local frames
-    local conversation, e, duplicate, event = store:append_rewind({
+    local conversation, e, duplicate, event = store:append({
       event_id = "rewind:" .. body.request_id,
       conversation_id = body.conversation_id,
       kind = "rewind_committed",
       request_id = body.request_id,
       target_history_id = target and domain.copy(target.history_id),
       expected_head = domain.copy(body.expected_head),
-    }, function(candidate, recorded)
-      local change = projection.wire_change(candidate, recorded)
-      frames = {
-        encode(recorded_fact(recorded, false)),
-        encode(projection_delta(recorded, change)),
-        encode(acknowledgement(recorded, false)),
-      }
-      for _, frame in ipairs(frames) do
-        local admitted, err = check_frame(frame)
-        if not admitted then return nil, admission_failure(err, rewind_too_large) end
-      end
-      -- Restart regenerates the marker with extra replay fields and
-      -- a fresh, same-width engine timestamp. The replay frame must fit too.
-      local admitted, err = check_frame(encode(projection_delta(recorded, change, true, session_id)))
-      if not admitted then return nil, admission_failure(err, rewind_too_large) end
-      return true
-    end)
+    })
     if not conversation then
       send(conversation_protocol.rewind_rejected { request_id = body.request_id,
         conversation_id = body.conversation_id, code = e.code,
@@ -448,7 +351,9 @@ function M.build(options)
       send(recorded_fact(event, true))
       send(acknowledgement(event, true))
     else
-      for _, frame in ipairs(frames) do emit(frame) end
+      send(recorded_fact(event, false))
+      send(projection_delta(event, projection.wire_change(conversation, event)))
+      send(acknowledgement(event, false))
     end
   end
 
@@ -465,7 +370,7 @@ function M.build(options)
         conversation_id = body.conversation_id, code = "conversation_not_found" })
       return nil, { code = "conversation_not_found" }
     end
-    local accepted, duplicate, event, failure, publication_error = append_fact({
+    local accepted, duplicate, event, failure = append_fact({
       event_id = "compaction:" .. body.request_id .. ":requested",
       conversation_id = body.conversation_id,
       kind = "context_compaction_requested",
@@ -478,7 +383,6 @@ function M.build(options)
       model = body.model,
       provider_options = domain.copy(body.provider_options),
     })
-    if publication_error then return nil, publication_error end
     if accepted then
       send(conversation_protocol.context_compact_accepted { request_id = body.request_id,
         conversation_id = body.conversation_id, sequence = event.sequence, duplicate = duplicate })
@@ -1132,7 +1036,7 @@ function M.build(options)
             -- ingress slot; an imported or copied row cannot own it.
             reject(fact, { code = "tool_settlement_opening_unavailable" })
           else
-            accept_tool_settlement(fact)
+            append_fact(fact)
           end
         end
       end

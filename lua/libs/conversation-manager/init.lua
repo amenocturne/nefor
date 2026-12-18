@@ -42,24 +42,7 @@ local function fingerprint(value)
   return tostring(#encoded) .. ":" .. tostring(first) .. ":" .. tostring(second)
 end
 
-local function shallow_copy(record)
-  local out = {}
-  for key, value in pairs(record) do out[key] = value end
-  return out
-end
-
--- A settlement only mutates its exchange and the conversation's counters.
--- The preview shadows those writes; history and the other exchanges are read-only.
-local function preview_settlement(current, event)
-  if not current then return domain.fold(nil, event) end
-  local fork = shallow_copy(current)
-  local exchange = current.exchange_by_id[event.exchange_id]
-  fork.exchange_by_id = setmetatable({}, { __index = current.exchange_by_id })
-  if exchange then fork.exchange_by_id[event.exchange_id] = shallow_copy(exchange) end
-  return domain.fold(fork, event)
-end
-
-local function append_to(conversations, event_index, fact, stats, admit_rewind, admit_settlement)
+local function append_to(conversations, event_index, fact, stats)
   if type(fact) ~= "table" then return domain.error("invalid_event", { value_type = type(fact) }) end
   if type(fact.event_id) ~= "string" or fact.event_id == "" then
     return domain.error("invalid_event_id", { kind = fact.kind })
@@ -77,10 +60,6 @@ local function append_to(conversations, event_index, fact, stats, admit_rewind, 
       local event = domain.copy(fact)
       event.sequence = prior.sequence
       local current = conversations[prior.conversation_id]
-      if admit_settlement then
-        local admitted, failure = admit_settlement(current, event, true)
-        if not admitted then return nil, failure end
-      end
       return current, nil, true, event
     end
     return domain.error("event_id_conflict", {
@@ -94,20 +73,8 @@ local function append_to(conversations, event_index, fact, stats, admit_rewind, 
   local event = domain.copy(fact)
   event.sequence = current and current.last_sequence + 1 or 1
   stats.fold_count = stats.fold_count + 1
-  if admit_settlement then
-    local candidate, failure = preview_settlement(current, event)
-    if not candidate then return nil, failure end
-    local admitted
-    admitted, failure = admit_settlement(candidate, event, false)
-    if not admitted then return nil, failure end
-  end
   local folded, e = domain.fold(current, event)
   if not folded then return nil, e end
-
-  if admit_rewind then
-    local admitted, failure = admit_rewind(folded, event)
-    if not admitted then return nil, failure end
-  end
 
   local index_entry = {
     conversation_id = fact.conversation_id,
@@ -187,20 +154,6 @@ function M.new()
 
   function store:append(fact)
     return append_to(conversations, event_index, fact, stats)
-  end
-
-  -- The rewind fold leaves current state untouched. The synchronous check
-  -- may inspect the candidate, but must not mutate or publish it.
-  function store:append_rewind(fact, admit)
-    assert(fact.kind == "rewind_committed" and type(admit) == "function")
-    return append_to(conversations, event_index, fact, stats, admit)
-  end
-
-  -- The synchronous admission callback builds/validates frames without
-  -- publishing, retaining the preview, mutating it, or re-entering the store.
-  function store:append_tool_settlement(fact, admit)
-    assert((fact.kind == "tool_result_recorded" or fact.kind == "tool_error_recorded") and type(admit) == "function")
-    return append_to(conversations, event_index, fact, stats, nil, admit)
   end
 
   function store:apply_recorded(event)

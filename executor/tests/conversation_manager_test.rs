@@ -270,10 +270,6 @@ fn conversation_manager_tool_result_lookup_contract() {
     .unwrap_or_else(|error| panic!("tool_context_budget_test.lua failed:\n{error}"));
     for (name, source) in [
         (
-            "tool_settlement_admission_test.lua",
-            include_str!("../../tests/lua/conversation-manager/tool_settlement_admission_test.lua"),
-        ),
-        (
             "settlement_ingress_test.lua",
             include_str!("../../tests/lua/conversation-manager/settlement_ingress_test.lua"),
         ),
@@ -353,86 +349,6 @@ fn image_producer_cold_duplicate_unused_token_is_still_global() {
 }
 
 #[test]
-fn full_queries_reject_oversized_replies_without_blocking_small_queries() {
-    use std::sync::{Arc, Mutex};
-
-    use nefor_lua_executor::events::EventBus;
-    use nefor_lua_executor::lua::LuaHost;
-    use nefor_lua_executor::paths::DataDir;
-    use nefor_protocol::spawn::PluginRegistry;
-    use serde_json::Value;
-
-    let root = repo_root();
-    let scratch = root.join("tmp");
-    std::fs::create_dir_all(&scratch).expect("create project tmp");
-    let data = tempfile::tempdir_in(scratch).expect("create isolated engine data dir");
-    let ops = Arc::new(RecordingOps::default());
-    let host = LuaHost::new(
-        Arc::new(EventBus::new()),
-        Arc::new(Mutex::new(PluginRegistry::new())),
-        ops.clone(),
-        DataDir::new(data.path().to_path_buf()),
-    )
-    .expect("create engine LuaHost with real frame admission");
-    let lua_root = root.join("lua").display().to_string();
-    host.exec_str(
-        "query-admission-path.lua",
-        &format!(r#"package.path = "{lua_root}/?.lua;{lua_root}/?/init.lua;" .. package.path"#),
-    )
-    .expect("set package.path");
-    host.exec_str(
-        "query_admission_test.lua",
-        include_str!("../../tests/lua/conversation-manager/query_admission_test.lua"),
-    )
-    .expect("queries settle without a raising send");
-
-    let rows = ops.0.lock().expect("read admitted frames");
-    let expected = [
-        ("list-fits", "conversation.list"),
-        ("get-first-fits", "conversation.snapshot"),
-        ("get-second-fits", "conversation.snapshot"),
-        ("list-too-large", "conversation.query.rejected"),
-        ("after-list", "conversation.snapshot"),
-        ("get-too-large", "conversation.query.rejected"),
-        ("after-get", "conversation.snapshot"),
-    ];
-    assert_eq!(rows.len(), expected.len());
-    for (payload, (request_id, kind)) in rows.iter().zip(expected) {
-        let frame: Value = serde_json::from_str(payload).expect("admitted query reply");
-        let body = &frame["body"];
-        assert_eq!(body["request_id"], request_id);
-        assert_eq!(body["kind"], kind, "reply to {request_id}");
-        match kind {
-            "conversation.query.rejected" => {
-                assert!(payload.len() < 1024);
-                assert_eq!(body["code"], "conversation_context_too_large");
-                assert_eq!(
-                    body["conversation_id"].as_str(),
-                    (request_id == "get-too-large").then_some("first")
-                );
-            }
-            "conversation.list" => assert_eq!(body["conversations"].as_array().unwrap().len(), 3),
-            _ => {
-                let (id, text_len) = match request_id {
-                    "get-first-fits" => ("first", 3 * 1024 * 1024),
-                    "get-second-fits" => ("second", 3 * 1024 * 1024),
-                    _ => ("small", "still available".len()),
-                };
-                assert_eq!(body["found"], true);
-                assert_eq!(body["projection"]["id"], id);
-                assert_eq!(
-                    body["projection"]["messages"][0]["text"]
-                        .as_str()
-                        .unwrap()
-                        .len(),
-                    text_len
-                );
-            }
-        }
-    }
-}
-
-#[test]
 fn inspection_availability_uses_native_filesystem_without_changing_canonical_preview() {
     use nefor_lua_executor::events::EventBus;
     use nefor_lua_executor::lua::LuaHost;
@@ -473,7 +389,7 @@ impl nefor_lua_executor::lua::bindings::EngineOps for RecordingOps {
         _target: nefor_lua_executor::lua::bindings::SendTarget,
         payload: String,
     ) -> Result<usize, nefor_protocol::frame::AdmissionError> {
-        let payload = nefor_protocol::frame::admit_frame(payload)?;
+        let payload = nefor_protocol::frame::normalize_line(payload)?;
         let mut rows = self.0.lock().unwrap();
         rows.push(payload);
         Ok(rows.len())

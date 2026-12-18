@@ -9,7 +9,7 @@ local M = {}
 function M.new()
   local transport = {
     now = nefor.engine.now, encode = nefor.json.encode,
-    check_frame = nefor.engine.check_frame, try_send = nefor.engine.try_send,
+    try_send = nefor.engine.try_send,
     mint = require("core.envelope").uuid_lite,
   }
   local function with_transport(options)

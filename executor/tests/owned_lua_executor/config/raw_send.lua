@@ -1,4 +1,5 @@
 local engine = nefor.engine
+local big = string.rep('x', 17 * 1024 * 1024)
 local payload = '  {"raw": "ø"}  ' .. string.char(0) .. 'tail'
 local function raised(fn, message, ...)
     local result = table.pack(pcall(fn, ...))
@@ -13,8 +14,6 @@ local function sends()
     local refused = table.pack(engine.check_frame('a\nb'))
     assert(refused.n == 2 and refused[1] == nil)
     assert(refused[2].code == 'invalid_framing' and refused[2].message == 'invalid_framing: embedded LF')
-    local oversized = table.pack(engine.check_frame(string.rep('x', 16777216)))
-    assert(oversized.n == 2 and oversized[1] == nil and oversized[2].code == 'frame_too_large')
     raised(engine.check_frame, 'plugin name "engine" is reserved', payload, 'engine')
     local function stamped(ts)
         return nefor.json.encode({type = 'event', from = 'peer', ts = ts, body = { kind = 'test.event' }})
@@ -34,21 +33,18 @@ local function sends()
     local invalid = table.pack(engine.try_send('a\nb\n', 'peer'))
     assert(invalid.n == 2 and invalid[1] == nil and type(invalid[2]) == 'table')
     assert(invalid[2].code == 'invalid_framing' and invalid[2].message == 'invalid_framing: embedded LF')
-    local large = table.pack(engine.try_send_indexed(string.rep('x', 16777216)))
-    assert(large.n == 2 and large[1] == nil and type(large[2]) == 'table')
-    assert(large[2].code == 'frame_too_large' and large[2].message == 'frame_too_large: 16777217 wire bytes exceeds 16777216')
     assert(select('#', engine.send('plain')) == 0)
     local legacy = table.pack(engine.try_send('truthy', nil))
     assert(legacy.n == 2 and legacy[1] == true and legacy[2] == nil)
     local indexed = table.pack(engine.try_send_indexed(payload .. '\n', 'peer', 'ignored'))
     assert(indexed.n == 2 and math.type(indexed[1]) == 'integer' and indexed[1] == 4 and indexed[2] == nil)
-    -- Valid native bytes whose JSON wrapper exceeds the ordinary wire limit.
-    assert(engine.try_send_indexed(string.rep(string.char(0), 3 * 1024 * 1024)) == 5)
+    -- No size limit applies: this line is larger than 16 MiB.
+    assert(engine.try_send_indexed(big) == 5)
 end
 
 -- A saved row first, then the calls from its dispatch append rows 2 to 5.
 assert(engine.publish({{ts = engine.now(), origin = 'step', payload = 'replay'}}) == 1)
-fixture_finish_on(string.rep(string.char(0), 3 * 1024 * 1024))
+fixture_finish_on(big)
 local sent = false
 function dispatch(log)
     if sent or log[1].payload ~= 'replay' then return end

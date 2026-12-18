@@ -234,7 +234,7 @@ do
   end
 
   nefor.engine.try_send = function()
-    return nil, { code = "frame_too_large", message = "report admission rejected" }
+    return nil, { code = "invalid_framing", message = "report admission rejected" }
   end
   local before = #_test.calls()
   dispatch_kind("test.later_input")

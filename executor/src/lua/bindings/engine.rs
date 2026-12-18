@@ -32,7 +32,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, RegistryKey, Table, Value};
-use nefor_protocol::frame::{admit_frame, AdmissionError};
+use nefor_protocol::frame::{normalize_line, AdmissionError};
 
 pub type CooperativeTasks = Arc<Mutex<VecDeque<RegistryKey>>>;
 use mlua::LuaSerdeExt;
@@ -83,7 +83,7 @@ pub trait EngineOps: Send + Sync {
     ) -> Result<(), AdmissionError> {
         let payloads = payloads
             .into_iter()
-            .map(admit_frame)
+            .map(normalize_line)
             .collect::<Result<Vec<_>, _>>()?;
         for payload in payloads {
             self.deliver(target.clone(), payload)?;
@@ -415,7 +415,7 @@ pub(crate) fn install_check_frame(lua: &Lua, engine: &Table) -> mlua::Result<()>
         "check_frame",
         lua.create_function(|lua, args: mlua::Variadic<Value>| {
             let (_, payload) = parse_send_args("check_frame", args)?;
-            admission_result(lua, admit_frame(payload).map(|_| true))
+            admission_result(lua, normalize_line(payload).map(|_| true))
         })?,
     )
 }
@@ -588,16 +588,11 @@ mod tests {
     #[test]
     fn check_frame_uses_native_wire_admission_without_publication() {
         let (lua, ops) = setup();
-        let limit = nefor_protocol::frame::MAX_LINE_BYTES;
-        lua.globals().set("line_limit", limit).unwrap();
         lua.load(
             r#"
             local check = nefor.engine.check_frame
-            local body = ("x"):rep(line_limit - 1)
-            assert(check(body .. "\n", "mock-plugin"))
-            local ok, err = check(body .. "x")
-            assert(not ok and err.code == "frame_too_large")
-            ok, err = check("first\nsecond")
+            assert(check(("x"):rep(17 * 1024 * 1024) .. "\n", "mock-plugin"))
+            local ok, err = check("first\nsecond")
             assert(not ok and err.code == "invalid_framing")
             assert(not pcall(check, "hello", "engine"))
         "#,

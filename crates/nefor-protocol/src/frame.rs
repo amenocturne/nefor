@@ -1,14 +1,9 @@
 //! NCP line framing: admission before a frame can be published.
 
-/// Maximum line length in bytes.
-pub const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
-
 /// Admission is checked before publication or channel enqueue.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum AdmissionError {
-    #[error("frame_too_large: {bytes} wire bytes exceeds {limit_bytes}")]
-    FrameTooLarge { bytes: usize, limit_bytes: usize },
     #[error("invalid_framing: embedded LF")]
     InvalidFraming,
     #[error("unavailable: target plugin '{0}' is not connected")]
@@ -20,7 +15,6 @@ pub enum AdmissionError {
 impl AdmissionError {
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::FrameTooLarge { .. } => "frame_too_large",
             Self::InvalidFraming => "invalid_framing",
             Self::Unavailable(_) => "unavailable",
             Self::WriterClosed(_) => "writer_closed",
@@ -35,19 +29,6 @@ pub fn normalize_line(mut payload: String) -> Result<String, AdmissionError> {
     }
     if payload.contains('\n') {
         return Err(AdmissionError::InvalidFraming);
-    }
-    Ok(payload)
-}
-
-/// Normalize one optional final LF and validate the LF-inclusive wire size.
-pub fn admit_frame(payload: String) -> Result<String, AdmissionError> {
-    let payload = normalize_line(payload)?;
-    let bytes = payload.len().saturating_add(1);
-    if bytes > MAX_LINE_BYTES {
-        return Err(AdmissionError::FrameTooLarge {
-            bytes,
-            limit_bytes: MAX_LINE_BYTES,
-        });
     }
     Ok(payload)
 }

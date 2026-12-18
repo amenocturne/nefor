@@ -3,11 +3,11 @@ local envelope = require("core.envelope")
 local mib = 1024 * 1024
 local M = {}
 
--- Compare the real metadata frame to the former single-copy frozen input.
-function M.observe(reader, payload, send)
+-- Record which frames of the compaction flow were published.
+function M.observe(payload, send)
   local env = nefor.json.decode(payload)
   local b = env.body
-  local label, old_bytes
+  local label
   if b.kind == "conversation.context.snapshot" and b.request_id:match("^conversation%-context%-") then
     assert(b.context.messages == nil and b.context.tail_messages == nil)
     label = b.context.compaction and "history_after_commit" or "history_before_compaction"
@@ -15,27 +15,14 @@ function M.observe(reader, payload, send)
     local c = b.change
     if c.kind == "context_compaction_pending" then
       label = "pending"
-      local op = assert(c.compaction)
-      assert(c.input == nil and c.context == nil)
-      local context = reader:context(b.conversation_id, { history_cutoff = op.history_cutoff,
-        provider = op.provider, model = op.model, view = "history" })
-      assert(not context.compaction and #context.messages == op.history_cutoff)
-      context.watermark = op.context_watermark
-      context.pending_compaction = nil
-      local request = {}
-      for _, field in ipairs({ "request_id", "conversation_id", "epoch_id", "history_id", "context_watermark",
-          "history_cutoff", "provider", "model", "provider_options", "trigger", "tool_call_id" }) do
-        request[field] = op[field]
-      end
-      c.input = { request = request, context = context }
-      old_bytes = #nefor.json.encode(env) + 1
+      assert(c.compaction and c.input == nil and c.context == nil)
     elseif c.kind == "context_compaction_completed" then
       label = "completed"
     end
   end
   if label then
     local f = assert(io.open(DIR .. "/frames.jsonl", "a"))
-    f:write(nefor.json.encode { label = label, wire_bytes = #payload + 1, old_wire_bytes = old_bytes }, "\n")
+    f:write(nefor.json.encode { label = label }, "\n")
     f:close()
   end
   return send(payload)
@@ -67,7 +54,6 @@ function M.start(reader, resumed_sessions, resume_id)
   local function submit(id) emit { kind = "chat.input.submit", submission_id = id, text = id } end
   local conversation_id, session_id, pending, committed, continued, compact_request
   local restart_case = CASE:match("^resume%-")
-  local oversized = CASE == "resume-oversized"
   local resuming = os.getenv("COMPACTION_TEST_PHASE") == "resume"
   local function seed(prefix, count, bytes)
     local function append(event_id, kind, fact)
@@ -117,14 +103,8 @@ function M.start(reader, resumed_sessions, resume_id)
         submit("continued")
       elseif b.kind == "agentic_loop.request_completed" and b.request_id == "continued" then
         assert(started)
-        if oversized then
-          assert(b.status == "error", nefor.json.encode(b))
-          assert(diagnostic == b.error.message and diagnostic:find("start a new session", 1, true), diagnostic)
-          finish { diagnostic = diagnostic }
-        else
-          assert(b.status == "success" and diagnostic == nil, nefor.json.encode(b))
-          finish { answer = b.answer }
-        end
+        assert(b.status == "success" and diagnostic == nil, nefor.json.encode(b))
+        finish { answer = b.answer }
       end
     end }
     return
@@ -163,7 +143,7 @@ function M.start(reader, resumed_sessions, resume_id)
       refresh_id = b.request_id
     elseif b.kind == "conversation.context.snapshot" and refresh_id and b.request_id == refresh_id then
       assert(b.found and b.conversation_id == conversation_id and b.context.compaction.request_id == committed)
-      if restart_case then seed("tail", oversized and 17 or 5, 1024 * 1024) else submit("continued") end
+      if restart_case then seed("tail", 5, 1024 * 1024) else submit("continued") end
     elseif b.kind == "conversation.fact.recorded" and b.event.conversation_id == conversation_id then
       session_id = session_id or assert(b.session_id)
       assert(b.session_id == session_id)

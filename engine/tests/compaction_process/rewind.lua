@@ -55,14 +55,12 @@ local function assert_message(c, id, path, text)
 end
 local request
 local publication = {}
-local max_frame_bytes = 0
 local function assert_rewound()
   local c = assert(writer:owned("rewind"))
   assert(equal(c.head, witness.retained_head) and c.last_sequence == witness.sequence)
   assert(writer:stats().event_ids == witness.event_ids)
 end
 local function observe(entry)
-  max_frame_bytes = math.max(max_frame_bytes, #entry.payload + 1)
   local body = json.decode(entry.payload).body
   local kind = body.kind
   assert(kind ~= "ncp.delivery_failed" and kind ~= "conversation-manager.diagnostic"
@@ -72,7 +70,7 @@ local function observe(entry)
   elseif kind == "sessions.session_start" and not resumed then
     emit { kind = "chat.input.submit", text = "open synthetic session" }
     append("open", "created", { provenance = { session = body.session_id, purpose = "lead" } })
-    -- The retained text alone exceeds one frame, independent of JSON escaping.
+    -- The retained text alone is far larger than any ordinary frame.
     for i = 1, large_count do prompt("large-" .. i, large_text(i)) end
     prompt("original", "original prompt")
     prompt("later", "later prompt")
@@ -118,7 +116,6 @@ local function observe(entry)
     assert(body.code == "stale_rewind_target", body.code)
     assert(table.concat(publication, ",") == "fact,delta,ack,duplicate fact")
     assert_rewound()
-    witness.max_frame_bytes = max_frame_bytes
     finish(witness)
   elseif kind == "sessions.resume_done" then
     assert(resumed and body.session_id == witness.session_id)
@@ -146,7 +143,6 @@ local function observe(entry)
       assert_message(c, "large-" .. i, prefix, large_text(i))
     end
     witness.edited_head = c.head
-    witness.max_frame_bytes = math.max(witness.max_frame_bytes, max_frame_bytes)
     finish(witness)
   end
 end

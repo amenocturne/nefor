@@ -2,7 +2,7 @@ local projection = require('nefor.mag_run_projection')
 local M = { limit = 64, actor_limit = 256 }
 local node_limit, child_limit, depth_limit, string_limit = 64, 32, 8, 256
 -- A full receipt has at most 64 * 8 KiB of label bytes. Even with six-byte
--- escapes, bounded keys, paths, statuses and run headers fit the 16 MiB frame.
+-- escapes, bounded keys, paths, statuses and run headers stay small.
 local path_bytes_limit = 8 * 1024
 local node_status = { done = true, failed = true, killed = true }
 local terminal_status = { completed = 'success', failed = 'failed', killed = 'killed' }

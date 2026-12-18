@@ -231,20 +231,6 @@ fn resume_compacted_history_before_next_request() {
     assert_eq!(tail.last().unwrap()["content"], "continued");
 }
 
-#[test]
-fn resumed_oversized_effective_context_fails_at_provider_admission() {
-    let (_, result, native) = run_case_with_resume("resume-oversized", true);
-    assert_eq!(
-        result["diagnostic"],
-        "The conversation is too large to send. Try /compact or start a new session."
-    );
-    assert_eq!(
-        native.iter().filter(|row| row["kind"] == "request").count(),
-        1,
-        "oversized continuation never reached the mock"
-    );
-}
-
 fn assert_barriers(result: &Value) {
     let mut pending = HashSet::new();
     let mut recorded = HashMap::new();
@@ -556,41 +542,12 @@ fn production_compaction_process() {
 }
 
 #[test]
-fn full_conversation_admission_settles_waiters() {
-    for (case, expected_effects) in [
-        ("admission-model", &["request", "compact", "request"][..]),
-        ("admission-facet", &["compact"][..]),
-        ("admission-terminal", &["request"][..]),
-        ("admission-recovery", &["compact", "request"][..]),
-    ] {
-        let (_, result, native) = run_case(case);
-        assert_eq!(result["case"], case);
-        let effects: Vec<_> = native
-            .iter()
-            .filter_map(|row| match row["kind"].as_str() {
-                kind @ Some("request" | "compact") => kind,
-                _ => None,
-            })
-            .collect();
-        assert_eq!(effects.first(), Some(&"request"));
-        assert_eq!(&effects[1..], expected_effects, "{case}");
-    }
-}
-
-#[test]
-fn continuation_image_completion_fits_live() {
-    use nefor_protocol::frame::MAX_LINE_BYTES;
-
+fn continuation_image_completion_carries_metadata_only() {
     let (dir, row, native) = run_case("admission-image");
     let session_id = row["session_id"].as_str().unwrap().to_owned();
     let data = format!("{}A==", "a".repeat(5_592_405));
-    assert!(
-        3 * data.len() > MAX_LINE_BYTES,
-        "three old copies alone exceeded the cap"
-    );
-    eprintln!("live: {row}");
     let canonical = row["canonical"].as_u64().unwrap() as usize;
-    assert!((data.len()..=MAX_LINE_BYTES).contains(&canonical));
+    assert!(canonical >= data.len());
     let completion = row["completion"].as_u64().unwrap() as usize;
     assert!(
         (1..4096).contains(&completion),
@@ -629,36 +586,7 @@ fn continuation_image_completion_fits_live() {
 }
 
 #[test]
-fn oversized_native_compaction_input_settles_waiters() {
-    for case in [
-        "admission-native-oversized",
-        "admission-native-oversized-facet",
-    ] {
-        let (_, result, native) = run_case(case);
-        assert_eq!(
-            native.iter().filter(|row| row["kind"] == "request").count(),
-            1
-        );
-        assert!(native.iter().all(|row| row["kind"] != "compact"));
-        assert_eq!(
-            result["code"], "conversation_context_too_large",
-            "{case}: {result}"
-        );
-        let diagnostic = result["diagnostic"].as_str().unwrap();
-        assert_eq!(
-            diagnostic
-                .strip_prefix("conversation_context_too_large: ")
-                .unwrap_or(diagnostic),
-            "The conversation is too large to compact. Start a new session.",
-            "{case}"
-        );
-    }
-}
-
-#[test]
-fn manual_compaction_beyond_old_frame_limit() {
-    use nefor_protocol::frame::MAX_LINE_BYTES;
-
+fn manual_compaction_of_large_session() {
     let (dir, result, native) = run_case("large-session");
     for key in [
         "session_id",
@@ -668,24 +596,22 @@ fn manual_compaction_beyond_old_frame_limit() {
     ] {
         assert!(result[key].as_str().is_some_and(|s| !s.is_empty()), "{key}");
     }
-    let mut frames = HashMap::new();
-    for line in fs::read_to_string(dir.join("frames.jsonl"))
+    let labels: HashSet<String> = fs::read_to_string(dir.join("frames.jsonl"))
         .unwrap()
         .lines()
-    {
-        let row: Value = serde_json::from_str(line).unwrap();
-        let new = row["wire_bytes"].as_u64().unwrap() as usize;
-        let old = row["old_wire_bytes"].as_u64().map(|n| n as usize);
-        eprintln!("{line}");
-        assert!(new <= MAX_LINE_BYTES, "{line}");
-        assert!(frames
-            .insert(row["label"].as_str().unwrap().to_owned(), (old, new))
-            .is_none());
+        .map(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            row["label"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    for label in [
+        "history_before_compaction",
+        "pending",
+        "completed",
+        "history_after_commit",
+    ] {
+        assert!(labels.contains(label), "{label}");
     }
-    assert!(frames["pending"].0.unwrap() > MAX_LINE_BYTES);
-    assert!(frames.contains_key("history_before_compaction"));
-    assert!(frames.contains_key("completed"));
-    assert!(frames.contains_key("history_after_commit"));
     let effects: Vec<_> = native
         .iter()
         .filter(|e| matches!(e["kind"].as_str(), Some("request" | "compact")))
@@ -724,9 +650,7 @@ fn manual_compaction_beyond_old_frame_limit() {
 }
 
 #[test]
-fn history_free_rewind_retains_prefix_beyond_frame_limit() {
-    use nefor_protocol::frame::MAX_LINE_BYTES;
-
+fn history_free_rewind_retains_large_prefix() {
     let (dir, result, native) = run_case_with_resume("rewind-admission", true);
     assert!(
         native.is_empty(),
@@ -744,7 +668,6 @@ fn history_free_rewind_retains_prefix_beyond_frame_limit() {
         let Some(payload) = row["payload"].as_str() else {
             continue;
         };
-        assert!(payload.len() < MAX_LINE_BYTES, "durable frame plus LF fits");
         let frame: Value = serde_json::from_str(payload).unwrap();
         let body = &frame["body"];
         if body["kind"] != "conversation.fact.recorded" {
@@ -770,7 +693,7 @@ fn history_free_rewind_retains_prefix_beyond_frame_limit() {
     }
     assert_eq!(retained_chunks.len(), 18);
     assert!(
-        retained_bytes > MAX_LINE_BYTES,
+        retained_bytes > 16 * 1024 * 1024,
         "raw retained text bytes: {retained_bytes}"
     );
     assert_eq!(
@@ -788,11 +711,9 @@ fn history_free_rewind_retains_prefix_beyond_frame_limit() {
     let mut sibling = vec![1; 18];
     sibling.push(2);
     assert_eq!(result["edited_head"], serde_json::json!(sibling));
-    let max_frame = result["max_frame_bytes"].as_u64().unwrap() as usize;
-    assert!(max_frame <= MAX_LINE_BYTES);
     let bytes = result["live_delta_bytes"].as_u64().unwrap();
     assert!((1..1024).contains(&bytes), "live_delta_bytes: {bytes}");
-    eprintln!("raw retained text: {retained_bytes} B; largest observed frame: {max_frame} B; live rewind delta: {bytes} B");
+    eprintln!("raw retained text: {retained_bytes} B; live rewind delta: {bytes} B");
 }
 
 #[test]

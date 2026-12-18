@@ -2175,7 +2175,6 @@ end }
         persisted_requests,
         ["git_worktree_create", "shell.script", "read_file"]
     );
-    assert!(!persisted.contains("frame_too_large"));
     let trace_text = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
     let trace = trace_text
         .lines()

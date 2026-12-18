@@ -903,7 +903,7 @@ do
   nefor.engine.send = function(payload, target)
     if json.decode(payload).body.kind == "mag.host.input" then
       rejected = rejected + 1
-      error("frame_too_large")
+      error("invalid_framing")
     end
     return send(payload, target)
   end

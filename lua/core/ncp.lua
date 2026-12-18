@@ -252,7 +252,7 @@ function M.report_private_tool_terminal_failure(peer, id)
 end
 
 local function delivery_phase(kind)
-  if kind == "frame_too_large" or kind == "invalid_framing" then return "admission" end
+  if kind == "invalid_framing" then return "admission" end
   if kind == "writer_closed" or kind == "unavailable" then return "enqueue" end
 end
 

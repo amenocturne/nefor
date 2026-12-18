@@ -3,7 +3,7 @@ local sessions = require("nefor.session_protocol")
 local factory = require("libs.conversation-manager.inspector-transport")
 local json = nefor.json
 local previous_engine = nefor.engine
-local bus, socket, serial, reject_frame = {}, {}, 0, false
+local bus, socket, serial = {}, {}, 0
 local function queue(payload) bus[#bus + 1] = payload; return true end
 local function deliver(peer, payload)
   assert(peer == "nefor-tui")
@@ -14,7 +14,6 @@ nefor.engine = { now = function() return "at" end, send = queue, deliver = deliv
 local transport = factory.new {
   now = nefor.engine.now, encode = json.encode, try_send = queue,
   mint = function() serial = serial + 1; return "token" .. serial end,
-  check_frame = function(frame) return not reject_frame or json.decode(frame).body.text == nil end,
 }
 -- The frontend's wrapper: requests go to the transport, replies come back
 -- from it, session controls tell it which opening is live.
@@ -83,12 +82,6 @@ bridge.to_plugin { delta, pending, pending }
 assert(#socket == 3 and socket[2].body.kind == protocol.projection_delta.kind
   and socket[3].body.kind == protocol.tool_result_reply.kind and socket[3].body.text == "private café tool text")
 assert(transport.pending_count() == 0)
-
-reject_frame = true
-incoming, scope = request("oversized", ordinary)
-bridge.to_plugin { reply(incoming, scope, "oversized") }
-assert(socket[#socket].body.error.code == "tool_result_reply_too_large" and socket[#socket].body.text == nil)
-reject_frame = false
 
 incoming, scope = request("old-opening", ordinary)
 pending = reply(incoming, scope, "old opening")

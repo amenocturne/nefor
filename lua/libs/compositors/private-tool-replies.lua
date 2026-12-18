@@ -13,7 +13,7 @@ function M.new(opts)
 
   local function admit(value)
     local ok, wire = pcall(opts.encode, value)
-    if ok and type(wire) == "string" and opts.check_frame(wire) then return wire end
+    if ok and type(wire) == "string" then return wire end
   end
 
   -- A marker is a bus row; a reply is a line for MAG, from the file source.
@@ -126,7 +126,7 @@ function M.mag_egress(opts)
           local ok, err = pcall(opts.deliver, "mag", wire)
           if not ok then
             local kind = opts.error_kind(err)
-            if (kind == "invalid_framing" or kind == "frame_too_large") and wire ~= fallback then
+            if kind == "invalid_framing" and wire ~= fallback then
               ok, err = pcall(opts.deliver, "mag", fallback)
               if not ok then kind = opts.error_kind(err) end
             end

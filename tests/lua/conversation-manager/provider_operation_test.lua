@@ -207,7 +207,7 @@ translator.inbound = function(native_env)
   if native_env.body.kind == "test.operation" then return { kind = "test.native-operation" } end
 end
 for _, case in ipairs({
-  { code = "frame_too_large", phase = "admission", order = "rejected" },
+  { code = "invalid_framing", phase = "admission", order = "rejected" },
   { code = "writer_closed", phase = "enqueue", order = "diagnostic-first" },
   { code = "writer_closed", phase = "enqueue", order = "fact-first" },
   { code = "unavailable", phase = "enqueue", order = "diagnostic-first" },

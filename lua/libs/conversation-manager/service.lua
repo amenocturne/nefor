@@ -14,14 +14,6 @@ function M.new()
     return store:append(fact)
   end
 
-  function writer:append_rewind(fact, admit)
-    return store:append_rewind(fact, admit)
-  end
-
-  function writer:append_tool_settlement(fact, admit)
-    return store:append_tool_settlement(fact, admit)
-  end
-
   function writer:apply_recorded(event)
 
     return store:apply_recorded(event)

@@ -236,7 +236,7 @@ do
   local rejected
   nefor.engine.deliver = function(_, payload)
     rejected = json.decode(payload)
-    error("frame_too_large")
+    error("invalid_framing")
   end
   invoke(basic, "public-admission", "read_file", { path = "README.md" })
   nefor.engine.deliver = deliver
@@ -602,7 +602,7 @@ end
 
 local send = nefor.engine.send
 nefor.engine.send = function(payload)
-  if json.decode(payload).body.kind == "tool.prepared" then error("frame_too_large") end
+  if json.decode(payload).body.kind == "tool.prepared" then error("invalid_framing") end
   return send(payload)
 end
 local before_prepare = #delivered
@@ -615,7 +615,7 @@ nefor.engine.send = send
 
 nefor.engine.send = function(payload)
   local body = json.decode(payload).body
-  if body.kind == action.stream.kind then error("frame_too_large") end
+  if body.kind == action.stream.kind then error("invalid_framing") end
   return send(payload)
 end
 direct(action.request { id = "rejected-stream", operation = "shell.script", args = { script = "sleep 9", cwd = ".",
@@ -633,7 +633,7 @@ nefor.engine.send = send
 
 local deliver = nefor.engine.deliver
 nefor.engine.deliver = function() error("typed_admission", 0) end
-nefor.engine.error_kind = function(fault) return fault == "typed_admission" and "frame_too_large" or nil end
+nefor.engine.error_kind = function(fault) return fault == "typed_admission" and "invalid_framing" or nil end
 invoke(basic, "rejected-invoke", "read_file", { path = "x" })
 assert(last_sent("tool.result", "rejected-invoke").error:find("prior effects are unknown", 1, true))
 settled_count = #sent
@@ -663,7 +663,7 @@ for _, stream_failure in ipairs({ false, true }) do
   local before_losses = #losses
   if stream_failure then
     nefor.engine.send = function(payload)
-      if json.decode(payload).body.kind == action.stream.kind then error("frame_too_large") end
+      if json.decode(payload).body.kind == action.stream.kind then error("invalid_framing") end
       return send(payload)
     end
     basic_reply { id = native_id(), stream = "stdout", text = "rejected" }
@@ -692,7 +692,7 @@ local rejected_native_id = native_id()
 local before_losses = #losses
 nefor.engine.send = function(payload)
   local kind = json.decode(payload).body.kind
-  if kind == action.stream.kind or kind == action.result.kind then error("frame_too_large") end
+  if kind == action.stream.kind or kind == action.result.kind then error("invalid_framing") end
   return send(payload)
 end
 nefor.engine.deliver = function() error("typed_admission", 0) end

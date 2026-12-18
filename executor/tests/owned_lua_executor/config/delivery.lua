@@ -19,7 +19,6 @@ function dispatch(log)
             local missing = fails(send, 'unavailable', 'missing', 'undelivered')
             assert(nefor.engine.error_kind(missing) == 'unavailable', tostring(nefor.engine.error_kind(missing)))
             fails(batch, 'invalid_framing', 'delivery-peer', {'not even the first', 'bad\nline'})
-            fails(send, 'frame_too_large', 'delivery-peer', string.rep('x', 16 * 1024 * 1024))
             assert(select('#', send('delivery-peer', ' Ж\0raw \n')) == 0)
             assert(select('#', batch('delivery-peer', {'first', 'second\n'})) == 0)
             -- EOF follows the queued lines, so the peer reads exactly them.

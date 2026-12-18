@@ -4,7 +4,7 @@ local runtime = require("libs.conversation-manager.runtime")
 local json = nefor.json
 
 local out, serial, emitted = {}, 0, {}
-local fail_marker, fail_frame
+local fail_marker
 local function envelope(body, from)
   return json.encode { type = "event", from = from or "mag", ts = "at", body = body }
 end
@@ -16,7 +16,7 @@ local ingress = ingress_factory.new {
   now = function() return "at" end, encode = json.encode, mint = mint,
   try_send = function(payload)
     local body = json.decode(payload).body
-    if fail_marker and body.kind == protocol.tool_settlement_pending.kind then return nil, { code = "frame_too_large" } end
+    if fail_marker and body.kind == protocol.tool_settlement_pending.kind then return nil, { code = "invalid_framing" } end
     out[#out + 1] = payload
     return true
   end,
@@ -24,11 +24,6 @@ local ingress = ingress_factory.new {
 local actor = runtime.build {
   settlement_ingress = ingress, now = function() return "at" end,
   emit = function(payload) emitted[#emitted + 1] = json.decode(payload).body end,
-  check_frame = function(payload)
-    local body = json.decode(payload).body
-    if fail_frame and fail_frame(body) then return nil, { code = "frame_too_large" } end
-    return true
-  end,
 }
 local function receive(payload, entry)
   entry = entry or {}
@@ -101,17 +96,6 @@ start("error")()
 local err = fact("tool_error_recorded", { exchange_id = "error", allocation = "continuation",
   error_format = "prefixed", error = "bounded error payload: é" })
 prior = watermark()
-for _, which in ipairs({ "recorded", "live delta" }) do
-  fail_frame = function(b)
-    if which == "recorded" then return b.kind == protocol.fact_recorded.kind end
-    return b.kind == protocol.projection_delta.kind
-  end
-  local n = #emitted
-  receive((stage(err)))
-  assert(ingress.pending_count() == 0 and watermark() == prior and #emitted == n + 1)
-  assert(emitted[#emitted].code == "tool_settlement_frame_too_large" and emitted[#emitted].event_id == err.event_id)
-end
-fail_frame = nil
 fail_marker = true
 assert(ingress.publish { from = "mag", body = protocol.fact_append { fact = err } })
 local rejected = json.decode(out[#out]).body
@@ -134,11 +118,6 @@ prior = watermark()
 actor.receive_msg({ origin = "step", payload = long_marker }, true)
 assert(ingress.pending_count() == 0 and watermark() == prior)
 assert(emitted[#emitted].code == "tool_settlement_opening_unavailable" and emitted[#emitted].event_id == long.event_id)
-fail_frame = function() error("injected preflight failure") end
-receive((stage(long)))
-assert(ingress.pending_count() == 0 and watermark() == prior)
-assert(emitted[#emitted].code == "tool_settlement_preparation_failed" and emitted[#emitted].event_id == long.event_id)
-fail_frame = nil
 receive((stage(long)))
 assert(watermark() == prior + 1 and emitted[#emitted - 1].event.result == long.result)
 

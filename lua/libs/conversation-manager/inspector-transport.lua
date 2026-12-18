@@ -88,15 +88,7 @@ function M.new(opts)
   local function publish_reply(body, request_opening)
     if not opening or request_opening ~= opening then return end
     local wire = encode("conversation-manager", body)
-    local admitted = opts.check_frame(wire)
-    if not admitted and body.text ~= nil then
-      wire = encode("conversation-manager", protocol.tool_result_reply {
-        request_id = body.request_id, conversation_id = body.conversation_id, tool_call_id = body.tool_call_id,
-        error = { code = "tool_result_reply_too_large" },
-      })
-      admitted = opts.check_frame(wire)
-    end
-    if admitted then stage("reply", "conversation-manager", protocol.inspector_reply_pending, wire) end
+    stage("reply", "conversation-manager", protocol.inspector_reply_pending, wire)
   end
 
   local function take_reply(env)

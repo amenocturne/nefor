@@ -1207,7 +1207,7 @@ local function new(opts, test_hooks)
 
     -- failed (and anything else terminal we don't recognize).
     local unobserved_host_loss = turn.host_loss and not turn.begin_observed and not turn.manager_terminal
-    local failure = turn.context_failure or (unobserved_host_loss and turn.host_loss) or {
+    local failure = (unobserved_host_loss and turn.host_loss) or {
       code = tostring(body.status or "failed"),
       message = tostring(body.error or "agent run failed"),
     }
@@ -1465,11 +1465,6 @@ local function new(opts, test_hooks)
       local turn = state.current_turn
       if turn ~= nil and change.run_id == turn.run_id
           and change.turn_id == turn.turn_id then
-        local detail = change.terminal and change.terminal.error
-        if change.kind == "turn_failed" and type(detail) == "table"
-            and detail.code == "conversation_context_too_large" then
-          turn.context_failure = error_value.normalize(detail)
-        end
         confirm_host_prefix(turn.occurrence)
         turn.manager_terminal = true
         if turn.result_body ~= nil then finish_fenced_turn(turn) end
@@ -1612,14 +1607,7 @@ local function new(opts, test_hooks)
     local turn = state.current_turn
     if turn and body.request_id == turn.terminal_query then
       if body.conversation_id and body.conversation_id ~= state.conversation_id then return end
-      if body.code == "conversation_context_too_large" then
-        emit("nefor-tui", chat_protocol.error_appended { title = "Conversation context unavailable",
-          message = body.message, retryable = false })
-        settle_unknown_requests({ code = body.code, message = body.message })
-        emit_idle_if_idle(turn.run_id)
-      else
-        settle_unknown_requests({ code = "terminal_context_unavailable", message = tostring(body.code) })
-      end
+      settle_unknown_requests({ code = "terminal_context_unavailable", message = tostring(body.code) })
       return
     end
     local pending = state.pending_context_request
@@ -1637,8 +1625,7 @@ local function new(opts, test_hooks)
       state.opening_failed = true
       interrupt_opening_inputs()
     else
-      fail_open_requests({ code = body.code == "conversation_context_too_large" and body.code or "context_unavailable",
-        message = message })
+      fail_open_requests({ code = "context_unavailable", message = message })
     end
     emit("nefor-tui", chat_protocol.error_appended {
       title = "Conversation context unavailable",

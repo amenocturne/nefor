@@ -1003,7 +1003,7 @@ end
 
 local function test_typed_admission_failures_are_not_enqueue_failures()
   local deliver, classify = nefor.engine.deliver, nefor.engine.error_kind
-  for _, kind in ipairs({ "frame_too_large", "invalid_framing", "writer_closed", "unavailable" }) do
+  for _, kind in ipairs({ "invalid_framing", "writer_closed", "unavailable" }) do
     reset()
     _test.set_plugins({ "src", "peer" })
     ready_each({ "src", "peer" })
@@ -1017,7 +1017,7 @@ local function test_typed_admission_failures_are_not_enqueue_failures()
       if body.kind == "ncp.delivery_failed" then
         found = true
         assert_eq(body.error_kind, kind)
-        assert_eq(body.phase, (kind == "frame_too_large" or kind == "invalid_framing")
+        assert_eq(body.phase, kind == "invalid_framing"
           and "admission" or "enqueue")
         assert_eq(body.extent, "none")
         assert_eq(body.correlations[1].id, "rejected")

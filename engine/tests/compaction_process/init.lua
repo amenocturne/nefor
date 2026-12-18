@@ -31,23 +31,14 @@ local private = require("runtime.private-results").new()
 local settlements = private.settlement { item_limit = require("libs.model-context-policy").item_limit }
 local manager = {service=service, read_imported=resume_phase or nil, resume_id=resume_id, settlement_ingress=settlements}
 if large_session then
-manager.emit = function(payload) large_session.observe(service:reader(), payload, nefor.engine.send) end
-manager.try_emit = function(payload) return large_session.observe(service:reader(), payload, nefor.engine.try_send) end
+manager.emit = function(payload) large_session.observe(payload, nefor.engine.send) end
 elseif CASE ~= "tool-batch" and not authored_cancel and not admission_case and not compile_pressure and not CASE:match("^resume%-") then
 manager.emit = function(payload)
   local body=nefor.json.decode(payload).body
   if not held_ack and body.kind=="conversation.fact.recorded" and body.event.sequence==1 then held_ack=payload; return end
   nefor.engine.send(payload)
-  if body.kind=="conversation.context.notice.accepted" then nefor.engine.send(payload) end
+  if body.kind=="conversation.context.notice.accepted" or body.kind=="conversation.context.snapshot" then nefor.engine.send(payload) end
   if held_ack and body.kind=="conversation.fact.recorded" and body.event.sequence==2 then nefor.engine.send(held_ack); held_ack=nil end
-end
-manager.try_emit = function(payload)
-  local sent, err = nefor.engine.try_send(payload)
-  if sent then
-    local body = nefor.json.decode(payload).body
-    if body.kind == "conversation.context.snapshot" then nefor.engine.send(payload) end
-  end
-  return sent, err
 end
 end
 actor.spawn(require("libs.conversation-manager.runtime").build(manager))
