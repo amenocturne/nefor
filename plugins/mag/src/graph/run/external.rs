@@ -1,5 +1,6 @@
 //! External work uses the same inventory, firing slots and typed routes as
-//! embedded work. Only the config sees the bus; these are NCP bodies.
+//! embedded work. Only the config sees the bus; these are the bodies MAG
+//! writes for its actor to publish.
 use super::{
     Activate, Lifecycle, Map, Output, Run, RunError, RunEvent, RunHooks, Status, Value, WorkHost,
 };

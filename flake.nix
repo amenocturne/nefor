@@ -116,7 +116,7 @@
               '';
 
               meta = {
-                description = "Agent harness substrate — NCP engine + plugins";
+                description = "Agent harness substrate — engine + plugins";
                 homepage = "https://github.com/amenocturne/nefor";
                 license = pkgs.lib.licenses.mit;
                 mainProgram = "nefor";

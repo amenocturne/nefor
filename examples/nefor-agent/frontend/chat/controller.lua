@@ -1,6 +1,6 @@
 -- Reducer for the chat surface. Receives a message + current state,
--- returns (next_state, effects). Effects are NCP envelopes the engine
--- routes onto the bus. Pure update except for `tui.now_ms` reads and
+-- returns (next_state, effects). Effects are instructions the frontend actor
+-- carries out (publish a body, update the display, ...). Pure update except for `tui.now_ms` reads and
 -- `tui.scroll_*` / `tui.copy_to_clipboard` side-effect bindings.
 
 local graph_protocol = require("nefor.graph_protocol")

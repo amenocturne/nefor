@@ -9,7 +9,7 @@ The `nefor` engine is deliberately voiceless. A usable distribution supplies Lua
 - **Replace composition:** supply another `init.lua`, while reusing selected runtime libraries.
 - **Replace the distribution:** own the runtime source generation, binaries, composition, install/update path, and compatibility policy.
 
-The first two preserve example agent assumptions. Replacing `init.lua` is intentionally powerful but tightly coupled: the replacement must wire actors, NCP wrappers, sessions, providers, tools, MAG, and UI consistently. Internal MAG kernel factories and registries are not a supported shortcut for doing so.
+The first two preserve example agent assumptions. Replacing `init.lua` is intentionally powerful but tightly coupled: the replacement must wire actors, plugin actors, sessions, providers, tools, MAG, and UI consistently. Internal MAG kernel factories and registries are not a supported shortcut for doing so.
 
 ## Runtime source selection
 

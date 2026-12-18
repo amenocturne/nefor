@@ -539,7 +539,7 @@ pub struct Usage {
 }
 
 impl Usage {
-    pub fn into_ncp_value(self) -> Value {
+    pub fn into_body_value(self) -> Value {
         let mut usage = Map::new();
         if let Some(tokens) = self.prompt_tokens {
             usage.insert("prompt_tokens".into(), Value::Number(tokens.into()));
@@ -847,7 +847,7 @@ mod tests {
         assert_eq!(usage.extensions["vendor_detail"]["cached"], 4);
         assert_eq!(usage.extensions["charged_units"], "0.0042");
         assert_eq!(
-            usage.into_ncp_value(),
+            usage.into_body_value(),
             json!({
                 "prompt_tokens": 11,
                 "extensions": {

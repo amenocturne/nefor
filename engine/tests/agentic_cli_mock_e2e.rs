@@ -7445,7 +7445,7 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
                 serde_json::json!({"mock-plugin.completion.request": 1})
             );
 
-            // Read the exact NCP payload delivered to the native peer, then
+            // Read the exact line written to the mock-plugin process, then
             // check that the separate offline process received that request.
             let wire = fs::read_to_string(dir.join("actor-native-request.jsonl")).unwrap();
             let frame: Value = serde_json::from_str(&wire).expect("exactly one native completion");

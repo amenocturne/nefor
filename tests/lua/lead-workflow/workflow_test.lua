@@ -4060,7 +4060,7 @@ do
       end
       local registry = lw._internals.run_registry
       local phase = registry:get(run_id).phase
-      -- Unit-level receiver inputs; no NCP or process injection.
+      -- Unit-level receiver inputs; no process injection.
       lw.receive_msg(make_entry("step", terminal, "other-peer"))
       assert_eq(registry:get(run_id).phase, phase, "another peer cannot settle the operator run")
       lw.receive_msg(make_entry("other-peer", terminal, "mag"))

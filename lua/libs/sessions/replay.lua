@@ -17,8 +17,8 @@ local function session_body(from, body)
       and text(body.session_id) and text(body.producer_id) then return body end
 end
 
--- NCP reserves these controls, before plugin ingress can be republished as a
--- step by a Lua wrapper.
+-- Only `sessions` itself can write these controls; the same kinds from any
+-- other sender are ordinary rows.
 function M.frame_control(from, body)
   if not session_body(from, body) then return end
   local kind = body.kind

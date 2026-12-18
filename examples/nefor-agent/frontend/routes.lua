@@ -1,6 +1,5 @@
--- Private chat routes mirror the stock producers and consumers, not the set of
--- all events a stdio chat plugin happened to receive. A send_to('engine')
--- effect used the NCP ingress path and becomes a canonical broadcast step.
+-- Private chat routes mirror the stock producers and consumers. A `send_to`
+-- effect is published like `emit`: a broadcast step.
 local chat = require("nefor.chat_protocol")
 local session = require("nefor.session_protocol")
 local conversation = require("nefor.conversation_protocol")

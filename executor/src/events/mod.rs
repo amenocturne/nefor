@@ -1,5 +1,5 @@
-//! In-process events for the Lua executor. Plugins see NCP messages carried by
-//! the engine, not these events.
+//! In-process events for the Lua executor. They stay inside the executor and
+//! never reach the message bus or a plugin.
 
 pub mod bus;
 

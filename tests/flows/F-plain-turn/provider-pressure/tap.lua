@@ -1,6 +1,6 @@
 -- Observe the actual delivery call to MAG, before its parser can ignore
--- anything. The wrapper's TUI is reached over a private channel, not as an
--- NCP peer, so what the other actors can see is taken from the bus.
+-- anything. The wrapper's TUI is reached over a private channel, not as a
+-- process, so what the other actors can see is taken from the bus.
 local trace = assert(io.open("provider-pressure.jsonl", "w"))
 local deliver = nefor.engine.deliver
 nefor.engine.deliver = function(peer, payload)

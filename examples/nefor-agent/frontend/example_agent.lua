@@ -127,7 +127,7 @@ function M.new(options)
       local body, kind, from = msg.body, msg.kind, msg.decoded.from
       local control = replay.bus_control(entry, msg.decoded)
       -- The shared example agent reports acquisition failures before any session
-      -- exists. A private endpoint is not a registered NCP peer.
+      -- exists.
       if kind == chat.popup.kind and from == "startup" and entry.target == screen then
         opening_visible = true
         deliver(entry)

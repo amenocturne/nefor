@@ -1,10 +1,9 @@
 //! `nefor.json` — Rust-backed JSON encode/decode bridged into Lua.
 //!
-//! Pure-Lua JSON (rxi/json.lua) sat on the hot path for every NCP envelope —
-//! 10–40× slower than serde_json for the same workload. With token-grain
-//! `chat.stream.delta` events that quickly dominates step latency. This
-//! module exposes serde_json through mlua's `serialize` feature so the
-//! example agent Lua can drop the bundled pure-Lua decoder.
+//! JSON is on the hot path for every bus row, and with token-grain
+//! `chat.stream.delta` events a pure-Lua codec (10–40× slower than serde_json
+//! for the same workload) dominates step latency. This module exposes
+//! serde_json through mlua's `serialize` feature.
 //!
 //! Surface:
 //! - `nefor.json.encode(value) -> string`
@@ -160,16 +159,19 @@ mod tests {
             .load(
                 r#"
                 return nefor.json.encode({
-                  type = "system",
-                  body = { kind = "ready", protocol_version = "0.1" },
+                  type = "event",
+                  body = { kind = "chat.stream.delta", text = "hi" },
                 })
                 "#,
             )
             .eval()
             .unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&s).unwrap();
-        assert_eq!(parsed["type"], serde_json::json!("system"));
-        assert_eq!(parsed["body"]["kind"], serde_json::json!("ready"));
-        assert_eq!(parsed["body"]["protocol_version"], serde_json::json!("0.1"));
+        assert_eq!(parsed["type"], serde_json::json!("event"));
+        assert_eq!(
+            parsed["body"]["kind"],
+            serde_json::json!("chat.stream.delta")
+        );
+        assert_eq!(parsed["body"]["text"], serde_json::json!("hi"));
     }
 }

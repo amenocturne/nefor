@@ -1113,7 +1113,7 @@ async fn dispatch_completion_request(
                 Ok(outcome) => {
                     if let Some(usage) = outcome.usage.clone() {
                         let mut fields = vec![
-                            ("usage", usage.into_ncp_value()),
+                            ("usage", usage.into_body_value()),
                             ("model", Value::String(model.clone())),
                             ("duration_ms", Value::Number(elapsed_ms.into())),
                         ];

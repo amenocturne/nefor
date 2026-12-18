@@ -566,8 +566,8 @@ local function new(options, test_hooks)
     persist_envelope(entry, kind)
     if kind == session_protocol.flush_requested.kind then
       if before_attachment then return end
-      -- NCP ingress republishes a broadcast, even if a plugin claims to be example.
-      -- Only the composition can target the recorder on the ordered bus.
+      -- A plugin's actor publishes broadcasts. Only the composition can target
+      -- the recorder on the ordered bus.
       local body = decoded.body
       local empty_handoff = allow_empty_handoff and body.allow_empty_handoff == true
         and entry.origin == "step" and entry.target == "sessions" and not entry.historical
