@@ -32,6 +32,14 @@ def isolated():
     return False
 
 
+def close_inherited_descriptors():
+    # The descriptor limit can be unlimited, which closerange cannot take.
+    limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    if limit == resource.RLIM_INFINITY or limit > 1 << 20:
+        limit = 1 << 20
+    os.closerange(3, limit)
+
+
 def exec_checked(argv, new_session=False):
     if new_session and not os.getsid(0) == os.getpgrp() == os.getpid():
         sys.exit('test launcher: expected a new session and process group')
@@ -39,7 +47,7 @@ def exec_checked(argv, new_session=False):
         sys.exit('test launcher: controlling terminal or terminal stdio still present')
     with open(os.devnull, 'rb') as null:
         os.dup2(null.fileno(), 0)
-    os.closerange(3, resource.getrlimit(resource.RLIMIT_NOFILE)[0])
+    close_inherited_descriptors()
     os.execvp(argv[0], argv)
 
 
