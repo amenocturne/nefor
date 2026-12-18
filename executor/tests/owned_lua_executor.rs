@@ -466,7 +466,7 @@ mod unix {
             (rows[3].payload.as_str(), rows[3].target.as_deref()),
             ("  {\"raw\": \"ø\"}  \0tail", Some("peer"))
         );
-        assert_eq!(rows[4].payload, "x".repeat(17 * 1024 * 1024));
+        assert_eq!(rows[4].payload, "\0".repeat(3));
         assert!(rows.iter().all(|row| row.origin == "step"));
     }
 

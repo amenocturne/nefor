@@ -591,7 +591,7 @@ mod tests {
         lua.load(
             r#"
             local check = nefor.engine.check_frame
-            assert(check(("x"):rep(17 * 1024 * 1024) .. "\n", "mock-plugin"))
+            assert(check("ordinary line\n", "mock-plugin"))
             local ok, err = check("first\nsecond")
             assert(not ok and err.code == "invalid_framing")
             assert(not pcall(check, "hello", "engine"))

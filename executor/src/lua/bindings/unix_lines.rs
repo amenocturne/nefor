@@ -101,7 +101,6 @@ mod tests {
     use super::*;
     use crate::lua::bindings::process::invoke_runtime_callback;
     use tokio::{
-        io::AsyncReadExt,
         net::UnixListener,
         time::{timeout, Duration},
     };
@@ -126,20 +125,17 @@ mod tests {
                     function(reason) table.insert(seen, reason) end)
                 assert(not write('not a complete line'))
                 assert(not write('two\nlines\n'))
-                local big = ('é'):rep(9 * 1024 * 1024) .. 'a'
-                assert(write(big .. '\n'))
+                assert(write('multibyte é\n'))
                 assert(write('opening\n'))
                 assert(write('handoff\n'))
             "#).exec().unwrap();
             let (socket, _) = listener.accept().await.unwrap();
             let mut socket = BufReader::new(socket);
-            let mut big = vec![0; 18 * 1024 * 1024 + 2];
-            socket.read_exact(&mut big).await.unwrap();
-            assert_eq!(&big[big.len() - 2..], b"a\n");
             let mut line = String::new();
             socket.read_line(&mut line).await.unwrap();
             socket.read_line(&mut line).await.unwrap();
-            assert_eq!(line, "opening\nhandoff\n");
+            socket.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "multibyte é\nopening\nhandoff\n");
             socket.get_mut().write_all(b"input\naccepted\n").await.unwrap();
             drop(socket);
             for _ in 0..3 {

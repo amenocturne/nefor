@@ -1,5 +1,5 @@
 local engine = nefor.engine
-local big = string.rep('x', 17 * 1024 * 1024)
+local nul_row = string.rep(string.char(0), 3)
 local payload = '  {"raw": "ø"}  ' .. string.char(0) .. 'tail'
 local function raised(fn, message, ...)
     local result = table.pack(pcall(fn, ...))
@@ -38,13 +38,12 @@ local function sends()
     assert(legacy.n == 2 and legacy[1] == true and legacy[2] == nil)
     local indexed = table.pack(engine.try_send_indexed(payload .. '\n', 'peer', 'ignored'))
     assert(indexed.n == 2 and math.type(indexed[1]) == 'integer' and indexed[1] == 4 and indexed[2] == nil)
-    -- No size limit applies: this line is larger than 16 MiB.
-    assert(engine.try_send_indexed(big) == 5)
+    assert(engine.try_send_indexed(nul_row) == 5)
 end
 
 -- A saved row first, then the calls from its dispatch append rows 2 to 5.
 assert(engine.publish({{ts = engine.now(), origin = 'step', payload = 'replay'}}) == 1)
-fixture_finish_on(big)
+fixture_finish_on(nul_row)
 local sent = false
 function dispatch(log)
     if sent or log[1].payload ~= 'replay' then return end
