@@ -2,7 +2,6 @@
 -- with conversation-manager's authoritative commit and delivery fence.
 
 local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
-local ncp_protocol = require("nefor.ncp_protocol")
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
@@ -2002,28 +2001,6 @@ local function new(opts, test_hooks)
       local handle_input = input_handler(kind)
       if handle_input then handle_input(body); return end
       if kind == chat_protocol.compaction_requested.kind then handle_chat_compaction_request(body); return end
-    end
-
-    if kind == ncp_protocol.delivery_failed.kind and decoded.from == "engine" and body.peer == "mag" and body.extent == "none" then
-      local p, first, first_occurrence = state.lead_program, nil, nil
-      for _, correlation in ipairs(body.correlations or {}) do
-        local rejection = { in_reply_to = correlation.id, message = body.message }
-        if correlation.kind == graph_protocol.execute.kind and correlation.id == state.lead_program.run_id then
-          handle_execute_rejection(rejection)
-        elseif correlation.kind == graph_protocol.host_input.kind then
-          local command = p.commands and p.commands[correlation.id]
-          if command and correlation.run_id == p.run_id
-              and (not first_occurrence or command.occurrence < first_occurrence) then
-            first, first_occurrence = correlation, command.occurrence
-          end
-        elseif correlation.kind == graph_protocol.load.kind or correlation.kind == graph_protocol.build.kind then
-          handle_lead_program_error(rejection)
-        end
-      end
-      if first then
-        handle_host_rejection({ run_id = first.run_id, in_reply_to = first.id, error = body.message })
-      end
-      return
     end
 
     -- Turn-program load handshake.

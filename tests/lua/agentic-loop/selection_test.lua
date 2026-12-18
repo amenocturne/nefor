@@ -73,19 +73,13 @@ assert(next_turn.value.selection.provider == "next-provider" and next_turn.value
 assert(next_turn.value.selection.reasoning_effort.value == "low")
 assert(next_turn.value.selection.provider_options.selected == "next-model")
 
--- A late rejection or transport error for A cannot poison B on this host.
-local function failed_input(sender, id, run_id)
-  event(sender, { kind = 'ncp.delivery_failed', peer = 'mag', extent = 'none',
-    correlations = {{kind = 'mag.host.input', id = id, run_id = run_id}}, message = 'not delivered' })
-end
+-- A late rejection for A cannot poison B on this host.
 local b = loop._internals.state.current_turn
-failed_input('engine', first.value.turn_id, lead.run_id)
-failed_input('unrelated', next_input.id, lead.run_id)
-failed_input('engine', next_input.id, 'other-opening')
 event('mag', { kind = 'mag.host.rejected', in_reply_to = first.value.turn_id, run_id = lead.run_id })
+event('mag', { kind = 'mag.host.rejected', in_reply_to = next_input.id, run_id = 'other-opening' })
 assert(loop._internals.state.current_turn == b and not lead.failed)
-failed_input('engine', next_input.id, lead.run_id)
-assert(loop._internals.state.current_turn == nil and not lead.failed, 'matching transport failure rejects only B')
+event('mag', { kind = 'mag.host.rejected', in_reply_to = next_input.id, run_id = lead.run_id })
+assert(loop._internals.state.current_turn == nil and not lead.failed, 'matching rejection rejects only B')
 _test.calls_clear()
 loop.submit('retry a command not delivered')
 local retry = assert(sent('mag.host.input'))

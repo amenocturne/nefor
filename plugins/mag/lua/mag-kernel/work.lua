@@ -371,9 +371,6 @@ function M:on_capability_invoke(id, message)
   local record = self.records[id] or {}
   local factory = record.factory
   local is_run_tool = factory == "nefor.factory.run-tool" or factory == "run-tool"
-  if is_run_tool and message.capability == "write_file" and message.tool_slot then
-    tracked.prepared_write_slot = true
-  end
   local invocation = nil
   if type(self.invocation_provenance) == "function" then
     invocation = self.invocation_provenance(id, request_id, message)
@@ -417,17 +414,6 @@ function M:bus_observation(response)
     self:collect(entry.requester, entry.firing_id, function() instance.handle_observation(response) end, false)
   end
   return true
-end
-
--- Trusted host call only. Do not deliver a reply or settle the firing. The
--- returned event is the ordinary MAG diagnostic, not yet run-stamped.
-function M:record_prepared_write(id)
-  local entry = self.correlation:peek(id)
-  if not entry or not entry.prepared_write_slot or entry.deferred_input then return nil end
-  local instance = self.instances[entry.requester]
-  if not self.live(entry.requester) or not instance or not instance.record_prepared_write then return nil end
-  self.correlation:close(id)
-  return instance.record_prepared_write(entry.ref)
 end
 
 -- A correlated response (tool.result-shaped: { id, result | error }) goes back

@@ -207,13 +207,6 @@ impl WorkRun for FakeWork {
         }
     }
 
-    fn record_prepared_write(&mut self, id: &str) -> Option<Map<String, Value>> {
-        self.state
-            .requests
-            .contains_key(id)
-            .then(|| event("mag.diagnostic", json!({"from": "worker"})))
-    }
-
     fn event(&mut self, from: &str, body: &Map<String, Value>, _: &mut Vec<Answer>) -> bool {
         self.record(&format!("event:{from}"));
         body.get("run_id").and_then(Value::as_str) == Some(self.state.run_id.as_str())
@@ -1296,15 +1289,6 @@ fn host_facing_calls_find_their_run() {
     let mut asker = program();
     asker["actors"][0]["factory"] = json!("asker");
     h.launch("run-A", "s1", &asker);
-    let prepared = h.kernel.record_prepared_write("r1/cap-1").unwrap().unwrap();
-    assert_eq!(prepared["run_id"], "run-A");
-    assert!(prepared["observation_seq"].is_u64());
-    assert!(
-        h.drain().is_empty(),
-        "the stamped event is returned, not emitted"
-    );
-    assert!(h.kernel.record_prepared_write("nobody").unwrap().is_none());
-
     assert_eq!(
         h.kernel
             .bus_observation("r1/cap-1", "op", "b", &json!(1))

@@ -406,18 +406,6 @@ impl WorkRun for LuaWorkRun {
         self.bus_call("bus_deferred_reply", reply)
     }
 
-    fn record_prepared_write(&mut self, id: &str) -> Option<Map<String, Value>> {
-        let recorded = self
-            .call::<LuaValue>("record_prepared_write", id)
-            .and_then(|event| match event {
-                LuaValue::Nil => Ok(None),
-                event => json_map(&self.lua, event).map(Some),
-            });
-        let event = self.settle(recorded);
-        self.defer_answers();
-        event
-    }
-
     fn event(&mut self, from: &str, body: &Map<String, Value>, answers: &mut Vec<Answer>) -> bool {
         let claimed = self
             .lua

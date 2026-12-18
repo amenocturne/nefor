@@ -3116,9 +3116,9 @@ for _, wrapped in ipairs({ true, false }) do
   ncp._reset()
 end
 
--- The live capability observation, not process exit timing, reconciles unknown
--- delivery extent. Known-none delivery errors reject only their correlation.
-for _, kind in ipairs({ "ncp.delivery_failed", "transport_error", "exit" }) do
+-- The live capability observation, not process exit timing, reconciles
+-- MAG's loss.
+for _, kind in ipairs({ "transport_error", "exit" }) do
   fresh()
   local registry = lw._internals.run_registry
   local run_id = registry:mint_run_id()
@@ -3127,10 +3127,6 @@ for _, kind in ipairs({ "ncp.delivery_failed", "transport_error", "exit" }) do
   feed("mag", { kind = "mag.run_started", run_id = run_id })
   invoke_tool("delivery-waiter", "mag-await", { run_id = run_id })
   _test.calls_clear()
-  feed("engine", { kind = "ncp.delivery_failed", peer = "mag", extent = "none",
-    correlations = {{ kind = "mag.host.input", run_id = "host", id = "steer" }} })
-  assert_eq(tool_result("delivery-waiter"), nil, "a rejected Steer cannot fail a child waiter")
-  assert_true(registry:get(run_id).status ~= "unknown", "child remains under MAG authority")
   observe_loss(kind, "mag")
   local waiter = assert(tool_result("delivery-waiter"))
   assert_eq(waiter.body.error_code, "await_run_authority_lost")
@@ -3139,18 +3135,6 @@ for _, kind in ipairs({ "ncp.delivery_failed", "transport_error", "exit" }) do
   _test.calls_clear()
   observe_loss(kind, "mag")
   assert_eq(#decode_calls(), 0, "duplicate uncertainty is inert")
-end
-
-do
-  fresh()
-  controlled_grace()
-  local run_id = start_file_run("delivery-none", "delivery-none.mag")
-  _test.calls_clear()
-  feed("engine", { kind = "ncp.delivery_failed", peer = "mag", extent = "none",
-    error_kind = "unavailable", message = "disconnected", correlations = { { kind = "mag.execute", id = run_id } } })
-  local result = assert(tool_result("delivery-none"))
-  assert_eq(result.body.error_code, "await_run_rejected")
-  assert_eq(lw._internals.run_registry:get(run_id).canonical_body, nil)
 end
 
 -- The gate can hold a safe assessment across MAG delivery loss, even when

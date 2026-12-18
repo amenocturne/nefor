@@ -65,7 +65,6 @@ pub(crate) trait WorkRun: WorkHost {
     fn bus_observation(&mut self, observation: &Map<String, Value>) -> Settled;
     fn bus_response(&mut self, response: &Map<String, Value>) -> Settled;
     fn bus_deferred_reply(&mut self, reply: &Map<String, Value>) -> Settled;
-    fn record_prepared_write(&mut self, id: &str) -> Option<Map<String, Value>>;
 
     /// A conversation or compaction event; true when this run's work claimed
     /// it.

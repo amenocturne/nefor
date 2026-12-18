@@ -551,8 +551,7 @@ Fanout and transforms that can change the batch do not carry this disposal autho
 
 The diagnostic records the firing ID, reason and ordered slots. Each slot
 contains its index, call ID, tool name, conversation ID when known, and
-`ok` or `error` status. A prepared write cut off before delivery reports its
-slot with reason `prepared_write_cutoff` without settling the batch. The
+`ok` or `error` status. The
 executor writes no inspection files and reports neither output nor paths,
 even when the producer saved oversized output.
 

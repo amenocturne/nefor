@@ -274,18 +274,6 @@ impl RustRuntime {
         self.bus_response_with_tool_artifact(id, result, error, completion_delivery, None)
     }
 
-    /// Returns the owning run's stamped
-    /// diagnostic, without emitting it.
-    pub(crate) fn record_prepared_write(
-        &self,
-        id: &str,
-    ) -> Result<Option<Map<String, Value>>, MagError> {
-        self.kernel
-            .borrow_mut()
-            .record_prepared_write(id)
-            .map_err(graph)
-    }
-
     /// A deferred workflow reply; the owning run.
     pub(crate) fn bus_deferred_reply(
         &self,

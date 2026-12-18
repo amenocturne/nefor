@@ -759,22 +759,6 @@ where
         self.offer(true, |host| host.bus_response(&response))
     }
 
-    /// The prepared-write diagnostic of the run that owns `id`, stamped but
-    /// not emitted.
-    pub(crate) fn record_prepared_write(
-        &mut self,
-        id: &str,
-    ) -> Result<Option<Map<String, Value>>, RunError> {
-        for context in self.runs.values_mut() {
-            let recorded = context.host.borrow_mut().record_prepared_write(id);
-            context.settle_pending()?;
-            if let Some(event) = recorded {
-                return Ok(Some(context.services.stamp(event)));
-            }
-        }
-        Ok(None)
-    }
-
     /// A deferred workflow reply. An unclaimed delivery is reported as rejected.
     pub(crate) fn bus_deferred_reply(
         &mut self,

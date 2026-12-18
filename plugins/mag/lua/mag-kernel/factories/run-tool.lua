@@ -144,17 +144,6 @@ function M.construct(id, params, emit, deps)
     if #slots > 0 then deps.diagnostic(unused_diagnostic(firing_id, reason, slots)) end
   end
 
-  -- The correlation owner closes the request before calling this. The
-  -- result is deliberately not stored in the resumable ToolHandle batch.
-  function instance.record_prepared_write(ref)
-    local batch = batches[ref.batch]
-    local firing_id = batch and batch.control_metadata and batch.control_metadata.firing_id
-    if ref.name ~= "write_file" or not firing_id or batch.results[ref.index] ~= nil then return nil end
-    local slot = unused_slot(batch, ref.index,
-      { id = ref.call_id, name = ref.name })
-    return deps.prepare_diagnostic(unused_diagnostic(firing_id, "prepared_write_cutoff", { slot }))
-  end
-
   -- Assemble the ordered results of a complete batch into one ToolHandle,
   -- emit it, and signal deferred success. Slots are index-keyed so `results`
   -- matches the incoming call order regardless of answer arrival order.

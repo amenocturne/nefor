@@ -40,28 +40,10 @@ enum FilePhase {
         subscribed: bool,
         selection: Option<FileAssessmentId>,
     },
-    Dispatched {
-        assessment: FileAssessmentId,
-    },
+    Dispatched,
 }
 
 struct FileAssessmentId(String);
-
-/// A completed prepared write the composition hands back after cutoff. The
-/// slot accepts it only while dispatched with the same invocation and preparation.
-pub(crate) struct PreparedWriteCompletion<'a> {
-    invocation: &'a Value,
-    assessment: FileAssessmentId,
-}
-
-impl<'a> PreparedWriteCompletion<'a> {
-    pub(crate) fn new(invocation: &'a Value, assessment: &str) -> Self {
-        Self {
-            invocation,
-            assessment: FileAssessmentId(assessment.to_owned()),
-        }
-    }
-}
 
 struct PendingProvider {
     provider: String,
@@ -270,45 +252,11 @@ impl CapabilityBridge {
             command.insert("preparation_id".into(), assessment.0.clone().into());
         }
         if *subscribed {
-            continuation.phase = FilePhase::Dispatched {
-                assessment: FileAssessmentId(assessment.0.clone()),
-            };
+            continuation.phase = FilePhase::Dispatched;
         } else {
             self.files.remove(id);
         }
         Some(command)
-    }
-
-    pub(crate) fn record_prepared_write<T, E>(
-        &mut self,
-        completion: PreparedWriteCompletion<'_>,
-        record: impl FnOnce(&str) -> Result<Option<T>, E>,
-    ) -> Result<Option<T>, E> {
-        let Some(id) = completion
-            .invocation
-            .get("capability_id")
-            .and_then(Value::as_str)
-        else {
-            return Ok(None);
-        };
-        let Some(file) = self.files.get(id) else {
-            return Ok(None);
-        };
-        let FilePhase::Dispatched { assessment } = &file.phase else {
-            return Ok(None);
-        };
-        if file.name != "write_file"
-            || &file.invocation != completion.invocation
-            || assessment.0 != completion.assessment.0
-        {
-            return Ok(None);
-        }
-        let recorded = record(id);
-        // Fail closed on a recording error: the request may already be closed.
-        if !matches!(recorded, Ok(None)) {
-            self.files.remove(id);
-        }
-        recorded
     }
 
     pub(crate) fn accept_tool_result(&mut self, source: &str, id: &str) -> bool {
@@ -320,7 +268,7 @@ impl CapabilityBridge {
         };
         let (expected, subscribed) = match file.phase {
             FilePhase::Deciding { subscribed, .. } => (self.gate.as_str(), subscribed),
-            FilePhase::Dispatched { .. } => (self.file_source.as_deref().unwrap_or_default(), true),
+            FilePhase::Dispatched => (self.file_source.as_deref().unwrap_or_default(), true),
         };
         if source != expected {
             return false;
@@ -457,7 +405,7 @@ impl CapabilityBridge {
                     *subscribed = false;
                     return vec![gate_cancel(&self.gate, request_id)];
                 }
-                FilePhase::Dispatched { .. } => {
+                FilePhase::Dispatched => {
                     self.files.remove(request_id);
                     return vec![Map::from_iter([
                         (

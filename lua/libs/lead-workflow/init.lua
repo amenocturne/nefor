@@ -2348,7 +2348,7 @@ local function new(opts, test_hooks)
       resume_pending_load(body)
       return
     end
-    if kind == ncp_protocol.delivery_failed.kind and body.peer ~= "mag" then
+    if kind == ncp_protocol.delivery_failed.kind then
       local peer = body.peer
       -- Select the failed destination, not the actor reporting failure.
       -- The surviving MAG loop gets gate loss directly after the folded prefix.
@@ -2361,7 +2361,7 @@ local function new(opts, test_hooks)
       local peer_invoke_kind = tool_delivery_invocations[peer]
       if not peer_invoke_kind then return end
       local identified = false
-      if kind == ncp_protocol.delivery_failed.kind and body.extent == "none" then
+      if body.extent == "none" then
         for _, correlation in ipairs(body.correlations or {}) do
           -- Source and id are supplied by the failed egress, never parsed from
           -- opaque actor identities. The gate owns inner-to-outer rewriting.
@@ -2381,33 +2381,6 @@ local function new(opts, test_hooks)
       end
       return
     end
-    if kind == ncp_protocol.delivery_failed.kind and body.peer == "mag" then
-      -- Enqueue can see the closed writer before the broker drains already
-      -- received terminals and reports the process observation.
-      if body.error_kind == "writer_closed" then return end
-      if body.extent == "none" then
-        local identified = false
-        for _, correlation in ipairs(body.correlations or {}) do
-          local rejection = { in_reply_to = correlation.id, message = body.message }
-          if type(correlation.id) == "string" and (correlation.kind == graph_protocol.host_input.kind
-              or correlation.kind == graph_protocol.apply.kind
-              or correlation.kind == graph_protocol.execute.kind or correlation.kind == graph_protocol.load.kind
-              or correlation.kind == graph_protocol.build.kind) then identified = true end
-          if correlation.kind == graph_protocol.execute.kind then
-            handle_mag_pre_start_error(rejection)
-          elseif correlation.kind == graph_protocol.load.kind or correlation.kind == graph_protocol.build.kind then
-            fail_pending_load(rejection)
-          end
-        end
-        if not identified then
-          reconcile_mag_authority_loss("MAG delivery outcome cannot be correlated; accepted effects are unknown")
-        end
-      else
-        reconcile_mag_authority_loss("MAG delivery failed; accepted effects are unknown")
-      end
-      return
-    end
-
     -- mag.error may reject either an in-flight load or a submitted execute
     -- before begin_run. The load owners consume their correlations first; a
     -- queued registry entry retains an admission rejection, not an invented

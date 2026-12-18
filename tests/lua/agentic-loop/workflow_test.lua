@@ -833,19 +833,14 @@ end
 -- The graph opening and an individual Begin are distinct admission scopes.
 -- These are control-plane rejection tests; they deliberately inject faults
 -- rather than claiming that a graph or model turn executed.
-for _, transport in ipairs({ "mag.error", "ncp.delivery_failed" }) do
+do
   fresh_loop()
   local execute = open_host("rejected graph", "rejected-opening").body
   _test.calls_clear()
   raw_send_to_loop("mag", { kind = "mag.error", in_reply_to = "stale", message = "unrelated error" })
   assert_eq(#decode_calls(), 0, "unrelated compile/execute errors cannot settle the opening")
   local function reject()
-    if transport == "mag.error" then
-      raw_send_to_loop("mag", { kind = transport, in_reply_to = execute.id, message = "preflight rejected" })
-    else
-      raw_send_to_loop("engine", { kind = transport, peer = "mag", extent = "none",
-        message = "writer disconnected", correlations = { { kind = "mag.execute", id = execute.id } } })
-    end
+    raw_send_to_loop("mag", { kind = "mag.error", in_reply_to = execute.id, message = "preflight rejected" })
   end
   reject()
   local completed = assert(find_kind(decode_calls(), "agentic_loop.request_completed")).body
@@ -998,7 +993,7 @@ local function outcome(input, report)
     packet = { occurrence = input.packet.occurrence, value = report } })
 end
 
--- A broker no-delivery can race behind both halves of turn settlement.
+-- A rejected command can race behind both halves of turn settlement.
 for _, command in ipairs({ "Steer", "Cancel" }) do
   fresh_loop()
   local first = start_host(open_host("A", "active").body, "persistent")
@@ -1021,8 +1016,7 @@ for _, command in ipairs({ "Steer", "Cancel" }) do
   raw_send_to_loop("mag", { kind = "mag.host.rejected", in_reply_to = lost.id,
     run_id = lost.run_id, host_binding = "stale", error = "wrong binding" })
   assert_eq(find_kind(decode_calls(), "mag.host.input"), nil)
-  raw_send_to_loop("engine", { kind = "ncp.delivery_failed", peer = "mag", extent = "none",
-    correlations = {{ kind = "mag.host.input", id = lost.id, run_id = lost.run_id }} })
+  reject(lost)
   local b = assert(find_kind(decode_calls(), "mag.host.input")).body
   assert_eq(b.packet.value.value.messages[1].content, optimistic.packet.value.value.messages[1].content,
     "the retry keeps the original successor input")

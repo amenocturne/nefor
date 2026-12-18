@@ -6,7 +6,6 @@ local private_replies = require("libs.actions.private-replies")
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local session_protocol = require("nefor.session_protocol")
-local ncp_protocol = require("nefor.ncp_protocol")
 local envelope     = require("core.envelope")
 local event = require("core.event")
 local replay = require("libs.sessions.replay")
@@ -512,12 +511,6 @@ function M.capability_tools_spec(opts)
       if plugin_ready then source.advertise(gate) end
     end
     if before_attachment or entry.historical then return end
-    if result_transport and entry.target == nil and from == "engine"
-        and body.kind == ncp_protocol.delivery_failed.kind and body.peer == "mag"
-        and body.error_kind ~= "writer_closed" then
-      dependency_lost("mag")
-      return
-    end
     if writes and from == gate then
       if body.kind == 'tool.file_allowed' then writes.allowed(body.id) end
       if body.kind == tool_protocol.result.kind then writes.terminal(body.id) end

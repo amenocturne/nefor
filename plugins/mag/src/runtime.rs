@@ -404,10 +404,6 @@ async fn run_dispatch_loop(
             maybe = in_rx.recv() => {
                 match maybe {
                     Some(Ok(Incoming { from, body })) => {
-                        if body.get("kind").and_then(Value::as_str) == Some(RECORD_PREPARED_WRITE) {
-                            record_draining_write(out_tx, host, &mut bridge, &body).await?;
-                            continue;
-                        }
                         if let Some(kind @ (LOAD_KIND | BUILD_KIND)) = body.get("kind").and_then(Value::as_str) {
                             compiler.admit(out_tx, in_rx, host, kind, &body).await?;
                             continue;
@@ -451,36 +447,6 @@ async fn run_dispatch_loop(
     }
     bridge.clear();
     result
-}
-
-/// After cutoff the composition hands back a prepared write that completed
-/// but never reached the graph. MAG records it as an unused result and replies
-/// with that run-stamped diagnostic; the composition decides whether to keep it.
-const RECORD_PREPARED_WRITE: &str = "mag.record_prepared_write";
-
-async fn record_draining_write(
-    out: &mpsc::Sender<Line>,
-    host: &RustRuntime,
-    bridge: &mut CapabilityBridge,
-    body: &Map<String, Value>,
-) -> Result<(), MagError> {
-    let (Some(invocation), Some(assessment), Some(_)) = (
-        body.get("invocation").filter(|v| v.is_object()),
-        body.get("assessment").and_then(Value::as_str),
-        body.get("output").and_then(Value::as_str).filter(|o| !o.is_empty()),
-    ) else {
-        return Ok(());
-    };
-    let completion = bridge::PreparedWriteCompletion::new(invocation, assessment);
-    let diagnostic = match bridge.record_prepared_write(completion, |id| host.record_prepared_write(id)) {
-        Ok(Some(event)) => event,
-        Ok(None) => return Ok(()),
-        Err(error) => {
-            tracing::warn!(%error, "prepared write owner recording failed; not replying");
-            return Ok(());
-        }
-    };
-    send_event(out, diagnostic).await
 }
 
 /// Forward everything the kernel emitted since the last drain (capability

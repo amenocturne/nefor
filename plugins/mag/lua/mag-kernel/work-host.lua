@@ -25,7 +25,6 @@
 --   bus_observation(observation) -> bool
 --   bus_response(response) -> claimed, admissions
 --   bus_deferred_reply(reply) -> claimed, admissions
---   record_prepared_write(id) -> event?
 --   event(from, body) -> bool            pump()
 --   image_bindings() -> table
 --   consumed_outputs({ { id, wire } })
@@ -118,7 +117,6 @@ function M.new_run(meta, callbacks)
   function run.bus_deferred_reply(reply)
     return host:bus_deferred_reply(reply), host:take_admissions()
   end
-  function run.record_prepared_write(id) return host:record_prepared_write(id) end
   function run.event(from, body) return work_run.compaction.event(from, body) == true end
   function run.pump() work_run.compaction.pump() end
   function run.image_bindings() return host.image_bindings end
