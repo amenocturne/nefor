@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::envelope::{Body, Envelope, MessageKind, PluginOutgoing};
+use crate::envelope::{Body, Envelope, MessageKind};
 use crate::newtypes::{PluginName, Timestamp};
 use crate::system::{ErrorCode, Offending, SystemBody};
 
@@ -73,10 +73,6 @@ pub enum ParseError {
         #[source]
         reason: InvalidBodyReason,
     },
-
-    /// A plugin tried to stamp a field owned by the composition.
-    #[error("plugin-outgoing envelope must not contain `{0}`")]
-    OutgoingHasStampedField(&'static str),
 
     /// `ts` was a string but not a valid ISO-8601 UTC millisecond stamp.
     #[error("envelope `ts` is not a valid ISO-8601 UTC timestamp: {0}")]
@@ -168,83 +164,20 @@ impl Envelope {
     /// fully-stamped envelope. See [`ParseError`] for the failure modes.
     pub fn parse_line(line: &str) -> Result<Envelope, ParseError> {
         let value: Value = serde_json::from_str(line).map_err(ParseError::InvalidJson)?;
-        let obj = match value {
-            Value::Object(map) => map,
-            _ => return Err(ParseError::NotAnObject),
-        };
-
-        let EnvelopeParts {
-            kind,
-            from,
-            ts,
-            body,
-        } = extract_envelope_parts(obj, /* require_stamps = */ true)?;
-
-        Ok(Envelope {
-            kind,
-            from: from.expect("require_stamps => from is Some"),
-            ts: ts.expect("require_stamps => ts is Some"),
-            body,
-        })
+        match value {
+            Value::Object(map) => parse_envelope(map),
+            _ => Err(ParseError::NotAnObject),
+        }
     }
 }
 
-impl PluginOutgoing {
-    /// Parse a plugin-originated line before the composition stamps it.
-    pub fn parse_line(line: &str) -> Result<PluginOutgoing, ParseError> {
-        let value: Value = serde_json::from_str(line).map_err(ParseError::InvalidJson)?;
-        let obj = match value {
-            Value::Object(map) => map,
-            _ => return Err(ParseError::NotAnObject),
-        };
-
-        let EnvelopeParts {
-            kind,
-            from: _,
-            ts: _,
-            body,
-        } = extract_envelope_parts(obj, /* require_stamps = */ false)?;
-
-        Ok(PluginOutgoing { kind, body })
-    }
-}
-
-struct EnvelopeParts {
-    kind: MessageKind,
-    from: Option<PluginName>,
-    ts: Option<Timestamp>,
-    body: Body,
-}
-
-fn extract_envelope_parts(
-    mut obj: Map<String, Value>,
-    require_stamps: bool,
-) -> Result<EnvelopeParts, ParseError> {
-    let allowed: &[&str] = if require_stamps {
-        &["type", "from", "ts", "body"]
-    } else {
-        &["type", "body"]
-    };
+fn parse_envelope(mut obj: Map<String, Value>) -> Result<Envelope, ParseError> {
     // Collect extras in document order so diagnostics are stable.
-    let mut extras: Vec<String> = Vec::new();
-    let mut outgoing_stamped: Option<&'static str> = None;
-    for key in obj.keys() {
-        if allowed.contains(&key.as_str()) {
-            continue;
-        }
-        if !require_stamps && key == "from" {
-            outgoing_stamped = Some("from");
-            break;
-        }
-        if !require_stamps && key == "ts" {
-            outgoing_stamped = Some("ts");
-            break;
-        }
-        extras.push(key.clone());
-    }
-    if let Some(field) = outgoing_stamped {
-        return Err(ParseError::OutgoingHasStampedField(field));
-    }
+    let extras: Vec<String> = obj
+        .keys()
+        .filter(|key| !["type", "from", "ts", "body"].contains(&key.as_str()))
+        .cloned()
+        .collect();
     if !extras.is_empty() {
         return Err(ParseError::ExtraFields(extras));
     }
@@ -265,7 +198,7 @@ fn extract_envelope_parts(
         _ => return Err(ParseError::InvalidType(kind_str)),
     };
 
-    let from = if require_stamps {
+    let from = {
         let v = obj.remove("from").ok_or(ParseError::MissingField("from"))?;
         let s = match v {
             Value::String(s) => s,
@@ -280,15 +213,10 @@ fn extract_envelope_parts(
             return Err(ParseError::EmptyFrom);
         }
         // Deserialize through PluginName so "engine" is accepted; empty strings are checked above.
-        Some(
-            serde_json::from_value::<PluginName>(Value::String(s))
-                .map_err(|_| ParseError::EmptyFrom)?,
-        )
-    } else {
-        None
+        serde_json::from_value::<PluginName>(Value::String(s)).map_err(|_| ParseError::EmptyFrom)?
     };
 
-    let ts = if require_stamps {
+    let ts = {
         let v = obj.remove("ts").ok_or(ParseError::MissingField("ts"))?;
         let s = match v {
             Value::String(s) => s,
@@ -299,9 +227,7 @@ fn extract_envelope_parts(
                 })
             }
         };
-        Some(Timestamp::parse(&s).map_err(|e| ParseError::InvalidTimestamp(e.to_string()))?)
-    } else {
-        None
+        Timestamp::parse(&s).map_err(|e| ParseError::InvalidTimestamp(e.to_string()))?
     };
 
     let body_raw = obj.remove("body").ok_or(ParseError::MissingField("body"))?;
@@ -315,7 +241,7 @@ fn extract_envelope_parts(
         MessageKind::Event => Body::Event(body_obj),
     };
 
-    Ok(EnvelopeParts {
+    Ok(Envelope {
         kind,
         from,
         ts,
@@ -866,56 +792,6 @@ mod tests {
         let line = r#"{"type":"event","from":"","ts":"2026-04-21T12:34:56.789Z","body":{}}"#;
         let err = Envelope::parse_line(line).unwrap_err();
         assert!(matches!(err, ParseError::EmptyFrom), "got {err:?}");
-    }
-
-    #[test]
-    fn outgoing_round_trip_system() {
-        let out = PluginOutgoing::system(SystemBody::Ready {
-            protocol_version: "0.1".into(),
-        });
-        let line = out.to_line();
-        let parsed = PluginOutgoing::parse_line(&line).expect("round trip");
-        assert_eq!(parsed, out);
-    }
-
-    #[test]
-    fn outgoing_round_trip_event() {
-        let mut body = Map::new();
-        body.insert("a".into(), json!(1));
-        let out = PluginOutgoing::event(body);
-        let line = out.to_line();
-        let parsed = PluginOutgoing::parse_line(&line).expect("round trip");
-        assert_eq!(parsed, out);
-    }
-
-    #[test]
-    fn outgoing_rejects_from_field() {
-        let line = r#"{"type":"event","from":"p","body":{}}"#;
-        let err = PluginOutgoing::parse_line(line).unwrap_err();
-        assert!(
-            matches!(err, ParseError::OutgoingHasStampedField("from")),
-            "got {err:?}"
-        );
-    }
-
-    #[test]
-    fn outgoing_rejects_ts_field() {
-        let line = r#"{"type":"event","ts":"2026-04-21T12:34:56.789Z","body":{}}"#;
-        let err = PluginOutgoing::parse_line(line).unwrap_err();
-        assert!(
-            matches!(err, ParseError::OutgoingHasStampedField("ts")),
-            "got {err:?}"
-        );
-    }
-
-    #[test]
-    fn outgoing_rejects_extra_field() {
-        let line = r#"{"type":"event","body":{},"extra":1}"#;
-        let err = PluginOutgoing::parse_line(line).unwrap_err();
-        assert!(
-            matches!(err, ParseError::ExtraFields(ref v) if v == &vec!["extra".to_string()]),
-            "got {err:?}"
-        );
     }
 
     #[test]

@@ -1,5 +1,4 @@
-//! NCP envelopes. Plugins send [`PluginOutgoing`]; the composition stamps the sender
-//! and time to produce the [`Envelope`] delivered to receivers.
+//! NCP envelopes: a message with its sender and time stamped.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -29,8 +28,7 @@ pub enum Body {
 /// A fully-stamped NCP envelope on the wire.
 ///
 /// This is what composition broadcasts look like, and what plugin receivers
-/// observe. Plugins produce [`PluginOutgoing`] instead and let the composition
-/// stamp `from` / `ts`.
+/// observe.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Envelope {
     /// `type` on the wire (renamed to avoid Rust's `type` keyword).
@@ -40,15 +38,6 @@ pub struct Envelope {
     /// Composition-stamped wall-clock timestamp.
     pub ts: Timestamp,
     /// Validated body.
-    pub body: Body,
-}
-
-/// An envelope before the composition stamps the sender and timestamp.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PluginOutgoing {
-    /// `type` on the wire.
-    pub kind: MessageKind,
-    /// Body (validated system or opaque event).
     pub body: Body,
 }
 
@@ -82,30 +71,6 @@ impl Envelope {
     }
 }
 
-impl PluginOutgoing {
-    /// Construct a system outgoing message.
-    pub fn system(body: SystemBody) -> Self {
-        Self {
-            kind: MessageKind::System,
-            body: Body::System(body),
-        }
-    }
-
-    /// Construct an event outgoing message.
-    pub fn event(body: Map<String, Value>) -> Self {
-        Self {
-            kind: MessageKind::Event,
-            body: Body::Event(body),
-        }
-    }
-
-    /// Serialize to a single JSON line.
-    pub fn to_line(&self) -> String {
-        let v = encode_outgoing(self);
-        serde_json::to_string(&v).unwrap_or_else(|_| String::from("{}"))
-    }
-}
-
 // Encode `body` without a Rust enum wrapper: an event keeps its opaque fields,
 // while a system body carries its own `kind` discriminator.
 
@@ -132,16 +97,6 @@ fn encode_envelope(env: &Envelope) -> Value {
     );
     obj.insert(String::from("ts"), Value::String(env.ts.to_iso8601()));
     obj.insert(String::from("body"), encode_body(&env.body));
-    Value::Object(obj)
-}
-
-fn encode_outgoing(out: &PluginOutgoing) -> Value {
-    let mut obj = Map::with_capacity(2);
-    obj.insert(
-        String::from("type"),
-        serde_json::to_value(out.kind).unwrap_or(Value::Null),
-    );
-    obj.insert(String::from("body"), encode_body(&out.body));
     Value::Object(obj)
 }
 
@@ -190,17 +145,5 @@ mod tests {
         let env = Envelope::system(PluginName::engine(), ts(), SystemBody::ReadyOk);
         let line = env.to_line();
         assert!(line.contains(r#""from":"engine""#));
-    }
-
-    #[test]
-    fn outgoing_encodes_only_type_and_body() {
-        let out = PluginOutgoing::system(SystemBody::Ready {
-            protocol_version: "0.1".into(),
-        });
-        let line = out.to_line();
-        assert_eq!(
-            line,
-            r#"{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}"#
-        );
     }
 }
