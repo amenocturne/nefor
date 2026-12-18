@@ -4927,6 +4927,14 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
             })
             .collect()
     };
+    if !direct {
+        assert!(
+            !bodies(&before)
+                .iter()
+                .any(|body| body["kind"] == "basic-tools.file.execute"),
+            "without a file source MAG's reads go through the ordinary gate"
+        );
+    }
     let assert_transit_delta = |log: &str, prompt: &str, invocations: usize| {
         let events = bodies(log);
         let phases: Vec<_> = events
@@ -5458,6 +5466,15 @@ fn assert_standalone_image_terminal(direct: bool) {
         .unwrap_or_else(|| panic!("no standalone ToolHandle in bus log: {result}"));
     let raw = env(&rows[terminal])["body"].clone();
     assert_eq!(raw["status"], "completed");
+    if !direct {
+        assert!(
+            !rows
+                .iter()
+                .map(env)
+                .any(|e| e["body"]["kind"] == "basic-tools.file.execute"),
+            "without a file source MAG's reads go through the ordinary gate"
+        );
+    }
     assert!(raw["in_reply_to"].is_string());
     let mut starts = rows.iter().map(env).filter_map(|e| {
         (e["from"] == "mag" && e["body"]["kind"] == "mag.run_started").then(|| e["body"].clone())

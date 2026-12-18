@@ -8,18 +8,20 @@ local function strip(argv)
   end
 end
 return function(phase, value)
-  if phase ~= "composition-start" then return value end
-  local tools = require("libs.compositors.tools")
-  local gate = tools.gate_spec
-  tools.gate_spec = function(name, argv, options)
-    strip(argv)
-    return gate(name, argv, options)
-  end
-  local actor = require("core.actor")
-  local identity = actor.identity_spec
-  actor.identity_spec = function(name, command)
-    if name == "mag" then strip(command) end
-    return identity(name, command)
+  if phase == "composition-start" then
+    local tools = require("libs.compositors.tools")
+    local gate = tools.gate_spec
+    tools.gate_spec = function(name, argv, options)
+      strip(argv)
+      return gate(name, argv, options)
+    end
+  elseif phase == "actor-start" then
+    local mag
+    for _, spec in ipairs(value) do
+      if spec.name == "mag" then mag = spec end
+    end
+    strip(assert(mag, "ordinary file gate fixture: no MAG actor").command)
+    for _, arg in ipairs(mag.command) do assert(arg ~= "--file-tool-source") end
   end
   return value
 end
