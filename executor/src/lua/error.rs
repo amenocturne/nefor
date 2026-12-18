@@ -65,15 +65,6 @@ pub enum LuaError {
         kind: &'static str,
     },
 
-    /// `init.lua` loaded without defining a global `dispatch` function.
-    #[error("init.lua did not define a global `dispatch` function (required)")]
-    DispatchMissing,
-
-    /// [`crate::lua::LuaHost::invoke_dispatch`] was called before
-    /// [`crate::lua::LuaHost::cache_dispatch`].
-    #[error("dispatch function not cached (call cache_dispatch after load_init)")]
-    DispatchNotCached,
-
     /// Unclassified `mlua` error.
     #[error(transparent)]
     Other(mlua::Error),

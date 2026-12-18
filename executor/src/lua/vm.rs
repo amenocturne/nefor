@@ -50,12 +50,11 @@ pub(crate) fn run_one_cooperative_task(
 pub struct LuaHost {
     lua: Lua,
     /// Registry key for the global `dispatch` function, populated by
-    /// [`LuaHost::cache_dispatch`] after `init.lua` runs. `None` until
-    /// then; [`LuaHost::invoke_dispatch`] errors with
-    /// [`LuaError::DispatchNotCached`] if called before caching.
+    /// [`LuaHost::cache_hooks`] after `init.lua` runs when the config
+    /// defines one.
     dispatch: Option<RegistryKey>,
     /// Registry key for the global `invoke_from_plugin` function.
-    /// Populated alongside `dispatch` by [`LuaHost::cache_dispatch`].
+    /// Populated alongside `dispatch` by [`LuaHost::cache_hooks`].
     /// Optional in the registry sense (not all test harnesses install it),
     /// but production `init.lua` always exposes it.
     invoke_from_plugin: Option<RegistryKey>,
@@ -223,19 +222,15 @@ impl LuaHost {
         }
     }
 
-    /// Look up the global `dispatch` function defined by `init.lua` and
-    /// stash it in the Lua registry for repeat invocation.
-    ///
-    /// Returns [`LuaError::DispatchMissing`] when no such global exists or
-    /// the global is not a function — both are fatal because the executor
-    /// runs dispatch on new log entries and can't proceed without
-    /// it.
-    pub fn cache_dispatch(&mut self) -> Result<(), LuaError> {
+    /// Look up the hooks `init.lua` defines (`dispatch`, `invoke_from_plugin`,
+    /// `invoke_from_plugin_batch`) and stash them in the Lua registry for
+    /// repeat invocation. Each is optional.
+    pub fn cache_hooks(&mut self) -> Result<(), LuaError> {
         let globals = self.lua.globals();
-        self.dispatch = Some(
-            self.lua
-                .create_registry_value(config_dispatch(&self.lua)?)?,
-        );
+        self.dispatch = globals
+            .get::<Option<mlua::Function>>("dispatch")?
+            .map(|f| self.lua.create_registry_value(f))
+            .transpose()?;
 
         // Optional: cache `invoke_from_plugin` if `init.lua` defines one.
         // Test harnesses that drive dispatch directly (not through inbound
@@ -256,11 +251,6 @@ impl LuaHost {
     /// Reuse the log table and append only fresh entries so successive dispatches do not copy
     /// the growing prefix.
     pub fn invoke_dispatch(&mut self, new_current_entries: &[LogEntry]) -> Result<(), LuaError> {
-        let Some(key) = self.dispatch.as_ref() else {
-            return Err(LuaError::DispatchNotCached);
-        };
-        let func: mlua::Function = self.lua.registry_value(key)?;
-
         // current_log: persistent table, append-only on each call.
         let current: Table = match self.current_log_table.as_ref() {
             Some(k) => self.lua.registry_value(k)?,
@@ -278,6 +268,10 @@ impl LuaHost {
             self.current_log_mirrored += new_current_entries.len();
         }
 
+        let Some(key) = self.dispatch.as_ref() else {
+            return Ok(());
+        };
+        let func: mlua::Function = self.lua.registry_value(key)?;
         match func.call::<()>(current) {
             Ok(()) => Ok(()),
             Err(e) => {
@@ -381,13 +375,6 @@ pub(super) fn install_runtime_options(
         lua.create_sequence_from(args.iter().map(String::as_str))?,
     )?;
     nefor.set("runtime", runtime)
-}
-
-fn config_dispatch(lua: &Lua) -> Result<mlua::Function, LuaError> {
-    match lua.globals().get::<mlua::Value>("dispatch") {
-        Ok(mlua::Value::Function(f)) => Ok(f),
-        _ => Err(LuaError::DispatchMissing),
-    }
 }
 
 pub(super) fn load_init_chunk(lua: &Lua, path: &Path) -> Result<(), LuaError> {
@@ -657,6 +644,7 @@ mod tests {
                 local spec = {
                     name = "witness",
                     command = { "/bin/sh", "-c", "exit 0" },
+                    from_plugin_lines = function() end,
                     receive_msg = function(row, before_attachment)
                         assert(not before_attachment)
                         assert(nefor.json.decode(row.payload).body.kind == "witness.event")
@@ -689,7 +677,7 @@ mod tests {
                 .unwrap(),
             dir.path().canonicalize().unwrap().to_string_lossy()
         );
-        host.cache_dispatch().unwrap();
+        host.cache_hooks().unwrap();
         let rows = [entry(r#"{"body":{"kind":"witness.event"}}"#)];
         host.invoke_dispatch(&rows).unwrap();
         host.dispatch_subscriptions(rows.len(), |range| (&rows[range]).into());
@@ -708,39 +696,11 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_missing_returns_error() {
-        let mut h = host();
-        // init.lua defines other globals but no `dispatch`.
-        h.exec_str("init.lua", "other_global = 1").unwrap();
-        let err = h.cache_dispatch().expect_err("dispatch missing must error");
-        assert!(matches!(err, LuaError::DispatchMissing));
-    }
-
-    #[test]
-    fn dispatch_global_is_not_a_function() {
-        let mut h = host();
-        h.exec_str("init.lua", "dispatch = 42").unwrap();
-        let err = h
-            .cache_dispatch()
-            .expect_err("non-function dispatch must error");
-        assert!(matches!(err, LuaError::DispatchMissing));
-    }
-
-    #[test]
-    fn invoke_dispatch_before_cache_errors() {
-        let mut h = host();
-        let err = h
-            .invoke_dispatch(&[])
-            .expect_err("uncached dispatch must error");
-        assert!(matches!(err, LuaError::DispatchNotCached));
-    }
-
-    #[test]
     fn dispatch_invocation_passes_log_table() {
         let mut h = host();
         h.exec_str("init.lua", "function dispatch(c) global_c_len = #c end")
             .unwrap();
-        h.cache_dispatch().expect("cache ok");
+        h.cache_hooks().expect("cache ok");
         let current: Vec<LogEntry> = (0..3)
             .map(|i| LogEntry {
                 ts: TS.into(),
@@ -763,7 +723,7 @@ mod tests {
             "function dispatch(c) nefor.engine.send(\"from-dispatch\") end",
         )
         .unwrap();
-        h.cache_dispatch().expect("cache ok");
+        h.cache_hooks().expect("cache ok");
         h.invoke_dispatch(&[]).expect("invoke ok");
         let calls = ops.snapshot();
         assert_eq!(calls.len(), 1);
@@ -776,7 +736,7 @@ mod tests {
         let mut h = host();
         h.exec_str("init.lua", "function dispatch() error(\"boom\") end")
             .unwrap();
-        h.cache_dispatch().expect("cache ok");
+        h.cache_hooks().expect("cache ok");
         // Should return Ok despite the Lua error — the executor loop must
         // continue running on handler failure.
         let res = h.invoke_dispatch(&[]);
@@ -798,7 +758,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        h.cache_dispatch().expect("cache ok");
+        h.cache_hooks().expect("cache ok");
         let entry = LogEntry {
             ts: TS.into(),
             origin: Origin::Step,
