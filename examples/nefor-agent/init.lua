@@ -429,8 +429,10 @@ end
 -- tool policy applies whether a call comes from the lead or another graph.
 local settlement_ingress = private_results.settlement { item_limit = model_context.item_limit }
 local inspector_transport = startup.frontend == "tui" and private_results.inspector()
--- The runtime exports this same registry to the compiler and announces
--- its contracts and approval rules to lead-workflow in mag.hello.
+-- runtime/mag-nodes.json lists the node types this config gives MAG. The
+-- runtime adds the structural nodes it runs itself (sources, host ports,
+-- workflow results), exports the whole registry to the compiler and
+-- announces its contracts and approval rules to lead-workflow in mag.hello.
 local config_root = EXAMPLE_ROOT:sub(1, 1) == "/" and EXAMPLE_ROOT or nefor.engine.cwd() .. "/" .. EXAMPLE_ROOT
 local mag = require("runtime.mag-transport")({
   executables["mag-plugin"],

@@ -22,10 +22,10 @@ local Work = require("work")
 
 local M = {}
 
--- The structural nodes: they carry the run's collection numbering and
--- constants, and do no work of their own.
+-- The DynamicList nodes: they carry the run's collection numbering and do no
+-- work of their own.
 local builtin_factories = {}
-for _, name in ipairs({ "source", "host-port", "workflow-results", "dynamic-each", "dynamic-index", "dynamic-output" }) do
+for _, name in ipairs({ "dynamic-each", "dynamic-index", "dynamic-output" }) do
   builtin_factories[name] = true
   builtin_factories["nefor.factory." .. name] = true
 end

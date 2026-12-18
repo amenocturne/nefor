@@ -12,6 +12,7 @@ pub(crate) mod registry;
 pub(crate) mod run;
 pub(crate) mod semantic;
 pub(crate) mod shape;
+pub(crate) mod structural;
 pub(crate) mod topology;
 pub(crate) mod type_node;
 pub(crate) mod value;

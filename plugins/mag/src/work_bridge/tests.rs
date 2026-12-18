@@ -233,37 +233,6 @@ fn a_stub_firing_answers_with_its_output_and_status() {
 }
 
 #[test]
-fn a_source_firing_answers_with_its_constant() {
-    let bridge = bridge();
-    let (mut run, _emits) = run(&bridge);
-    let source = record(
-        "source",
-        "nefor.factory.source",
-        json!({"value": "hello", "value_type": "type-id"}),
-        "mag.Unit",
-        &["nefor.graph.Value"],
-    );
-    open(&mut run, &source);
-    let mut answers = Vec::new();
-    run.fire(
-        "source",
-        "firing:3",
-        &fire("mag.Unit", json!({"kind": "mag.Unit"})),
-        &mut answers,
-    );
-    assert_eq!(answers.len(), 1);
-    assert_eq!(answers[0].firing_id.as_deref(), Some("firing:3"));
-    assert_eq!(answers[0].status, Status::Ok);
-    assert_eq!(
-        messages(&answers[0]),
-        vec![
-            json!({"kind": "nefor.graph.Value", "from": "source", "value": "hello",
-            "semantic_type_id": "type-id"})
-        ]
-    );
-}
-
-#[test]
 fn a_failed_construction_is_an_open_error() {
     let bridge = bridge();
     let (mut run, _emits) = run(&bridge);

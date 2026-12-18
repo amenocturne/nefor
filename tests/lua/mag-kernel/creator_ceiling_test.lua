@@ -1,12 +1,16 @@
 local ceiling = require("libs.mag-workspace.creator-ceiling")
 local mag = require("libs.mag-workspace")
 
-local file = assert(io.open(_repo_root .. "/examples/nefor-agent/runtime/mag-nodes.json"))
-local declarations = nefor.json.decode(file:read("*a"))
-file:close()
+-- The declarations MAG has with the stock config: its own structural nodes
+-- and the config's.
 local approvals = {}
-for _, declaration in ipairs(declarations) do
-  approvals[declaration.identity or ("nefor.factory." .. declaration.name)] = declaration.approval
+for _, path in ipairs({ "/plugins/mag/src/graph/structural-nodes.json", "/examples/nefor-agent/runtime/mag-nodes.json" }) do
+  local file = assert(io.open(_repo_root .. path))
+  local declarations = nefor.json.decode(file:read("*a"))
+  file:close()
+  for _, declaration in ipairs(declarations) do
+    approvals[declaration.identity or ("nefor.factory." .. declaration.name)] = declaration.approval
+  end
 end
 assert(approvals["run-tool"] == nil)
 assert(approvals["nefor.factory.run-tool"].judge.kind == "noop")

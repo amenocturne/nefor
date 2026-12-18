@@ -56,8 +56,11 @@ impl Registry {
         Ok(registry)
     }
 
+    /// The structural nodes the runtime runs itself, then each declaration
+    /// of `json`.
     pub(crate) fn from_json(json: &str) -> Result<Self, RegistryError> {
         let mut registry = Self::new();
+        registry.extend(super::structural::DECLARATIONS)?;
         registry.extend(json)?;
         Ok(registry)
     }

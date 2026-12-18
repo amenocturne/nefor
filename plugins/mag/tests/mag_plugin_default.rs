@@ -1904,10 +1904,11 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
             "{error}"
         );
         node["run"] = json!({"send":"test.config"});
-        assert_eq!(
-            load(node).unwrap().registry_names().unwrap(),
-            ["config-only"]
-        );
+        assert!(load(node)
+            .unwrap()
+            .registry_names()
+            .unwrap()
+            .contains(&"config-only".to_owned()));
     }
 
     #[test]
@@ -1931,12 +1932,12 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
     async fn missing_downstream_declaration_rejects_before_first_dispatch() {
         let artifact = compile(
             &host(),
-            r#"import nefor.{compile_graph, script, source, ShellScriptParams, Timeout, *>}
+            r#"import nefor.{compile_graph, exec, script, ProcessExecParams, ShellScriptParams, Timeout, *>}
 let first_step = script("first", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(30)})
-compile_graph(first_step *> source("last", "done"))"#,
+compile_graph(first_step *> exec("last", ProcessExecParams {argv: ["true"], cwd: ".", timeout: Timeout.Seconds(30)}))"#,
         );
         let mut nodes = stock_nodes();
-        nodes.retain(|node| node["name"] != "source");
+        nodes.retain(|node| node["name"] != "process-exec");
         let shell = nodes
             .iter_mut()
             .find(|node| node["name"] == "shell-script")
@@ -1975,7 +1976,7 @@ compile_graph(first_step *> source("last", "done"))"#,
             body["message"]
                 .as_str()
                 .unwrap()
-                .contains("nefor.factory.source"),
+                .contains("nefor.factory.process-exec"),
             "{body:?}"
         );
         assert!(rx.try_recv().is_err());

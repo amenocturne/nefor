@@ -14,9 +14,11 @@
 //!   emits `mag.Unit` along that node's `mag.Unit` routes; on a failure, the
 //!   failure-typed output, or a run failure when nothing routes it.
 //!
-//! What a node does happens in its [`WorkHost`]. Routing hands the host one
+//! What a node does happens in its [`WorkHost`], or in a config actor when
+//! its declaration names one (`run.send`). Routing hands the host one
 //! activation per firing and gets back [`Done`] answers carrying the node's
-//! outputs, in order, and the status it reported.
+//! outputs, in order, and the status it reported. The structural nodes
+//! ([`Structural`]) answer here, without a host.
 //!
 //! Values may carry opaque tokens from the work host. Routing never
 //! interprets them; it reports a dropped value through `dropped`.
@@ -39,6 +41,7 @@ use super::firing::{FiringMachine, InputKind, SemanticInput};
 use super::inventory::{ActorRecord, Inventory, InventoryHooks, Lifecycle, LogLevel, Rejected};
 use super::registry::Registry;
 use super::shape::Shape;
+use super::structural::Structural;
 use super::topology::{Delivery, InitialMessage, RouteHost, Topology, TopologyError};
 use super::value::{ArrivalFields, DiscardToken, Observation, TypedArrival};
 
@@ -190,6 +193,8 @@ impl<'r, H: WorkHost> Run<'r, H> {
             fn killed(&mut self, record: &ActorRecord) {
                 if self.registry.send(&record.factory).is_some() {
                     external::cancel(self.hooks, &record.id, "retired");
+                    self.nodes.forget(&record.id);
+                } else if Structural::of(&record.factory).is_some() {
                     self.nodes.forget(&record.id);
                 } else {
                     kill_node(self.host, self.nodes, &record.id);
@@ -717,6 +722,21 @@ impl<H: WorkHost> Routing<'_, H> {
             let firing_id = self.publish_firing(id, &activation);
             self.open_firing(id, &firing_id);
             external::send(&self.hooks, kind, id, &firing_id, params, activation);
+            return Ok(true);
+        }
+        if let Some(structural) = Structural::of(&record.factory) {
+            let params = record.params.clone();
+            if self.nodes.ready.insert(id.to_owned()) {
+                self.emit(RunEvent::ActorReady { id: id.to_owned() });
+            }
+            let firing_id = self.publish_firing(id, &activation);
+            self.open_firing(id, &firing_id);
+            let input = match &activation {
+                Activate::Fire(fire) => fire.activation.messages.first().map(|m| &m.message),
+                Activate::Resume(message) => Some(*message),
+            };
+            let done = structural.answer(id, &params, input, firing_id);
+            self.on_done(topology, id, done)?;
             return Ok(true);
         }
         if !self.nodes.ready.contains(id) {

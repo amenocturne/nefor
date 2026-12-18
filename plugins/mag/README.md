@@ -31,8 +31,10 @@ throughput without knowing which provider produced the response.
 ## Kernel
 
 The graph runtime (routing, topology, the actor inventory, operations, run
-contexts and the observer stream) is Rust, under `src/graph/`. Node work runs
-in Lua: the plugin ships that tree at `lua/mag-kernel/` (entry
+contexts and the observer stream) is Rust, under `src/graph/`. The runtime runs
+the structural nodes itself (`src/graph/structural.rs`, declared in
+`src/graph/structural-nodes.json`); a node whose declaration names `run.send`
+runs in a config actor; other node work runs in Lua: the plugin ships that tree at `lua/mag-kernel/` (entry
 `lua/mag-kernel/work-host.lua`: the factory registry, the factories and each
 run's work). The embedded VM loads it at startup — configs no longer carry a
 kernel copy. Resolution order, highest precedence first:

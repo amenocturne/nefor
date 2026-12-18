@@ -15,6 +15,7 @@ use crate::error::MagError;
 use crate::graph::kernel::Kernel;
 use crate::graph::registry::Registry;
 use crate::graph::run::RunError;
+use crate::graph::structural::Structural;
 use crate::kernel::{ApplyOutcome, BeginRunOutcome, RunCompletion, RunMetadata, TeardownReason};
 use crate::work_bridge::WorkBridge;
 
@@ -84,7 +85,10 @@ impl RustRuntime {
 
     fn over(bridge: WorkBridge, registry: &'static Registry) -> Result<Self, MagError> {
         for factory in registry.names() {
-            if registry.send(factory).is_none() && !bridge.has_factory(factory)? {
+            if registry.send(factory).is_none()
+                && Structural::of(factory).is_none()
+                && !bridge.has_factory(factory)?
+            {
                 return Err(MagError::Graph(format!(
                     "factory '{factory}' has no embedded implementation; declare run.send"
                 )));

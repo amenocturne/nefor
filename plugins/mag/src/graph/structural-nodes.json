@@ -1,0 +1,177 @@
+[
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "source",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "start": "mag.Unit"
+    },
+    "name": "source",
+    "outputs": [
+      "nefor.graph.Value"
+    ],
+    "params": {
+      "value": "data",
+      "value_type": "semantic-type-id"
+    },
+    "semantic": {
+      "input": {
+        "kind": "primitive",
+        "name": "Unit"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "primitive",
+            "name": "Unit"
+          },
+          "wire": "mag.Unit"
+        }
+      ],
+      "output": {
+        "kind": "variable",
+        "name": "T"
+      },
+      "outputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "T"
+          },
+          "wire": "nefor.graph.Value"
+        }
+      ]
+    },
+    "signals": {},
+    "template": {
+      "relocations": {}
+    },
+    "type_variables": [
+      "T"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "host-port",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "packet": "nefor.graph.Value"
+    },
+    "name": "host-port",
+    "outputs": [
+      "nefor.graph.Value"
+    ],
+    "params": {
+      "direction": "string",
+      "name": "string"
+    },
+    "semantic": {
+      "input": {
+        "kind": "variable",
+        "name": "Packet"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "Packet"
+          },
+          "wire": "nefor.graph.Value"
+        }
+      ],
+      "output": {
+        "kind": "variable",
+        "name": "Packet"
+      },
+      "outputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "Packet"
+          },
+          "wire": "nefor.graph.Value"
+        }
+      ]
+    },
+    "signals": {},
+    "type_variables": [
+      "Packet"
+    ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "workflow results",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "result": "nefor.turn.WorkflowResult"
+    },
+    "name": "workflow-results",
+    "outputs": [
+      "nefor.turn.WorkflowResult"
+    ],
+    "params": {},
+    "semantic": {
+      "input": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.turn.WorkflowResult"
+      },
+      "inputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.WorkflowResult"
+          },
+          "wire": "nefor.turn.WorkflowResult"
+        }
+      ],
+      "output": {
+        "arguments": {},
+        "kind": "named",
+        "name": "nefor.turn.WorkflowResult"
+      },
+      "outputs": [
+        {
+          "type": {
+            "arguments": {},
+            "kind": "named",
+            "name": "nefor.turn.WorkflowResult"
+          },
+          "wire": "nefor.turn.WorkflowResult"
+        }
+      ]
+    },
+    "signals": {},
+    "template": {
+      "relocations": {}
+    }
+  }
+]

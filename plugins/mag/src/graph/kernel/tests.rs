@@ -1056,20 +1056,9 @@ fn host_program() -> Value {
     program
 }
 
-fn passing(world: &World) {
-    world.behave("host-port", |_, _, firing_id, fire| {
-        let value = fire.observed_value()["value"].clone();
-        emit(
-            firing_id,
-            vec![json!({"kind": "nefor.graph.Value", "value": value})],
-        )
-    });
-}
-
 #[test]
 fn host_packets_enter_in_occurrence_order_and_outcomes_reach_the_bus() {
     let mut h = harness();
-    passing(&h.world);
     h.begin("run-H", "s1");
     let started = h
         .kernel
@@ -1144,24 +1133,14 @@ fn host_packets_enter_in_occurrence_order_and_outcomes_reach_the_bus() {
 #[test]
 fn an_outcome_for_an_unadmitted_occurrence_fails_the_run() {
     let mut h = harness();
-    h.world.behave("host-port", |_, _, firing_id, _| {
-        emit(
-            firing_id,
-            vec![json!({"kind": "nefor.graph.Value", "value": [9, "ahead"]})],
-        )
-    });
+    let mut program = host_program();
+    let to = program["actors"][2]["input"].clone();
+    program["messages"] = json!([program["messages"][0], {"to": to,
+        "semantic_type": to["type"], "semantic_type_id": to["type_id"], "transforms": [],
+        "content": {"kind": "nefor.graph.Value", "value": [9, "ahead"]}}]);
     h.begin("run-H", "s1");
     h.kernel
-        .start_bound_program("run-H", &host_program(), &[], Some("bind-1"))
-        .unwrap();
-    h.kernel
-        .host_input(
-            "run-H",
-            "s1",
-            "bind-1",
-            "question",
-            &json!({"occurrence": 1, "value": "x"}),
-        )
+        .start_bound_program("run-H", &program, &[], Some("bind-1"))
         .unwrap();
     assert_eq!(
         h.kernel.take_run_failed("run-H").as_deref(),
