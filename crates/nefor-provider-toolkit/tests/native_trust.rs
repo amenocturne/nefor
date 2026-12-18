@@ -57,10 +57,11 @@ async fn private_native_root_is_additive() {
     let authority = authority("localhost");
     let ca = authority.ca_der.clone();
     let address = serve_once(authority).await;
-    let client = nefor_provider_http::add_native_roots(reqwest::Client::builder(), vec![ca])
-        .expect("native root")
-        .build()
-        .expect("client");
+    let client =
+        nefor_provider_toolkit::http::add_native_roots(reqwest::Client::builder(), vec![ca])
+            .expect("native root")
+            .build()
+            .expect("client");
 
     let response = client
         .get(format!("https://localhost:{}/", address.port()))
@@ -75,10 +76,11 @@ async fn wrong_ca_still_fails() {
     let server_authority = authority("localhost");
     let address = serve_once(server_authority).await;
     let wrong_ca = authority("localhost").ca_der;
-    let client = nefor_provider_http::add_native_roots(reqwest::Client::builder(), vec![wrong_ca])
-        .expect("native root")
-        .build()
-        .expect("client");
+    let client =
+        nefor_provider_toolkit::http::add_native_roots(reqwest::Client::builder(), vec![wrong_ca])
+            .expect("native root")
+            .build()
+            .expect("client");
 
     assert!(client
         .get(format!("https://localhost:{}/", address.port()))
@@ -92,10 +94,11 @@ async fn wrong_hostname_still_fails() {
     let authority = authority("not-localhost.invalid");
     let ca = authority.ca_der.clone();
     let address = serve_once(authority).await;
-    let client = nefor_provider_http::add_native_roots(reqwest::Client::builder(), vec![ca])
-        .expect("native root")
-        .build()
-        .expect("client");
+    let client =
+        nefor_provider_toolkit::http::add_native_roots(reqwest::Client::builder(), vec![ca])
+            .expect("native root")
+            .build()
+            .expect("client");
 
     assert!(client
         .get(format!("https://localhost:{}/", address.port()))

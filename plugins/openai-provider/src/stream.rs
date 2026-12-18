@@ -16,7 +16,7 @@ use std::error::Error as _;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use nefor_sse::SseBuffer;
+use nefor_provider_toolkit::sse::SseBuffer;
 use reqwest::header::{ACCEPT, ACCEPT_ENCODING, CONTENT_TYPE, RETRY_AFTER};
 use tokio_util::sync::CancellationToken;
 

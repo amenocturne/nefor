@@ -8,7 +8,7 @@ pub(crate) enum LlmError {
     #[error("provider task failed: {0}")]
     Task(String),
     #[error(transparent)]
-    ProviderHttp(#[from] nefor_provider_http::ProviderHttpError),
+    ProviderHttp(#[from] nefor_provider_toolkit::http::ProviderHttpError),
 
     #[error("HTTP client build failed: {0}")]
     Http(#[from] reqwest::Error),

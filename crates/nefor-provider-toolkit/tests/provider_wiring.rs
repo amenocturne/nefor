@@ -29,9 +29,14 @@ fn every_provider_client_is_built_through_shared_trust() {
     );
     assert!(
         combined
-            .matches("nefor_provider_http::client_builder()")
+            .matches("nefor_provider_toolkit::http::client_builder()")
             .count()
             >= 3
     );
-    assert!(combined.matches("nefor_provider_http::client()?").count() >= 2);
+    assert!(
+        combined
+            .matches("nefor_provider_toolkit::http::client()?")
+            .count()
+            >= 2
+    );
 }

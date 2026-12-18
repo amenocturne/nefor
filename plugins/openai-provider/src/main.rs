@@ -66,7 +66,7 @@ async fn main() {
 
 async fn run() -> Result<(), LlmError> {
     let config = Config::from_args();
-    let (client_builder, roots) = nefor_provider_http::client_builder()?;
+    let (client_builder, roots) = nefor_provider_toolkit::http::client_builder()?;
     tracing::info!(
         native_roots = roots.loaded,
         rejected_native_roots = roots.rejected,

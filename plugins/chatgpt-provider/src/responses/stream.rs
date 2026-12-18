@@ -205,7 +205,7 @@ fn truncate_for_log(s: &str) -> String {
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use nefor_sse::SseBuffer;
+    use nefor_provider_toolkit::sse::SseBuffer;
 
     #[test]
     fn buffer_yields_two_complete_frames_keeps_partial() {

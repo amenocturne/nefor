@@ -1,13 +1,14 @@
 [package]
-name = "nefor-provider-http"
+name = "nefor-provider-toolkit"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Shared HTTPS client construction for Nefor provider plugins"
+description = "What the provider plugins share: HTTPS client construction and Server-Sent Events decoding"
 
 [dependencies]
+bytes = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
 rustls-native-certs = "0.8"
 rustls-pki-types = "1"

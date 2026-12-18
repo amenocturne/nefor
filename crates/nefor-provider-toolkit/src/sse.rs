@@ -1,6 +1,6 @@
 //! Server-Sent Events frame decoding.
 //!
-//! This crate deliberately stops at the SSE boundary: it turns raw bytes
+//! This module deliberately stops at the SSE boundary: it turns raw bytes
 //! into complete frames with joined `data:` payloads and optional SSE
 //! metadata. Provider-specific JSON parsing stays in provider crates.
 

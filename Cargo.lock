@@ -249,8 +249,7 @@ dependencies = [
  "dirs",
  "futures",
  "mag",
- "nefor-provider-http",
- "nefor-sse",
+ "nefor-provider-toolkit",
  "rand 0.8.6",
  "reqwest",
  "serde",
@@ -1535,9 +1534,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "nefor-provider-http"
+name = "nefor-provider-toolkit"
 version = "0.4.0"
 dependencies = [
+ "bytes",
  "rcgen",
  "reqwest",
  "rustls-native-certs",
@@ -1546,14 +1546,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
-]
-
-[[package]]
-name = "nefor-sse"
-version = "0.4.0"
-dependencies = [
- "bytes",
- "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1714,8 +1706,7 @@ dependencies = [
  "httpdate",
  "mag",
  "mlua",
- "nefor-provider-http",
- "nefor-sse",
+ "nefor-provider-toolkit",
  "reqwest",
  "serde",
  "serde_json",

@@ -13,7 +13,7 @@ use futures::stream::StreamExt;
 use rand::Rng;
 
 pub use headers::{build_headers, default_user_agent};
-pub use nefor_sse::SseBuffer;
+pub use nefor_provider_toolkit::sse::SseBuffer;
 pub use request::{
     MessageContent, Reasoning, ReasoningEffort, ReasoningSummary, ReasoningSummaryPart,
     ResponseItem, ResponsesApiRequest, TextControls, Verbosity, WebSearchAction,
@@ -200,7 +200,7 @@ impl ResponsesClient {
         installation_id: String,
         originator: String,
     ) -> Result<Self, ChatgptError> {
-        let (builder, roots) = nefor_provider_http::client_builder()?;
+        let (builder, roots) = nefor_provider_toolkit::http::client_builder()?;
         tracing::info!(
             native_roots = roots.loaded,
             rejected_native_roots = roots.rejected,

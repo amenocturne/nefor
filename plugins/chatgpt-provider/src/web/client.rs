@@ -16,7 +16,7 @@ const MAX_ERROR_BODY_CHARS: usize = 4_096;
 #[derive(Debug, thiserror::Error)]
 pub enum WebError {
     #[error(transparent)]
-    ProviderHttp(#[from] nefor_provider_http::ProviderHttpError),
+    ProviderHttp(#[from] nefor_provider_toolkit::http::ProviderHttpError),
     #[error("could not build web request headers: {0}")]
     Headers(#[source] ChatgptError),
     #[error("web request is missing a stable session identity")]
@@ -56,7 +56,7 @@ impl WebClient {
         installation_id: String,
         originator: String,
     ) -> Result<Self, WebError> {
-        let (builder, roots) = nefor_provider_http::client_builder()?;
+        let (builder, roots) = nefor_provider_toolkit::http::client_builder()?;
         tracing::info!(
             native_roots = roots.loaded,
             rejected_native_roots = roots.rejected,

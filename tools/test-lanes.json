@@ -12,7 +12,7 @@
       "nefor",
       "nefor-cargo-test-harness",
       "nefor-lua-executor",
-      "nefor-provider-http",
+      "nefor-provider-toolkit",
       "nefor-test-watchdog",
       "openai-provider"
     ],
