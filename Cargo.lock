@@ -1523,17 +1523,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nefor-plugin-sdk"
-version = "0.4.0"
-dependencies = [
- "nefor-protocol",
- "serde_json",
- "thiserror 2.0.18",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "nefor-protocol"
 version = "0.4.0"
 dependencies = [
@@ -1598,7 +1587,6 @@ dependencies = [
  "clap",
  "libc",
  "mlua",
- "nefor-plugin-sdk",
  "nefor-tui",
  "serde",
  "serde_json",

@@ -1,11 +1,8 @@
 //! One config connection. Display and input frames stay opaque to the wrapper.
 use crate::{Handoff, Session};
 use anyhow::{ensure, Result};
-use nefor_plugin_sdk::MAX_FRAME_BYTES;
 use std::{future::Future, io};
-use tokio::io::{
-    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
-};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 const ACK: &[u8] = b"{\"accepted\":true}\n";
 const QUIT: &[u8] = b"{\"frontend_quit\":true}\n";
@@ -66,10 +63,7 @@ async fn read_or_peek(
             },
         );
     }
-    incoming
-        .take((MAX_FRAME_BYTES - line.len()) as u64)
-        .read_until(b'\n', line)
-        .await?;
+    incoming.read_until(b'\n', line).await?;
     Ok(if line.is_empty() {
         Read::Eof
     } else {
@@ -220,6 +214,7 @@ where
 mod tests {
     use super::*;
     use anyhow::Context;
+    use tokio::io::AsyncReadExt;
 
     #[tokio::test]
     async fn clean_terminal_eof_requests_quit_after_the_final_input() -> Result<()> {

@@ -131,12 +131,9 @@ Use [`lua/libs/compositors/provider.lua`](../lua/libs/compositors/provider.lua) 
 
 ## Rust helpers
 
-Rust authors can use:
+Rust authors can use `nefor-protocol` for canonical envelope/body codecs.
 
-- `nefor-plugin-sdk` for handshake and event I/O;
-- `nefor-protocol` for canonical envelope/body codecs.
-
-They are optional. Any language capable of reliable stdin/stdout JSON Lines can participate. The Rust authored-line parser is stricter than Lua compatibility behavior, which helps new plugins avoid accidentally supplying transport-owned fields.
+It is optional. Any language capable of reliable stdin/stdout JSON Lines can participate. The Rust authored-line parser is stricter than Lua compatibility behavior, which helps new plugins avoid accidentally supplying transport-owned fields.
 
 ## Operational wrappers
 

@@ -95,7 +95,7 @@ Higher-level naming and request/response conventions belong to the [plugin autho
 
 ## Rust helpers
 
-Rust plugins may use `nefor-plugin-sdk` for handshake/event I/O and `nefor-protocol` for canonical codecs. They are conveniences, not requirements; any language that reliably reads and writes JSON Lines can implement a plugin.
+Rust plugins may use `nefor-protocol` for canonical codecs. It is a convenience, not a requirement; any language that reliably reads and writes JSON Lines can implement a plugin.
 
 ## Evidence
 
@@ -103,6 +103,6 @@ Rust plugins may use `nefor-plugin-sdk` for handshake/event I/O and `nefor-proto
 - Lua framework: [`lua/core/ncp.lua`](../../lua/core/ncp.lua)
 - behavior tests: `tests/lua/core/ncp_test.lua`
 - engine transport: `engine/src/bus/`
-- Rust codecs: `crates/nefor-protocol/` and `crates/nefor-plugin-sdk/`
+- Rust codecs: `crates/nefor-protocol/`
 
 For authoring and operational patterns, continue with [Plugin authoring](../plugin-authoring.md).
