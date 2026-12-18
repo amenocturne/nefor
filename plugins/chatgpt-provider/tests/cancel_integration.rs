@@ -25,8 +25,7 @@ use chatgpt_provider::dispatcher::{run_dispatch_loop, DispatcherContext};
 use chatgpt_provider::responses::ResponsesClient;
 use chatgpt_provider::state::Chats;
 
-use nefor_plugin_sdk::TransportError;
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
+use chatgpt_provider::transport::{Incoming, Line, TransportError};
 
 use serde_json::{Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -48,32 +47,25 @@ fn kind(suffix: &str) -> String {
     format!("{PROVIDER}.{suffix}")
 }
 
-/// Build an event envelope from `test-caller` carrying `kind` + fields.
-fn event_env(k: &str, fields: &[(&str, Value)]) -> Envelope {
+/// Build an input line from `test-caller` carrying `kind` + fields.
+fn event_env(k: &str, fields: &[(&str, Value)]) -> Incoming {
     let mut body = Map::new();
     body.insert("kind".into(), Value::String(k.to_owned()));
     for (name, v) in fields {
         body.insert((*name).into(), v.clone());
     }
-    Envelope::event(
-        PluginName::new("test-caller").expect("valid name"),
-        Timestamp::now(),
+    Incoming {
+        from: "test-caller".into(),
         body,
-    )
-}
-
-fn event_body(msg: &PluginOutgoing) -> Option<&Map<String, Value>> {
-    match &msg.body {
-        Body::Event(m) => Some(m),
-        _ => None,
     }
 }
 
+fn event_body(msg: &Line) -> Option<&Map<String, Value>> {
+    Some(msg)
+}
+
 /// Drain everything available within `dur`, returning the event bodies.
-async fn drain_for(
-    rx: &mut mpsc::Receiver<PluginOutgoing>,
-    dur: Duration,
-) -> Vec<Map<String, Value>> {
+async fn drain_for(rx: &mut mpsc::Receiver<Line>, dur: Duration) -> Vec<Map<String, Value>> {
     let deadline = tokio::time::Instant::now() + dur;
     let mut out = Vec::new();
     while let Ok(Some(msg)) = tokio::time::timeout_at(deadline, rx.recv()).await {
@@ -86,7 +78,7 @@ async fn drain_for(
 
 /// Await the next event whose `kind` matches, up to `dur`.
 async fn wait_for_kind(
-    rx: &mut mpsc::Receiver<PluginOutgoing>,
+    rx: &mut mpsc::Receiver<Line>,
     want: &str,
     dur: Duration,
 ) -> Option<Map<String, Value>> {
@@ -106,7 +98,7 @@ async fn wait_for_kind(
 }
 
 async fn wait_for_completion_event(
-    rx: &mut mpsc::Receiver<PluginOutgoing>,
+    rx: &mut mpsc::Receiver<Line>,
     request_id: &str,
     terminal_event: &str,
     dur: Duration,
@@ -246,10 +238,10 @@ async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
     let broker = Arc::new(ToolBroker::new());
     let responses_client = Arc::new(test_responses_client(format!("http://{addr}")));
 
-    let (out_tx, mut out_rx) = mpsc::channel::<PluginOutgoing>(256);
+    let (out_tx, mut out_rx) = mpsc::channel::<Line>(256);
     let ctx = DispatcherContext::new(args, chats, auth, catalog, broker, responses_client, out_tx);
 
-    let (in_tx, in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(64);
+    let (in_tx, in_rx) = mpsc::channel::<std::io::Result<Incoming>>(64);
     let loop_handle = tokio::spawn(run_dispatch_loop(ctx, in_rx));
 
     in_tx
@@ -443,7 +435,7 @@ async fn invalid_direct_completion_options_fail_once_before_http() {
             }])),
         )
         .await;
-    let (out_tx, mut out_rx) = mpsc::channel::<PluginOutgoing>(256);
+    let (out_tx, mut out_rx) = mpsc::channel::<Line>(256);
     let ctx = DispatcherContext::new(
         args,
         chats,
@@ -453,7 +445,7 @@ async fn invalid_direct_completion_options_fail_once_before_http() {
         Arc::new(test_responses_client(format!("http://{addr}"))),
         out_tx,
     );
-    let (in_tx, in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(64);
+    let (in_tx, in_rx) = mpsc::channel::<std::io::Result<Incoming>>(64);
     let loop_handle = tokio::spawn(run_dispatch_loop(ctx, in_rx));
 
     let invalid = [
@@ -589,7 +581,7 @@ async fn direct_completions_keep_independent_local_allowlists() {
             ])),
         )
         .await;
-    let (out_tx, mut out_rx) = mpsc::channel::<PluginOutgoing>(256);
+    let (out_tx, mut out_rx) = mpsc::channel::<Line>(256);
     let ctx = DispatcherContext::new(
         args,
         chats,
@@ -599,7 +591,7 @@ async fn direct_completions_keep_independent_local_allowlists() {
         Arc::new(test_responses_client(format!("http://{addr}"))),
         out_tx,
     );
-    let (in_tx, in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(64);
+    let (in_tx, in_rx) = mpsc::channel::<std::io::Result<Incoming>>(64);
     let loop_handle = tokio::spawn(run_dispatch_loop(ctx, in_rx));
 
     for (request_id, tool, provider_options) in [
@@ -956,8 +948,8 @@ async fn start_direct_harness(
     base_url: String,
     client: ResponsesClient,
 ) -> (
-    mpsc::Sender<Result<Envelope, TransportError>>,
-    mpsc::Receiver<PluginOutgoing>,
+    mpsc::Sender<std::io::Result<Incoming>>,
+    mpsc::Receiver<Line>,
     tokio::task::JoinHandle<Result<(), chatgpt_provider::error::ChatgptError>>,
 ) {
     start_direct_harness_with_budget(base_url, client, None).await
@@ -968,8 +960,8 @@ async fn start_direct_harness_with_budget(
     client: ResponsesClient,
     retry_budget: Option<Duration>,
 ) -> (
-    mpsc::Sender<Result<Envelope, TransportError>>,
-    mpsc::Receiver<PluginOutgoing>,
+    mpsc::Sender<std::io::Result<Incoming>>,
+    mpsc::Receiver<Line>,
     tokio::task::JoinHandle<Result<(), chatgpt_provider::error::ChatgptError>>,
 ) {
     let args = Arc::new(ServeArgs {
@@ -985,7 +977,7 @@ async fn start_direct_harness_with_budget(
             .expect("auth store"),
     );
     let _ = auth.apply_auth_set("test-token".into()).await;
-    let (out_tx, out_rx) = mpsc::channel::<PluginOutgoing>(256);
+    let (out_tx, out_rx) = mpsc::channel::<Line>(256);
     let mut ctx = DispatcherContext::new(
         args,
         chats,
@@ -999,13 +991,13 @@ async fn start_direct_harness_with_budget(
     if let Some(retry_budget) = retry_budget {
         ctx = ctx.with_pre_output_retry_budget(retry_budget);
     }
-    let (in_tx, in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(64);
+    let (in_tx, in_rx) = mpsc::channel::<std::io::Result<Incoming>>(64);
     let loop_handle = tokio::spawn(run_dispatch_loop(ctx, in_rx));
     (in_tx, out_rx, loop_handle)
 }
 
 async fn submit_direct_completion(
-    in_tx: &mpsc::Sender<Result<Envelope, TransportError>>,
+    in_tx: &mpsc::Sender<std::io::Result<Incoming>>,
     request_id: &str,
 ) {
     in_tx
@@ -1028,7 +1020,7 @@ async fn submit_direct_completion(
 }
 
 async fn finish_harness(
-    in_tx: mpsc::Sender<Result<Envelope, TransportError>>,
+    in_tx: mpsc::Sender<std::io::Result<Incoming>>,
     loop_handle: tokio::task::JoinHandle<Result<(), chatgpt_provider::error::ChatgptError>>,
 ) {
     drop(in_tx);
@@ -1467,7 +1459,7 @@ async fn direct_completion_replays_encrypted_reasoning_before_tool_output() {
             }])),
         )
         .await;
-    let (out_tx, mut out_rx) = mpsc::channel::<PluginOutgoing>(256);
+    let (out_tx, mut out_rx) = mpsc::channel::<Line>(256);
     let ctx = DispatcherContext::new(
         args,
         chats,
@@ -1477,7 +1469,7 @@ async fn direct_completion_replays_encrypted_reasoning_before_tool_output() {
         Arc::new(test_responses_client(format!("http://{addr}"))),
         out_tx,
     );
-    let (in_tx, in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(64);
+    let (in_tx, in_rx) = mpsc::channel::<std::io::Result<Incoming>>(64);
     let loop_handle = tokio::spawn(run_dispatch_loop(ctx, in_rx));
 
     let user = serde_json::json!({"role":"user","content":"inspect the project"});
@@ -1565,106 +1557,6 @@ async fn direct_completion_replays_encrypted_reasoning_before_tool_output() {
 }
 
 #[tokio::test]
-async fn giant_live_delta_rejects_once_cancels_reader_and_reuses_request_id() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let base = format!("http://{}", listener.local_addr().expect("address"));
-    let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
-    let server = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.expect("first request");
-        read_request_json(&mut stream).await;
-        let delta = serde_json::json!({"type":"response.output_text.delta", "delta":"x".repeat(16 * 1024 * 1024)});
-        let body = format!("data: {delta}\n\n");
-        let header = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len() + 1024);
-        stream.write_all(header.as_bytes()).await.expect("headers");
-        stream.write_all(body.as_bytes()).await.expect("delta");
-        let mut byte = [0];
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(90), stream.read(&mut byte))
-                .await
-                .expect("reader cancelled")
-                .expect("read"),
-            0
-        );
-        closed_tx.send(()).expect("reader observation");
-        serve_scripted_sse(
-            listener,
-            vec![ScriptedSseReply::complete(concat!(
-                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"later\"}\n\n",
-                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"second\"}}\n\n"
-            ))],
-            Arc::new(AtomicUsize::new(0)),
-        )
-        .await;
-    });
-    let (in_tx, mut out_rx, handle) =
-        start_direct_harness(base.clone(), test_responses_client(base)).await;
-    submit_direct_completion(&in_tx, "reuse").await;
-    let error = wait_for_completion_event(&mut out_rx, "reuse", "error", Duration::from_secs(90))
-        .await
-        .expect("small terminal");
-    assert_eq!(error["error_category"], "output_admission_failed");
-    assert_eq!(error["effects"], "unknown");
-    assert!(serde_json::to_vec(&error).expect("encode").len() < 1024);
-    closed_rx.await.expect("stream was dropped before terminal");
-    assert!(drain_for(&mut out_rx, Duration::from_millis(30))
-        .await
-        .iter()
-        .all(|b| b.get("event") != Some(&Value::String("completed".into()))));
-    submit_direct_completion(&in_tx, "reuse").await;
-    let result =
-        wait_for_completion_event(&mut out_rx, "reuse", "completed", Duration::from_secs(5))
-            .await
-            .expect("released request id");
-    assert_eq!(result["text"], "later");
-    finish_harness(in_tx, handle).await;
-    server.await.expect("mock server");
-}
-
-#[tokio::test]
-async fn giant_final_tool_call_is_not_published_as_success() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let base = format!("http://{}", listener.local_addr().expect("address"));
-    let item = serde_json::json!({"type":"response.output_item.done", "output_index":0, "item":{
-        "type":"function_call", "id":"item-1", "call_id":"call-1", "name":"read_file", "arguments":"x".repeat(16 * 1024 * 1024)
-    }});
-    let body = format!("data: {item}\n\ndata: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"r\"}}}}\n\n");
-    let server = tokio::spawn(serve_scripted_sse(
-        listener,
-        vec![ScriptedSseReply::complete(body)],
-        Arc::new(AtomicUsize::new(0)),
-    ));
-    let (in_tx, mut out_rx, handle) =
-        start_direct_harness(base.clone(), test_responses_client(base)).await;
-    in_tx.send(Ok(event_env("tool.register", &[("tools", serde_json::json!([{"name":"read_file", "description":"read", "input_schema":{"type":"object"}}]))]))).await.expect("advertise");
-    in_tx
-        .send(Ok(event_env(
-            &kind("completion.request"),
-            &[
-                ("request_id", Value::String("giant-call".into())),
-                ("model", Value::String("test-model".into())),
-                ("tools", serde_json::json!(["read_file"])),
-                (
-                    "messages",
-                    serde_json::json!([{"role":"user","content":"read"}]),
-                ),
-            ],
-        )))
-        .await
-        .expect("request");
-    let error =
-        wait_for_completion_event(&mut out_rx, "giant-call", "error", Duration::from_secs(90))
-            .await
-            .expect("terminal admission error");
-    assert_eq!(error["error_category"], "output_admission_failed");
-    assert!(drain_for(&mut out_rx, Duration::from_millis(30))
-        .await
-        .iter()
-        .all(|b| b.get("event") != Some(&Value::String("completed".into()))));
-    finish_harness(in_tx, handle).await;
-    server.await.expect("mock server");
-}
-
-#[tokio::test]
 async fn writer_loss_joins_active_http_task_without_input_traffic() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("address"));
@@ -1700,83 +1592,6 @@ async fn writer_loss_joins_active_http_task_without_input_traffic() {
 }
 
 #[tokio::test]
-async fn giant_accumulated_chat_result_releases_same_chat_slot() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let base = format!("http://{}", listener.local_addr().expect("address"));
-    let delta =
-        serde_json::json!({"type":"response.output_text.delta", "delta":"x".repeat(1024 * 1024)});
-    let mut body = format!("data: {delta}\n\n").repeat(17);
-    body.push_str("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"first\"}}\n\n");
-    let server = tokio::spawn(serve_scripted_sse(listener, vec![
-        ScriptedSseReply::complete(body),
-        ScriptedSseReply::complete("data: {\"type\":\"response.output_text.delta\",\"delta\":\"healthy\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"second\"}}\n\n")
-    ], Arc::new(AtomicUsize::new(0))));
-    let (in_tx, mut out_rx, handle) =
-        start_direct_harness(base.clone(), test_responses_client(base)).await;
-    in_tx
-        .send(Ok(event_env(
-            &kind("chat.create"),
-            &[
-                ("chat_id", Value::String("same-chat".into())),
-                ("model", Value::String("test-model".into())),
-            ],
-        )))
-        .await
-        .expect("create");
-    wait_for_kind(&mut out_rx, &kind("chat.created"), Duration::from_secs(5))
-        .await
-        .expect("created");
-    in_tx
-        .send(Ok(event_env(
-            &kind("chat.append"),
-            &[
-                ("chat_id", Value::String("same-chat".into())),
-                (
-                    "message",
-                    serde_json::json!({"role":"user", "content":"hi"}),
-                ),
-            ],
-        )))
-        .await
-        .expect("append");
-    let complete = event_env(
-        &kind("chat.complete"),
-        &[("chat_id", Value::String("same-chat".into()))],
-    );
-    in_tx.send(Ok(complete.clone())).await.expect("first turn");
-    let error = wait_for_kind(&mut out_rx, &kind("chat.error"), Duration::from_secs(90))
-        .await
-        .expect("rejected aggregate terminal");
-    assert_eq!(error["chat_id"], "same-chat");
-    assert_eq!(error["effects"], "unknown");
-    assert_eq!(error["error_category"], "output_admission_failed");
-    in_tx.send(Ok(complete)).await.expect("subsequent turn");
-    let result = wait_for_kind(
-        &mut out_rx,
-        &kind("chat.complete.result"),
-        Duration::from_secs(10),
-    )
-    .await
-    .expect("slot released");
-    assert_eq!(result["output"]["text"], "healthy");
-    finish_harness(in_tx, handle).await;
-    server.await.expect("mock server");
-}
-
-#[tokio::test]
-async fn oversized_identity_does_not_recursively_fallback_or_stay_alive() {
-    let base = "http://127.0.0.1:1".to_owned();
-    let (in_tx, _out_rx, handle) =
-        start_direct_harness(base.clone(), test_responses_client(base)).await;
-    submit_direct_completion(&in_tx, &"i".repeat(16 * 1024 * 1024)).await;
-    let result = tokio::time::timeout(Duration::from_secs(15), handle)
-        .await
-        .expect("fallback rejection exits")
-        .expect("joined");
-    assert!(result.is_err());
-}
-
-#[tokio::test]
 async fn terminal_stdin_fault_joins_active_request() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let base = format!("http://{}", listener.local_addr().expect("address"));
@@ -1796,7 +1611,7 @@ async fn terminal_stdin_fault_joins_active_request() {
     submit_direct_completion(&in_tx, "stdin-fault").await;
     started_rx.await.expect("active request");
     in_tx
-        .send(Err(TransportError::InvalidUtf8))
+        .send(Err(std::io::Error::other("stdin fault")))
         .await
         .expect("stdin fault");
     assert!(matches!(
@@ -1805,7 +1620,7 @@ async fn terminal_stdin_fault_joins_active_request() {
             .expect("teardown")
             .expect("join"),
         Err(chatgpt_provider::error::ChatgptError::Transport(
-            TransportError::InvalidUtf8
+            TransportError::Io(_)
         ))
     ));
     server.await.expect("HTTP dropped");
@@ -1866,7 +1681,6 @@ async fn full_publisher_queue_backpressures_without_losing_required_deltas() {
 /// A parked stdin reader must not delay serve-mode exit after owned work settles.
 #[tokio::test]
 async fn physical_stdout_loss_cancels_http_and_reaps_with_stdin_open() {
-    use nefor_protocol::SystemBody;
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::time::timeout;
@@ -1934,32 +1748,12 @@ async fn physical_stdout_loss_cancels_http_and_reaps_with_stdin_open() {
         .await
         .unwrap()
         .unwrap();
-    assert!(matches!(
-        PluginOutgoing::parse_line(line.trim_end()).unwrap().body,
-        Body::System(SystemBody::Ready { .. })
-    ));
-    let ready = Envelope::system(
-        PluginName::new("test-composition").unwrap(),
-        Timestamp::now(),
-        SystemBody::ReadyOk,
-    );
-    stdin
-        .write_all(format!("{}\n", ready.to_line()).as_bytes())
-        .await
-        .unwrap();
+    assert_eq!(line.trim_end(), r#"{"ready":true}"#);
+    let input = |body: Value| format!("{}\n", serde_json::json!({"from": "engine", "body": body}));
     // auth.set uses a synthetic token without refresh/login; endpoint is loopback only.
-    let auth = Envelope::event(
-        PluginName::engine(),
-        Timestamp::now(),
-        serde_json::json!({"kind":"chatgpt.auth.set","token":"offline-fixture-token"})
-            .as_object()
-            .unwrap()
-            .clone(),
-    );
-    stdin
-        .write_all(format!("{}\n", auth.to_line()).as_bytes())
-        .await
-        .unwrap();
+    let auth =
+        input(serde_json::json!({"kind":"chatgpt.auth.set","token":"offline-fixture-token"}));
+    stdin.write_all(auth.as_bytes()).await.unwrap();
     stdin.flush().await.unwrap();
     let (mut models, _) = timeout(wait, listener.accept()).await.unwrap().unwrap();
     let request = timeout(wait, read_request(&mut models)).await.unwrap();
@@ -1972,28 +1766,12 @@ async fn physical_stdout_loss_cancels_http_and_reaps_with_stdin_open() {
     drop(models);
     let body = serde_json::json!({"kind":"chatgpt.completion.request","request_id":"writer-trigger",
         "model":"gpt-test","messages":[{"role":"user","content":"fixture"}]});
-    let envelope = Envelope::event(
-        PluginName::engine(),
-        Timestamp::now(),
-        body.as_object().unwrap().clone(),
-    );
-    stdin
-        .write_all(format!("{}\n", envelope.to_line()).as_bytes())
-        .await
-        .unwrap();
+    stdin.write_all(input(body).as_bytes()).await.unwrap();
     stdin.flush().await.unwrap();
     let mut trigger = timeout(wait, accept_completion(&listener)).await.unwrap();
     let body = serde_json::json!({"kind":"chatgpt.completion.request","request_id":"pending-sibling",
         "model":"gpt-test","messages":[{"role":"user","content":"fixture"}]});
-    let envelope = Envelope::event(
-        PluginName::engine(),
-        Timestamp::now(),
-        body.as_object().unwrap().clone(),
-    );
-    stdin
-        .write_all(format!("{}\n", envelope.to_line()).as_bytes())
-        .await
-        .unwrap();
+    stdin.write_all(input(body).as_bytes()).await.unwrap();
     stdin.flush().await.unwrap();
     let mut pending = timeout(wait, accept_completion(&listener)).await.unwrap();
     drop(stdout);

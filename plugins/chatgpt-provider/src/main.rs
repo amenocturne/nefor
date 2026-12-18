@@ -6,14 +6,13 @@
 //!   bootstrap; persists tokens to disk so subsequent `serve` runs
 //!   start in Connected state.
 //! - `chatgpt-provider [serve] [--name …] [--model …] [--base-url …]` —
-//!   NCP runtime over stdio. The default subcommand: engines spawn the
+//!   JSON lines over stdio. The default subcommand: engines spawn the
 //!   binary without args and the runtime takes over.
 
 use std::sync::Arc;
 
 use anyhow::Context;
 use clap::Parser;
-use nefor_protocol::Envelope;
 use tokio::sync::mpsc;
 
 use chatgpt_provider::auth::oauth::run_login;
@@ -23,11 +22,11 @@ use chatgpt_provider::broker::ToolBroker;
 use chatgpt_provider::catalog::ToolCatalog;
 use chatgpt_provider::config::{Cli, Command, ServeArgs};
 use chatgpt_provider::dispatcher::{
-    emit_goodbye, emit_startup_events, run_dispatch_loop, send_ready, DispatcherContext,
+    emit_goodbye, emit_startup_events, run_dispatch_loop, send_event, DispatcherContext,
 };
 use chatgpt_provider::error::ChatgptError;
 use chatgpt_provider::installation::{default_installation_path, read_or_generate};
-use nefor_plugin_sdk::{await_ready_ok, spawn_stdin_reader, spawn_stdout_writer, TransportError};
+use chatgpt_provider::transport::{ready_line, spawn_stdin_reader, spawn_stdout_writer, Incoming};
 
 const CHANNEL_CAP: usize = 256;
 use chatgpt_provider::responses::{ResponsesClient, DEFAULT_ORIGINATOR};
@@ -78,11 +77,10 @@ async fn run_serve(args: ServeArgs) -> Result<(), ChatgptError> {
     let args = Arc::new(args);
 
     let (out_tx, writer_handle) = spawn_stdout_writer(CHANNEL_CAP);
-    let (in_tx, mut in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(CHANNEL_CAP);
+    let (in_tx, in_rx) = mpsc::channel::<std::io::Result<Incoming>>(CHANNEL_CAP);
     let reader_handle = spawn_stdin_reader(in_tx);
 
-    send_ready(&out_tx).await?;
-    await_ready_ok(&mut in_rx).await?;
+    send_event(&out_tx, ready_line()).await?;
     tracing::info!(
         provider = %args.provider_name,
         base_url = %args.base_url,

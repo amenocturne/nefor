@@ -82,7 +82,7 @@ spec.from_plugin = function(envs)
     end
   end
 end
-actor.spawn(spec)
+actor.spawn(require("libs.compositors.provider").json_lines(spec))
 
 local started = false
 local function generate(id)

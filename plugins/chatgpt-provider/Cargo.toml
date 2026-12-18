@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "NCP v0.1 plugin that talks to OpenAI's Responses API using ChatGPT-subscription OAuth credentials. Phase 2: standalone OAuth PKCE login that persists tokens for downstream phases."
+description = "JSON-lines plugin that talks to OpenAI's Responses API using ChatGPT-subscription OAuth credentials."
 
 [lib]
 name = "chatgpt_provider"
@@ -17,8 +17,6 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
-nefor-protocol = { path = "../../crates/nefor-protocol" }
-nefor-plugin-sdk = { path = "../../crates/nefor-plugin-sdk" }
 nefor-sse = { path = "../../crates/nefor-sse" }
 nefor-provider-http = { path = "../../crates/nefor-provider-http" }
 tokio = { workspace = true }

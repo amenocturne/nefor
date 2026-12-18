@@ -2,7 +2,7 @@
 //! and real provider dispatchers.
 //!
 //! These tests deliberately route messages between separate plugin processes: MAG over its JSON
-//! lines, the provider plugins over NCP. The MAG
+//! lines, the provider plugins over theirs. The MAG
 //! runtime owns canonical draft validation and typed completion, while its public provider request
 //! stays thin. The harness runs the shipped canonical manager and provider compositor in Lua,
 //! services append acknowledgments and preparation/context reads, and delivers the compositor's
@@ -242,26 +242,10 @@ async fn expect_ready(reader: &mut BufReader<ChildStdout>) {
     assert_eq!(ready, json!({"ready": true}));
 }
 
-/// openai-provider's first line is `{"ready":true}`; chatgpt-provider still
-/// speaks NCP, so its `ready` is answered with `ready_ok`.
-async fn provider_handshake(
-    kind: ProviderKind,
-    reader: &mut BufReader<ChildStdout>,
-    stdin: &mut ChildStdin,
-) {
-    let ready = read_line(reader, "provider ready").await;
-    match kind {
-        ProviderKind::OpenAi => {
-            assert_eq!(
-                serde_json::from_str::<Value>(&ready).unwrap(),
-                json!({"ready": true})
-            );
-        }
-        ProviderKind::ChatGpt => {
-            assert!(support::wire::is_ncp_ready(&ready), "{ready}");
-            write_line(stdin, &support::wire::ncp_ready_ok()).await;
-        }
-    }
+/// A provider's first line is `{"ready":true}`; nothing is sent back.
+async fn expect_provider_ready(reader: &mut BufReader<ChildStdout>) {
+    let ready: Value = serde_json::from_str(&read_line(reader, "provider ready").await).unwrap();
+    assert_eq!(ready, json!({"ready": true}));
 }
 
 async fn write_line(stdin: &mut ChildStdin, line: &str) {
@@ -270,23 +254,9 @@ async fn write_line(stdin: &mut ChildStdin, line: &str) {
     stdin.flush().await.expect("flush line");
 }
 
-/// Send one message to MAG.
+/// Send one message to a plugin.
 async fn send_event(stdin: &mut ChildStdin, from: &str, body: Map<String, Value>) {
     write_line(stdin, &support::wire::line(from, body)).await;
-}
-
-/// Send one message to the provider in its own wire.
-async fn send_provider(
-    kind: ProviderKind,
-    stdin: &mut ChildStdin,
-    from: &str,
-    body: Map<String, Value>,
-) {
-    let line = match kind {
-        ProviderKind::OpenAi => support::wire::line(from, body),
-        ProviderKind::ChatGpt => support::wire::ncp_event(from, body),
-    };
-    write_line(stdin, &line).await;
 }
 
 fn object(value: Value) -> Map<String, Value> {
@@ -721,10 +691,9 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
     let mut provider = spawn_provider(kind, &base_url, temp.path()).await;
     let mut provider_in = provider.stdin.take().expect("provider stdin");
     let mut provider_out = BufReader::new(provider.stdout.take().expect("provider stdout"));
-    provider_handshake(kind, &mut provider_out, &mut provider_in).await;
+    expect_provider_ready(&mut provider_out).await;
     if matches!(kind, ProviderKind::ChatGpt) {
-        send_provider(
-            kind,
+        send_event(
             &mut provider_in,
             "engine",
             object(json!({"kind": format!("{}.auth.set", kind.name()), "token": "test-token"})),
@@ -856,13 +825,7 @@ async fn run_case(kind: ProviderKind, answer: AnswerCase) {
             .map(|message| json!({"role": message["role"], "content": message["content"]}))
             .collect();
         assert_eq!(projected, expected_projected);
-        send_provider(
-            kind,
-            &mut provider_in,
-            "conversation-manager",
-            private_request,
-        )
-        .await;
+        send_event(&mut provider_in, "conversation-manager", private_request).await;
 
         let completion_kind = format!("{}.completion.event", kind.name());
         let completed = loop {

@@ -222,7 +222,7 @@ local function stable_scope(invocation)
 end
 
 local function translator(name, options)
-  local t = oa.translator(name, { wire = "ncp" })
+  local t = oa.translator(name)
   local prefix = name .. "."
   local prepare_kind = tool_protocol.addressed(name, tool_protocol.prepare).kind
   local invoke_kind = tool_protocol.addressed(name, tool_protocol.invoke).kind

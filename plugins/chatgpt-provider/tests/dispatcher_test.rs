@@ -1,7 +1,6 @@
 //! Exercise dispatch without contacting a provider.
 
 use std::sync::Arc;
-use tokio::sync::mpsc;
 
 use chatgpt_provider::auth::store::{AccessToken, ChatgptAccountId, RefreshToken, TokenData};
 use chatgpt_provider::auth::{AuthSnapshot, AuthState, AuthStore, LogoutOutcome, TokenSource};
@@ -195,23 +194,6 @@ async fn chat_snapshot_carries_history_for_translator_use() {
     let t = chatgpt_provider::translator::history_to_input(&snap.history, snap.system.as_deref());
     assert_eq!(t.instructions, "system prompt");
     assert_eq!(t.input.len(), 2);
-}
-
-#[tokio::test]
-async fn writer_channel_send_does_not_panic_on_close() {
-    // Smoke test: the dispatcher's mpsc-based output channel must
-    // accept body Maps without surprises. We don't drive the stdio
-    // writer task here (would require real stdout); just confirm the
-    // send pattern works against a manually-constructed channel.
-    use nefor_protocol::PluginOutgoing;
-    use serde_json::{Map, Value};
-    let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
-    let mut body = Map::new();
-    body.insert("kind".into(), Value::String("chatgpt.hello".into()));
-    tx.send(PluginOutgoing::event(body)).await.expect("send");
-    let msg = rx.recv().await.expect("recv");
-    let line = msg.to_line();
-    assert!(line.contains(r#""kind":"chatgpt.hello""#));
 }
 
 #[test]

@@ -12,37 +12,28 @@ use chatgpt_provider::config::ServeArgs;
 use chatgpt_provider::dispatcher::{run_dispatch_loop, DispatcherContext};
 use chatgpt_provider::responses::ResponsesClient;
 use chatgpt_provider::state::Chats;
-use nefor_plugin_sdk::TransportError;
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, Timestamp};
+use chatgpt_provider::transport::{Incoming, Line};
 use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
 
-fn event_env_from(origin: &str, kind: &str, fields: Map<String, Value>) -> Envelope {
+fn event_env_from(origin: &str, kind: &str, fields: Map<String, Value>) -> Incoming {
     let mut body = fields;
     body.insert("kind".into(), Value::String(kind.to_owned()));
-    let origin = if origin == "engine" {
-        PluginName::engine()
-    } else {
-        PluginName::new(origin).expect("plugin name")
-    };
-    Envelope::event(origin, Timestamp::now(), body)
-}
-
-fn event_env(kind: &str, fields: Map<String, Value>) -> Envelope {
-    event_env_from("engine", kind, fields)
-}
-
-fn event_body(message: PluginOutgoing) -> Option<Map<String, Value>> {
-    match message.body {
-        Body::Event(body) => Some(body),
-        Body::System(_) => None,
+    Incoming {
+        from: origin.to_owned(),
+        body,
     }
 }
 
-async fn wait_for_web_result(
-    rx: &mut mpsc::Receiver<PluginOutgoing>,
-    id: &str,
-) -> Map<String, Value> {
+fn event_env(kind: &str, fields: Map<String, Value>) -> Incoming {
+    event_env_from("engine", kind, fields)
+}
+
+fn event_body(message: Line) -> Option<Map<String, Value>> {
+    Some(message)
+}
+
+async fn wait_for_web_result(rx: &mut mpsc::Receiver<Line>, id: &str) -> Map<String, Value> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
         let message = tokio::time::timeout_at(deadline, rx.recv())
@@ -74,7 +65,7 @@ fn invocation() -> Value {
     })
 }
 
-fn web_request(id: &str, name: &str, command: Value) -> Envelope {
+fn web_request(id: &str, name: &str, command: Value) -> Incoming {
     event_env(
         "chatgpt.web.request",
         Map::from_iter([
@@ -92,7 +83,7 @@ fn web_request(id: &str, name: &str, command: Value) -> Envelope {
     )
 }
 
-fn web_cancel(id: &str) -> Envelope {
+fn web_cancel(id: &str) -> Incoming {
     event_env(
         "chatgpt.web.cancel",
         Map::from_iter([
@@ -215,7 +206,7 @@ async fn routed_requests_settle_out_of_order_cancel_once_and_preserve_exact_payl
         responses_client,
         out_tx,
     );
-    let (in_tx, in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(64);
+    let (in_tx, in_rx) = mpsc::channel::<std::io::Result<Incoming>>(64);
     let loop_handle = tokio::spawn(run_dispatch_loop(ctx, in_rx));
 
     in_tx
@@ -235,12 +226,10 @@ async fn routed_requests_settle_out_of_order_cancel_once_and_preserve_exact_payl
         .await
         .expect("image request");
     let mut forged_cancel = web_cancel("gate-slow");
-    forged_cancel.from = PluginName::new("direct-attacker").expect("plugin name");
+    forged_cancel.from = "direct-attacker".into();
     in_tx.send(Ok(forged_cancel)).await.expect("forged cancel");
     let mut mismatched_cancel = web_cancel("gate-slow");
-    let Body::Event(body) = &mut mismatched_cancel.body else {
-        unreachable!("event")
-    };
+    let body = &mut mismatched_cancel.body;
     body.get_mut("invocation")
         .and_then(Value::as_object_mut)
         .expect("invocation")
@@ -385,7 +374,7 @@ async fn validation_errors_return_without_http() {
         responses_client,
         out_tx,
     );
-    let (in_tx, in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(8);
+    let (in_tx, in_rx) = mpsc::channel::<std::io::Result<Incoming>>(8);
     let loop_handle = tokio::spawn(run_dispatch_loop(ctx, in_rx));
     in_tx
         .send(Ok(event_env(
@@ -431,9 +420,7 @@ async fn validation_errors_return_without_http() {
         "web_search",
         json!({"search_query":[{"q":"blocked"}]}),
     );
-    let Body::Event(body) = &mut missing_provenance.body else {
-        unreachable!("event")
-    };
+    let body = &mut missing_provenance.body;
     body.remove("invocation");
     in_tx
         .send(Ok(missing_provenance))
@@ -472,9 +459,7 @@ async fn validation_errors_return_without_http() {
         ),
     ] {
         let mut request = web_request(id, "web_search", json!({"search_query":[{"q":"blocked"}]}));
-        let Body::Event(body) = &mut request.body else {
-            unreachable!("event")
-        };
+        let body = &mut request.body;
         body.get_mut("invocation")
             .and_then(Value::as_object_mut)
             .expect("invocation")
@@ -492,9 +477,7 @@ async fn validation_errors_return_without_http() {
         "web_search",
         json!({"search_query":[{"q":"blocked"}]}),
     );
-    let Body::Event(body) = &mut mismatched_actor.body else {
-        unreachable!("event")
-    };
+    let body = &mut mismatched_actor.body;
     body.insert(
         "invoking_from".into(),
         Value::String("other.run-tool".into()),

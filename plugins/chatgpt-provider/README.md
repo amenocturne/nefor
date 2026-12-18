@@ -1,14 +1,14 @@
 # chatgpt-provider
 
-NCP plugin: talks to OpenAI's Responses API using ChatGPT-subscription
-OAuth credentials. Same multi-instance shape as `openai-provider` (`--name`
+Talks to OpenAI's Responses API using ChatGPT-subscription OAuth
+credentials; a plain JSON-lines program. Same multi-instance shape as `openai-provider` (`--name`
 flag sets the event-kind prefix), but targets the ChatGPT backend
 (`https://chatgpt.com/backend-api/codex`) instead of the standard
 `/v1/chat/completions` path.
 
 Includes a standalone OAuth PKCE login flow (`chatgpt-provider login`) that
 persists tokens to `$XDG_DATA_HOME/nefor/chatgpt-auth.json`. The plugin
-mode (default, no subcommand) runs as an NCP stdio plugin. A running plugin
+mode (default, no subcommand) reads and writes JSON lines on stdio. A running plugin
 refreshes OAuth access tokens five minutes before their JWT expiry, serializes
 concurrent refreshes within its own auth store, and can adopt newer
 same-account credentials written by another process. Separate processes do
@@ -28,6 +28,15 @@ minutes, and on `usage.requested`. Successful Responses headers also refresh
 the same snapshot without another request. The example agent compositor maps these
 native events to `chatgpt/subscription` through conversation-manager's common
 usage interface without changing the provider's polling behavior.
+
+## I/O
+
+The process first writes `{"ready":true}`. After that it reads one line per
+message, `{"from": <sender>, "body": {"kind": ..., ...}}` (other top-level
+fields are ignored; a line of another shape is logged and skipped), and writes
+one line per message it sends: the body alone. Its owning actor in the config
+translates between these lines and the bus. `from` names who registered tools
+in `tool.register`, and private web requests are accepted only from `engine`.
 
 ## Wire contract
 
@@ -150,24 +159,11 @@ catalog models whose `minimal_client_version` gate is newer. Run
 Spawned by the engine over stdio. Use `chatgpt-provider login` first to
 bootstrap OAuth credentials, then spawn normally in `init.lua`.
 
-## Output admission and transport loss
+## Output and transport loss
 
-Every NCP output is admitted through the SDK's checked framing boundary. Its
-success means enqueue admission, not a successful stdout write or consumer
-acceptance. Stream deltas are awaited in the invocation itself; a full output
-queue applies backpressure instead of dropping progress or spawning relay tasks.
-
-A rejected turn output stops the turn and drops its active response reader. A
-direct completion emits one bounded `completion.event` with its actual
-`request_id`, `event="error"`, and `message`; it does **not** report pre-start
-`event="failed"` for accepted work. Chat turns instead emit `chat.error` with
-`chat_id` and `message`. Admission terminals carry
-`error_category="output_admission_failed"` and `effects="unknown"`. The diagnostic
-states that earlier or external effects may have occurred; no work is retried
-because its output was rejected. Routed web output uses the existing
-`web.result` error with the original invocation `id`. Identities are never
-truncated. Failed fallback publication ends the plugin rather than recursively
-attempting another error. Hard cancellation suppresses turn terminals.
+Stream deltas are awaited in the invocation itself; a full output queue
+applies backpressure instead of dropping progress or spawning relay tasks.
+Once stdout is gone, the turn stops and drops its active response reader.
 
 Turn and completion slots are released by their exact generation, including
 when a chat has been deleted and recreated. Required uncorrelated output

@@ -15,4 +15,4 @@ Process-isolated plugins. Each plugin is its own crate with a binary entry point
 
 ## Authoring
 
-A plugin is a plain program; its owning actor in the config connects it to the bus. Inside this repository the convention is one JSON object per line, with `{"ready":true}` as the first line (`lua/libs/json-lines-plugin`). chatgpt-provider and tool-gate still read and write NCP envelopes; see [`../docs/protocol.md`](../docs/protocol.md) for that wire shape and [`../docs/plugin-authoring.md`](../docs/plugin-authoring.md) for guidance.
+A plugin is a plain program; its owning actor in the config connects it to the bus. Inside this repository the convention is one JSON object per line, with `{"ready":true}` as the first line (`lua/libs/json-lines-plugin`). Every plugin here follows it.

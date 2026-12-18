@@ -60,60 +60,25 @@ pub(crate) fn require_prepared_binaries(
     binaries
 }
 
-/// MAG, the tool-gate and openai-provider read `{"from": <sender>, "body":
+/// MAG, the tool-gate and the providers read `{"from": <sender>, "body":
 /// <message>}` lines and write each message body as its own line, after a
-/// first `{"ready":true}` line. chatgpt-provider still speaks NCP: every line
-/// is a `type`-tagged envelope, the first one is a `ready` system message the
-/// reader answers with `ready_ok`, and the lines it reads carry `from` and
-/// `ts` stamps.
+/// first `{"ready":true}` line.
 // Each test target uses a different subset of these.
 #[allow(dead_code)]
 pub(crate) mod wire {
     use serde_json::{json, Map, Value};
-
-    /// A fixed, well-formed stamp: the NCP peers check only its shape.
-    const TS: &str = "2026-01-01T00:00:00.000Z";
 
     /// One input line for a JSON-lines plugin.
     pub(crate) fn line(from: &str, body: Map<String, Value>) -> String {
         json!({"from": from, "body": body}).to_string()
     }
 
-    /// One NCP event line for a provider.
-    pub(crate) fn ncp_event(from: &str, body: Map<String, Value>) -> String {
-        json!({"type": "event", "from": from, "ts": TS, "body": body}).to_string()
-    }
-
-    /// The NCP reply to a peer's `ready` system message.
-    pub(crate) fn ncp_ready_ok() -> String {
-        json!({"type": "system", "from": "test-composition", "ts": TS, "body": {"kind": "ready_ok"}})
-            .to_string()
-    }
-
-    /// Whether `line` is an NCP peer's `ready` system message.
-    pub(crate) fn is_ncp_ready(line: &str) -> bool {
-        let value: Value = serde_json::from_str(line).expect("parse NCP line");
-        value["type"] == "system" && value["body"]["kind"] == "ready"
-    }
-
-    /// The message body of an output line from either side. A JSON line is
-    /// the body itself and carries `kind`; an NCP envelope has `type` and no
-    /// top-level `kind`, and yields its event body, or `None` for a system
-    /// message.
+    /// The message body of an output line, or `None` for the
+    /// `{"ready":true}` line.
     pub(crate) fn message_body(line: &str) -> Option<Map<String, Value>> {
-        let Value::Object(mut line) = serde_json::from_str(line).expect("parse output line") else {
+        let Value::Object(line) = serde_json::from_str(line).expect("parse output line") else {
             panic!("output line is not an object");
         };
-        if line.contains_key("kind") {
-            return Some(line);
-        }
-        match line.get("type").and_then(Value::as_str) {
-            None => Some(line),
-            Some("event") => match line.remove("body") {
-                Some(Value::Object(body)) => Some(body),
-                other => panic!("NCP event without an object body: {other:?}"),
-            },
-            Some(_) => None,
-        }
+        (line.get("ready") != Some(&Value::Bool(true))).then_some(line)
     }
 }

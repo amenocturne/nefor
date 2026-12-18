@@ -107,9 +107,9 @@ pub enum ChatgptError {
     #[error("could not build Authorization header: {0}")]
     InvalidHeader(String),
 
-    /// NCP transport failure (handshake, parse, writer closed).
+    /// Stdio failure: a read error or a closed writer.
     #[error(transparent)]
-    Transport(#[from] nefor_plugin_sdk::TransportError),
+    Transport(#[from] crate::transport::TransportError),
 
     /// Bubbled out of a chats-map operation. The dispatcher catches and
     /// translates these into wire-level error events; surfacing it as a

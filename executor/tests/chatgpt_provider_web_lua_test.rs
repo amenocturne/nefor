@@ -400,13 +400,12 @@ fn private_request_does_not_invent_missing_model_or_scope() {
 }
 
 #[test]
-fn deliveries_to_the_chatgpt_process_are_ncp_envelopes_it_accepts() {
+fn deliveries_to_the_chatgpt_process_are_json_lines_from_the_engine() {
     let lua = lua_with_adapter();
     let lines: Vec<String> = lua
         .load(
             r#"
             local lines = {}
-            nefor.engine.now = function() return "2026-01-01T00:00:00.000Z" end
             nefor.engine.deliver = function(peer, line)
               assert(peer == "chatgpt")
               lines[#lines + 1] = line
@@ -420,9 +419,15 @@ fn deliveries_to_the_chatgpt_process_are_ncp_envelopes_it_accepts() {
         .eval()
         .expect("deliver through the chatgpt translator");
     assert_eq!(lines.len(), 2);
-    for line in &lines {
-        let envelope = nefor_protocol::Envelope::parse_line(line)
-            .unwrap_or_else(|error| panic!("chatgpt-provider rejects {line}: {error}"));
-        assert_eq!(envelope.from.as_str(), "engine");
-    }
+    let bodies: Vec<serde_json::Value> = lines
+        .iter()
+        .map(|line| {
+            let value: serde_json::Value = serde_json::from_str(line).expect("one JSON object");
+            assert_eq!(value["from"], "engine", "{line}");
+            value["body"].clone()
+        })
+        .collect();
+    assert_eq!(bodies[0]["kind"], "chatgpt.models.list_requested");
+    assert_eq!(bodies[1]["kind"], "chatgpt.auth.set");
+    assert_eq!(bodies[1]["token"], "token");
 }

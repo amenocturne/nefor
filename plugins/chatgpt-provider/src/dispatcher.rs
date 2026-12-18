@@ -1,4 +1,4 @@
-//! Route inbound NCP messages without waiting for in-flight provider turns.
+//! Route inbound messages without waiting for in-flight provider turns.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, SystemBody};
 use rand::Rng;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -33,10 +32,9 @@ use crate::state::{
     ServiceTier, ToolCall, ToolCallFunction, TurnToken,
 };
 use crate::translator;
+use crate::transport::{send_line, Incoming, Line, TransportError};
 use crate::web::{SearchRequest, WebClient, WebCommand};
-use nefor_plugin_sdk::{checked_send, TransportError};
 
-pub const PROTOCOL_VERSION: &str = "0.1";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Cap on tool-call iterations per turn. The model can loop forever
@@ -54,9 +52,6 @@ const LOGOUT_REFUSED_ENV_MESSAGE: &str =
     "no login to revoke — credentials come from the environment; restart the plugin without it";
 
 const HTTP_401_MESSAGE: &str = "auth failed (HTTP 401) — re-login via chatgpt-provider login";
-
-const DELIVERY_FAILURE: &str =
-    "provider output admission failed; earlier or external effects may have occurred";
 
 const USAGE_POLL_INTERVAL_SECS: u64 = 5 * 60;
 
@@ -733,23 +728,12 @@ fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
 }
 
 pub async fn send_event(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: Map<String, Value>,
 ) -> Result<(), ChatgptError> {
-    checked_send(out_tx, PluginOutgoing::event(body))
+    send_line(out_tx, body)
         .await
         .map_err(ChatgptError::Transport)
-}
-
-pub async fn send_ready(out_tx: &mpsc::Sender<PluginOutgoing>) -> Result<(), ChatgptError> {
-    checked_send(
-        out_tx,
-        PluginOutgoing::system(SystemBody::Ready {
-            protocol_version: PROTOCOL_VERSION.into(),
-        }),
-    )
-    .await
-    .map_err(ChatgptError::Transport)
 }
 
 /// Convenience used at startup to emit hello/ready/auth.status in order.
@@ -1086,7 +1070,7 @@ pub struct DispatcherContext {
     pub broker: Arc<ToolBroker>,
     pub responses_client: Arc<ResponsesClient>,
     pub web_client: Arc<WebClient>,
-    pub out_tx: mpsc::Sender<PluginOutgoing>,
+    pub out_tx: mpsc::Sender<Line>,
     stream_retry_policy: StreamRetryPolicy,
     recovery_gate: Arc<ProviderRecoveryGate>,
     direct_completions: Arc<DirectCompletions>,
@@ -1142,7 +1126,7 @@ impl DispatcherContext {
         catalog: Arc<ToolCatalog>,
         broker: Arc<ToolBroker>,
         responses_client: Arc<ResponsesClient>,
-        out_tx: mpsc::Sender<PluginOutgoing>,
+        out_tx: mpsc::Sender<Line>,
     ) -> Self {
         let stream_retry_budget = args.stream_retry_timeout_seconds.map(Duration::from_secs);
         let web_client = Arc::new(WebClient::with_http(
@@ -1186,11 +1170,10 @@ impl DispatcherContext {
     }
 }
 
-/// Top-level event loop. Returns on `Body::System(Shutdown)`, stdin
-/// close, or ctrl-c. The caller emits goodbye after we return.
+/// Top-level event loop. Returns on stdin close or ctrl-c. The caller emits goodbye after we return.
 pub async fn run_dispatch_loop(
     ctx: DispatcherContext,
-    mut in_rx: mpsc::Receiver<Result<Envelope, TransportError>>,
+    mut in_rx: mpsc::Receiver<std::io::Result<Incoming>>,
 ) -> Result<(), ChatgptError> {
     let first_usage_poll =
         tokio::time::Instant::now() + std::time::Duration::from_secs(USAGE_POLL_INTERVAL_SECS);
@@ -1212,29 +1195,19 @@ pub async fn run_dispatch_loop(
             }
             maybe = in_rx.recv() => {
                 match maybe {
-                    Some(Ok(env)) => match &env.body {
-                        Body::System(_) => {
-                            tracing::warn!(?env, "unexpected system envelope after handshake");
+                    Some(Ok(Incoming { from, body })) => {
+                        let result = tokio::select! {
+                            biased;
+                            _ = ctx.out_tx.closed() => Err(ChatgptError::Transport(TransportError::WriterClosed)),
+                            _ = ctx.shutdown.cancelled() => Err(ChatgptError::Transport(TransportError::WriterClosed)),
+                            result = dispatch_event(&ctx, &from, &body) => result,
+                        };
+                        if let Err(e) = result {
+                            if matches!(e, ChatgptError::Transport(_)) { return Err(e); }
+                            tracing::error!(error = %e, "dispatch_event errored; continuing");
                         }
-                        Body::Event(map) => {
-                            let result = tokio::select! {
-                                biased;
-                                _ = ctx.out_tx.closed() => Err(ChatgptError::Transport(TransportError::WriterClosed)),
-                                _ = ctx.shutdown.cancelled() => Err(ChatgptError::Transport(TransportError::WriterClosed)),
-                                result = dispatch_event(&ctx, &env.from, map) => result,
-                            };
-                            if let Err(e) = result {
-                                if matches!(e, ChatgptError::Transport(TransportError::FrameTooLarge { .. } | TransportError::InvalidFraming))
-                                    && publish_dispatch_failure(&ctx, map).await? { continue; }
-                                if matches!(e, ChatgptError::Transport(_)) { return Err(e); }
-                                tracing::error!(error = %e, "dispatch_event errored; continuing");
-                            }
-                        }
-                    },
-                    Some(Err(e)) => {
-                        if !matches!(e, TransportError::Parse(_)) { return Err(ChatgptError::Transport(e)); }
-                        tracing::error!(error = %e, "stdin parse error; dropping line");
                     }
+                    Some(Err(e)) => return Err(ChatgptError::Transport(e.into())),
                     None => {
                         tracing::info!("stdin closed; exiting");
                         ctx.chats.interrupt_all().await;
@@ -1275,64 +1248,15 @@ pub async fn run_dispatch_loop(
 }
 
 /// Emit goodbye after the loop returns.
-pub async fn emit_goodbye(args: &ServeArgs, out_tx: &mpsc::Sender<PluginOutgoing>, reason: &str) {
-    if let Err(error) =
-        checked_send(out_tx, PluginOutgoing::event(goodbye_body(args, reason))).await
-    {
+pub async fn emit_goodbye(args: &ServeArgs, out_tx: &mpsc::Sender<Line>, reason: &str) {
+    if let Err(error) = send_line(out_tx, goodbye_body(args, reason)).await {
         tracing::warn!(%error, "goodbye delivery failed");
     }
 }
 
-async fn publish_dispatch_failure(
-    ctx: &DispatcherContext,
-    request: &Map<String, Value>,
-) -> Result<bool, ChatgptError> {
-    let prefix = ctx.args.event_prefix();
-    let suffix = request
-        .get("kind")
-        .and_then(Value::as_str)
-        .and_then(|kind| kind.strip_prefix(&prefix));
-    let body = match suffix {
-        Some("completion.request") => read_request_id(request).map(|id| {
-            completion_event_body(
-                &ctx.args,
-                &id,
-                "error",
-                [("message", Value::String(DELIVERY_FAILURE.into()))],
-            )
-        }),
-        Some("web.request") => request
-            .get("id")
-            .and_then(Value::as_str)
-            .map(|id| web_result_body(&ctx.args, id.trim(), Err(DELIVERY_FAILURE.into()))),
-        Some(
-            "chat.create"
-            | "chat.restore"
-            | "chat.append"
-            | "chat.complete"
-            | "chat.compact"
-            | "chat.compaction.restore"
-            | "chat.delete",
-        ) => {
-            read_chat_id(request).map(|id| chat_error_body(&ctx.args, &id, DELIVERY_FAILURE.into()))
-        }
-        _ => None,
-    };
-    let Some(mut body) = body else {
-        return Ok(false);
-    };
-    body.insert(
-        "error_category".into(),
-        Value::String("output_admission_failed".into()),
-    );
-    body.insert("effects".into(), Value::String("unknown".into()));
-    send_event(&ctx.out_tx, body).await?;
-    Ok(true)
-}
-
 async fn dispatch_event(
     ctx: &DispatcherContext,
-    from: &PluginName,
+    from: &str,
     body: &Map<String, Value>,
 ) -> Result<(), ChatgptError> {
     let kind = match body.get("kind").and_then(Value::as_str) {
@@ -1346,7 +1270,7 @@ async fn dispatch_event(
                 .get("tools")
                 .map(ToolCatalog::parse_tools)
                 .unwrap_or_default();
-            let from_str = from.as_str().to_owned();
+            let from_str = from.to_owned();
             tracing::info!(plugin = %from_str, count = tools.len(), "tool.register");
             ctx.catalog.register_from(&from_str, tools).await;
             return Ok(());
@@ -2095,7 +2019,7 @@ async fn send_web_error(
 
 async fn handle_web_request(
     ctx: &DispatcherContext,
-    from: &PluginName,
+    from: &str,
     body: &Map<String, Value>,
 ) -> Result<(), ChatgptError> {
     let id = body
@@ -2103,7 +2027,7 @@ async fn handle_web_request(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|id| !id.is_empty());
-    if from.as_str() != "engine" {
+    if from != "engine" {
         return send_web_error(ctx, id, "web request requires engine origin").await;
     }
     let Some(id) = id.map(str::to_owned) else {
@@ -2178,15 +2102,10 @@ async fn handle_web_request(
         };
         if let Some(result) = result {
             let publication = async {
-                if owned.web_executions.is_current(&id, execution.owner).await {
-                    if let Err(error) = send_event(&owned.out_tx, web_result_body(&owned.args, &id, result)).await {
-                        let mut fallback = web_result_body(&owned.args, &id, Err(DELIVERY_FAILURE.into()));
-                        fallback.insert("error_category".into(), Value::String("output_admission_failed".into()));
-                        fallback.insert("effects".into(), Value::String("unknown".into()));
-                        if matches!(error, ChatgptError::Transport(TransportError::WriterClosed)) || send_event(&owned.out_tx, fallback).await.is_err() {
-                            owned.shutdown.cancel();
-                        }
-                    }
+                if owned.web_executions.is_current(&id, execution.owner).await
+                    && send_event(&owned.out_tx, web_result_body(&owned.args, &id, result)).await.is_err()
+                {
+                    owned.shutdown.cancel();
                 }
             };
             tokio::select! {
@@ -2204,7 +2123,7 @@ async fn handle_web_request(
 
 async fn handle_web_cancel(
     ctx: &DispatcherContext,
-    from: &PluginName,
+    from: &str,
     body: &Map<String, Value>,
 ) -> Result<(), ChatgptError> {
     let id = body
@@ -2212,11 +2131,8 @@ async fn handle_web_cancel(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|id| !id.is_empty());
-    if from.as_str() != "engine" {
-        tracing::warn!(
-            origin = from.as_str(),
-            "rejected web.cancel from non-engine origin"
-        );
+    if from != "engine" {
+        tracing::warn!(origin = from, "rejected web.cancel from non-engine origin");
         return Ok(());
     }
     let Some(id) = id else {
@@ -2547,7 +2463,7 @@ async fn send_completion_event(
 async fn handle_chat_create(
     args: &ServeArgs,
     chats: &Arc<Chats>,
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
 ) -> Result<(), ChatgptError> {
     let chat_id = match read_chat_id(body) {
@@ -2632,7 +2548,7 @@ async fn handle_chat_create(
 async fn handle_chat_append(
     args: &ServeArgs,
     chats: &Arc<Chats>,
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
 ) -> Result<(), ChatgptError> {
     let chat_id = match read_chat_id(body) {
@@ -2683,7 +2599,7 @@ async fn handle_chat_append(
 async fn handle_chat_restore(
     args: &ServeArgs,
     chats: &Arc<Chats>,
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
 ) -> Result<(), ChatgptError> {
     let chat_id = match read_chat_id(body) {
@@ -2791,7 +2707,7 @@ async fn handle_chat_restore(
 async fn handle_chat_compaction_restore(
     args: &ServeArgs,
     chats: &Arc<Chats>,
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
 ) -> Result<(), ChatgptError> {
     let chat_id = match read_chat_id(body) {
@@ -3146,7 +3062,7 @@ fn tool_output_for_text_model(value: &Value) -> String {
 async fn handle_chat_delete(
     args: &ServeArgs,
     chats: &Arc<Chats>,
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
 ) -> Result<(), ChatgptError> {
     let chat_id = match read_chat_id(body) {
@@ -4018,37 +3934,9 @@ fn spawn_turn(
         if let Some((id, owner)) = &direct_request {
             supervisor.direct_completions.finish(id, owner.owner).await;
         }
-        if let Err(error) = result {
-            if !cancel.is_suppressed() && !matches!(error, TransportError::WriterClosed) {
-                let mut body = if let Some((id, _)) = &direct_request {
-                    completion_event_body(
-                        &supervisor.args,
-                        id,
-                        "error",
-                        [("message", Value::String(DELIVERY_FAILURE.into()))],
-                    )
-                } else {
-                    chat_error_body(&supervisor.args, &chat_id, DELIVERY_FAILURE.into())
-                };
-                body.insert(
-                    "error_category".into(),
-                    Value::String("output_admission_failed".into()),
-                );
-                body.insert("effects".into(), Value::String("unknown".into()));
-                tokio::select! {
-                    biased;
-                    _ = supervisor.shutdown.cancelled() => {},
-                    _ = cancel.hard_cancelled() => {},
-                    result = checked_send(&supervisor.out_tx, PluginOutgoing::event(body)) => {
-                        if let Err(error) = result {
-                            tracing::error!(%error, "turn delivery fallback failed");
-                            supervisor.shutdown.cancel();
-                        }
-                    },
-                }
-            } else if matches!(error, TransportError::WriterClosed) {
-                supervisor.shutdown.cancel();
-            }
+        // Output fails only once stdout is gone.
+        if result.is_err() {
+            supervisor.shutdown.cancel();
         }
     });
 }
@@ -4108,9 +3996,9 @@ async fn run_turn(
                     TOOL_LOOP_MAX_ITERATIONS
                 );
                 final_error = Some(msg.clone());
-                checked_send(
+                send_line(
                     &ctx.out_tx,
-                    PluginOutgoing::event(turn_error_body(&ctx.args, Some(chat_id), &msg)),
+                    turn_error_body(&ctx.args, Some(chat_id), &msg),
                 )
                 .await?;
                 break;
@@ -4123,9 +4011,9 @@ async fn run_turn(
                     errored = true;
                     final_finish_reason = Some("error".into());
                     final_error = Some(e.to_string());
-                    checked_send(
+                    send_line(
                         &ctx.out_tx,
-                        PluginOutgoing::event(chat_error_body(&ctx.args, chat_id, e.to_string())),
+                        chat_error_body(&ctx.args, chat_id, e.to_string()),
                     )
                     .await?;
                     break;
@@ -4153,13 +4041,13 @@ async fn run_turn(
                         errored = true;
                         final_finish_reason = Some("error".into());
                         final_error = Some(error.to_string());
-                        checked_send(
+                        send_line(
                             &ctx.out_tx,
-                            PluginOutgoing::event(turn_error_body(
+                            turn_error_body(
                                 &ctx.args,
                                 Some(chat_id),
                                 &error.to_string(),
-                            )),
+                            ),
                         )
                         .await?;
                         break;
@@ -4178,13 +4066,13 @@ async fn run_turn(
                 errored = true;
                 final_finish_reason = Some("error".into());
                 final_error = Some(error.to_string());
-                checked_send(
+                send_line(
                     &ctx.out_tx,
-                    PluginOutgoing::event(turn_error_body(
+                    turn_error_body(
                         &ctx.args,
                         Some(chat_id),
                         &error.to_string(),
-                    )),
+                    ),
                 )
                 .await?;
                 break;
@@ -4259,25 +4147,25 @@ async fn run_turn(
                         ("context_input_accuracy", Value::String("estimated".into())),
                     ],
                 );
-                checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                send_line(&ctx.out_tx, body).await?;
             }
 
             // Snapshot auth before sending so we can fail fast on
             // LoginRequired/Error without burning an HTTP round trip.
             let auth_snap = ctx.auth.snapshot().await;
             if !matches!(auth_snap.state, AuthState::Connected) {
-                checked_send(
+                send_line(
                     &ctx.out_tx,
-                    PluginOutgoing::event(auth_status_body(&ctx.args, &auth_snap)),
+                    auth_status_body(&ctx.args, &auth_snap),
                 )
                 .await?;
-                checked_send(
+                send_line(
                     &ctx.out_tx,
-                    PluginOutgoing::event(turn_error_body(
+                    turn_error_body(
                         &ctx.args,
                         Some(chat_id),
                         "auth not connected; cannot complete turn",
-                    )),
+                    ),
                 )
                 .await?;
                 errored = true;
@@ -4376,9 +4264,9 @@ async fn run_turn(
                                 Auth401Action::ForceRefresh => {}
                                 Auth401Action::Fail => {
                                     let snap = ctx.auth.apply_error(HTTP_401_MESSAGE.to_owned()).await;
-                                    checked_send(
+                                    send_line(
                                         &ctx.out_tx,
-                                        PluginOutgoing::event(auth_status_body(&ctx.args, &snap)),
+                                        auth_status_body(&ctx.args, &snap),
                                     )
                                     .await?;
                                 }
@@ -4410,9 +4298,9 @@ async fn run_turn(
                                     }
                                 } else {
                                     let snap = ctx.auth.apply_error(HTTP_401_MESSAGE.to_owned()).await;
-                                    checked_send(
+                                    send_line(
                                         &ctx.out_tx,
-                                        PluginOutgoing::event(auth_status_body(&ctx.args, &snap)),
+                                        auth_status_body(&ctx.args, &snap),
                                     )
                                     .await?;
                                 }
@@ -4445,9 +4333,9 @@ async fn run_turn(
                         }
                         let msg = format!("HTTP {status}: {}", snippet(&body));
                         final_error = Some(msg.clone());
-                        checked_send(
+                        send_line(
                             &ctx.out_tx,
-                            PluginOutgoing::event(turn_error_body(&ctx.args, Some(chat_id), &msg)),
+                            turn_error_body(&ctx.args, Some(chat_id), &msg),
                         )
                         .await?;
                         errored = true;
@@ -4462,9 +4350,9 @@ async fn run_turn(
                 Err(e) => {
                     let msg = format!("request failed: {e}");
                     final_error = Some(msg.clone());
-                    checked_send(
+                    send_line(
                         &ctx.out_tx,
-                        PluginOutgoing::event(turn_error_body(&ctx.args, Some(chat_id), &msg)),
+                        turn_error_body(&ctx.args, Some(chat_id), &msg),
                     )
                     .await?;
                     errored = true;
@@ -4475,7 +4363,7 @@ async fn run_turn(
 
             if let Some(usage) = stream.usage() {
                 if let Ok(body) = usage_updated_body(&ctx.args, usage) {
-                    checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                    send_line(&ctx.out_tx, body).await?;
                 }
             }
 
@@ -4522,7 +4410,7 @@ async fn run_turn(
                                         fields,
                                     );
                                     body.insert("chat_id".into(), Value::String(chat_id.to_string()));
-                                    checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                                    send_line(&ctx.out_tx, body).await?;
                                     latest_response_usage = Some(measurement);
                                 }
                                 if let Some(fields) = response_completed_fields(&event, &ctx.args.provider_name, &active_model) {
@@ -4535,7 +4423,7 @@ async fn run_turn(
                                         fields,
                                     );
                                     body.insert("chat_id".into(), Value::String(chat_id.to_string()));
-                                    checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                                    send_line(&ctx.out_tx, body).await?;
                                 }
                                 match event {
                                 ResponseEvent::OutputTextDelta { delta, .. } => {
@@ -4557,7 +4445,7 @@ async fn run_turn(
                                                 &delta,
                                             )
                                         };
-                                        checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                                        send_line(&ctx.out_tx, body).await?;
                                     }
                                 }
                                 ResponseEvent::ReasoningSummaryDelta { delta, .. } => {
@@ -4585,7 +4473,7 @@ async fn run_turn(
                                                 &formatted,
                                             )
                                         };
-                                        checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                                        send_line(&ctx.out_tx, body).await?;
                                     }
                                 }
                                 ResponseEvent::ReasoningSummaryPartAdded { .. } => {
@@ -4619,7 +4507,7 @@ async fn run_turn(
                                                 &formatted,
                                             )
                                         };
-                                        checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                                        send_line(&ctx.out_tx, body).await?;
                                     }
                                     reasoning_text.push_str(&delta);
                                     let body = if let Some((request_id, _)) = &direct_request {
@@ -4637,7 +4525,7 @@ async fn run_turn(
                                             &delta,
                                         )
                                     };
-                                    checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                                    send_line(&ctx.out_tx, body).await?;
                                 }
                                 ResponseEvent::FunctionCallArgumentsDelta { delta, item_id } => {
                                     tool_state_observed = true;
@@ -4648,7 +4536,7 @@ async fn run_turn(
                                         item_id.as_deref(),
                                         &delta,
                                     );
-                                    checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                                    send_line(&ctx.out_tx, body).await?;
                                 }
                                 ResponseEvent::FunctionCallArgumentsDone {
                                     arguments,
@@ -4827,12 +4715,12 @@ async fn run_turn(
                     if decision.retry && state.has_provisional_state() {
                         let body =
                             attempt_discarded_body(&ctx.args, request_id, attempt, &failure, state);
-                        checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                        send_line(&ctx.out_tx, body).await?;
                     }
                     let body = retry_decision_body(
                         &ctx.args, request_id, attempt, delay, &failure, decision, state,
                     );
-                    checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                    send_line(&ctx.out_tx, body).await?;
                 }
                 if decision.retry {
                     pre_output_stream_retries += 1;
@@ -4843,7 +4731,7 @@ async fn run_turn(
                     iterations = iterations.saturating_sub(1);
                     if direct_request.is_none() {
                         let body = stream_retry_body(&ctx.args, chat_id, attempt, delay, &failure);
-                        checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                        send_line(&ctx.out_tx, body).await?;
                     }
                     continue;
                 }
@@ -4870,7 +4758,7 @@ async fn run_turn(
                         &formatted,
                     )
                 };
-                checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                send_line(&ctx.out_tx, body).await?;
             }
 
             // Emit per-turn reasoning_end if we accumulated any.
@@ -4898,7 +4786,7 @@ async fn run_turn(
                         duration_ms,
                     )
                 };
-                checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                send_line(&ctx.out_tx, body).await?;
             }
 
             operation_usage = Some(OperationUsage::record_iteration(
@@ -4907,9 +4795,9 @@ async fn run_turn(
             ));
 
             if let Some(err_msg) = iter_errored {
-                checked_send(
+                send_line(
                     &ctx.out_tx,
-                    PluginOutgoing::event(turn_error_body(&ctx.args, Some(chat_id), &err_msg)),
+                    turn_error_body(&ctx.args, Some(chat_id), &err_msg),
                 )
                 .await?;
                 errored = true;
@@ -4919,9 +4807,9 @@ async fn run_turn(
             }
             if let Err(error) = provider_tool_names.map_output_to_internal(&mut iter_native_output) {
                 let message = error.to_string();
-                checked_send(
+                send_line(
                     &ctx.out_tx,
-                    PluginOutgoing::event(turn_error_body(&ctx.args, Some(chat_id), &message)),
+                    turn_error_body(&ctx.args, Some(chat_id), &message),
                 )
                 .await?;
                 errored = true;
@@ -4948,13 +4836,13 @@ async fn run_turn(
                     errored = true;
                     final_finish_reason = Some("error".into());
                     final_error = Some(error.to_string());
-                    checked_send(
+                    send_line(
                         &ctx.out_tx,
-                        PluginOutgoing::event(turn_error_body(
+                        turn_error_body(
                             &ctx.args,
                             Some(chat_id),
                             &error.to_string(),
-                        )),
+                        ),
                     )
                     .await?;
                     break;
@@ -5026,7 +4914,7 @@ async fn run_turn(
                     "usage",
                     usage.completion_fields(&ctx.args.provider_name, &active_model, elapsed_ms),
                 );
-                checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                send_line(&ctx.out_tx, body).await?;
             }
             for call in &final_tool_calls {
                 let arguments = serde_json::from_str(&call.function.arguments)
@@ -5041,7 +4929,7 @@ async fn run_turn(
                         ("arguments", arguments),
                     ],
                 );
-                checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+                send_line(&ctx.out_tx, body).await?;
             }
             let mut body = if errored {
                 completion_event_body(
@@ -5105,7 +4993,7 @@ async fn run_turn(
                     ),
                 );
             }
-            checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+            send_line(&ctx.out_tx, body).await?;
             return Ok::<(), TransportError>(());
         }
 
@@ -5140,18 +5028,18 @@ async fn run_turn(
         if let Some(measurement) = &latest_response_usage {
             body.insert("latest_response_usage".into(), measurement.clone());
         }
-        checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+        send_line(&ctx.out_tx, body).await?;
         if let Ok(stats) = ctx.chats.stats_snapshot(chat_id).await {
-            checked_send(
+            send_line(
                 &ctx.out_tx,
-                PluginOutgoing::event(session_stats_body(&ctx.args, chat_id, &stats)),
+                session_stats_body(&ctx.args, chat_id, &stats),
             )
             .await?;
         }
         if interrupted && !errored {
-            checked_send(
+            send_line(
                 &ctx.out_tx,
-                PluginOutgoing::event(turn_error_body(&ctx.args, Some(chat_id), "interrupted")),
+                turn_error_body(&ctx.args, Some(chat_id), "interrupted"),
             )
             .await?;
         }
@@ -5167,7 +5055,7 @@ async fn run_turn(
         if let Some(measurement) = latest_response_usage {
             body.insert("latest_response_usage".into(), measurement);
         }
-        checked_send(&ctx.out_tx, PluginOutgoing::event(body)).await?;
+        send_line(&ctx.out_tx, body).await?;
         Ok::<(), TransportError>(())
     }.await
 }
@@ -5490,8 +5378,8 @@ mod tests {
         handle_chat_create(&args(), &chats, &out_tx, &body)
             .await
             .expect("create");
-        let created = out_rx.recv().await.expect("created event").to_line();
-        assert!(created.contains("chatgpt.chat.created"));
+        let created = out_rx.recv().await.expect("created event");
+        assert_eq!(created["kind"], "chatgpt.chat.created");
 
         let snapshot = chats
             .snapshot(&ChatId::new("r7/worker.llm@r2"))

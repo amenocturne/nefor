@@ -72,7 +72,7 @@ local conversations = {{
     return {{ messages = {{}}, tail_messages = {{}}, watermark = 0 }}
   end,
 }}
-actor.spawn(provider.spawn_spec("chatgpt", {{
+actor.spawn(provider.json_lines(provider.spawn_spec("chatgpt", {{
   "{provider_binary}", "--name", "chatgpt", "--base-url", "{endpoint}",
 }}, {{
   selected_provider = function() return "chatgpt" end,
@@ -80,7 +80,7 @@ actor.spawn(provider.spawn_spec("chatgpt", {{
   tool_gate = "tool-gate",
   static_token = "synthetic-test-token",
   conversations = conversations,
-}}))
+}})))
 -- tool-gate reads `{{ from, body }}` lines and writes message bodies; this
 -- actor carries the bus to it and publishes what it writes.
 local gate

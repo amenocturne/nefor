@@ -8,7 +8,7 @@ pub const DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 #[derive(Debug, Clone, Parser)]
 #[command(
     name = "chatgpt-provider",
-    about = "NCP plugin: talks to OpenAI's Responses API with ChatGPT-subscription OAuth credentials."
+    about = "JSON-lines plugin: talks to OpenAI's Responses API with ChatGPT-subscription OAuth credentials."
 )]
 pub struct Cli {
     #[arg(long = "name", default_value = DEFAULT_PROVIDER_NAME, global = true)]
