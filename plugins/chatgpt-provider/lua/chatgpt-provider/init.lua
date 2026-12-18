@@ -388,6 +388,9 @@ local function translator(name, options)
     local body = type(env) == "table" and env.body or nil
     if type(body) == "table" then
       if body.kind == t.kinds.completion_request or body.kind == "ProviderRequest" then return nil end
+      -- Web requests and cancels are lowered here from the gate's tool calls;
+      -- their native kinds are private to this actor, never accepted raw.
+      if body.kind == t.kinds.web_request or body.kind == t.kinds.web_cancel then return nil end
       -- The gate asks what a web read means before deciding to run it; the
       -- answer is published by the tool source, nothing reaches the provider.
       if body.kind == prepare_kind then

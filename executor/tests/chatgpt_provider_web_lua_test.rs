@@ -382,6 +382,25 @@ fn large_web_result_uses_generic_gate_persistence_with_retrievable_full_payload(
 }
 
 #[test]
+fn raw_private_web_kinds_from_the_bus_never_reach_the_provider_process() {
+    let lua = lua_with_adapter();
+    lua.load(
+        r#"
+        local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate" })
+        for _, from in ipairs({ "tool-gate", "worker" }) do
+          assert(t.inbound({ type = "event", from = from, body = {
+            kind = "chatgpt.web.request", id = "raw-1", name = "web_search",
+            commands = { search_query = { { q = "raw" } } } } }) == nil)
+          assert(t.inbound({ type = "event", from = from, body = {
+            kind = "chatgpt.web.cancel", id = "raw-1" } }) == nil)
+        end
+        "#,
+    )
+    .exec()
+    .expect("raw private web kinds are dropped");
+}
+
+#[test]
 fn private_request_does_not_invent_missing_model_or_scope() {
     let lua = lua_with_adapter();
     let request: Table = lua
