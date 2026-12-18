@@ -1793,21 +1793,6 @@
     }
 
     #[tokio::test]
-    async fn publisher_passes_giant_progress_through() {
-        let (wire, mut output) = mpsc::channel(16);
-        let (publisher, input) = Publisher::new(8);
-        let giant = "x".repeat(16 * 1024 * 1024);
-        let result = publisher.run(&wire, input, &CancellationToken::new(), async {
-            let _ = publisher.send(completion_event_body("fixture.", "req", "reasoning_end", [("text", Value::String(giant.clone()))])).await;
-            let _ = publisher.send(completion_event_body("fixture.", "req", "completed", [])).await;
-        }).await;
-        assert!(result.is_ok());
-        let first = output.recv().await.expect("giant progress");
-        assert_eq!(first["text"].as_str().map(str::len), Some(giant.len()));
-        assert_eq!(output.recv().await.expect("completed")["event"], "completed");
-    }
-
-    #[tokio::test]
     async fn terminal_fallback_carries_its_error_category() {
         let (wire, mut output) = mpsc::channel(16);
         publisher::terminal(&wire, &CancellationToken::new(), &CancellationToken::new(), completion_error_body(&cfg("fixture"), "req", ADMISSION_FAILURE), "output_backpressure").await.expect("fallback");

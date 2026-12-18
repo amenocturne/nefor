@@ -104,38 +104,3 @@
             }
         }
     }
-
-    async fn large_response_server() -> (String, tokio::task::JoinHandle<()>) {
-        large_response_server_for("text").await
-    }
-
-    async fn large_response_server_for(mode: &'static str) -> (String, tokio::task::JoinHandle<()>) {
-        use tokio::io::AsyncWriteExt;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let task = tokio::spawn(async move {
-            for giant in [true, false] {
-                let (mut stream, _) = listener.accept().await.expect("accept");
-                read_local_request(&mut stream).await;
-                let content = if giant { "x".repeat(17 * 1024 * 1024) } else { "later".to_owned() };
-                // One semantic output built from independently bounded provider
-                // chunks; the completed response is larger than any one chunk.
-                let mut body = String::new();
-                for (index, chunk) in content.as_bytes().chunks(1024 * 1024).enumerate() {
-                    let text = std::str::from_utf8(chunk).expect("ascii");
-                    let delta = match (mode, giant) {
-                        ("reasoning", true) => serde_json::json!({"reasoning":text}),
-                        ("tool", true) if index == 0 => serde_json::json!({"tool_calls":[{"index":0,"id":"huge-call","type":"function","function":{"name":"large","arguments":text}}]}),
-                        ("tool", true) => serde_json::json!({"tool_calls":[{"index":0,"function":{"arguments":text}}]}),
-                        _ => serde_json::json!({"content":text}),
-                    };
-                    body.push_str(&format!("data: {}\n\n", serde_json::json!({"choices":[{"delta":delta}]})));
-                }
-                body.push_str("data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
-                let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-                stream.write_all(headers.as_bytes()).await.expect("headers");
-                stream.write_all(body.as_bytes()).await.expect("body");
-            }
-        });
-        (format!("http://{addr}"), task)
-    }

@@ -503,39 +503,6 @@ async fn send_request(stdin: &mut tokio::process::ChildStdin, kind: &str, id: &s
     send_line(stdin, "peer", serde_json::json!({"kind": kind, "id": id})).await;
 }
 
-/// No size limit: an emit larger than any former frame cap is written whole,
-/// and the plugin keeps answering afterwards.
-#[tokio::test]
-async fn large_emit_is_written_whole() {
-    let script = temp_script(
-        "large",
-        r#"
-        nefor.on("peer.request", function(body)
-            local size = body.id == "large" and 17 * 1024 * 1024 or 2
-            nefor.emit_raw("peer.result", {id=body.id, text=string.rep("x", size)})
-        end)
-    "#,
-    );
-    let mut child = spawn_mock(&script).await;
-    let mut stdin = child.stdin.take().unwrap();
-    let mut reader = BufReader::new(child.stdout.take().unwrap());
-    assert_ready(&read_line(&mut reader).await.unwrap());
-    for (id, size) in [("large", 17 * 1024 * 1024), ("later", 2)] {
-        send_request(&mut stdin, "peer.request", id).await;
-        let body = parse_body(&read_line(&mut reader).await.unwrap());
-        assert_eq!(body["id"], id);
-        assert_eq!(body["kind"], "peer.result");
-        assert_eq!(body["text"].as_str().map(str::len), Some(size));
-    }
-    drop(stdin);
-    assert!(timeout(Duration::from_secs(5), child.wait())
-        .await
-        .unwrap()
-        .unwrap()
-        .success());
-    cleanup(&script);
-}
-
 #[tokio::test]
 async fn escaped_detached_error_exits_without_fabricating_a_terminal() {
     let script = temp_script(

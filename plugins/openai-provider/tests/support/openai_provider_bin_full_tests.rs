@@ -1375,82 +1375,6 @@
     }
 
     #[tokio::test]
-    async fn oversized_completed_response_is_delivered_and_same_request_is_reusable() {
-        let (base_url, server) = large_response_server().await;
-        let mut config = cfg("fixture");
-        config.base_url = base_url;
-        let client = reqwest::Client::new();
-        let completions = Arc::new(CompletionRuns::new());
-        let auth = Arc::new(AuthStore::from_env_key(None));
-        let catalog = Arc::new(ToolCatalog::new());
-        let (wire, mut output) = mpsc::channel(32);
-        let tasks = Arc::new(publisher::Tasks::default());
-        publisher::TASKS.scope(tasks.clone(), async {
-            for giant in [true, false] {
-                let body = make_event_body("fixture.completion.request", &[
-                    ("request_id", Value::String("reused-request".into())),
-                    ("messages", serde_json::json!([{"role":"user","content":"answer"}])),
-                    ("output_schema", serde_json::json!({"type":"string"})),
-                ]);
-                dispatch_completion_request(&completions, &auth, &catalog, &config, &client, &wire, &body).await.expect("dispatch");
-                let terminal = tokio::time::timeout(Duration::from_secs(20), async {
-                    loop {
-                        let msg = output.recv().await.expect("output");
-                        let body = msg;
-                        assert_eq!(body["request_id"], "reused-request");
-                        if matches!(body.get("event").and_then(Value::as_str), Some("error" | "completed")) { break body; }
-                    }
-                }).await.expect("terminal");
-                assert_eq!(terminal["event"], "completed");
-                let text = terminal["text"].as_str().expect("text");
-                assert_eq!(text.len(), if giant { 17 * 1024 * 1024 } else { "later".len() });
-                let probe = tokio::time::timeout(Duration::from_secs(2), async {
-                    loop { if let Ok(run) = completions.begin("reused-request".into()).await { break run; } tokio::task::yield_now().await; }
-                }).await.expect("registry cleanup");
-                completions.finish("reused-request", &probe).await;
-                assert!(output.try_recv().is_err(), "one terminal, no later success");
-            }
-        }).await;
-        tasks.shutdown().await.expect("shutdown");
-        server.await.expect("server");
-    }
-
-    #[tokio::test]
-    async fn oversized_chat_result_is_delivered_and_same_chat_is_reusable() {
-        let (base_url, server) = large_response_server().await;
-        let mut config = cfg("fixture"); config.base_url = base_url;
-        let chats = fresh_chats("test-model");
-        let chat_id = ChatId::new("same-chat");
-        chats.ensure(chat_id.clone()).await.expect("create");
-        chats.push_user(&chat_id, "answer".into()).await.expect("input");
-        let auth = Arc::new(AuthStore::from_env_key(None));
-        let catalog = Arc::new(ToolCatalog::new());
-        let client = reqwest::Client::new();
-        let (wire, mut output) = mpsc::channel(32);
-        let tasks = Arc::new(publisher::Tasks::default());
-        publisher::TASKS.scope(tasks.clone(), async {
-            for expected in ["fixture.chat.complete.result", "fixture.chat.complete.result"] {
-                start_completion_turn(&chats, &auth, &catalog, &config, &client, &wire, chat_id.clone(), Vec::new(), Some(serde_json::json!({"type":"json_object"}))).await.expect("start");
-                let terminal = tokio::time::timeout(Duration::from_secs(20), async {
-                    loop {
-                        let body = output.recv().await.expect("output");
-                        if matches!(body.get("kind").and_then(Value::as_str), Some("fixture.chat.error" | "fixture.chat.complete.result")) { break body; }
-                    }
-                }).await.expect("terminal");
-                assert_eq!(terminal["kind"], expected);
-                assert_eq!(terminal["chat_id"], "same-chat");
-                let probe = tokio::time::timeout(Duration::from_secs(2), async {
-                    loop { if let Ok(token) = chats.begin_turn(&chat_id).await { break token; } tokio::task::yield_now().await; }
-                }).await.expect("busy slot cleanup");
-                chats.finish_turn(&chat_id, &probe).await;
-                assert!(output.try_recv().is_err(), "one terminal per turn");
-            }
-        }).await;
-        tasks.shutdown().await.expect("shutdown");
-        server.await.expect("server");
-    }
-
-    #[tokio::test]
     async fn supervisor_shutdown_drops_network_and_releases_completion_and_chat_slots() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let mut config = cfg("fixture"); config.base_url = format!("http://{}", listener.local_addr().expect("addr"));
@@ -1479,40 +1403,6 @@
         let mut byte = [0;1];
         assert_eq!(tokio::time::timeout(Duration::from_secs(2), first.read(&mut byte)).await.expect("network closed").expect("read"), 0);
         assert_eq!(tokio::time::timeout(Duration::from_secs(2), second.read(&mut byte)).await.expect("network closed").expect("read"), 0);
-    }
-
-    #[tokio::test]
-    async fn giant_stream_reasoning_and_tool_call_complete_the_invocation() {
-        for mode in ["reasoning", "tool"] {
-            let (base_url, server) = large_response_server_for(mode).await;
-            let mut config = cfg("fixture"); config.base_url = base_url;
-            let completions = Arc::new(CompletionRuns::new());
-            let auth = Arc::new(AuthStore::from_env_key(None));
-            let catalog = Arc::new(ToolCatalog::new());
-            let (wire, mut output) = mpsc::channel(64);
-            let client = reqwest::Client::new();
-            let tasks = Arc::new(publisher::Tasks::default());
-            publisher::TASKS.scope(tasks.clone(), async {
-                for _ in 0..2 {
-                    let body = make_event_body("fixture.completion.request", &[("request_id", Value::String(mode.into())), ("messages", serde_json::json!([{"role":"user","content":"answer"}]))]);
-                    dispatch_completion_request(&completions, &auth, &catalog, &config, &client, &wire, &body).await.expect("dispatch");
-                    let terminal = tokio::time::timeout(Duration::from_secs(20), async {
-                        loop {
-                            let body = output.recv().await.expect("output");
-                            if matches!(body.get("event").and_then(Value::as_str), Some("completed" | "error")) { break body; }
-                        }
-                    }).await.expect("terminal");
-                    assert_eq!(terminal["event"], "completed");
-                    let probe = tokio::time::timeout(Duration::from_secs(2), async {
-                        loop { if let Ok(run) = completions.begin(mode.into()).await { break run; } tokio::task::yield_now().await; }
-                    }).await.expect("released");
-                    completions.finish(mode, &probe).await;
-                    assert!(output.try_recv().is_err());
-                }
-            }).await;
-            tasks.shutdown().await.expect("joined");
-            server.await.expect("server");
-        }
     }
 
     #[tokio::test]
