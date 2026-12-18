@@ -622,11 +622,7 @@ local function new(options, test_hooks)
         local saved = event.decode(entry)
         persist_envelope(entry, saved and saved.kind)
       end,
-      do_resume          = do_resume,
-      do_new             = do_new,
       do_shutdown        = do_shutdown,
-      uuid_v4            = uuid_v4,
-      current_sessions_root = function() return sessions_dir end,
       reset_state        = function()
         close_session_file()
         persistence_error = nil

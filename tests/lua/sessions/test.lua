@@ -5,8 +5,7 @@
 -- code requires `require("libs.sessions")` and never reaches this surface.
 
 return function(sessions)
-  local i        = sessions._internals
-  local json     = nefor.json
+  local i = sessions._internals
 
   return {
     -- Reset this actor instance. Used between test cases.
@@ -15,21 +14,6 @@ return function(sessions)
     -- Drive the persistence path directly without pumping the bus.
     _persist_envelope = i.persist_envelope,
 
-    -- The resume helper reads the session identity from the envelope; the other
-    -- test callbacks do not require an entry.
-    _on_resume_request = function(entry)
-      if type(entry) ~= "table" or type(entry.payload) ~= "string" then return end
-      local ok, decoded = pcall(json.decode, entry.payload)
-      if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
-      local target = decoded.body.session_id
-      if type(target) == "string" and target ~= "" then i.do_resume(target) end
-    end,
-    _on_new_request     = function(_entry) i.do_new() end,
     _on_engine_shutdown = function(_payload) i.do_shutdown() end,
-
-    -- Helpers exposed for direct unit-testing.
-    _uuid_v4   = i.uuid_v4,
-    -- The root is selected by composition and passed to the factory.
-    _sessions_root = i.current_sessions_root,
   }
 end
