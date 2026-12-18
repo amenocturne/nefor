@@ -68,7 +68,7 @@ local function history_burst()
 end
 
 local request_id = "fixture-flush-" .. phase
-local effects = { "provider.submit", "tool.invoke", "chat.popup", "gate.set_mode" }
+local effects = { "provider.submit", "tool.invoke", "chat.popup", "tool-gate.set_mode" }
 local function activity(label)
   for _, kind in ipairs(effects) do
     send({ kind = kind, label = label }, "fixture-idle")
@@ -158,9 +158,9 @@ end
 if resume then observe_fold("early") end
 
 local effect_count, current_openings = 0, 0
-local flushed = false
+local flushed, peer_saw_live = false, not (resume and not corrupt)
 local function stop_when_done()
-  if flushed then
+  if flushed and peer_saw_live then
     record(phase .. ".shutdown", { pid = pid })
     nefor.engine.exit(0)
   end
@@ -223,16 +223,31 @@ actor.spawn {
       assert(effect_count == #effects, "live effects did not execute exactly once")
       flushed = true
       stop_when_done()
+    elseif kind == "fixture.peer_seen" then
+      assert(event.decoded.from == "fixture-idle" and resume)
+      peer_saw_live = true
+      stop_when_done()
     elseif kind == protocol.transition_failed.kind or kind == protocol.persistence_failed.kind then
       if not (corrupt and resume and kind == protocol.transition_failed.kind) then fail(body.message) end
     end
   end,
 }
 
-nefor.plugins.spawn {
-  name = "fixture-idle",
-  command = { "/bin/sh", "-c", "while IFS= read -r line; do :; done" },
-}
+-- A real tool-gate actor owns a process that logs every line reaching its
+-- stdin. On a resume, the actor must forward none of the saved rows and must
+-- forward the live ones; the process announces the first live row it sees.
+local gate_lua = lua_root .. "/../plugins/tool-gate/lua"
+package.path = gate_lua .. "/?.lua;" .. gate_lua .. "/?/init.lua;" .. package.path
+actor.spawn(assert(require("libs.compositors.tools").gate_spec("fixture-idle", { "/bin/sh", "-c", [[
+  printf '%s\n' '{"ready":true}'
+  while IFS= read -r line; do
+    printf '%s\n' "$line" >> "peer-$1.jsonl"
+    case "$line" in
+      *'"second"'*) printf '%s\n' '{"kind":"fixture.peer_seen"}' ;;
+    esac
+  done
+]], "fixture-idle", phase }, { instruction_cwd = nefor.engine.cwd() })))
+invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 local function snapshot(source, destination)
   local copy = assert(nefor.engine.exec { "/bin/cp", source, destination })
   assert(copy.code == 0, copy.stderr)

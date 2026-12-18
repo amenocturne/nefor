@@ -126,6 +126,11 @@ def verify_handoff(root, expected_version, large):
         assert session.read_bytes().startswith(snapshot)
         assert early_rows == read_jsonl(root / "before.jsonl")[1:]
         assert max(len(row["payload"].encode()) for row in early_rows) == 16 * 1024 * 1024 - 1
+    # The gate actor forwarded the live mode change of each phase, and never a
+    # saved row after the resume.
+    for phase in ("first", "second"):
+        peer = [row["body"] for row in read_jsonl(root / f"peer-{phase}.jsonl")]
+        assert [(body["kind"], body.get("label")) for body in peer] == [("tool-gate.set_mode", phase)], peer
     assert all("historical" not in row for row in rows)
     assert late["texts"] == replayed["texts"]
     original = json.loads((root / "original-projection.json").read_bytes())
@@ -180,7 +185,7 @@ def verify_invalid_tail(root, status):
 
 
 def print_diagnostics(root):
-    for name in ("trace.jsonl", "output.log"):
+    for name in ("trace.jsonl", "output.log", "peer-first.jsonl", "peer-second.jsonl"):
         path = root / name
         if path.exists():
             with path.open("rb") as log:
