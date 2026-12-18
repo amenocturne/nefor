@@ -100,9 +100,6 @@ local work_stats = {
   encode_cache_hits = 0,
 }
 
--- FIFO queue of `chat.popup` envelope tables awaiting nefor-tui's ready.
-local pending_chat_popups = {}
-
 -- High-water mark for `M.dispatch`: the highest index of `current_log`
 -- already processed. The executor grows the same persistent log table on
 -- each invocation; without this, `dispatch` would re-fire to_plugin for
@@ -180,14 +177,6 @@ local function handle_ready(origin, body, current_log)
   ready_plugins[origin] = true
   deliver_system(origin, { kind = "ready_ok" })
   replay_prior_events(origin, current_log)
-
-  -- Flush any popups buffered while nefor-tui was still booting.
-  if origin == "nefor-tui" and #pending_chat_popups > 0 then
-    for _, popup in ipairs(pending_chat_popups) do
-      M.deliver_event(origin, popup)
-    end
-    pending_chat_popups = {}
-  end
 end
 
 local function handle_system(origin, body, current_log)
@@ -392,28 +381,6 @@ replay_prior_events = function(target, current_log)
     ::next_entry::
   end
   call_to_plugin_for_batch(target, envs, entry_targets, nil, current_log, entry_positions)
-end
-
-function M.deliver_event(target, body)
-  local ok, err = pcall(nefor.engine.deliver, target, encode({
-    type = "event", from = assert(protocol_name), ts = nefor.engine.now(), body = body,
-  }))
-  if not ok then
-    nefor.log.warn("Direct composition event could not be delivered", {
-      peer = target, kind = body.kind, error = tostring(err),
-    })
-  end
-  return ok
-end
-
-function M.chat_popup(body)
-  for _, name in ipairs(nefor.engine.plugins()) do
-    if name == "nefor-tui" then
-      if ready_plugins[name] then M.deliver_event(name, body)
-      else pending_chat_popups[#pending_chat_popups + 1] = body end
-      return
-    end
-  end
 end
 
 -- Batch event translation per peer to amortize the call to Lua. Handshake
@@ -742,7 +709,6 @@ end
 function M._reset()
   ready_plugins      = {}
   plugin_transforms  = {}
-  pending_chat_popups = {}
   dispatch_hwm       = 0
   work_stats = {
     decodes = 0,
