@@ -5,6 +5,8 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
@@ -62,6 +64,18 @@ pub(crate) struct RunState {
 pub(crate) struct RunServices {
     pub(crate) state: Rc<RefCell<RunState>>,
     pub(crate) outbox: Rc<Outbox>,
+    pub(crate) collections: Collections,
+}
+
+/// A run's DynamicList collection numbering: every collection a node of the
+/// run starts gets the next number, whichever node starts it.
+#[derive(Clone, Default)]
+pub(crate) struct Collections(Arc<AtomicU64>);
+
+impl Collections {
+    pub(crate) fn next(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::Relaxed) + 1
+    }
 }
 
 impl RunServices {

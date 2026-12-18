@@ -1830,7 +1830,6 @@ fn completion(seq: u64, collection: &str, count: u64) -> Value {
         "dynamic": {"kind": "complete", "collection": collection, "count": count}})
 }
 
-/// Ported from `tests/dynamic_list_lua.rs`.
 #[test]
 fn strict_routing_enforces_the_whole_dynamic_protocol() {
     let check = |h: &mut Harness, payload: Value| {
@@ -1868,8 +1867,7 @@ fn strict_routing_enforces_the_whole_dynamic_protocol() {
     );
 }
 
-/// Ported from `tests/dynamic_list_lua.rs`: empty collections are
-/// completion markers alone; the routed arrival carries their sequence, the
+/// Empty collections are completion markers alone; the routed arrival carries their sequence, the
 /// value does not, and a sequence already completed is refused.
 #[test]
 fn empty_dynamic_collections_advance_the_stream_and_stale_sequences_fail() {

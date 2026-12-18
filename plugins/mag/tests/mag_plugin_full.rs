@@ -1,6 +1,5 @@
 #[path = "support/canonical_conversation.rs"]
 mod canonical_conversation;
-mod dynamic_list_lua;
 #[path = "../src/graph/mod.rs"]
 mod graph;
 #[path = "../src/rust_runtime.rs"]

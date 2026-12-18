@@ -1,14 +1,14 @@
 -- The work host's side of one run: everything a node's work needs beyond the
 -- node itself. Conversation identities and model profiles for model nodes,
--- the compaction broker, capability provenance, and the structural nodes'
--- collection numbering. The graph
+-- the compaction broker and capability provenance. The graph
 -- runtime creates one per run through work-host.lua and talks to it through
--- `view`, the functions below and the hosts (work.lua).
+-- `view`, the functions below and the host (work.lua).
 --
 -- view (supplied by the runtime):
 --   done(id, done)                 a node's outputs and status
 --   observe(event)                 publish a run-stamped observation event
 --   bus(envelope)                  put a run-stamped envelope on the bus
+--   next_collection_seq()          the run's next DynamicList collection number
 --
 -- Facts about the graph come in as arguments, never through callbacks: the
 -- record goes into open, and which outputs something consumes into
@@ -21,14 +21,6 @@ local plain_data = require("plain-data")
 local Work = require("work")
 
 local M = {}
-
--- The DynamicList nodes: they carry the run's collection numbering and do no
--- work of their own.
-local builtin_factories = {}
-for _, name in ipairs({ "dynamic-each", "dynamic-index", "dynamic-output" }) do
-  builtin_factories[name] = true
-  builtin_factories["nefor.factory." .. name] = true
-end
 
 -- A leveled sink over the host's single `nefor.log(msg)`. Level and run scope
 -- travel as a prefix, so interleaved concurrent-run logs stay attributable.
@@ -133,16 +125,9 @@ function M.new(meta, view)
     end
   end
   local cap_seq = 0
-  local collection_seq = 0
-  local function next_collection_seq()
-    collection_seq = collection_seq + 1
-    return collection_seq
-  end
   -- id -> wire -> true for every output a route, the result or an operation
   -- consumes, as of the run's latest modification.
   local consumed = {}
-  -- id -> the host that opened the node.
-  local hosts = {}
 
   local function invocation_provenance(actor_id, capability_id, request)
     local provenance = {
@@ -250,7 +235,7 @@ function M.new(meta, view)
     for _, endpoint in ipairs(record.outputs or {}) do outputs[endpoint.wire] = true end
     local deps = {
       outputs = outputs,
-      next_collection_seq = next_collection_seq,
+      next_collection_seq = view.next_collection_seq,
       compaction = run.compaction.facet(record.id),
       -- Runs queued work in the firing that queued it.
       within_firing = function(firing_id, call) return run.host:within(record.id, firing_id, call) end,
@@ -312,41 +297,8 @@ function M.new(meta, view)
   })
 
 
-  run.builtins = Work.new({
-    construct = function(record, emit)
-      local outputs = {}
-      for _, endpoint in ipairs(record.outputs or {}) do outputs[endpoint.wire] = true end
-      return meta.registry:construct(record.factory, record.id, record.params or {}, emit, {
-        outputs = outputs,
-        next_collection_seq = next_collection_seq,
-        operation_collection_seq = record.operation_collection_seq,
-      })
-    end,
-    done = view.done,
-    observe = view.observe,
-    log = log,
-  })
-
-  -- The host that runs a node: the structural nodes are the runtime's own.
-  function run.host_for(record)
-    return builtin_factories[record.factory] and run.builtins or run.host
-  end
-
-  function run.open(record)
-    local host = run.host_for(record)
-    local opened, err = host:open(record)
-    if opened then hosts[record.id] = host end
-    return opened, err
-  end
-
-  function run.fire(id, activation)
-    local host = hosts[id]
-    if not host then
-      log.warn(string.format("actor '%s' was never opened", tostring(id)))
-      return false
-    end
-    return host:fire(id, activation)
-  end
+  function run.open(record) return run.host:open(record) end
+  function run.fire(id, activation) return run.host:fire(id, activation) end
 
   -- `outputs`: a list of `{ id, wire }`, everything consumed after the run's
   -- latest modification.
@@ -360,9 +312,7 @@ function M.new(meta, view)
   end
 
   function run.kill(id)
-    local host = hosts[id]
-    hosts[id] = nil
-    if host then host:kill(id) end
+    run.host:kill(id)
     run.compaction.detach_owner(id)
   end
 

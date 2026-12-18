@@ -17,6 +17,7 @@
 --   callbacks: done(id, done)   a node's outputs and status
 --              event(event)     an observation event, not yet run-stamped
 --              bus(envelope)    a run-stamped envelope for the bus
+--              next_collection_seq()  the run's next DynamicList collection number
 --
 -- run (plain functions, no self):
 --   open(record) -> true | nil, err      fire(id, activation) -> bool
@@ -46,6 +47,7 @@ function M.new_run(meta, callbacks)
     done = callbacks.done,
     observe = callbacks.event,
     bus = callbacks.bus,
+    next_collection_seq = callbacks.next_collection_seq,
   })
   local host = work_run.host
 

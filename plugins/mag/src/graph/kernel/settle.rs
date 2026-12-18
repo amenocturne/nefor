@@ -341,6 +341,7 @@ pub(crate) fn hooks<W: WorkRun + 'static>(
     let (observe_services, observe_host) = (services.clone(), host.clone());
     let (dropped_services, dropped_host) = (services.clone(), host.clone());
     let clock = services.outbox.clock.clone();
+    let collections = services.collections.clone();
     RunHooks {
         context: Map::new(),
         send: Box::new(move |body| {
@@ -369,5 +370,6 @@ pub(crate) fn hooks<W: WorkRun + 'static>(
                 .extend(answers);
         }),
         now_ms: Box::new(move || clock()),
+        next_collection_seq: Box::new(move || collections.next()),
     }
 }

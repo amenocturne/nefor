@@ -56,6 +56,7 @@ fn run(bridge: &WorkBridge) -> (LuaWorkRun, Emits) {
             queue: RefCell::new(Vec::new()),
             clock: Rc::new(|| 0),
         }),
+        collections: Default::default(),
     };
     let meta = RunMeta {
         run_id: "run-1".into(),

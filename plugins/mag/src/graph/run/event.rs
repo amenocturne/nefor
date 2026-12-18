@@ -324,6 +324,8 @@ pub(crate) struct RunHooks {
     pub(crate) dropped: DroppedSink,
     /// Stamps the busy windows (`mag.actor_idle`'s `busy_ms`).
     pub(crate) now_ms: Clock,
+    /// The run's next DynamicList collection sequence.
+    pub(crate) next_collection_seq: Box<dyn FnMut() -> u64>,
 }
 
 impl Default for RunHooks {
@@ -336,6 +338,13 @@ impl Default for RunHooks {
             observe_output: Box::new(|_, _| Observed::Accepted),
             dropped: Box::new(|_| {}),
             now_ms: Box::new(|| 0),
+            next_collection_seq: {
+                let mut sequence = 0;
+                Box::new(move || {
+                    sequence += 1;
+                    sequence
+                })
+            },
         }
     }
 }

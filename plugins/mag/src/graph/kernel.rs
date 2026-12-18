@@ -37,7 +37,7 @@ use super::work::{Answer, RunMeta, Settled, WorkRun, WorkRuns};
 use crate::kernel::{ApplyOutcome, BeginRunOutcome, RunCompletion, RunMetadata, TeardownReason};
 
 use apply::{event, validate_logical_nodes};
-pub(crate) use services::{Clock, RunServices};
+pub(crate) use services::{Clock, Collections, RunServices};
 
 pub(crate) use services::{Outbox, RunState};
 use settle::{settle_quiescent, settle_result, synthetic};
@@ -311,6 +311,7 @@ where
                 ..RunState::default()
             })),
             outbox: self.outbox.clone(),
+            collections: Collections::default(),
         };
         let host = Rc::new(RefCell::new(self.hosts.open(&meta, services.clone())?));
         let mut hooks = settle::hooks(&services, &host, &meta.scope);

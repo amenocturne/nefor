@@ -41,7 +41,7 @@ use super::firing::{FiringMachine, InputKind, SemanticInput};
 use super::inventory::{ActorRecord, Inventory, InventoryHooks, Lifecycle, LogLevel, Rejected};
 use super::registry::Registry;
 use super::shape::Shape;
-use super::structural::Structural;
+use super::structural::{self, Structural};
 use super::topology::{Delivery, InitialMessage, RouteHost, Topology, TopologyError};
 use super::value::{ArrivalFields, DiscardToken, Observation, TypedArrival};
 
@@ -85,11 +85,14 @@ struct Nodes {
     open_firings: HashMap<String, Vec<String>>,
     /// id -> wire -> DynamicList protocol state.
     dynamic_streams: HashMap<String, HashMap<String, DynamicRoute>>,
+    /// The structural nodes that opened.
+    structural: HashMap<String, structural::Node>,
 }
 
 impl Nodes {
     fn forget(&mut self, id: &str) {
         self.machines.remove(id);
+        self.structural.remove(id);
         self.dynamic_streams.remove(id);
         self.ready.remove(id);
         self.busy.remove(id);
@@ -725,19 +728,7 @@ impl<H: WorkHost> Routing<'_, H> {
             return Ok(true);
         }
         if let Some(structural) = Structural::of(&record.factory) {
-            let params = record.params.clone();
-            if self.nodes.ready.insert(id.to_owned()) {
-                self.emit(RunEvent::ActorReady { id: id.to_owned() });
-            }
-            let firing_id = self.publish_firing(id, &activation);
-            self.open_firing(id, &firing_id);
-            let input = match &activation {
-                Activate::Fire(fire) => fire.activation.messages.first().map(|m| &m.message),
-                Activate::Resume(message) => Some(*message),
-            };
-            let done = structural.answer(id, &params, input, firing_id);
-            self.on_done(topology, id, done)?;
-            return Ok(true);
+            return self.activate_structural(topology, id, structural, activation);
         }
         if !self.nodes.ready.contains(id) {
             let factory = record.factory.clone();
@@ -770,6 +761,63 @@ impl<H: WorkHost> Routing<'_, H> {
         for done in answers {
             self.on_done(topology, id, done)?;
         }
+        Ok(true)
+    }
+
+    /// Runs one firing of a structural node, opening the node first.
+    fn activate_structural(
+        &mut self,
+        topology: &mut Topology,
+        id: &str,
+        structural: Structural,
+        activation: Activate<'_>,
+    ) -> Result<bool, RunError> {
+        if !self.nodes.structural.contains_key(id) {
+            let Some(record) = self.inventory.get(id) else {
+                return Ok(false);
+            };
+            let factory = record.factory.clone();
+            match structural.open(id, &record.params, record.operation_collection_seq()) {
+                Ok(node) => {
+                    self.nodes.structural.insert(id.to_owned(), node);
+                }
+                Err(error) => {
+                    let detail =
+                        format!("construct failed for '{id}' (factory '{factory}'): {error}");
+                    self.log(LogLevel::Error, &detail);
+                    self.emit(RunEvent::RunFailed {
+                        from: id.to_owned(),
+                        failure: "construct".into(),
+                        error: detail,
+                        value: None,
+                    });
+                    return Ok(false);
+                }
+            }
+        }
+        if self.nodes.ready.insert(id.to_owned()) {
+            self.emit(RunEvent::ActorReady { id: id.to_owned() });
+        }
+        let firing_id = self.publish_firing(id, &activation);
+        self.open_firing(id, &firing_id);
+        let input = match &activation {
+            Activate::Fire(fire) => fire.activation.messages.first().map_or_else(
+                structural::Input::default,
+                |message| structural::Input {
+                    message: Some(&message.message),
+                    collection_seq: message.arrival.collection_seq,
+                },
+            ),
+            Activate::Resume(message) => structural::Input {
+                message: Some(message),
+                collection_seq: None,
+            },
+        };
+        let Some(node) = self.nodes.structural.get_mut(id) else {
+            return Ok(false);
+        };
+        let done = node.fire(id, input, &mut *self.hooks.next_collection_seq, firing_id);
+        self.on_done(topology, id, done)?;
         Ok(true)
     }
 

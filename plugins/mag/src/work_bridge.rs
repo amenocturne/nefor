@@ -121,6 +121,12 @@ impl WorkBridge {
             )?;
         }
 
+        let collections = services.collections.clone();
+        callbacks.set(
+            "next_collection_seq",
+            lua.create_function(move |_, ()| Ok(collections.next()))?,
+        )?;
+
         let new_run: Function = self.entry.get("new_run")?;
         let run: Table = new_run.call((table, callbacks))?;
         Ok(LuaWorkRun {
@@ -584,10 +590,6 @@ fn record_table(lua: &Lua, record: &ActorRecord) -> mlua::Result<Table> {
     }
     table.set("semantic_strict", record.semantic_strict)?;
     table.set("state", record.state().as_str())?;
-    table.set(
-        "operation_collection_seq",
-        record.operation_collection_seq(),
-    )?;
     Ok(table)
 }
 
