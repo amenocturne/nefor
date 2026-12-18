@@ -335,7 +335,9 @@ local basic_tools, basic_tools_err = tools.basic_actor_spec {
   max_read_bytes = model_context.item_limit,
   prepared_writes = require("runtime.write-folders").new(nefor.engine.cwd(), approval_settings.additional_write_folders),
   private_file_result_transport = private_tool_transport,
-  publish_private_file_failure = function(id) return ncp.report_private_tool_terminal_failure("mag", id) end,
+  on_private_file_reply_lost = function()
+    lead_workflow.reconcile_mag_authority_loss("A private tool reply could not reach MAG; accepted outcomes are unknown")
+  end,
 }
 if basic_tools_err then return stop_startup(basic_tools_err) end
 include(basic_tools)

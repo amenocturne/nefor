@@ -242,15 +242,6 @@ local function delivery_failed(target, phase, extent, err, envs, error_kind, pos
   return ok
 end
 
--- A local producer that cannot enqueue a terminal retires authority through
--- the same ordered consumer as NCP egress failures, including detached runs.
--- Keep diagnostic content fixed and put only correlation metadata in the log.
-function M.report_private_tool_terminal_failure(peer, id)
-  local correlation = type(id) == "string" and #id > 0 and #id <= 512 and id or nil
-  return delivery_failed(peer, "publication", "none", "Private tool terminal could not be published",
-    { { body = { kind = "tool.result", id = correlation } } })
-end
-
 local function delivery_phase(kind)
   if kind == "invalid_framing" then return "admission" end
   if kind == "writer_closed" or kind == "unavailable" then return "enqueue" end

@@ -870,14 +870,6 @@ do
       producer_id = "new-opening", resume_id = "r" }))
   end
   session(protocol.session_start.kind)
-  local delivery_failed = raw("engine", { kind = require("nefor.ncp_protocol").delivery_failed.kind,
-    peer = "mag", error_kind = "unavailable" })
-  delivery_failed.historical = true
-  source.receive_msg(delivery_failed)
-  eq(#invokes, 2, "a seeded diagnostic cannot discard the current write")
-  local probe = stage.reserve("live-read-after-replay", "read_file")
-  eq(type(probe), "table", "a seeded diagnostic cannot disconnect current private reads")
-  stage.cancel(probe)
   source.dependency_lost("mag")
   source.dependency_lost("mag")
   source.from_plugin_lines { json.encode { id = invokes[1].id, output = "late-result" } }
@@ -889,6 +881,27 @@ do
   eq(#frames, frames_before, "no post-loss result or marker")
   eq(loss_count, 0, "already known MAG loss does not manufacture another loss")
   nefor.engine.send, nefor.engine.deliver = saved_send, saved_deliver
+end
+
+-- A private read reply that cannot reach MAG detaches MAG and hands the
+-- loss to the owner, which settles the runs waiting on it.
+do
+  local disconnected, reply_lost, capability_lost = 0, 0, 0
+  local stage = { bind_source = function() end, reserve = function() return nil end,
+    disconnect = function() disconnected = disconnected + 1 end }
+  local source = tools.basic_actor_spec { binary = "/bin/basic-tools", gate = "gate", max_read_bytes = 1024,
+    actions = require("libs.actions.actor").new { name = "actions", on_loss = error },
+    prepared_writes = { cwd = "/fixture", decide = function() return "safe" end },
+    private_file_result_transport = stage,
+    on_capability_lost = function() capability_lost = capability_lost + 1 end,
+    on_private_file_reply_lost = function() reply_lost = reply_lost + 1 end }
+  source.from_plugin_lines { '{"ready":true}' }
+  source.receive_msg(raw("mag", { kind = "basic-tools.file.execute", sequence = 1, id = "unreachable",
+    from = "read-node", name = "read_file", subscribed = true, args = { path = "fixture" },
+    invocation = { actor_id = "read-node", capability_id = "unreachable" } }))
+  eq(disconnected, 1, "MAG's private replies are detached")
+  eq(reply_lost, 1, "the owner settles MAG's waiting runs")
+  eq(capability_lost, 0, "the owner, not the file source, decides what the loss means")
 end
 
 -- A pipe fault is not a caller exit. Native terminal output already accepted

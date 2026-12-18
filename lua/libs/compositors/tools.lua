@@ -362,11 +362,14 @@ function M.capability_tools_spec(opts)
   local requester = envelope.next_id(name .. "-tool-source")
   local file_subscribers, last_file_dispatch = {}, 0
   local result_transport, result_slots = opts.private_file_result_transport, {}
-  local publish_private_failure = opts.publish_private_file_failure
-  local function private_failure(id)
-    if not publish_private_failure or not publish_private_failure(id) then
-      on_capability_lost(name, "Private tool reply authority unavailable; accepted outcomes are unknown")
-    end
+  -- A private read reply that cannot reach MAG leaves MAG's run waiting on
+  -- it: detach MAG like a lost dependency and let the owner settle its runs.
+  local dependency_lost
+  local private_reply_lost = opts.on_private_file_reply_lost
+  local function private_failure()
+    dependency_lost("mag")
+    if private_reply_lost then private_reply_lost()
+    else on_capability_lost(name, "Private tool reply authority unavailable; accepted outcomes are unknown") end
   end
   local by_action, by_call, private_calls = {}, {}, {}
   local private = actions.private_reply_binding(envelope.next_id(name .. "-private-read-source"))
@@ -451,7 +454,7 @@ function M.capability_tools_spec(opts)
       if slot then
         result_slots[body.id] = nil
         if not result_transport.publish(slot, body) then
-          private_failure(body.id)
+          private_failure()
         end
         return
       end
@@ -494,7 +497,7 @@ function M.capability_tools_spec(opts)
     end)
   end
 
-  local function dependency_lost(peer)
+  dependency_lost = function(peer)
     if result_transport and peer == "mag" then result_transport.disconnect() end
     if writes then writes.loss(peer, gate) end
   end
@@ -540,7 +543,7 @@ function M.capability_tools_spec(opts)
           if file_subscribers[body.id] ~= nil or by_call[body.id] then return end
           result_slots[body.id] = result_transport.reserve(body.id, body.name)
           if not result_slots[body.id] then
-            private_failure(body.id)
+            private_failure()
             return
           end
         end
@@ -648,7 +651,7 @@ function M.basic_actor_spec(options)
     prepared_writes = options.prepared_writes,
     gate = gate,
     private_file_result_transport = options.private_file_result_transport,
-    publish_private_file_failure = options.publish_private_file_failure,
+    on_private_file_reply_lost = options.on_private_file_reply_lost,
     observe_file_dispatch = options.observe_file_dispatch,
     on_capability_lost = options.on_capability_lost,
     actions = options.actions,
