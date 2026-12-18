@@ -1334,6 +1334,16 @@ function M.spawn_spec(name, command, opts)
     on_process_observation = function(observation)
       if observation.peer == name then delivery_failed({}, nil, true) end
     end,
+    -- Handling `env` raised part way, so what it did is unknown: settle what
+    -- it may have left pending, as a failed NCP egress callback does.
+    egress_failed = function(env)
+      local correlation = {}
+      for _, key in ipairs({ "kind", "id", "chat_id", "request_id", "model", "conversation_id", "provider" }) do
+        if type(env.body[key]) == "string" then correlation[key] = env.body[key] end
+      end
+      delivery_failed({ phase = "egress", extent = "unknown", count = 1, positioned_callback = true,
+        correlations = { correlation } }, "engine", false)
+    end,
     compaction = {
       prepare = prepare_compaction,
       capability = translator.compaction_capability,
@@ -1387,9 +1397,14 @@ function M.json_lines(spec, passes)
       if owner_only[ev.kind] or (passes and not passes(env)) then return end
       local ok, err = pcall(spec.to_plugin, { env })
       if not ok then
-        -- A closed input means the process is gone; its observation reports that.
+        -- A closed input means the process is gone; its exit observation
+        -- settles everything pending.
         local kind = nefor.engine.error_kind(err)
-        if kind ~= "writer_closed" and kind ~= "unavailable" then error(err, 0) end
+        if kind ~= "writer_closed" and kind ~= "unavailable" then
+          nefor.log.error("provider: handling a row for the process failed",
+            { provider = name, kind = ev.kind, error = tostring(err) })
+          spec.egress_failed(env)
+        end
       end
     end,
   }

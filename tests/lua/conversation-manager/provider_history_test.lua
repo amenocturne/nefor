@@ -157,3 +157,23 @@ process.from_plugin_lines({ json.encode({ kind = 'p.completion.event', request_i
 local reported = sent[#sent]
 assert(reported.kind == provider.event_reported.kind and reported.provider == 'p'
   and reported.request_id == 'live' and reported.event == 'completed', json.encode(sent))
+
+-- Handling a row that raises part way settles the invocation it carried.
+nefor.engine.error_kind = function() return nil end
+local logged = {}
+nefor.log = { error = function(message) logged[#logged + 1] = message end }
+local failing = compositor.json_lines(assert(compositor.spawn_spec('p', {'unused'}, {
+  selected_provider = function() return 'p' end,
+  translator = function() return lines_translator end,
+  conversations = require('libs.provider-history').new {},
+  hooks = { intercept_to_plugin = function(env)
+    if env.body.request_id == 'raises' then error('hook failed before the request was sent') end
+  end },
+})))
+sent = {}
+failing.receive_msg(fresh)
+failing.receive_msg(create)
+failing.receive_msg(invocation('raises'))
+local settled = sent[#sent]
+assert(#logged == 1 and settled and settled.request_id == 'raises' and settled.event == 'error'
+  and settled.error.code == 'provider_delivery_failed', json.encode(sent))
