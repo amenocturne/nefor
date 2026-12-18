@@ -9,9 +9,7 @@ This guide covers plugins that speak NCP JSON Lines with a Lua composition. The 
 The composition assigns the plugin's connection name and command:
 
 ```lua
-local ncp = require("core.ncp")
-
-ncp.spawn {
+nefor.plugins.spawn {
   name = "example-provider",
   command = { "/absolute/path/example-provider", "--model", "small" },
 }
@@ -26,7 +24,7 @@ A plugin owns its CLI and settings schema. The engine validates the composition'
 On Unix, subprocess plugins lead isolated process groups so shutdown can terminate their complete descendant trees. A plugin that directly owns the controlling terminal must declare that capability explicitly:
 
 ```lua
-ncp.spawn {
+nefor.plugins.spawn {
   name = "terminal-ui",
   command = { bin("terminal-ui") },
   terminal = "foreground",
@@ -81,7 +79,7 @@ A plugin may publish a namespaced goodbye event before exiting.
 For restart/backoff, use an external supervisor or explicit wrapper. For a long-running daemon, spawn a small stdio bridge per engine session. Containers work when attached to stdin/stdout, for example:
 
 ```lua
-ncp.spawn {
+nefor.plugins.spawn {
   name = "sandboxed-tool",
   command = { "docker", "run", "--rm", "-i", "image:tag" },
 }
@@ -89,43 +87,9 @@ ncp.spawn {
 
 ## Config wrapper API
 
-`core.ncp.spawn` is a Lua config-author API, not part of what an independent plugin must implement:
-
-```lua
-ncp.spawn {
-  name = "example",
-  command = { bin("example") },
-
-  from_plugin = function(envs)
-    for _, env in ipairs(envs) do
-      -- Translate or drop plugin-originated events.
-      nefor.engine.send(nefor.json.encode({
-        type = "event",
-        from = env.from,
-        ts = env.ts,
-        body = env.body,
-      }))
-    end
-  end,
-
-  to_plugin = function(envs)
-    for _, env in ipairs(envs) do
-      -- Translate or drop events offered from bus history.
-      nefor.engine.deliver("example", nefor.json.encode(env))
-    end
-  end,
-
-  to_plugin_readonly = false,
-}
-```
-
-Callbacks receive batches and perform side effects explicitly; their return values are ignored. Handshake messages do not reach `from_plugin`. Without callbacks, NCP applies its default publish/deliver paths.
-
-Mutating custom callbacks receive isolated decoded values. `to_plugin_readonly = true` promises no mutation and permits shared values. During session replay, wrappers can inspect `env.replay` and suppress external side effects.
+A config connects a plugin through the actor that owns it, with `actor.spawn` from [`lua/core/actor.lua`](../lua/core/actor.lua): `from_plugin_lines(lines)` receives the plugin's stdout lines as written, and the actor writes to the plugin with `nefor.engine.deliver`. [`lua/libs/json-lines-plugin`](../lua/libs/json-lines-plugin/init.lua) builds such an actor for a plugin that speaks JSON lines.
 
 `nefor.engine.send` publishes bus history. `deliver` writes directly without publishing. `deliver_batch` writes an ordered batch whole. No delivery path drops lines: writer queues have no cap.
-
-Default routing skips self, honors an explicit `send` target, applies the legacy ready-peer kind-prefix rule, then broadcasts. Wrappers can transform or drop what they are offered.
 
 Use [`lua/libs/compositors/provider.lua`](../lua/libs/compositors/provider.lua) as the production example for provider translation and [agent example customization](../examples/nefor-agent/docs/customization.md) for supported compositor seams. Broker invocation helpers, `dispatch`, reset/test hooks, underscored actor fields, and MAG kernel factories are internal APIs.
 
@@ -134,7 +98,7 @@ Use [`lua/libs/compositors/provider.lua`](../lua/libs/compositors/provider.lua) 
 Shell features must be explicit:
 
 ```lua
-ncp.spawn {
+nefor.plugins.spawn {
   name = "service",
   command = { "/bin/sh", "-c", "exec service --port \"$PORT\"" },
 }

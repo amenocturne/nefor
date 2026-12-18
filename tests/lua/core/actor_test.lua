@@ -1,5 +1,5 @@
--- lua/core/actor_test.lua — unit tests for the generic
--- identity-passthrough actor spec helper in core.actor.
+-- lua/core/actor_test.lua — unit tests for core.actor: process line
+-- ingress and handler failure reports.
 --
 -- Loaded by `crates/nefor/tests/core_actor_test.rs` against a mock
 -- `nefor.engine` surface that records send/deliver calls into a shared
@@ -26,16 +26,6 @@ local function assert_true(cond, msg)
 end
 
 do
-  local spec = actor.identity_spec("some-plugin", { "/path/to/bin", "--flag" })
-  assert_eq(spec.name, "some-plugin", "spec.name")
-  assert_eq(spec.command[1], "/path/to/bin", "spec.command[1]")
-  assert_eq(spec.command[2], "--flag", "spec.command[2]")
-  assert_eq(type(spec.from_plugin), "function", "from_plugin is fn")
-  assert_eq(type(spec.to_plugin), "function", "to_plugin is fn")
-  assert_eq(type(spec.receive_msg), "function", "receive_msg is fn")
-end
-
-do
   local evt, err = event.decode({
     payload = json.encode({ type = "event", body = { kind = "tool.result", id = "x" } }),
   })
@@ -58,81 +48,33 @@ do
   assert_eq(evt, nil, "missing body.kind rejected")
 end
 
+-- A spawned process's stdout lines reach its actor's line handler as written.
 do
-  _test.calls_clear()
-  local spec = actor.identity_spec("p", { "x" })
-  spec.from_plugin({
-    { type = "event", from = "p", body = { kind = "k1" } },
-    { type = "event", from = "p", body = { kind = "k2" } },
-  })
-  local calls = _test.calls()
-  assert_eq(#calls, 2, "publishes one envelope per input")
-  for _, c in ipairs(calls) do
-    assert_eq(c.target, nil, "broadcast (target nil)")
-    local env = json.decode(c.payload)
-    assert_eq(env.type, "event", "type preserved")
-    assert_eq(env.from, "p", "from preserved")
-  end
-end
+  local spawned, batches, logged = {}, {}, {}
+  local previous_plugins, previous_error = nefor.plugins, nefor.log.error
+  nefor.plugins = { spawn = function(spec) spawned[#spawned + 1] = spec end }
+  nefor.log.error = function(summary, fields) logged[#logged + 1] = { summary = summary, plugin = fields.plugin } end
+  actor.spawn { name = "lines", command = { "/bin/cat" }, receive_msg = function() end,
+    from_plugin_lines = function(lines) batches[#batches + 1] = lines end }
+  actor.spawn { name = "raising", command = { "/bin/cat" }, receive_msg = function() end,
+    from_plugin_lines = function() error("bad line", 0) end }
+  assert_eq(#spawned, 2, "both processes are registered")
+  assert_eq(spawned[1].name, "lines")
+  assert_eq(spawned[1].command[1], "/bin/cat")
 
-do
-  _test.calls_clear()
-  local spec = actor.identity_spec("p", { "x" })
-  spec.from_plugin({
-    { type = "event", body = { kind = "k" } },
-  })
-  local calls = _test.calls()
-  assert_eq(#calls, 1, "one publish")
-  local env = json.decode(calls[1].payload)
-  assert_eq(env.from, "p", "from defaults to spec name when missing")
-end
+  actor.invoke_from_plugin_batch("lines", { " not json ", "{}" })
+  assert_eq(#batches, 1, "one batch, one call")
+  assert_eq(batches[1][1], " not json ", "lines arrive as written")
+  assert_eq(batches[1][2], "{}")
+  actor.invoke_from_plugin_batch("raising", { "x" })
+  assert_eq(#logged, 1, "a raising handler is logged")
+  assert_eq(logged[1].summary, "actor: process output dropped")
+  assert_eq(logged[1].plugin, "raising")
+  actor.invoke_from_plugin_batch("unknown", { "x" })
+  assert_eq(#batches, 1, "lines of a process no actor spawned go nowhere")
 
-do
-  _test.calls_clear()
-  local spec = actor.identity_spec("p", { "x" })
-  spec.from_plugin({
-    { type = "event", from = "p", body = nil },
-    { type = "event", from = "p", body = "not a table" },
-  })
-  assert_eq(#_test.calls(), 0, "non-table bodies are skipped")
-end
-
-do
-  _test.calls_clear()
-  local spec = actor.identity_spec("p", { "x" })
-  spec.to_plugin({
-    { type = "event", from = "p", ts = "t1", body = { kind = "echo" } },
-  })
-  assert_eq(#_test.calls(), 0, "self-emissions are skipped")
-end
-
-do
-  _test.calls_clear()
-  local spec = actor.identity_spec("p", { "x" })
-  spec.to_plugin({
-    { type = "event", from = "peer", ts = "t1",
-      body = { kind = "tool.invoke" } },
-  })
-  local calls = _test.calls()
-  assert_eq(#calls, 1, "one delivery")
-  assert_eq(calls[1].target, "p", "delivered to p")
-  local env = json.decode(calls[1].payload)
-  assert_eq(env.from, "peer", "from preserved")
-  assert_eq(env.body.kind, "tool.invoke", "body preserved")
-end
-
-do
-  local ok = pcall(actor.identity_spec, nil, { "x" })
-  assert_true(not ok, "rejects nil name")
-
-  ok = pcall(actor.identity_spec, "", { "x" })
-  assert_true(not ok, "rejects empty name")
-
-  ok = pcall(actor.identity_spec, "p", nil)
-  assert_true(not ok, "rejects nil command")
-
-  ok = pcall(actor.identity_spec, "p", "not a table")
-  assert_true(not ok, "rejects non-table command")
+  actor._reset()
+  nefor.plugins, nefor.log.error = previous_plugins, previous_error
 end
 
 -- The report crosses the ordinary bus and chat bridge, even when the actor

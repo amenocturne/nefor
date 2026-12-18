@@ -62,7 +62,7 @@ mod unix {
         actor_turn().await;
         println!("ok: one peer input drives the actor, defer and native callbacks in the executor");
         ingress().await;
-        println!("ok: peer stdout batches and a lone line reach the NCP wrapper in order");
+        println!("ok: peer stdout batches and a lone line reach Lua in order");
         membership().await;
         println!("ok: live membership follows spawn and OS exit");
         raw_send().await;
@@ -553,14 +553,6 @@ mod unix {
         line
     }
 
-    fn handshake() {
-        send(r#"{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}"#);
-        assert_eq!(
-            serde_json::from_str::<Value>(&read_line()).unwrap()["body"]["kind"],
-            "ready_ok"
-        );
-    }
-
     fn peer(mode: &str, args: &[String]) {
         match mode {
             "owned-delivery-peer" => {
@@ -589,50 +581,36 @@ mod unix {
                 assert_eq!(io::stdin().read_line(&mut String::new()).unwrap(), 0);
             }
             "owned-turn-peer" => {
-                handshake();
-                send(r#"{"type":"event","body":{"kind":"fixture.start","token":"turn-token"}}"#);
+                send(r#"{"kind":"fixture.start","token":"turn-token"}"#);
                 assert_eq!(read_line(), "turn-token\n");
                 std::process::exit(19);
             }
             "owned-ingress-peer" => {
-                handshake();
                 let mut out = io::stdout().lock();
                 for seq in [1, 2] {
-                    writeln!(
-                        out,
-                        "{}",
-                        json!({"type":"event", "body":{"kind":"fixture.input", "seq":seq}})
-                    )
-                    .unwrap();
+                    writeln!(out, "{}", json!({"kind":"fixture.input", "seq":seq})).unwrap();
                 }
                 out.flush().unwrap();
                 drop(out);
                 assert_eq!(read_line().trim_end(), "finish");
                 // A lone line must still reach Lua as a one-element batch.
-                send(
-                    &json!({"type":"event", "body":{"kind":"fixture.input", "seq":3}}).to_string(),
-                );
+                send(&json!({"kind":"fixture.input", "seq":3}).to_string());
                 assert_eq!(read_line().trim_end(), "done");
                 std::process::exit(19);
             }
             "owned-flood-peer" => {
                 let lines: u32 = args[0].parse().unwrap();
-                handshake();
                 // One flushed line at a time, so the engine sees many batches.
                 for seq in 1..=lines {
-                    send(
-                        &json!({"type":"event", "body":{"kind":"fixture.input", "seq":seq}})
-                            .to_string(),
-                    );
+                    send(&json!({"kind":"fixture.input", "seq":seq}).to_string());
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 assert_eq!(read_line().trim_end(), "done");
                 std::process::exit(19);
             }
             "owned-mag-exit-peer" => {
-                handshake();
                 send(
-                    r#"{"type":"event","from":"mag","body":{"kind":"mag.run_result","run_id":"mag-run-finished","status":"completed","duration_ms":1,"result":{"text":"usable result"}}}"#,
+                    r#"{"kind":"mag.run_result","run_id":"mag-run-finished","status":"completed","duration_ms":1,"result":{"text":"usable result"}}"#,
                 );
             }
             "owned-membership-peer" => {

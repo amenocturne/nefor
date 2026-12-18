@@ -88,7 +88,7 @@ When adding functionality: first ask can Lua or a plugin do this? If yes, keep i
 
 ### Lua-owned protocol semantics
 
-Ready handshake, event classification, default routing, replay-on-attach, direct error replies, and wrapper callbacks live in lua/core/ncp.lua. Docs should describe that ownership plainly instead of attributing strict NCP behavior to Rust.
+Each plugin's readiness, message handling and routing live in the Lua actor that owns it (`lua/core/actor.lua`, `lua/libs/json-lines-plugin`). Docs should describe that ownership plainly instead of attributing strict NCP behavior to Rust.
 
 ### Published events, not magical global broadcast
 

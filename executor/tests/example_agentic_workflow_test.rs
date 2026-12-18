@@ -1,5 +1,5 @@
 //! Unit tests for `examples/nefor-agent/agentic_workflow.lua`'s for_chat adapter,
-//! driven from Rust. Mirrors `example_ncp_test.rs`'s harness pattern.
+//! driven from Rust. Mirrors `example_adapters_test.rs`'s harness pattern.
 //!
 //! The module under test depends on the same `nefor.*` surface as the
 //! agentic_cli parser test plus a working `nefor.engine.{send, plugins,

@@ -168,8 +168,6 @@ local prompts_lib = require("runtime.prompts")
 -- A missing authoring intro is a pre-session startup error.
 local reasoner_intro = prompts_lib.fragment(EXAMPLE_ROOT, "reasoners")
 
-local ncp            = require("core.ncp")
-ncp.set_protocol_name("nefor-agent")
 local actor          = require("core.actor")
 
 -- Save the conversation facts so providers can rebuild context on resume.
@@ -514,7 +512,7 @@ local delivery = {
   conversation_reader = conversation_manager_actor.name, screen = "nefor-tui",
 }
 delivers_to = require("runtime.delivery-route").predicate(delivery)
-require("runtime.executor-hooks")(ncp, delivery, {
+require("runtime.executor-hooks")({
   basic_tools = basic_tools, actions = actions, lead_workflow = lead_workflow,
   providers = provider_specs, gate = gate_spec, tool_gate = TOOL_GATE,
   file_source = FILE_SOURCE, mag = mag, shutdown = shutdown,

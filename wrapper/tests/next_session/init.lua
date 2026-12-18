@@ -50,11 +50,6 @@ local protocol = require("nefor.session_protocol")
 local data = assert(os.getenv("NEFOR_DATA_DIR"))
 local sessions = assert(require("libs.sessions").new { root = data .. "/sessions" })
 
-local ncp = require("core.ncp")
-ncp.set_protocol_name("fixture-config")
-dispatch = ncp.dispatch
-invoke_from_plugin = ncp.invoke_from_plugin
-
 local function send(body, target)
   nefor.engine.send(json.encode({ type = "event", from = "fixture", ts = nefor.engine.now(), body = body }), target)
 end
@@ -163,9 +158,9 @@ end
 if resume then observe_fold("early") end
 
 local effect_count, current_openings = 0, 0
-local flushed, peer_saw_live = false, not (resume and large)
+local flushed = false
 local function stop_when_done()
-  if flushed and peer_saw_live then
+  if flushed then
     record(phase .. ".shutdown", { pid = pid })
     nefor.engine.exit(0)
   end
@@ -228,10 +223,6 @@ actor.spawn {
       assert(effect_count == #effects, "live effects did not execute exactly once")
       flushed = true
       stop_when_done()
-    elseif kind == "fixture.peer_seen" then
-      assert(event.decoded.from == "fixture-idle" and resume and large)
-      peer_saw_live = true
-      stop_when_done()
     elseif kind == protocol.transition_failed.kind or kind == protocol.persistence_failed.kind then
       if not (corrupt and resume and kind == protocol.transition_failed.kind) then fail(body.message) end
     end
@@ -240,16 +231,7 @@ actor.spawn {
 
 nefor.plugins.spawn {
   name = "fixture-idle",
-  command = resume and large and not corrupt and { "/bin/sh", "-c", [[
-    printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}'
-    while IFS= read -r line; do
-      printf '%s\n' "$line" >> peer.jsonl
-      case "$line" in
-        *'"gate.set_mode"'*'"second"'*|*'"second"'*'"gate.set_mode"'*)
-          printf '%s\n' '{"type":"event","body":{"kind":"fixture.peer_seen"}}' ;;
-      esac
-    done
-  ]] } or { "/bin/sh", "-c", "while IFS= read -r line; do :; done" },
+  command = { "/bin/sh", "-c", "while IFS= read -r line; do :; done" },
 }
 local function snapshot(source, destination)
   local copy = assert(nefor.engine.exec { "/bin/cp", source, destination })

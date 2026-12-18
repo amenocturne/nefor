@@ -13,10 +13,7 @@ assert(imported)
 nefor.bus.set_resumed_predicate(function(position) return position <= count end)
 local emit = require("core.envelope").emit_as
 local event = require("core.event")
-local ncp = require("core.ncp")
-ncp.set_protocol_name("fixture-config")
-function dispatch(log) ncp.dispatch(log) end
-function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payload) end
+invoke_from_plugin_batch = require("core.actor").invoke_from_plugin_batch
 
 local losses, advertised = 0, 0
 local actions = require("libs.actions.actor").new {

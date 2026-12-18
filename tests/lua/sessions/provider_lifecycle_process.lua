@@ -1,8 +1,6 @@
 local lua_root = assert(os.getenv("FIXTURE_LUA_ROOT"))
 package.path = lua_root .. "/?.lua;" .. lua_root .. "/?/init.lua;" .. package.path
 local actor = require("core.actor")
-local ncp = require("core.ncp")
-ncp.set_protocol_name("fixture-config")
 local emit = require("core.envelope").emit_as
 local provider = require("libs.compositors.provider")
 local attaching = os.getenv("FIXTURE_ATTACH") == "1"
@@ -27,10 +25,6 @@ local function offer_preparation()
   -- The same ID joins existing catalog work rather than sending again. A
   -- premature reset would request another catalog before the real start.
   prepare()
-end
-
-function dispatch(log)
-  ncp.dispatch(log)
 end
 
 actor.install()
@@ -82,7 +76,7 @@ if attaching then
 end
 actor.spawn(provider.json_lines(spec))
 -- The live case waits for the process's ready line before offering work.
-local ingress = ncp.invoke_from_plugin_batch
+local ingress = require("core.actor").invoke_from_plugin_batch
 function invoke_from_plugin_batch(source, lines)
   ingress(source, lines)
   if not attaching and source == name then

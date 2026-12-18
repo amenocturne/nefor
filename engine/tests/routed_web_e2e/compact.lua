@@ -5,10 +5,8 @@ package.path = table.concat({
   package.path,
 }, ";")
 
-local ncp, actor = require("core.ncp"), require("core.actor")
-ncp.set_protocol_name("fixture-config")
-function dispatch(current_log) ncp.dispatch(current_log) end
-function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payload) end
+local actor = require("core.actor")
+invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.install()
 
 local parity = dofile(ROOT .. "/tests/lua/conversation-manager/compaction_parity_fixture.lua")

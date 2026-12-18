@@ -1,10 +1,7 @@
 -- Synthetic messages only: real engine, manager, session persistence and restart.
 package.path = ROOT .. "/lua/?.lua;" .. ROOT .. "/lua/?/init.lua;" .. package.path
 local actor = require("core.actor")
-local ncp = require("core.ncp")
-ncp.set_protocol_name("fixture-config")
-function dispatch(log) ncp.dispatch(log) end
-function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payload) end
+invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.install()
 local emit_as = require("core.envelope").emit_as
 local json = nefor.json
@@ -69,8 +66,8 @@ end
 local function observe(entry)
   local body = json.decode(entry.payload).body
   local kind = body.kind
-  assert(kind ~= "ncp.delivery_failed" and kind ~= "conversation-manager.diagnostic"
-    and kind ~= "conversation.fact.rejected", tostring(body.code or kind))
+  assert(kind ~= "conversation-manager.diagnostic" and kind ~= "conversation.fact.rejected",
+    tostring(body.code or kind))
   if kind == "rewind-fixture.ready" then
     if resumed then activate_opening() else assert(sessions.init()) end
   elseif kind == "sessions.session_start" and not resumed then

@@ -1,15 +1,13 @@
 package.path = table.concat({ ROOT .. '/lua/?.lua', ROOT .. '/lua/?/init.lua',
   ROOT .. '/plugins/openai-provider/lua/?/init.lua',
   ROOT .. '/plugins/chatgpt-provider/lua/?/init.lua', package.path }, ';')
-local actor, ncp = require('core.actor'), require('core.ncp')
-ncp.set_protocol_name("fixture-config")
+local actor = require('core.actor')
 local emit = require('core.envelope').emit_as
 local sessions = require('nefor.session_protocol')
 local protocol = require('nefor.provider_protocol')
 local agent = require('libs.compositors.provider')
 local adapter = require('chatgpt-provider')
-function dispatch(log) ncp.dispatch(log) end
-function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payload) end
+invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.install()
 
 local shared = not OWNED and require('libs.conversation-manager.service').new()

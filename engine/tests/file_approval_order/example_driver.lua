@@ -5,8 +5,6 @@ return function(case, session, roots, gate, backend, agentic_loop)
   local lost = case == "verdict-first" and gate or backend
   local run = "example-file-loss"
   local popup, seen, holding, released = nil, 0, false, false
-  local route = dispatch
-  local held_log
   local delivery = nefor.engine.deliver
   local function observe(peer, payload)
     if peer == backend then
@@ -69,7 +67,6 @@ return function(case, session, roots, gate, backend, agentic_loop)
       end
     end
     seen = #log
-    if holding then held_log = log else route(log) end
   end
   local function approve()
     emit("file-loss-fixture", nil, { kind = "tool.permission_response", id = popup.id,
@@ -139,7 +136,6 @@ return function(case, session, roots, gate, backend, agentic_loop)
     if observation.kind ~= "exit" or observation.peer ~= lost or released then return consume(observation) end
     released, holding = true, false
     witness { kind = "fixture.process_exit", peer = observation.peer, outcome = observation.outcome }
-    if held_log then route(held_log); held_log = nil end
     for _, entry in ipairs(mag_held) do FIXTURE_ROUTING.mag_receive(entry) end
     mag_held = {}
     consume(observation)

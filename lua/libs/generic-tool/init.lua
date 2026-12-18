@@ -49,9 +49,8 @@ end
 
 local declared = false
 
--- Idempotent: emit once. See lib/contracts/provider.lua's docstring —
--- the emission lands as a step-origin LogEntry; combinators sees it via
--- ncp.lua's replay-on-attach when it readies.
+-- Idempotent: emit once. The emission lands as a step-origin log row,
+-- which later readers see in the log.
 function M.declare()
   if declared then return end
   declared = true

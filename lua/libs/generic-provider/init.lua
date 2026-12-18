@@ -24,13 +24,6 @@
 -- The combinators registry namespaces a registration by `envelope.from`.
 -- We emit with `from = "generic-provider"` so combinators stores the
 -- types under the canonical hub-namespace. (See lib/envelope.emit_as.)
---
--- Timing: combinators is a Rust binary that needs its own ready
--- handshake before it can receive events. `declare()` emits the
--- registration eagerly at module load, before combinators is spawned;
--- when combinators readies, ncp.lua's replay-on-attach delivers the
--- prior step-origin emission to it. (Step entries log as bus events
--- post-deliver/send split; replay carries them to late attachers.)
 
 local envelope = require("core.envelope")
 

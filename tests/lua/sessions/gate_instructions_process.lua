@@ -3,8 +3,7 @@ local gate_root = lua_root .. '/../plugins/tool-gate/lua'
 package.path = lua_root .. '/?.lua;' .. lua_root .. '/?/init.lua;' .. gate_root .. '/?.lua;' .. gate_root .. '/?/init.lua;' .. package.path
 local phase = assert(os.getenv('FIXTURE_PHASE'))
 local restored = os.getenv('FIXTURE_SESSION_ID')
-local actor, ncp = require('core.actor'), require('core.ncp')
-ncp.set_protocol_name("fixture-config")
+local actor = require('core.actor')
 local emit = require('core.envelope').emit_as
 local event = require('core.event')
 local session_protocol = require('nefor.session_protocol')
@@ -114,7 +113,7 @@ end
 function dispatch(log)
   inspect(log)
 end
-invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
+invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.spawn(sessions)
 actor.spawn(gate)
 nefor.plugins.spawn { name = 'fixture-target', command = { '/bin/cat' } }

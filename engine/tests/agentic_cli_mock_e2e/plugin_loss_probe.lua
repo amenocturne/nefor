@@ -10,10 +10,8 @@ return function(phase, value)
     trace(observation)
     consume(observation)
   end
-  for _, kind in ipairs { "ncp.delivery_failed", "agentic_loop.request_completed" } do
-    nefor.bus.on_event(kind, function(entry)
-      if not entry.historical then trace(nefor.json.decode(entry.payload).body) end
-    end)
-  end
+  nefor.bus.on_event("agentic_loop.request_completed", function(entry)
+    if not entry.historical then trace(nefor.json.decode(entry.payload).body) end
+  end)
   return value
 end

@@ -1,18 +1,9 @@
-//! Unit tests for `examples/nefor-agent/ncp.lua` driven from Rust.
+//! Unit tests for the example agent's process adapters, driven from Rust.
 //!
-//! The Lua module under test (`examples/nefor-agent/ncp.lua`) depends only on the
-//! `nefor.engine` surface — specifically `nefor.engine.send` and
-//! `nefor.engine.plugins`. This harness installs a mock `nefor.engine` that
-//! records calls + returns a caller-controlled plugin list, plus a `_test`
-//! helper global for the Lua tests to drive it. It then loads and runs
-//! `tests/lua/core/ncp_test.lua`, which performs its own `assert`s and
-//! errors out on failure. The Lua test script lives under repo-root
-//! `tests/lua/` rather than inside `lua/core/` so the shipped lib is
-//! pure source.
-//!
-//! Running the `ncp_test.lua` file from Rust (rather than a dedicated Lua
-//! CLI) keeps the tests inside `cargo test` and avoids a separate toolchain
-//! dependency.
+//! This harness installs a mock `nefor.engine` that records calls, plus a
+//! `_test` helper global for the Lua tests to drive it. It then loads and
+//! runs `tests/lua/nefor-agent/adapters_test.lua`, which performs its own
+//! `assert`s and errors out on failure.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -38,25 +29,25 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn example_ncp_unit_tests() {
+fn example_adapter_unit_tests() {
     let lua = Lua::new();
     install_mock_engine_and_test_helpers(&lua).expect("install mocks");
     set_package_path(&lua).expect("set package.path");
 
-    let ncp_test = repo_root()
+    let test_file = repo_root()
         .join("tests")
         .join("lua")
-        .join("core")
-        .join("ncp_test.lua");
-    let src = std::fs::read_to_string(&ncp_test)
-        .unwrap_or_else(|e| panic!("read {}: {e}", ncp_test.display()));
+        .join("nefor-agent")
+        .join("adapters_test.lua");
+    let src = std::fs::read_to_string(&test_file)
+        .unwrap_or_else(|e| panic!("read {}: {e}", test_file.display()));
 
     if let Err(e) = lua
         .load(&src)
-        .set_name(ncp_test.display().to_string())
+        .set_name(test_file.display().to_string())
         .exec()
     {
-        panic!("ncp_test.lua failed:\n{e}");
+        panic!("adapters_test.lua failed:\n{e}");
     }
 }
 

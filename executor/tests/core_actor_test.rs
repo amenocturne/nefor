@@ -1,9 +1,6 @@
-//! Unit tests for `lua/core/actor.lua`'s `identity_spec` helper —
-//! the generic identity-passthrough actor-spec factory used by every
-//! plugin whose Rust binary speaks the canonical wire shape (basic-
-//! tools, mag-plugin).
+//! Unit tests for `lua/core/actor.lua`.
 //!
-//! Drives the helper against a mock `nefor.engine` surface that
+//! Drives the actor runtime against a mock `nefor.engine` surface that
 //! records every `send` / `deliver` call into a shared `_test.calls()`
 //! buffer, then runs `tests/lua/core/actor_test.lua` for the assertions.
 //! Test scripts live under repo-root `tests/lua/` rather than inside
@@ -130,7 +127,7 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
 }
 
 #[test]
-fn core_actor_identity_spec_tests() {
+fn core_actor_tests() {
     let lua = Lua::new();
     let shared = std::sync::Arc::new(Shared {
         calls: Mutex::new(Vec::new()),

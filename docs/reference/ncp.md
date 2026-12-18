@@ -1,6 +1,6 @@
 # Nefor Composition Protocol reference
 
-NCP is a convention implemented by configs, plugins, and the shipped [`lua/core/ncp.lua`](../../lua/core/ncp.lua). The engine is a pure string bus and is unaware of NCP envelopes or semantics. It is version-specific behavior, not yet a frozen external standard. Runtime code and focused tests are authoritative; [`docs/protocol.md`](../protocol.md) remains the detailed live behavior document.
+NCP is a convention implemented by configs and plugins. The engine is a pure string bus and is unaware of NCP envelopes or semantics. It is version-specific behavior, not yet a frozen external standard. Runtime code and focused tests are authoritative; [`docs/protocol.md`](../protocol.md) remains the detailed live behavior document.
 
 NCP connects subprocesses. Lua actors and MAG actors are different in-process abstractions and do not perform the NCP handshake.
 
@@ -59,45 +59,18 @@ Writer queues have no cap and never drop a line; a slow reader is reported, not 
 
 ## Replay
 
-When a plugin becomes ready, `core.ncp` offers prior published bus events to its wrapper. This is in-memory reconstruction, not durable session resume. Rows seeded from a saved session are never offered to plugins.
-
 Long-term persistence and resume are owned by Lua session actors. Direct deliveries are not bus history and are not replayed.
 
 ## Config wrapper API
 
-Config authors normally use:
-
-```lua
-local ncp = require("core.ncp")
-
-ncp.spawn {
-  name = "example",
-  command = { "/absolute/path/example", "--flag" },
-  from_plugin = function(envs)
-    for _, env in ipairs(envs) do
-      nefor.engine.send(nefor.json.encode(env))
-    end
-  end,
-  to_plugin = function(envs)
-    for _, env in ipairs(envs) do
-      nefor.engine.deliver("example", nefor.json.encode(env))
-    end
-  end,
-  to_plugin_readonly = false,
-}
-```
-
-`from_plugin(envs)` receives a batch of decoded plugin events after handshake processing and explicitly publishes desired entries. `to_plugin(envs)` receives bus envelopes offered to the wrapper and explicitly delivers desired lines. Return values are ignored. Omitting a callback selects default publish/delivery behavior.
-
-Custom mutating callbacks receive isolated decoded values by default. `to_plugin_readonly = true` is an explicit no-mutation promise that allows sharing. Treat broker invocation helpers, `dispatch`, reset/test fields, and underscored actor fields as internal APIs.
+A config connects a plugin through the actor that owns it, with `actor.spawn` from [`lua/core/actor.lua`](../../lua/core/actor.lua): `from_plugin_lines(lines)` receives the plugin's stdout lines as written, and the actor writes to the plugin with `nefor.engine.deliver`.
 
 Higher-level naming and request/response conventions belong to the [plugin authoring guide](../plugin-authoring.md).
 
 ## Evidence
 
 - live behavior: [`docs/protocol.md`](../protocol.md)
-- Lua framework: [`lua/core/ncp.lua`](../../lua/core/ncp.lua)
-- behavior tests: `tests/lua/core/ncp_test.lua`
+- Lua framework: [`lua/core/actor.lua`](../../lua/core/actor.lua)
 - engine transport: `engine/src/bus/`
 
 For authoring and operational patterns, continue with [Plugin authoring](../plugin-authoring.md).

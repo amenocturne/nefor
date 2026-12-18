@@ -1,8 +1,6 @@
 local lua_root = assert(os.getenv("FIXTURE_LUA_ROOT"))
 package.path = lua_root .. "/?.lua;" .. lua_root .. "/?/init.lua;" .. package.path
 local actor = require("core.actor")
-local ncp = require("core.ncp")
-ncp.set_protocol_name("fixture-config")
 local envelope = require("core.envelope")
 local event = require("core.event")
 local protocol = require("nefor.session_protocol")
@@ -13,8 +11,7 @@ local recorder = assert(require("libs.sessions").new {
   root = data .. "/sessions", allow_empty_handoff = mode:match("^private%-") ~= nil,
 })
 
-function dispatch(log) ncp.dispatch(log) end
-invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
+invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.spawn(recorder)
 actor.install()
 local id = assert(recorder.init())
@@ -46,13 +43,15 @@ if targeted then
   nefor.plugins.spawn { name = "idle", command = { "/bin/cat" } }
   assert(envelope.checked_emit_as("example-agent", "sessions", request))
 else
-  ncp.spawn {
-    name = "publisher",
+  -- A process's actor publishes what it writes, as that process, to everyone.
+  actor.spawn {
+    name = "publisher", receive_msg = function() end,
+    from_plugin_lines = function(lines)
+      for _, line in ipairs(lines) do envelope.emit_as("publisher", nil, nefor.json.decode(line)) end
+    end,
     command = { "/bin/sh", "-c", [=[
-      printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}'
-      IFS= read -r line || exit 1
       printf '%s\n' "$1"
       exec /bin/cat >/dev/null
-    ]=], "publisher", nefor.json.encode { type = "event", from = "example-agent", target = "sessions", body = request } },
+    ]=], "publisher", nefor.json.encode(request) },
   }
 end

@@ -2,7 +2,6 @@ local lua_root = assert(os.getenv("FIXTURE_LUA_ROOT"))
 package.path = lua_root .. "/?.lua;" .. lua_root .. "/?/init.lua;" .. package.path
 local runtime = require("core.actor")
 local protocol = require("nefor.session_protocol")
-local ncp = require("core.ncp")
 local event = require("core.event")
 local emit = require("core.envelope").emit_as
 local factory = require("libs.sessions")
@@ -14,7 +13,6 @@ local imported, count = sessions.init_import(session_id, "boot", boot_id, functi
 assert(imported)
 nefor.bus.set_resumed_predicate(function(position) return position <= count end)
 
-function dispatch(log) ncp.dispatch(log) end
 runtime.install()
 runtime.spawn(sessions)
 -- Keep the real broker running without a provider or tool process.

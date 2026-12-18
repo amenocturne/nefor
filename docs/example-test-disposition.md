@@ -82,7 +82,7 @@ informational; no code change is needed for that path. Paths are repo-relative.
 | `executor/tests/example_agentic_workflow_test.rs` | Keep unchanged. |
 | `executor/tests/example_lead_role_test.rs` | Keep and update: Use role-loader fixtures and check the public prompts for personal markers and paths. |
 | `executor/tests/example_lead_workflow_test.rs` | Keep: its Lua fixture no longer exercises the removed plan gate and now answers the actual lead conversation request. |
-| `executor/tests/example_ncp_test.rs` | Keep unchanged. |
+| `executor/tests/example_adapters_test.rs` | Keep unchanged. |
 | `executor/tests/example_openai_provider_test.rs` | Keep unchanged. |
 | `engine/tests/example_sessions_test.rs` | Keep unchanged. |
 | `engine/tests/example_startup_test.rs` | Keep and update: Keep library contracts; replace the TUI boot outcome and delete wiring checks (above). |
@@ -93,7 +93,6 @@ informational; no code change is needed for that path. Paths are repo-relative.
 | `justfile` | Keep unchanged. |
 | `lua/core/actor.lua` | Keep unchanged. |
 | `lua/core/ids.lua` | Keep unchanged. |
-| `lua/core/ncp.lua` | Keep unchanged. |
 | `lua/libs/README.md` | Keep unchanged. |
 | `examples/nefor-agent/frontend/chat/at_path.lua` | Keep unchanged. |
 | `lua/libs/generic-provider/init.lua` | Keep unchanged. |

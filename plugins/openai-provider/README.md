@@ -186,12 +186,11 @@ local command = {
 for _, arg in ipairs(require("openai-provider").retry_args(transport_retry)) do
   command[#command + 1] = arg
 end
-ncp.spawn {
-  name    = "ollama",
-  command = command,
-  from_plugin = ollama.from_plugin,
-  to_plugin   = ollama.to_plugin,
-}
+local provider = require("libs.compositors.provider")
+actor.spawn(provider.json_lines(provider.spawn_spec("ollama", command, {
+  translator = require("openai-provider").translator,
+  selected_provider = selected_provider, conversations = conversations,
+})))
 ```
 
 ## Wire shape -- request

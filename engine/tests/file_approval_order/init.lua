@@ -1,14 +1,7 @@
 package.path = table.concat({ ROOT .. "/examples/nefor-agent/?.lua", ROOT .. "/lua/?.lua", ROOT .. "/lua/?/init.lua",
   ROOT .. "/plugins/openai-provider/lua/?/init.lua", ROOT .. "/plugins/tool-gate/lua/?.lua", ROOT .. "/plugins/tool-gate/lua/?/init.lua", package.path }, ";")
 local actor = require("core.actor")
-local ncp = require("core.ncp")
-ncp.set_protocol_name("fixture-config")
-local example_dispatch = require("runtime.delivery-route").new {
-  gate = "tool-gate", file_source = "basic-tools", graph_host = "mag",
-  conversation_reader = "conversation-manager", screen = "nefor-tui",
-}
-function dispatch(log) example_dispatch(log) end
-function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payload) end
+invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.install()
 require("libs.generic-provider").declare()
 require("libs.generic-tool").declare()

@@ -1,9 +1,8 @@
 local _, dir, fixture, config_dir = table.unpack(nefor.runtime.argv)
 local lua_root = config_dir .. '/../../../../lua/'
 package.path = lua_root .. '?.lua;' .. lua_root .. '?/init.lua;' .. package.path
-local ncp, actor = require('core.ncp'), require('core.actor')
-ncp.set_protocol_name("fixture-config")
-invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
+local actor = require('core.actor')
+invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 
 local active
 local function enter(phase)
@@ -15,9 +14,8 @@ local function emit(kind, token, position)
         type = 'event', from = 'turn-actor', body = { kind = kind, token = token },
     }) == position)
 end
-function dispatch(log)
+function dispatch()
     enter('dispatch')
-    ncp.dispatch(log, function() return false end)
     active = nil
 end
 
@@ -25,11 +23,12 @@ actor.spawn {
     name = 'turn-peer',
     command = {fixture, 'owned-turn-peer'},
     receive_msg = function() end,
-    from_plugin = function(envs)
+    from_plugin_lines = function(lines)
         enter('ingress')
-        assert(#envs == 1 and envs[1].from == 'turn-peer')
-        assert(envs[1].body.kind == 'fixture.start')
-        emit('fixture.admitted', envs[1].body.token, 1)
+        assert(#lines == 1)
+        local body = nefor.json.decode(lines[1])
+        assert(body.kind == 'fixture.start')
+        emit('fixture.admitted', body.token, 1)
         active = nil
     end,
 }

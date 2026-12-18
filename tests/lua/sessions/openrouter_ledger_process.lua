@@ -7,8 +7,7 @@ package.path = config_root .. '/?.lua;' .. config_root .. '/?/init.lua;'
 local config = assert(require('runtime.preferences').resolve(require('config.defaults')))
 local phase = assert(os.getenv('FIXTURE_PHASE'))
 local restored = os.getenv('FIXTURE_SESSION_ID')
-local actor, ncp = require('core.actor'), require('core.ncp')
-ncp.set_protocol_name("fixture-config")
+local actor = require('core.actor')
 local emit = require('core.envelope').emit_as
 local event = require('core.event')
 local protocol = require('nefor.conversation_protocol')
@@ -79,8 +78,7 @@ local function advance()
   end
 end
 
-function dispatch(log) ncp.dispatch(log) end
-invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
+invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.spawn(sessions)
 actor.spawn(manager.build { read_imported = phase == 'cold', resume_id = opening.resume_id })
 actor.spawn(provider)

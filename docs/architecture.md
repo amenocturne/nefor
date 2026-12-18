@@ -314,7 +314,7 @@ repository; the example bootstraps it the way lazy.nvim is bootstrapped.
 
 Lua owns behavior that is composition-specific or bus-aware:
 
-- NCP handshake and default routing (`lua/core/ncp.lua`).
+- Handing each process's stdout lines to the actor that spawned it (`lua/core/actor.lua`).
 - Talking to plugins that speak their own protocol. Such a plugin is a plain program that knows nothing about nefor; inside this repository the convention is one JSON object per line, with `{"ready":true}` once it can take work. Its owning actor translates between the bus and the plugin and decides when to announce it on the bus (`lua/libs/json-lines-plugin`; git-worktree and basic-tools are such plugins, through `libs.compositors.tools.git_worktree_actor_spec` and `capability_tools_spec`, and so are MAG, through the example's `runtime/mag-transport.lua`, and tool-gate, through `libs.compositors.tools.gate_spec`; each of these two is handed every bus message with its sender, and its actor publishes each body it writes; openai-provider and mock-plugin take the same `{from, body}` lines through `libs.compositors.provider.json_lines`, which folds every broadcast row into the provider's state before passing live rows through the provider compositor). A line whose handling raises is logged and skipped without failing the rest of its batch; when it carries an `id`, the owner answers that call with an error.
 - Actor spawning and dispatch wiring (`examples/nefor-agent/init.lua`, `lua/core/actor.lua`).
 - Session root selection, persistence, replacement, resume, and replay (`examples/nefor-agent/init.lua`, `lua/libs/sessions`). Rust remains session-blind; the example agent defaults the root to `$NEFOR_DATA_DIR/sessions` and permits `NEFOR_SESSIONS_DIR` to replace it.

@@ -466,7 +466,7 @@ fn assert_plugin_loss(dir: &Path, output: &Output, plugin: &str) {
                 process_terminated = true;
                 capability_unavailable = true;
             }
-            Some("transport_error" | "ncp.delivery_failed") => {
+            Some("transport_error") => {
                 capability_unavailable = true;
             }
             _ => {}

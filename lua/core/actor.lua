@@ -16,28 +16,16 @@ local M = {
 --     receive_msg sees every wire envelope, send_msg emits via
 --     nefor.engine.send.
 --
---   * Rust-binary wrapper — `command` is a table the engine spawns as
---     a subprocess (same shape as `nefor.plugins.spawn`'s `command`
---     argument). The binary participates on the bus through the
---     broker's stdin/stdout pipes; the wrapper actor's receive_msg
---     can additionally translate or react to that traffic. A wrapper
---     with a no-op receive_msg is just "spawn this binary."
---
---     Optionally `from_plugin` and `to_plugin` envelope transforms
---     translate between the plugin's native wire shape and the
---     canonical bus shape. These are the same hooks `ncp.spawn`
---     accepts (and use the same machinery): when a wrapper supplies
---     them, `actor.spawn` routes the spawn through `ncp.spawn` so
---     the protocol layer registers the transforms and applies them
---     at ingress / per-target egress. Without transforms we use
---     `nefor.plugins.spawn` directly to skip the ncp transform-table
---     bookkeeping.
---
---     A process that speaks its own lines instead of NCP supplies
---     `from_plugin_lines(lines)`, which receives its stdout lines as
---     written; the actor writes to it with `nefor.engine.deliver`.
+--   * Process owner — `command` is a table the engine spawns as a
+--     subprocess (same shape as `nefor.plugins.spawn`'s `command`
+--     argument). The process speaks its own lines: `from_plugin_lines(lines)`
+--     receives its stdout lines as written, and the actor writes to it with
+--     `nefor.engine.deliver`. The actor decides what reaches the bus.
 --     `libs.json-lines-plugin` builds such a spec.
 local subscribe
+
+-- The line handler of each process an actor spawned, by process name.
+local line_handlers = {}
 
 function M.spawn(spec)
   if type(spec) ~= "table" then
@@ -49,17 +37,8 @@ function M.spawn(spec)
   if type(spec.receive_msg) ~= "function" then
     error("actor.spawn: spec.receive_msg must be a function", 2)
   end
-  if spec.from_plugin ~= nil and type(spec.from_plugin) ~= "function" then
-    error("actor.spawn: spec.from_plugin must be a function or nil", 2)
-  end
-  if spec.to_plugin ~= nil and type(spec.to_plugin) ~= "function" then
-    error("actor.spawn: spec.to_plugin must be a function or nil", 2)
-  end
   if spec.from_plugin_lines ~= nil and type(spec.from_plugin_lines) ~= "function" then
     error("actor.spawn: spec.from_plugin_lines must be a function or nil", 2)
-  end
-  if spec.to_plugin_readonly ~= nil and type(spec.to_plugin_readonly) ~= "boolean" then
-    error("actor.spawn: spec.to_plugin_readonly must be a boolean or nil", 2)
   end
 
   if spec.read_imported ~= nil and type(spec.read_imported) ~= "boolean" then
@@ -67,32 +46,15 @@ function M.spawn(spec)
   end
 
   if spec.command then
-    if spec.from_plugin or spec.to_plugin or spec.from_plugin_lines then
-      -- Route through ncp.spawn so plugin_transforms picks up the
-      -- ingress/egress hooks. Loaded lazily to avoid a require cycle
-      -- when actor.lua is loaded standalone (e.g. tests that don't
-      -- exercise transforms).
-      local ncp = require("core.ncp")
-      ncp.spawn {
-        name        = spec.name,
-        command     = spec.command,
-        terminal    = spec.terminal,
-        from_plugin    = spec.from_plugin,
-        from_plugin_lines = spec.from_plugin_lines,
-        to_plugin      = spec.to_plugin,
-        to_plugin_readonly = spec.to_plugin_readonly,
-        fold_before_egress = spec.fold_before_egress,
-      }
-    else
-      nefor.plugins.spawn {
-        name = spec.name,
-        command = spec.command,
-        terminal = spec.terminal,
-      }
-    end
+    nefor.plugins.spawn {
+      name = spec.name,
+      command = spec.command,
+      terminal = spec.terminal,
+    }
+    line_handlers[spec.name] = spec.from_plugin_lines
   end
 
-  -- Only attach after native registration has accepted a command actor.
+-- Only attach after native registration has accepted a command actor.
   M.actors[#M.actors + 1] = spec
   if M.installed then subscribe(spec) end
 end
@@ -166,52 +128,17 @@ function M.install()
   M.installed = true
 end
 
--- Use this adapter when a subprocess already speaks the composition’s wire protocol.
-function M.identity_spec(name, command)
-  if type(name) ~= "string" or name == "" then
-    error("actor.identity_spec: name must be a non-empty string", 2)
+-- The executor's `invoke_from_plugin_batch` hook: hand a process's stdout
+-- lines, as written, to the actor that spawned it.
+function M.invoke_from_plugin_batch(source, lines)
+  local handler = line_handlers[source]
+  if not handler then return end
+  local ok, err = pcall(handler, lines)
+  if not ok and nefor.log then
+    nefor.log.error("actor: process output dropped", {
+      plugin = source, error = "from_plugin_lines callback raised: " .. tostring(err),
+    })
   end
-  if type(command) ~= "table" then
-    error("actor.identity_spec: command must be a table", 2)
-  end
-
-  local json = nefor.json
-
-  local function from_plugin(envs)
-    for _, env in ipairs(envs) do
-      if type(env.body) == "table" then
-        nefor.engine.send(json.encode({
-          type = "event",
-          from = env.from or name,
-          ts   = nefor.engine.now(),
-          body = env.body,
-        }))
-      end
-    end
-  end
-
-  local function to_plugin(envs)
-    for _, env in ipairs(envs) do
-      if env.from ~= name then
-        -- The peer wire accepts only the envelope fields, not wrapper metadata.
-        nefor.engine.deliver(name, json.encode({
-          type = env.type,
-          from = env.from,
-          ts   = env.ts,
-          body = env.body,
-        }))
-      end
-    end
-  end
-
-  return {
-    name        = name,
-    command     = command,
-    from_plugin = from_plugin,
-    to_plugin   = to_plugin,
-    to_plugin_readonly = true,
-    receive_msg = function(_) end,
-  }
 end
 
 -- Test-only: clear all registered actors and reset draining state.
@@ -219,6 +146,7 @@ end
 function M._reset()
   M.actors = {}
   M.installed = false
+  line_handlers = {}
 end
 
 return M

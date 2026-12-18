@@ -4,13 +4,13 @@ This document describes the protocol behavior shipped by the current Nefor Lua/p
 
 ## Boundary
 
-The executor hosts Lua. The engine starts processes, carries opaque lines without a size limit and maintains the ordered in-memory bus. It does not parse NCP envelopes for routing, own sessions, choose a session root, or write an on-disk session log. The active composition selects the session root and wires persistence/resume through `lua/libs/sessions`. Plugin lines enter Lua through `core.ncp`; Lua decides whether a line is handshake traffic, a bus event, a direct delivery, or a dropped/error case.
+The executor hosts Lua. The engine starts processes, carries opaque lines without a size limit and maintains the ordered in-memory bus. It does not parse NCP envelopes for routing, own sessions, choose a session root, or write an on-disk session log. The active composition selects the session root and wires persistence/resume through `lua/libs/sessions`. Plugin lines enter Lua through the actor that spawned the plugin (`core.actor`); that actor decides what to publish.
 
 Lua decides which process lines to publish.
 
 ## Transport
 
-Plugins are OS processes connected over stdin/stdout. Stdout lines from a plugin are complete JSON values encoded as JSON Lines. Stderr is logging, not bus traffic. `core.ncp` ignores empty and whitespace-only plugin lines without replying or publishing them.
+Plugins are OS processes connected over stdin/stdout. Stdout lines from a plugin are complete JSON values encoded as JSON Lines. Stderr is logging, not bus traffic.
 
 The runner starts `command[0]` directly; it does not invoke a shell, set per-plugin cwd, manage per-plugin env maps, discover a plugin directory, inspect distribution inventory, or attach installation provenance. The wrapper exports resolved `NEFOR_CONFIG_DIR` and `NEFOR_DATA_DIR` before spawning. Lua registers the exact executable command; Lua/distribution code owns executable and immutable-runtime resolution, including packaged offline closure.
 
@@ -75,24 +75,9 @@ which enable seeding must honor the provenance there too.
 
 Only `Publish` appends to the log. The executor serializes each `LogEntry` as a string, both for individual sends and for imported batches. It decodes the strings on read. Process output, faults, exits and direct deliveries are not log entries. Lua decides what to publish and which rows to persist in the session journal.
 
-Default core.ncp routing offers published Step events to ready wrappers. Without a wrapper override, delivery:
-
-- skips the source peer;
-- respects a target passed to send;
-- applies the legacy peer kind-prefix routing convention when the prefix names a ready peer;
-- otherwise broadcasts to other ready peers.
-
-A composition using `core.ncp.dispatch(log, route, true)` opts into
-`route(env, peer, origin, index)`. The live and late-attachment scans pass
-the original one-based log position, not a number in the filtered batch.
-Without opt-in, `route` still receives three arguments. The index is not
-added to the envelope or sent to the peer.
-
-Wrappers may override from_plugin(envs) and to_plugin(envs). These callbacks are batched and side-effecting: they receive a list of envelopes and publish or deliver by calling engine bindings. Their return values are ignored.
-
 ## Replay
 
-When a plugin completes ready, core.ncp replays prior bus-log events to that plugin wrapper so late attachers can rebuild state. Replay is a Lua framework behavior over the in-memory engine log; long-term session resume is owned by lua/libs/sessions.
+Long-term session resume is owned by lua/libs/sessions.
 
 The sessions library uses a fresh `resume_id` for each startup opening of a
 saved session. A composition can allocate it with `new_resume_id()` before

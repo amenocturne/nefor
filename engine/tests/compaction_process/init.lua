@@ -2,10 +2,7 @@ package.path=table.concat({ROOT.."/lua/?.lua",ROOT.."/lua/?/init.lua",ROOT.."/pl
 local example = ROOT .. "/examples/nefor-agent"
 package.path = example .. "/?.lua;" .. example .. "/?/init.lua;" .. package.path
 local actor=require("core.actor")
-local ncp=require("core.ncp")
-ncp.set_protocol_name("fixture-config")
-function dispatch(log) ncp.dispatch(log) end
-function invoke_from_plugin(source,payload) ncp.invoke_from_plugin(source,payload) end
+invoke_from_plugin_batch=actor.invoke_from_plugin_batch
 actor.install()
 -- A resumed case seeds its saved session before anything else reaches the log.
 local resume_phase = CASE:match("^resume%-") and os.getenv("COMPACTION_TEST_PHASE") == "resume"

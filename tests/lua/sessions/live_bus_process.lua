@@ -5,17 +5,14 @@ local emit = require("core.envelope").emit_as
 local protocol = require("nefor.session_protocol")
 local data = nefor.fs.data_root()
 local sessions = assert(require("libs.sessions").new { root = data .. "/sessions" })
-local ncp = require("core.ncp")
-ncp.set_protocol_name("fixture-config")
 local opened_id
-function dispatch(log) ncp.dispatch(log) end
 
 -- The peer's stdin/stdout is not itself the canonical bus. Publish just
 -- the second line, unchanged, through the same admission used by wrappers.
 local received = 0
 local submitted, publisher_checked = false, false
 function invoke_from_plugin_batch(source, lines)
-  if source ~= "fixture-wire" then return ncp.invoke_from_plugin_batch(source, lines) end
+  if source ~= "fixture-wire" then return runtime.invoke_from_plugin_batch(source, lines) end
   for _, line in ipairs(lines) do
     received = received + 1
     if received == 1 then
@@ -95,11 +92,13 @@ emit("fixture-provider", nil, { kind = "conversation.provider.request", request_
 emit("fixture", "tool-gate", { kind = "tool-gate.set_mode", mode = "yolo", id = "mode-1" })
 nefor.engine.send("opaque before submit")
 -- A native publisher may submit the shape; the journal keeps its actual source.
-ncp.spawn {
-  name = "publisher",
+runtime.spawn {
+  name = "publisher", receive_msg = function() end,
+  from_plugin_lines = function(lines)
+    for _, line in ipairs(lines) do emit("publisher", nil, nefor.json.decode(line)) end
+  end,
   command = { "/bin/sh", "-c", [=[
-printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}' \
-  '{"type":"event","from":"sessions","body":{"kind":"sessions.resume_done","session_id":"s","producer_id":"p","id":"wire-nonframe"}}'
+printf '%s\n' '{"kind":"sessions.resume_done","session_id":"s","producer_id":"p","id":"wire-nonframe"}'
 exec /bin/cat >/dev/null
 ]=] },
 }

@@ -3,10 +3,7 @@ package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.pa
 local runtime = require("core.actor")
 local emit = require("core.envelope").emit_as
 local event = require("core.event")
-local ncp = require("core.ncp")
-ncp.set_protocol_name("fixture-config")
-function dispatch(log) ncp.dispatch(log) end
-function invoke_from_plugin(source, payload) ncp.invoke_from_plugin(source, payload) end
+invoke_from_plugin_batch = require("core.actor").invoke_from_plugin_batch
 
 local actions_name, requester, survivor = "actions", "fixture-requester", "fixture-survivor"
 local finished, failed
@@ -22,8 +19,9 @@ local actions = require("libs.actions.actor").new {
     if not finished then check(false, "unexpected backend loss: " .. peer) end
   end,
 }
+-- The requester process writes message bodies; its actor publishes them.
 local function wire(body)
-  return nefor.json.encode { type = "event", body = body }
+  return nefor.json.encode(body)
 end
 local function request(id, operation, args)
   return { kind = "action.request", executor = actions_name, id = id, operation = operation, args = args }
@@ -33,9 +31,6 @@ local function process(label)
     timeout = { present = false, milliseconds = 0 } })
 end
 
-local ready = [[printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}'
-  IFS= read -r ready || exit 1
-]]
 local backend_ready, requester_ready
 local ids, cancels = {}, {}
 local function start()
@@ -86,9 +81,12 @@ runtime.spawn(actions)
 runtime.spawn(native)
 
 runtime.spawn {
-  name = requester, receive_msg = function() end, to_plugin = function() end,
-  command = { "/bin/sh", "-c", ready .. [=[
-    printf '%s\n' '{"type":"event","body":{"kind":"fixture.requester_ready"}}'
+  name = requester, receive_msg = function() end,
+  from_plugin_lines = function(lines)
+    for _, line in ipairs(lines) do emit(requester, nil, nefor.json.decode(line)) end
+  end,
+  command = { "/bin/sh", "-c", [=[
+    printf '%s\n' '{"kind":"fixture.requester_ready"}'
     IFS= read -r start || exit 1
     printf '%s\n' "$1" "$2"
     IFS= read -r die || exit 1
