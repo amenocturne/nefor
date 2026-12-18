@@ -12,10 +12,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 time = { workspace = true }
-tokio = { workspace = true, optional = true }
-
-[features]
-io = ["dep:tokio"]
 
 [lints]
 workspace = true

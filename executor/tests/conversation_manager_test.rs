@@ -353,7 +353,7 @@ fn inspection_availability_uses_native_filesystem_without_changing_canonical_pre
     use nefor_lua_executor::events::EventBus;
     use nefor_lua_executor::lua::LuaHost;
     use nefor_lua_executor::paths::DataDir;
-    use nefor_protocol::spawn::PluginRegistry;
+    use nefor_lua_executor::plugin_registry::PluginRegistry;
     use std::sync::{Arc, Mutex};
 
     let data = tempfile::TempDir::new().expect("isolated engine data");
@@ -388,8 +388,8 @@ impl nefor_lua_executor::lua::bindings::EngineOps for RecordingOps {
         &self,
         _target: nefor_lua_executor::lua::bindings::SendTarget,
         payload: String,
-    ) -> Result<usize, nefor_protocol::frame::AdmissionError> {
-        let payload = nefor_protocol::frame::normalize_line(payload)?;
+    ) -> Result<usize, nefor::bus::frame::AdmissionError> {
+        let payload = nefor::bus::frame::normalize_line(payload)?;
         let mut rows = self.0.lock().unwrap();
         rows.push(payload);
         Ok(rows.len())

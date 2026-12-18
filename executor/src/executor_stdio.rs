@@ -9,8 +9,8 @@ use std::{
     },
 };
 
-use nefor_protocol::{
-    bus::{BusCommand, BusFrame},
+use nefor::bus::{
+    control::{BusCommand, BusFrame},
     frame::{BoxedReader, BoxedWriter},
 };
 use tokio::{

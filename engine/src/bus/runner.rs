@@ -5,8 +5,8 @@ use std::process::Stdio;
 use tokio::process::Command;
 
 use crate::bus::error::BrokerError;
+use crate::bus::spawn::{ProcessSpec, TerminalMode};
 use crate::bus::transport::{BoxedReader, BoxedWriter, ExitOutcome, Transport};
-use nefor_protocol::spawn::{ProcessSpec, TerminalMode};
 use std::os::fd::AsRawFd as _;
 
 /// Spawn the subprocess explicitly declared by `spec`.
@@ -105,7 +105,7 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
 struct ForegroundTerminal {
     tty: std::fs::File,
     previous_group: libc::pid_t,
-    process_name: nefor_protocol::bus::ProcessName,
+    process_name: crate::bus::control::ProcessName,
 }
 
 impl Drop for ForegroundTerminal {
@@ -124,7 +124,7 @@ impl Drop for ForegroundTerminal {
 fn configure_terminal_foreground(
     command: &mut Command,
     mode: TerminalMode,
-    process_name: &nefor_protocol::bus::ProcessName,
+    process_name: &crate::bus::control::ProcessName,
 ) -> std::io::Result<Option<ForegroundTerminal>> {
     if mode == TerminalMode::Detached {
         return Ok(None);

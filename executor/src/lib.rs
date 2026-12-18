@@ -6,3 +6,4 @@ pub mod events;
 mod executor_stdio;
 pub mod lua;
 pub mod paths;
+pub mod plugin_registry;

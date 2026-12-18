@@ -4,8 +4,8 @@ use nefor::bus::{
     transport::Transport,
     Broker, ProcessSpec, TerminalMode,
 };
-use nefor_protocol::{
-    bus::ProcessName,
+use nefor::bus::{
+    control::ProcessName,
     frame::{ConnectionId, ConnectionInbound, ReaderEnd},
 };
 use serde_json::{json, Value};

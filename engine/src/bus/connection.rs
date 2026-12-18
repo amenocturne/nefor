@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
-use nefor_protocol::frame::{read_frames, BoxedReader, ConnectionId, ConnectionInbound, WriterEnd};
-use nefor_protocol::lag::{LagStep, LagWatch, REPORT_AFTER};
+use crate::bus::frame::{read_frames, BoxedReader, ConnectionId, ConnectionInbound, WriterEnd};
+use crate::bus::lag::{LagStep, LagWatch, REPORT_AFTER};
 
 use crate::bus::transport::{ExitOutcome, ExitWatcher};
 

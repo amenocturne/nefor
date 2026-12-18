@@ -11,7 +11,7 @@ default-run = "nefor-engine"
 autotests = false
 
 [dependencies]
-nefor-protocol = { path = "../crates/nefor-protocol", features = ["io"] }
+serde = { workspace = true }
 tracing-subscriber.workspace = true
 tokio = { workspace = true }
 thiserror = { workspace = true }

@@ -4,9 +4,10 @@
 //! for shell expansion, environment changes, or a working directory.
 
 use mlua::{Lua, Table, Value};
-use nefor_protocol::{bus::ProcessName, PluginName};
+use nefor::bus::{control::ProcessName, ProcessSpec, TerminalMode};
+use nefor_protocol::PluginName;
 
-use nefor_protocol::spawn::{ProcessSpec, SharedPluginRegistry, TerminalMode};
+use crate::plugin_registry::SharedPluginRegistry;
 
 /// Install `nefor.plugins.spawn` onto `nefor_tbl`.
 pub fn install_plugins(
@@ -151,7 +152,7 @@ pub(crate) fn install_remote_plugins(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nefor_protocol::spawn::PluginRegistry;
+    use crate::plugin_registry::PluginRegistry;
     use std::sync::{Arc, Mutex};
 
     fn setup() -> (Lua, SharedPluginRegistry) {

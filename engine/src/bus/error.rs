@@ -6,7 +6,7 @@ pub enum BrokerError {
     #[error("cannot encode bus frame: {0}")]
     Encode(#[from] serde_json::Error),
     #[error(transparent)]
-    Name(#[from] nefor_protocol::bus::EmptyProcessName),
+    Name(#[from] crate::bus::control::EmptyProcessName),
     /// Spawning the subprocess failed before we could observe a line
     /// of input (exec not found or permission denied).
     #[error("failed to spawn process {name:?} (command {command:?}): {source}")]

@@ -1,5 +1,5 @@
 use super::*;
-use nefor_protocol::bus::ProcessName;
+use crate::bus::control::ProcessName;
 
 #[test]
 fn foreground_terminal_is_restored_after_process_completion_and_spawn_failure() {

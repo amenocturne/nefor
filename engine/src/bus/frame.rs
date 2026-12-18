@@ -1,4 +1,5 @@
-//! NCP line framing: admission before a frame can be published.
+//! Line framing: admission before a line can be published, and the framed
+//! line reader shared by the engine's peer connections and a bus client.
 
 /// Admission is checked before publication or channel enqueue.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, serde::Serialize, serde::Deserialize)]
@@ -33,12 +34,8 @@ pub fn normalize_line(mut payload: String) -> Result<String, AdmissionError> {
     Ok(payload)
 }
 
-#[cfg(feature = "io")]
 pub use io::*;
 
-/// Framed line reading over async byte streams, shared by the engine's peer
-/// connections and a bus client's connection.
-#[cfg(feature = "io")]
 mod io {
     use std::pin::Pin;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -157,5 +154,5 @@ mod io {
     }
 }
 
-#[cfg(all(test, feature = "io"))]
+#[cfg(test)]
 mod tests;

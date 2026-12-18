@@ -1,10 +1,12 @@
 //! Lua owns composition. The pipe driver keeps running even when Lua blocks.
 
 use mlua::{Function, Lua, LuaSerdeExt, Table};
-use nefor_protocol::{
-    bus::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
-    event_log::{LogEntry, Origin},
+use nefor::bus::{
+    control::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
     frame::{normalize_line, AdmissionError, BoxedReader, BoxedWriter},
+};
+use nefor_protocol::{
+    event_log::{LogEntry, Origin},
     PluginName, Timestamp,
 };
 use std::{
@@ -134,7 +136,7 @@ fn run_owner(
             request_id,
             peer,
             command,
-            foreground: terminal == nefor_protocol::spawn::TerminalMode::Foreground,
+            foreground: terminal == nefor::bus::TerminalMode::Foreground,
         })?)
     })?;
     let tail = client.clone();

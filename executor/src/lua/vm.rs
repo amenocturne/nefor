@@ -17,8 +17,8 @@ use crate::lua::bindings::{self, EngineOps, EventSubscriptions, SharedSubscripti
 use crate::lua::error::LuaError;
 use crate::lua::log::log_entry_to_lua_table;
 use crate::paths::DataDir;
+use crate::plugin_registry::SharedPluginRegistry;
 use nefor_protocol::event_log::LogEntry;
-use nefor_protocol::spawn::SharedPluginRegistry;
 
 pub(crate) fn run_one_cooperative_task(
     lua: &Lua,
@@ -451,8 +451,8 @@ pub(super) fn new_composition_lua() -> Lua {
 mod tests {
     use super::*;
     use crate::lua::bindings::SendTarget;
+    use crate::plugin_registry::PluginRegistry;
     use nefor_protocol::event_log::Origin;
-    use nefor_protocol::spawn::PluginRegistry;
     use nefor_protocol::{PluginName, Timestamp};
     use std::path::PathBuf;
     use std::sync::Mutex;
@@ -471,8 +471,8 @@ mod tests {
             &self,
             _target: SendTarget,
             _payload: String,
-        ) -> Result<usize, nefor_protocol::frame::AdmissionError> {
-            Err(nefor_protocol::frame::AdmissionError::Unavailable(
+        ) -> Result<usize, nefor::bus::frame::AdmissionError> {
+            Err(nefor::bus::frame::AdmissionError::Unavailable(
                 "no broker log".into(),
             ))
         }
@@ -499,7 +499,7 @@ mod tests {
             &self,
             target: SendTarget,
             payload: String,
-        ) -> Result<usize, nefor_protocol::frame::AdmissionError> {
+        ) -> Result<usize, nefor::bus::frame::AdmissionError> {
             let mut calls = self.calls.lock().unwrap();
             calls.push((target, payload));
             Ok(calls.len())

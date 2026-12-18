@@ -6,11 +6,11 @@ use std::{
     num::NonZeroUsize,
 };
 
-use futures::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
-use nefor_protocol::{
-    bus::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
+use crate::bus::{
+    control::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
     frame::{normalize_line, ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd},
 };
+use futures::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,

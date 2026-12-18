@@ -18,7 +18,8 @@ test = false
 bench = false
 
 [dependencies]
-nefor-protocol = { path = "../crates/nefor-protocol", features = ["io"] }
+nefor = { path = "../engine" }
+nefor-protocol = { path = "../crates/nefor-protocol" }
 mlua = { workspace = true }
 tokio = { workspace = true }
 anyhow = { workspace = true }
@@ -32,7 +33,6 @@ sha2 = "0.10"
 tempfile = "3"
 
 [dev-dependencies]
-nefor = { path = "../engine" }
 mag = { workspace = true }
 
 [features]
