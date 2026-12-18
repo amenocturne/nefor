@@ -150,7 +150,6 @@ fn run_inner(
     let out = drain(Box::new(stdout));
     let err = drain(Box::new(stderr));
     let prompt = args.last().copied().unwrap_or_default();
-    let deadline = Instant::now() + Duration::from_secs(45);
     let process = format!("nefor process {} to exit in {}", child.id(), dir.display());
     let mut waiting = match intervention {
         Intervention::None => process.clone(),
@@ -220,9 +219,6 @@ fn run_inner(
                 waiting.clone_from(&process);
                 deadline::waiting_for(&waiting);
             }
-        }
-        if Instant::now() >= deadline {
-            panic!("headless request timed out waiting for {waiting}");
         }
         thread::sleep(Duration::from_millis(10));
     };
@@ -6740,14 +6736,13 @@ fn run_probe(dir: &Path, args: &[&str], env: &[(&str, &str)], mut prompt: Option
         .spawn()
         .unwrap();
     let mut input = child.stdin.take().unwrap();
-    let limit = Instant::now() + Duration::from_secs(45);
     deadline::waiting_for(format!("probe observation in {}", dir.display()));
     loop {
-        if child.try_wait().unwrap().is_some() || Instant::now() >= limit {
+        if child.try_wait().unwrap().is_some() {
             let _ = child.kill();
             let _ = child.wait();
             panic!(
-                "probe did not finish in {}: {}",
+                "probe exited before its observation in {}: {}",
                 dir.display(),
                 fs::read_to_string(dir.join("probe.stderr")).unwrap()
             );
