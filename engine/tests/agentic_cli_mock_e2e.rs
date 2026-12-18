@@ -2001,11 +2001,28 @@ end
             .success());
     }
     std::fs::write(dir.join("README.md"), "later operation").unwrap();
+    let manifest = dir.join("fixture-config/mag/lib/nefor/toolsets.json");
+    let mut toolsets: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    toolsets["lead"]["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!("mag-await"));
+    std::fs::write(manifest, serde_json::to_vec(&toolsets).unwrap()).unwrap();
     std::fs::write(dir.join("fixture-config/mock-provider/acceptance.lua"), r#"
 local mock = require("libs.mock-provider")
 mock.serve { respond = function(request)
   local last = request.messages[#request.messages]
+  -- A run that outlasts the tool's synchronous window answers with an
+  -- acknowledgment and delivers its result later; wait for it so a slow
+  -- machine takes the same path as a fast one.
   if last.role == "tool" and last.name == "mag-apply" then
+    local run_id = tostring(last.content):match('"status"%s*:%s*"executing".-"run_id"%s*:%s*"([^"]+)"')
+      or tostring(last.content):match('"run_id"%s*:%s*"([^"]+)".-"status"%s*:%s*"executing"')
+    if run_id then return mock.tool_call("mag-await", {run_id=run_id}) end
+    return mock.tool_call("read_file", {path="README.md"})
+  end
+  if last.role == "tool" and last.name == "mag-await" then
     return mock.tool_call("read_file", {path="README.md"})
   end
   if last.role == "tool" and last.name == "read_file" then
