@@ -1,6 +1,7 @@
 -- Tell the users of a stopped process before deciding whether the session can carry on.
 return function(opts)
   local shutdown = opts.shutdown
+  local bus, chat_protocol = require("core.envelope"), require("nefor.chat_protocol")
   return function(observation)
     local peer = observation.peer
     opts.basic_tools.dependency_lost(peer)
@@ -20,6 +21,13 @@ return function(opts)
     if observation.kind ~= "exit" then return end
     local outcome = observation.outcome
     if not shutdown.stopping() then
+      -- The frontend takes popups from "example-agent" on the bus. During a
+      -- shutdown every plugin exits on purpose, so only an earlier exit is news.
+      local detail = outcome.reason or outcome.code or outcome.signal or outcome.kind
+      bus.emit_as("example-agent", nil, chat_protocol.popup {
+        level = "error", title = "plugin stopped", source = "nefor-agent",
+        message = string.format("%s stopped (%s)", peer, tostring(detail)),
+      })
       local cli_process_exit = opts.cli_process_exit()
       if cli_process_exit then cli_process_exit(peer)
       elseif peer ~= opts.file_source and peer ~= opts.tool_gate then

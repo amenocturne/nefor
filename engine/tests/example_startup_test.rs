@@ -48,6 +48,10 @@ fn example_startup_parser_and_mode_application() {
         &lua,
         &root.join("tests/lua/nefor-agent/startup_readiness_test.lua"),
     );
+    run_lua_test(
+        &lua,
+        &root.join("tests/lua/nefor-agent/process_loss_test.lua"),
+    );
 
     // The example cannot require a library the shared tree does not ship.
     assert!(
