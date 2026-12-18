@@ -115,3 +115,43 @@ assert(#sent == reports + 1 and terminal.event == 'error' and terminal.request_i
 assert(terminal.error.code == 'provider_delivery_failed' and terminal.error.outcome == 'unknown')
 local inflight = handled._internals.pending_requests()
 assert(inflight.first and inflight.last and not inflight.middle, 'unrelated requests remain in flight')
+
+-- A provider process that speaks JSON lines: its actor folds every broadcast
+-- row, saved ones included, passes only live rows on, and publishes what the
+-- process writes.
+local compositor = require('libs.compositors.provider')
+local lines_translator = {
+  kinds = { completion_event = 'p.completion.event' },
+  complete = translator.complete,
+  deliver = function(body) delivered[#delivered + 1] = body end,
+  maybe_inject_static_token = function() end,
+  outbound = function(env) return env.body end,
+  inbound = function() return nil end,
+}
+local process = compositor.json_lines(assert(compositor.spawn_spec('p', {'unused'}, {
+  selected_provider = function() return 'p' end,
+  translator = function() return lines_translator end,
+  conversations = require('libs.provider-history').new {},
+})))
+assert(process.name == 'p' and process.read_imported and process.from_plugin_lines and not process.to_plugin)
+delivered, sent = {}, {}
+local function invocation(id, historical, target)
+  local entry = row({ kind = provider.generate.kind, provider = 'p', model = 'm', request_id = id,
+    conversation_id = 'c', watermark = 1, approval_policy = require('nefor.tool_approval').ReadOnly },
+    'conversation-manager', historical)
+  entry.target = target
+  return entry
+end
+process.receive_msg(fresh)
+process.receive_msg(create)
+process.receive_msg(invocation('saved', true))
+process.receive_msg(invocation('elsewhere', false, 'other-provider'))
+assert(#delivered == 0, 'saved and other-addressed invocations stay off the process')
+process.receive_msg(invocation('live'))
+assert(#delivered == 1 and delivered[1].request_id == 'live' and delivered[1].watermark == 1,
+  'the folded prefix reaches a live invocation: ' .. json.encode(delivered))
+process.from_plugin_lines({ json.encode({ kind = 'p.completion.event', request_id = 'live',
+  event = 'completed', result = { text = 'ok' } }) })
+local reported = sent[#sent]
+assert(reported.kind == provider.event_reported.kind and reported.provider == 'p'
+  and reported.request_id == 'live' and reported.event == 'completed', json.encode(sent))

@@ -8,6 +8,8 @@ local provider_protocol = require("nefor.provider_protocol")
 local replay = require("libs.sessions.replay")
 local session_protocol = require("nefor.session_protocol")
 local json_decode = require("core.json_decode")
+local event = require("core.event")
+local json_lines_plugin = require("libs.json-lines-plugin")
 local M = {}
 local json_data = require("nefor.json_copy")
 local error_value = require("nefor.error")
@@ -1344,6 +1346,45 @@ function M.spawn_spec(name, command, opts)
       record_configured_usage = record_configured_usage,
     },
   }
+end
+
+-- The actor for a provider process that speaks JSON lines
+-- (`libs.json-lines-plugin`): it reads `{ from, body }` lines and writes one
+-- message body per line. The actor reads the bus for the process: each
+-- broadcast row, saved ones included, first updates the provider's state,
+-- then each live row goes through `spec.to_plugin`, which decides what reaches
+-- the process. Each line the process writes goes through `spec.from_plugin`,
+-- which decides what is published. The process announces itself on the bus
+-- with its own hello, so its ready line needs nothing more.
+function M.json_lines(spec)
+  local name = spec.name
+  local plugin = json_lines_plugin.new {
+    name = name, command = spec.command,
+    on_ready = function() end,
+    on_line = function(body) spec.from_plugin({ { type = "event", from = name, body = body } }) end,
+    receive_msg = function(entry)
+      if spec.fold_before_egress and replay.broadcast_step(entry) then spec.fold_before_egress(entry) end
+      if entry.historical or entry.origin ~= "step"
+          or (entry.target ~= nil and entry.target ~= name) then return end
+      local ev = event.decode(entry)
+      if not ev or ev.decoded.type ~= "event" then return end
+      local from = type(ev.decoded.from) == "string" and ev.decoded.from or "engine"
+      local env = { type = "event", from = from, ts = ev.decoded.ts, body = ev.body,
+        session_control = replay.bus_control(entry, ev.decoded),
+        original_broadcast_step = replay.original_broadcast_step(entry),
+        entry_target = entry.target }
+      local ok, err = pcall(spec.to_plugin, { env })
+      if not ok then
+        -- A closed input means the process is gone; its observation reports that.
+        local kind = nefor.engine.error_kind(err)
+        if kind ~= "writer_closed" and kind ~= "unavailable" then error(err, 0) end
+      end
+    end,
+  }
+  plugin.read_imported = true
+  plugin.source = spec.source
+  plugin.on_process_observation = spec.on_process_observation
+  return plugin
 end
 
 return M
