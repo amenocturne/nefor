@@ -1897,7 +1897,7 @@ or body.kind == "action.request" or body.kind == "action.result"
 or body.kind == "action.cancel" or body.kind == "mag.run_result"
 or body.kind == "mag.execute" or body.kind == "chat.tool.permission_request"
 or body.kind == "lead-workflow.tool.prepare" or body.kind == "basic-tools.tool.prepare"
-or body.kind == "lead-workflow.tool.invoke" or body.kind == "graph.node.process_exec"
+or body.kind == "lead-workflow.tool.invoke" or body.kind == "graph.node.process_exec" or body.kind == "graph.node.worktree_create" or body.kind == "graph.node.cancel"
 or body.kind == "graph.node.shell_script"
 or body.kind == "graph.node.retry_gate" or body.kind == "graph.node.done"
 or body.kind == "tool.prepared" then
@@ -2048,6 +2048,25 @@ end }
             "GIANT_TOOL_OUTPUT",
         ],
     );
+    if !output.status.success() || outcome(&output)["status"] != "success" {
+        // A failed run on a machine that cannot be inspected: show which
+        // requests and runs the bus carried, in order.
+        let trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap_or_default();
+        let lines = trace.lines().filter_map(|line| {
+            let row: serde_json::Value = serde_json::from_str(line).ok()?;
+            let body = &row["body"];
+            Some(format!(
+                "from={} kind={} op={} id={} run={} firing={}",
+                row["from"],
+                body["kind"],
+                body["operation"],
+                body["id"],
+                body["run_id"],
+                body["firing_id"]
+            ))
+        });
+        eprintln!("boundary trace:\n{}", lines.collect::<Vec<_>>().join("\n"));
+    }
     let result: serde_json::Value = successful_turn(&output);
     let session = result["session_id"].as_str().unwrap();
     let persisted = std::fs::read_to_string(
