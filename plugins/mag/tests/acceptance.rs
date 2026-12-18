@@ -488,7 +488,7 @@ async fn interrupted_authored_stream_keeps_terminal_only_text() {
 
 async fn check_interrupted_authored_stream(delta: Option<&str>, text: &str) {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let scratch = tempfile::tempdir_in(&manifest).expect("test data dir");
+    let scratch = tempfile::tempdir().expect("test data dir");
     std::fs::write(scratch.path().join("mag.toml"), "version = 1\n").unwrap();
     std::fs::write(
         scratch.path().join("main.mag"),

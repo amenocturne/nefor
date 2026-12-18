@@ -1016,7 +1016,7 @@ pub mod kernel {
                 None,
             );
             let dispatches = drain();
-            let artifact = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+            let artifact = tempfile::tempdir().unwrap();
             let bodies: Vec<_> = children
                 .iter()
                 .map(|label| format!("{label}:{}:end-{label}", "⛰é🙂".repeat(5000)))
@@ -1812,7 +1812,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             use serde_json::json;
             let run = "worker-publication";
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let data = tempfile::tempdir().unwrap();
             let host = crate::rust_runtime::RustRuntime::load(
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
@@ -1907,7 +1907,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 ("worker-items", json!(["unpublished"])),
             ] {
                 let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-                let data = tempfile::tempdir_in(&manifest).unwrap();
+                let data = tempfile::tempdir().unwrap();
                 let host = crate::rust_runtime::RustRuntime::load(
                     &crate::work_host(),
                     &[manifest.join("../../lua")],
@@ -2051,7 +2051,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
         fn authored_structured_model_submits_a_typed_value_without_an_executor() {
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let data = tempfile::tempdir().unwrap();
             let host = crate::rust_runtime::RustRuntime::load(
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
@@ -2136,7 +2136,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             use serde_json::json;
             for run in ["synthetic", "finish-reason", "observation"] {
                 let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-                let data = tempfile::tempdir_in(&manifest).unwrap();
+                let data = tempfile::tempdir().unwrap();
                 let host = crate::rust_runtime::RustRuntime::load(
                     &crate::work_host(),
                     &[manifest.join("../../lua")],
@@ -2262,7 +2262,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
         fn authored_dynamic_turn_hard_teardown_in_tool_leg_does_not_refire() {
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let data = tempfile::tempdir().unwrap();
             let root = data.path().display().to_string();
             let host = crate::rust_runtime::RustRuntime::load(
                 &crate::work_host(),
@@ -2327,7 +2327,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
         fn worker_requests_deferred_reply_only_for_its_declared_tool() {
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let data = tempfile::tempdir().unwrap();
             let host = crate::rust_runtime::RustRuntime::load(
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
@@ -2393,7 +2393,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
         fn check_dynamic_turn(draft: JsonValue, settle: bool, provider_error: bool) {
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let data = tempfile::tempdir().unwrap();
             let host = crate::rust_runtime::RustRuntime::load(
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
@@ -2671,7 +2671,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
         fn check_repeat_collections(traverse: bool) {
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let data = tempfile::tempdir().unwrap();
             let host = crate::rust_runtime::RustRuntime::load(
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
@@ -3228,7 +3228,7 @@ nefor.artifact.compile_graph(contextual)
         fn composed_worker_traverse_relocates_model_tool_and_round_edges() {
             use serde_json::json;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let data = tempfile::tempdir().unwrap();
             let host = crate::rust_runtime::RustRuntime::load(
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
@@ -3368,7 +3368,7 @@ compile_topology((|graph| => add_edges(graph, [
 ])) : fn(Graph) -> Graph)
 "#;
             let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let data = tempfile::tempdir().unwrap();
             let host = crate::rust_runtime::RustRuntime::load(
                 &crate::work_host(),
                 &[manifest.join("../../lua")],
