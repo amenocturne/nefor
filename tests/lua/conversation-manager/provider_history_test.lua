@@ -102,9 +102,8 @@ invoke(handled, 'first', 1)
 assert(not pcall(invoke, handled, 'middle', 1))
 invoke(handled, 'last', 1)
 local function callback_failure(provider_name)
-  handled.receive_msg(row({ kind = 'ncp.delivery_failed', peer = 'p', extent = 'unknown', count = 1,
-    positioned_callback = true, correlations = {{ kind = provider.generate.kind, request_id = 'middle',
-      conversation_id = 'c', provider = provider_name }} }, 'engine'))
+  handled.egress_failed({ body = { kind = provider.generate.kind, request_id = 'middle',
+    conversation_id = 'c', provider = provider_name } })
 end
 local reports = #sent
 callback_failure('other')

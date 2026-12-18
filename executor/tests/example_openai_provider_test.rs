@@ -981,26 +981,16 @@ fn provider_output_errors_and_capability_loss_release_exact_requests_once() {
         kind="owner.completion.event", request_id="rejected-output", event="completed",
       }}})
       assert(#_test.sent() == 0, "stale success is inert")
-      invoke("none")
-      spec.to_plugin({{type="event", from="engine", body={kind="ncp.delivery_failed",
-        peer="owner", extent="none", correlations={{kind="owner.completion.request", request_id="none"}},
-      }}})
-      sent = _test.sent()
-      assert(#sent == 1 and sent[1].body.error.outcome == "rejected")
       invoke("unknown")
-      spec.to_plugin({{type="event", from="engine", body={kind="ncp.delivery_failed",
-        peer="owner", extent="none", correlations={{kind="owner.completion.request", request_id="none"}},
-      }}})
-      assert(#_test.sent() == 0 and spec._internals.pending_requests().unknown ~= nil,
-        "stale rejection must not fail an unrelated request")
       _test.delivered()
+      local process = require("libs.compositors.provider").json_lines(spec)
       local fault = {type="event", from="engine", body={
         kind="engine.plugin_transport_failed", plugin="owner", phase="write", reason={kind="write_io"},
       }}
-      spec.receive_msg({origin="step", payload=nefor.json.encode(fault)})
-      assert(#_test.sent() == 0, "bus lookalike cannot act as a process observation")
-      spec.receive_msg({origin="engine", payload=nefor.json.encode(fault)}, true)
-      assert(#_test.sent() == 0, "historical writer fault does not settle new work")
+      process.receive_msg({origin="engine", payload=nefor.json.encode(fault)})
+      process.receive_msg({origin="step", payload=nefor.json.encode(fault), historical=true})
+      assert(#_test.sent() == 0, "bus rows cannot act as a process observation")
+      _test.delivered()
       spec.on_process_observation {kind="transport_error",peer="owner",phase="write",reason={kind="write_io"}}
       assert(#_test.delivered() == 0, "transport fact must not use failed peer's pipe")
       sent = _test.sent()
@@ -1020,17 +1010,12 @@ fn routed_provider_egress_failure_settles_completion_compaction_and_model_locall
     install_compaction_fixture(&lua);
     lua.load(r#"
       local accepted_compaction, pending = compaction_fixture()
-      local log, observers, cursor = {}, {}, 0
-      nefor.bus.on_event = function(_, cb) observers[#observers + 1] = cb end
-      nefor.engine.plugins = function() return {"owner"} end
+      local log, cursor = {}, 0
       local send = nefor.engine.send
       nefor.engine.send = function(payload)
         send(payload)
         log[#log + 1] = {origin="step", payload=payload}
       end
-      local actor, ncp = require("core.actor"), require("core.ncp")
-      ncp.set_protocol_name("fixture-config")
-      actor.install()
       local spec = require("libs.compositors.provider").spawn_spec("owner", {"/bin/true"}, {
         selected_provider = function() return "owner" end,
         translator=require("chatgpt-provider").translator, tool_gate="tool-gate", conversations={
@@ -1039,13 +1024,11 @@ fn routed_provider_egress_failure_settles_completion_compaction_and_model_locall
           accepted_compaction=accepted_compaction,
         },
       })
-      actor.spawn(spec)
-      ncp._test_set_ready("owner", true)
+      local process = require("libs.compositors.provider").json_lines(spec)
       local function drain()
         while cursor < #log do
-          ncp.dispatch(log)
           local stop = #log
-          for i=cursor+1,stop do for _,cb in ipairs(observers) do cb(log[i]) end end
+          for i=cursor+1,stop do process.receive_msg(log[i]) end
           cursor = stop
         end
       end
@@ -1075,12 +1058,10 @@ fn routed_provider_egress_failure_settles_completion_compaction_and_model_locall
           assert(body.model=="model" and body.outcome=="unknown")
         end
       end
-      assert(counts["ncp.delivery_failed"]>=1)
       assert(counts["conversation.provider.event.reported"]==1)
       assert(counts["conversation.context.compact.failed"]==1)
       assert(counts["chat.model.set_failed"]==1)
       assert(next(spec._internals.pending_requests())==nil)
-      for _,row in ipairs(_test.delivered()) do assert(row.kind~="ncp.delivery_failed") end
       local before=#log
       spec.from_plugin({{type="event",from="owner",body={kind="owner.model.set_ack",model="model"}}})
       spec.from_plugin({{type="event",from="owner",body={kind="owner.completion.event",request_id="completion",event="completed"}}})
@@ -1095,11 +1076,6 @@ fn routed_provider_egress_failure_settles_completion_compaction_and_model_locall
       end
       assert(count("chat.model.set_failed")==1 and count("conversation.context.compact.failed")==1,
         "duplicate scoped loss is inert")
-      publish {kind="chat.model.set",provider="owner",model="next"}
-      publish {kind="ncp.delivery_failed",peer="owner",extent="none",correlations={{kind="owner.model.set",model="old"}}}
-      assert(count("chat.model.set_failed")==1,"stale rejection cannot settle newer model")
-      publish {kind="ncp.delivery_failed",peer="owner",extent="none",correlations={{kind="owner.model.set",model="next"}}}
-      assert(count("chat.model.set_failed")==2)
       publish(pending("owner", "model", "scoped"), "conversation-manager")
       spec.on_process_observation {kind="transport_error",peer="owner",phase="write",reason={kind="write_io"}}
       assert(count("conversation.context.compact.failed")==2,"surviving queue loss settles compaction")

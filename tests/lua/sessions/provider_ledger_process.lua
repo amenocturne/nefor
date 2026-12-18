@@ -25,9 +25,7 @@ local manager = require('libs.conversation-manager.runtime')
 -- the fixture's offers are routed.
 local provider = assert(require('libs.compositors.provider').spawn_spec(meter, {
   '/bin/sh', '-c', [=[
-    printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}'
-    IFS= read -r line || exit 1
-    printf '%s\n' '{"type":"event","body":{"kind":"fixture.meter_ready"}}'
+    printf '%s\n' '{"ready":true}' '{"kind":"fixture.meter_ready"}'
     exec /bin/cat 3>&1 >/dev/null
   ]=],
 }, {
@@ -73,7 +71,7 @@ function dispatch(log)
 end
 invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
 actor.spawn(sessions)
-actor.spawn(provider)
+actor.spawn(require('libs.compositors.provider').json_lines(provider))
 nefor.plugins.spawn { name = 'fixture-target', command = { '/bin/cat' } }
 actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
   local decoded = event.decode(entry)

@@ -11,7 +11,7 @@ local catalogs, lookalikes, settlements = 0, 0, 0
 -- The fake peer keeps its stdout open (fd 3): the broker closes a peer whose
 -- stdout ends, and with an out-of-process executor that close lands before
 -- the fixture's offers are routed.
-local native_ready = [[printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}'; exec /bin/cat 3>&1 >/dev/null]]
+local native_ready = [[printf '%s\n' '{"ready":true}'; exec /bin/cat 3>&1 >/dev/null]]
 local function start(target, witness)
   emit("sessions", target, { kind = "sessions.session_start", session_id = "s", producer_id = "p",
     fixture_lookalike = witness })
@@ -80,8 +80,8 @@ if attaching then
   offer_preparation()
   start(nil)
 end
-actor.spawn(spec)
--- The live case waits for the real NCP ready handshake before offering work.
+actor.spawn(provider.json_lines(spec))
+-- The live case waits for the process's ready line before offering work.
 local ingress = ncp.invoke_from_plugin_batch
 function invoke_from_plugin_batch(source, lines)
   ingress(source, lines)

@@ -764,14 +764,13 @@ turn finishes. Server mode continues until stopped or interrupted.
 
 ### Local delivery observations and startup replay closure
 
-NCP failure diagnostics never re-enter physical egress. Provider compositors
-for NCP providers observe `ncp.delivery_failed` through their actor
-`receive_msg` subscription; a JSON-lines provider's loss arrives only as its
-process observation;
-transport and queue-loss observations still reach the wrapper. The provider
-settles its pending completion, compaction and model-selection obligations before
-publishing the existing correlated failures. Unidentified loss is unknown, not
-an effects-free rejection; compaction may have delivered earlier control items.
+NCP failure diagnostics never re-enter physical egress. A provider's loss
+arrives as its process observation, and a row its actor failed to hand over
+part way settles as unknown loss too; a failed generate request settles alone.
+The provider settles its pending completion, compaction and model-selection
+obligations before publishing the existing correlated failures. Loss is
+unknown, not an effects-free rejection; compaction may have delivered earlier
+control items.
 Late completion, model and compaction acknowledgments do not restore settled work.
 
 The example waits for replay and live readiness before accepting exec input.

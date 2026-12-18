@@ -1107,7 +1107,7 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
 }
 
 #[tokio::test]
-async fn provider_session_start_is_classified_on_live_dispatch_and_attachment() {
+async fn provider_session_start_is_classified_before_and_after_the_process_is_ready() {
     use std::{process::Stdio, time::Duration};
 
     for attaching in ["0", "1"] {
