@@ -64,7 +64,7 @@ local function submit(text)
 end
 
 local function history_burst()
-  -- Cover the wire-size boundary as well as a backlog of peer-addressed events.
+  -- Cover one very large payload as well as a backlog of peer-addressed events.
   for i = 1, 1100 do
     send({ kind = "fixture.burst", index = i, text = ("result " .. i .. "\t"):rep(240) }, "fixture-idle")
     if i % 100 == 0 then nefor.engine.send("  opaque " .. i .. "\t", "fixture-idle") end
