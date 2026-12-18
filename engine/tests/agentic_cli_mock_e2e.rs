@@ -4380,8 +4380,7 @@ return function(phase, value)
   if phase ~= "actor-start" then return value end
   for _, spec in ipairs(value) do
       if spec.name == "mag" then
-        -- MAG's actor reads the log itself rather than through dispatch, so
-        -- the driver's routing hold reaches it here.
+        -- The driver's hold reaches MAG's actor here, where it reads the log.
         local receive = spec.receive_msg
         FIXTURE_ROUTING.mag_receive = receive
         spec.receive_msg = function(entry, ...)

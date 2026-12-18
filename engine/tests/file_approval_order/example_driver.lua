@@ -50,7 +50,9 @@ return function(case, session, roots, gate, backend, agentic_loop)
     if peer == gate then witness { kind = "fixture.gate_fallback" } end
     return capability_lost(peer, message)
   end
-  -- Hold MAG's rows with the routed ones, from the same trigger on.
+  -- From the trigger on, hold MAG's rows until the lost process's exit is
+  -- observed, so MAG sees the loss before what followed it. The other
+  -- processes' actors read the log unheld, as in production.
   local mag_held = {}
   FIXTURE_ROUTING.hold_mag = function(entry)
     if released then return false end
