@@ -7,6 +7,12 @@ _help:
 tty-isolation:
     $test_guard uv run --offline --no-project --no-python-downloads python -I -S tests/tui/test_session_isolation.py "{{just_executable()}}"
 
+# Check across a real resume, with debug binaries, that the wrapper's session
+# handoff never re-sends saved rows to a process.
+wrapper-next-session:
+    cargo build --quiet -p nefor-wrapper -p nefor -p nefor-lua-executor
+    $test_guard uv run --offline --no-project --no-python-downloads python -B wrapper/tests/test_next_session.py
+
 # Verify worktree cleanup against offline scratch repositories only.
 prune-worktrees:
     bun test --no-env-file --timeout 60000 ./tools/prune-worktrees.test.ts
@@ -20,7 +26,7 @@ install-routes:
     bash tools/test-install-routes.sh
 
 # Run the bounded deterministic lane.
-default timeout="7200": source-prerequisites _check-lanes tty-isolation lanes-checker install-routes package-release docs session-inspector prune-worktrees
+default timeout="7200": source-prerequisites _check-lanes tty-isolation wrapper-next-session lanes-checker install-routes package-release docs session-inspector prune-worktrees
     @echo "=== TEST LANE: default deterministic ==="
     cargo run --quiet -p nefor-cargo-test-harness -- --lane default "{{timeout}}"
 
@@ -105,7 +111,7 @@ tui-chat: tui
 
 # Run all deterministic targets and operational checks.
 [positional-arguments]
-full timeout="7200": source-prerequisites _check-lanes tty-isolation lanes-checker install-routes package-release prune-worktrees
+full timeout="7200": source-prerequisites _check-lanes tty-isolation wrapper-next-session lanes-checker install-routes package-release prune-worktrees
     bun --no-env-file tools/test-full.ts "$@"
 
 # Validate that a built workspace becomes a complete installable distribution.
