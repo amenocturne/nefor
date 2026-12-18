@@ -29,5 +29,31 @@
     "template": {
       "relocations": {}
     }
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "collection probe",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "items": "probe.In"
+    },
+    "name": "collection-probe",
+    "outputs": [
+      "probe.Out"
+    ],
+    "params": {},
+    "signals": [],
+    "template": {
+      "relocations": {}
+    }
   }
 ]

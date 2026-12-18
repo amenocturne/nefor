@@ -3328,6 +3328,138 @@ nefor.artifact.compile_graph(contextual)
             );
         }
 
+        /// The planner's structured stream is numbered in the Lua work host
+        /// and the traversal's collected stream in the runtime; both draw
+        /// from the run's one counter, and each run's counter starts at 1.
+        #[test]
+        fn native_and_embedded_nodes_share_the_run_collection_numbering() {
+            use serde_json::json;
+            const PROGRAM: &str = r#"import core.map.{}
+import core.types.{Result}
+import nefor.graph.{}
+import nefor.{>>>, AgentConfig, WorkerConfig, WorkflowStart, AgentError, AuthoredModel, DynamicList, Graph, ResolvedModel, ToolApprovalPolicy, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, no_reasoning_effort, source, subgraph, traverse, whole_input, whole_output}
+import nefor.actors.{}
+
+type Task {index: Int}
+type Answer {label: String}
+let probe<T>: fn(String) -> nefor.graph.Node<DynamicList<T>, Unit> = |id| => {
+  let input = nefor.graph.port(id, type_tag<DynamicList<T>>(), "probe.In")
+  let output = nefor.graph.port(id, type_tag<Unit>(), "probe.Out")
+  let actor = nefor.graph.actor(id, "nefor.factory.collection-probe", [], core.map.empty<String, String>(), nefor.graph.store_port(input), [nefor.graph.store_port(output)])
+  nefor.graph.node(id, "ordinary", [actor], ([]: List<nefor.graph.StoredRoute>), ([]: List<nefor.graph.Message>), input, output)
+}
+let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(ResolvedModel {model: "mock-model", provider: "mock-provider", reasoning_effort: no_reasoning_effort, compaction_policy: disabled_compaction})
+let scope = Toolset {tools: ["lookup"], policy: ToolApprovalPolicy.ReadOnly}
+let planner = nefor.actors.agent<_, String, DynamicList<Task>>("planner", pick, WorkerConfig<Unit> {workflow_start: WorkflowStart.Disabled, agent: AgentConfig<Unit> {model: nil, system: "Produce the tasks.", toolset: Toolset {tools: [], policy: ToolApprovalPolicy.ReadOnly}}})
+let worker = nefor.actors.agent<_, Task, Answer>("worker", pick, WorkerConfig<Unit> {workflow_start: WorkflowStart.Disabled, agent: AgentConfig<Unit> {model: nil, system: "Resolve one task.", toolset: scope}})
+let traversed = traverse("traversal", worker) >>> probe<Result<AgentError, Answer>>("after")
+let fan = subgraph(traversed, [whole_input("items", traversed)], [whole_output("done", traversed)])
+let result = nefor.graph.output<Unit>("result")
+let before = probe<Task>("before")
+let planned = subgraph(before, [whole_input("items", before)], [whole_output("done", before)])
+let seed = source("seed", "mock tasks")
+let plan = subgraph(planner, [whole_input("prompt", planner)], [whole_output("answer", planner)])
+compile_topology((|graph| => add_edges(graph, [
+  edge(subgraph(seed, [], [whole_output("out", seed)]), "out", plan, "prompt"),
+  edge_case(plan, "answer", "Ok", fan, "items"),
+  edge_case(plan, "answer", "Ok", planned, "items"),
+  edge(fan, "done", subgraph(result, [whole_input("in", result)], []), "in"),
+  edge(planned, "done", subgraph(result, [whole_input("in", result)], []), "in"),
+])) : fn(Graph) -> Graph)
+"#;
+            let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            let data = tempfile::tempdir_in(&manifest).unwrap();
+            let host = crate::rust_runtime::RustRuntime::load(
+                &crate::work_host(),
+                &[manifest.join("../../lua")],
+                data.path().display().to_string(),
+            )
+            .unwrap();
+            crate::canonical_conversation::install(host.work_lua());
+            let artifact = mag::compile_with_inputs_and_module_roots_and_options_and_syntax(
+                PROGRAM,
+                data.path(),
+                json!({"factory_contracts": host.registry_contracts().unwrap()}),
+                &[
+                    crate::mag_checkout::root().join("lib"),
+                    manifest.join("../../mag/lib"),
+                    manifest.join("../../examples/nefor-agent/mag/lib"),
+                ],
+                mag::CompilerOptions::default(),
+                mag::SyntaxMode::New,
+            )
+            .unwrap();
+            let graph = crate::artifact_program(&artifact).unwrap();
+            for run in ["numbered-first", "numbered-second"] {
+                assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
+                let started = host
+                    .start_program(run, &graph.initial, &graph.operations)
+                    .unwrap();
+                assert!(started.ok, "{:?}", started.error);
+                let drain = || drain_canonical(&host).unwrap();
+                let reply = |request: &Map<String, JsonValue>, value: JsonValue| {
+                    assert_eq!(
+                        host.bus_response(
+                            request["id"].as_str().unwrap(),
+                            Some(&value),
+                            None,
+                            None
+                        )
+                        .unwrap()
+                        .as_deref(),
+                        Some(run)
+                    );
+                };
+                let planner = drain();
+                reply(
+                    tool_invoke(&planner, "mock-provider"),
+                    json!({"finish_reason":"tool_calls","tool_calls":[{"id":"draft","name":"write_output","arguments":{"new_string":"[{\"index\":1},{\"index\":2}]","validate":true}}]}),
+                );
+                let work = drain();
+                reply(
+                    tool_invoke(&work, "mock-provider"),
+                    json!({"finish_reason":"tool_calls","tool_calls":[{"id":"submit","name":"submit_output","args":{}}]}),
+                );
+                let work = drain();
+                let workers: Vec<_> = work
+                    .iter()
+                    .filter(|e| e["kind"] == "tool.invoke" && e["name"] == "mock-provider")
+                    .cloned()
+                    .collect();
+                assert_eq!(workers.len(), 2, "{work:?}");
+                for (i, request) in workers.iter().enumerate() {
+                    reply(
+                        request,
+                        json!({"finish_reason":"tool_calls","tool_calls":[{"id":"draft","name":"write_output","arguments":{"new_string":json!({"label":format!("answer-{i}")}).to_string(),"validate":true}}]}),
+                    );
+                    let events = drain();
+                    reply(
+                        tool_invoke(&events, "mock-provider"),
+                        json!({"finish_reason":"tool_calls","tool_calls":[{"id":"submit","name":"submit_output","args":{}}]}),
+                    );
+                    drain();
+                }
+                let seen: String = host
+                    .work_lua()
+                    .load(
+                        "local out = {}
+                         for _, entry in ipairs(collection_probe or {}) do
+                           out[#out + 1] = entry.probe .. ':' .. tostring(entry.collection_seq)
+                         end
+                         collection_probe = {}
+                         return table.concat(out, ',')",
+                    )
+                    .eval()
+                    .unwrap();
+                assert_eq!(
+                    seen, "before:1,before:1,before:1,after:2,after:2,after:2",
+                    "{run}"
+                );
+                assert!(host.end_run(run, TeardownReason::Killed).unwrap());
+                drain();
+            }
+        }
+
         #[test]
         fn fixed_operator_transformations_execute_without_synthetic_entities() {
             let host = shipped_host();

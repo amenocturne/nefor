@@ -55,12 +55,18 @@ impl WorkBridge {
         package.set("path", format!("{}/?.lua;{path}", dir.display()))?;
         let registry: Table = self.entry.get("registry")?;
         let register: Function = registry.get("register")?;
-        let stub: Table = self.lua.load("return require('stub')").eval()?;
-        let (_, error): (LuaValue, Option<String>) = register.call((registry, stub))?;
-        match error {
-            Some(error) => Err(mlua::Error::runtime(error).into()),
-            None => Ok(self),
+        for module in ["stub", "collection-probe"] {
+            let factory: Table = self
+                .lua
+                .load(format!("return require('{module}')"))
+                .eval()?;
+            let (_, error): (LuaValue, Option<String>) =
+                register.call((registry.clone(), factory))?;
+            if let Some(error) = error {
+                return Err(mlua::Error::runtime(error).into());
+            }
         }
+        Ok(self)
     }
 
     pub(crate) fn has_factory(&self, name: &str) -> Result<bool, MagError> {

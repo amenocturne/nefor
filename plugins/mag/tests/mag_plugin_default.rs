@@ -1904,11 +1904,19 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
             "{error}"
         );
         node["run"] = json!({"send":"test.config"});
-        assert!(load(node)
-            .unwrap()
-            .registry_names()
-            .unwrap()
-            .contains(&"config-only".to_owned()));
+        assert_eq!(
+            load(node).unwrap().registry_names().unwrap(),
+            [
+                "config-only",
+                "dynamic-all",
+                "dynamic-each",
+                "dynamic-index",
+                "dynamic-output",
+                "host-port",
+                "source",
+                "workflow-results",
+            ]
+        );
     }
 
     #[test]
