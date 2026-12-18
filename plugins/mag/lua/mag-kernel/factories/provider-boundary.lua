@@ -1126,7 +1126,6 @@ function M.construct(id, params, emit, options)
       if not applied then
         return { status = "failed", failure = kinds.Failed, value = { error = err } }
       end
-      state:emit({ kind = "nefor.options.Applied", value = selection })
       if not turn_active then return { status = "idle" } end
       return nil
     end

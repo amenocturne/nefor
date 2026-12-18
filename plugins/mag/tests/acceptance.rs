@@ -2082,8 +2082,7 @@ fn split_ports_program(staged: bool) -> String {
                 "\n",
                 r#"  edge(model, "tool_calls", settings_source, "trigger"),
   edge(settings_source, "out", chooser, "selection"),
-  edge(chooser, "changed", model, "options"),
-  edge(model, "options_applied", chooser, "applied"),"#
+  edge(chooser, "changed", model, "options"),"#
             ),
         );
     if staged {

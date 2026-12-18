@@ -1624,7 +1624,7 @@
           "nefor.options.Input"
         ],
         "inputs": {
-          "event": "nefor.options.Input"
+          "selection": "nefor.options.Input"
         },
         "outputs": [
           "nefor.options.Changed"
@@ -1632,51 +1632,15 @@
         "semantic": {
           "input": {
             "arguments": {},
-            "constructors": [
-              {
-                "name": "Applied",
-                "payload": {
-                  "arguments": {},
-                  "kind": "named",
-                  "name": "nefor.turn.GenerationSelection"
-                }
-              },
-              {
-                "name": "Selection",
-                "payload": {
-                  "arguments": {},
-                  "kind": "named",
-                  "name": "nefor.turn.GenerationSelection"
-                }
-              }
-            ],
-            "kind": "adt",
-            "name": "nefor.options.Input"
+            "kind": "named",
+            "name": "nefor.turn.GenerationSelection"
           },
           "inputs": [
             {
               "type": {
                 "arguments": {},
-                "constructors": [
-                  {
-                    "name": "Applied",
-                    "payload": {
-                      "arguments": {},
-                      "kind": "named",
-                      "name": "nefor.turn.GenerationSelection"
-                    }
-                  },
-                  {
-                    "name": "Selection",
-                    "payload": {
-                      "arguments": {},
-                      "kind": "named",
-                      "name": "nefor.turn.GenerationSelection"
-                    }
-                  }
-                ],
-                "kind": "adt",
-                "name": "nefor.options.Input"
+                "kind": "named",
+                "name": "nefor.turn.GenerationSelection"
               },
               "wire": "nefor.options.Input"
             }
@@ -2325,7 +2289,6 @@
         },
         "outputs": [
           "nefor.agent.Result",
-          "nefor.options.Applied",
           "nefor.turn.Completed",
           "nefor.turn.Cancelled"
         ],
@@ -2510,15 +2473,6 @@
             {
               "required": false,
               "type": {
-                "arguments": {},
-                "kind": "named",
-                "name": "nefor.turn.GenerationSelection"
-              },
-              "wire": "nefor.options.Applied"
-            },
-            {
-              "required": false,
-              "type": {
                 "kind": "primitive",
                 "name": "Unit"
               },
@@ -2588,7 +2542,6 @@
         "outputs": [
           "nefor.tools.ToolCalls",
           "nefor.agent.Result",
-          "nefor.options.Applied",
           "nefor.turn.Completed",
           "nefor.turn.Cancelled",
           "nefor.graph.Value"
@@ -2778,15 +2731,6 @@
                 "name": "R"
               },
               "wire": "nefor.agent.Result"
-            },
-            {
-              "required": false,
-              "type": {
-                "arguments": {},
-                "kind": "named",
-                "name": "nefor.turn.GenerationSelection"
-              },
-              "wire": "nefor.options.Applied"
             },
             {
               "required": false,

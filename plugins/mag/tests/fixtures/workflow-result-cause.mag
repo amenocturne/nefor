@@ -1,4 +1,4 @@
-import nefor.{>>>, *>, AgentError, AgentConfig, ModelPorts, ProcessResult, ShellScriptParams, TextAnswer, Timeout, output, script, AuthoredModel, Graph, PersonNudge, ResolvedModel, ToolApprovalPolicy, ToolCalls, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, identity, llm, options, no_reasoning_effort, NudgeTiming, nudges_until_completion, prompt_projection, source, subgraph, whole_input, whole_output}
+import nefor.{>>>, *>, AgentError, AgentConfig, ModelPorts, ProcessResult, ShellScriptParams, TextAnswer, Timeout, output, script, AuthoredModel, Graph, PersonNudge, ResolvedModel, ToolApprovalPolicy, ToolCalls, Toolset, add_edges, compile_topology, disabled_compaction, edge, edge_case, identity, llm, no_reasoning_effort, NudgeTiming, nudges_until_completion, prompt_projection, source, subgraph, whole_input, whole_output}
 import core.types.{Result}
 import nefor.tools as tool_nodes
 import nefor.contracts.{ProviderInput}
@@ -9,7 +9,6 @@ let pick: fn(Unit) -> AuthoredModel = |_| => AuthoredModel.ResolvedModel(Resolve
 let scope = Toolset {tools: ["mag-apply"], policy: ToolApprovalPolicy.ReadOnly}
 let model = llm<_, String, TextAnswer>("model", pick, AgentConfig<Unit> {model: nil, system: "Test workflow results.", toolset: scope}, ModelPorts {options: true, completed: true, cancelled: false})
 let runner = tool_nodes.tools_with_workflow_results("tools", scope, "mag-apply")
-let chooser = options("options")
 let inbox = nudges_until_completion("inbox", NudgeTiming.WithFeedback)
 let start = source("seed", ProviderInput {content: read_json("args.json")}) >>> prompt_projection<ProviderInput>("prompt")
 let note = identity<ToolCalls>("note-trigger") *> source("note", PersonNudge {text: "From a person"})
@@ -23,8 +22,6 @@ compile_topology((|graph| => add_edges(graph, [
   edge_case(inbox, "out", "Projected", model, "projected"),
   edge_case(inbox, "out", "Resume", model, "tool_results"),
   edge_case(inbox, "out", "Followup", model, "followup"),
-  edge(chooser, "changed", model, "options"),
-  edge(model, "options_applied", chooser, "applied"),
   edge(model, "tool_calls", runner, "calls"),
   edge(model, "tool_calls", note_source, "trigger"),
   edge(note_source, "out", inbox, "nudge"),

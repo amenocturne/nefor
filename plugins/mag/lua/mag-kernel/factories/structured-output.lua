@@ -351,13 +351,13 @@ function M.construct(id, params, emit, deps)
   return construct(id, params, emit, deps, false)
 end
 
-local applied = require("factories.options").applied
+local selection = {kind="named", name="nefor.turn.GenerationSelection", arguments={}}
 local turn_input = {kind="adt", name="nefor.turn.ModelInput", arguments={}, constructors={
   {name="Begin", payload={kind="named", name="nefor.turn.TurnStart", arguments={}}},
   {name="Cancel", payload={kind="primitive", name="String"}},
   {name="Followup", payload={kind="list", item={kind="named", name="nefor.turn.TurnNudge", arguments={}}}},
   {name="Left", payload={kind="primitive", name="String"}},
-  {name="Options", payload=applied.type},
+  {name="Options", payload=selection},
   {name="Projected", payload={kind="named", name="nefor.contracts.ProviderInput", arguments={}}},
   {name="Right", payload={kind="named", name="nefor.turn.Round", arguments={}}},
   {name="Steer", payload={kind="named", name="nefor.turn.TurnSteer", arguments={}}},
@@ -376,8 +376,8 @@ local pending_calls = {wire="nefor.tools.ToolCalls",type={kind="named",name="nef
 local function structured_model(name, prompt_only)
   local result = M.declaration.semantic.outputs[2]
   local outputs = prompt_only
-    and {result, applied, boundary.turn_completed, boundary.turn_cancelled}
-    or {pending_calls, result, applied, boundary.turn_completed, boundary.turn_cancelled, report}
+    and {result, boundary.turn_completed, boundary.turn_cancelled}
+    or {pending_calls, result, boundary.turn_completed, boundary.turn_cancelled, report}
   local wires = {}
   for i, port in ipairs(outputs) do wires[i] = port.wire end
   local input_wire = prompt_only and "nefor.model.Prompt" or "nefor.model.Input"
