@@ -134,7 +134,7 @@ async fn send_from(
     from: &str,
     body: Map<String, Value>,
 ) {
-    write_line(stdin, &support::wire::mag_line(from, body)).await;
+    write_line(stdin, &support::wire::line(from, body)).await;
 }
 
 /// MAG's first line is `{"ready":true}`; nothing is sent back.

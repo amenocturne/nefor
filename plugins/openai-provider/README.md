@@ -1,13 +1,22 @@
 # openai-provider
 
-NCP plugin: generic OpenAI-compatible LLM provider. One binary that
-talks to any `/v1/chat/completions` endpoint (Ollama, Groq, OpenRouter,
-OpenAI, vLLM, ...). Spawn multiple instances under different plugin names
-to run several providers in parallel.
+Generic OpenAI-compatible LLM provider, a plain JSON-lines program. One
+binary that talks to any `/v1/chat/completions` endpoint (Ollama, Groq,
+OpenRouter, OpenAI, vLLM, ...). Spawn multiple instances under different
+plugin names to run several providers in parallel.
+
+## I/O
+
+The process first writes `{"ready":true}`. After that it reads one line per
+message, `{"from": <sender>, "body": {"kind": ..., ...}}` (other top-level
+fields are ignored; a line of another shape is logged and skipped), and writes
+one line per message it sends: the body alone. Its owning actor in the config
+translates between these lines and the bus. `from` names who registered tools
+in `tool.register`; nothing else reads it.
 
 ## One binary, N instances
 
-NCP can spawn the same executable any number of times under different plugin names. `openai-provider` is built around that: each spawn takes a `--name` CLI flag and uses that string as the **event-kind prefix** for everything it emits and consumes. So:
+A config can spawn the same executable any number of times under different plugin names. `openai-provider` is built around that: each spawn takes a `--name` CLI flag and uses that string as the **event-kind prefix** for everything it emits and consumes. So:
 
 - `--name ollama` -> emits `ollama.hello`, `ollama.stream.delta`, `ollama.stream.end`, `ollama.session.stats`, `ollama.turn.error`, `ollama.goodbye`; consumes chat-scoped `ollama.chat.*` events plus `ollama.interrupt` and `ollama.reset`.
 - `--name groq` -> same shape, but `groq.*`.
@@ -56,14 +65,14 @@ Completed arrays restored from history are not reinterpreted as streaming deltas
 
 Each native instance requires `--retry-policy <JSON>`; the other flags select its endpoint, model and identity.
 
-| Flag               | Default                  | Notes                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ------------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--retry-policy <JSON>` | required | Explicit eight-field transport budget described below; no native defaults. |
-| `--auth-header <NAME>` | `Authorization` | Custom authentication header; nonstandard headers send the key without a Bearer prefix. |
-| `--name <NAME>`    | `openai`                 | Per-instance identity. Used as the event-kind prefix (`<name>.hello`, `<name>.stream.delta`, ...).                                                                                                                                                                                                                                                                                                            |
-| `--base-url <URL>` | `http://localhost:11434` | OpenAI-compatible base. Trailing slash trimmed automatically; the plugin appends `/v1/chat/completions`.                                                                                                                                                                                                                                                                                                      |
-| `--model <MODEL>`  | --                       | Model id passed verbatim in the request body. Optional -- omitting it means `chat.create` without a model fails with `NoModelConfigured` until one is set via `/model`.                                                                                                                                                                                                                                       |
-| `--api-key <KEY>`  | --                       | Initial bearer token. Falls back to the `OPENAI_PROVIDER_API_KEY` env var (so secrets can stay out of `init.lua`). When set, plugin starts in `auth_state = connected`; when unset, `login_required` (chat will prompt the user to `/login`). For local providers like Ollama that don't actually need credentials, leave it unset and ignore the `login_required` status -- request still goes through fine. |
+| Flag                    | Default                  | Notes                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--retry-policy <JSON>` | required                 | Explicit eight-field transport budget described below; no native defaults.                                                                                                                                                                                                                                                                                                                                    |
+| `--auth-header <NAME>`  | `Authorization`          | Custom authentication header; nonstandard headers send the key without a Bearer prefix.                                                                                                                                                                                                                                                                                                                       |
+| `--name <NAME>`         | `openai`                 | Per-instance identity. Used as the event-kind prefix (`<name>.hello`, `<name>.stream.delta`, ...).                                                                                                                                                                                                                                                                                                            |
+| `--base-url <URL>`      | `http://localhost:11434` | OpenAI-compatible base. Trailing slash trimmed automatically; the plugin appends `/v1/chat/completions`.                                                                                                                                                                                                                                                                                                      |
+| `--model <MODEL>`       | --                       | Model id passed verbatim in the request body. Optional -- omitting it means `chat.create` without a model fails with `NoModelConfigured` until one is set via `/model`.                                                                                                                                                                                                                                       |
+| `--api-key <KEY>`       | --                       | Initial bearer token. Falls back to the `OPENAI_PROVIDER_API_KEY` env var (so secrets can stay out of `init.lua`). When set, plugin starts in `auth_state = connected`; when unset, `login_required` (chat will prompt the user to `/login`). For local providers like Ollama that don't actually need credentials, leave it unset and ignore the `login_required` status -- request still goes through fine. |
 
 Why CLI flags and not env vars: the engine's `nefor.plugins.spawn` API does not propagate per-instance env to children. CLI args ride the command line straight through. `--api-key` keeps an env-var fallback because real users want to set secrets through the shell, not by editing `init.lua`.
 
@@ -227,7 +236,7 @@ Some servers ride multiple semantic fields on the same chunk. The parser preserv
 
 ## Events emitted (with `<prefix> = --name .`)
 
-- `<prefix>.hello` `{ version, provider, model, base_url }` -- once after `ready_ok`.
+- `<prefix>.hello` `{ version, provider, model, base_url }` -- once after the `{"ready":true}` line.
 - `<prefix>.ready` -- once after hello.
 - `<prefix>.auth.status` `{ state, message? }` -- once immediately after `ready` (initial auth posture), then on every state transition (`auth.set` accepted, `login_requested` rejected, `logout_requested` handled, HTTP 401 mid-request). `state` is one of `"connected" | "login_required" | "error"`; `message` is present when `state == "error"`.
 - `<prefix>.stream.delta` `{ id, text }` -- per token chunk.
@@ -294,12 +303,10 @@ local groq   = mk("groq")            -- transforms scoped to groq.*
 
 Each pair maps `<prefix>.auth.status` -> `chat.auth.status` (injecting `provider = name` so chat can group by provider) and drops the internal `<prefix>.hello` / `<prefix>.ready` / `<prefix>.goodbye` lifecycle events. It also drops the legacy chat-path `<prefix>.stream.delta`, `<prefix>.stream.end`, `<prefix>.stream.reasoning_*`, `<prefix>.session.stats` and `<prefix>.turn.error` events: model output, usage and failures reach the bus as request-scoped `<prefix>.completion.event`s, and nothing reads the old shapes. In the other direction it drops UI submissions and maps chat cancellation to `<prefix>.interrupt`, plus the auth-targeted events `chat.auth.set` -> `<prefix>.auth.set`, `chat.login_requested` -> `<prefix>.login_requested`, `chat.logout_requested` -> `<prefix>.logout_requested`. The auth-targeted events carry a `provider` field; the adapter forwards only when `provider == name` and drops otherwise, so the right plugin reacts when multiple providers are wired up. The `chat.interrupt` mapping is what makes the ESC interrupt path work end-to-end through the chat surface.
 
-## Output admission and invocation lifetime
+## Output and invocation lifetime
 
-All NCP output uses SDK checked admission (16 MiB wire bytes including LF).
-Admission succeeds before enqueue; it does not guarantee stdout write, peer
-receipt, or request acceptance. Output construction and upstream response
-accumulation are not bounded by this wire limit.
+Output lines have no size limit. Queuing a line does not guarantee stdout
+write, peer receipt, or request acceptance.
 
 Completion and chat turns own bounded progress publishers. Synchronous stream
 callbacks hand off to a 256-item invocation-local queue; queue-full is a terminal
@@ -314,19 +321,17 @@ With a live writer, a rejected invocation emits at most one small existing error
   replacement `id` correlation.
 - Chat completion: `<prefix>.chat.error` with the exact `chat_id`.
 
-These fallback events add `error_category="output_admission"` for frame rejection
-or `"output_backpressure"` for callback queue-full, and a constant diagnostic:
+These fallback events add `error_category="output_backpressure"` for callback
+queue-full, and a constant diagnostic:
 `provider output admission failed; earlier or external effects may have occurred`.
 They never include the rejected payload or truncate correlation identities.
 Hard-cancelled turns/requests retain no-terminal suppression. After successful
-fallback admission and local cleanup, the same chat/request identity may be used
+fallback and local cleanup, the same chat/request identity may be used
 again. A late old task cannot clear a newer chat turn's busy slot.
 
-If the fallback cannot be admitted (including an overlong identity), or the
-writer is closed, the plugin stops instead of recursively falling back. Required
-uncorrelated/control output rejection also stops the plugin rather than inventing
-a completion. Terminal stdin framing/UTF-8/I/O faults and writer closure supervise,
-cancel, and join outstanding invocation work before local exit; bounded malformed
-JSON remains parse noise. Capability loss leaves accepted effects unknown to the
+If the writer is closed, the plugin stops instead of recursively falling back.
+Terminal stdin UTF-8/I/O faults and writer closure supervise, cancel, and join
+outstanding invocation work before local exit; a malformed line is logged and
+skipped. Capability loss leaves accepted effects unknown to the
 application owner. Trusted task panics remain local process failures, not successful
 completions. No restart or continuation policy is introduced.

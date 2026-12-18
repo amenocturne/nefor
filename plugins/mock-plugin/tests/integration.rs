@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
-use nefor_protocol::{Envelope, ParseError, PluginName, PluginOutgoing, SystemBody, Timestamp};
+use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::time::timeout;
@@ -53,17 +53,22 @@ async fn read_line<R: AsyncBufReadExt + Unpin>(r: &mut R) -> Option<String> {
     }
 }
 
-async fn parse_outgoing(line: &str) -> Result<PluginOutgoing, ParseError> {
-    PluginOutgoing::parse_line(line)
+/// One output line: a message body.
+fn parse_body(line: &str) -> Map<String, Value> {
+    match serde_json::from_str(line).expect("output line is JSON") {
+        Value::Object(body) => body,
+        other => panic!("output line is not an object: {other}"),
+    }
 }
 
-async fn send_ready_ok(stdin: &mut tokio::process::ChildStdin) {
-    let env = Envelope::system(
-        PluginName::new("test-composition").unwrap(),
-        Timestamp::now(),
-        SystemBody::ReadyOk,
-    );
-    stdin.write_all(env.to_line().as_bytes()).await.expect("w");
+fn assert_ready(line: &str) {
+    assert_eq!(parse_body(line), parse_body(r#"{"ready":true}"#));
+}
+
+/// Write one input line: a message and its sender.
+async fn send_line(stdin: &mut tokio::process::ChildStdin, from: &str, body: Value) {
+    let line = serde_json::json!({"from": from, "body": body}).to_string();
+    stdin.write_all(line.as_bytes()).await.expect("w");
     stdin.write_all(b"\n").await.expect("nl");
     stdin.flush().await.expect("flush");
 }
@@ -77,41 +82,26 @@ async fn minimal_script_sends_hello_and_exits_on_eof() {
     let script = temp_script(
         "minimal",
         r#"
-        nefor.on_ready_ok(function()
+        nefor.on_ready(function()
             nefor.emit("hello", { greeting = "hi" })
         end)
         "#,
     );
     let mut child = spawn_mock(&script).await;
-    let mut stdin = child.stdin.take().expect("stdin");
+    let stdin = child.stdin.take().expect("stdin");
     let stdout = child.stdout.take().expect("stdout");
     let mut reader = BufReader::new(stdout);
 
-    // 1) Plugin sends ready.
-    let ready_line = read_line(&mut reader).await.expect("ready line");
-    let ready = parse_outgoing(&ready_line).await.expect("parse ready");
-    assert!(matches!(
-        ready.body,
-        nefor_protocol::Body::System(SystemBody::Ready { .. })
-    ));
-
-    // 2) We reply with ready_ok.
-    send_ready_ok(&mut stdin).await;
-
-    // 3) Plugin should emit our hello event.
-    let hello_line = read_line(&mut reader).await.expect("hello line");
-    let hello = parse_outgoing(&hello_line).await.expect("parse hello");
-    let body = match hello.body {
-        nefor_protocol::Body::Event(m) => m,
-        _ => panic!("expected event"),
-    };
+    // The ready line comes first; the ready handler's hello follows.
+    assert_ready(&read_line(&mut reader).await.expect("ready line"));
+    let body = parse_body(&read_line(&mut reader).await.expect("hello line"));
     assert_eq!(
         body.get("kind").and_then(|v| v.as_str()),
         Some("mock-plugin.hello")
     );
     assert_eq!(body.get("greeting").and_then(|v| v.as_str()), Some("hi"));
 
-    // 4) Close its stdin and wait for exit.
+    // Closing its stdin ends it cleanly.
     drop(stdin);
     let status = timeout(Duration::from_secs(5), child.wait())
         .await
@@ -141,28 +131,11 @@ async fn echo_script_mirrors_events_back() {
     let stdout = child.stdout.take().expect("stdout");
     let mut reader = BufReader::new(stdout);
 
-    let _ready = read_line(&mut reader).await.expect("ready");
-    send_ready_ok(&mut stdin).await;
+    assert_ready(&read_line(&mut reader).await.expect("ready"));
 
-    // Send an event that should be echoed.
-    let mut body = serde_json::Map::new();
-    body.insert("kind".into(), serde_json::Value::String("peer.ping".into()));
-    let env = Envelope::event(
-        PluginName::new("peer").expect("valid"),
-        Timestamp::now(),
-        body,
-    );
-    stdin.write_all(env.to_line().as_bytes()).await.expect("w");
-    stdin.write_all(b"\n").await.expect("nl");
-    stdin.flush().await.expect("flush");
+    send_line(&mut stdin, "peer", serde_json::json!({"kind": "peer.ping"})).await;
 
-    // Plugin emits its echo.
-    let echo_line = read_line(&mut reader).await.expect("echo line");
-    let echo = parse_outgoing(&echo_line).await.expect("parse echo");
-    let b = match echo.body {
-        nefor_protocol::Body::Event(m) => m,
-        _ => panic!("expected event"),
-    };
+    let b = parse_body(&read_line(&mut reader).await.expect("echo line"));
     assert_eq!(
         b.get("kind").and_then(|v| v.as_str()),
         Some("mock-plugin.echo")
@@ -212,26 +185,15 @@ async fn completion_cancel_breaks_streaming_loop_at_next_sleep_yield() {
     let stdout = child.stdout.take().expect("stdout");
     let mut reader = BufReader::new(stdout);
 
-    let _ready = read_line(&mut reader).await.expect("ready");
-    send_ready_ok(&mut stdin).await;
+    assert_ready(&read_line(&mut reader).await.expect("ready"));
 
     // Kick off the slow loop.
-    let mut start_body = serde_json::Map::new();
-    start_body.insert(
-        "kind".into(),
-        serde_json::Value::String("peer.completion.request".into()),
-    );
-    let start = Envelope::event(
-        PluginName::new("peer").expect("valid"),
-        Timestamp::now(),
-        start_body,
-    );
-    stdin
-        .write_all(start.to_line().as_bytes())
-        .await
-        .expect("w");
-    stdin.write_all(b"\n").await.expect("nl");
-    stdin.flush().await.expect("flush");
+    send_line(
+        &mut stdin,
+        "peer",
+        serde_json::json!({"kind": "peer.completion.request"}),
+    )
+    .await;
 
     // Read a few ticks so we know we're mid-stream — confirms the
     // handler is yielding to the runtime instead of blocking.
@@ -247,19 +209,12 @@ async fn completion_cancel_breaks_streaming_loop_at_next_sleep_yield() {
     );
 
     // Send the cancellation while the loop is paused at `nefor.sleep`.
-    let mut stop_body = serde_json::Map::new();
-    stop_body.insert(
-        "kind".into(),
-        serde_json::Value::String("peer.completion.cancel".into()),
-    );
-    let stop = Envelope::event(
-        PluginName::new("peer").expect("valid"),
-        Timestamp::now(),
-        stop_body,
-    );
-    stdin.write_all(stop.to_line().as_bytes()).await.expect("w");
-    stdin.write_all(b"\n").await.expect("nl");
-    stdin.flush().await.expect("flush");
+    send_line(
+        &mut stdin,
+        "peer",
+        serde_json::json!({"kind": "peer.completion.cancel"}),
+    )
+    .await;
 
     // Drain remaining lines; expect a `stopped` envelope BEFORE we'd see
     // 50 ticks. With the buggy shape (inline await, no sleep yield) the
@@ -305,9 +260,9 @@ async fn completion_cancel_breaks_streaming_loop_at_next_sleep_yield() {
 
 #[tokio::test]
 async fn emit_before_ready_errors_in_script_load() {
-    // Calling nefor.emit at top level runs before the handshake, so the
-    // script exec fails immediately and the binary exits non-zero
-    // without sending a ready (it errors out before the handshake).
+    // Calling nefor.emit at top level runs before the ready line, so the
+    // script exec fails immediately and the binary exits non-zero without
+    // writing anything.
     let script = temp_script(
         "early-emit",
         r#"
@@ -315,7 +270,7 @@ async fn emit_before_ready_errors_in_script_load() {
         "#,
     );
     let mut child = spawn_mock(&script).await;
-    // We don't send ready_ok — the child should exit before asking.
+    let mut reader = BufReader::new(child.stdout.take().expect("stdout"));
     let status = timeout(Duration::from_secs(5), child.wait())
         .await
         .expect("exit in time")
@@ -324,6 +279,7 @@ async fn emit_before_ready_errors_in_script_load() {
         !status.success(),
         "plugin should exit non-zero on early emit; got {status:?}"
     );
+    assert!(read_line(&mut reader).await.is_none());
     cleanup(&script);
 }
 
@@ -334,8 +290,8 @@ fn repo_lua_root() -> PathBuf {
         .expect("repository lua/ tree")
 }
 
-/// Spawn mock-plugin with a `libs.mock-provider` behavior script, complete the
-/// handshake, and consume the two ready announcements.
+/// Spawn mock-plugin with a `libs.mock-provider` behavior script and consume
+/// the ready line and the two announcements that follow it.
 async fn spawn_mock_provider(
     name: &str,
     behavior: &str,
@@ -356,22 +312,12 @@ async fn spawn_mock_provider(
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn mock-plugin");
-    let mut stdin = child.stdin.take().expect("stdin");
+    let stdin = child.stdin.take().expect("stdin");
     let mut reader = BufReader::new(child.stdout.take().expect("stdout"));
 
-    let ready_line = read_line(&mut reader).await.expect("ready");
-    let ready = parse_outgoing(&ready_line).await.expect("parse ready");
-    assert!(matches!(
-        ready.body,
-        nefor_protocol::Body::System(SystemBody::Ready { .. })
-    ));
-    send_ready_ok(&mut stdin).await;
+    assert_ready(&read_line(&mut reader).await.expect("ready"));
     for expected_kind in ["mock-plugin.hello", "mock-plugin.auth.status"] {
-        let line = read_line(&mut reader).await.expect("ready announcement");
-        let outgoing = parse_outgoing(&line).await.expect("parse announcement");
-        let nefor_protocol::Body::Event(body) = outgoing.body else {
-            panic!("expected ready announcement event: {line}");
-        };
+        let body = parse_body(&read_line(&mut reader).await.expect("ready announcement"));
         assert_eq!(
             body.get("kind").and_then(serde_json::Value::as_str),
             Some(expected_kind),
@@ -380,16 +326,8 @@ async fn spawn_mock_provider(
     (child, stdin, reader, script)
 }
 
-async fn send_event(stdin: &mut tokio::process::ChildStdin, body: serde_json::Value) {
-    let plugin = PluginName::new("mock-plugin").expect("valid");
-    let body = body.as_object().expect("event object").clone();
-    let envelope = Envelope::event(plugin, Timestamp::now(), body);
-    stdin
-        .write_all(envelope.to_line().as_bytes())
-        .await
-        .expect("w");
-    stdin.write_all(b"\n").await.expect("nl");
-    stdin.flush().await.expect("flush");
+async fn send_event(stdin: &mut tokio::process::ChildStdin, body: Value) {
+    send_line(stdin, "engine", body).await;
 }
 
 /// Next `completion.event` body for `request_id`, skipping everything else.
@@ -398,11 +336,7 @@ async fn next_completion_event<R: AsyncBufReadExt + Unpin>(
     request_id: &str,
 ) -> serde_json::Map<String, serde_json::Value> {
     loop {
-        let line = read_line(reader).await.expect("completion event");
-        let outgoing = parse_outgoing(&line).await.expect("parse completion event");
-        let nefor_protocol::Body::Event(body) = outgoing.body else {
-            continue;
-        };
+        let body = parse_body(&read_line(reader).await.expect("completion event"));
         if body.get("kind").and_then(serde_json::Value::as_str)
             == Some("mock-plugin.completion.event")
             && body.get("request_id").and_then(serde_json::Value::as_str) == Some(request_id)
@@ -566,58 +500,32 @@ async fn mock_provider_completes_tool_calls_and_reports_behavior_faults() {
 }
 
 async fn send_request(stdin: &mut tokio::process::ChildStdin, kind: &str, id: &str) {
-    let body = serde_json::json!({"kind": kind, "id": id})
-        .as_object()
-        .unwrap()
-        .clone();
-    let env = Envelope::event(PluginName::new("peer").unwrap(), Timestamp::now(), body);
-    stdin
-        .write_all(format!("{}\n", env.to_line()).as_bytes())
-        .await
-        .unwrap();
-    stdin.flush().await.unwrap();
+    send_line(stdin, "peer", serde_json::json!({"kind": kind, "id": id})).await;
 }
 
+/// No size limit: an emit larger than any former frame cap is written whole,
+/// and the plugin keeps answering afterwards.
 #[tokio::test]
-async fn oversized_emits_are_script_owned_errors_and_later_request_works() {
+async fn large_emit_is_written_whole() {
     let script = temp_script(
-        "admission",
+        "large",
         r#"
         nefor.on("peer.request", function(body)
-            if body.id ~= "later" then
-                local publish = body.id == "raw" and nefor.emit_raw or nefor.emit
-                local ok, err = pcall(publish, "result", {id=body.id, text=string.rep("x", 16*1024*1024)})
-                assert(not ok and nefor.emission_error_kind(err) == "frame_too_large")
-                -- This script owns the actual id and existing terminal shape.
-                nefor.emit_raw("peer.error", {id=body.id, error="output admission failed; earlier effects may have occurred"})
-            else
-                nefor.emit_raw("peer.result", {id=body.id, text="ok"})
-            end
+            local size = body.id == "large" and 17 * 1024 * 1024 or 2
+            nefor.emit_raw("peer.result", {id=body.id, text=string.rep("x", size)})
         end)
     "#,
     );
     let mut child = spawn_mock(&script).await;
     let mut stdin = child.stdin.take().unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());
-    assert!(read_line(&mut reader).await.unwrap().contains("ready"));
-    send_ready_ok(&mut stdin).await;
-    for id in ["prefixed", "raw", "later"] {
+    assert_ready(&read_line(&mut reader).await.unwrap());
+    for (id, size) in [("large", 17 * 1024 * 1024), ("later", 2)] {
         send_request(&mut stdin, "peer.request", id).await;
-        let line = read_line(&mut reader).await.unwrap();
-        let out = PluginOutgoing::parse_line(&line).unwrap();
-        let nefor_protocol::Body::Event(body) = out.body else {
-            panic!("event")
-        };
+        let body = parse_body(&read_line(&mut reader).await.unwrap());
         assert_eq!(body["id"], id);
-        assert_eq!(
-            body["kind"],
-            if id == "later" {
-                "peer.result"
-            } else {
-                "peer.error"
-            }
-        );
-        assert!(line.len() < 256);
+        assert_eq!(body["kind"], "peer.result");
+        assert_eq!(body["text"].as_str().map(str::len), Some(size));
     }
     drop(stdin);
     assert!(timeout(Duration::from_secs(5), child.wait())
@@ -643,8 +551,7 @@ async fn escaped_detached_error_exits_without_fabricating_a_terminal() {
     let mut child = spawn_mock(&script).await;
     let mut stdin = child.stdin.take().unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());
-    read_line(&mut reader).await.unwrap();
-    send_ready_ok(&mut stdin).await;
+    assert_ready(&read_line(&mut reader).await.unwrap());
     send_request(&mut stdin, "peer.completion.request", "actual-id").await;
     assert!(read_line(&mut reader).await.unwrap().contains("accepted"));
     // Keep stdin open: loss must be observed without another inbound message.
@@ -672,8 +579,7 @@ async fn terminal_stdin_fault_reclaims_a_sleeping_script() {
     let mut child = spawn_mock(&script).await;
     let mut stdin = child.stdin.take().unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());
-    read_line(&mut reader).await.unwrap();
-    send_ready_ok(&mut stdin).await;
+    assert_ready(&read_line(&mut reader).await.unwrap());
     send_request(&mut stdin, "peer.completion.request", "actual-id").await;
     read_line(&mut reader).await.unwrap();
     stdin.write_all(&[0xff, b'\n']).await.unwrap();
@@ -684,34 +590,5 @@ async fn terminal_stdin_fault_reclaims_a_sleeping_script() {
         .unwrap()
         .success());
     assert!(read_line(&mut reader).await.is_none());
-    cleanup(&script);
-}
-
-#[tokio::test]
-async fn startup_rejection_does_not_wait_for_ready_ok() {
-    let script = temp_script("reject-ready", "");
-    let mut child = spawn_mock(&script).await;
-    let mut stdin = child.stdin.take().unwrap();
-    let mut reader = BufReader::new(child.stdout.take().unwrap());
-    read_line(&mut reader).await.unwrap();
-    let env = Envelope::system(
-        PluginName::engine(),
-        Timestamp::now(),
-        SystemBody::Error {
-            code: nefor_protocol::ErrorCode::InvalidReady,
-            message: "rejected".into(),
-            offending: None,
-        },
-    );
-    stdin
-        .write_all(format!("{}\n", env.to_line()).as_bytes())
-        .await
-        .unwrap();
-    stdin.flush().await.unwrap();
-    assert!(!timeout(Duration::from_secs(5), child.wait())
-        .await
-        .unwrap()
-        .unwrap()
-        .success());
     cleanup(&script);
 }

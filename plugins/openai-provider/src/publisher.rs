@@ -2,8 +2,7 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use nefor_plugin_sdk::{checked_send, TransportError};
-use nefor_protocol::PluginOutgoing;
+use super::transport::{send_line, Line, TransportError};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
@@ -13,39 +12,13 @@ pub(crate) const ADMISSION_FAILURE: &str =
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OutputFailure {
-    #[error(transparent)]
-    Transport(#[from] TransportError),
+    #[error("stdout writer closed")]
+    WriterClosed,
     #[error("invocation output publisher full")]
     Full,
 }
 
-impl OutputFailure {
-    pub(crate) fn recoverable(&self) -> bool {
-        matches!(
-            self,
-            Self::Full
-                | Self::Transport(
-                    TransportError::FrameTooLarge { .. } | TransportError::InvalidFraming
-                )
-        )
-    }
-    pub(crate) fn category(&self) -> &'static str {
-        match self {
-            Self::Full => "output_backpressure",
-            Self::Transport(_) => "output_admission",
-        }
-    }
-    pub(crate) fn into_transport(self) -> TransportError {
-        match self {
-            Self::Transport(error) => error,
-            Self::Full => {
-                TransportError::Io(std::io::Error::other("invocation output publisher full"))
-            }
-        }
-    }
-}
-
-type Item = (PluginOutgoing, Option<oneshot::Sender<()>>);
+type Item = (Line, Option<oneshot::Sender<()>>);
 
 #[derive(Clone)]
 pub(crate) struct Publisher {
@@ -88,7 +61,7 @@ impl Publisher {
         self.abort.clone()
     }
 
-    pub(crate) fn try_send(&self, message: PluginOutgoing) -> Result<(), ()> {
+    pub(crate) fn try_send(&self, message: Line) -> Result<(), ()> {
         if self.overflow.is_cancelled() || self.queue.try_send((message, None)).is_err() {
             self.overflow.cancel();
             self.abort.cancel();
@@ -98,7 +71,7 @@ impl Publisher {
         }
     }
 
-    pub(crate) async fn send(&self, message: PluginOutgoing) -> Result<(), ()> {
+    pub(crate) async fn send(&self, message: Line) -> Result<(), ()> {
         let (tx, rx) = oneshot::channel();
         if self.queue.send((message, Some(tx))).await.is_err() || rx.await.is_err() {
             // The owner handles the failure. Never let a caller ignoring this
@@ -110,7 +83,7 @@ impl Publisher {
 
     pub(crate) async fn run<F: Future<Output = ()>>(
         &self,
-        wire: &mpsc::Sender<PluginOutgoing>,
+        wire: &mpsc::Sender<Line>,
         mut rx: mpsc::Receiver<Item>,
         stop: &CancellationToken,
         work: F,
@@ -123,7 +96,7 @@ impl Publisher {
                 _ = stop.cancelled() => return Ok(()),
                 _ = self.abandoned.cancelled() => return Ok(()),
                 _ = self.overflow.cancelled() => return Err(OutputFailure::Full),
-                _ = wire.closed() => return Err(TransportError::WriterClosed.into()),
+                _ = wire.closed() => return Err(OutputFailure::WriterClosed),
                 _ = &mut work, if !completed => {
                     completed = true;
                     rx.close();
@@ -135,7 +108,7 @@ impl Publisher {
                             _ = stop.cancelled() => return Ok(()),
                             _ = self.abandoned.cancelled() => return Ok(()),
                             _ = self.overflow.cancelled() => return Err(OutputFailure::Full),
-                            result = checked_send(wire, message) => result?,
+                            result = send_line(wire, message) => result.map_err(|_| OutputFailure::WriterClosed)?,
                         }
                         if let Some(ack) = ack { let _ = ack.send(()); }
                     }
@@ -180,23 +153,21 @@ pub(crate) fn spawn(work: impl Future<Output = Result<(), TransportError>> + Sen
 }
 
 pub(crate) async fn terminal(
-    wire: &mpsc::Sender<PluginOutgoing>,
+    wire: &mpsc::Sender<Line>,
     stop: &CancellationToken,
     abandoned: &CancellationToken,
-    mut message: PluginOutgoing,
+    mut message: Line,
     category: &str,
 ) -> Result<(), TransportError> {
-    if let nefor_protocol::Body::Event(body) = &mut message.body {
-        body.insert(
-            "error_category".into(),
-            serde_json::Value::String(category.into()),
-        );
-    }
+    message.insert(
+        "error_category".into(),
+        serde_json::Value::String(category.into()),
+    );
     tokio::select! {
         biased;
         _ = stop.cancelled() => Ok(()),
         _ = abandoned.cancelled() => Ok(()),
-        result = checked_send(wire, message) => result,
+        result = send_line(wire, message) => result,
     }
 }
 

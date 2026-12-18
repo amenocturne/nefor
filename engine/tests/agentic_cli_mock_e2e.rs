@@ -1803,7 +1803,7 @@ fn shipped_mock_keeps_submission_receipts_within_activation() {
     let lua = mlua::Lua::new();
     let nefor = lua.create_table().unwrap();
     nefor.set("name", "mock-plugin").unwrap();
-    for name in ["on", "on_ready_ok"] {
+    for name in ["on", "on_ready"] {
         nefor
             .set(
                 name,

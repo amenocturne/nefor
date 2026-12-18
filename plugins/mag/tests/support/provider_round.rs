@@ -31,7 +31,7 @@ impl Peer {
     }
 
     async fn send(&mut self, from: &str, body: Value) {
-        let line = support::wire::mag_line(from, body.as_object().unwrap().clone());
+        let line = support::wire::line(from, body.as_object().unwrap().clone());
         write_line(self.child.stdin.as_mut().unwrap(), &line).await;
     }
 

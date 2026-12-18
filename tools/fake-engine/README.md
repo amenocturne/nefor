@@ -41,10 +41,10 @@ From the workspace root:
 
 ```
 # Passive mode: ready and listen.
-cargo run -p fake-engine -- target/debug/mock-plugin
+cargo run -p fake-engine -- target/debug/tool-gate
 
 # Script mode: play a JSONL event script into a plugin.
-cargo run -p fake-engine -- target/debug/mock-plugin --script path/to/script.jsonl
+cargo run -p fake-engine -- target/debug/tool-gate --script path/to/script.jsonl
 ```
 
 ## Script file format

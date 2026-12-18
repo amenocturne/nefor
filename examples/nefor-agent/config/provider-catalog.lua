@@ -14,10 +14,13 @@ local transport_retry = {
 }
 
 -- Mock speaks OpenAI's wire protocol; ChatGPT declares provider tools to the gate.
+-- `speaks` names how the process talks to its actor: one JSON object per line,
+-- or NCP envelopes.
 local wires = {
-  mock = { kind = "mock", binary = "mock-plugin", translator = "openai-provider" },
-  chatgpt = { kind = "chatgpt", binary = "chatgpt-provider", translator = "chatgpt-provider", sends_tools = true },
-  openai = { kind = "openai", binary = "openai-provider", translator = "openai-provider" },
+  mock = { kind = "mock", binary = "mock-plugin", translator = "openai-provider", speaks = "json-lines" },
+  chatgpt = { kind = "chatgpt", binary = "chatgpt-provider", translator = "chatgpt-provider", sends_tools = true,
+    speaks = "ncp" },
+  openai = { kind = "openai", binary = "openai-provider", translator = "openai-provider", speaks = "json-lines" },
 }
 
 -- This order is both binary discovery order and provider actor order.

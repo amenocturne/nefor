@@ -1,5 +1,5 @@
 -- Run the private inspector transport in a CLI launch: the conversation
--- reader gets a transport, and an NCP peer named nefor-tui reads it, the way
+-- reader gets a transport, and a peer named nefor-tui reads it, the way
 -- a direct frontend would. A fence row follows each pending request.
 return function(phase, value)
   if phase == "composition-start" then
@@ -21,35 +21,37 @@ return function(phase, value)
     local lua_root
     for i, arg in ipairs(mock) do if arg == "--lua-root" then lua_root = mock[i + 1] end end
     local protocol = require("nefor.conversation_protocol")
+    local event = require("core.event")
+    local replay = require("libs.sessions.replay")
     local inspector = assert(_G.FIXTURE_INSPECTOR)
-    -- The peer's own wrapper: requests go to the transport, replies come back
-    -- from it, session controls tell it which opening is live.
-    local peer = {
+    -- The peer's own actor: requests go to the transport, replies come back
+    -- from it, session controls tell it which opening is live. The peer reads
+    -- `{ from, body }` lines and writes message bodies.
+    local peer
+    peer = require("libs.json-lines-plugin").new {
       name = "nefor-tui",
       command = { mock[1], "--script", NEFOR_CONFIG_DIR .. "/private_inspector_peer.lua", "--lua-root", assert(lua_root) },
-      from_plugin = function(envs)
-        for _, env in ipairs(envs) do
-          if type(env.body) == "table" and not inspector.publish_request(env) then
-            nefor.engine.send(nefor.json.encode { type = "event", from = env.from or "nefor-tui",
-              ts = nefor.engine.now(), body = env.body })
-          end
+      on_ready = function() end,
+      on_line = function(body)
+        if not inspector.publish_request { from = "nefor-tui", body = body } then
+          require("core.envelope").emit_as("nefor-tui", nil, body)
         end
       end,
-      to_plugin = function(envs)
-        for _, env in ipairs(envs) do
-          local kind = type(env.body) == "table" and env.body.kind
-          if kind == protocol.inspector_reply_pending.kind then
-            local reply = inspector.take_reply(env)
-            if reply then nefor.engine.deliver("nefor-tui", reply) end
-          elseif kind ~= protocol.inspector_request_pending.kind and env.from ~= "nefor-tui" then
-            if env.session_control then inspector.lifecycle(env.session_control, env.body) end
-            nefor.engine.deliver("nefor-tui", nefor.json.encode { type = env.type, from = env.from,
-              ts = env.ts, body = env.body })
-          end
+      receive_msg = function(entry)
+        if entry.historical or entry.origin ~= "step"
+            or (entry.target ~= nil and entry.target ~= "nefor-tui") then return end
+        local ev = event.decode(entry)
+        if not ev or ev.decoded.type ~= "event" or ev.decoded.from == "nefor-tui" then return end
+        if ev.kind == protocol.inspector_reply_pending.kind then
+          local reply = inspector.take_reply { from = ev.decoded.from, body = ev.body,
+            original_broadcast_step = replay.original_broadcast_step(entry) }
+          if reply then nefor.engine.deliver("nefor-tui", reply) end
+        elseif ev.kind ~= protocol.inspector_request_pending.kind then
+          local control = replay.bus_control(entry, ev.decoded)
+          if control then inspector.lifecycle(control, ev.body) end
+          peer.send { from = ev.decoded.from, body = ev.body }
         end
       end,
-      to_plugin_readonly = true,
-      receive_msg = function() end,
     }
     value[#value + 1] = peer
     local sequence = 0

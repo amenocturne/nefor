@@ -1,30 +1,25 @@
-//! Script an NCP peer in Lua so tests can drive real stdio exchanges without a live provider.
+//! Script a JSON-lines process in Lua so tests can drive real stdio exchanges without a live provider.
 
 mod error;
 mod lua_host;
 mod state;
+mod wire;
 
 use std::path::PathBuf;
 
 use clap::Parser;
-use nefor_plugin_sdk::{
-    await_ready_ok, checked_send, spawn_stdin_reader, spawn_stdout_writer, TransportError,
-};
-use nefor_protocol::{Body, Envelope, PluginOutgoing, SystemBody};
 use tokio::sync::mpsc;
 
 use crate::error::MockError;
 use crate::lua_host::LuaHost;
+use crate::wire::{Input, Line};
 
 const CHANNEL_CAP: usize = 128;
 
 /// Hardcoded plugin identity. Exposed to Lua as `nefor.name`.
 pub const PLUGIN_NAME: &str = "mock-plugin";
 
-/// NCP version this plugin speaks.
-pub const PROTOCOL_VERSION: &str = "0.1";
-
-/// Lua-scriptable NCP peer plugin for test/dev.
+/// Lua-scriptable JSON-lines plugin for test/dev.
 #[derive(Debug, Parser)]
 #[command(name = "mock-plugin", version, about, long_about)]
 struct Args {
@@ -75,14 +70,12 @@ async fn run() -> Result<(), MockError> {
         .unwrap_or("script.lua")
         .to_string();
 
-    // Transport tasks.
-    let (out_tx, writer_handle) = spawn_stdout_writer(CHANNEL_CAP);
-    let (in_tx, mut in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(CHANNEL_CAP);
-    let mut reader_handle = spawn_stdin_reader(in_tx);
+    let (out_tx, writer_handle) = wire::spawn_stdout_writer(CHANNEL_CAP);
+    let (in_tx, mut in_rx) = mpsc::channel::<Input>(CHANNEL_CAP);
+    let mut reader_handle = wire::spawn_stdin_reader(in_tx);
 
-    // Lua host. Load the script before the handshake so we surface
-    // syntax errors immediately and never talk to the engine with a
-    // broken script.
+    // Load the script before writing ready, so a broken script fails before
+    // the plugin claims it can take work.
     let host = LuaHost::new(PLUGIN_NAME, out_tx.clone())?;
     if let Some(lua_root) = &args.lua_root {
         host.prepend_package_path(lua_root)?;
@@ -90,20 +83,15 @@ async fn run() -> Result<(), MockError> {
     tokio::select! {
         result = host.exec_script(&script_name, &script_src) => result?,
         _ = &mut reader_handle => return Err(MockError::InputEnded),
-        _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
+        _ = out_tx.closed() => return Err(wire::WriterClosed.into()),
     }
 
-    // Handshake.
-    send_ready(&out_tx).await?;
-    tokio::select! {
-        result = await_ready_ok(&mut in_rx) => result?,
-        _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
-    };
+    wire::send(&out_tx, wire::ready_line()).await?;
     tracing::info!("ready");
     tokio::select! {
-        result = host.on_ready_ok() => result?,
+        result = host.on_ready() => result?,
         _ = &mut reader_handle => return Err(MockError::InputEnded),
-        _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
+        _ = out_tx.closed() => return Err(wire::WriterClosed.into()),
     }
 
     run_dispatch_loop(&host, &mut in_rx, &out_tx, &mut reader_handle).await?;
@@ -111,7 +99,7 @@ async fn run() -> Result<(), MockError> {
     // Shutdown path: fire the Lua handler, then let tasks drop.
     tokio::select! {
         result = host.on_shutdown() => result?,
-        _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
+        _ = out_tx.closed() => return Err(wire::WriterClosed.into()),
     }
     host.release_script()?;
     drop(host);
@@ -125,15 +113,15 @@ async fn run() -> Result<(), MockError> {
 
 async fn run_dispatch_loop(
     host: &LuaHost,
-    in_rx: &mut mpsc::Receiver<Result<Envelope, TransportError>>,
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    in_rx: &mut mpsc::Receiver<Input>,
+    out_tx: &mpsc::Sender<Line>,
     reader_handle: &mut tokio::task::JoinHandle<()>,
 ) -> Result<(), MockError> {
     let mut tasks = tokio::task::JoinSet::new();
     let mut outcome = async {
     loop {
         tokio::select! {
-            _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
+            _ = out_tx.closed() => return Err(wire::WriterClosed.into()),
             completed = tasks.join_next(), if !tasks.is_empty() => {
                 match completed {
                     Some(Ok(result)) => result?,
@@ -143,78 +131,49 @@ async fn run_dispatch_loop(
             }
             maybe = in_rx.recv() => {
                 match maybe {
-                    Some(Ok(env)) => {
-                        match &env.body {
-                            Body::System(_) => {
-                                // Unexpected system messages (ready_ok after
-                                // we already handshook, stray errors) —
-                                // log and keep going.
-                                tracing::warn!(?env, "unexpected system envelope after handshake");
-                            }
-                            Body::Event(map) => {
-                                // Streaming dispatch (`<prefix>.completion.request`)
-                                // gets its own tokio task because the
-                                // handler awaits `nefor.sleep` between
-                                // chunks; awaiting inline would block the
-                                // dispatch loop for the full stream and
-                                // prevent a follow-up `<prefix>.interrupt`
-                                // from landing in time. Spawning lets the
-                                // runtime poll other dispatch tasks during
-                                // the streaming handler's yields; mlua's
-                                // `send` feature serialises real Lua work
-                                // on a single VM mutex so the interrupt
-                                // handler interleaves cleanly at the
-                                // streaming handler's `await` suspension
-                                // points (sets a Lua-side cancel flag the
-                                // streaming loop checks on each chunk
-                                // boundary).
-                                //
-                                // Every other envelope dispatches inline.
-                                // Direct completion requests carry their
-                                // complete input snapshot, so they do not
-                                // depend on earlier create/append mutations.
-                                // Spawning only that request kind keeps the
-                                // input loop available for its correlated
-                                // cancellation while preserving ordered
-                                // dispatch for ordinary event handlers.
-                                //
-                                // Custom scripts whose handlers yield opt in
-                                // through the same `*.completion.request`
-                                // shape used by `libs.mock-provider`.
-                                let kind_is_complete = map
-                                    .get("kind")
-                                    .and_then(|v| v.as_str())
-                                    .is_some_and(|k| k.ends_with(".completion.request"));
-                                if kind_is_complete {
-                                    let host_clone = host.clone();
-                                    tasks.spawn(async move {
-                                        host_clone.dispatch_event(&env).await
-                                    });
-                                } else {
-                                    let dispatch = host.dispatch_event(&env);
-                                    tokio::pin!(dispatch);
-                                    loop {
-                                        tokio::select! {
-                                            result = &mut dispatch => { result?; break; }
-                                            _ = &mut *reader_handle => return Err(MockError::InputEnded),
-                                            _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
-                                            completed = tasks.join_next(), if !tasks.is_empty() => {
-                                                match completed {
-                                                    Some(Ok(result)) => result?,
-                                                    Some(Err(error)) => return Err(MockError::Task(error)),
-                                                    None => {}
-                                                }
-                                            }
+                    Some(Ok(incoming)) => {
+                        // A streaming completion handler awaits `nefor.sleep`
+                        // between chunks, so it runs as its own task: the
+                        // loop stays free to deliver the matching cancel,
+                        // which sets a flag the stream checks at each chunk.
+                        // mlua's `send` feature serialises Lua work on one VM
+                        // mutex, so the two interleave at those awaits.
+                        //
+                        // Every other message dispatches inline, in order. A
+                        // completion request carries its complete input, so
+                        // it does not depend on earlier messages. Custom
+                        // scripts whose handlers yield opt in through the
+                        // same `*.completion.request` kind.
+                        let kind_is_complete = incoming
+                            .body
+                            .get("kind")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|k| k.ends_with(".completion.request"));
+                        if kind_is_complete {
+                            let host_clone = host.clone();
+                            tasks.spawn(async move {
+                                host_clone.dispatch_event(&incoming).await
+                            });
+                        } else {
+                            let dispatch = host.dispatch_event(&incoming);
+                            tokio::pin!(dispatch);
+                            loop {
+                                tokio::select! {
+                                    result = &mut dispatch => { result?; break; }
+                                    _ = &mut *reader_handle => return Err(MockError::InputEnded),
+                                    _ = out_tx.closed() => return Err(wire::WriterClosed.into()),
+                                    completed = tasks.join_next(), if !tasks.is_empty() => {
+                                        match completed {
+                                            Some(Ok(result)) => result?,
+                                            Some(Err(error)) => return Err(MockError::Task(error)),
+                                            None => {}
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                    Some(Err(TransportError::Parse(e))) => {
-                        tracing::error!(error = %e, "stdin parse error; dropping line");
-                    }
-                    Some(Err(e)) => return Err(e.into()),
+                    Some(Err(e)) => return Err(MockError::Input(e)),
                     None => {
                         tracing::info!("stdin closed; exiting");
                         return Ok(());
@@ -239,21 +198,9 @@ async fn run_dispatch_loop(
     outcome
 }
 
-async fn send_ready(out_tx: &mpsc::Sender<PluginOutgoing>) -> Result<(), MockError> {
-    checked_send(
-        out_tx,
-        PluginOutgoing::system(SystemBody::Ready {
-            protocol_version: PROTOCOL_VERSION.into(),
-        }),
-    )
-    .await
-    .map_err(MockError::from)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nefor_protocol::{PluginName, Timestamp};
 
     #[tokio::test]
     async fn writer_closure_reclaims_script_task_without_inbound_traffic() {
@@ -271,18 +218,17 @@ mod tests {
         )
         .await
         .unwrap();
-        host.on_ready_ok().await.unwrap();
+        host.on_ready().await.unwrap();
         let (in_tx, mut in_rx) = mpsc::channel(4);
         let body = serde_json::json!({"kind":"peer.completion.request"})
             .as_object()
             .unwrap()
             .clone();
         in_tx
-            .send(Ok(Envelope::event(
-                PluginName::new("peer").unwrap(),
-                Timestamp::now(),
+            .send(Ok(wire::Incoming {
+                from: "peer".into(),
                 body,
-            )))
+            }))
             .await
             .unwrap();
         let mut reader = tokio::spawn(std::future::pending::<()>());
@@ -298,10 +244,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(matches!(
-            result,
-            Err(MockError::Transport(TransportError::WriterClosed))
-        ));
+        assert!(matches!(result, Err(MockError::WriterClosed(_))));
         // The loop returns only after aborting and joining its owned scripts.
         reader.abort();
         let _ = reader.await;

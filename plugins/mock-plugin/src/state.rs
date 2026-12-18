@@ -7,26 +7,25 @@
 /// Lifecycle position of the plugin.
 ///
 /// Encoded as an enum (not two booleans) so "ready but also shutting down"
-/// is unrepresentable. The wire name is the snake_case variant.
+/// is unrepresentable. The Lua-facing name is the snake_case variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PluginState {
-    /// `ready` has been sent; `ready_ok` has not yet arrived. Events
-    /// received in this window are buffered or dropped (see ncp.rs);
-    /// `nefor.emit` is an error.
-    AwaitingReadyOk,
-    /// Handshake complete. `nefor.emit` is live and bus events are
-    /// dispatched to Lua handlers.
+    /// The script is executing. `{"ready":true}` must be the first line the
+    /// plugin writes, so `nefor.emit` is an error here.
+    Loading,
+    /// The ready line is written. `nefor.emit` is live and incoming
+    /// messages are dispatched to Lua handlers.
     Ready,
-    /// Stdin has closed. The `on_shutdown`
-    /// handler runs; then the process exits.
+    /// Stdin has closed. The `on_shutdown` handler runs; then the process
+    /// exits.
     ShuttingDown,
 }
 
 impl PluginState {
-    /// Wire / Lua-facing name. Stable — tests and scripts may match on it.
+    /// Lua-facing name. Stable — tests and scripts may match on it.
     pub(crate) fn as_str(self) -> &'static str {
         match self {
-            PluginState::AwaitingReadyOk => "awaiting_ready_ok",
+            PluginState::Loading => "loading",
             PluginState::Ready => "ready",
             PluginState::ShuttingDown => "shutting_down",
         }

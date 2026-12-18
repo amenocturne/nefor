@@ -417,6 +417,7 @@ for _, descriptor in ipairs(providers) do
     usage = p.usage,
   })
   if err then return stop_startup(err) end
+  if wire.speaks == "json-lines" then spec = provider.json_lines(spec) end
   provider_specs[#provider_specs + 1] = spec
   include(spec)
 end

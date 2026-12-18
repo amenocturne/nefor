@@ -5,9 +5,9 @@ PROVIDER_NAME = "mock-plugin"
 DIR = assert(os.getenv("NEFOR_FLOW_WORKSPACE"))
 -- The terminal shows a provider only once it reports connected, as every
 -- provider does; the shared headless mock never reports it.
-local on_ready_ok = nefor.on_ready_ok
-nefor.on_ready_ok = function(handler)
-  on_ready_ok(function()
+local on_ready = nefor.on_ready
+nefor.on_ready = function(handler)
+  on_ready(function()
     handler()
     nefor.emit_raw(PROVIDER_NAME .. ".auth.status", { state = "connected" })
   end)

@@ -9,7 +9,7 @@
 --                                | "text_delta" | "usage" | "completed" | "error", ... }
 --
 -- plus the lifecycle the example agent's provider adapter expects: `hello` and a
--- permanent `auth.status = connected` after ready_ok, `auth.set`,
+-- permanent `auth.status = connected` once ready, `auth.set`,
 -- `models.list_requested`, and `model.set`.
 --
 -- Usage (inside a script loaded by `mock-plugin --script ... --lua-root <lua>`):
@@ -256,7 +256,7 @@ function M.serve(config)
     emit_event(request_id, "completed", { result = result, model = model, duration_ms = duration_ms })
   end
 
-  nefor.on_ready_ok(function()
+  nefor.on_ready(function()
     if hello ~= false then
       if type(hello.delay_ms) == "number" and hello.delay_ms > 0 then nefor.sleep(hello.delay_ms) end
       nefor.emit("hello", { model = model })

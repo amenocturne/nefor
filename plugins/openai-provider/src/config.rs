@@ -5,7 +5,7 @@
 //! lets the same plugin point at any OpenAI-compatible backend (Ollama,
 //! Groq, OpenRouter, OpenAI, vLLM) by changing two flags.
 //!
-//! `provider_name` is the per-instance identity. NCP can spawn the same
+//! `provider_name` is the per-instance identity. A config can spawn the same
 //! binary N times under different plugin names; each spawn passes a
 //! distinct `--name` so the emitted/consumed event kinds
 //! (`<name>.prompt`, `<name>.stream.delta`, …) don't collide on the bus.
@@ -116,9 +116,9 @@ impl std::str::FromStr for RetryPolicy {
 #[derive(Debug, Clone, PartialEq, Parser)]
 #[command(
     name = "openai-provider",
-    about = "NCP v0.1 plugin: streams OpenAI-compatible chat completions back as chat-contract events.",
+    about = "JSON-lines plugin: streams OpenAI-compatible chat completions back as chat-contract events.",
     long_about = "\
-NCP v0.1 plugin that talks to any OpenAI-compatible chat-completions \
+JSON-lines plugin that talks to any OpenAI-compatible chat-completions \
 endpoint (Ollama, Groq, OpenRouter, OpenAI, vLLM, …), streaming text \
 deltas back as chat-contract events.
 

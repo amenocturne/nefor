@@ -55,7 +55,7 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
     fs::write(
         dir.join("provider.lua"),
         if case == "rewind-admission" {
-            "nefor.on_ready_ok(function() nefor.emit_raw('rewind-fixture.ready', {}) end)\n".into()
+            "nefor.on_ready(function() nefor.emit_raw('rewind-fixture.ready', {}) end)\n".into()
         } else {
             format!("{preamble}dofile(ROOT..'/engine/tests/compaction_process/provider.lua')\n")
         },

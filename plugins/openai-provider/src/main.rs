@@ -3,15 +3,14 @@
 
 mod error;
 mod publisher;
+mod transport;
 use publisher::{Publisher, ADMISSION_FAILURE};
+use transport::{
+    ready_line, send_line, spawn_stdin_reader, spawn_stdout_writer, Incoming, Line, TransportError,
+};
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-use nefor_plugin_sdk::{
-    await_ready_ok, checked_send, spawn_stdin_reader, spawn_stdout_writer, TransportError,
-};
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, SystemBody};
 
 const CHANNEL_CAP: usize = 256;
 use openai_provider::auth::{AuthSnapshot, AuthState, AuthStore, LogoutOutcome};
@@ -43,7 +42,6 @@ const LOGOUT_REFUSED_ENV_MESSAGE: &str =
 const HTTP_401_MESSAGE: &str =
     "auth failed (HTTP 401) — re-login or check --api-key / OPENAI_PROVIDER_API_KEY";
 
-const PROTOCOL_VERSION: &str = "0.1";
 const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[tokio::main]
@@ -79,14 +77,10 @@ async fn run() -> Result<(), LlmError> {
         .build()?;
 
     let (out_tx, mut writer_handle) = spawn_stdout_writer(CHANNEL_CAP);
-    let (in_tx, mut in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(CHANNEL_CAP);
+    let (in_tx, mut in_rx) = mpsc::channel::<std::io::Result<Incoming>>(CHANNEL_CAP);
     let reader_handle = spawn_stdin_reader(in_tx);
 
-    send_ready(&out_tx).await?;
-    tokio::select! {
-        result = await_ready_ok(&mut in_rx) => result?,
-        _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
-    };
+    send_event(&out_tx, ready_line()).await?;
     tracing::info!(
         provider = %config.provider_name,
         model = ?config.model,
@@ -135,7 +129,7 @@ async fn run() -> Result<(), LlmError> {
     if result.is_ok() && cleanup.is_ok() {
         match tokio::time::timeout(
             Duration::from_secs(2),
-            checked_send(&out_tx, PluginOutgoing::event(goodbye_body(&config))),
+            send_line(&out_tx, goodbye_body(&config)),
         )
         .await
         {
@@ -170,37 +164,29 @@ async fn run_dispatch_loop(
     catalog: &Arc<ToolCatalog>,
     config: &Config,
     client: &reqwest::Client,
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    in_rx: &mut mpsc::Receiver<Result<Envelope, TransportError>>,
+    out_tx: &mpsc::Sender<Line>,
+    in_rx: &mut mpsc::Receiver<std::io::Result<Incoming>>,
 ) -> Result<(), LlmError> {
     loop {
         tokio::select! {
             _ = out_tx.closed() => return Err(TransportError::WriterClosed.into()),
             maybe = in_rx.recv() => {
                 match maybe {
-                    Some(Ok(env)) => match &env.body {
-                        Body::System(_) => {
-                            tracing::warn!(?env, "unexpected system envelope after handshake");
-                        }
-                        Body::Event(map) => {
-                            dispatch_event_with_completions(
-                                chats,
-                                completions,
-                                auth,
-                                catalog,
-                                config,
-                                client,
-                                out_tx,
-                                &env.from,
-                                map,
-                            )
-                            .await?;
-                        }
-                    },
-                    Some(Err(TransportError::Parse(e))) => {
-                        tracing::warn!(error = %e, "stdin parse error; dropping line");
+                    Some(Ok(incoming)) => {
+                        dispatch_event_with_completions(
+                            chats,
+                            completions,
+                            auth,
+                            catalog,
+                            config,
+                            client,
+                            out_tx,
+                            &incoming.from,
+                            &incoming.body,
+                        )
+                        .await?;
                     }
-                    Some(Err(e)) => return Err(e.into()),
+                    Some(Err(e)) => return Err(TransportError::from(e).into()),
                     None => {
                         tracing::info!("stdin closed; exiting");
                         chats.interrupt_all().await;
@@ -225,8 +211,8 @@ async fn dispatch_event_with_completions(
     catalog: &Arc<ToolCatalog>,
     config: &Config,
     client: &reqwest::Client,
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    from: &PluginName,
+    out_tx: &mpsc::Sender<Line>,
+    from: &str,
     body: &Map<String, Value>,
 ) -> Result<(), LlmError> {
     let kind = match body.get("kind").and_then(Value::as_str) {
@@ -257,8 +243,8 @@ async fn dispatch_event(
     catalog: &Arc<ToolCatalog>,
     config: &Config,
     client: &reqwest::Client,
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    from: &PluginName,
+    out_tx: &mpsc::Sender<Line>,
+    from: &str,
     body: &Map<String, Value>,
 ) -> Result<(), LlmError> {
     let kind = match body.get("kind").and_then(Value::as_str) {
@@ -272,7 +258,7 @@ async fn dispatch_event(
             .get("tools")
             .map(ToolCatalog::parse_tools)
             .unwrap_or_default();
-        let from_str = from.as_str().to_owned();
+        let from_str = from.to_owned();
         tracing::info!(plugin = %from_str, count = tools.len(), "tool.register");
         catalog.register_from(&from_str, tools).await;
         return Ok(());
@@ -849,7 +835,7 @@ async fn dispatch_completion_request(
     catalog: &Arc<ToolCatalog>,
     config: &Config,
     client: &reqwest::Client,
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
 ) -> Result<(), LlmError> {
     let Some(request_id) = body
@@ -1135,12 +1121,12 @@ async fn dispatch_completion_request(
                             fields.push(("completion_id", Value::String(completion_id.clone())));
                         }
                         let _ = out_tx
-                            .send(PluginOutgoing::event(completion_event_body_from_iter(
+                            .send(completion_event_body_from_iter(
                                 &event_prefix,
                                 &request_id,
                                 "usage",
                                 fields,
-                            )))
+                            ))
                             .await;
                     }
                     if cancelled {
@@ -1150,7 +1136,7 @@ async fn dispatch_completion_request(
                         let arguments = serde_json::from_str(&call.function.arguments)
                             .unwrap_or_else(|_| Value::String(call.function.arguments.clone()));
                         let _ = out_tx
-                            .send(PluginOutgoing::event(completion_event_body(
+                            .send(completion_event_body(
                                 &event_prefix,
                                 &request_id,
                                 "tool_call",
@@ -1159,7 +1145,7 @@ async fn dispatch_completion_request(
                                     ("name", Value::String(call.function.name.clone())),
                                     ("arguments", arguments),
                                 ],
-                            )))
+                            ))
                             .await;
                     }
                     let provider_context = reasoning_provider_context(
@@ -1187,12 +1173,12 @@ async fn dispatch_completion_request(
                         fields.push(("completion_id", Value::String(completion_id)));
                     }
                     let _ = out_tx
-                        .send(PluginOutgoing::event(completion_event_body_from_iter(
+                        .send(completion_event_body_from_iter(
                             &event_prefix,
                             &request_id,
                             "completed",
                             fields,
-                        )))
+                        ))
                         .await;
                 }
                 Err(error) => {
@@ -1207,7 +1193,7 @@ async fn dispatch_completion_request(
                         ],
                     );
                     add_retry_exhaustion(&mut body, &error);
-                    let _ = out_tx.send(PluginOutgoing::event(body)).await;
+                    let _ = out_tx.send(body).await;
                 }
             }
         };
@@ -1216,25 +1202,14 @@ async fn dispatch_completion_request(
         let terminal = if result.is_err()
             && !suppressed
             && !stop.is_cancelled()
-            && result
-                .as_ref()
-                .err()
-                .is_some_and(|error| error.recoverable())
+            && matches!(result, Err(publisher::OutputFailure::Full))
         {
             publisher::terminal(
                 &wire,
                 &stop,
                 &out_tx.abandonment_token(),
-                PluginOutgoing::event(completion_error_body(
-                    &config,
-                    &request_id,
-                    ADMISSION_FAILURE,
-                )),
-                result
-                    .as_ref()
-                    .err()
-                    .map(|error| error.category())
-                    .unwrap_or("output_admission"),
+                completion_error_body(&config, &request_id, ADMISSION_FAILURE),
+                "output_backpressure",
             )
             .await
         } else {
@@ -1244,7 +1219,7 @@ async fn dispatch_completion_request(
         completions.finish(&request_id, &run).await;
         terminal?;
         match result {
-            Err(error) if !error.recoverable() => Err(error.into_transport()),
+            Err(publisher::OutputFailure::WriterClosed) => Err(TransportError::WriterClosed),
             _ => Ok(()),
         }
     });
@@ -1294,12 +1269,12 @@ async fn run_completion_attempt(
         cancel,
         move |text| {
             if !suppress_text_deltas {
-                let _ = tx_for_text.try_send(PluginOutgoing::event(completion_event_body(
+                let _ = tx_for_text.try_send(completion_event_body(
                     &text_event_prefix,
                     &id_for_text,
                     "text_delta",
                     [("text", Value::String(text.to_owned()))],
-                )));
+                ));
             }
         },
         move |event| match event {
@@ -1307,18 +1282,18 @@ async fn run_completion_attempt(
                 if reasoning_started_at.is_none() {
                     reasoning_started_at = Some(Instant::now());
                 }
-                let _ = tx_for_reasoning.try_send(PluginOutgoing::event(completion_event_body(
+                let _ = tx_for_reasoning.try_send(completion_event_body(
                     &reasoning_event_prefix,
                     &id_for_reasoning,
                     "reasoning_delta",
                     [("text", Value::String(text.to_owned()))],
-                )));
+                ));
             }
             ReasoningEvent::End { text } => {
                 let duration_ms = reasoning_started_at
                     .map(|started| started.elapsed().as_millis() as u64)
                     .unwrap_or(0);
-                let _ = tx_for_reasoning.try_send(PluginOutgoing::event(completion_event_body(
+                let _ = tx_for_reasoning.try_send(completion_event_body(
                     &reasoning_event_prefix,
                     &id_for_reasoning,
                     "reasoning_end",
@@ -1326,16 +1301,16 @@ async fn run_completion_attempt(
                         ("text", Value::String(text.to_owned())),
                         ("duration_ms", Value::Number(duration_ms.into())),
                     ],
-                )));
+                ));
             }
         },
         move |progress| {
-            let _ = tx_for_retry.try_send(PluginOutgoing::event(completion_event_body_from_iter(
+            let _ = tx_for_retry.try_send(completion_event_body_from_iter(
                 &retry_event_prefix,
                 &id_for_retry,
                 "retry",
                 progress.fields(),
-            )));
+            ));
         },
     )
     .await
@@ -1386,7 +1361,7 @@ async fn start_completion_turn(
     catalog: &Arc<ToolCatalog>,
     config: &Config,
     client: &reqwest::Client,
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     chat_id: ChatId,
     extra_tools: Vec<Value>,
     response_format: Option<Value>,
@@ -1442,7 +1417,7 @@ fn spawn_turn(
     catalog: Arc<ToolCatalog>,
     config: Config,
     client: reqwest::Client,
-    out_tx: mpsc::Sender<PluginOutgoing>,
+    out_tx: mpsc::Sender<Line>,
     chat_id: ChatId,
     cancel: TurnToken,
     extra_tools: Vec<Value>,
@@ -1466,11 +1441,7 @@ fn spawn_turn(
                 Ok(m) => m,
                 Err(e) => {
                     tracing::warn!(chat_id = %chat_id, error = %e, "chat vanished before turn started");
-                    let _ = out_tx
-                        .send(PluginOutgoing::event(chat_error_body(
-                            &config, &chat_id, &e,
-                        )))
-                        .await;
+                    let _ = out_tx.send(chat_error_body(&config, &chat_id, &e)).await;
                     return;
                 }
             };
@@ -1499,11 +1470,7 @@ fn spawn_turn(
                         tracing::warn!(chat_id = %chat_id, error = %e, "chat vanished mid-turn");
                         errored = true;
                         final_finish_reason = Some("error".to_string());
-                        let _ = out_tx
-                            .send(PluginOutgoing::event(chat_error_body(
-                                &config, &chat_id, &e,
-                            )))
-                            .await;
+                        let _ = out_tx.send(chat_error_body(&config, &chat_id, &e)).await;
                         break;
                     }
                 };
@@ -1600,7 +1567,7 @@ fn spawn_turn(
                             &chat_id_for_delta,
                             delta,
                         );
-                        let _ = out_tx_for_delta.try_send(PluginOutgoing::event(body));
+                        let _ = out_tx_for_delta.try_send(body);
                     },
                     |ev| match ev {
                         ReasoningEvent::Delta(text) => {
@@ -1613,7 +1580,7 @@ fn spawn_turn(
                                 &chat_id_for_reason,
                                 text,
                             );
-                            let _ = out_tx_for_reason.try_send(PluginOutgoing::event(body));
+                            let _ = out_tx_for_reason.try_send(body);
                         }
                         ReasoningEvent::End { text } => {
                             let duration_ms = reasoning_started_at
@@ -1626,7 +1593,7 @@ fn spawn_turn(
                                 text,
                                 duration_ms,
                             );
-                            let _ = out_tx_for_reason.try_send(PluginOutgoing::event(body));
+                            let _ = out_tx_for_reason.try_send(body);
                         }
                     },
                     |progress| {
@@ -1636,7 +1603,7 @@ fn spawn_turn(
                             &chat_id_for_retry,
                             progress,
                         );
-                        let _ = out_tx_for_retry.try_send(PluginOutgoing::event(body));
+                        let _ = out_tx_for_retry.try_send(body);
                     },
                 )
                 .await;
@@ -1779,16 +1746,14 @@ fn spawn_turn(
                         tracing::warn!(error = %e, "turn failed");
                         if matches!(e, StreamError::Unauthorized { .. }) {
                             let snap = auth.mark_auth_error(HTTP_401_MESSAGE.to_owned()).await;
-                            let _ = out_tx
-                                .send(PluginOutgoing::event(auth_status_body(&config, &snap)))
-                                .await;
+                            let _ = out_tx.send(auth_status_body(&config, &snap)).await;
                         }
                         errored = true;
                         final_finish_reason = Some("error".to_string());
                         final_error = Some(msg.clone());
                         let mut body = turn_error_body(&config, &msg);
                         add_retry_exhaustion(&mut body, &e);
-                        let _ = out_tx.send(PluginOutgoing::event(body)).await;
+                        let _ = out_tx.send(body).await;
                         break;
                     }
                 }
@@ -1837,21 +1802,14 @@ fn spawn_turn(
                 elapsed_ms,
                 final_finish_reason.as_deref(),
             );
-            let _ = out_tx.send(PluginOutgoing::event(stream_end)).await;
+            let _ = out_tx.send(stream_end).await;
             if let Ok(stats) = chats.stats_snapshot(&chat_id).await {
                 let _ = out_tx
-                    .send(PluginOutgoing::event(session_stats_body(
-                        &config, &chat_id, &stats,
-                    )))
+                    .send(session_stats_body(&config, &chat_id, &stats))
                     .await;
             }
             if interrupted && !errored {
-                let _ = out_tx
-                    .send(PluginOutgoing::event(turn_error_body(
-                        &config,
-                        "interrupted",
-                    )))
-                    .await;
+                let _ = out_tx.send(turn_error_body(&config, "interrupted")).await;
             }
 
             if errored {
@@ -1860,7 +1818,7 @@ fn spawn_turn(
                     .unwrap_or("provider turn failed")
                     .to_owned();
                 let body = chat_error_body_msg(&config, &chat_id, message);
-                let _ = out_tx.send(PluginOutgoing::event(body)).await;
+                let _ = out_tx.send(body).await;
             } else {
                 let body = chat_complete_result_body(
                     &config,
@@ -1873,7 +1831,7 @@ fn spawn_turn(
                     &final_reasoning,
                     final_reasoning_continuation.as_ref(),
                 );
-                let _ = out_tx.send(PluginOutgoing::event(body)).await;
+                let _ = out_tx.send(body).await;
             }
         };
         let result = out_tx.run(&wire, rx, &stop, work).await;
@@ -1881,22 +1839,15 @@ fn spawn_turn(
         let terminal = if result.is_err()
             && !cancel.is_suppressed()
             && !stop.is_cancelled()
-            && result
-                .as_ref()
-                .err()
-                .is_some_and(|error| error.recoverable())
+            && matches!(result, Err(publisher::OutputFailure::Full))
         {
             let body = chat_error_body_msg(&config, &chat_id, ADMISSION_FAILURE.to_owned());
             publisher::terminal(
                 &wire,
                 &stop,
                 &out_tx.abandonment_token(),
-                PluginOutgoing::event(body),
-                result
-                    .as_ref()
-                    .err()
-                    .map(|error| error.category())
-                    .unwrap_or("output_admission"),
+                body,
+                "output_backpressure",
             )
             .await
         } else {
@@ -1905,7 +1856,7 @@ fn spawn_turn(
         chats.finish_turn(&chat_id, &cancel).await;
         terminal?;
         match result {
-            Err(error) if !error.recoverable() => Err(error.into_transport()),
+            Err(publisher::OutputFailure::WriterClosed) => Err(TransportError::WriterClosed),
             _ => Ok(()),
         }
     });
@@ -2614,22 +2565,6 @@ fn register_into_entry(in_type: &str, out_type: &str, handler: &str) -> Value {
     Value::Object(entry)
 }
 
-async fn send_event(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    body: Map<String, Value>,
-) -> Result<(), LlmError> {
-    checked_send(out_tx, PluginOutgoing::event(body))
-        .await
-        .map_err(Into::into)
-}
-
-async fn send_ready(out_tx: &mpsc::Sender<PluginOutgoing>) -> Result<(), LlmError> {
-    checked_send(
-        out_tx,
-        PluginOutgoing::system(SystemBody::Ready {
-            protocol_version: PROTOCOL_VERSION.into(),
-        }),
-    )
-    .await
-    .map_err(Into::into)
+async fn send_event(out_tx: &mpsc::Sender<Line>, body: Map<String, Value>) -> Result<(), LlmError> {
+    send_line(out_tx, body).await.map_err(Into::into)
 }

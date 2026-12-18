@@ -1,5 +1,5 @@
 local round = 0
-nefor.on_ready_ok(function() nefor.emit_raw("gpt.hello", {}) end)
+nefor.on_ready(function() nefor.emit_raw("gpt.hello", {}) end)
 nefor.on("gpt.models.list_requested", function()
   nefor.emit_raw("gpt.models.listed", { models = { "gpt-test" }, context_windows = { ["gpt-test"] = 10000 } })
 end)

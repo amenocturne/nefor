@@ -60,12 +60,12 @@ pub(crate) fn require_prepared_binaries(
     binaries
 }
 
-/// MAG and the tool-gate read `{"from": <sender>, "body": <message>}` lines
-/// and write each message body as its own line, after a first
-/// `{"ready":true}` line. The provider plugins these tests run next to them
-/// still speak NCP: every line is a `type`-tagged envelope, the first one is a
-/// `ready` system message the reader answers with `ready_ok`, and the lines
-/// they read carry `from` and `ts` stamps.
+/// MAG, the tool-gate and openai-provider read `{"from": <sender>, "body":
+/// <message>}` lines and write each message body as its own line, after a
+/// first `{"ready":true}` line. chatgpt-provider still speaks NCP: every line
+/// is a `type`-tagged envelope, the first one is a `ready` system message the
+/// reader answers with `ready_ok`, and the lines it reads carry `from` and
+/// `ts` stamps.
 // Each test target uses a different subset of these.
 #[allow(dead_code)]
 pub(crate) mod wire {
@@ -74,8 +74,8 @@ pub(crate) mod wire {
     /// A fixed, well-formed stamp: the NCP peers check only its shape.
     const TS: &str = "2026-01-01T00:00:00.000Z";
 
-    /// One input line for MAG or the tool-gate.
-    pub(crate) fn mag_line(from: &str, body: Map<String, Value>) -> String {
+    /// One input line for a JSON-lines plugin.
+    pub(crate) fn line(from: &str, body: Map<String, Value>) -> String {
         json!({"from": from, "body": body}).to_string()
     }
 
@@ -96,8 +96,8 @@ pub(crate) mod wire {
         value["type"] == "system" && value["body"]["kind"] == "ready"
     }
 
-    /// The message body of an output line from either side. A MAG line is the
-    /// body itself and carries `kind`; an NCP envelope has `type` and no
+    /// The message body of an output line from either side. A JSON line is
+    /// the body itself and carries `kind`; an NCP envelope has `type` and no
     /// top-level `kind`, and yields its event body, or `None` for a system
     /// message.
     pub(crate) fn message_body(line: &str) -> Option<Map<String, Value>> {

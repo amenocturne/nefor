@@ -29,7 +29,9 @@ pub(crate) enum MockError {
     #[error("lua error: {0}")]
     Lua(#[from] mlua::Error),
 
-    /// NCP transport failure (I/O, handshake, parse, writer closed).
     #[error(transparent)]
-    Transport(#[from] nefor_plugin_sdk::TransportError),
+    WriterClosed(#[from] crate::wire::WriterClosed),
+
+    #[error("stdin read failed: {0}")]
+    Input(#[source] std::io::Error),
 }

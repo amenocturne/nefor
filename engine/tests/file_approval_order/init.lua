@@ -17,10 +17,11 @@ local service = require("libs.conversation-manager.service").new()
 local private = require("runtime.private-results").new()
 local settlements = private.settlement { item_limit = require("libs.model-context-policy").item_limit }
 actor.spawn(require("libs.conversation-manager.runtime").build { service = service, settlement_ingress = settlements })
-actor.spawn(require("libs.compositors.provider").spawn_spec("gpt",
+local provider = require("libs.compositors.provider")
+actor.spawn(provider.json_lines(provider.spawn_spec("gpt",
   { BIN .. "/mock-plugin", "--script", DIR .. "/provider.lua", "--lua-root", ROOT .. "/lua" },
   { selected_provider = function() return "gpt" end, translator = require("openai-provider").translator,
-    tool_gate = "tool-gate", conversations = service:reader() }))
+    tool_gate = "tool-gate", conversations = service:reader() })))
 -- tool-gate reads `{ from, body }` lines and writes message bodies; this
 -- actor carries the bus to it and publishes what it writes.
 local function gate_actor(command)

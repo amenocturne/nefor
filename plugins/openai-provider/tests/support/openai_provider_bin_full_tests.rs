@@ -122,8 +122,8 @@
             deps: DirectTestDeps<'_>,
             config: &Config,
             client: &reqwest::Client,
-            tx: &mpsc::Sender<PluginOutgoing>,
-            rx: &mut mpsc::Receiver<PluginOutgoing>,
+            tx: &mpsc::Sender<Line>,
+            rx: &mut mpsc::Receiver<Line>,
         ) {
             let body = make_event_body(
                 "ollama.completion.request",
@@ -156,7 +156,7 @@
                 config,
                 client,
                 tx,
-                &from_plugin("mag"),
+                "mag",
                 &body,
             )
             .await
@@ -167,9 +167,7 @@
                     .await
                     .expect("completion timeout")
                     .expect("completion channel");
-                let envelope: Value =
-                    serde_json::from_str(&outgoing.to_line()).expect("outgoing json");
-                let event = envelope["body"]["event"].as_str();
+                let event = outgoing.get("event").and_then(Value::as_str);
                 if matches!(event, Some("completed" | "error")) {
                     assert_eq!(event, Some("completed"));
                     break;
@@ -286,7 +284,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("nefor-chat"),
+            "nefor-chat",
             &body,
         )
         .await
@@ -407,7 +405,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &create_body,
         )
         .await
@@ -435,7 +433,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &append_body,
         )
         .await
@@ -453,7 +451,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &complete_body,
         )
         .await
@@ -467,9 +465,8 @@
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while delta_count < 2 && std::time::Instant::now() < deadline {
             if let Ok(msg) = rx.try_recv() {
-                let line = msg.to_line();
-                let v: Value = serde_json::from_str(&line).expect("plugin out json");
-                if let Some(body) = v.get("body").and_then(Value::as_object) {
+                let body = &msg;
+                {
                     if body.get("kind").and_then(Value::as_str) == Some("ollama.stream.delta") {
                         delta_count += 1;
                         if let Some(t) = body.get("text").and_then(Value::as_str) {
@@ -502,9 +499,8 @@
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             if let Ok(msg) = rx.try_recv() {
-                let line = msg.to_line();
-                let v: Value = serde_json::from_str(&line).expect("json");
-                if let Some(body) = v.get("body").and_then(Value::as_object) {
+                let body = &msg;
+                {
                     if body.get("kind").and_then(Value::as_str)
                         == Some("ollama.chat.complete.result")
                     {
@@ -655,7 +651,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &create_body,
         )
         .await
@@ -679,7 +675,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &append_body,
         )
         .await
@@ -717,7 +713,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &complete_body,
         )
         .await
@@ -729,9 +725,8 @@
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             if let Ok(msg) = rx.try_recv() {
-                let line = msg.to_line();
-                let v: Value = serde_json::from_str(&line).expect("json");
-                if let Some(body) = v.get("body").and_then(Value::as_object) {
+                let body = &msg;
+                {
                     if body.get("kind").and_then(Value::as_str)
                         == Some("ollama.chat.complete.result")
                     {
@@ -832,7 +827,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &create_body,
         )
         .await
@@ -855,7 +850,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &append_body,
         )
         .await
@@ -873,7 +868,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &complete_body,
         )
         .await
@@ -884,9 +879,8 @@
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             if let Ok(msg) = rx.try_recv() {
-                let line = msg.to_line();
-                let v: Value = serde_json::from_str(&line).expect("json");
-                if let Some(body) = v.get("body").and_then(Value::as_object) {
+                let body = &msg;
+                {
                     match body.get("kind").and_then(Value::as_str) {
                         Some("ollama.chat.error") => {
                             saw_chat_error = true;
@@ -1037,7 +1031,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &create_body,
         )
         .await
@@ -1061,7 +1055,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &append_body,
         )
         .await
@@ -1078,7 +1072,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &complete_body,
         )
         .await
@@ -1089,9 +1083,8 @@
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
             if let Ok(msg) = rx.try_recv() {
-                let line = msg.to_line();
-                let v: Value = serde_json::from_str(&line).expect("json");
-                if let Some(body) = v.get("body").and_then(Value::as_object) {
+                let body = &msg;
+                {
                     if body.get("kind").and_then(Value::as_str)
                         == Some("ollama.chat.complete.result")
                     {
@@ -1215,7 +1208,7 @@
         });
 
         let auth = Arc::new(AuthStore::from_env_key(Some("envkey".into())));
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(64);
+        let (tx, mut rx) = mpsc::channel::<Line>(64);
         let chats = fresh_chats("test-model");
         let catalog = Arc::new(ToolCatalog::new());
         let mut config = cfg("ollama");
@@ -1238,7 +1231,7 @@
                     &config,
                     &client,
                     &tx,
-                    &from_plugin("mag"),
+                    "mag",
                     &body,
                 )
                 .await
@@ -1275,9 +1268,8 @@
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while delta_count < 2 && std::time::Instant::now() < deadline {
             if let Ok(msg) = rx.try_recv() {
-                let line = msg.to_line();
-                let v: Value = serde_json::from_str(&line).expect("plugin out json");
-                if let Some(body) = v.get("body").and_then(Value::as_object) {
+                let body = &msg;
+                {
                     if body.get("kind").and_then(Value::as_str) == Some("ollama.stream.delta") {
                         delta_count += 1;
                     }
@@ -1306,9 +1298,8 @@
         let deadline = std::time::Instant::now() + Duration::from_millis(600);
         while std::time::Instant::now() < deadline {
             if let Ok(msg) = rx.try_recv() {
-                let line = msg.to_line();
-                let v: Value = serde_json::from_str(&line).expect("json");
-                if let Some(body) = v.get("body").and_then(Value::as_object) {
+                let body = &msg;
+                {
                     let kind = body.get("kind").and_then(Value::as_str).unwrap_or("");
                     assert!(
                         !forbidden.contains(&kind),
@@ -1356,9 +1347,8 @@
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while result.is_none() && std::time::Instant::now() < deadline {
             if let Ok(msg) = rx.try_recv() {
-                let line = msg.to_line();
-                let v: Value = serde_json::from_str(&line).expect("json");
-                if let Some(body) = v.get("body").and_then(Value::as_object) {
+                let body = &msg;
+                {
                     let kind = body.get("kind").and_then(Value::as_str).unwrap_or("");
                     if kind == "ollama.turn.error" {
                         panic!("post-cancel completion must not error: {body:?}");
@@ -1385,7 +1375,7 @@
     }
 
     #[tokio::test]
-    async fn oversized_completed_response_errors_once_and_same_request_is_reusable() {
+    async fn oversized_completed_response_is_delivered_and_same_request_is_reusable() {
         let (base_url, server) = large_response_server().await;
         let mut config = cfg("fixture");
         config.base_url = base_url;
@@ -1396,7 +1386,7 @@
         let (wire, mut output) = mpsc::channel(32);
         let tasks = Arc::new(publisher::Tasks::default());
         publisher::TASKS.scope(tasks.clone(), async {
-            for expected in ["error", "completed"] {
+            for giant in [true, false] {
                 let body = make_event_body("fixture.completion.request", &[
                     ("request_id", Value::String("reused-request".into())),
                     ("messages", serde_json::json!([{"role":"user","content":"answer"}])),
@@ -1406,13 +1396,14 @@
                 let terminal = tokio::time::timeout(Duration::from_secs(20), async {
                     loop {
                         let msg = output.recv().await.expect("output");
-                        let body = match msg.body { Body::Event(body) => body, _ => panic!("event") };
+                        let body = msg;
                         assert_eq!(body["request_id"], "reused-request");
                         if matches!(body.get("event").and_then(Value::as_str), Some("error" | "completed")) { break body; }
                     }
                 }).await.expect("terminal");
-                assert_eq!(terminal["event"], expected);
-                if expected == "error" { assert_eq!(terminal["error_category"], "output_admission"); assert_eq!(terminal["message"], ADMISSION_FAILURE); }
+                assert_eq!(terminal["event"], "completed");
+                let text = terminal["text"].as_str().expect("text");
+                assert_eq!(text.len(), if giant { 17 * 1024 * 1024 } else { "later".len() });
                 let probe = tokio::time::timeout(Duration::from_secs(2), async {
                     loop { if let Ok(run) = completions.begin("reused-request".into()).await { break run; } tokio::task::yield_now().await; }
                 }).await.expect("registry cleanup");
@@ -1425,7 +1416,7 @@
     }
 
     #[tokio::test]
-    async fn oversized_chat_result_errors_once_and_same_chat_is_reusable() {
+    async fn oversized_chat_result_is_delivered_and_same_chat_is_reusable() {
         let (base_url, server) = large_response_server().await;
         let mut config = cfg("fixture"); config.base_url = base_url;
         let chats = fresh_chats("test-model");
@@ -1438,22 +1429,21 @@
         let (wire, mut output) = mpsc::channel(32);
         let tasks = Arc::new(publisher::Tasks::default());
         publisher::TASKS.scope(tasks.clone(), async {
-            for expected in ["fixture.chat.error", "fixture.chat.complete.result"] {
+            for expected in ["fixture.chat.complete.result", "fixture.chat.complete.result"] {
                 start_completion_turn(&chats, &auth, &catalog, &config, &client, &wire, chat_id.clone(), Vec::new(), Some(serde_json::json!({"type":"json_object"}))).await.expect("start");
                 let terminal = tokio::time::timeout(Duration::from_secs(20), async {
                     loop {
-                        let body = match output.recv().await.expect("output").body { Body::Event(body) => body, _ => panic!("event") };
+                        let body = output.recv().await.expect("output");
                         if matches!(body.get("kind").and_then(Value::as_str), Some("fixture.chat.error" | "fixture.chat.complete.result")) { break body; }
                     }
                 }).await.expect("terminal");
                 assert_eq!(terminal["kind"], expected);
                 assert_eq!(terminal["chat_id"], "same-chat");
-                if expected.ends_with("error") { assert_eq!(terminal["error_category"], "output_admission"); assert_eq!(terminal["message"], ADMISSION_FAILURE); }
                 let probe = tokio::time::timeout(Duration::from_secs(2), async {
                     loop { if let Ok(token) = chats.begin_turn(&chat_id).await { break token; } tokio::task::yield_now().await; }
                 }).await.expect("busy slot cleanup");
                 chats.finish_turn(&chat_id, &probe).await;
-                assert!(output.try_recv().is_err(), "no later terminal after rejected result");
+                assert!(output.try_recv().is_err(), "one terminal per turn");
             }
         }).await;
         tasks.shutdown().await.expect("shutdown");
@@ -1492,7 +1482,7 @@
     }
 
     #[tokio::test]
-    async fn giant_stream_reasoning_and_tool_call_reject_the_invocation_without_success() {
+    async fn giant_stream_reasoning_and_tool_call_complete_the_invocation() {
         for mode in ["reasoning", "tool"] {
             let (base_url, server) = large_response_server_for(mode).await;
             let mut config = cfg("fixture"); config.base_url = base_url;
@@ -1503,17 +1493,16 @@
             let client = reqwest::Client::new();
             let tasks = Arc::new(publisher::Tasks::default());
             publisher::TASKS.scope(tasks.clone(), async {
-                for expected in ["error", "completed"] {
+                for _ in 0..2 {
                     let body = make_event_body("fixture.completion.request", &[("request_id", Value::String(mode.into())), ("messages", serde_json::json!([{"role":"user","content":"answer"}]))]);
                     dispatch_completion_request(&completions, &auth, &catalog, &config, &client, &wire, &body).await.expect("dispatch");
                     let terminal = tokio::time::timeout(Duration::from_secs(20), async {
                         loop {
-                            let body = match output.recv().await.expect("output").body { Body::Event(body) => body, _ => panic!("event") };
+                            let body = output.recv().await.expect("output");
                             if matches!(body.get("event").and_then(Value::as_str), Some("completed" | "error")) { break body; }
                         }
                     }).await.expect("terminal");
-                    assert_eq!(terminal["event"], expected);
-                    if expected == "error" { assert_eq!(terminal["error_category"], "output_admission"); }
+                    assert_eq!(terminal["event"], "completed");
                     let probe = tokio::time::timeout(Duration::from_secs(2), async {
                         loop { if let Ok(run) = completions.begin(mode.into()).await { break run; } tokio::task::yield_now().await; }
                     }).await.expect("released");
@@ -1546,39 +1535,11 @@
         let client = reqwest::Client::new();
         let result = tokio::time::timeout(Duration::from_secs(2), publisher.run(&wire, input, &CancellationToken::new(), async {
             let _ = run_completion_attempt(&client, &config, None, "test-model", &[Message::user("answer")], None, None, None, None, publisher.cancellation_token(), &publisher, "req").await;
-            let _ = publisher.send(PluginOutgoing::event(completion_event_body("fixture.", "req", "completed", []))).await;
+            let _ = publisher.send(completion_event_body("fixture.", "req", "completed", [])).await;
         })).await.expect("publisher termination");
         assert!(matches!(result, Err(publisher::OutputFailure::Full)));
         assert!(publisher.cancellation_token().is_cancelled());
         assert!(!parent.is_cancelled(), "backpressure is not caller hard-cancel");
         assert!(output.try_recv().is_err(), "no progress or success after queue rejection");
-        server.await.expect("server");
-    }
-
-    #[tokio::test]
-    async fn unavailable_correlated_fallback_reaches_supervisor_after_registry_cleanup() {
-        use tokio::io::AsyncWriteExt;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let mut config = cfg("fixture"); config.base_url = format!("http://{}", listener.local_addr().expect("addr"));
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.expect("accept");
-            read_local_request(&mut stream).await;
-            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"small answer\"}}]}\n\ndata: [DONE]\n\n";
-            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes()).await.expect("response");
-        });
-        let id = "i".repeat(16 * 1024 * 1024);
-        let runs = Arc::new(CompletionRuns::new());
-        let auth = Arc::new(AuthStore::from_env_key(None));
-        let catalog = Arc::new(ToolCatalog::new());
-        let client = reqwest::Client::new();
-        let (wire, mut output) = mpsc::channel(8);
-        let tasks = Arc::new(publisher::Tasks::default());
-        publisher::TASKS.scope(tasks.clone(), async {
-            dispatch_completion_request(&runs, &auth, &catalog, &config, &client, &wire, &make_event_body("fixture.completion.request", &[("request_id", Value::String(id.clone())), ("messages", serde_json::json!([{"role":"user","content":"answer"}]))])).await.expect("dispatch");
-        }).await;
-        assert!(matches!(tokio::time::timeout(Duration::from_secs(10), tasks.monitor()).await.expect("supervisor fault"), Err(LlmError::Transport(TransportError::FrameTooLarge { .. }))));
-        tasks.shutdown().await.expect("remaining work joined");
-        assert!(runs.begin(id).await.is_ok(), "failed fallback still releases request generation");
-        assert!(output.try_recv().is_err(), "no truncated identity or recursive terminal");
         server.await.expect("server");
     }

@@ -1,7 +1,7 @@
--- echo.lua — echoes every event received back onto the bus.
+-- echo.lua — echoes every message it receives.
 --
--- Useful for testing round-trip delivery: send a peer plugin's event and
--- watch it come back stamped with `mock-plugin.echo` so you can tell the
+-- Useful for testing round-trip delivery: send a message and watch
+-- it come back stamped with `mock-plugin.echo` so you can tell the
 -- original from the echo.
 
 nefor.on_any(function(body, env)
@@ -11,7 +11,6 @@ nefor.on_any(function(body, env)
   nefor.emit("echo", {
     echoed_kind = body.kind,
     echoed_from = env.from,
-    echoed_ts = env.ts,
   })
 end)
 

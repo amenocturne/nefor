@@ -212,13 +212,10 @@ function M.translator(name)
     }))
   end
 
+  -- The process reads one `{ from, body }` object per line. Everything the
+  -- compositor hands it goes out under one sender, `engine`.
   local function deliver(body)
-    nefor.engine.deliver(name, json.encode({
-      type = "event",
-      from = "engine",
-      ts   = nefor.engine.now(),
-      body = body,
-    }))
+    nefor.engine.deliver(name, json.encode({ from = "engine", body = body }))
   end
 
   -- Once, when the binary's <prefix>.ready first arrives and
@@ -234,10 +231,7 @@ function M.translator(name)
     local token = opts.static_token
     if token == nil then return false end
     injected_static = true
-    nefor.engine.deliver(name, json.encode({
-      type = "event", from = "engine", ts = nefor.engine.now(),
-      body = { kind = kinds.auth_set, token = token },
-    }))
+    deliver({ kind = kinds.auth_set, token = token })
     return true
   end
 

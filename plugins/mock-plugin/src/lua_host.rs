@@ -3,12 +3,13 @@
 //! ## Surface
 //!
 //! - `nefor.name` — plugin identity (string, read-only).
-//! - `nefor.state` — current lifecycle state: `"awaiting_ready_ok"` |
-//!   `"ready"` | `"shutting_down"`. Read via a metatable hook so scripts
+//! - `nefor.state` — current lifecycle state: `"loading"` | `"ready"` |
+//!   `"shutting_down"`. Read via a metatable hook so scripts
 //!   see the live value without polling.
-//! - `nefor.on(kind, fn)` — register a specific-kind event handler.
-//! - `nefor.on_any(fn)` — register a catch-all event handler.
-//! - `nefor.on_ready_ok(fn)` — fires once when `ready_ok` arrives.
+//! - `nefor.on(kind, fn)` — register a specific-kind handler. Handlers
+//!   receive `(body, env)`, where `env` is `{ from, body }`.
+//! - `nefor.on_any(fn)` — register a catch-all handler.
+//! - `nefor.on_ready(fn)` — fires once, after the ready line is written.
 //! - `nefor.on_shutdown(fn)` — fires once when stdin closes.
 //! - `nefor.emit(sub_kind, body?)` — emit an event; host prefixes kind
 //!   with `<plugin-name>.`. Errors if `body.kind` is already set.
@@ -31,13 +32,12 @@
 use std::sync::{Arc, Mutex};
 
 use mlua::{AnyUserData, Function, Lua, RegistryKey, Table, Value};
-use nefor_plugin_sdk::{checked_send, TransportError};
-use nefor_protocol::{Envelope, PluginOutgoing};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use tokio::sync::mpsc;
 
 use crate::error::MockError;
 use crate::state::PluginState;
+use crate::wire::{self, Incoming, Line};
 
 /// Shared Lua host. Cheap to clone (Arc-backed).
 #[derive(Clone)]
@@ -49,7 +49,7 @@ struct LuaHostInner {
     lua: Lua,
     state: Arc<Mutex<PluginState>>,
     name: String,
-    out_tx: mpsc::Sender<PluginOutgoing>,
+    out_tx: mpsc::Sender<Line>,
     handlers: Arc<Mutex<Handlers>>,
 }
 
@@ -61,7 +61,7 @@ struct Handlers {
     /// kind → handler.
     per_kind: Vec<(String, Arc<RegistryKey>)>,
     on_any: Option<Arc<RegistryKey>>,
-    on_ready_ok: Option<Arc<RegistryKey>>,
+    on_ready: Option<Arc<RegistryKey>>,
     on_shutdown: Option<Arc<RegistryKey>>,
 }
 
@@ -70,13 +70,13 @@ impl LuaHost {
     /// load any script — call [`LuaHost::exec_script`] for that.
     pub(crate) fn new(
         name: impl Into<String>,
-        out_tx: mpsc::Sender<PluginOutgoing>,
+        out_tx: mpsc::Sender<Line>,
     ) -> Result<Self, MockError> {
         let name = name.into();
         let lua = Lua::new();
         let inner = Arc::new(LuaHostInner {
             lua,
-            state: Arc::new(Mutex::new(PluginState::AwaitingReadyOk)),
+            state: Arc::new(Mutex::new(PluginState::Loading)),
             name,
             out_tx,
             handlers: Arc::new(Mutex::new(Handlers::default())),
@@ -113,12 +113,12 @@ impl LuaHost {
     }
 
     /// Transition to [`PluginState::Ready`] and fire the registered
-    /// `on_ready_ok` handler if any.
-    pub(crate) async fn on_ready_ok(&self) -> Result<(), MockError> {
+    /// `on_ready` handler if any.
+    pub(crate) async fn on_ready(&self) -> Result<(), MockError> {
         set_state(&self.inner.state, PluginState::Ready);
         let key = {
             let h = lock(&self.inner.handlers);
-            h.on_ready_ok.as_ref().map(Arc::clone)
+            h.on_ready.as_ref().map(Arc::clone)
         };
         if let Some(key) = key {
             let f: Function = self.inner.lua.registry_value(&key)?;
@@ -141,12 +141,9 @@ impl LuaHost {
         Ok(())
     }
 
-    /// Dispatch an event envelope to the registered handlers.
-    pub(crate) async fn dispatch_event(&self, env: &Envelope) -> Result<(), MockError> {
-        let (body_map, envelope_table) = match envelope_as_event(&self.inner.lua, env)? {
-            Some(pair) => pair,
-            None => return Ok(()),
-        };
+    /// Dispatch an incoming message to the registered handlers.
+    pub(crate) async fn dispatch_event(&self, incoming: &Incoming) -> Result<(), MockError> {
+        let (body_map, envelope_table) = incoming_as_tables(&self.inner.lua, incoming)?;
         let kind_opt: Option<String> = match body_map.get("kind")? {
             Value::String(s) => Some(s.to_str()?.to_string()),
             _ => None,
@@ -194,19 +191,10 @@ impl LuaHost {
         self.install_log(&nefor)?;
         self.install_on(&nefor)?;
         self.install_on_any(&nefor)?;
-        self.install_on_ready_ok(&nefor)?;
+        self.install_on_ready(&nefor)?;
         self.install_on_shutdown(&nefor)?;
         self.install_emit(&nefor)?;
         self.install_emit_raw(&nefor)?;
-        nefor.set(
-            "emission_error_kind",
-            lua.create_function(|_, error: Value| {
-                Ok(match error {
-                    Value::Error(error) => admission_category(&error),
-                    _ => None,
-                })
-            })?,
-        )?;
         self.install_sleep(&nefor)?;
         self.install_json(&nefor)?;
 
@@ -311,16 +299,16 @@ impl LuaHost {
         Ok(())
     }
 
-    fn install_on_ready_ok(&self, nefor: &Table) -> Result<(), MockError> {
+    fn install_on_ready(&self, nefor: &Table) -> Result<(), MockError> {
         let lua = &self.inner.lua;
         let handlers = Arc::clone(&self.inner.handlers);
         let lua_clone = lua.clone();
         let f = lua.create_function(move |_, handler: Function| {
             let key = Arc::new(lua_clone.create_registry_value(handler)?);
-            lock(&handlers).on_ready_ok = Some(key);
+            lock(&handlers).on_ready = Some(key);
             Ok(())
         })?;
-        nefor.set("on_ready_ok", f)?;
+        nefor.set("on_ready", f)?;
         Ok(())
     }
 
@@ -352,7 +340,7 @@ impl LuaHost {
                     if current != PluginState::Ready {
                         return Err(mlua::Error::runtime(format!(
                             "nefor.emit: cannot emit while state is \"{}\"; \
-                             wait for ready_ok before emitting",
+                             emit from a handler or from nefor.on_ready",
                             current.as_str()
                         )));
                     }
@@ -376,9 +364,9 @@ impl LuaHost {
                         "kind".into(),
                         JsonValue::String(format!("{name}.{sub_kind}")),
                     );
-                    checked_send(&out_tx, PluginOutgoing::event(map))
+                    wire::send(&out_tx, map)
                         .await
-                        .map_err(emission_error)
+                        .map_err(mlua::Error::external)
                 }
             })?;
         nefor.set("emit", f)?;
@@ -411,9 +399,9 @@ impl LuaHost {
                         None => JsonMap::new(),
                     };
                     map.insert("kind".into(), JsonValue::String(full_kind));
-                    checked_send(&out_tx, PluginOutgoing::event(map))
+                    wire::send(&out_tx, map)
                         .await
-                        .map_err(emission_error)
+                        .map_err(mlua::Error::external)
                 }
             })?;
         nefor.set("emit_raw", f)?;
@@ -438,31 +426,6 @@ impl LuaHost {
     }
 }
 
-// Stable admission categories, not payload-dependent diagnostics. Scripts own
-// their correlation and any fallback terminal; the host cannot infer either.
-fn admission_category(error: &mlua::Error) -> Option<&'static str> {
-    match error {
-        mlua::Error::CallbackError { cause, .. } => admission_category(cause),
-        mlua::Error::RuntimeError(message) => match message.as_str() {
-            "nefor.emit admission: frame_too_large" => Some("frame_too_large"),
-            "nefor.emit admission: invalid_framing" => Some("invalid_framing"),
-            "nefor.emit admission: writer_closed" => Some("writer_closed"),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn emission_error(error: TransportError) -> mlua::Error {
-    let category = match error {
-        TransportError::FrameTooLarge { .. } => "frame_too_large",
-        TransportError::InvalidFraming => "invalid_framing",
-        TransportError::WriterClosed => "writer_closed",
-        other => return mlua::Error::external(other),
-    };
-    mlua::Error::runtime(format!("nefor.emit admission: {category}"))
-}
-
 fn read_state(state: &Arc<Mutex<PluginState>>) -> PluginState {
     *lock(state)
 }
@@ -484,17 +447,12 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     })
 }
 
-fn envelope_as_event(lua: &Lua, env: &Envelope) -> Result<Option<(Table, Table)>, MockError> {
-    use nefor_protocol::Body;
-    let Body::Event(map) = &env.body else {
-        return Ok(None);
-    };
-    let body_table = json_object_to_lua_table(lua, map)?;
+fn incoming_as_tables(lua: &Lua, incoming: &Incoming) -> Result<(Table, Table), MockError> {
+    let body_table = json_object_to_lua_table(lua, &incoming.body)?;
     let env_table = lua.create_table()?;
-    env_table.set("type", "event")?;
-    env_table.set("from", env.from.as_str())?;
-    env_table.set("ts", env.ts.to_iso8601())?;
-    Ok(Some((body_table, env_table)))
+    env_table.set("from", incoming.from.as_str())?;
+    env_table.set("body", body_table.clone())?;
+    Ok((body_table, env_table))
 }
 
 pub(crate) fn lua_table_to_json_object(t: &Table) -> mlua::Result<JsonMap<String, JsonValue>> {
@@ -620,37 +578,35 @@ impl mlua::UserData for StateHandle {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nefor_protocol::{PluginName, Timestamp};
     use serde_json::json;
 
-    async fn host_ready() -> (LuaHost, mpsc::Receiver<PluginOutgoing>) {
+    async fn host_ready() -> (LuaHost, mpsc::Receiver<Line>) {
         let (tx, rx) = mpsc::channel(16);
         let host = LuaHost::new("mock-plugin", tx).expect("new");
         host.set_state_for_test(PluginState::Ready);
         (host, rx)
     }
 
-    fn event_env(kind: &str, body: serde_json::Value) -> Envelope {
+    fn event_env(kind: &str, body: serde_json::Value) -> Incoming {
         let mut map = match body {
             serde_json::Value::Object(m) => m,
             _ => panic!("body must be object"),
         };
         map.insert("kind".into(), serde_json::Value::String(kind.into()));
-        Envelope::event(
-            PluginName::new("peer").expect("valid"),
-            Timestamp::parse("2026-04-21T00:00:00.000Z").expect("valid"),
-            map,
-        )
+        Incoming {
+            from: "peer".into(),
+            body: map,
+        }
     }
 
     #[tokio::test]
-    async fn closed_writer_is_classified_and_encoding_failure_is_not_admitted() {
+    async fn emit_on_closed_writer_raises_and_encoding_failure_writes_nothing() {
         let (host, mut rx) = host_ready().await;
         host.exec_script(
             "encoding",
             r#"
-            local ok, err = pcall(nefor.emit, "bad", {value=function() end})
-            assert(not ok and nefor.emission_error_kind(err) == nil)
+            local ok = pcall(nefor.emit, "bad", {value=function() end})
+            assert(not ok)
         "#,
         )
         .await
@@ -662,7 +618,7 @@ mod tests {
             r#"
             for _, publish in ipairs({nefor.emit, nefor.emit_raw}) do
                 local ok, err = pcall(publish, "result", {id="owned"})
-                assert(not ok and nefor.emission_error_kind(err) == "writer_closed")
+                assert(not ok and tostring(err):find("stdout writer closed", 1, true))
             end
         "#,
         )
@@ -740,11 +696,7 @@ mod tests {
         host.exec_script("t", r#"nefor.emit("hello", { greeting = "hi" })"#)
             .await
             .expect("script");
-        let out = rx.recv().await.expect("emitted");
-        let body = match out.body {
-            nefor_protocol::Body::Event(m) => m,
-            _ => panic!("expected event"),
-        };
+        let body = rx.recv().await.expect("emitted");
         assert_eq!(
             body.get("kind").and_then(|v| v.as_str()),
             Some("mock-plugin.hello")
@@ -779,11 +731,7 @@ mod tests {
         host.exec_script("t", r#"nefor.emit_raw("some-peer.message", { a = 1 })"#)
             .await
             .expect("script");
-        let out = rx.recv().await.expect("emitted");
-        let body = match out.body {
-            nefor_protocol::Body::Event(m) => m,
-            _ => panic!("expected event"),
-        };
+        let body = rx.recv().await.expect("emitted");
         assert_eq!(
             body.get("kind").and_then(|v| v.as_str()),
             Some("some-peer.message")
@@ -791,19 +739,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn on_ready_ok_fires_when_invoked() {
+    async fn on_ready_fires_when_invoked() {
         let (tx, _rx) = mpsc::channel(4);
         let host = LuaHost::new("mock-plugin", tx).expect("new");
         host.exec_script(
             "t",
             r#"
             count = 0
-            nefor.on_ready_ok(function() count = count + 1 end)
+            nefor.on_ready(function() count = count + 1 end)
             "#,
         )
         .await
         .expect("script");
-        host.on_ready_ok().await.expect("ok");
+        host.on_ready().await.expect("ok");
         let count: i64 = host.lua().globals().get("count").expect("get");
         assert_eq!(count, 1);
     }
@@ -849,8 +797,8 @@ mod tests {
             .eval_async()
             .await
             .expect("eval0");
-        assert_eq!(s0, "awaiting_ready_ok");
-        host.on_ready_ok().await.expect("ok");
+        assert_eq!(s0, "loading");
+        host.on_ready().await.expect("ok");
         let s1: String = host
             .lua()
             .load("return nefor.state")
@@ -900,16 +848,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn envelope_passed_to_handler_has_from_and_ts() {
+    async fn envelope_passed_to_handler_has_from_and_body() {
         let (host, _rx) = host_ready().await;
         host.exec_script(
             "t",
             r#"
             captured_from = nil
-            captured_ts = nil
+            captured_kind = nil
             nefor.on("peer.x", function(_body, env)
                 captured_from = env.from
-                captured_ts = env.ts
+                captured_kind = env.body.kind
             end)
             "#,
         )
@@ -919,9 +867,9 @@ mod tests {
             .await
             .expect("dispatch");
         let from: Option<String> = host.lua().globals().get("captured_from").expect("g");
-        let ts: Option<String> = host.lua().globals().get("captured_ts").expect("g");
+        let kind: Option<String> = host.lua().globals().get("captured_kind").expect("g");
         assert_eq!(from.as_deref(), Some("peer"));
-        assert_eq!(ts.as_deref(), Some("2026-04-21T00:00:00.000Z"));
+        assert_eq!(kind.as_deref(), Some("peer.x"));
     }
 
     #[tokio::test]

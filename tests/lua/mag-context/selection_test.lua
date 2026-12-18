@@ -11,7 +11,7 @@ local handlers = {}
 nefor = {
   name = "mock-provider",
   on = function(kind, handle) handlers[kind] = handle end,
-  on_ready_ok = function() end,
+  on_ready = function() end,
   emit = function(_, event) assert(event.event ~= "error", event.message) end,
   sleep = function() end,
   log = function(message) error(message) end,

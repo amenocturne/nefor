@@ -237,7 +237,7 @@ async fn expect_ready(reader: &mut BufReader<ChildStdout>, program: &str) {
 
 /// Send one message to MAG or the tool-gate.
 async fn send(stdin: &mut ChildStdin, from: &str, body: Map<String, Value>) {
-    write_line(stdin, &support::wire::mag_line(from, body)).await;
+    write_line(stdin, &support::wire::line(from, body)).await;
 }
 
 fn object(value: Value) -> Map<String, Value> {

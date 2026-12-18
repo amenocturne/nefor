@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "NCP v0.1 plugin that talks to any OpenAI-compatible chat-completions endpoint (Ollama, Groq, OpenRouter, OpenAI, vLLM, …), streaming text deltas back as chat-contract events. Spawn N times with different env per instance to wire up multiple providers from one binary."
+description = "JSON-lines plugin that talks to any OpenAI-compatible chat-completions endpoint (Ollama, Groq, OpenRouter, OpenAI, vLLM, …), streaming text deltas back as chat-contract events. Spawn N times with different env per instance to wire up multiple providers from one binary."
 
 [lib]
 name = "openai_provider"
@@ -44,8 +44,6 @@ path = "tests/wire_logging.rs"
 required-features = ["full-tests"]
 
 [dependencies]
-nefor-protocol = { path = "../../crates/nefor-protocol" }
-nefor-plugin-sdk = { path = "../../crates/nefor-plugin-sdk" }
 nefor-sse = { path = "../../crates/nefor-sse" }
 nefor-provider-http = { path = "../../crates/nefor-provider-http" }
 tokio = { workspace = true }

@@ -63,7 +63,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("mag"),
+            "mag",
             &body,
         )
         .await
@@ -75,13 +75,7 @@
                 .await
                 .expect("completion event timeout")
                 .expect("completion event channel closed");
-            let value: Value =
-                serde_json::from_str(&outgoing.to_line()).expect("plugin outgoing json");
-            let event = value
-                .get("body")
-                .and_then(Value::as_object)
-                .expect("event body")
-                .clone();
+            let event = outgoing;
             let terminal = matches!(
                 event.get("event").and_then(Value::as_str),
                 Some("completed" | "error")
@@ -125,7 +119,7 @@
                 read_local_request(&mut stream).await;
                 let content = if giant { "x".repeat(17 * 1024 * 1024) } else { "later".to_owned() };
                 // One semantic output built from independently bounded provider
-                // chunks; only the actual completed response exceeds NCP's cap.
+                // chunks; the completed response is larger than any one chunk.
                 let mut body = String::new();
                 for (index, chunk) in content.as_bytes().chunks(1024 * 1024).enumerate() {
                     let text = std::str::from_utf8(chunk).expect("ascii");

@@ -13,7 +13,7 @@ local function record(kind, number)
   local handle = assert(io.open("native-inspector-order.txt", "ab"))
   assert(handle:write(kind, " ", number, "\n")); assert(handle:close())
 end
-nefor.on_ready_ok(function() nefor.emit_raw("nefor-tui.hello", {}) end)
+nefor.on_ready(function() nefor.emit_raw("nefor-tui.hello", {}) end)
 nefor.on("fixture.inspector_fence", function(body)
   assert(body.occurrence == last_fence + 1)
   last_fence = body.occurrence

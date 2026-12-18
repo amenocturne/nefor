@@ -10,7 +10,7 @@ local function inspect(id)
   nefor.emit_raw(protocol.tool_result_request.kind, { request_id = id, conversation_id = conversation, tool_call_id = call })
 end
 nefor.on_shutdown(function() if cold then receipt("cold-inspector.shutdown", "clean") end end)
-nefor.on_ready_ok(function() nefor.emit_raw("nefor-tui.hello", {}) end)
+nefor.on_ready(function() nefor.emit_raw("nefor-tui.hello", {}) end)
 nefor.on("fixture.inspector_fence", function(body)
   if cold then return end -- ordinary fences can replay; replies must never replay
   assert(body.occurrence == last_fence + 1)

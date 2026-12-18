@@ -10,20 +10,17 @@
         }
     }
 
-    fn from_plugin(name: &str) -> PluginName {
-        PluginName::new(name).expect("valid plugin name")
-    }
     /// Build the harness pieces a unit test needs: an AuthStore, a small
     /// stdout channel, and the matching receiver.
     fn auth_test_rig(
         env_key: Option<&str>,
     ) -> (
         Arc<AuthStore>,
-        mpsc::Sender<PluginOutgoing>,
-        mpsc::Receiver<PluginOutgoing>,
+        mpsc::Sender<Line>,
+        mpsc::Receiver<Line>,
     ) {
         let auth = Arc::new(AuthStore::from_env_key(env_key.map(|s| s.to_string())));
-        let (tx, rx) = mpsc::channel::<PluginOutgoing>(16);
+        let (tx, rx) = mpsc::channel::<Line>(16);
         (auth, tx, rx)
     }
 
@@ -36,19 +33,11 @@
         m
     }
 
-    /// Drain the writer channel into a vec of bodies (events only).
-    async fn drain(rx: &mut mpsc::Receiver<PluginOutgoing>) -> Vec<Map<String, Value>> {
+    /// Drain the writer channel into a vec of bodies.
+    async fn drain(rx: &mut mpsc::Receiver<Line>) -> Vec<Map<String, Value>> {
         let mut out = Vec::new();
-        while let Ok(msg) = rx.try_recv() {
-            // PluginOutgoing serializes through to_line; for tests we can
-            // round-trip through JSON to recover the body map.
-            let line = msg.to_line();
-            let v: Value = serde_json::from_str(&line).expect("plugin outgoing json");
-            if v.get("type").and_then(Value::as_str) == Some("event") {
-                if let Some(body) = v.get("body").and_then(Value::as_object) {
-                    out.push(body.clone());
-                }
-            }
+        while let Ok(body) = rx.try_recv() {
+            out.push(body);
         }
         out
     }

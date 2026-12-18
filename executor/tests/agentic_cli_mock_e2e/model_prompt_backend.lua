@@ -6,7 +6,7 @@ __PROGRAM__
 local held, cancelled
 local receipts = {}
 
-nefor.on_ready_ok(function()
+nefor.on_ready(function()
   nefor.emit("hello", { model = "mock-model" })
   nefor.emit("auth.status", { state = "connected" })
 end)

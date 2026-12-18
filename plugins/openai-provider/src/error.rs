@@ -12,9 +12,9 @@ pub(crate) enum LlmError {
 
     #[error("HTTP client build failed: {0}")]
     Http(#[from] reqwest::Error),
-    /// NCP transport failure (I/O, handshake, parse, writer closed).
+    /// Stdio failure: a read error or a closed writer.
     #[error(transparent)]
-    Transport(#[from] nefor_plugin_sdk::TransportError),
+    Transport(#[from] crate::transport::TransportError),
 
     /// Bubbled out of a chats-map operation. The dispatcher catches and
     /// translates these into wire-level error events; surfacing them as

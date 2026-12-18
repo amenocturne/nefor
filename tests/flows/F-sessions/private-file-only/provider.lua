@@ -17,7 +17,7 @@ if reopening then
     end
     error('missing TUI receipt: ' .. path)
   end
-  nefor.on_ready_ok(function()
+  nefor.on_ready(function()
     nefor.emit('auth.status', { state = 'connected' })
   end)
   -- The stock mock handler runs first and publishes its native acknowledgement.

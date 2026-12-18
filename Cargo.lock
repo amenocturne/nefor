@@ -1456,8 +1456,6 @@ version = "0.4.0"
 dependencies = [
  "clap",
  "mlua",
- "nefor-plugin-sdk",
- "nefor-protocol",
  "serde_json",
  "thiserror 2.0.18",
  "tokio",
@@ -1730,8 +1728,6 @@ dependencies = [
  "httpdate",
  "mag",
  "mlua",
- "nefor-plugin-sdk",
- "nefor-protocol",
  "nefor-provider-http",
  "nefor-sse",
  "reqwest",

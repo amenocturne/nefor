@@ -13,7 +13,7 @@ local function event(id, event_name, fields)
   fields.request_id=id; fields.event=event_name; fields.provider=name; fields.model=model
   nefor.emit_raw(name..".completion.event",fields)
 end
-nefor.on_ready_ok(function() nefor.emit_raw(name..".hello",{}) end)
+nefor.on_ready(function() nefor.emit_raw(name..".hello",{}) end)
 nefor.on(name..".models.list_requested",function()
   local models, windows, limits = {"gpt-test"}, { ["gpt-test"]=100 }, { ["gpt-test"]=1000 }
   if CASE == "tool-batch" then

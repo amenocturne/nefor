@@ -1,7 +1,6 @@
 use std::process::Stdio;
 use std::time::Duration;
 
-use nefor_protocol::{Body, Envelope, PluginName, PluginOutgoing, SystemBody, Timestamp};
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -10,28 +9,24 @@ use tokio::time::timeout;
 
 const WAIT: Duration = Duration::from_secs(10);
 
-async fn write_envelope(stdin: &mut ChildStdin, envelope: Envelope) {
-    stdin
-        .write_all(envelope.to_line().as_bytes())
-        .await
-        .expect("write envelope");
+/// Send one message to the provider as `{from, body}`.
+async fn write_message(stdin: &mut ChildStdin, from: &str, body: Map<String, Value>) {
+    let line = json!({"from": from, "body": body}).to_string();
+    stdin.write_all(line.as_bytes()).await.expect("write line");
     stdin.write_all(b"\n").await.expect("write newline");
-    stdin.flush().await.expect("flush envelope");
+    stdin.flush().await.expect("flush line");
 }
 
-async fn read_outgoing(reader: &mut BufReader<ChildStdout>) -> PluginOutgoing {
+/// The next message body the provider wrote.
+async fn read_body(reader: &mut BufReader<ChildStdout>) -> Map<String, Value> {
     let mut line = String::new();
     timeout(WAIT, reader.read_line(&mut line))
         .await
         .expect("provider output timeout")
         .expect("read provider output");
-    PluginOutgoing::parse_line(line.trim_end()).expect("valid provider output")
-}
-
-fn event_body(outgoing: &PluginOutgoing) -> Option<&Map<String, Value>> {
-    match &outgoing.body {
-        Body::Event(body) => Some(body),
-        Body::System(_) => None,
+    match serde_json::from_str(line.trim_end()).expect("valid provider output") {
+        Value::Object(body) => body,
+        other => panic!("provider line is not an object: {other}"),
     }
 }
 
@@ -63,21 +58,12 @@ async fn spawn_provider_with_policy(
         .kill_on_drop(true)
         .spawn()
         .expect("spawn provider");
-    let mut stdin = child.stdin.take().expect("stdin");
+    let stdin = child.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
-    assert!(matches!(
-        read_outgoing(&mut stdout).await.body,
-        Body::System(SystemBody::Ready { .. })
-    ));
-    write_envelope(
-        &mut stdin,
-        Envelope::system(
-            PluginName::new("test-composition").unwrap(),
-            Timestamp::now(),
-            SystemBody::ReadyOk,
-        ),
-    )
-    .await;
+    assert_eq!(
+        read_body(&mut stdout).await,
+        json!({"ready": true}).as_object().cloned().expect("object")
+    );
     (child, stdin, stdout)
 }
 
@@ -91,15 +77,7 @@ async fn send_completion(stdin: &mut ChildStdin, request_id: &str, additions: Va
     .as_object()
     .expect("object")
     .clone();
-    write_envelope(
-        stdin,
-        Envelope::event(
-            PluginName::new("test-caller").expect("plugin name"),
-            Timestamp::now(),
-            body,
-        ),
-    )
-    .await;
+    write_message(stdin, "test-caller", body).await;
 }
 
 async fn send_completion_messages(stdin: &mut ChildStdin, request_id: &str, messages: Value) {
@@ -111,15 +89,7 @@ async fn send_completion_messages(stdin: &mut ChildStdin, request_id: &str, mess
     .as_object()
     .expect("object")
     .clone();
-    write_envelope(
-        stdin,
-        Envelope::event(
-            PluginName::new("test-caller").expect("plugin name"),
-            Timestamp::now(),
-            body,
-        ),
-    )
-    .await;
+    write_message(stdin, "test-caller", body).await;
 }
 
 async fn next_completion_event(
@@ -127,13 +97,11 @@ async fn next_completion_event(
     request_id: &str,
 ) -> Map<String, Value> {
     loop {
-        let outgoing = read_outgoing(reader).await;
-        if let Some(body) = event_body(&outgoing) {
-            if body.get("kind").and_then(Value::as_str) == Some("fixture.completion.event")
-                && body.get("request_id").and_then(Value::as_str) == Some(request_id)
-            {
-                return body.clone();
-            }
+        let body = read_body(reader).await;
+        if body.get("kind").and_then(Value::as_str) == Some("fixture.completion.event")
+            && body.get("request_id").and_then(Value::as_str) == Some(request_id)
+        {
+            return body;
         }
     }
 }
@@ -961,10 +929,7 @@ async fn request_scoped_completion_reports_safe_retry_counters_and_exhaustion() 
         ])).await;
     let mut progress = Vec::new();
     let terminal = loop {
-        let outgoing = read_outgoing(&mut stdout).await;
-        let Some(body) = event_body(&outgoing) else {
-            continue;
-        };
+        let body = read_body(&mut stdout).await;
         if body["kind"] == "fixture.completion.event" && body["request_id"] == "retry-request" {
             if body["event"] == "retry" {
                 progress.push(body.clone());
@@ -1056,14 +1021,12 @@ async fn persistent_429_native_process_exhausts_at_48_sends_with_one_error_event
     .await;
     let mut notices = Vec::new();
     let terminal = loop {
-        let outgoing = read_outgoing(&mut stdout).await;
-        if let Some(body) = event_body(&outgoing) {
-            if body["kind"] == "fixture.completion.event" && body["request_id"] == "exhaust48" {
-                match body["event"].as_str().unwrap() {
-                    "retry" => notices.push(body.clone()),
-                    "error" => break body.clone(),
-                    unexpected => panic!("unexpected semantic or terminal event: {unexpected}"),
-                }
+        let body = read_body(&mut stdout).await;
+        if body["kind"] == "fixture.completion.event" && body["request_id"] == "exhaust48" {
+            match body["event"].as_str().unwrap() {
+                "retry" => notices.push(body.clone()),
+                "error" => break body.clone(),
+                unexpected => panic!("unexpected semantic or terminal event: {unexpected}"),
             }
         }
     };
@@ -1075,7 +1038,7 @@ async fn persistent_429_native_process_exhausts_at_48_sends_with_one_error_event
     assert_eq!(terminal["retry"]["reason"], "rounds_exhausted");
     server.await.unwrap();
     assert!(
-        timeout(Duration::from_millis(100), read_outgoing(&mut stdout))
+        timeout(Duration::from_millis(100), read_body(&mut stdout))
             .await
             .is_err(),
         "one terminal and no late notices"
@@ -1157,10 +1120,7 @@ async fn lua_multiplier_changes_native_retry_progress() {
         .await;
         let mut delays = Vec::new();
         loop {
-            let outgoing = read_outgoing(&mut stdout).await;
-            let Some(body) = event_body(&outgoing) else {
-                continue;
-            };
+            let body = read_body(&mut stdout).await;
             if body["kind"] == "fixture.completion.event" {
                 if body["event"] == "retry" {
                     delays.push(body["delay_ms"].as_u64().unwrap());
@@ -1232,7 +1192,7 @@ async fn native_eof_is_bounded_before_output_and_never_publishes_unfinished_tool
         }
         server.await.expect("bounded transport");
         assert!(
-            timeout(Duration::from_millis(100), read_outgoing(&mut stdout))
+            timeout(Duration::from_millis(100), read_body(&mut stdout))
                 .await
                 .is_err(),
             "one terminal event"

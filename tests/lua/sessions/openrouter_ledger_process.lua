@@ -1,4 +1,4 @@
--- Compose the example's configured exposure with a deterministic stdio peer.
+-- Compose the example's configured exposure with a deterministic JSON-lines peer.
 local lua_root = assert(os.getenv('FIXTURE_LUA_ROOT'))
 local config_root = './example'
 package.path = config_root .. '/?.lua;' .. config_root .. '/?/init.lua;'
@@ -33,20 +33,18 @@ for _, candidate in ipairs(require("config.provider_settings")) do
 end
 assert(p)
 local manager = require('libs.conversation-manager.runtime')
-local provider = assert(require('libs.compositors.provider').spawn_spec(p.name, {
+local compositor = require('libs.compositors.provider')
+local provider = assert(compositor.spawn_spec(p.name, {
   '/bin/sh', '-c', [=[
-    printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}'
-    IFS= read -r line || exit 1
-    case "$line" in *'"kind":"ready_ok"'*) ;; *) exit 1 ;; esac
-    printf '%s\n' '{"type":"event","body":{"kind":"openrouter.ready"}}'
+    printf '%s\n' '{"ready":true}' '{"kind":"openrouter.ready"}'
     while IFS= read -r line; do
       case "$line" in
         *'"kind":"openrouter.completion.request"'*)
           printf '%s\n' "$line" >> "$1"
           case "$line" in *'"request_id":"priced-invocation"'*) ;; *) exit 2 ;; esac
-          usage='{"type":"event","body":{"kind":"completion.event","request_id":"priced-invocation","event":"usage","completion_id":"priced-completion","usage":{"extensions":{"cost":1.175,"is_byok":false}}}}'
+          usage='{"kind":"completion.event","request_id":"priced-invocation","event":"usage","completion_id":"priced-completion","usage":{"extensions":{"cost":1.175,"is_byok":false}}}'
           # A retried observation for the same completion is not a second charge.
-          printf '%s\n' "$usage" "$usage" '{"type":"event","body":{"kind":"completion.event","request_id":"priced-invocation","event":"completed"}}'
+          printf '%s\n' "$usage" "$usage" '{"kind":"completion.event","request_id":"priced-invocation","event":"completed"}'
           ;;
       esac
     done
@@ -60,6 +58,7 @@ local provider = assert(require('libs.compositors.provider').spawn_spec(p.name, 
   request_additions = p.request_additions,
   usage = p.usage,
 }))
+provider = compositor.json_lines(provider)
 
 local exposed, opened, started, asked, forwarded, reported, snapshot
 local function query()
@@ -80,9 +79,7 @@ local function advance()
   end
 end
 
-function dispatch(log)
-  ncp.dispatch(log, function(_, peer) return peer == p.name end)
-end
+function dispatch(log) ncp.dispatch(log) end
 invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
 actor.spawn(sessions)
 actor.spawn(manager.build { read_imported = phase == 'cold', resume_id = opening.resume_id })

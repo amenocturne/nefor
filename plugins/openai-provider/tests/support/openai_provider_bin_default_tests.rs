@@ -287,7 +287,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("nefor-chat"),
+            "nefor-chat",
             &body,
         )
         .await
@@ -319,7 +319,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("nefor-chat"),
+            "nefor-chat",
             &body,
         )
         .await
@@ -348,7 +348,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("nefor-chat"),
+            "nefor-chat",
             &body,
         )
         .await
@@ -384,7 +384,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("nefor-chat"),
+            "nefor-chat",
             &make_event_body(
                 "ollama.auth.set",
                 &[("token", Value::String("acquired".into()))],
@@ -402,7 +402,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("nefor-chat"),
+            "nefor-chat",
             &make_event_body("ollama.logout_requested", &[]),
         )
         .await
@@ -450,7 +450,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("nefor-chat"),
+            "nefor-chat",
             &body,
         )
         .await
@@ -482,7 +482,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("nefor-chat"),
+            "nefor-chat",
             &body,
         )
         .await
@@ -568,7 +568,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("nefor-chat"),
+            "nefor-chat",
             &body,
         )
         .await
@@ -607,7 +607,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("basic-tools"),
+            "basic-tools",
             &body,
         )
         .await
@@ -661,7 +661,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &body,
         )
         .await
@@ -711,7 +711,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &body,
         )
         .await
@@ -754,7 +754,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &body,
         )
         .await
@@ -832,7 +832,7 @@
                 &config,
                 &client,
                 &tx,
-                &from_plugin("reasoner-graph"),
+                "reasoner-graph",
                 &body,
             )
             .await
@@ -902,7 +902,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &restore,
         )
         .await
@@ -935,13 +935,13 @@
         let mut config = cfg("ollama");
         config.model = Some("initial-model".into());
         let client = reqwest::Client::new();
-        let sender = from_plugin("reasoner-graph");
+        let sender = "reasoner-graph";
         let switch = make_event_body(
             "ollama.model.set",
             &[("model", Value::String("selected-model".into()))],
         );
         dispatch_event(
-            &chats, &auth, &catalog, &config, &client, &tx, &sender, &switch,
+            &chats, &auth, &catalog, &config, &client, &tx, sender, &switch,
         )
         .await
         .expect("switch default model");
@@ -964,7 +964,7 @@
             ],
         );
         dispatch_event(
-            &chats, &auth, &catalog, &config, &client, &tx, &sender, &restore,
+            &chats, &auth, &catalog, &config, &client, &tx, sender, &restore,
         )
         .await
         .expect("restore");
@@ -1024,7 +1024,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &body,
         )
         .await
@@ -1067,7 +1067,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &body,
         )
         .await
@@ -1104,7 +1104,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &body,
         )
         .await
@@ -1148,7 +1148,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &body,
         )
         .await
@@ -1186,7 +1186,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &body,
         )
         .await
@@ -1208,12 +1208,12 @@
         let (auth, tx, mut rx) = auth_test_rig(None);
         let catalog = Arc::new(ToolCatalog::new());
         let client = reqwest::Client::new();
-        let caller = from_plugin("caller");
+        let caller = "caller";
         let body = serde_json::json!({
             "kind": "ollama.prompt", "text": "retired", "approval_policy": "Default"
         });
         dispatch_event(
-            &chats, &auth, &catalog, &config, &client, &tx, &caller,
+            &chats, &auth, &catalog, &config, &client, &tx, caller,
             body.as_object().expect("prompt object"),
         ).await.expect("ignore unknown event");
         let default_chat = ChatId::default_for_prefix(&config.event_prefix());
@@ -1556,7 +1556,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &body,
         )
         .await
@@ -1605,7 +1605,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("nefor-chat"),
+            "nefor-chat",
             &body,
         )
         .await
@@ -1650,7 +1650,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("reasoner-graph"),
+            "reasoner-graph",
             &body,
         )
         .await
@@ -1701,7 +1701,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("mag"),
+            "mag",
             &body,
         )
         .await
@@ -1748,7 +1748,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("mag"),
+            "mag",
             &body,
         )
         .await
@@ -1763,7 +1763,7 @@
             &config,
             &client,
             &tx,
-            &from_plugin("mag"),
+            "mag",
             &body,
         )
         .await
@@ -1782,8 +1782,8 @@
         let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let observed = completed.clone();
         let result = publisher.run(&wire, input, &CancellationToken::new(), async {
-            publisher.try_send(PluginOutgoing::event(turn_error_body(&cfg("fixture"), "first"))).expect("first handoff");
-            assert!(publisher.try_send(PluginOutgoing::event(turn_error_body(&cfg("fixture"), "second"))).is_err());
+            publisher.try_send(turn_error_body(&cfg("fixture"), "first")).expect("first handoff");
+            assert!(publisher.try_send(turn_error_body(&cfg("fixture"), "second")).is_err());
             std::future::pending::<()>().await;
             observed.store(true, std::sync::atomic::Ordering::SeqCst);
         }).await;
@@ -1793,51 +1793,45 @@
     }
 
     #[tokio::test]
-    async fn publisher_rejects_giant_progress_without_later_success() {
+    async fn publisher_passes_giant_progress_through() {
         let (wire, mut output) = mpsc::channel(16);
         let (publisher, input) = Publisher::new(8);
+        let giant = "x".repeat(16 * 1024 * 1024);
         let result = publisher.run(&wire, input, &CancellationToken::new(), async {
-            let _ = publisher.send(PluginOutgoing::event(completion_event_body("fixture.", "req", "reasoning_end", [("text", Value::String("x".repeat(16 * 1024 * 1024)))]))).await;
-            let _ = publisher.send(PluginOutgoing::event(completion_event_body("fixture.", "req", "completed", []))).await;
+            let _ = publisher.send(completion_event_body("fixture.", "req", "reasoning_end", [("text", Value::String(giant.clone()))])).await;
+            let _ = publisher.send(completion_event_body("fixture.", "req", "completed", [])).await;
         }).await;
-        assert!(matches!(result, Err(publisher::OutputFailure::Transport(TransportError::FrameTooLarge { .. }))));
-        assert!(output.try_recv().is_err());
-        publisher::terminal(&wire, &CancellationToken::new(), &CancellationToken::new(), PluginOutgoing::event(completion_error_body(&cfg("fixture"), "req", ADMISSION_FAILURE)), "output_admission").await.expect("small fallback");
-        let event: Value = serde_json::from_str(&output.recv().await.expect("fallback").to_line()).expect("json");
-        assert_eq!(event["body"]["request_id"], "req");
-        assert_eq!(event["body"]["event"], "error");
-        assert_eq!(event["body"]["error_category"], "output_admission");
+        assert!(result.is_ok());
+        let first = output.recv().await.expect("giant progress");
+        assert_eq!(first["text"].as_str().map(str::len), Some(giant.len()));
+        assert_eq!(output.recv().await.expect("completed")["event"], "completed");
     }
 
     #[tokio::test]
-    async fn fallback_unavailable_is_not_recursively_replaced_or_identity_truncated() {
-        let config = cfg("fixture");
-        let (wire, mut output) = mpsc::channel(1);
-        let id = "i".repeat(16 * 1024 * 1024);
-        let result = publisher::terminal(&wire, &CancellationToken::new(), &CancellationToken::new(), PluginOutgoing::event(completion_error_body(&config, &id, ADMISSION_FAILURE)), "output_admission").await;
-        assert!(matches!(result, Err(TransportError::FrameTooLarge { .. })));
-        assert!(output.try_recv().is_err());
+    async fn terminal_fallback_carries_its_error_category() {
+        let (wire, mut output) = mpsc::channel(16);
+        publisher::terminal(&wire, &CancellationToken::new(), &CancellationToken::new(), completion_error_body(&cfg("fixture"), "req", ADMISSION_FAILURE), "output_backpressure").await.expect("fallback");
+        let event = output.recv().await.expect("fallback");
+        assert_eq!(event["request_id"], "req");
+        assert_eq!(event["event"], "error");
+        assert_eq!(event["error_category"], "output_backpressure");
+    }
+
+    #[tokio::test]
+    async fn fallback_after_writer_closed_is_not_replaced() {
+        let (wire, output) = mpsc::channel(1);
         drop(output);
-        assert!(matches!(publisher::terminal(&wire, &CancellationToken::new(), &CancellationToken::new(), PluginOutgoing::event(completion_error_body(&config, "req", ADMISSION_FAILURE)), "output_admission").await, Err(TransportError::WriterClosed)));
-    }
-
-    #[tokio::test]
-    async fn uncorrelated_control_admission_failure_is_explicit() {
-        let (wire, mut output) = mpsc::channel(1);
-        let mut config = cfg("fixture");
-        config.base_url = "x".repeat(16 * 1024 * 1024);
-        assert!(matches!(send_event(&wire, hello_body(&config)).await, Err(LlmError::Transport(TransportError::FrameTooLarge { .. }))));
-        assert!(output.try_recv().is_err());
+        assert!(matches!(publisher::terminal(&wire, &CancellationToken::new(), &CancellationToken::new(), completion_error_body(&cfg("fixture"), "req", ADMISSION_FAILURE), "output_backpressure").await, Err(TransportError::WriterClosed)));
     }
 
     #[tokio::test]
     async fn hard_cancel_suppresses_a_fallback_waiting_for_writer_capacity() {
         let (wire, mut output) = mpsc::channel(1);
-        checked_send(&wire, PluginOutgoing::event(turn_error_body(&cfg("fixture"), "earlier"))).await.expect("fill wire queue");
+        send_line(&wire, turn_error_body(&cfg("fixture"), "earlier")).await.expect("fill wire queue");
         let abandoned = CancellationToken::new();
         let cancel = abandoned.clone();
         let task = tokio::spawn(async move {
-            publisher::terminal(&wire, &CancellationToken::new(), &abandoned, PluginOutgoing::event(completion_error_body(&cfg("fixture"), "req", ADMISSION_FAILURE)), "output_admission").await
+            publisher::terminal(&wire, &CancellationToken::new(), &abandoned, completion_error_body(&cfg("fixture"), "req", ADMISSION_FAILURE), "output_admission").await
         });
         tokio::task::yield_now().await;
         cancel.cancel();
