@@ -1,4 +1,10 @@
-//! tool-gate — NCP v0.1 plugin: per-tool permission gate.
+//! tool-gate: per-tool permission gate.
+//!
+//! A plain JSON-lines program. It first writes `{"ready":true}`, then reads
+//! one bus message per line as `{"from": <sender>, "body": <message>}` and
+//! writes each message it sends as one body per line. Its owning actor
+//! reads the bus for it, publishes what it writes under the gate's name, and
+//! announces it as `tool-gate.hello` once it is ready.
 //!
 //! Architecture: tool-gate is a transparent proxy between providers and
 //! tool-providing plugins.
@@ -65,25 +71,12 @@
 //! the underlying plugin's broadcast `tool.result` doesn't collide with
 //! the gate's eventual outbound `tool.result` to the provider.
 
-//! Output failure contract: wire admission uses SDK `checked_send`, not delivery
-//! acknowledgement. A rejected forward releases its inner correlation and emits
-//! one small outer `tool.result.error`. Rejected source progress cancels the
-//! actual inner invocation and settles the outer once; late results are inert.
-//! Final-output rejection substitutes the same terminal error, never success.
-//! Earlier/external effects remain unknown. Permission/catalog/control output
-//! is required uncorrelated protocol: rejection or a closed writer ends the
-//! plugin rather than inventing tool correlation. An undeliverable fallback also
-//! ends transport. Malformed bounded JSON is noise; framing/I/O faults are not.
-
 mod policy;
 
 use std::collections::HashMap;
 
-use nefor_plugin_sdk::{
-    await_ready_ok, checked_send, spawn_stdin_reader, spawn_stdout_writer, TransportError,
-};
-use nefor_protocol::{Body, Envelope, PluginOutgoing, SystemBody};
 use serde_json::{Map, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
 use crate::policy::{
@@ -92,9 +85,25 @@ use crate::policy::{
 
 const CHANNEL_CAP: usize = 256;
 
-const PROTOCOL_VERSION: &str = "0.1";
 pub(crate) const PLUGIN_NAME: &str = "tool-gate";
-const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// One message the gate writes: a bus message body.
+type Line = Map<String, Value>;
+
+/// One line the gate reads: a bus message and the name of its sender.
+#[derive(Debug)]
+struct Incoming {
+    from: String,
+    body: Map<String, Value>,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum TransportError {
+    #[error("stdout writer closed")]
+    WriterClosed,
+    #[error("stdin read failed: {0}")]
+    Read(#[from] std::io::Error),
+}
 
 #[tokio::main]
 async fn main() {
@@ -135,18 +144,16 @@ fn parse_args() -> (Denied, Option<String>) {
 }
 
 async fn run(policy: Denied, file_source: Option<String>) -> Result<(), TransportError> {
-    let (out_tx, writer_handle) = spawn_stdout_writer(CHANNEL_CAP);
-    let (in_tx, mut in_rx) = mpsc::channel::<Result<Envelope, TransportError>>(CHANNEL_CAP);
+    let (out_tx, writer_handle) = spawn_stdout_writer();
+    let (in_tx, mut in_rx) = mpsc::channel::<Result<Incoming, std::io::Error>>(CHANNEL_CAP);
     let _reader_handle = spawn_stdin_reader(in_tx);
 
-    send_ready(&out_tx).await?;
-    tokio::select! {
-        result = await_ready_ok(&mut in_rx) => result?,
-        _ = out_tx.closed() => return Err(TransportError::WriterClosed),
-    };
+    send_event(
+        &out_tx,
+        Map::from_iter([("ready".into(), Value::Bool(true))]),
+    )
+    .await?;
     tracing::info!("ready");
-
-    send_event(&out_tx, hello_body()).await?;
 
     let mut state = GateState::new(policy);
     state.file_source = file_source;
@@ -370,8 +377,8 @@ impl GateState {
 }
 
 async fn run_dispatch_loop(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    in_rx: &mut mpsc::Receiver<Result<Envelope, TransportError>>,
+    out_tx: &mpsc::Sender<Line>,
+    in_rx: &mut mpsc::Receiver<Result<Incoming, std::io::Error>>,
     state: &mut GateState,
 ) -> Result<(), TransportError> {
     loop {
@@ -379,18 +386,10 @@ async fn run_dispatch_loop(
             _ = out_tx.closed() => return Err(TransportError::WriterClosed),
             maybe = in_rx.recv() => {
                 match maybe {
-                    Some(Ok(env)) => match &env.body {
-                        Body::System(_) => {
-                            tracing::warn!(?env, "unexpected system envelope after handshake");
-                        }
-                        Body::Event(map) => {
-                            dispatch_from(out_tx, env.from.as_str(), map, state).await?;
-                        }
-                    },
-                    Some(Err(TransportError::Parse(e))) => {
-                        tracing::warn!(error = %e, "stdin parse error; dropping line");
+                    Some(Ok(incoming)) => {
+                        dispatch_from(out_tx, &incoming.from, &incoming.body, state).await?;
                     }
-                    Some(Err(e)) => return Err(e),
+                    Some(Err(e)) => return Err(e.into()),
                     None => {
                         tracing::info!("stdin closed; exiting");
                         return Ok(());
@@ -407,7 +406,7 @@ async fn run_dispatch_loop(
 
 #[cfg(test)]
 async fn dispatch_event(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     state: &mut GateState,
 ) -> Result<(), TransportError> {
@@ -415,7 +414,7 @@ async fn dispatch_event(
 }
 
 async fn dispatch_from(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     source: &str,
     body: &Map<String, Value>,
     state: &mut GateState,
@@ -562,9 +561,7 @@ async fn dispatch_from(
                 ("id".into(), Value::String(call.outer_id.clone())),
                 ("args".into(), call.args),
             ]);
-            if let Err(error) = send_event(out_tx, allowed).await {
-                return admission_failure(out_tx, &call.outer_id, error).await;
-            }
+            send_event(out_tx, allowed).await?;
         } else {
             execute(out_tx, state, call).await?;
         }
@@ -573,7 +570,7 @@ async fn dispatch_from(
 }
 
 async fn handle_set_mode(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     state: &mut GateState,
 ) -> Result<(), TransportError> {
@@ -855,7 +852,7 @@ fn validate_unique_tool_names(
     Ok(())
 }
 async fn handle_tools_advertise(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     state: &mut GateState,
 ) -> Result<(), TransportError> {
@@ -960,7 +957,7 @@ async fn handle_tools_advertise(
 
 #[cfg(test)]
 async fn handle_tool_invoke(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     state: &mut GateState,
 ) -> Result<(), TransportError> {
@@ -968,7 +965,7 @@ async fn handle_tool_invoke(
 }
 
 async fn handle_invoke_from(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     state: &mut GateState,
     operator_ingress: bool,
@@ -1134,7 +1131,7 @@ async fn handle_invoke_from(
 /// caller's policy. The inner id is reserved from here on, so the source's
 /// answer, an early `tool.result`, and a cancellation all correlate.
 async fn prepare(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     state: &mut GateState,
     call: PendingApproval,
 ) -> Result<(), TransportError> {
@@ -1155,7 +1152,7 @@ async fn prepare(
     let result = send_event(out_tx, request).await;
     if let Err(error) = result {
         state.pending.remove(&call.inner_id);
-        return admission_failure(out_tx, &call.outer_id, error).await;
+        return Err(error);
     }
     state.preparing.insert(call.inner_id.clone(), call);
     Ok(())
@@ -1164,7 +1161,7 @@ async fn prepare(
 /// Apply the decision table without dispatching the invocation.
 /// Only an approved call is handed back; prompts and refusals are sent here.
 async fn settle_prepared(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     state: &mut GateState,
 ) -> Result<Option<PendingApproval>, TransportError> {
@@ -1250,7 +1247,7 @@ async fn settle_prepared(
 /// End a call that could not be decided. This is an error, not a denial: no
 /// policy was applied.
 async fn fail(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     state: &mut GateState,
     call: &PendingApproval,
     problem: &str,
@@ -1262,7 +1259,7 @@ async fn fail(
 /// Run the call: `<source>.tool.invoke` under the id its source prepared it
 /// with (or a fresh one for a transported workflow-node call).
 async fn execute(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     state: &mut GateState,
     call: PendingApproval,
 ) -> Result<(), TransportError> {
@@ -1279,7 +1276,7 @@ async fn execute(
     let result = send_event(out_tx, source_request_body("invoke", &call)).await;
     if let Err(error) = result {
         state.pending.remove(&call.inner_id);
-        return admission_failure(out_tx, &call.outer_id, error).await;
+        return Err(error);
     }
     Ok(())
 }
@@ -1287,7 +1284,7 @@ async fn execute(
 /// Refuse a prepared call: the source drops what it prepared and the caller
 /// learns why the tool was not run.
 async fn deny(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     state: &mut GateState,
     call: &PendingApproval,
     message: &str,
@@ -1318,7 +1315,7 @@ fn denial_message(name: &str, policy: ApprovalPolicy, reason: &str) -> String {
 /// settles the outer caller. Removing every matching forward also makes an
 /// accidental duplicate outer id fail closed without retaining correlations.
 async fn handle_tool_cancel(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     state: &mut GateState,
 ) -> Result<(), TransportError> {
@@ -1360,7 +1357,7 @@ async fn handle_tool_cancel(
 }
 
 async fn handle_tool_stream(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     state: &mut GateState,
 ) -> Result<(), TransportError> {
@@ -1373,23 +1370,11 @@ async fn handle_tool_stream(
     };
     let mut out = body.clone();
     out.insert("id".into(), Value::String(pending.outer_id.clone()));
-    let outer_id = pending.outer_id.clone();
-    let source = pending.source.clone();
-    if let Err(error) = send_event(out_tx, out).await {
-        state.pending.remove(inner_id);
-        if matches!(
-            error,
-            TransportError::FrameTooLarge { .. } | TransportError::InvalidFraming
-        ) {
-            send_event(out_tx, forward_cancel_body(&source, inner_id)).await?;
-        }
-        return admission_failure(out_tx, &outer_id, error).await;
-    }
-    Ok(())
+    send_event(out_tx, out).await
 }
 
 async fn handle_tool_result(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     state: &mut GateState,
 ) -> Result<(), TransportError> {
@@ -1417,7 +1402,7 @@ async fn handle_tool_result(
 
 /// Consume the popup response once, returning the call only if approved.
 async fn settle_permission_response(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
+    out_tx: &mpsc::Sender<Line>,
     body: &Map<String, Value>,
     state: &mut GateState,
 ) -> Result<Option<PendingApproval>, TransportError> {
@@ -1450,13 +1435,6 @@ async fn settle_permission_response(
     };
     deny(out_tx, state, &approval, &error_msg).await?;
     Ok(None)
-}
-
-fn hello_body() -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert("kind".into(), Value::String(format!("{PLUGIN_NAME}.hello")));
-    m.insert("version".into(), Value::String(PLUGIN_VERSION.into()));
-    m
 }
 
 fn tool_register_body(state: &GateState) -> Map<String, Value> {
@@ -1703,61 +1681,75 @@ fn goodbye_body() -> Map<String, Value> {
     m
 }
 
-async fn send_event(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    body: Map<String, Value>,
-) -> Result<(), TransportError> {
-    let terminal_id = if body.get("kind").and_then(Value::as_str) == Some("tool.result") {
-        body.get("id").and_then(Value::as_str).map(str::to_owned)
-    } else {
-        None
+async fn send_event(out_tx: &mpsc::Sender<Line>, body: Line) -> Result<(), TransportError> {
+    out_tx
+        .send(body)
+        .await
+        .map_err(|_| TransportError::WriterClosed)
+}
+
+/// Write each queued body as one line. A failed write ends the task, which
+/// closes the channel: senders observe that as a closed writer.
+fn spawn_stdout_writer() -> (mpsc::Sender<Line>, tokio::task::JoinHandle<()>) {
+    let (tx, mut rx) = mpsc::channel::<Line>(CHANNEL_CAP);
+    let handle = tokio::spawn(async move {
+        let mut stdout = tokio::io::stdout();
+        while let Some(line) = rx.recv().await {
+            let mut text = Value::Object(line).to_string();
+            text.push('\n');
+            let written = async {
+                stdout.write_all(text.as_bytes()).await?;
+                stdout.flush().await
+            };
+            if let Err(error) = written.await {
+                tracing::error!(%error, "stdout write failed");
+                return;
+            }
+        }
+    });
+    (tx, handle)
+}
+
+/// Read one `{ "from", "body" }` object per line. A line of another shape is
+/// reported and skipped; a read failure ends input after it is passed on.
+fn spawn_stdin_reader(
+    tx: mpsc::Sender<Result<Incoming, std::io::Error>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(tokio::io::stdin()).lines();
+        loop {
+            let next = match lines.next_line().await {
+                Ok(Some(line)) if line.trim().is_empty() => continue,
+                Ok(Some(line)) => match parse_incoming(&line) {
+                    Some(incoming) => Ok(incoming),
+                    None => {
+                        tracing::warn!(line = %line.chars().take(200).collect::<String>(),
+                            "ignoring a line that is not {{\"from\": string, \"body\": object}}");
+                        continue;
+                    }
+                },
+                Ok(None) => return,
+                Err(error) => Err(error),
+            };
+            let failed = next.is_err();
+            if tx.send(next).await.is_err() || failed {
+                return;
+            }
+        }
+    })
+}
+
+fn parse_incoming(line: &str) -> Option<Incoming> {
+    let Value::Object(mut fields) = serde_json::from_str::<Value>(line).ok()? else {
+        return None;
     };
-    match checked_send(out_tx, PluginOutgoing::event(body)).await {
-        Err(TransportError::FrameTooLarge { .. } | TransportError::InvalidFraming)
-            if terminal_id.is_some() =>
-        {
-            checked_send(
-                out_tx,
-                PluginOutgoing::event(tool_result_error_body(
-                    terminal_id.as_deref().unwrap_or_default(),
-                    "output admission failed; earlier or external effects may have occurred",
-                )),
-            )
-            .await
-        }
-        result => result,
-    }
-}
-
-async fn send_ready(out_tx: &mpsc::Sender<PluginOutgoing>) -> Result<(), TransportError> {
-    checked_send(
-        out_tx,
-        PluginOutgoing::system(SystemBody::Ready {
-            protocol_version: PROTOCOL_VERSION.into(),
-        }),
-    )
-    .await
-}
-
-/// Admission is not delivery. Never replay the source operation after a rejected output.
-async fn admission_failure(
-    out_tx: &mpsc::Sender<PluginOutgoing>,
-    outer_id: &str,
-    error: TransportError,
-) -> Result<(), TransportError> {
-    match error {
-        TransportError::FrameTooLarge { .. } | TransportError::InvalidFraming => {
-            checked_send(
-                out_tx,
-                PluginOutgoing::event(tool_result_error_body(
-                    outer_id,
-                    "output admission failed; earlier or external effects may have occurred",
-                )),
-            )
-            .await
-        }
-        error => Err(error),
-    }
+    let Some(Value::String(from)) = fields.remove("from") else {
+        return None;
+    };
+    let Some(Value::Object(body)) = fields.remove("body") else {
+        return None;
+    };
+    Some(Incoming { from, body })
 }
 
 #[cfg(test)]
@@ -1767,10 +1759,6 @@ mod tests {
     use super::*;
     use mlua::{Function, Lua, Table, Value as LuaValue};
     use serde_json::json;
-
-    fn huge() -> Value {
-        Value::String("x".repeat(16 * 1024 * 1024))
-    }
 
     fn pending_invocation(args: Value) -> PendingApproval {
         PendingApproval {
@@ -1876,8 +1864,8 @@ mod tests {
     /// Invoke a tool as a Default caller and answer the gate's prepare request
     /// as a source would: `write_file` is safe here, every other tool unsure.
     async fn invoke_as_default(
-        tx: &mpsc::Sender<PluginOutgoing>,
-        rx: &mut mpsc::Receiver<PluginOutgoing>,
+        tx: &mpsc::Sender<Line>,
+        rx: &mut mpsc::Receiver<Line>,
         invoke: &Map<String, Value>,
         state: &mut GateState,
     ) {
@@ -1917,7 +1905,7 @@ mod tests {
 
     /// Answer one prepare request as its source would.
     async fn answer_prepared(
-        tx: &mpsc::Sender<PluginOutgoing>,
+        tx: &mpsc::Sender<Line>,
         state: &mut GateState,
         prepare: &Value,
         mut answer: Value,
@@ -1934,89 +1922,8 @@ mod tests {
             .unwrap();
     }
 
-    fn wire_body(message: PluginOutgoing) -> Value {
-        serde_json::from_str::<Value>(&message.to_line()).unwrap()["body"].clone()
-    }
-
-    #[tokio::test]
-    async fn oversized_forward_rolls_back_then_later_invocation_works() {
-        let (tx, mut rx) = mpsc::channel(8);
-        let mut state = make_state();
-        execute(&tx, &mut state, pending_invocation(huge()))
-            .await
-            .unwrap();
-        assert!(state.pending.is_empty());
-        let error = wire_body(rx.recv().await.unwrap());
-        assert_eq!(error["id"], "outer");
-        assert!(error["error"].as_str().unwrap().contains("admission"));
-        assert!(rx.try_recv().is_err());
-        execute(&tx, &mut state, pending_invocation(json!({})))
-            .await
-            .unwrap();
-        assert_eq!(state.pending.len(), 1);
-        assert_eq!(
-            wire_body(rx.recv().await.unwrap())["kind"],
-            "source.tool.invoke"
-        );
-    }
-
-    #[tokio::test]
-    async fn rejected_stream_cancels_source_and_makes_late_result_inert() {
-        let (tx, mut rx) = mpsc::channel(8);
-        let mut state = make_state();
-        execute(&tx, &mut state, pending_invocation(json!({})))
-            .await
-            .unwrap();
-        let inner = wire_body(rx.recv().await.unwrap())["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let body = json!({"kind": "tool.stream", "id": inner, "text": huge()})
-            .as_object()
-            .unwrap()
-            .clone();
-        handle_tool_stream(&tx, &body, &mut state).await.unwrap();
-        assert!(state.pending.is_empty());
-        let cancel = wire_body(rx.recv().await.unwrap());
-        assert_eq!(cancel["kind"], "source.tool.cancel");
-        assert_eq!(cancel["id"], inner);
-        let error = wire_body(rx.recv().await.unwrap());
-        assert_eq!(error["kind"], "tool.result");
-        assert_eq!(error["id"], "outer");
-        handle_tool_result(&tx, &body, &mut state).await.unwrap();
-        dispatch_event(
-            &tx,
-            &json!({"kind": "tool.permission_response", "id": "outer", "decision": "approve"})
-                .as_object()
-                .unwrap()
-                .clone(),
-            &mut state,
-        )
-        .await
-        .unwrap();
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn oversized_final_result_settles_once_without_success() {
-        let (tx, mut rx) = mpsc::channel(8);
-        let mut state = make_state();
-        execute(&tx, &mut state, pending_invocation(json!({})))
-            .await
-            .unwrap();
-        let inner = wire_body(rx.recv().await.unwrap())["id"].clone();
-        let result = json!({"kind": "tool.result", "id": inner, "output": huge()})
-            .as_object()
-            .unwrap()
-            .clone();
-        handle_tool_result(&tx, &result, &mut state).await.unwrap();
-        let error = wire_body(rx.recv().await.unwrap());
-        assert_eq!(error["id"], "outer");
-        assert!(error.get("output").is_none());
-        assert!(error["error"].as_str().unwrap().contains("effects"));
-        handle_tool_result(&tx, &result, &mut state).await.unwrap();
-        assert!(rx.try_recv().is_err());
-        assert!(state.pending.is_empty());
+    fn wire_body(message: Line) -> Value {
+        Value::Object(message)
     }
 
     #[tokio::test]
@@ -2034,20 +1941,6 @@ mod tests {
             run_dispatch_loop(&tx, &mut input, &mut state).await,
             Err(TransportError::WriterClosed)
         ));
-    }
-
-    #[tokio::test]
-    async fn required_uncorrelated_output_is_not_disguised_as_tool_result() {
-        let (tx, mut rx) = mpsc::channel(8);
-        let output = json!({"kind": "tool.register", "tools": huge()})
-            .as_object()
-            .unwrap()
-            .clone();
-        assert!(matches!(
-            send_event(&tx, output).await,
-            Err(TransportError::FrameTooLarge { .. })
-        ));
-        assert!(rx.try_recv().is_err());
     }
 
     fn make_state() -> GateState {
@@ -2249,14 +2142,14 @@ mod tests {
         .expect("read-only advertisement");
         let read_only = take_advertisement(&lua);
 
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         for advertisement in [lead, read_only] {
             handle_tools_advertise(&tx, &advertisement, &mut state)
                 .await
                 .expect("strict advertisement handling");
-            let event: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-            assert_eq!(event["body"]["kind"], "tool.register", "{event}");
+            let event: Value = Value::Object(rx.recv().await.unwrap());
+            assert_eq!(event["kind"], "tool.register", "{event}");
         }
 
         for name in [
@@ -2351,7 +2244,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_empty_and_whitespace_only_sources_with_advertise_error() {
         for source in ["", " 	"] {
-            let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+            let (tx, mut rx) = mpsc::channel::<Line>(8);
             let mut state = make_state();
             let body = advertise_body(source, json!([{"name": "read_file"}]));
 
@@ -2359,13 +2252,10 @@ mod tests {
                 .await
                 .unwrap();
 
-            let event: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-            assert_eq!(event["body"]["kind"], "tool-gate.advertise_error");
-            assert_eq!(event["body"]["source"], "");
-            assert_eq!(
-                event["body"]["message"],
-                "source must be a non-empty string"
-            );
+            let event: Value = Value::Object(rx.recv().await.unwrap());
+            assert_eq!(event["kind"], "tool-gate.advertise_error");
+            assert_eq!(event["source"], "");
+            assert_eq!(event["message"], "source must be a non-empty string");
             assert!(state.advertised.is_empty());
             assert!(state.tool_owner.is_empty());
         }
@@ -2374,7 +2264,7 @@ mod tests {
     #[tokio::test]
     async fn rejects_empty_and_whitespace_only_tool_names_with_advertise_error() {
         for name in ["", " 	"] {
-            let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+            let (tx, mut rx) = mpsc::channel::<Line>(8);
             let mut state = make_state();
             let body = advertise_body("basic-tools", json!([{"name": name}]));
 
@@ -2382,13 +2272,10 @@ mod tests {
                 .await
                 .unwrap();
 
-            let event: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-            assert_eq!(event["body"]["kind"], "tool-gate.advertise_error");
-            assert_eq!(event["body"]["source"], "basic-tools");
-            assert_eq!(
-                event["body"]["message"],
-                "tool name must be a non-empty string"
-            );
+            let event: Value = Value::Object(rx.recv().await.unwrap());
+            assert_eq!(event["kind"], "tool-gate.advertise_error");
+            assert_eq!(event["source"], "basic-tools");
+            assert_eq!(event["message"], "tool name must be a non-empty string");
             assert!(state.advertised.is_empty());
             assert!(state.tool_owner.is_empty());
         }
@@ -2396,7 +2283,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_readvertisement_preserves_prior_valid_state_atomically() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let valid = advertise_body("basic-tools", json!([{"name": "read_file"}]));
         handle_tools_advertise(&tx, &valid, &mut state)
@@ -2415,8 +2302,8 @@ mod tests {
             .await
             .unwrap();
 
-        let event: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(event["body"]["kind"], "tool-gate.advertise_error");
+        let event: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(event["kind"], "tool-gate.advertise_error");
         assert_eq!(state.advertised["basic-tools"].len(), 1);
         assert_eq!(state.advertised["basic-tools"][0].name, "read_file");
         assert_eq!(
@@ -2428,7 +2315,7 @@ mod tests {
 
     #[tokio::test]
     async fn advertise_rebuilds_owner_map_and_emits_register() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let body = advertise_body(
             "basic-tools",
@@ -2445,8 +2332,8 @@ mod tests {
         );
 
         let msg = rx.recv().await.expect("got register");
-        let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-        let body = v.get("body").unwrap();
+        let v: Value = Value::Object(msg);
+        let body = v;
         assert_eq!(
             body.get("kind").and_then(Value::as_str),
             Some("tool.register")
@@ -2479,7 +2366,7 @@ mod tests {
         ];
 
         for (source, tool, expected_execution, expected_wire) in cases {
-            let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+            let (tx, mut rx) = mpsc::channel::<Line>(8);
             let mut state = make_state();
             let body = advertise_body(source, Value::Array(vec![tool]));
             handle_tools_advertise(&tx, &body, &mut state)
@@ -2490,8 +2377,8 @@ mod tests {
                 state.tool_execution.values().next(),
                 Some(&expected_execution)
             );
-            let event: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-            assert_eq!(event["body"]["tools"][0]["execution"], expected_wire);
+            let event: Value = Value::Object(rx.recv().await.unwrap());
+            assert_eq!(event["tools"][0]["execution"], expected_wire);
         }
     }
 
@@ -2571,7 +2458,7 @@ mod tests {
         };
         let relay = |body: Value| from_gate.call::<()>(body.to_string()).unwrap();
         relay(json!({"kind": "tool-gate.hello"}));
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         handle_tools_advertise(&tx, one().as_object().unwrap(), &mut state)
             .await
@@ -2780,7 +2667,7 @@ mod tests {
 
         for deferred in [false, true] {
             for reject_terminal in [false, true] {
-                let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+                let (tx, mut rx) = mpsc::channel::<Line>(8);
                 let mut state = make_state();
                 let advertised = advertise_body("basic-tools", json!([{ "name": "write_file" }]));
                 handle_tools_advertise(&tx, &advertised, &mut state)
@@ -2849,7 +2736,7 @@ mod tests {
 
     #[tokio::test]
     async fn workflow_readiness_only_includes_routable_actions() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let native = json!({"kind": "provider_native", "provider": "chatgpt"});
         let valid = advertise_body(
@@ -2914,7 +2801,7 @@ mod tests {
         ];
 
         for (execution, expected) in cases {
-            let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+            let (tx, mut rx) = mpsc::channel::<Line>(8);
             let mut state = make_state();
             let valid = advertise_body("basic-tools", json!([{"name": "read_file"}]));
             handle_tools_advertise(&tx, &valid, &mut state)
@@ -2930,10 +2817,10 @@ mod tests {
                 .await
                 .unwrap();
 
-            let event: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-            assert_eq!(event["body"]["kind"], "tool-gate.advertise_error");
+            let event: Value = Value::Object(rx.recv().await.unwrap());
+            assert_eq!(event["kind"], "tool-gate.advertise_error");
             assert!(
-                event["body"]["message"]
+                event["message"]
                     .as_str()
                     .is_some_and(|message| message.ends_with(expected)),
                 "{event}"
@@ -2950,7 +2837,7 @@ mod tests {
     #[tokio::test]
     async fn provider_native_tools_share_collisions_but_never_enter_gate_execution() {
         for mode in [GateMode::Safe, GateMode::Yolo] {
-            let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+            let (tx, mut rx) = mpsc::channel::<Line>(8);
             let mut state = make_state();
             state.mode = mode;
             let native = advertise_body(
@@ -2963,17 +2850,15 @@ mod tests {
             handle_tools_advertise(&tx, &native, &mut state)
                 .await
                 .unwrap();
-            let register: Value =
-                serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-            assert_eq!(register["body"]["tools"][0]["owner"], "chatgpt");
+            let register: Value = Value::Object(rx.recv().await.unwrap());
+            assert_eq!(register["tools"][0]["owner"], "chatgpt");
 
             let duplicate = advertise_body("basic-tools", json!([{"name": "web_search"}]));
             handle_tools_advertise(&tx, &duplicate, &mut state)
                 .await
                 .unwrap();
-            let collision: Value =
-                serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-            assert_eq!(collision["body"]["kind"], "tool-gate.advertise_error");
+            let collision: Value = Value::Object(rx.recv().await.unwrap());
+            assert_eq!(collision["kind"], "tool-gate.advertise_error");
             assert_eq!(
                 state.tool_owner.get("web_search").map(String::as_str),
                 Some("chatgpt")
@@ -2990,10 +2875,10 @@ mod tests {
             .unwrap()
             .clone();
             invoke_as_default(&tx, &mut rx, &invoke, &mut state).await;
-            let result: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-            assert_eq!(result["body"]["kind"], "tool.result");
+            let result: Value = Value::Object(rx.recv().await.unwrap());
+            assert_eq!(result["kind"], "tool.result");
             assert_eq!(
-                result["body"]["error"],
+                result["error"],
                 "tool `web_search` is provider-native to `chatgpt` and cannot be invoked through tool-gate"
             );
             assert!(state.awaiting_approval.is_empty());
@@ -3007,7 +2892,7 @@ mod tests {
 
     #[tokio::test]
     async fn duplicate_tool_names_are_rejected_without_mutating_registry() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let first = advertise_body(
             "basic-tools",
@@ -3024,10 +2909,10 @@ mod tests {
         handle_tools_advertise(&tx, &duplicate, &mut state)
             .await
             .unwrap();
-        let event: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(event["body"]["kind"], "tool-gate.advertise_error");
+        let event: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(event["kind"], "tool-gate.advertise_error");
         assert_eq!(
-            event["body"]["message"],
+            event["message"],
             "duplicate tool name `search_text` advertised by sources `basic-tools` and `read-only-tools`"
         );
         assert_eq!(
@@ -3039,7 +2924,7 @@ mod tests {
 
     #[tokio::test]
     async fn source_readvertisement_replaces_inventory_and_replays_full_register() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let first = advertise_body(
             "basic-tools",
@@ -3056,8 +2941,8 @@ mod tests {
         handle_tools_advertise(&tx, &replacement, &mut state)
             .await
             .unwrap();
-        let event: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        let names = event["body"]["tools"]
+        let event: Value = Value::Object(rx.recv().await.unwrap());
+        let names = event["tools"]
             .as_array()
             .unwrap()
             .iter()
@@ -3069,7 +2954,7 @@ mod tests {
     }
     #[tokio::test]
     async fn invoke_with_prompt_emits_permission_request() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         // Pre-populate so tool_owner is set up.
         let body = advertise_body(
@@ -3093,8 +2978,8 @@ mod tests {
         invoke_as_default(&tx, &mut rx, &invoke, &mut state).await;
 
         let msg = rx.recv().await.unwrap();
-        let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-        let body = v.get("body").unwrap();
+        let v: Value = Value::Object(msg);
+        let body = v;
         assert_eq!(
             body.get("kind").and_then(Value::as_str),
             Some("chat.tool.permission_request")
@@ -3106,7 +2991,7 @@ mod tests {
 
     #[tokio::test]
     async fn invoke_excluded_from_allowlist_is_rejected_before_policy() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let body = advertise_body(
             "basic-tools",
@@ -3132,11 +3017,11 @@ mod tests {
         .clone();
         invoke_as_default(&tx, &mut rx, &invoke, &mut state).await;
 
-        let result: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(result["body"]["kind"], "tool.result");
-        assert_eq!(result["body"]["id"], "cap-excluded");
+        let result: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(result["kind"], "tool.result");
+        assert_eq!(result["id"], "cap-excluded");
         assert_eq!(
-            result["body"]["error"],
+            result["error"],
             "unknown tool `write_file`; available tools: read_file"
         );
         assert!(state.awaiting_approval.is_empty());
@@ -3177,7 +3062,7 @@ mod tests {
         ];
 
         for (id, allowlist, mode, expected_error) in cases {
-            let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+            let (tx, mut rx) = mpsc::channel::<Line>(8);
             let mut state = make_state();
             state.mode = mode;
             let body = advertise_body(
@@ -3202,10 +3087,10 @@ mod tests {
             .clone();
             invoke_as_default(&tx, &mut rx, &invoke, &mut state).await;
 
-            let result: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-            assert_eq!(result["body"]["kind"], "tool.result", "case {id}");
+            let result: Value = Value::Object(rx.recv().await.unwrap());
+            assert_eq!(result["kind"], "tool.result", "case {id}");
             assert!(
-                result["body"]["error"]
+                result["error"]
                     .as_str()
                     .is_some_and(|error| error.contains(expected_error)),
                 "case {id}: {result}"
@@ -3218,7 +3103,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_allowlist_preserves_unrestricted_compatibility_and_ignores_read_only() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let body = advertise_body(
             "basic-tools",
@@ -3241,16 +3126,16 @@ mod tests {
         .clone();
         invoke_as_default(&tx, &mut rx, &invoke, &mut state).await;
 
-        let permission: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(permission["body"]["kind"], "chat.tool.permission_request");
-        assert!(permission["body"].get("allowlist").is_none());
-        assert!(permission["body"].get("read_only").is_none());
+        let permission: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(permission["kind"], "chat.tool.permission_request");
+        assert!(permission.get("allowlist").is_none());
+        assert!(permission.get("read_only").is_none());
         assert!(state.awaiting_approval.contains_key("legacy-unrestricted"));
     }
 
     #[tokio::test]
     async fn prompt_request_preserves_invocation_allowlist() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let body = advertise_body(
             "basic-tools",
@@ -3273,18 +3158,15 @@ mod tests {
         .clone();
         invoke_as_default(&tx, &mut rx, &invoke, &mut state).await;
 
-        let permission: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(permission["body"]["kind"], "chat.tool.permission_request");
-        assert_eq!(
-            permission["body"]["allowlist"],
-            json!(["read_file", "read_image"])
-        );
-        assert!(permission["body"].get("read_only").is_none());
+        let permission: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(permission["kind"], "chat.tool.permission_request");
+        assert_eq!(permission["allowlist"], json!(["read_file", "read_image"]));
+        assert!(permission.get("read_only").is_none());
     }
 
     #[tokio::test]
     async fn invocation_provenance_requires_mag_and_matching_call() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let request = json!({
             "kind": "tool-gate.tool.invoke", "id": "scope/cap-1", "from": "worker",
@@ -3314,15 +3196,15 @@ mod tests {
             dispatch_from(&tx, "mag", invalid.as_object().unwrap(), &mut state)
                 .await
                 .unwrap();
-            let reply: Value = serde_json::from_str(&rx.try_recv().unwrap().to_line()).unwrap();
-            assert_eq!(reply["body"]["error"], "Invalid MAG invocation provenance");
+            let reply: Value = Value::Object(rx.try_recv().unwrap());
+            assert_eq!(reply["error"], "Invalid MAG invocation provenance");
             assert!(state.preparing.is_empty());
         }
     }
 
     #[tokio::test]
     async fn delayed_approval_preserves_invocation_provenance() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let body = advertise_body(
             "lead-workflow",
@@ -3353,8 +3235,8 @@ mod tests {
         .unwrap()
         .clone();
         invoke_as_default(&tx, &mut rx, &invoke, &mut state).await;
-        let permission: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(permission["body"]["kind"], "chat.tool.permission_request");
+        let permission: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(permission["kind"], "chat.tool.permission_request");
 
         // The gate has no session singleton to consult at approval time: the
         // exact validated local invocation context captured above must survive.
@@ -3369,19 +3251,19 @@ mod tests {
         dispatch_from(&tx, "nefor-tui", &response, &mut state)
             .await
             .unwrap();
-        let forwarded: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
+        let forwarded: Value = Value::Object(rx.recv().await.unwrap());
         assert_eq!(
-            forwarded["body"]["invocation"]["session_id"],
+            forwarded["invocation"]["session_id"],
             "session-before-switch"
         );
-        assert_eq!(forwarded["body"]["invocation"]["principal"], "lead");
-        assert_eq!(forwarded["body"]["allowlist"], json!(["mag"]));
-        assert_eq!(forwarded["body"]["caller_id"], "r-old/cap-1");
+        assert_eq!(forwarded["invocation"]["principal"], "lead");
+        assert_eq!(forwarded["allowlist"], json!(["mag"]));
+        assert_eq!(forwarded["caller_id"], "r-old/cap-1");
     }
 
     #[tokio::test]
     async fn invoke_with_auto_forwards_immediately() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let body = advertise_body(
             "basic-tools",
@@ -3405,8 +3287,8 @@ mod tests {
         invoke_as_default(&tx, &mut rx, &invoke, &mut state).await;
 
         let msg = rx.recv().await.unwrap();
-        let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-        let body = v.get("body").unwrap();
+        let v: Value = Value::Object(msg);
+        let body = v;
         assert_eq!(
             body.get("kind").and_then(Value::as_str),
             Some("basic-tools.tool.invoke")
@@ -3424,23 +3306,23 @@ mod tests {
     }
 
     async fn unknown_tool_error(state: &mut GateState, invoke: Value) -> String {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let invoke = invoke.as_object().unwrap().clone();
         handle_tool_invoke(&tx, &invoke, state).await.unwrap();
-        let result: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(result["body"]["kind"], "tool.result");
-        assert_eq!(result["body"]["id"], invoke["id"]);
+        let result: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(result["kind"], "tool.result");
+        assert_eq!(result["id"], invoke["id"]);
         assert!(
             rx.try_recv().is_err(),
             "an unusable tool is never forwarded"
         );
         assert!(state.awaiting_approval.is_empty());
         assert!(state.pending.is_empty());
-        result["body"]["error"].as_str().unwrap().to_owned()
+        result["error"].as_str().unwrap().to_owned()
     }
 
     async fn state_with_two_sources() -> GateState {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         for (source, tools) in [
             (
@@ -3553,7 +3435,7 @@ mod tests {
 
     #[tokio::test]
     async fn approval_forwards_pending_invocation() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let body = advertise_body(
             "basic-tools",
@@ -3588,8 +3470,8 @@ mod tests {
         dispatch_event(&tx, &response, &mut state).await.unwrap();
 
         let msg = rx.recv().await.unwrap();
-        let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-        let body = v.get("body").unwrap();
+        let v: Value = Value::Object(msg);
+        let body = v;
         assert_eq!(
             body.get("kind").and_then(Value::as_str),
             Some("basic-tools.tool.invoke")
@@ -3601,7 +3483,7 @@ mod tests {
 
     #[tokio::test]
     async fn approval_can_override_forwarded_args() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let body = advertise_body(
             "basic-tools",
@@ -3640,17 +3522,14 @@ mod tests {
         dispatch_event(&tx, &response, &mut state).await.unwrap();
 
         let msg = rx.recv().await.unwrap();
-        let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-        let args = v
-            .get("body")
-            .and_then(|b| b.get("args"))
-            .expect("forwarded args");
+        let v: Value = Value::Object(msg);
+        let args = v.get("args").expect("forwarded args");
         assert_eq!(args["new_string"], json!("B"));
     }
 
     #[tokio::test]
     async fn denial_emits_tool_result_error_with_outer_id() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let body = advertise_body(
             "basic-tools",
@@ -3684,8 +3563,8 @@ mod tests {
         dispatch_event(&tx, &response, &mut state).await.unwrap();
 
         let msg = rx.recv().await.unwrap();
-        let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-        let body = v.get("body").unwrap();
+        let v: Value = Value::Object(msg);
+        let body = v;
         assert_eq!(
             body.get("kind").and_then(Value::as_str),
             Some("tool.result")
@@ -3698,7 +3577,7 @@ mod tests {
     #[tokio::test]
     async fn denial_with_reason_surfaces_reason_in_tool_result_error() {
         // A permission response may include a denial reason. Preserve it verbatim.
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let advertise = advertise_body(
             "basic-tools",
@@ -3733,8 +3612,8 @@ mod tests {
         dispatch_event(&tx, &response, &mut state).await.unwrap();
 
         let msg = rx.recv().await.unwrap();
-        let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-        let body = v.get("body").unwrap();
+        let v: Value = Value::Object(msg);
+        let body = v;
         let err = body.get("error").and_then(Value::as_str).unwrap();
         assert!(
             err.contains("destination is outside the allowed workspace"),
@@ -3748,7 +3627,7 @@ mod tests {
 
     #[tokio::test]
     async fn tool_result_inner_id_is_rewritten_to_outer() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         state.pending.insert(
             "gate-1".into(),
@@ -3774,8 +3653,8 @@ mod tests {
         .clone();
         handle_tool_result(&tx, &body, &mut state).await.unwrap();
         let msg = rx.recv().await.unwrap();
-        let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-        let body = v.get("body").unwrap();
+        let v: Value = Value::Object(msg);
+        let body = v;
         assert_eq!(body.get("id").and_then(Value::as_str), Some("prov-42"));
         assert_eq!(
             body.get("error_code").and_then(Value::as_str),
@@ -3789,7 +3668,7 @@ mod tests {
 
     #[tokio::test]
     async fn auto_forward_round_trip_preserves_caller_and_result_correlation() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let advertise = advertise_body(
             "lead-workflow",
@@ -3818,12 +3697,12 @@ mod tests {
         .unwrap()
         .clone();
         invoke_as_default(&tx, &mut rx, &invoke, &mut state).await;
-        let forwarded: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(forwarded["body"]["id"], "gate-1");
-        assert_eq!(forwarded["body"]["caller_id"], "r7/cap-3");
-        assert_eq!(forwarded["body"]["from"], "lead.llm");
-        assert_eq!(forwarded["body"]["invocation"]["session_id"], "session-a");
-        assert_eq!(forwarded["body"]["invocation"]["principal"], "lead");
+        let forwarded: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(forwarded["id"], "gate-1");
+        assert_eq!(forwarded["caller_id"], "r7/cap-3");
+        assert_eq!(forwarded["from"], "lead.llm");
+        assert_eq!(forwarded["invocation"]["session_id"], "session-a");
+        assert_eq!(forwarded["invocation"]["principal"], "lead");
 
         let source_result = json!({
             "kind": "tool.result",
@@ -3837,16 +3716,16 @@ mod tests {
         handle_tool_result(&tx, &source_result, &mut state)
             .await
             .unwrap();
-        let returned: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(returned["body"]["id"], "r7/cap-3");
-        assert_eq!(returned["body"]["name"], "write_file");
-        assert_eq!(returned["body"]["output"]["run_id"], "mag-run-1");
-        assert_eq!(returned["body"]["completion_delivery"], "async");
+        let returned: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(returned["id"], "r7/cap-3");
+        assert_eq!(returned["name"], "write_file");
+        assert_eq!(returned["output"]["run_id"], "mag-run-1");
+        assert_eq!(returned["completion_delivery"], "async");
     }
 
     #[tokio::test]
     async fn concurrent_results_preserve_outer_correlation_in_reverse_order() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(16);
+        let (tx, mut rx) = mpsc::channel::<Line>(16);
         let mut state = make_state();
         let advertise = advertise_body(
             "basic-tools",
@@ -3869,10 +3748,10 @@ mod tests {
             .clone();
             invoke_as_default(&tx, &mut rx, &invoke, &mut state).await;
         }
-        let first: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        let second: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        let first_inner = first["body"]["id"].as_str().unwrap();
-        let second_inner = second["body"]["id"].as_str().unwrap();
+        let first: Value = Value::Object(rx.recv().await.unwrap());
+        let second: Value = Value::Object(rx.recv().await.unwrap());
+        let first_inner = first["id"].as_str().unwrap();
+        let second_inner = second["id"].as_str().unwrap();
 
         for (inner, output) in [(second_inner, "second"), (first_inner, "first")] {
             let result = json!({"kind": "tool.result", "id": inner, "output": output})
@@ -3881,17 +3760,17 @@ mod tests {
                 .clone();
             handle_tool_result(&tx, &result, &mut state).await.unwrap();
         }
-        let second_out: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        let first_out: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(second_out["body"]["id"], "r7/cap-2");
-        assert_eq!(second_out["body"]["output"], "second");
-        assert_eq!(first_out["body"]["id"], "r7/cap-1");
-        assert_eq!(first_out["body"]["output"], "first");
+        let second_out: Value = Value::Object(rx.recv().await.unwrap());
+        let first_out: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(second_out["id"], "r7/cap-2");
+        assert_eq!(second_out["output"], "second");
+        assert_eq!(first_out["id"], "r7/cap-1");
+        assert_eq!(first_out["output"], "first");
     }
 
     #[tokio::test]
     async fn forwarded_cancel_settles_once_and_drops_late_result() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let advertise = advertise_body(
             "basic-tools",
@@ -3913,8 +3792,8 @@ mod tests {
         .unwrap()
         .clone();
         invoke_as_default(&tx, &mut rx, &invoke, &mut state).await;
-        let forwarded: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        let inner_id = forwarded["body"]["id"].as_str().unwrap().to_owned();
+        let forwarded: Value = Value::Object(rx.recv().await.unwrap());
+        let inner_id = forwarded["id"].as_str().unwrap().to_owned();
 
         let cancel = json!({"kind": "tool-gate.tool.cancel", "id": "r16/cap-2"})
             .as_object()
@@ -3922,14 +3801,13 @@ mod tests {
             .clone();
         handle_tool_cancel(&tx, &cancel, &mut state).await.unwrap();
 
-        let source_cancel: Value =
-            serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(source_cancel["body"]["kind"], "basic-tools.tool.cancel");
-        assert_eq!(source_cancel["body"]["id"], inner_id);
-        let settlement: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(settlement["body"]["kind"], "tool.result");
-        assert_eq!(settlement["body"]["id"], "r16/cap-2");
-        assert_eq!(settlement["body"]["error"], "tool invocation canceled");
+        let source_cancel: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(source_cancel["kind"], "basic-tools.tool.cancel");
+        assert_eq!(source_cancel["id"], inner_id);
+        let settlement: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(settlement["kind"], "tool.result");
+        assert_eq!(settlement["id"], "r16/cap-2");
+        assert_eq!(settlement["error"], "tool invocation canceled");
         assert!(state.pending.is_empty());
         assert!(state.awaiting_approval.is_empty());
 
@@ -3948,7 +3826,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancel_before_permission_drops_stale_approval_and_settles_once() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let advertise = advertise_body(
             "basic-tools",
@@ -3969,8 +3847,8 @@ mod tests {
         .unwrap()
         .clone();
         invoke_as_default(&tx, &mut rx, &invoke, &mut state).await;
-        let permission: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(permission["body"]["kind"], "chat.tool.permission_request");
+        let permission: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(permission["kind"], "chat.tool.permission_request");
 
         let cancel = json!({"kind": "tool-gate.tool.cancel", "id": "r20/cap-1"})
             .as_object()
@@ -3978,14 +3856,14 @@ mod tests {
             .clone();
         handle_tool_cancel(&tx, &cancel, &mut state).await.unwrap();
         // The source prepared the call, so it is told to drop it.
-        let dropped: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(dropped["body"]["kind"], "basic-tools.tool.cancel");
-        let closed: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(closed["body"]["kind"], "chat.tool.permission_closed");
-        assert_eq!(closed["body"]["id"], "r20/cap-1");
-        let settlement: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(settlement["body"]["id"], "r20/cap-1");
-        assert_eq!(settlement["body"]["error"], "tool invocation canceled");
+        let dropped: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(dropped["kind"], "basic-tools.tool.cancel");
+        let closed: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(closed["kind"], "chat.tool.permission_closed");
+        assert_eq!(closed["id"], "r20/cap-1");
+        let settlement: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(settlement["id"], "r20/cap-1");
+        assert_eq!(settlement["error"], "tool invocation canceled");
         assert!(state.awaiting_approval.is_empty());
         assert!(state.pending.is_empty());
 
@@ -4012,7 +3890,7 @@ mod tests {
 
     #[tokio::test]
     async fn result_before_cancel_settles_once() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         state.pending.insert(
             "gate-1".into(),
@@ -4029,9 +3907,9 @@ mod tests {
             .unwrap()
             .clone();
         handle_tool_result(&tx, &result, &mut state).await.unwrap();
-        let settlement: Value = serde_json::from_str(&rx.recv().await.unwrap().to_line()).unwrap();
-        assert_eq!(settlement["body"]["id"], "r21/cap-1");
-        assert_eq!(settlement["body"]["output"], "done");
+        let settlement: Value = Value::Object(rx.recv().await.unwrap());
+        assert_eq!(settlement["id"], "r21/cap-1");
+        assert_eq!(settlement["output"], "done");
 
         let cancel = json!({"kind": "tool-gate.tool.cancel", "id": "r21/cap-1"})
             .as_object()
@@ -4049,7 +3927,7 @@ mod tests {
 
     #[tokio::test]
     async fn tool_cancel_for_unknown_outer_id_is_a_noop() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let cancel = json!({ "kind": "tool-gate.tool.cancel", "id": "nope" })
             .as_object()
@@ -4062,7 +3940,7 @@ mod tests {
 
     #[tokio::test]
     async fn tool_result_for_unknown_id_is_dropped() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let body = json!({
             "kind": "tool.result",
@@ -4079,7 +3957,7 @@ mod tests {
 
     #[tokio::test]
     async fn yolo_runs_a_default_callers_unsure_and_denied_calls() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         // Default `prompt` policy + a per-tool `deny` to prove yolo wins.
         let mut denied = Denied::default();
         denied.deny("shell.script");
@@ -4109,8 +3987,8 @@ mod tests {
             .clone();
             invoke_as_default(&tx, &mut rx, &invoke, &mut state).await;
             let msg = rx.recv().await.unwrap();
-            let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-            let body = v.get("body").unwrap();
+            let v: Value = Value::Object(msg);
+            let body = v;
             // Forwarded as `<source>.tool.invoke`, not a permission_request,
             // not a tool.result error.
             assert_eq!(
@@ -4124,7 +4002,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_mode_yolo_emits_mode_changed_and_flips_state() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let body = json!({
             "kind": "tool-gate.set_mode",
@@ -4136,8 +4014,8 @@ mod tests {
         handle_set_mode(&tx, &body, &mut state).await.unwrap();
         assert_eq!(state.mode, GateMode::Yolo);
         let msg = rx.recv().await.unwrap();
-        let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-        let body = v.get("body").unwrap();
+        let v: Value = Value::Object(msg);
+        let body = v;
         assert_eq!(
             body.get("kind").and_then(Value::as_str),
             Some("tool-gate.mode_changed")
@@ -4147,7 +4025,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_mode_normal_clears_yolo() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         state.mode = GateMode::Yolo;
         let body = json!({
@@ -4160,14 +4038,14 @@ mod tests {
         handle_set_mode(&tx, &body, &mut state).await.unwrap();
         assert_eq!(state.mode, GateMode::Safe);
         let msg = rx.recv().await.unwrap();
-        let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-        let body = v.get("body").unwrap();
+        let v: Value = Value::Object(msg);
+        let body = v;
         assert_eq!(body.get("mode").and_then(Value::as_str), Some("safe"));
     }
 
     #[tokio::test]
     async fn set_mode_auto_emits_mode_changed_and_refuses_an_unsure_call() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let body = json!({
             "kind": "tool-gate.set_mode",
@@ -4179,8 +4057,8 @@ mod tests {
         handle_set_mode(&tx, &body, &mut state).await.unwrap();
         assert_eq!(state.mode, GateMode::Auto);
         let msg = rx.recv().await.unwrap();
-        let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-        let body = v.get("body").unwrap();
+        let v: Value = Value::Object(msg);
+        let body = v;
         assert_eq!(body.get("mode").and_then(Value::as_str), Some("auto"));
 
         let advertise = advertise_body(
@@ -4219,7 +4097,7 @@ mod tests {
 
     #[tokio::test]
     async fn set_mode_unknown_value_is_dropped() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let body = json!({
             "kind": "tool-gate.set_mode",
@@ -4238,7 +4116,7 @@ mod tests {
     /// approval by tool name.
     #[tokio::test]
     async fn two_sequential_bash_invokes_with_different_args_both_prompt() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         // Default `prompt` policy with bash unlisted — falls through to default.
         let mut state = GateState::new(Denied::default());
         let advertise = advertise_body(
@@ -4261,8 +4139,8 @@ mod tests {
         .clone();
         invoke_as_default(&tx, &mut rx, &first, &mut state).await;
         let msg = rx.recv().await.unwrap();
-        let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-        let body = v.get("body").unwrap();
+        let v: Value = Value::Object(msg);
+        let body = v;
         assert_eq!(
             body.get("kind").and_then(Value::as_str),
             Some("chat.tool.permission_request"),
@@ -4294,8 +4172,8 @@ mod tests {
         .clone();
         invoke_as_default(&tx, &mut rx, &second, &mut state).await;
         let msg = rx.recv().await.unwrap();
-        let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-        let body = v.get("body").unwrap();
+        let v: Value = Value::Object(msg);
+        let body = v;
         assert_eq!(
             body.get("kind").and_then(Value::as_str),
             Some("chat.tool.permission_request"),
@@ -4308,7 +4186,7 @@ mod tests {
 
     #[tokio::test]
     async fn deny_policy_replies_immediately_without_prompt() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut denied = Denied::default();
         denied.deny("shell.script");
         let mut state = GateState::new(denied);
@@ -4332,8 +4210,8 @@ mod tests {
         .clone();
         invoke_as_default(&tx, &mut rx, &invoke, &mut state).await;
         let msg = rx.recv().await.unwrap();
-        let v: Value = serde_json::from_str(&msg.to_line()).unwrap();
-        let body = v.get("body").unwrap();
+        let v: Value = Value::Object(msg);
+        let body = v;
         assert_eq!(
             body.get("kind").and_then(Value::as_str),
             Some("tool.result")
@@ -4354,12 +4232,8 @@ mod tests {
     async fn gate_with_tool(
         mode: GateMode,
         deny_tool: bool,
-    ) -> (
-        GateState,
-        mpsc::Sender<PluginOutgoing>,
-        mpsc::Receiver<PluginOutgoing>,
-    ) {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(16);
+    ) -> (GateState, mpsc::Sender<Line>, mpsc::Receiver<Line>) {
+        let (tx, mut rx) = mpsc::channel::<Line>(16);
         let mut denied = Denied::default();
         if deny_tool {
             denied.deny("tool");
@@ -4389,7 +4263,7 @@ mod tests {
         invoke.as_object().unwrap().clone()
     }
 
-    fn next(rx: &mut mpsc::Receiver<PluginOutgoing>) -> Value {
+    fn next(rx: &mut mpsc::Receiver<Line>) -> Value {
         wire_body(rx.try_recv().expect("the gate emitted a message"))
     }
 
@@ -4397,8 +4271,8 @@ mod tests {
     /// the prepare request.
     async fn invoke_assessed(
         state: &mut GateState,
-        tx: &mpsc::Sender<PluginOutgoing>,
-        rx: &mut mpsc::Receiver<PluginOutgoing>,
+        tx: &mpsc::Sender<Line>,
+        rx: &mut mpsc::Receiver<Line>,
         policy: Option<&str>,
         answer: Value,
     ) -> Value {
@@ -4909,7 +4783,7 @@ mod tests {
 
     #[tokio::test]
     async fn per_policy_descriptions_reach_the_public_registry_unchanged() {
-        let (tx, mut rx) = mpsc::channel::<PluginOutgoing>(8);
+        let (tx, mut rx) = mpsc::channel::<Line>(8);
         let mut state = make_state();
         let advertise = advertise_body(
             TOOLS,

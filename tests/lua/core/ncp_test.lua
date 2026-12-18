@@ -766,74 +766,6 @@ local function test_spawn_accepts_the_four_valid_fields_without_error()
     "to_plugin must not leak to engine spawn")
 end
 
-
-
-local tools_mod = require("libs.compositors.tools")
-
-local function spawn_tool_gate_wrapper()
-  local spec = tools_mod.gate_spec("tool-gate", { "/bin/true" }, { instruction_cwd = "." })
-  -- Skip the engine-spawn round-trip — register the transforms
-  -- directly so we don't try to fork a real binary.
-  ncp._test_set_transforms("tool-gate", {
-    from_plugin = spec.from_plugin,
-    to_plugin   = spec.to_plugin,
-  })
-end
-
-local function find_deliver_to(target, kind)
-  for _, c in ipairs(_test.calls()) do
-    if c.target == target then
-      local d = json.decode(c.payload)
-      if d and d.body and d.body.kind == kind then
-        return d
-      end
-    end
-  end
-  return nil
-end
-
-local function test_tool_permission_response_approve_round_trips_to_gate()
-  reset()
-  _test.set_plugins({ "tool-gate", "nefor-tui" })
-  ready_each({ "tool-gate", "nefor-tui" })
-  spawn_tool_gate_wrapper()
-  _test.calls_clear()
-
-  drive_inbound("nefor-tui", make_event({
-    kind     = "tool.permission_response",
-    id       = "outer-id-7",
-    decision = "approve",
-  }))
-
-  local delivered = find_deliver_to("tool-gate", "tool.permission_response")
-  assert_true(delivered ~= nil,
-    "tool.permission_response must reach tool-gate's stdin")
-  assert_eq(delivered.body.decision, "approve",
-    "decision must round-trip as `approve` — bug 2 regression")
-  assert_eq(delivered.body.id, "outer-id-7",
-    "id must round-trip unchanged so tool-gate matches awaiting_approval")
-end
-
-local function test_tool_permission_response_deny_round_trips_to_gate()
-  reset()
-  _test.set_plugins({ "tool-gate", "nefor-tui" })
-  ready_each({ "tool-gate", "nefor-tui" })
-  spawn_tool_gate_wrapper()
-  _test.calls_clear()
-
-  drive_inbound("nefor-tui", make_event({
-    kind     = "tool.permission_response",
-    id       = "outer-id-9",
-    decision = "deny",
-  }))
-
-  local delivered = find_deliver_to("tool-gate", "tool.permission_response")
-  assert_true(delivered ~= nil,
-    "tool.permission_response (deny) must reach tool-gate's stdin")
-  assert_eq(delivered.body.decision, "deny",
-    "deny must round-trip as `deny`, not silently flipped to approve")
-end
-
 local function test_to_plugin_receives_full_batch_in_one_call()
   reset()
   _test.set_plugins({ "src", "peer" })
@@ -1369,8 +1301,6 @@ local tests = {
   { name = "spawn_accepts_readonly_capability_without_leaking_it", fn = test_spawn_accepts_readonly_capability_without_leaking_it },
   { name = "spawn_rejects_non_boolean_readonly_capability", fn = test_spawn_rejects_non_boolean_readonly_capability },
   { name = "spawn_accepts_the_four_valid_fields_without_error", fn = test_spawn_accepts_the_four_valid_fields_without_error },
-  { name = "tool_permission_response_approve_round_trips_to_gate", fn = test_tool_permission_response_approve_round_trips_to_gate },
-  { name = "tool_permission_response_deny_round_trips_to_gate", fn = test_tool_permission_response_deny_round_trips_to_gate },
   { name = "to_plugin_receives_full_batch_in_one_call", fn = test_to_plugin_receives_full_batch_in_one_call },
   { name = "dispatch_copy_preserves_empty_json_array_identity", fn = test_dispatch_copy_preserves_empty_json_array_identity },
   { name = "pure_wrappers_share_and_cache_while_mutating_wrapper_isolated", fn = test_pure_wrappers_share_and_cache_while_mutating_wrapper_isolated },

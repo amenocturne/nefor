@@ -60,12 +60,12 @@ pub(crate) fn require_prepared_binaries(
     binaries
 }
 
-/// MAG reads `{"from": <sender>, "body": <message>}` lines and writes each
-/// message body as its own line, after a first `{"ready":true}` line. The
-/// tool-gate and provider plugins these tests run next to it still speak
-/// NCP: every line is a `type`-tagged envelope, the first one is a `ready`
-/// system message the reader answers with `ready_ok`, and the lines they read
-/// carry `from` and `ts` stamps.
+/// MAG and the tool-gate read `{"from": <sender>, "body": <message>}` lines
+/// and write each message body as its own line, after a first
+/// `{"ready":true}` line. The provider plugins these tests run next to them
+/// still speak NCP: every line is a `type`-tagged envelope, the first one is a
+/// `ready` system message the reader answers with `ready_ok`, and the lines
+/// they read carry `from` and `ts` stamps.
 // Each test target uses a different subset of these.
 #[allow(dead_code)]
 pub(crate) mod wire {
@@ -74,12 +74,12 @@ pub(crate) mod wire {
     /// A fixed, well-formed stamp: the NCP peers check only its shape.
     const TS: &str = "2026-01-01T00:00:00.000Z";
 
-    /// One input line for MAG.
+    /// One input line for MAG or the tool-gate.
     pub(crate) fn mag_line(from: &str, body: Map<String, Value>) -> String {
         json!({"from": from, "body": body}).to_string()
     }
 
-    /// One NCP event line for a peer that still speaks NCP.
+    /// One NCP event line for a provider.
     pub(crate) fn ncp_event(from: &str, body: Map<String, Value>) -> String {
         json!({"type": "event", "from": from, "ts": TS, "body": body}).to_string()
     }

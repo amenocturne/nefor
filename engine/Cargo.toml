@@ -33,11 +33,6 @@ name = "routed_web_e2e"
 path = "tests/routed_web_e2e.rs"
 required-features = ["full-tests"]
 
-[[test]]
-name = "producer_admission_process_test"
-path = "tests/producer_admission_process_test.rs"
-required-features = ["full-tests"]
-
 [dev-dependencies]
 tempfile = "3"
 tiny_http = "0.12"

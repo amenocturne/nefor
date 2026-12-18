@@ -1,8 +1,6 @@
 -- lua/libs/compositors/tools.lua — engine-side actors for the tools domain.
 -- Wraps the approval gate and builds tool sources backed by actions.
 
-local json = nefor.json
-
 local action_protocol = require("nefor.action_protocol")
 local private_replies = require("libs.actions.private-replies")
 local graph_protocol = require("nefor.graph_protocol")
@@ -26,26 +24,31 @@ local settings = require("core.settings")
 local required_string = settings.required_string
 local M = {}
 
--- ## from_plugin (binary → bus)
+-- The gate speaks JSON lines. This actor reads the bus for it: each line to
+-- the gate is one bus message and its sender, `{ from, body }`. Each line from
+-- the gate is the body of one message, published here under the gate's name.
+-- The gate writes `{"ready":true}` first; the actor announces it as
+-- `<gate>.hello`.
 --
---   * On `<gate>.hello`: republish the hello.
+-- ## Lines from the gate
+--
 --   * On `tool.result`: when the output exceeds the inline budget,
 --     dump-to-file via the plugin lib's `maybe_dump_output` (full
---     payload to disk, summary in `body.output`), then republish the
+--     payload to disk, summary in `body.output`), then publish the
 --     (possibly rewritten) body.
---   * Otherwise: republish verbatim.
+--   * Otherwise: publish verbatim.
 --
--- ## to_plugin (bus → binary)
+-- ## Lines to the gate
 --
---   * Skip self-emissions.
+--   * Skip the gate's own messages and action transport.
 --   * On private `<gate>.tools.advertise`: record internal tool context
---     metadata before forwarding it to the binary.
+--     metadata before forwarding it to the gate.
 --   * On outbound `<gate>.tool.invoke`: derive normalized folders via
---     this wrapper's context registry and emit any not-yet-shown
+--     this actor's context registry and emit any not-yet-shown
 --     dedicated instruction notices before forwarding. Authoritative
 --     structured MAG provenance is mandatory; invalid scope logs a
 --     non-content warning and suppresses only the notice.
---   * Then forward the envelope verbatim to the binary's stdin.
+--   * Then forward the message to the gate.
 function M.gate_spec(gate_name, command, opts)
   opts = opts or {}
   local _, gate_err = required_string(gate_name, "tools.gate_spec gate name")
@@ -190,37 +193,42 @@ function M.gate_spec(gate_name, command, opts)
     publish_scope(body, body.operation, nil, done)
   end
 
-  -- Per-envelope inbound logic. Pulled into a local so the batched
-  -- from_plugin loop reads as a one-liner.
-  local function handle_inbound(env)
-    if env.type ~= "event" or type(env.body) ~= "table" then
-      translator.publish(env.body, nil)
-      return
-    end
-
+  local function publish_line(body)
     -- Dump-to-file swap for outputs past the inline budget. Returns
     -- the original body when below budget or on dump failure. The
-    -- (possibly rewritten) body is republished so consumers (the mag
+    -- (possibly rewritten) body is published so consumers (the mag
     -- bridge, agentic-loop's transcript tap) see it.
-    if translator.is_tool_result(env) then
-      translator.publish(gate_lib.maybe_dump_output(env.body, nil), nil)
+    if body.kind == translator.kinds.tool_result then
+      translator.publish(gate_lib.maybe_dump_output(body, nil), nil)
       return
     end
-
-    observe_tool_dispatch(env.body)
-
-    -- Default (hello included): republish verbatim.
-    translator.publish(env.body, nil)
+    observe_tool_dispatch(body)
+    translator.publish(body, nil)
   end
 
-  local function from_plugin(envs)
-    for _, env in ipairs(envs) do
-      handle_inbound(env)
-    end
-  end
+  -- What the gate reads. Other rows, such as a file source's private
+  -- execution rows, stay off its input.
+  local read_by_gate = {
+    [translator.kinds.tool_advertise] = true,
+    [translator.kinds.outbound_tool_invoke] = true,
+    [tool_protocol.addressed(gate_name, tool_protocol.cancel).kind] = true,
+    [tool_protocol.set_mode.kind] = true,
+    [tool_protocol.prepared.kind] = true,
+    [tool_protocol.stream.kind] = true,
+    [tool_protocol.result.kind] = true,
+    [require("nefor.approval_protocol").permission_decided.kind] = true,
+    ["tool.file_source_lost"] = true,
+  }
 
+  local plugin
   local function forward(env)
-    nefor.engine.deliver(gate_name, json.encode({ type = env.type, from = env.from, ts = env.ts, body = env.body }))
+    if not read_by_gate[env.body.kind] then return end
+    local delivered, fault = plugin.send { from = env.from, body = env.body }
+    if delivered then return end
+    -- Once the gate has stopped, its process observation reports the loss.
+    local kind = nefor.engine.error_kind(fault)
+    if kind == "writer_closed" or kind == "unavailable" then return end
+    error(fault, 0)
   end
 
   local function before_forward(env, done)
@@ -282,35 +290,48 @@ function M.gate_spec(gate_name, command, opts)
     flushing = false
   end
 
-  local function to_plugin(envs)
-    for _, env in ipairs(envs) do
-      if env.from ~= gate_name
-          and not (type(env.body) == "table" and action_protocol.is_transport(env.body.kind)) then
-        if git then
-          last = last + 1
-          queue[last] = env
-        else
-          before_forward(env, function() forward(env) end)
-        end
-      end
+  local function to_gate(env)
+    if git then
+      last = last + 1
+      queue[last] = env
+      flush()
+    else
+      before_forward(env, function()
+        local ok, err = pcall(forward, env)
+        if not ok then nefor.log.warn("tool-gate: delivery failed", { error = tostring(err) }) end
+      end)
     end
-    if git then flush() end
   end
 
-  return {
-    name = gate_name,
-    command = command,
-    from_plugin = from_plugin,
-    observe_action_scope = observe_action_scope,
-    resolve_instruction_scope = instructions.resolve_scope_deferred,
-    to_plugin = to_plugin,
-    to_plugin_readonly = true,
-    read_imported = true,
-    receive_msg = function(entry, before_attachment)
-      receive_memory(entry)
-      if git then git.receive_msg(entry, before_attachment) end
+  -- Every live row another actor publishes, including those before the gate
+  -- is ready: the process reads them in order once it starts reading.
+  local function receive(entry, before_attachment)
+    receive_memory(entry)
+    if git then git.receive_msg(entry, before_attachment) end
+    if entry.origin ~= "step" or entry.historical
+        or (entry.target ~= nil and entry.target ~= gate_name) then return end
+    local ev = event.decode(entry)
+    if not ev or ev.decoded.type ~= "event" or ev.decoded.from == gate_name
+        or not (read_by_gate[ev.kind] or ev.kind == graph_protocol.run_started.kind) then return end
+    to_gate { type = "event", from = ev.decoded.from, body = ev.body }
+  end
+
+  plugin = json_lines_plugin.new {
+    name = gate_name, command = command,
+    on_ready = function() translator.publish({ kind = translator.kinds.hello }, nil) end,
+    on_line = publish_line,
+    on_failed = function(id, message)
+      translator.publish(tool_protocol.result { id = id, error = "Tool gate line could not be handled: " .. message }, nil)
     end,
+    receive_msg = receive,
   }
+  plugin.read_imported = true
+  plugin.observe_action_scope = observe_action_scope
+  plugin.resolve_instruction_scope = instructions.resolve_scope_deferred
+  -- A message for the gate alone, not published on the bus. It waits behind
+  -- the rows held for instruction discovery.
+  plugin.deliver = function(from, body) to_gate { type = "event", from = from, body = body } end
+  return plugin
 end
 
 -- The plugin speaks JSON lines: Actions requests `{ id, operation, args }` go to

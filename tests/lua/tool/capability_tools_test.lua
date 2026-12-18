@@ -936,18 +936,39 @@ do
   end
   local gate = assert(tools.gate_spec("tool-gate", {}, { instruction_cwd = "/repo", instruction_actions = "actions" }))
   local function event(kind, id)
-    return { type = "event", from = "basic-tools", body = { kind = kind, id = id } }
+    return raw("basic-tools", { kind = kind, id = id })
   end
   local start = #delivered
-  gate.to_plugin({ event("tool-gate.tools.advertise", "raised"), event("fixture.event", "queued") })
-  gate.to_plugin({ event("fixture.event", "later") })
+  gate.receive_msg(event("tool-gate.tools.advertise", "raised"))
+  gate.receive_msg(event("tool.prepared", "queued"))
+  gate.receive_msg(event("basic-tools.file.execute", "private"))
+  gate.receive_msg(event("tool.prepared", "later"))
   eq(warned, 1, "failed pre-forward observation is logged")
-  eq(#delivered, start + 3, "failed, queued and later envelopes all forward once")
+  eq(#delivered, start + 3, "failed, queued and later rows the gate reads all forward once")
   for i, id in ipairs({ "raised", "queued", "later" }) do
     eq(delivered[start + i].target, "tool-gate")
+    eq(delivered[start + i].envelope.from, "basic-tools", "the gate learns each message's sender")
     eq(delivered[start + i].envelope.body.id, id, "queue order is preserved")
   end
   gate_lib.record_tool_contexts_from_advertise, nefor.log.warn = record, warn
+end
+
+-- The gate reads a permission answer from the bus, and its lines become bus
+-- messages under its name, after the hello its actor publishes for it.
+do
+  local gate = assert(tools.gate_spec("tool-gate", {}, { instruction_cwd = "/repo" }))
+  local start = #delivered
+  gate.receive_msg(raw("nefor-tui", { kind = "tool.permission_response", id = "outer-id-7", decision = "deny" }))
+  gate.receive_msg(raw("tool-gate", { kind = "tool.permission_response", id = "own", decision = "approve" }))
+  eq(#delivered, start + 1, "the gate does not read its own messages")
+  same(delivered[start + 1], { target = "tool-gate", envelope = { from = "nefor-tui",
+    body = { kind = "tool.permission_response", id = "outer-id-7", decision = "deny" } } })
+  local published = #sent
+  gate.from_plugin_lines({ '{"ready":true}', json.encode { kind = "tool-gate.mode_changed", mode = "safe" } })
+  eq(sent[published + 1].from, "tool-gate")
+  eq(sent[published + 1].body.kind, "tool-gate.hello", "the actor announces the ready gate")
+  eq(sent[published + 2].from, "tool-gate")
+  eq(sent[published + 2].body.kind, "tool-gate.mode_changed", "the gate's lines are published under its name")
 end
 
 -- A failed pre-dispatch observation still invokes and settles the action once.

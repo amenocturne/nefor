@@ -81,9 +81,25 @@ actor.spawn(provider.spawn_spec("chatgpt", {{
   static_token = "synthetic-test-token",
   conversations = conversations,
 }}))
-actor.spawn(actor.identity_spec("tool-gate", {{
-  "{gate_binary}",
-}}))
+-- tool-gate reads `{{ from, body }}` lines and writes message bodies; this
+-- actor carries the bus to it and publishes what it writes.
+local gate
+gate = require("libs.json-lines-plugin").new {{
+  name = "tool-gate", command = {{ "{gate_binary}" }},
+  on_ready = function()
+    require("core.envelope").emit_as("tool-gate", nil, {{ kind = "tool-gate.hello" }})
+  end,
+  on_line = function(body) require("core.envelope").emit_as("tool-gate", nil, body) end,
+  receive_msg = function(entry)
+    if entry.origin ~= "step" or entry.historical
+        or (entry.target ~= nil and entry.target ~= "tool-gate") then return end
+    local ev = require("core.event").decode(entry)
+    if ev and ev.decoded.type == "event" and ev.decoded.from ~= "tool-gate" then
+      gate.send {{ from = ev.decoded.from, body = ev.body }}
+    end
+  end,
+}}
+actor.spawn(gate)
 
 local OUTER_ID = "r1/capability-outer"
 local state = {{ advertised = false, connected = false, invoked = false, inner_id = nil }}

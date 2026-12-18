@@ -1,8 +1,8 @@
 -- Which NCP process receives each log row. Almost every row goes to every
 -- such process. The exceptions are deliveries that belong to one exchange
 -- between two known processes, and so name their peers:
---   - a file call's approval: MAG asks the gate, and the gate's verdict is
---     for MAG only, whose actor reads it from the log;
+--   - a file call's approval: MAG asks the gate and the gate's verdict is for
+--     MAG only; both actors read these rows from the log;
 --   - the conversation reader's private replies to the TUI's inspector;
 --   - a closed permission prompt, which only the TUI shows;
 --   - the file source's own execution rows, which only its Lua actor reads
@@ -27,9 +27,7 @@ function M.predicate(names)
     if body.kind == "chat.tool.permission_closed" then
       return origin == "step" and (env.from == gate or env.from == mag) and peer == screen
     end
-    if env.from == mag and body.kind == gate .. ".tool.invoke" and body.file_approval then
-      return origin == "step" and peer == gate
-    end
+    if env.from == mag and body.kind == gate .. ".tool.invoke" and body.file_approval then return false end
     if body.kind == source .. ".file.execute"
         or body.kind == source .. ".file.detach"
         or body.kind == source .. ".file.abandon" then

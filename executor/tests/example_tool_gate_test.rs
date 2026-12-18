@@ -300,14 +300,14 @@ fn tool_gate_wrapper_swaps_huge_tool_result_output_to_summary() {
     install_stub_nefor_with_send_recorder(&lua).expect("stub");
     set_package_path(&lua).expect("set package.path");
 
-    // Build the wrapper and drive its `from_plugin` callback directly
+    // Build the wrapper and hand it the gate's lines directly
     // with two envelopes: a large tool.result (must be swapped) and a
     // small tool.result (must pass through verbatim).
     lua.load(
         r#"
         local tools = require("libs.compositors.tools")
         local spec = tools.gate_spec("tool-gate", { "fake-binary" }, { instruction_cwd = ".", agentic_loop = require("libs.agentic-loop") })
-        _from_plugin = spec.from_plugin
+        _from_plugin = function(envs) gate_writes(spec, envs) end
 
         local big = string.rep("PAYLOAD-LINE\n", 5000)  -- ~65 KiB
         _big_size = #big
@@ -648,7 +648,7 @@ fn tool_gate_wrapper_emits_instruction_reminder_on_outbound_folder_touching_invo
         r#"
         local tools = require("libs.compositors.tools")
         local spec = tools.gate_spec("tool-gate", {{ "fake-binary" }}, {{ instruction_cwd = ".", agentic_loop = require("libs.agentic-loop") }})
-        spec.to_plugin({{
+        to_gate(spec, {{
             -- Private advertisement teaches the wrapper how to derive folders.
             {{ type = "event", from = "basic-tools",
               body = {{ kind = "tool-gate.tools.advertise", source = "basic-tools",
@@ -686,7 +686,7 @@ fn tool_gate_wrapper_emits_instruction_reminder_on_outbound_folder_touching_invo
         p = touched_str,
     ))
     .exec()
-    .expect("drive to_plugin");
+    .expect("drive the gate actor");
 
     // engine.send recorded any new AGENTS.md envelope emissions.
     let send_trace: Table = lua.globals().get("_send_trace").expect("send_trace");
@@ -782,7 +782,7 @@ fn gate_wrappers_isolate_instruction_context_and_history_in_one_vm() {
           local spec = assert(tools.gate_spec(name, { "fake-binary" }, {
             instruction_cwd = project, publish_action_scope = true,
           }))
-          spec.to_plugin({{ type = "event", from = "mag", body = {
+          to_gate(spec, {{ type = "event", from = "mag", body = {
             kind = "mag.run_started", run_id = "lead-run", run_name = "lead",
             session_id = "session-1", scope = "r1", principal = "lead",
           } }})
@@ -790,14 +790,14 @@ fn gate_wrappers_isolate_instruction_context_and_history_in_one_vm() {
         end
         local a, b = gate("gate-a"), gate("gate-b")
         local function advertise(spec, arg)
-          spec.to_plugin({{ type = "event", from = "basic-tools", body = {
+          to_gate(spec, {{ type = "event", from = "basic-tools", body = {
             kind = spec.name .. ".tools.advertise", source = "basic-tools",
             tools = {{ name = "read_file", context = { folders = {{ from = "file_path", arg = arg }} } }},
           } }})
         end
         local function source_dispatch(spec, args, expected_root)
           trace = {}
-          spec.from_plugin({{ type = "event", body = {
+          gate_writes(spec, {{ type = "event", body = {
             kind = "basic-tools.tool.invoke", name = "read_file", args = args,
             invocation = { conversation_id = "conversation-1" },
           } }})
@@ -811,7 +811,7 @@ fn gate_wrappers_isolate_instruction_context_and_history_in_one_vm() {
         end
         local function invoke(spec, id, args, expected_status)
           trace = {}
-          spec.to_plugin({{ type = "event", from = "mag", body = {
+          to_gate(spec, {{ type = "event", from = "mag", body = {
             kind = spec.name .. ".tool.invoke", name = "read_file", args = args,
             id = id, from = "lead.run-tool",
             invocation = { session_id = "session-1", run_id = "lead-run", run_scope = "r1",
@@ -956,6 +956,26 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     nefor.set("engine", engine_tbl)?;
 
     lua.globals().set("nefor", nefor)?;
+    // The gate actor reads the bus for its process and publishes the
+    // process's lines: `to_gate` hands it bus rows, `gate_writes` lines from
+    // the process.
+    lua.load(
+        r#"
+        function to_gate(spec, envs)
+          for _, env in ipairs(envs) do
+            spec.receive_msg({ origin = "step", payload = nefor.json.encode({
+              type = "event", from = env.from, ts = "2026-05-04T00:00:00.000Z", body = env.body,
+            }) })
+          end
+        end
+        function gate_writes(spec, envs)
+          local lines = {}
+          for i, env in ipairs(envs) do lines[i] = nefor.json.encode(env.body) end
+          spec.from_plugin_lines(lines)
+        end
+        "#,
+    )
+    .exec()?;
     Ok(())
 }
 
@@ -978,8 +998,8 @@ fn install_stub_nefor_with_send_recorder(lua: &Lua) -> mlua::Result<()> {
 
 /// Same as `install_stub_nefor_with_send_recorder` but ALSO stubs
 /// `nefor.engine.deliver` (recorded into `_deliver_trace`). The
-/// AGENTS.md hook lives on the wrapper's `to_plugin` path which calls
-/// `engine.deliver` to forward envelopes to the binary; we need a
+/// AGENTS.md hook lives on the path to the gate process, which calls
+/// `engine.deliver` to forward each message to it; we need a
 /// stub for that surface or the wrapper errors trying to call nil.
 fn install_stub_nefor_with_send_and_deliver_recorders(lua: &Lua) -> mlua::Result<()> {
     install_stub_nefor_with_send_recorder(lua)?;
@@ -1039,7 +1059,7 @@ fn tool_gate_keeps_dumps_when_mag_reuses_a_result_id_after_restart() {
             local spec = require("libs.compositors.tools").gate_spec("tool-gate", { "fake" },
                 { instruction_cwd = ".", agentic_loop = require("libs.agentic-loop") })
             return function(byte)
-              spec.from_plugin({ { type = "event", from = "tool-gate", body = {
+              gate_writes(spec, { { type = "event", from = "tool-gate", body = {
                 kind = "tool.result", id = "same-synthetic-mag-id", name = "read_file",
                 output = byte:rep(40 * 1024),
               } } })

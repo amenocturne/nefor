@@ -21,7 +21,27 @@ actor.spawn(require("libs.compositors.provider").spawn_spec("gpt",
   { BIN .. "/mock-plugin", "--script", DIR .. "/provider.lua", "--lua-root", ROOT .. "/lua" },
   { selected_provider = function() return "gpt" end, translator = require("openai-provider").translator,
     tool_gate = "tool-gate", conversations = service:reader() }))
-actor.spawn(actor.identity_spec("tool-gate", { BIN .. "/tool-gate", "--file-tool-source", "basic-tools" }))
+-- tool-gate reads `{ from, body }` lines and writes message bodies; this
+-- actor carries the bus to it and publishes what it writes.
+local function gate_actor(command)
+  local event, envelope = require("core.event"), require("core.envelope")
+  local gate
+  gate = require("libs.json-lines-plugin").new {
+    name = "tool-gate", command = command,
+    on_ready = function() envelope.emit_as("tool-gate", nil, { kind = "tool-gate.hello" }) end,
+    on_line = function(body) envelope.emit_as("tool-gate", nil, body) end,
+    receive_msg = function(entry)
+      if entry.origin ~= "step" or entry.historical
+          or (entry.target ~= nil and entry.target ~= "tool-gate") then return end
+      local ev = event.decode(entry)
+      if ev and ev.decoded.type == "event" and ev.decoded.from ~= "tool-gate" then
+        gate.send { from = ev.decoded.from, body = ev.body }
+      end
+    end,
+  }
+  return gate
+end
+actor.spawn(gate_actor({ BIN .. "/tool-gate", "--file-tool-source", "basic-tools" }))
 
 local function emit(body)
   require("core.envelope").emit_as("test-driver", nil, body)

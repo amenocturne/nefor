@@ -1,11 +1,18 @@
 # tool-gate
 
-NCP plugin: per-tool permission gate. Transparent proxy between
+Per-tool permission gate. Transparent proxy between
 providers and tool sources (the Lua `libs.tool` sources wrapping
 basic-tools and git-worktree, lead-workflow, read-only-tools, provider web
 tools). The gate only decides whether an invocation may execute; argument
 validation belongs to each tool's source, which checks the arguments it
 actually receives, including arguments an approval replaced.
+
+The gate is a plain JSON-lines program. It writes `{"ready":true}` first,
+then reads one bus message per line as `{"from": <sender>, "body": <message>}`
+and writes each message it sends as one body per line. Its owning actor
+(`libs.compositors.tools.gate_spec`) reads the bus for it, publishes what it
+writes under the gate's name, and announces it as `tool-gate.hello` once it is
+ready.
 
 Tool sources advertise privately to the gate via
 `tool-gate.tools.advertise`. The gate aggregates and re-emits a single

@@ -14,8 +14,7 @@ return function(opts)
     end
     if peer == opts.file_source then
       -- Queue the notice behind the gate's inputs held for instruction discovery.
-      opts.gate.to_plugin { { type = "event", from = "nefor-agent", ts = nefor.engine.now(),
-        body = { kind = "tool.file_source_lost", dependency = peer } } }
+      opts.gate.deliver("nefor-agent", { kind = "tool.file_source_lost", dependency = peer })
     end
     local instructions = opts.instructions()
     if instructions then instructions.on_process_observation(observation) end

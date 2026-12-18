@@ -1,7 +1,7 @@
 //! Canonical MAG → conversation-manager → tool-gate regression.
 //!
-//! This routes a real MAG process over its JSON lines, a real tool-gate
-//! process over NCP, and a real basic-tools process over its JSON lines. The
+//! This routes real MAG, tool-gate and basic-tools processes over their JSON
+//! lines. The
 //! harness plays the provider behind conversation-manager's generic relay: the
 //! first response calls the shipped `read_file` tool and the second returns the
 //! structured final answer after observing the real file contents. It also
@@ -226,26 +226,18 @@ async fn write_line(stdin: &mut ChildStdin, line: &str) {
     stdin.flush().await.expect("flush");
 }
 
-/// MAG's first line is `{"ready":true}`; nothing is sent back.
-async fn expect_ready(reader: &mut BufReader<ChildStdout>) {
-    assert_eq!(json_line(reader, "MAG ready").await, json!({"ready": true}));
+/// MAG's and the tool-gate's first line is `{"ready":true}`; nothing is sent
+/// back.
+async fn expect_ready(reader: &mut BufReader<ChildStdout>, program: &str) {
+    assert_eq!(
+        json_line(reader, &format!("{program} ready")).await,
+        json!({"ready": true})
+    );
 }
 
-/// The tool-gate still speaks NCP: answer its `ready` with `ready_ok`.
-async fn ncp_handshake(reader: &mut BufReader<ChildStdout>, stdin: &mut ChildStdin) {
-    let ready = json_line(reader, "tool-gate ready").await;
-    assert!(support::wire::is_ncp_ready(&ready.to_string()), "{ready}");
-    write_line(stdin, &support::wire::ncp_ready_ok()).await;
-}
-
-/// Send one message to MAG.
+/// Send one message to MAG or the tool-gate.
 async fn send(stdin: &mut ChildStdin, from: &str, body: Map<String, Value>) {
     write_line(stdin, &support::wire::mag_line(from, body)).await;
-}
-
-/// Send one NCP event to the tool-gate.
-async fn send_gate(stdin: &mut ChildStdin, from: &str, body: Map<String, Value>) {
-    write_line(stdin, &support::wire::ncp_event(from, body)).await;
 }
 
 fn object(value: Value) -> Map<String, Value> {
@@ -309,12 +301,12 @@ async fn chatgpt_projects_stale_allowlist_and_returns_tool_result_through_gate()
     let mut mag = spawn_mag(temp.path()).await;
     let mut mag_in = mag.stdin.take().expect("MAG stdin");
     let mut mag_out = BufReader::new(mag.stdout.take().expect("MAG stdout"));
-    expect_ready(&mut mag_out).await;
+    expect_ready(&mut mag_out, "MAG").await;
 
     let mut gate = spawn_tool_gate().await;
     let mut gate_in = gate.stdin.take().expect("gate stdin");
     let mut gate_out = BufReader::new(gate.stdout.take().expect("gate stdout"));
-    ncp_handshake(&mut gate_out, &mut gate_in).await;
+    expect_ready(&mut gate_out, "tool-gate").await;
 
     let mut basic_tools = spawn_basic_tools().await;
     let mut basic_tools_in = basic_tools.stdin.take().expect("basic-tools stdin");
@@ -337,12 +329,12 @@ async fn chatgpt_projects_stale_allowlist_and_returns_tool_result_through_gate()
         .iter()
         .find(|spec| spec["name"] == "read_file")
         .unwrap();
-    send_gate(&mut gate_in, "basic-tools", object(advertisement.clone())).await;
+    send(&mut gate_in, "basic-tools", object(advertisement.clone())).await;
     let register = next_kind(&mut gate_out, "tool.register").await;
     send(&mut mag_in, "tool-gate", register.clone()).await;
 
     // A disallowed call is rejected by the real gate before policy or source dispatch.
-    send_gate(
+    send(
         &mut gate_in,
         "mag",
         object(json!({
@@ -518,7 +510,7 @@ nefor.artifact.compile(topology)
                 .and_then(Value::as_str)
                 .expect("tool-gate.tool.invoke.id must be a string")
                 .to_owned();
-            send_gate(&mut gate_in, "mag", invoke).await;
+            send(&mut gate_in, "mag", invoke).await;
 
             // The gate asks the source what the call means before deciding.
             // The source says it is unsure, so the Default caller's user is
@@ -526,7 +518,7 @@ nefor.artifact.compile(topology)
             let prepare = next_kind(&mut gate_out, "basic-tools.tool.prepare").await;
             assert_eq!(prepare["name"], "read_file");
             assert_eq!(prepare["approval_policy"], "Default");
-            send_gate(
+            send(
                 &mut gate_in,
                 "basic-tools",
                 object(json!({
@@ -542,7 +534,7 @@ nefor.artifact.compile(topology)
                 permission["allowlist"],
                 json!(["read_file", "unavailable_fixture_tool"])
             );
-            send_gate(
+            send(
                 &mut gate_in,
                 "tool-validator",
                 object(json!({
@@ -610,7 +602,7 @@ nefor.artifact.compile(topology)
                 "id": capability_result["id"],
                 "output": capability_result["output"],
             }));
-            send_gate(&mut gate_in, "basic-tools", source_result).await;
+            send(&mut gate_in, "basic-tools", source_result).await;
             let gated_result = next_kind(&mut gate_out, "tool.result").await;
             assert_eq!(gated_result["name"], "read_file");
             assert_eq!(gated_result["output"], FIXTURE_CONTENT);
@@ -633,7 +625,7 @@ async fn provider_executed_lifecycle_records_facts_without_activating_run_tool()
     let mut mag = spawn_mag(temp.path()).await;
     let mut mag_in = mag.stdin.take().expect("MAG stdin");
     let mut mag_out = BufReader::new(mag.stdout.take().expect("MAG stdout"));
-    expect_ready(&mut mag_out).await;
+    expect_ready(&mut mag_out, "MAG").await;
 
     let source = r#"
 import core.types.{}

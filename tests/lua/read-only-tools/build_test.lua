@@ -313,7 +313,7 @@ do
   nefor.engine.send = function(payload)
     local body = nefor.json.decode(payload).body
     if body.kind == notice_kind then
-      assert(#forwarded == 2, "the reminder must precede invocation delivery")
+      assert(#forwarded == 1, "the reminder must precede invocation delivery")
       seen_notice = true
     end
     capture(payload)
@@ -321,24 +321,27 @@ do
   local gate_translator = require("tool-gate").translator(gate.name)
   local run_started = require("nefor.graph_protocol").run_started.kind
   local capability_id = "test-scope/read"
-  gate.to_plugin({
-    { type = "event", from = "reader", body = { kind = gate_translator.kinds.tool_advertise, tools = {
+  for _, row in ipairs({
+    { from = "reader", body = { kind = gate_translator.kinds.tool_advertise, tools = {
       { name = "read_file", context = { folders = { { from = "file_path" } } } },
     } } },
-    { type = "event", from = "mag", body = { kind = run_started, session_id = "test-session", run_id = "test-run",
+    { from = "mag", body = { kind = run_started, session_id = "test-session", run_id = "test-run",
       scope = "test-scope", principal = "lead" } },
-    { type = "event", from = "mag", body = { kind = gate_translator.kinds.outbound_tool_invoke, name = "read_file",
+    { from = "mag", body = { kind = gate_translator.kinds.outbound_tool_invoke, name = "read_file",
       from = "test-actor", id = capability_id, args = { path = root .. "/nested/ordinary.txt" },
       invocation = { session_id = "test-session", run_id = "test-run", run_scope = "test-scope",
         actor_id = "test-actor", capability_id = capability_id, principal = "lead" } } },
-    { type = "event", from = "reader", body = { kind = "later" } },
-  })
-  assert(#forwarded == 2 and not seen_notice)
+    { from = "reader", body = { kind = "tool-gate.set_mode", mode = "safe" } },
+  }) do
+    gate.receive_msg({ origin = "step", payload = nefor.json.encode {
+      type = "event", from = row.from, ts = 0, body = row.body } }, false)
+  end
+  assert(#forwarded == 1 and not seen_notice)
   actions.receive_msg(request, false)
   assert(native.args.directory == root .. "/nested")
   reply(native.id, { ok = true, root = root })
   gate.receive_msg(result, false)
-  assert(seen_notice and forwarded[3] == gate_translator.kinds.outbound_tool_invoke and forwarded[4] == "later")
+  assert(seen_notice and forwarded[2] == gate_translator.kinds.outbound_tool_invoke and forwarded[3] == "tool-gate.set_mode")
   nefor.engine.send, nefor.engine.deliver = capture, deliver
 
   start("lost-peer", "nested")

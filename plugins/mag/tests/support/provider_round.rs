@@ -6,55 +6,32 @@ use tokio::process::ChildStdout;
 const STEER: &str = "Quote the file verbatim.";
 const CONTENT: &str = "blue heron";
 
-// MAG speaks JSON lines; the tool-gate still speaks NCP (see `support::wire`).
+// MAG and the tool-gate read `{ from, body }` lines and write message bodies.
 struct Peer {
     child: Child,
     reader: BufReader<ChildStdout>,
-    ncp: bool,
 }
 
 impl Peer {
     async fn connect(mut child: Child) -> Self {
         let mut reader = BufReader::new(child.stdout.take().unwrap());
         expect_ready(&mut reader).await;
-        Self {
-            child,
-            reader,
-            ncp: false,
-        }
+        Self { child, reader }
     }
 
-    async fn spawn_ncp(binary: &Path, args: &[&str]) -> Self {
-        let mut child = tokio::process::Command::new(binary)
+    async fn spawn(binary: &Path, args: &[&str]) -> Self {
+        let child = tokio::process::Command::new(binary)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let mut reader = BufReader::new(child.stdout.take().unwrap());
-        assert!(support::wire::is_ncp_ready(
-            &read_line(&mut reader, "ready").await
-        ));
-        write_line(
-            child.stdin.as_mut().unwrap(),
-            &support::wire::ncp_ready_ok(),
-        )
-        .await;
-        Self {
-            child,
-            reader,
-            ncp: true,
-        }
+        Self::connect(child).await
     }
 
     async fn send(&mut self, from: &str, body: Value) {
-        let body = body.as_object().unwrap().clone();
-        let line = if self.ncp {
-            support::wire::ncp_event(from, body)
-        } else {
-            support::wire::mag_line(from, body)
-        };
+        let line = support::wire::mag_line(from, body.as_object().unwrap().clone());
         write_line(self.child.stdin.as_mut().unwrap(), &line).await;
     }
 
@@ -297,12 +274,13 @@ async fn controls_during_request_then_approved_tool_feedback() {
     let file = temp.path().join("bird.txt");
     std::fs::write(&file, CONTENT).unwrap();
     let bins = support::require_prepared_binaries("acceptance", &[GATE, "basic-tools"]);
-    let mut gate = Peer::spawn_ncp(&bins[GATE], &[]).await;
+    let mut gate = Peer::spawn(&bins[GATE], &[]).await;
     let mut tools = Lines::spawn(&bins["basic-tools"], &["--read-file-max-bytes", "32768"]).await;
     let mut mag = Peer::connect(spawn_mag(temp.path()).await).await;
     let pump = config();
+    // The gate's actor announces the ready gate.
     let advertisement = one(
-        &pump(gate.next("tool-gate.hello").await),
+        &pump(json!({ "kind": "tool-gate.hello" })),
         "tool-gate.tools.advertise",
     );
     gate.send("basic-tools", advertisement).await;

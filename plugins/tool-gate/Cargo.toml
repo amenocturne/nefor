@@ -5,15 +5,14 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "NCP v0.1 plugin: tool-call permission gate. Sits between providers and tool-providing plugins; per-tool policy (auto/prompt/deny) with chat-rendered approval prompts."
+description = "Tool-call permission gate, speaking JSON lines. Sits between providers and tool-providing plugins; per-tool policy (auto/prompt/deny) with chat-rendered approval prompts."
 
 [[bin]]
 name = "tool-gate"
 path = "src/main.rs"
 
 [dependencies]
-nefor-protocol = { path = "../../crates/nefor-protocol" }
-nefor-plugin-sdk = { path = "../../crates/nefor-plugin-sdk" }
+thiserror = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

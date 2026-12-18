@@ -31,9 +31,7 @@ instructions_lib.new = function(...)
 end
 local gate = assert(require('libs.compositors.tools').gate_spec(gate_name, {
   '/bin/sh', '-c', [=[
-    printf '%s\n' '{"type":"system","body":{"kind":"ready","protocol_version":"0.1"}}'
-    IFS= read -r line || exit 1
-    printf '%s\n' '{"type":"event","body":{"kind":"fixture.gate_ready"}}'
+    printf '%s\n' '{"ready":true}' '{"kind":"fixture.gate_ready"}'
     while IFS= read -r line; do :; done
   ]=],
 }, { instruction_cwd = root }))
@@ -114,7 +112,6 @@ local function advance()
 end
 
 function dispatch(log)
-  ncp.dispatch(log, function(_, peer) return peer == gate_name end)
   inspect(log)
 end
 invoke_from_plugin_batch = ncp.invoke_from_plugin_batch
