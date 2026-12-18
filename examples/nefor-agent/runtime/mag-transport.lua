@@ -75,7 +75,8 @@ return function(command, opts)
         or (entry.target ~= nil and entry.target ~= name) then return end
     local ev = event.decode(entry)
     if not ev or ev.decoded.type ~= "event" or ev.decoded.from == name then return end
-    local env = { type = "event", from = ev.decoded.from, ts = ev.decoded.ts, body = ev.body }
+    -- A row without a sender comes from the engine.
+    local env = { type = "event", from = ev.decoded.from or "engine", ts = ev.decoded.ts, body = ev.body }
     if env.body.kind == private.marker then
       if not replay.original_broadcast_step(entry) then return end
       env.private_tool_marker_payload = entry.payload
