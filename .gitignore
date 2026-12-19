@@ -18,3 +18,4 @@ Cargo.lock.bak
 # nix build result
 result
 .worktrees/
+__pycache__/
