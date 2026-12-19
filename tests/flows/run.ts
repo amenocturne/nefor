@@ -376,6 +376,27 @@ function prewarm(env: FlowEnv) {
   return { cache, hash, sealed };
 }
 
+// Any Cargo run on the same target directory, such as a `--features full-tests`
+// test build in another lane, re-links the debug binaries in place. The lead
+// cache key includes mag-plugin's bytes, so a seeded cache would miss after
+// such a re-link. Every scenario runs from one copy taken at the start.
+function snapshotBinaries(built: string, suite: string) {
+  const source = join(built, "debug");
+  const target = join(suite, "target");
+  mkdirSync(join(target, "debug"), { recursive: true });
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    const path = join(source, entry.name);
+    if (!entry.isFile()) continue;
+    try {
+      accessSync(path, constants.X_OK);
+    } catch {
+      continue;
+    }
+    copyFileSync(path, join(target, "debug", entry.name), constants.COPYFILE_FICLONE);
+  }
+  return target;
+}
+
 function main() {
   const available = readdirSync(flows, { withFileTypes: true })
     .filter(entry => entry.isDirectory() && flowName.test(entry.name)).map(entry => entry.name).sort();
@@ -396,14 +417,16 @@ function main() {
   const driver = selected.some(flow => flow.tui) ? Bun.which("tui-driver") : undefined;
   if (driver === null) throw new Error("tui-driver is required for the selected TUI scenarios");
 
-  const target = resolve(repo, process.env.CARGO_TARGET_DIR || "target");
-  const bin = executable(join(target, "debug/nefor"), "run cargo build --workspace --locked first");
+  const built = resolve(repo, process.env.CARGO_TARGET_DIR || "target");
+  executable(join(built, "debug/nefor"), "run cargo build --workspace --locked first");
   const classifier = process.env.NEFOR_TEST_DA_BINARY;
   if (!classifier) throw new Error("set NEFOR_TEST_DA_BINARY to a prepared local da executable");
   const da = executable(resolve(repo, classifier), "set NEFOR_TEST_DA_BINARY to a prepared local da executable");
   const files = trackedExampleFiles();
   mkdirSync(join(repo, "tmp"), { recursive: true });
   const suite = mkdtempSync(join(repo, "tmp/check-flows."));
+  const target = snapshotBinaries(built, suite);
+  const bin = executable(join(target, "debug/nefor"), "the binary snapshot has no nefor");
   const settings = { git: localLoaderGit(repo), target, bin, da };
   const plan = selected.flatMap(flow => frontends.filter(frontend => flow[frontend]).map(frontend => ({
     flow, frontend, key: `${flow.id}/${frontend}`,

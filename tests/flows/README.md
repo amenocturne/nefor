@@ -34,9 +34,11 @@ When a pack invocation selects any of them, one stock `F-plain-turn` mock CLI
 turn builds the lead from an empty cache with throwaway writable roots. Each
 selected frontend starts with its own read-only copy of that cache, not the
 setup turn's data or journal. No provider, gate, or tool results are copied.
-Keep the prepared binaries, checkout runtime, classifier target, and config
-paths unchanged for the whole run: identical contents at a different project
-path are not an equivalent cache key.
+The runner copies the debug binaries once at the start and runs every scenario
+from that copy, so a Cargo build that re-links them mid-run cannot change the
+cache key's compiler identity. Keep the checkout runtime, classifier target,
+and config paths unchanged for the whole run: identical contents at a different
+project path are not an equivalent cache key.
 
 In each completed opening, the runner pairs the original stock lead Build and
 its `mag.loaded` reply by request ID between matching session start and end
