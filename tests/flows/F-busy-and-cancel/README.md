@@ -24,6 +24,11 @@ running at their gates when it sends Esc; approval behavior is covered by
   leaves the lead running; two Esc presses can stop it and a later turn works.
 
 The scenario waits for the visible lead turn or queued row before acting.
+Before a prompt whose turn later steps act on, it waits for the sidebar's
+lead row to read `○ idle lead`; after submitting it, for `● <elapsed> lead`.
+The answer footer alone is not enough: the agentic loop finishes the previous
+turn only after a round trip to the conversation manager, and a prompt that
+arrives before that is queued and joined with the next follow-up.
 The mock holds each scripted response until the driver explicitly releases it
 by changing the PTY width (181–184); these resizes are fixture signals, not
 product assertions. Cancellation cases never get a release. The mock's
