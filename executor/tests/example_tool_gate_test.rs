@@ -627,6 +627,38 @@ fn ordinary_read_file_marks_instruction_file_as_read() {
 }
 
 #[test]
+fn gate_reports_invalid_advertised_display_and_forwards_valid_variant() {
+    let lua = Lua::new();
+    install_stub_nefor_with_send_and_deliver_recorders(&lua).expect("stub");
+    set_package_path(&lua).expect("set package.path");
+    lua.load(
+        r#"
+        local tools = require("libs.compositors.tools")
+        local gate = assert(tools.gate_spec("tool-gate", { "fake" }, { instruction_cwd = "." }))
+        local generic = require("nefor.tool_display").generic
+        local function advertise(key)
+          local display = generic("Echo")
+          display.variant = { select = { source = "args", path = "text" }, cases = { [key] = generic("Special") } }
+          to_gate(gate, {{ from = "custom", body = {
+            kind = "tool-gate.tools.advertise", source = "custom", tools = {{ name = "echo", display = display }},
+          } }})
+        end
+        advertise("")
+        assert(#_deliver_trace == 0 and #_send_trace == 1)
+        local result = nefor.json.decode(_send_trace[1])
+        assert(result.from == "tool-gate" and result.body.kind == "tool.result")
+        assert(result.body.error:find("display.variant case name must be non-empty", 1, true))
+        advertise("special")
+        assert(#_deliver_trace == 1 and #_send_trace == 1)
+        local forwarded = nefor.json.decode(_deliver_trace[1]).body.tools[1]
+        assert(forwarded.display.variant.cases.special.compact.label == "Special")
+        "#,
+    )
+    .exec()
+    .expect("advertise tools");
+}
+
+#[test]
 fn tool_gate_wrapper_emits_instruction_reminder_on_outbound_folder_touching_invoke() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // The wrapper records private context metadata from tools.advertise,
@@ -654,6 +686,7 @@ fn tool_gate_wrapper_emits_instruction_reminder_on_outbound_folder_touching_invo
               body = {{ kind = "tool-gate.tools.advertise", source = "basic-tools",
                        tools = {{
                          {{ name = "read_file", description = "", parameters = {{}},
+                            display = require("nefor.tool_display").generic("Read"),
                             context = {{ folders = {{ {{ from = "file_path", arg = "path" }} }} }} }},
                        }} }} }},
             {{ type = "event", from = "mag",
@@ -792,7 +825,8 @@ fn gate_wrappers_isolate_instruction_context_and_history_in_one_vm() {
         local function advertise(spec, arg)
           to_gate(spec, {{ type = "event", from = "basic-tools", body = {
             kind = spec.name .. ".tools.advertise", source = "basic-tools",
-            tools = {{ name = "read_file", context = { folders = {{ from = "file_path", arg = arg }} } }},
+            tools = {{ name = "read_file", display = require("nefor.tool_display").generic("Read"),
+              context = { folders = {{ from = "file_path", arg = arg }} } }},
           } }})
         end
         local function source_dispatch(spec, args, expected_root)

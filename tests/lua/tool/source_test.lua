@@ -76,6 +76,9 @@ local function define_fails(overrides, fragment)
 end
 
 -- Definition-time checks.
+local invalid_display = display("echo")
+invalid_display.variant = { select = { source = "args", path = "text" }, cases = { [""] = display("empty") } }
+define_fails({ display = invalid_display }, "display.variant case name must be non-empty")
 define_fails({ permission = REMOVE }, "`echo`: permission must declare one of ReadOnly, Default")
 define_fails({ permission = "missing" }, "`echo`: permission must declare one of ReadOnly, Default")
 define_fails({ name = "" }, "name must be a non-empty string")

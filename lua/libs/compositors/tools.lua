@@ -4,6 +4,7 @@
 local action_protocol = require("nefor.action_protocol")
 local private_replies = require("libs.actions.private-replies")
 local graph_protocol = require("nefor.graph_protocol")
+local tool_display = require("nefor.tool_display")
 local tool_protocol = require("nefor.tool_protocol")
 local session_protocol = require("nefor.session_protocol")
 local envelope     = require("core.envelope")
@@ -40,8 +41,8 @@ local M = {}
 -- ## Lines to the gate
 --
 --   * Skip the gate's own messages and action transport.
---   * On private `<gate>.tools.advertise`: record internal tool context
---     metadata before forwarding it to the gate.
+--   * On private `<gate>.tools.advertise`: validate displays before
+--     recording context metadata and forwarding the advertisement.
 --   * On outbound `<gate>.tool.invoke`: derive normalized folders via
 --     this actor's context registry and emit any not-yet-shown
 --     dedicated instruction notices before forwarding. Authoritative
@@ -290,6 +291,20 @@ function M.gate_spec(gate_name, command, opts)
   end
 
   local function to_gate(env)
+    local body = env.body
+    if body.kind == translator.kinds.tool_advertise and type(body.tools) == "table" then
+      for _, advertised in ipairs(body.tools) do
+        if type(advertised) == "table" then
+          local ok, err = tool_display.validate(advertised.display)
+          if not ok then
+            return publish_line(tool_protocol.result {
+              id = body.id, source = body.source, name = advertised.name,
+              error = "Invalid display for " .. tostring(advertised.name) .. ": " .. err,
+            })
+          end
+        end
+      end
+    end
     if git then
       last = last + 1
       queue[last] = env
