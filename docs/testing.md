@@ -15,10 +15,10 @@ The default and full Rust lanes use one prepared-artifact boundary:
    They run before signing because stable rustdoc cannot persist its executable
    artifacts for later direct execution.
 4. The harness proves the producer inventory against metadata, writes a
-   read-only manifest, and signs and strictly verifies every manifest executable
-   on macOS. Signing is a portable no-op on other platforms.
+   read-only manifest, and strictly verifies every manifest executable on macOS,
+   signing one whose signature is not valid. This is a no-op on other platforms.
 5. The harness executes the exact manifest test paths from their package working
-   directories. Default runs up to two binaries concurrently under one lane
+   directories. Default runs several binaries concurrently under one lane
    deadline. Full runs them serially in manifest order. Each binary has its own
    watchdog, which streams and captures output, enforces the remaining lane
    deadline, and terminates process descendants. Full-lane serialized-package

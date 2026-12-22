@@ -896,6 +896,11 @@ pub fn sign_and_verify(paths: &[PathBuf]) -> io::Result<()> {
                 format!("Cargo-reported executable is missing: {}", path.display()),
             ));
         }
+        // Signing rewrites the file, and macOS checks a changed executable again on its
+        // next start. The linker has already signed what Cargo built.
+        if verify_paths(std::slice::from_ref(path)).is_ok() {
+            continue;
+        }
         run_codesign(
             [
                 OsStr::new("--force"),
@@ -1053,6 +1058,10 @@ pub fn execute_prepared_manifest(
     Ok(summary)
 }
 
+// Most of these binaries run for a moment, and macOS takes longer than that to
+// check a new executable on its first start.
+const DEFAULT_LANE_BINARIES: usize = 4;
+
 fn run_prepared_tests(
     manifest: &PreparedTestManifest,
     started: Instant,
@@ -1103,13 +1112,17 @@ fn run_prepared_tests(
     let execution = match manifest.lane {
         TestLane::Full => worker(),
         TestLane::Default => std::thread::scope(|scope| {
-            let thread = std::thread::Builder::new().spawn_scoped(scope, worker)?;
-            let result = worker();
-            result.and(
-                thread
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-            )
+            let mut threads = Vec::new();
+            for _ in 1..DEFAULT_LANE_BINARIES {
+                threads.push(std::thread::Builder::new().spawn_scoped(scope, worker)?);
+            }
+            threads.into_iter().fold(worker(), |result, thread| {
+                result.and(
+                    thread
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                )
+            })
         }),
     };
     execution?;
