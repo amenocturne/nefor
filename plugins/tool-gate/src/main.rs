@@ -2118,6 +2118,7 @@ mod tests {
             engine.deliver = function(peer, payload)
               assert(peer == "basic-tools")
               engine.send(json.encode { type = "event", from = "native", body = json.decode(payload) })
+              return true
             end
             local actions = require("libs.actions.actor").new {
               name = "actions", on_loss = function() error("unexpected capability loss") end,
