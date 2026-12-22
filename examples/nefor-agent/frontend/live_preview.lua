@@ -1,10 +1,12 @@
 -- What the inspector shows of an agent while it works: its requests to the
 -- provider, the answer as it streams, its tool calls and their output.
 --
--- These messages come from several senders and name a request, not an actor. This
--- file remembers which running actor made each request, passes on what belongs
--- to one, and copies only the fields that are drawn: a request also carries the
--- whole context and the provider's options.
+-- These messages come from several senders and name a request, not an actor: the
+-- graph host (`mag`) asks for tools, and the config's own model node
+-- (runtime/mag-stock-turn.lua) asks the provider. This file remembers which
+-- running actor made each request, passes on what belongs to one, and copies only
+-- the fields that are drawn: a request also carries the whole context and the
+-- provider's options.
 local run_bindings = require("libs.mag-run-bindings")
 local graph = require("nefor.graph_protocol")
 local provider = require("nefor.provider_protocol")
@@ -67,7 +69,7 @@ function M.new(providers, gate)
       local inv = b.invocation
       local id = b.id
       if is_provider then id = b.request_id end
-      if from ~= "mag" or not text(id) or owners[id] or type(inv) ~= "table"
+      if not text(id) or owners[id] or type(inv) ~= "table"
           or inv.capability_id ~= id or not bindings.validate(inv, session_id) then return end
       run = runs[inv.run_id]
       if not run or not run.actors or not run.actors[inv.actor_id] then return end
