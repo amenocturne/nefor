@@ -10,7 +10,6 @@
       "mag-preview",
       "mag-apply",
       "mag-status",
-      "mag-await",
       "mag-terminate"
     ]
   },
@@ -26,7 +25,6 @@
       "mag-preview",
       "mag-apply",
       "mag-status",
-      "mag-await",
       "mag-terminate"
     ]
   },

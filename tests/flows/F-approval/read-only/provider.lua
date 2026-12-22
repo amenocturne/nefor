@@ -5,7 +5,7 @@ import nefor.{TextAnswer, Toolset, ToolApprovalPolicy, compile_graph}
 compile_graph(agents.agent<Unit, TextAnswer>("read-only-reviewer", agents.AgentConfig {
   system: "ReadOnly fixture task: %s",
   workflow_start: agents.start_workflows,
-  toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["mag-apply", "mag-await"]},
+  toolset: Toolset {policy: ToolApprovalPolicy.ReadOnly, tools: ["mag-apply"]},
 }))
 ]=]
 local probe = [=[
@@ -37,20 +37,22 @@ local function respond(request)
       task = message.content:match('ReadOnly fixture task: ([%a%-]+)') or task
     end
   end
+  local output = last.role == 'user' and type(last.content) == 'string'
+    and last.content:match('^%[mag_run%(run_name=[%a%-]+,.*\n%-%-%- output %-%-%-\n(.*)')
+  local result = output and decode(output:match('^(.-)\n\n%-%-%- workflow %-%-%-') or output)
   if task then
-    if last.role == 'user' then
+    if last.role == 'user' and not output then
+      if type(last.content) == 'string' and last.content:match('^%[mag_run%(') then
+        return mock.error('Missing ReadOnly probe result: ' .. last.content)
+      end
       local marker = 'readonly-' .. task .. '.txt'
       return mock.tool_call('mag-apply', {file = 'probe.mag', content = probe:format(command(task, marker))})
     end
-    if last.role == 'tool' and (last.name == 'mag-apply' or last.name == 'mag-await') then
-      local receipt = decode(last.content)
-      -- A run that outlasts the tool's synchronous window answers with an
-      -- acknowledgment and delivers its result later; wait for it so a slow
-      -- machine takes the same path as a fast one.
-      if last.name == 'mag-apply' and receipt and receipt.status == 'executing' then
-        return mock.tool_call('mag-await', {run_id = receipt.run_id})
-      end
-      local value = receipt and receipt.status == 'completed' and receipt.result and receipt.result.value
+    if output or (last.role == 'tool' and last.name == 'mag-apply') then
+      local receipt = not output and decode(last.content)
+      if receipt and receipt.status == 'executing' then return mock.text('Probe running') end
+      if receipt and receipt.status == 'completed' then result = receipt.result end
+      local value = result and result.value
       if value and value.termination.constructor == 'ProcessExited' and value.termination.value.code == 0 then
         return mock.text('ReadOnly ran ' .. value.stdout:gsub('%s+$', ''))
       end
@@ -68,19 +70,14 @@ local function respond(request)
     if row then
       return mock.tool_call('mag-apply', {file = row .. '.mag', content = worker:format(row)})
     end
-    local output = last.content:match('^%[mag_run%(run_name=[%a%-]+,.*\n%-%-%- output %-%-%-\n(.*)')
-    if output then
-      output = output:match('^(.-)\n\n%-%-%- workflow %-%-%-') or output
-      local result = decode(output)
-      if result and result.value and result.value.constructor == 'Ok' then
-        return mock.text(result.value.value)
-      end
+    if result and result.value and result.value.constructor == 'Ok' then
+      return mock.text(result.value.value)
     end
   elseif last.role == 'tool' and last.name == 'mag-apply' then
     local receipt = decode(last.content)
     if receipt and receipt.status == 'executing' then return mock.text('Waiting for ReadOnly worker') end
-    local result = receipt and receipt.status == 'completed' and receipt.result and receipt.result.value
-    if result and result.constructor == 'Ok' then return mock.text(result.value) end
+    local worker_result = receipt and receipt.status == 'completed' and receipt.result and receipt.result.value
+    if worker_result and worker_result.constructor == 'Ok' then return mock.text(worker_result.value) end
   end
   return mock.error('Unexpected ReadOnly fixture exchange: ' .. nefor.json.encode(last):sub(1, 1000))
 end

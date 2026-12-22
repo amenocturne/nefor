@@ -1,6 +1,6 @@
 # Workflows and tools
 
-The lead can write MAG sources in its workflow workspace, preview what they would run, apply them, inspect their status, and stop runs. A fast run can return directly to `mag-apply`; a slower one delivers its result later. Worker tools also include `mag-await`.
+The lead can write MAG sources in its workflow workspace, preview what they would run, apply them, inspect their status, and stop runs. A fast run can return directly to `mag-apply`; a slower one delivers its result later. Workers use the same MAG tools. A worker that answers while a run it started is still going waits: that answer isn't its result. The run's result starts its next turn, and the answer it gives once all of them have ended is its result.
 
 ## MAG authoring settings
 

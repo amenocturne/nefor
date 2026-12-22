@@ -36,14 +36,3 @@ flow_session() {
     jq -ers 'map(select(.type == "ready")) | select(length == 1)
       | .[0].session_id | strings | select(length > 0)' "$1"
 }
-
-# Let the lead call mag-await. A workflow that outlasts mag-apply's
-# synchronous window (3 seconds) answers with an acknowledgment and delivers
-# its result later; a mock provider that needs the result waits for it with
-# mag-await, so a slow machine takes the same path as a fast one.
-flow_lead_may_await() {
-    local manifest="$NEFOR_CONFIG_DIR/mag/lib/nefor/toolsets.json"
-    jq 'if (.lead.tools | index("mag-await")) then . else .lead.tools += ["mag-await"] end' \
-        "$manifest" > "$manifest.fixture"
-    mv "$manifest.fixture" "$manifest"
-}

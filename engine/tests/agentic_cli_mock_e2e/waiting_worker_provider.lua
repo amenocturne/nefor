@@ -6,16 +6,16 @@ let resolve: fn(ResolvedModel) -> AuthoredModel = |m| => AuthoredModel.ResolvedM
 let worker = agent<ResolvedModel, String, TextAnswer>("worker", resolve, WorkerConfig<ResolvedModel> {
   workflow_start: WorkflowStart.Tool("mag-apply"),
   agent: AgentConfig<ResolvedModel> {
-    model: model, system: "DETACHED_CHILD_WORKER", toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["mag-apply"]},
+    model: model, system: "WAITING_CHILD_WORKER", toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["mag-apply"]},
   },
 })
-compile_graph(source("task", "Dispatch a child and finish") >>> worker)
+compile_graph(source("task", "Dispatch a child") >>> worker)
 ]=]
 local marker = assert(os.getenv("HOME")) .. "/release-child"
 local child = ([=[
 import nefor.{ShellScriptParams, Timeout, compile_graph, script}
-compile_graph(script("detached-child", ShellScriptParams {
-  script: "while [ ! -f '%s' ]; do sleep 0.05; done; printf detached-private-result",
+compile_graph(script("child", ShellScriptParams {
+  script: "while [ ! -f '%s' ]; do sleep 0.05; done; printf child-private-result",
   cwd: ".", timeout: Timeout.Seconds(18),
 }))
 ]=]):format(marker)
@@ -23,23 +23,27 @@ compile_graph(script("detached-child", ShellScriptParams {
 mock.serve {respond = function(request)
   local message = request.messages[#request.messages]
   local text = type(message.content) == "string" and message.content or nefor.json.encode(message.content)
-  if text:find("detached-private-result", 1, true) then
-    return mock.error("Detached result reached an unrelated provider turn")
-  end
-  if request.system:find("DETACHED_CHILD_WORKER", 1, true) then
-    if message.role ~= "tool" then
-      return mock.tool_call("mag-apply", {file = "child.mag", content = child})
+  if request.system:find("WAITING_CHILD_WORKER", 1, true) then
+    if message.role == "tool" then
+      assert(message.name == "mag-apply", text)
+      if message.error or text:find("[tool error]", 1, true) == 1 then
+        return mock.error("Child mag-apply failed: " .. (message.error or text))
+      end
+      local started, err = nefor.json.decode(text)
+      assert(started and started.status == "executing", err or text)
+      return mock.text("Provisional answer.")
     end
-    if not text:find("executing", 1, true) then return mock.error("Expected child async ack") end
-    return mock.text("Detached worker finished.")
+    if text:find("[mag_run(", 1, true) then
+      assert(message.role == "user" and text:find("child-private-result", 1, true))
+      return mock.text("Worker finished.")
+    end
+    return mock.tool_call("mag-apply", {file = "child.mag", content = child})
   end
+  assert(not text:find("child-private-result", 1, true))
+  assert(not text:find("Provisional answer.", 1, true))
+  if text:find("Worker finished.", 1, true) then return mock.text("Lead received final answer.") end
   if message.role == "tool" then return mock.text("Lead dispatched worker.") end
-  if text:find("Detached worker finished.", 1, true) then
-    -- Only the lead's continuation on the terminal worker result can release the child.
-    assert(io.open(marker, "w")):close()
-    return mock.text("Lead continuation survived.")
-  end
-  if text:find("DETACHED_WORKER_PROBE", 1, true) then
+  if text:find("WAITING_WORKER_PROBE", 1, true) then
     return mock.tool_call("mag-apply", {file = "outer.mag", content = outer})
   end
   return mock.error("Unexpected lead continuation")

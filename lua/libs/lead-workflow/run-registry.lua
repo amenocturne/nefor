@@ -1,4 +1,4 @@
--- Pure ownership and waiter registry for detached lead MAG runs.
+-- Pure ownership registry for detached lead MAG runs.
 -- Bus emission, rendering, and kernel control remain in lead-workflow/init.lua.
 
 local M = {}
@@ -21,7 +21,7 @@ local valid_handle = terminal_mag.valid_handle
 local function typed_error(code, message, run_id, status)
   return {
     error_code = code,
-    error = "mag-await[" .. code .. "]: " .. message,
+    error = "MAG run[" .. code .. "]: " .. message,
     run_id = run_id,
     status = status,
   }
@@ -48,7 +48,7 @@ local function canonical_outcome(body, run)
     output.status = "completed"
     return { output = output }
   end
-  local code = status == "killed" and "await_run_killed" or "await_run_failed"
+  local code = status == "killed" and "run_killed" or "run_failed"
   local fallback = status == "killed" and "run was killed" or "run failed"
   local outcome = typed_error(code, tostring(body.error or fallback), run.run_id, status)
   outcome.run_name = run.run_name
@@ -70,7 +70,6 @@ function M.new(opts)
     terminal_order = {},
     tombstones = {},
     tombstone_order = {},
-    waiter_runs = {},
     dispatcher_runs = {},
     run_dispatchers = {},
   }, M)
@@ -150,7 +149,6 @@ function M:register(spec)
     owner_delivery_from = {},
     nodes_order = spec.nodes_order or {},
     nodes = spec.nodes or {},
-    waiters = {},
     canonical = nil,
     relay_delivered = false,
   }
@@ -216,13 +214,13 @@ end
 
 function M:lookup(run_id, session_id)
   if not valid_handle(run_id) then
-    return nil, typed_error("await_run_malformed",
+    return nil, typed_error("run_malformed",
       "run_id must be a non-empty opaque MAG run handle", run_id)
   end
   local run = self.runs[run_id]
   if run then
     if run.session_id ~= session_id then
-      return nil, typed_error("await_run_wrong_session",
+      return nil, typed_error("run_wrong_session",
         "the run belongs to a different session", run_id)
     end
     return run, nil
@@ -230,27 +228,18 @@ function M:lookup(run_id, session_id)
   local tombstone = self.tombstones[run_id]
   if tombstone then
     if tombstone.session_id ~= session_id then
-      return nil, typed_error("await_run_wrong_session",
+      return nil, typed_error("run_wrong_session",
         "the run belongs to a different session", run_id)
     end
-    return nil, typed_error("await_run_expired",
+    return nil, typed_error("run_expired",
       "the retained terminal outcome has expired; dispatch a new run", run_id, "expired")
   end
-  return nil, typed_error("await_run_unknown",
+  return nil, typed_error("run_unknown",
     "no lead-dispatched run is known for this handle", run_id)
 end
 
-function M:detach_waiter(firing_id)
-  local run_id = self.waiter_runs[firing_id]
-  if not run_id then return false end
-  self.waiter_runs[firing_id] = nil
-  local run = self.runs[run_id]
-  if run then run.waiters[firing_id] = nil end
-  return true
-end
-
 -- A queued execute rejection is a registry-owned admission outcome, not an
--- executor terminal. Retain it for await/status without fabricating a result.
+-- executor terminal. Retain it for status without fabricating a result.
 function M:reject(run_id, message)
   local run = self.active_runs[run_id]
   if not run or run.phase ~= "queued" then return nil, false end
@@ -258,20 +247,15 @@ function M:reject(run_id, message)
   run.status = "rejected"
   run.terminal_status = "rejected"
   run.updated_at = self.now()
-  run.canonical = typed_error("await_run_rejected", message, run_id, "rejected")
+  run.canonical = typed_error("run_rejected", message, run_id, "rejected")
   run.canonical.run_name = run.run_name
   run.canonical.invocation_label = run.invocation_label
   run.error = message
-  local waiters = {}
-  for firing_id in pairs(run.waiters) do waiters[#waiters + 1] = firing_id end
-  table.sort(waiters)
-  for _, firing_id in ipairs(waiters) do self.waiter_runs[firing_id] = nil end
-  run.waiters = {}
   self.active_runs[run_id] = nil
   self.completed_runs[#self.completed_runs + 1] = run
   self.terminal_order[#self.terminal_order + 1] = run_id
   self:enforce_terminal_limit(run.session_id)
-  return { run = run, waiters = waiters, outcome = run.canonical }, true
+  return { run = run, outcome = run.canonical }, true
 end
 
 function M:settle(run_id, body)
@@ -289,16 +273,11 @@ function M:settle(run_id, body)
   run.result = nil
   run.error = nil
   run.duration_ms = body.duration_ms
-  local waiters = {}
-  for firing_id in pairs(run.waiters) do waiters[#waiters + 1] = firing_id end
-  table.sort(waiters)
-  for _, firing_id in ipairs(waiters) do self.waiter_runs[firing_id] = nil end
-  run.waiters = {}
   self.active_runs[run_id] = nil
   self.completed_runs[#self.completed_runs + 1] = run
   self.terminal_order[#self.terminal_order + 1] = run_id
   self:enforce_terminal_limit(run.session_id)
-  return { run = run, waiters = waiters, outcome = run.canonical }, true
+  return { run = run, outcome = run.canonical }, true
 end
 
 function M:claim_delivery(run_id)
@@ -315,10 +294,10 @@ function M:lose_authority(reason)
   local run_ids = {}
   for run_id in pairs(self.active_runs) do run_ids[#run_ids + 1] = run_id end
   table.sort(run_ids)
-  local lost, waiter_settlements = {}, {}
+  local lost = {}
   for _, run_id in ipairs(run_ids) do
     local run = self.active_runs[run_id]
-    local outcome = typed_error("await_run_authority_lost",
+    local outcome = typed_error("run_authority_lost",
       tostring(reason or "MAG execution authority was lost"), run_id, "unknown")
     outcome.run_name = run.run_name
     outcome.invocation_label = run.invocation_label
@@ -329,24 +308,13 @@ function M:lose_authority(reason)
     run.canonical = outcome
     run.canonical_body = nil
     run.error = tostring(reason or "MAG execution authority was lost")
-    local waiters = {}
-    for firing_id in pairs(run.waiters) do waiters[#waiters + 1] = firing_id end
-    table.sort(waiters)
-    for _, firing_id in ipairs(waiters) do
-      self.waiter_runs[firing_id] = nil
-      waiter_settlements[#waiter_settlements + 1] = {
-        firing_id = firing_id,
-        outcome = outcome,
-      }
-    end
-    run.waiters = {}
     self.active_runs[run_id] = nil
     self.completed_runs[#self.completed_runs + 1] = run
     self.terminal_order[#self.terminal_order + 1] = run_id
     lost[#lost + 1] = run
     self:enforce_terminal_limit(run.session_id)
   end
-  return { runs = lost, waiter_settlements = waiter_settlements }
+  return { runs = lost }
 end
 
 function M:end_session(session_id)
@@ -355,27 +323,15 @@ function M:end_session(session_id)
     if run.session_id == session_id then run_ids[#run_ids + 1] = run_id end
   end
   table.sort(run_ids)
-  local active, waiter_settlements = {}, {}
+  local active = {}
   for _, run_id in ipairs(run_ids) do
     local run = self.runs[run_id]
     if run.phase ~= "terminal" then
       active[#active + 1] = run_id
-      local outcome = typed_error("await_run_session_ended",
-        "the owning session ended before the run reached a terminal result", run_id)
-      local waiters = {}
-      for firing_id in pairs(run.waiters) do waiters[#waiters + 1] = firing_id end
-      table.sort(waiters)
-      for _, firing_id in ipairs(waiters) do
-        self.waiter_runs[firing_id] = nil
-        waiter_settlements[#waiter_settlements + 1] = {
-          firing_id = firing_id,
-          outcome = outcome,
-        }
-      end
     end
     self:expire(run)
   end
-  return { active_run_ids = active, waiter_settlements = waiter_settlements }
+  return { active_run_ids = active }
 end
 
 function M:reset()
@@ -385,13 +341,11 @@ function M:reset()
   self.terminal_order = {}
   self.tombstones = {}
   self.tombstone_order = {}
-  self.waiter_runs = {}
   self.dispatcher_runs = {}
   self.run_dispatchers = {}
 end
 
 M.valid_handle = valid_handle
-M.typed_error = typed_error
 M.authority_error = authority_error
 
 return M

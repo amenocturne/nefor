@@ -32,9 +32,13 @@ local function save(name, value)
 end
 
 local function respond(request)
+  local late
   local prompt, results, earlier_answer = nil, {}, false
   for _, message in ipairs(request.messages) do
-    if message.role == 'user' then prompt, results = message.content, {} end
+    if message.role == 'user' then
+      if message.content:find('[mag_run(', 1, true) then late = message.content
+      else prompt, results, late = message.content, {}, nil end
+    end
     if message.role == 'assistant' and message.content == 'terminal witness queried' then earlier_answer = true end
     if message.role == 'tool' then results[#results + 1] = message end
   end
@@ -59,13 +63,9 @@ local function respond(request)
     assert(results[1].name == 'mag-apply')
     local applied = nefor.json.decode(results[1].content)
     if applied.status == 'executing' then
-      -- A run that outlasts the tool's synchronous window acknowledges instead of
-      -- answering; wait for its result so a slow machine takes the same path as
-      -- a fast one. The awaited result replaces the acknowledgment.
-      if #results == 1 then return mock.tool_call('mag-await', {run_id = applied.run_id}) end
-      assert(results[2].name == 'mag-await')
-      applied = nefor.json.decode(results[2].content)
-      table.remove(results, 1)
+      if not late then return mock.text('terminal witness submitted') end
+      assert(late:find('run_id=' .. applied.run_id .. ') result]', 1, true))
+      applied.result = nefor.json.decode(assert(late:match('%-%-%- output %-%-%-\n([^\n]+)')))
     end
     save('apply', applied)
     run_id = assert(applied.run_id)
@@ -83,23 +83,17 @@ local function respond(request)
   assert(results[2].name == 'mag-status')
   save('listing', nefor.json.decode(results[2].content))
   if prefix == 'reopened' then
-    if #results == 2 then return mock.tool_call('mag-await', {run_id = run_id}) end
-    assert(results[3].name == 'mag-await')
-    save('await', results[3].content)
-    if #results == 3 then return mock.tool_call('mag-terminate', {run_id = run_id}) end
-    assert(results[4].name == 'mag-terminate')
-    save('terminate', nefor.json.decode(results[4].content))
-    if #results == 4 then
+    if #results == 2 then return mock.tool_call('mag-terminate', {run_id = run_id}) end
+    assert(results[3].name == 'mag-terminate')
+    save('terminate', nefor.json.decode(results[3].content))
+    if #results == 3 then
       return mock.tool_calls {{id = 'reopened-sibling', name = 'mag-status', arguments = {run_id = sibling}}}
     end
-    assert(results[5].name == 'mag-status')
-    save('unfinished-status', nefor.json.decode(results[5].content))
-    if #results == 5 then return mock.tool_call('mag-await', {run_id = sibling}) end
-    assert(results[6].name == 'mag-await')
-    save('unfinished-await', results[6].content)
-    if #results == 6 then return mock.tool_call('mag-terminate', {run_id = sibling}) end
-    assert(#results == 7 and results[7].name == 'mag-terminate')
-    save('unfinished-terminate', nefor.json.decode(results[7].content))
+    assert(results[4].name == 'mag-status')
+    save('unfinished-status', nefor.json.decode(results[4].content))
+    if #results == 4 then return mock.tool_call('mag-terminate', {run_id = sibling}) end
+    assert(#results == 5 and results[5].name == 'mag-terminate')
+    save('unfinished-terminate', nefor.json.decode(results[5].content))
   end
   return mock.text('terminal witness queried')
 end

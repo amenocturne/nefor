@@ -333,7 +333,7 @@ fn a_deferred_workflow_reply_comes_back_as_an_admission() {
     assert_eq!(acknowledged.admissions, Vec::new());
 
     let reply = run.bus_deferred_reply(&object(json!({"id": "r1/cap-1",
-        "disposition": "deliver", "value": {"answer": 42}})));
+        "value": {"answer": 42}})));
     assert!(reply.claimed);
     assert_eq!(reply.answers, Vec::new());
     assert_eq!(
@@ -346,7 +346,7 @@ fn a_deferred_workflow_reply_comes_back_as_an_admission() {
     );
     assert_eq!(bus(&emits), Vec::new(), "the run reports the receipt");
     assert!(
-        !run.bus_deferred_reply(&object(json!({"id": "r1/cap-1", "disposition": "deliver"})))
+        !run.bus_deferred_reply(&object(json!({"id": "r1/cap-1"})))
             .claimed
     );
 }
@@ -360,7 +360,7 @@ fn a_deferred_reply_that_overtakes_its_acknowledgement_waits_for_it() {
     invoke(&emits, &mut run, "rt", &["start_workflow"]);
 
     let early = run.bus_deferred_reply(&object(json!({"id": "r1/cap-1",
-        "disposition": "deliver", "value": "done"})));
+        "value": "done"})));
     assert!(early.claimed);
     assert_eq!(early.admissions, Vec::new());
 

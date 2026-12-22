@@ -1,5 +1,15 @@
 # Workflow results
 
+A worker is done when it answers without tool calls and no workflow it started
+is still running. Otherwise the answer is not its result: it does nothing until
+a workflow ends, and that result starts its next turn. A quick workflow returns
+its result in `mag-apply` alone; a longer one returns a receipt, then its
+result once, also when it failed or was stopped. The lead never ends.
+
+`waiting-worker` (F-workflows-08) shows that on screen: the worker answers while
+its workflow is held, its run stays in the sidebar, and only the answer it gives
+after the workflow's result reaches the lead.
+
 The inline `pwd` and directory-listing cases run in both frontends. The listing
 uses the public `edge_into` to route the real `ls` result from the named
 `listing` output to the named `report` input as `Right`. The mock only formats
@@ -21,9 +31,9 @@ The TUI also keeps the session open to check three lifecycle cases:
   the notification path, not a fixed observation sleep.
 - **F-workflows-09:** A worker starts a child graph. The child writes a ready
   marker and waits for a release file. Before terminating, the driver waits
-  for both that marker and one from a second `mag-apply` ordered after
-  the worker's `mag-await` at the same tool source. Child readiness alone
-  can occur while the first `mag-apply` is still pending. The mock releases
+  for both that marker and one written by the mock when the worker sees
+  the child's executing receipt and answers without tools. Child readiness
+  alone can precede the receipt. The mock releases
   the child only after `mag-terminate` confirms that the parent stopped. A
   second child node must then write the finished marker, so a shell left
   running after cancellation cannot satisfy the check by itself.

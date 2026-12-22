@@ -769,7 +769,7 @@ pub mod kernel {
             let b = start("starter-b");
             assert_ne!(a, b);
             let notice = |id: &str, text: &str| {
-                let reply = json!({"id":id,"disposition":"deliver","value":workflow_result(text)});
+                let reply = json!({"id":id,"value":workflow_result(text)});
                 host.bus_deferred_reply(reply.as_object().unwrap()).unwrap()
             };
             let ack = |id: &str, mode| {
@@ -819,13 +819,6 @@ pub mod kernel {
             ack(&sync, "sync");
             assert_eq!(notice(&sync, "not deferred"), None);
             wakes(None);
-            let awaited = start("awaited");
-            ack(&awaited, "async");
-            let discard = json!({"id":awaited,"disposition":"discard"});
-            host.bus_deferred_reply(discard.as_object().unwrap())
-                .unwrap();
-            assert_eq!(notice(&awaited, "await consumed this"), None);
-            wakes(None);
             let stopped = start("stopped");
             ack(&stopped, "async");
             host.interrupt_run("stopped", "stopped").unwrap();
@@ -833,22 +826,14 @@ pub mod kernel {
             wakes(None);
 
             let killed = start("killed");
-            let discarded = start("discarded-before-ack");
             start("unsubmitted");
             let survivor = start("survivor");
             assert_eq!(
                 notice(&killed, "buffered before kill").as_deref(),
                 Some("killed")
             );
-            let discard = json!({"id":discarded,"disposition":"discard"});
-            assert_eq!(
-                host.bus_deferred_reply(discard.as_object().unwrap())
-                    .unwrap()
-                    .as_deref(),
-                Some("discarded-before-ack")
-            );
             assert!(host.drain_emits().unwrap().is_empty());
-            for run in ["killed", "discarded-before-ack", "unsubmitted"] {
+            for run in ["killed", "unsubmitted"] {
                 assert!(host.end_run(run, TeardownReason::Killed).unwrap());
             }
             let emits = host.drain_emits().unwrap();
@@ -1064,7 +1049,7 @@ pub mod kernel {
                 if index == 0 {
                     value["output_path"] = json!({"present":true,"value":path});
                 }
-                let reply = json!({"id":call["id"],"disposition":"deliver","value":value});
+                let reply = json!({"id":call["id"],"value":value});
                 assert_eq!(
                     host.bus_deferred_reply(reply.as_object().unwrap())
                         .unwrap()
@@ -1293,7 +1278,7 @@ pub mod kernel {
                 .unwrap()
             };
             let completion = |id: &str, text: &str| {
-                let reply = json!({"id":id,"disposition":"deliver","value":workflow_result(text)});
+                let reply = json!({"id":id,"value":workflow_result(text)});
                 assert_eq!(
                     host.bus_deferred_reply(reply.as_object().unwrap())
                         .unwrap()
@@ -1369,121 +1354,88 @@ pub mod kernel {
             );
         }
 
-        /// A deferred reply to task A's tool that arrives during task B is
-        /// accepted and collected for B's turn.
+        /// The answer is not the worker's result while a workflow it started
+        /// still runs, even when another one ended before the worker read that
+        /// it had started.
         #[test]
-        fn earlier_task_deferred_reply_reaches_the_current_task() {
+        fn worker_waits_for_every_workflow_it_started() {
             use serde_json::json;
             let host = shipped_host();
-            let run = "stale-deferred";
-            let graph = compile_mag_source(
-                &host,
-                run,
-                include_str!("fixtures/worker-stale-deferred.mag"),
-            );
+            let run = "job-wait";
+            let graph =
+                compile_mag_source(&host, run, include_str!("fixtures/worker-job-wait.mag"));
             assert!(host.begin_run(run, run, Some("mock-session")).unwrap().ok);
             let started = host.start(run, &graph).unwrap();
             assert!(started.ok, "{:?}", started.error);
             let drain = || drain_canonical(&host).unwrap();
-            let initial = drain();
-            mock_reply(
-                &host,
-                stock_request(&initial),
-                json!({"finish_reason":"tool_calls", "tool_calls":[{"id":"child","name":"mag-apply","args":{}}]}),
-                None,
-            );
-            let calls = drain();
-            let apply = tool_invoke(&calls, "mag-apply");
-            assert_eq!(apply["invocation"]["deferred_reply"], true);
-            mock_reply(&host, apply, json!({"status":"executing"}), Some("async"));
-            mock_reply(
-                &host,
-                stock_request(&drain()),
-                json!({"finish_reason":"stop", "text":"Task A published"}),
-                None,
-            );
-            let answers = |events: &[Event]| {
-                events
-                    .iter()
-                    .filter(|e| {
-                        e["kind"] == "mag.arrival"
-                            && e["from"] == "parent.inbox"
-                            && e["wire"] == "nefor.nudges.Decision"
-                    })
-                    .map(|e| &e["value"]["value"][0])
-                    .filter(|outcome| outcome["constructor"] == "Answer")
-                    .map(|outcome| outcome["value"].clone())
-                    .collect::<Vec<_>>()
+            let end = |call: &Event, text: &str| {
+                let reply = json!({"id":call["id"],"value":workflow_result(text)});
+                assert_eq!(
+                    host.bus_deferred_reply(reply.as_object().unwrap())
+                        .unwrap()
+                        .as_deref(),
+                    Some(run)
+                );
             };
-            let published = drain();
-            assert_eq!(
-                answers(&published),
-                [json!({"constructor":"Ok", "value":"Task A published"})]
-            );
-            assert!(published
-                .iter()
-                .any(|e| e["kind"] == SHELL && e["node_id"] == "keep-run-live"));
-
-            let start_b = initial
-                .iter()
-                .find(|e| e["kind"] == SHELL && e["node_id"] == "start-b")
-                .unwrap();
-            mock_reply(&host, start_b, mock_barrier_result(), None);
-            let next = drain();
-            let task_b = stock_request(&next);
-            let reply = json!({"id":apply["id"],"disposition":"deliver","value":workflow_result("Task A private result")});
-            assert_eq!(
-                host.bus_deferred_reply(reply.as_object().unwrap())
-                    .unwrap()
-                    .as_deref(),
-                Some(run)
-            );
-            let events = drain();
-            let receipts: Vec<_> = events
-                .iter()
-                .filter(|e| e["kind"] == "mag.deferred_reply_received" && e["id"] == apply["id"])
-                .collect();
-            assert!(
-                receipts.is_empty(),
-                "successful deferred input sends no reply"
-            );
-            assert!(!events.iter().any(dispatched));
-
-            mock_reply(
-                &host,
-                task_b,
-                json!({"finish_reason":"stop", "text":"Task B published"}),
-                None,
-            );
-            let revised = drain();
-            assert!(answers(&revised).is_empty());
-            let late_results = |events: &[Event]| {
+            let told = |events: &[Event], text: &str| {
                 events
                     .iter()
                     .filter_map(|e| e.get("fact"))
-                    .filter(|f| f["chunk"]["data"] == "Task A private result")
+                    .filter(|f| f["chunk"]["data"] == text)
                     .count()
             };
-            assert_eq!(late_results(&events), 0);
-            assert_eq!(late_results(&revised), 1);
+            let answer = |events: &[Event], text: &str| {
+                mock_reply(
+                    &host,
+                    stock_request(events),
+                    json!({"finish_reason":"stop", "text":text}),
+                    None,
+                );
+            };
             mock_reply(
                 &host,
-                stock_request(&revised),
-                json!({"finish_reason":"stop", "text":"Task B published"}),
+                stock_request(&drain()),
+                json!({"finish_reason":"tool_calls", "tool_calls":[
+                    {"id":"early","name":"mag-apply","args":{}},
+                    {"id":"late","name":"mag-apply","args":{}},
+                    {"id":"slow","name":"echo","args":{}}
+                ]}),
                 None,
             );
-            let after = drain();
-            assert_eq!(late_results(&after), 0);
-            assert_eq!(
-                answers(&after),
-                [json!({"constructor":"Ok", "value":"Task B published"})]
-            );
-            // Publishing ends B's work: no further provider round or worker tool call.
-            // The barrier's own script still fires on B's answer.
-            assert!(!after
+            let calls = drain();
+            let applies: Vec<_> = calls
                 .iter()
-                .any(|e| e["kind"] == "conversation.provider.invoke.request"
-                    || e["kind"] == "tool.invoke"));
+                .filter(|e| e["kind"] == "tool.invoke" && e["name"] == "mag-apply")
+                .collect();
+            let [early, late] = applies[..] else {
+                panic!("two workflow starts: {calls:?}");
+            };
+            for apply in [early, late] {
+                assert_eq!(apply["invocation"]["deferred_reply"], true);
+                mock_reply(&host, apply, json!({"status":"executing"}), Some("async"));
+            }
+            end(early, "Early result");
+            assert!(!drain().iter().any(dispatched));
+            mock_reply(&host, tool_invoke(&calls, "echo"), json!("slow"), None);
+
+            let batch = drain();
+            assert_eq!(told(&batch, "Early result"), 1);
+            answer(&batch, "Provisional");
+            let waiting = drain();
+            assert!(!waiting.iter().any(dispatched));
+            assert!(host.take_run_complete(run).unwrap().is_none());
+
+            end(late, "Late result");
+            let woken = drain();
+            assert_eq!(told(&woken, "Late result"), 1);
+            assert_eq!(told(&woken, "Early result"), 0);
+            answer(&woken, "Final");
+            assert!(!drain().iter().any(dispatched));
+            let complete = host.take_run_complete(run).unwrap().unwrap();
+            assert_eq!(
+                complete.result.unwrap()["value"],
+                json!({"constructor":"Ok","value":"Final"})
+            );
         }
 
         #[test]
@@ -1568,7 +1520,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 .unwrap()
                 .result
                 .unwrap();
-            let deferred = |id| json!({"id":id,"disposition":"deliver","value":workflow_result(child_result["value"]["value"].as_str().unwrap())});
+            let deferred = |id| json!({"id":id,"value":workflow_result(child_result["value"]["value"].as_str().unwrap())});
             assert!(host
                 .bus_deferred_reply(deferred("child-call").as_object().unwrap())
                 .unwrap()
@@ -1728,10 +1680,8 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             serde_json::json!({"termination":{"kind":"code","code":0},"stdout":"","stderr":""})
         }
 
-        /// A worker's inbox collects every input for its current turn,
-        /// including workflow results started by an earlier task.
         #[test]
-        fn worker_reuse_collects_earlier_task_workflow_results_into_the_current_turn() {
+        fn worker_reuse_starts_the_next_task_after_the_workflows_of_the_first() {
             check_worker_reuse(false);
         }
 
@@ -1765,8 +1715,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             };
             let ack = |call| mock_reply(&host, call, json!({"status":"executing"}), Some("async"));
             let relay = |call: &Map<String, JsonValue>, text| {
-                let reply =
-                    json!({"id":call["id"],"disposition":"deliver","value":workflow_result(text)});
+                let reply = json!({"id":call["id"],"value":workflow_result(text)});
                 assert_eq!(
                     host.bus_deferred_reply(reply.as_object().unwrap())
                         .unwrap()
@@ -1810,6 +1759,14 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 mock_reply(
                     &host,
                     stock_request(&a_final),
+                    json!({"finish_reason":"stop","text":"A provisional"}),
+                    None,
+                );
+                assert!(!drain().iter().any(dispatched));
+                relay(child_a, "A child");
+                mock_reply(
+                    &host,
+                    stock_request(&drain()),
                     json!({"finish_reason":"stop","text":"A settled"}),
                     None,
                 );
@@ -1819,7 +1776,9 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 .get("fact")
                 .is_some_and(|f| f["chunk"]["data"]["value"] == "Task B")));
             let b_request = stock_request(&b_start);
-            relay(child_a, "STALE A CHILD");
+            if cancelled {
+                relay(child_a, "A child");
+            }
             child_call(b_request, "child-b");
             let b_calls = drain();
             ack(tool_invoke(&b_calls, "mag-apply"));
@@ -1833,11 +1792,12 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
             );
             let b_followup = drain();
             let all = [&b_calls, &b_final, &b_followup];
-            assert!(
+            assert_eq!(
                 all.iter().flat_map(|events| events.iter()).any(|e| e
                     .get("fact")
-                    .is_some_and(|f| f["chunk"]["data"] == "STALE A CHILD")),
-                "A's deferred result reaches B's turn"
+                    .is_some_and(|f| f["chunk"]["data"] == "A child")),
+                cancelled,
+                "a workflow outlives only a cancelled task"
             );
             assert!(b_followup.iter().any(|e| e
                 .get("fact")
@@ -2017,7 +1977,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                         .unwrap()
                 };
                 mock_reply(&host, barrier("deliver-note"), mock_barrier_result(), None);
-                let child = json!({"id":apply["id"],"disposition":"deliver","value":workflow_result("Late child")});
+                let child = json!({"id":apply["id"],"value":workflow_result("Late child")});
                 assert_eq!(
                     host.bus_deferred_reply(child.as_object().unwrap())
                         .unwrap()
@@ -2560,8 +2520,7 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
             };
             let id = invoke("deliver");
             ack(id);
-            let reply =
-                json!({"id":id,"disposition":"deliver","value":workflow_result("From a workflow")});
+            let reply = json!({"id":id,"value":workflow_result("From a workflow")});
             assert_eq!(
                 host.bus_deferred_reply(reply.as_object().unwrap())
                     .unwrap()

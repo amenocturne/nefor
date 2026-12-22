@@ -1,0 +1,18 @@
+{
+  "name": "F-workflows-waiting-worker",
+  "command": {"argv":["bash","-c","exec \"$NEFOR_FLOW_BIN\" --permission-mode yolo"],"cwd":".","cols":160,"rows":50},
+  "steps": [
+    {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
+    {"kind":"paste","text":"Start otter"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_regex","regex":"MAG [0-9]+s otter [(]2/2[)](?s:.*)MAG [0-9]+s otter-child [(]0/1[)]","timeout_ms":20000},
+    {"kind":"paste","text":"Release otter"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_text","text":"Lead read: otter reports its workflow","timeout_ms":10000},
+    {"kind":"wait_not_text","text":"otter answers too early","timeout_ms":5000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_exit","timeout_ms":10000},
+    {"kind":"assert_exit_code","expected":0}
+  ]
+}

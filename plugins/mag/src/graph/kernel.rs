@@ -776,7 +776,7 @@ where
         reply: &Map<String, Value>,
     ) -> Result<Option<String>, RunError> {
         let owner = self.offer(true, |host| host.bus_deferred_reply(reply))?;
-        if owner.is_none() && reply.get("disposition").and_then(Value::as_str) == Some("deliver") {
+        if owner.is_none() {
             let mut receipt = event("mag.deferred_reply_received", json!({"accepted": false}));
             if let Some(id) = reply.get("id") {
                 receipt.insert("id".into(), id.clone());

@@ -156,10 +156,10 @@ queued prompt and the previous answer can leave together. Projected prompts
 carry the ordered messages in the decision itself. A completion-driven inbox
 returns only the next model input or a decision to hold it.
 
-A deferred child result is matched
-to the original capability invocation; private control metadata binds it to
-that invocation's task, so it cannot nudge the next task on the same worker.
-If a person or child nudges an active worker before publication, the inbox can
+A worker is done when it answers without tool calls and none of the workflows
+it started is still running. Until then its answer is not published: it waits,
+and each workflow's result, matched to the call that started it, begins another
+turn. If a person or child nudges an active worker before publication, the inbox can
 release a continuation instead of publishing that candidate. A submitted
 DynamicList is one candidate, including its completion marker. Completion-driven
 streaming remains a separate composition. The example agent lead instead hosts one graph across turns, with typed host input and turn outcomes.

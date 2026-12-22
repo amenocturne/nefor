@@ -1196,7 +1196,6 @@ fn an_admitted_deferred_reply_enters_its_input_node_and_is_receipted() {
     h.launch("run-D", "s1", &program());
     let reply = Map::from_iter([
         ("id".to_owned(), json!("reply-1")),
-        ("disposition".to_owned(), json!("deliver")),
         ("value".to_owned(), json!("late value")),
     ]);
     assert_eq!(

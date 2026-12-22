@@ -101,7 +101,7 @@ looping graphs. The stock lead handles it as follows:
 | Model request | Stop the addressed request, retain any accepted prefix, settle the turn as interrupted and wait for input; do not generate again to explain the stop. |
 | Tool in flight | Release the cancelled turn's outstanding calls without feeding cancellation results into another model call. Ignore late replies; do not promise to undo native work already handed off. |
 | Approval pending | Close the addressed approval and unblock the turn without granting or dispatching it. A late answer must not start the cancelled call. |
-| Waiting on a workflow | Cancel the lead's wait without adopting its late result or generating again; a separately detached workflow is not part of an ordinary lead-only stop. Explicit workflow-stop and interrupt-all controls remain distinct. |
+| Background workflow | A lead-only interruption leaves detached workflows running. Their results reach the lead as ordinary completion nudges. Explicit workflow-stop and interrupt-all controls remain distinct. |
 | Compaction on behalf of the turn | Abandon the addressed turn's pending work and do not continue the cancelled turn from a late completion. This does not turn the lead control into a global compaction kill. |
 | Cold reopen | Start a fresh lead execution with accepted session context, not restored execution state. An interrupted turn remains history; no workflow is restarted and no provider request is made until the person supplies new input. |
 
@@ -112,13 +112,13 @@ in the still-open session. The cold CLI integration test
 run and a single fresh admission with interrupted history **when an explicit
 prompt is supplied on launch**. It is not proof of an idle cold TUI opening
 or of non-restart of a workflow that was active when the old session closed.
-Keep those and stage-specific tool, approval, wait, and compaction assertions
+Keep those and stage-specific tool, approval, and compaction assertions
 separate from the already-covered Esc gesture assertions.
 
 Authored-input witnesses beyond the gesture flows:
 
 - **21**: after closing with detached work and a partially answered interrupted turn, a cold reopen has a new idle lead. No old workflow restarts. The first new human turn receives precisely the accepted answer prefix.
 - **22**: an addressed stop while the safe gate has a pending approval closes its popup without granting it. A stale approval cannot dispatch; the next human prompt makes one new generation. Escape is still the separate denial action.
-- **23**: in a disposable lead toolset with \`mag-await\` enabled, cancel releases the wait without killing the held child. A new human turn runs while it is held; its later completion is a separate internal turn, not an await reply.
+- **23**: a worker answers and waits for the workflow it started. Cancelling the lead's turn leaves it waiting. Stopping its run, stopping everything, and quitting each end it at once. The launcher checks that no worker's model was asked again afterwards.
 - **24**: a real native read response withheld before cancel arrives ahead of the next native read response. The old bytes cannot settle the fresh turn, reach its provider, or appear in the session.
 - Automatic hard compaction: \`addressed_cancel_during_hard_compaction_does_not_commit_or_strand_next_turn\` runs the real hosted lead and manager with a native mock that attempts a late commit after cancellation; no old checkpoint is installed and the subsequent human turn reaches the provider. The narrower typed factory case also verifies exact turn addressing.

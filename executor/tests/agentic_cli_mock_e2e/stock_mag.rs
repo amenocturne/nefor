@@ -32,29 +32,18 @@ mock.serve { respond = function(request)
   end
   local text = type(last.content) == "string" and last.content or nefor.json.encode(last.content)
   if last.name == "mag-apply" then
-    -- A run that outlasts the tool's synchronous window answers with an
-    -- acknowledgment and delivers its result later; wait for it so a slow
-    -- machine takes the same path as a fast one.
-    local receipt = nefor.json.decode(text)
-    if type(receipt) == "table" and receipt.status == "executing" then
-      return mock.tool_call("mag-await", {run_id=receipt.run_id})
-    end
+    if text:match('"status"%s*:%s*"executing"') then return mock.text("Submitted.") end
+    return mock.text(text)
   end
-  if last.name == "mag-apply" or last.name == "mag-await" then return mock.text(text) end
+  if last.role == "user" and text:find("[mag_run(", 1, true) then
+    return mock.text(text)
+  end
   return mock.error("Unexpected request after mag-apply")
 end }
 "#
         .replace("__PROGRAM__", program),
     )
     .unwrap();
-    // The lead waits for a run that outlasts the tool's synchronous window.
-    let manifest = dir.join("fixture-config/mag/lib/nefor/toolsets.json");
-    let mut toolsets: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-    toolsets["lead"]["tools"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("mag-await"));
-    fs::write(manifest, serde_json::to_vec(&toolsets).unwrap()).unwrap();
     let output = run(
         &dir,
         &[
@@ -76,6 +65,27 @@ end }
         .collect();
     fs::remove_dir_all(dir).unwrap();
     (response["answer"].as_str().unwrap().to_owned(), events)
+}
+
+fn completed(answer: &str) -> (String, Value) {
+    if let Some((header, output)) = answer.split_once("--- output ---\n") {
+        assert!(header.contains("[mag_run("), "{header}");
+        let id = header
+            .split_once("run_id=")
+            .unwrap()
+            .1
+            .split_once(") result]")
+            .unwrap()
+            .0;
+        let result: Value = serde_json::from_str(output.lines().next().unwrap()).unwrap();
+        return (id.to_owned(), result);
+    }
+    let receipt: Value = serde_json::from_str(answer).unwrap_or_else(|_| panic!("{answer}"));
+    assert_eq!(receipt["status"], "completed", "{receipt}");
+    (
+        receipt["run_id"].as_str().unwrap().to_owned(),
+        receipt["result"].clone(),
+    )
 }
 
 fn one(events: &[Value], kind: &str, matches: impl Fn(&Value) -> bool) -> usize {
@@ -106,9 +116,7 @@ fn gate_approves_before_process_dispatch_and_retry_receives_the_nonzero_exit() {
     }
     let argv = json!(["grep", "needle", "sample.txt"]);
     let (answer, events) = apply(argv.clone());
-    let receipt: Value = serde_json::from_str(&answer).unwrap_or_else(|_| panic!("{answer}"));
-    assert_eq!(receipt["status"], "completed", "{receipt}");
-    let run_id = receipt["run_id"].as_str().unwrap();
+    let (run_id, output) = completed(&answer);
     let body = |i: usize| &events[i]["body"];
     let assessed = assessment(&events, "safe");
     let approved = one(&events, "lead-workflow.tool.invoke", |b| {
@@ -154,7 +162,7 @@ fn gate_approves_before_process_dispatch_and_retry_receives_the_nonzero_exit() {
     assert_eq!(body(retry)["input"], result);
     let decision = json!({"constructor":"Continue", "value":result});
     assert_eq!(body(retried)["output"]["value"], decision);
-    assert_eq!(receipt["result"]["value"], decision);
+    assert_eq!(output["value"], decision);
 }
 
 #[test]
@@ -213,12 +221,11 @@ fn retry_preserves_explicit_null_for_unit_through_typed_completion() {
         r#"import nefor.{RetryGateConfig, compile_graph, retry_gate}
 compile_graph(retry_gate<Unit>("again", RetryGateConfig {max_retries: 1}))"#,
     );
-    let receipt: Value = serde_json::from_str(&answer).unwrap_or_else(|_| panic!("{answer}"));
-    assert_eq!(receipt["status"], "completed", "{receipt}");
+    let (run_id, output) = completed(&answer);
     let retry = one(&events, "graph.node.retry_gate", |_| true);
     let fire = &events[retry]["body"];
     assert_eq!(fire.get("input"), Some(&Value::Null));
-    assert_eq!(fire["run_id"], receipt["run_id"]);
+    assert_eq!(fire["run_id"], run_id);
     let done = one(&events, "graph.node.done", |b| {
         b["run_id"] == fire["run_id"]
             && b["node_id"] == fire["node_id"]
@@ -227,5 +234,5 @@ compile_graph(retry_gate<Unit>("again", RetryGateConfig {max_retries: 1}))"#,
     assert!(retry < done);
     let decision = json!({"constructor":"Continue", "value":null});
     assert_eq!(events[done]["body"]["output"]["value"], decision);
-    assert_eq!(receipt["result"]["value"], decision);
+    assert_eq!(output["value"], decision);
 }

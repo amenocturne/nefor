@@ -111,7 +111,9 @@ function M.construct(id, params, emit, deps)
   local function emit_results(results, control_metadata, interrupted, call_refs, discard_tool_batch, awaited)
     local refs = nefor.json.mark_array({})
     for i, result in ipairs(results) do
-      local kind = tool_protocol.has_error(result) and "Failed" or "Returned"
+      local started = params.workflow_results and result.name == params.workflow_start_tool
+        and result.completion_delivery == "async"
+      local kind = tool_protocol.has_error(result) and "Failed" or started and "Started" or "Returned"
       if result.unanswered then kind = "Unanswered" end
       if interrupted[i] then kind = "Interrupted" end
       local ref = call_refs[i]

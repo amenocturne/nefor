@@ -181,7 +181,7 @@ local function new(opts, test_hooks)
     active_run_id = nil,
 
     -- Compatibility aliases onto the focused registry. The registry owns
-    -- active/terminal state, retention, waiter correlations, and provenance.
+    -- active/terminal state, retention, and provenance.
     active_runs = run_registry.active_runs,
     completed_runs = run_registry.completed_runs,
 
@@ -232,7 +232,6 @@ local function new(opts, test_hooks)
   local submit_loaded_run
   local invalidate_pending_mag_loads
   local graph_status
-  local await_run
   local terminate_graph
   local begin_completion_grace
   local cancel_completion_grace
@@ -263,12 +262,12 @@ local function new(opts, test_hooks)
     tool_source.result(firing_id, { output = output, completion_delivery = completion_delivery })
   end
 
-  local function emit_await_outcome(firing_id, outcome, completion_delivery)
+  local function emit_apply_outcome(firing_id, outcome, completion_delivery)
     local fields = { completion_delivery = completion_delivery }
     if type(outcome) == "table" and outcome.output ~= nil then
       fields.output = outcome.output
     else
-      fields.error = type(outcome) == "table" and outcome.error or "mag-await failed"
+      fields.error = type(outcome) == "table" and outcome.error or "mag-apply failed"
       if type(outcome) == "table" then
         fields.error_code = outcome.error_code
         fields.run_id = outcome.run_id
@@ -904,6 +903,27 @@ local function new(opts, test_hooks)
     emit("nefor-tui", block)
   end
 
+  -- The agent that started a workflow is told how it ended, however it ended:
+  -- it may be waiting for just that.
+  local function deliver_deferred(run, content, err)
+    local owner = state.active_runs[run.deferred_parent_run_id]
+    if not owner and not run.terminate_reason then
+      return settle_undeliverable_completion(run, "detached result owner is no longer resumable")
+    elseif not owner or owner.phase == "terminating" then
+      return settle_request_run(run)
+    end
+    local completion = completion_payload(run.run_id, run.run_name, not err, content, err)
+    owner.owner_delivery_from[#owner.owner_delivery_from + 1] = run
+    run.owner_delivery_id = run.deferred_call_id
+    local before, text, after = result_text.deferred_parts(completion)
+    local path = completion.content_available and result_file(run, content) or nil
+    emit_as(SOURCE_NAME, "mag", graph_protocol.deferred_reply {
+      id = run.deferred_call_id,
+      value = {before = before, text = text, after = after,
+        output_path = {present = path ~= nil, value = path or ""}},
+    })
+  end
+
   -- Close a kernel run on its terminal mag.run_result. Updates run/mag-status
   -- state, appends the visible run-result block, then relays the completion to
   -- the model as a fresh turn. The relayed content is the sink's final result
@@ -950,13 +970,9 @@ local function new(opts, test_hooks)
       settled.outcome.error = settled.outcome.error .. "\nWorkflow:\n" .. run.terminal_workflow_tree
     end
 
-    for _, firing_id in ipairs(settled.waiters) do
-      emit_await_outcome(firing_id, settled.outcome)
-    end
-
     local grace_waiter = cancel_completion_grace(run_id)
     if grace_waiter then
-      emit_await_outcome(grace_waiter.firing_id, settled.outcome, "sync")
+      emit_apply_outcome(grace_waiter.firing_id, settled.outcome, "sync")
     end
 
     local termination_waiters = take_termination_waiters(run_id)
@@ -969,42 +985,25 @@ local function new(opts, test_hooks)
     if root_owned and not grace_waiter and not termination_waiters then
       emit_mag_result_block(run, failed and "failed" or "success", failed and err or nil)
     end
-    -- Operator results remain visible and awaitable, but are not lead input.
+    -- Operator results remain visible, but are not lead input.
     if run.operator_owned then return end
-    local suppress = grace_waiter or termination_waiters or #settled.waiters > 0
-    if run.deferred_call_id and (suppress or not run.deferred_acknowledged or run.terminate_reason) then
-      if run.deferred_acknowledged then
-        emit_as(SOURCE_NAME, "mag", graph_protocol.deferred_reply {
-          id = run.deferred_call_id, disposition = "discard",
-        })
-      end
-      settle_request_run(run)
-      return
-    end
-    if suppress then
-      settle_request_run(run)
-      return
-    end
     local content = not failed and mag_result_text(body.result) or nil
+    if run.deferred_call_id then
+      if run.deferred_acknowledged then
+        deliver_deferred(run, content, failed and err or nil)
+      else
+        settle_request_run(run)
+      end
+      return
+    end
+    if grace_waiter or termination_waiters then
+      settle_request_run(run)
+      return
+    end
     if not root_owned then
       local completion = completion_payload(run_id, run.run_name, not failed, content,
         failed and err or nil)
       local owner = run.owner_resume and state.active_runs[run.owner_resume.run_id] or nil
-      if run.deferred_call_id then
-        owner = state.active_runs[run.deferred_parent_run_id]
-        if owner then
-          owner.owner_delivery_from[#owner.owner_delivery_from + 1] = run
-          run.owner_delivery_id = run.deferred_call_id
-          local before, text, after = result_text.deferred_parts(completion)
-          local path = completion.content_available and result_file(run, content) or nil
-          emit_as(SOURCE_NAME, "mag", graph_protocol.deferred_reply {
-            id = run.deferred_call_id, disposition = "deliver",
-            value = {before = before, text = text, after = after,
-              output_path = {present = path ~= nil, value = path or ""}},
-          })
-          return
-        end
-      end
       if owner and resume_run_owner(run, completion) then
         owner.owner_delivery_from[#owner.owner_delivery_from + 1] = run
       else
@@ -1045,13 +1044,16 @@ local function new(opts, test_hooks)
     al.record_request_outcome(run.request_ids, "error", {
       code = "execute_rejected", message = message, run_id = run_id,
     })
-    for _, firing_id in ipairs(rejected.waiters) do emit_await_outcome(firing_id, rejected.outcome) end
     local grace = cancel_completion_grace(run_id)
-    if grace then emit_await_outcome(grace.firing_id, rejected.outcome, "sync") end
+    if grace then emit_apply_outcome(grace.firing_id, rejected.outcome, "sync") end
     for _, waiter in ipairs(take_termination_waiters(run_id) or {}) do
       emit_tool_result_err(waiter.firing_id, message)
     end
-    if not grace and #rejected.waiters == 0 then
+    if run.deferred_acknowledged then
+      deliver_deferred(run, nil, "Execute rejected before starting: " .. message)
+      return true
+    end
+    if not grace then
       emit_mag_result_block(run, "failed", message)
       if not run.operator_owned then
         relay_kernel_completion(run, false, nil, "Execute rejected before starting: " .. message)
@@ -1177,27 +1179,6 @@ local function new(opts, test_hooks)
         "an agent cannot control its owning run", run_id)
     end
     return run_registry:authorize(run_id, context.session_id, context.dispatcher_id)
-  end
-
-  await_run = function(firing_id, args, metadata)
-    local context, provenance_error = run_control_context(metadata)
-    if not context then
-      emit_await_outcome(firing_id, RunRegistry.typed_error(
-        "await_run_session_ended", provenance_error, args and args.run_id))
-      return
-    end
-    local run, err = authorize_control_target(context, args and args.run_id)
-    local result
-    if not run then
-      result = { immediate = err }
-    elseif run.phase == "terminal" then
-      result = { immediate = run.canonical }
-    else
-      run.waiters[firing_id] = true
-      run_registry.waiter_runs[firing_id] = run.run_id
-      result = { waiting = true, run = run }
-    end
-    if result.immediate then emit_await_outcome(firing_id, result.immediate) end
   end
 
   local function schedule_timer(scheduler, delay_ms, callback)
@@ -1431,9 +1412,6 @@ local function new(opts, test_hooks)
     state.active_runs = run_registry.active_runs
     state.completed_runs = run_registry.completed_runs
     refresh_active_run_id()
-    for _, settlement in ipairs(lost.waiter_settlements) do
-      emit_await_outcome(settlement.firing_id, settlement.outcome)
-    end
     for _, run in ipairs(lost.runs) do settle_request_run(run) end
 
     return #lost.runs
@@ -1460,9 +1438,6 @@ local function new(opts, test_hooks)
     state.completed_runs = run_registry.completed_runs
     refresh_active_run_id()
 
-    for _, settlement in ipairs(ended.waiter_settlements) do
-      emit_await_outcome(settlement.firing_id, settlement.outcome)
-    end
     for _, run_id in ipairs(ended.active_run_ids) do
       emit_as(SOURCE_NAME, "mag", graph_protocol.kill_run { run_id = run_id })
       nefor.log.info("lead-workflow: graph terminated on session-end", { run_id = run_id })
@@ -1514,30 +1489,6 @@ local function new(opts, test_hooks)
         },
       },
       {
-        name        = "mag-await",
-        permission = "ReadOnly",
-        approval = {
-          ReadOnly = { decide = "safe", describe = tool.nothing },
-          Default = { decide = "safe", describe = tool.nothing },
-        },
-        display = display_contract("await run", run_label_field(true), {}, "content", nil, { display_field("outcome", "result", "$", "structured") }),
-        description =
-          "Waits until a run you started finishes and returns its result. A run finishes only when all " ..
-          "its processes exit, so waiting on a run that never ends, such as a server, never returns. " ..
-          "Cancelling this wait doesn't stop the run.",
-        parameters  = {
-          type = "object",
-          additionalProperties = false,
-          properties = {
-            run_id = {
-              type = "string",
-              description = "Stable opaque run_id returned by a fresh mag-apply dispatch.",
-            },
-          },
-          required = { "run_id" },
-        },
-      },
-      {
         name        = "mag-terminate",
         -- Stopping a run the caller itself started undoes nothing outside it.
         permission = "ReadOnly",
@@ -1548,7 +1499,7 @@ local function new(opts, test_hooks)
         display = display_contract("terminate graph", run_label_field(true), {}, "content", nil, { display_field("outcome", "result", "$", "structured") }),
         description =
           "Stops one active run, identified by run_id, and returns once the run confirms it has stopped. " ..
-          "You won't also receive that run's completion notification. If the run doesn't confirm within " ..
+          "The lead isn't told of its end again; a worker that started it still gets its result. If the run doesn't confirm within " ..
           string.format("%g", TERMINATION_CONFIRM_TIMEOUT_MS / 1000) .. " seconds, an error is returned.",
         parameters  = {
           type = "object",
@@ -1719,17 +1670,13 @@ local function new(opts, test_hooks)
   local function async_run_ack(pending, body)
     local message
     if pending.operator_owned then
-      message = "Program submitted to the MAG actor kernel. Use mag-await with this run_id for the terminal result."
-    elseif pending.dispatcher_id == nil then
+      message = "Program submitted to the MAG actor kernel."
+    else
       message = "Program submitted to the MAG actor kernel. This acknowledgment is not " ..
         "completion; stop this turn and wait for the normal owner-scoped completion " ..
         "notification. Do not call mag-status merely to wait. Synchronously terminal " ..
         "sibling findings remain usable. Compose dependent work into one MAG graph or bounded " ..
         "operation when it must continue within one workflow."
-    else
-      message = "Program submitted to the MAG actor kernel. This acknowledgment is not " ..
-        "completion. Use mag-await with this run_id when dependent work requires the terminal " ..
-        "result; do not poll mag-status. Synchronously terminal sibling findings remain usable."
     end
     return {
       status = "executing",
@@ -2094,7 +2041,6 @@ local function new(opts, test_hooks)
 
   local TOOL_HANDLERS = {
     ["mag-status"]     = graph_status,
-    ["mag-await"]      = await_run,
     ["mag-terminate"]  = terminate_graph,
     ["mag-write-file"] = mag_write_file,
     ["mag-preview"]    = mag_preview,
@@ -2122,7 +2068,6 @@ local function new(opts, test_hooks)
     end
     if error_kind == nil then error(err, 0) end
     invalidate_pending_mag_loads(firing_id)
-    run_registry:detach_waiter(firing_id)
     cancel_completion_grace_by_firing(firing_id)
     for run_id, waiters in pairs(state.termination_waiters) do
       for index = #waiters, 1, -1 do
@@ -2312,7 +2257,6 @@ local function new(opts, test_hooks)
     -- Gate-forwarded cancel addresses the source's inner firing id.
     if kind == cancel_kind then
       tool_source.cancel(body)
-      if run_registry:detach_waiter(body.id) then return end
       for run_id, waiters in pairs(state.termination_waiters) do
         for index, waiter in ipairs(waiters) do
           if waiter.firing_id == body.id then
@@ -2492,7 +2436,6 @@ local function new(opts, test_hooks)
         graph_status = graph_status,
         terminate_graph = terminate_graph,
         run_registry = run_registry,
-        await_run = await_run,
         graph_status_cooldown_limit = GRAPH_STATUS_COOLDOWN_LIMIT,
         sync_completion_grace_ms = SYNC_COMPLETION_GRACE_MS,
         expire_completion_grace = expire_completion_grace,

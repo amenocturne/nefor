@@ -464,9 +464,7 @@ end
 -- A deferred reply is a separate occurrence, never a second firing settlement.
 -- Its output and descriptor were chosen when the original invocation left.
 function M:reject_deferred_reply(reply)
-  if reply.disposition == "deliver" then
-    self.bus_emit(graph_protocol.deferred_reply_received { id = reply.id, accepted = false })
-  end
+  self.bus_emit(graph_protocol.deferred_reply_received { id = reply.id, accepted = false })
 end
 
 function M:bus_deferred_reply(reply)
@@ -480,10 +478,9 @@ function M:bus_deferred_reply(reply)
     return true
   end
   self.deferred_replies[reply.id] = nil
-  if reply.disposition == "discard" then return true end
   -- The reply enters the graph through the input node the requester named;
   -- the runtime reports a rejection if that input cannot take it.
-  if self.live(entry.requester) and reply.disposition == "deliver" then
+  if self.live(entry.requester) then
     self.admissions[#self.admissions + 1] = {
       id = reply.id, actor = entry.deferred_input, value = reply.value,
     }

@@ -1936,7 +1936,6 @@ mod tests {
 
         for name in [
             "mag-status",
-            "mag-await",
             "mag-terminate",
             "mag-write-file",
             "mag-preview",
@@ -3369,8 +3368,8 @@ mod tests {
         let body = json!({
             "kind": "tool.result",
             "id": "gate-1",
-            "error": "await failed",
-            "error_code": "await_run_failed",
+            "error": "run failed",
+            "error_code": "run_failed",
             "status": "failed",
             "run_id": "mag-run-rg-1-2-3",
             "terminal": {"metadata": "preserved"}
@@ -3385,7 +3384,7 @@ mod tests {
         assert_eq!(body.get("id").and_then(Value::as_str), Some("prov-42"));
         assert_eq!(
             body.get("error_code").and_then(Value::as_str),
-            Some("await_run_failed")
+            Some("run_failed")
         );
         assert_eq!(body.get("status").and_then(Value::as_str), Some("failed"));
         assert_eq!(body["run_id"], "mag-run-rg-1-2-3");

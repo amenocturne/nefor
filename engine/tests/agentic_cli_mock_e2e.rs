@@ -1816,19 +1816,6 @@ fn shipped_mock_keeps_submission_receipts_within_activation() {
     "#).exec().unwrap();
 }
 
-// Let the lead wait for a run that outlasts mag-apply's synchronous window, so a
-// mock provider can take the same path on a slow machine as on a fast one.
-fn enable_mag_await(dir: &Path) {
-    let manifest = dir.join("fixture-config/mag/lib/nefor/toolsets.json");
-    let mut toolsets: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
-    let tools = toolsets["lead"]["tools"].as_array_mut().unwrap();
-    if !tools.contains(&serde_json::json!("mag-await")) {
-        tools.push(serde_json::json!("mag-await"));
-    }
-    std::fs::write(manifest, serde_json::to_vec(&toolsets).unwrap()).unwrap();
-}
-
 fn isolated_example(prefix: &str) -> PathBuf {
     std::fs::create_dir_all(root().join("tmp")).unwrap();
     let dir = tempfile::Builder::new()
@@ -1983,33 +1970,15 @@ end
             .success());
     }
     std::fs::write(dir.join("README.md"), "later operation").unwrap();
-    let manifest = dir.join("fixture-config/mag/lib/nefor/toolsets.json");
-    let mut toolsets: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
-    toolsets["lead"]["tools"]
-        .as_array_mut()
-        .unwrap()
-        .push(serde_json::json!("mag-await"));
-    std::fs::write(manifest, serde_json::to_vec(&toolsets).unwrap()).unwrap();
     std::fs::write(dir.join("fixture-config/mock-provider/acceptance.lua"), r#"
 local mock = require("libs.mock-provider")
 mock.serve { respond = function(request)
-  -- A run that outlasts the tool's synchronous window answers with an
-  -- acknowledgment and delivers its result later; wait for it so a slow
-  -- machine takes the same path as a fast one. One that ends before the wait
-  -- starts is also announced after the wait's answer: look past that notice.
-  local last
-  for i = #request.messages, 1, -1 do
-    last = request.messages[i]
-    if not tostring(last.content):match("^%[mag_run%(") then break end
-  end
+  local last = request.messages[#request.messages]
   if last.role == "tool" and last.name == "mag-apply" then
-    local run_id = tostring(last.content):match('"status"%s*:%s*"executing".-"run_id"%s*:%s*"([^"]+)"')
-      or tostring(last.content):match('"run_id"%s*:%s*"([^"]+)".-"status"%s*:%s*"executing"')
-    if run_id then return mock.tool_call("mag-await", {run_id=run_id}) end
+    if tostring(last.content):match('"status"%s*:%s*"executing"') then return mock.text("Submitted.") end
     return mock.tool_call("read_file", {path="README.md"})
   end
-  if last.role == "tool" and last.name == "mag-await" then
+  if last.role == "user" and tostring(last.content):find("[mag_run(", 1, true) then
     return mock.tool_call("read_file", {path="README.md"})
   end
   if last.role == "tool" and last.name == "read_file" then
@@ -2332,7 +2301,6 @@ fn authored_mag_is_unavailable_after_a_file_only_reopen() {
             include_str!("agentic_cli_mock_e2e/mag_source_reopen_provider.lua"),
         )
         .unwrap();
-        enable_mag_await(dir);
     }
 
     fn probe(dir: &Path, id: &str) -> Value {
@@ -4262,17 +4230,36 @@ fn verify_deferred_worker(overtake: bool) {
 }
 
 #[test]
-fn detached_worker_result_does_not_stop_the_lead() {
+fn worker_waits_for_its_workflow_before_its_answer_counts() {
     if deadline::supervise() {
         return;
     }
-    let dir = isolated_example("detached-worker-");
+    let dir = isolated_example("waiting-worker-");
     std::fs::copy(
-        root().join("engine/tests/agentic_cli_mock_e2e/detached_worker_provider.lua"),
+        root().join("engine/tests/agentic_cli_mock_e2e/waiting_worker_provider.lua"),
         dir.join("fixture-config/mock-provider/acceptance.lua"),
     )
     .unwrap();
-    let prompt = "DETACHED_WORKER_PROBE";
+    // The child ends only after the inbox has decided to wait.
+    add_fixture_layer(
+        &dir,
+        "release-child",
+        r#"
+return function(phase, value)
+  if phase ~= "session-opening" then return value end
+  nefor.bus.on_event("mag.arrival", function(entry)
+    local body = nefor.json.decode(entry.payload).body
+    if body.wire ~= "nefor.nudges.Decision" then return end
+    local outcome, dispatch = table.unpack(body.value.value)
+    if outcome.constructor == "Pending" and dispatch.constructor == "Held" then
+      assert(io.open(assert(os.getenv("HOME")) .. "/release-child", "w")):close()
+    end
+  end)
+  return value
+end
+"#,
+    );
+    let prompt = "WAITING_WORKER_PROBE";
     let output = run(
         &dir,
         &[
@@ -4284,62 +4271,41 @@ fn detached_worker_result_does_not_stop_the_lead() {
             prompt,
         ],
     );
-    let result: serde_json::Value = outcome(&output);
-    assert_eq!(result["status"], "error");
-    assert_eq!(result["error"]["code"], "completion_undeliverable");
-    assert_eq!(result["answer"], "Lead continuation survived.");
+    let result: serde_json::Value = successful_turn(&output);
+    assert_eq!(result["answer"], "Lead received final answer.");
 
-    let persisted = accepted_session_text(&dir, prompt);
-    let bodies: Vec<_> = persisted
-        .lines()
-        .filter_map(|line| {
-            let row: serde_json::Value = serde_json::from_str(line).unwrap();
-            let env: serde_json::Value = serde_json::from_str(row["payload"].as_str()?).unwrap();
-            Some(env["body"].clone())
+    let bodies = server::bodies(&accepted_session_text(&dir, prompt));
+    let decisions: Vec<_> = bodies
+        .iter()
+        .filter(|b| b["kind"] == "mag.arrival" && b["wire"] == "nefor.nudges.Decision")
+        .map(|b| {
+            let decision = &b["value"]["value"];
+            [0, 1].map(|slot| decision[slot]["constructor"].as_str().unwrap())
         })
         .collect();
-    let owner_terminal = bodies
-        .iter()
-        .position(|body| {
-            body["kind"] == "mag.run_result"
-                && body["result"]["value"]["value"] == "Detached worker finished."
-        })
-        .expect("worker published its final answer");
-    let child_terminal = bodies
-        .iter()
-        .position(|body| {
-            body["kind"] == "mag.run_result"
-                && body["run_id"] == result["error"]["run_id"]
-                && body["result"]["value"]["stdout"] == "detached-private-result"
-        })
-        .expect("child completed successfully after release");
-    assert!(owner_terminal < child_terminal);
-    let completions: Vec<_> = bodies
-        .iter()
-        .filter(|body| {
-            body["kind"] == "agentic_loop.request_completed"
-                && body["request_id"] == result["request_id"]
-        })
-        .collect();
-    assert_eq!(completions.len(), 1);
-    assert_eq!(completions[0]["error"], result["error"]);
-    // The session file records the live bus, so the non-terminal notice is written once
-    // even though resume does not project it back.
-    let notices: Vec<_> = bodies
-        .iter()
-        .filter(|body| body["kind"] == "chat.error.append" && body["non_terminal"] == true)
-        .collect();
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert_eq!(notices[0]["title"], "Detached result undeliverable");
-    assert!(
-        !bodies.iter().any(|body| {
-            body["kind"] == "conversation.fact.recorded"
-                && body["event"]["chunk"]["data"]
-                    .as_str()
-                    .is_some_and(|text| text.contains("detached-private-result"))
-        }),
-        "a detached child result must not reach any conversation"
+    assert_eq!(
+        decisions,
+        [
+            ["Pending", "Send"], // the task
+            ["Pending", "Send"], // the workflow has started
+            ["Pending", "Held"], // the provisional answer
+            ["Pending", "Send"], // the workflow's result
+            ["Answer", "Held"],
+        ]
     );
+    let results: Vec<_> = bodies
+        .iter()
+        .filter(|b| b["kind"] == "mag.run_result" && b["status"] == "completed")
+        .map(|b| &b["result"]["value"])
+        .collect();
+    assert_eq!(results.len(), 2, "{results:?}");
+    assert_eq!(results[0]["stdout"], "child-private-result");
+    assert_eq!(results[1]["value"], "Worker finished.");
+    let told = bodies
+        .iter()
+        .filter(|b| b["kind"] == "mag.deferred_reply")
+        .count();
+    assert_eq!(told, 1);
 }
 
 // Chain a fixture layer onto test-fixture.lua without clobbering earlier layers.
@@ -7396,13 +7362,6 @@ fn terminal_mag_file_only_witness() {
             include_str!("agentic_cli_mock_e2e/terminal_mag_provider.lua"),
         )
         .unwrap();
-        let manifest = dir.join("fixture-config/mag/lib/nefor/toolsets.json");
-        let mut toolsets = sample(&dir, "fixture-config/mag/lib/nefor/toolsets.json");
-        toolsets["lead"]["tools"]
-            .as_array_mut()
-            .unwrap()
-            .push(serde_json::json!("mag-await"));
-        fs::write(manifest, serde_json::to_vec(&toolsets).unwrap()).unwrap();
         dir
     }
 
@@ -7545,27 +7504,17 @@ fn terminal_mag_file_only_witness() {
         );
         let actual = sample(&dir, "handle.json");
         let listing = sample(&dir, "listing.json");
-        let await_reply = sample(&dir, "await.json");
         let terminate = sample(&dir, "terminate.json");
-        assert_eq!(
-            await_reply,
-            "[tool error] mag-await[await_run_unknown]: no lead-dispatched run is known for this handle",
-            "{phase}: {await_reply}"
-        );
         assert_eq!(terminate["canceled"], false, "{phase}: {terminate}");
-        assert_eq!(
-            terminate["status"], "await_run_unknown",
-            "{phase}: {terminate}"
-        );
+        assert_eq!(terminate["status"], "run_unknown", "{phase}: {terminate}");
         let sibling = sample(&dir, "unfinished-status.json");
         assert_eq!(sibling["run_id"], sibling_id);
         assert_eq!(sibling["active"], false);
-        assert_eq!(sibling["status"], "await_run_unknown");
+        assert_eq!(sibling["status"], "run_unknown");
         assert!(sibling.get("run").is_none());
-        assert_eq!(sample(&dir, "unfinished-await.json"), await_reply);
         let sibling_control = sample(&dir, "unfinished-terminate.json");
         assert_eq!(sibling_control["canceled"], false);
-        assert_eq!(sibling_control["status"], "await_run_unknown");
+        assert_eq!(sibling_control["status"], "run_unknown");
         assert_eq!(actual["run_id"], run_id, "{phase}: fresh targeted response");
         assert_eq!(actual["active"], false, "{phase}: old run became active");
         assert!(
@@ -7623,10 +7572,8 @@ fn terminal_mag_file_only_witness() {
             [
                 "mag-status",
                 "mag-status",
-                "mag-await",
                 "mag-terminate",
                 "mag-status",
-                "mag-await",
                 "mag-terminate"
             ],
             "{phase}: fresh gate-authorized calls"

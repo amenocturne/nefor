@@ -1,5 +1,7 @@
 -- Each inbox queues prompts separately from nudges. A persistent inbox
 -- can start a turn for a nudge alone; a worker revises its candidate instead.
+-- A worker whose workflows are still running does nothing after its answer:
+-- each result starts another turn, and only an answer with none left counts.
 -- The graph projects the answer and next release from one decision so an
 -- answer cannot trigger another input before we've chosen the next prompt.
 local M = { name = "mag-nudges" }
@@ -14,6 +16,9 @@ end
 
 local function inbox(params)
   local active, prompts, held = false, {}, {}
+  -- A result can arrive before the batch that says its workflow started, while
+  -- a slower call of that batch still runs. The count is right in either order.
+  local running, waiting = 0, false
 
   local function take()
     local batch = held
@@ -31,7 +36,7 @@ local function inbox(params)
   return function(body)
     local tag, value = body.input.constructor, body.input.value
     if tag == "Cancelled" then
-      active, prompts, held = false, {}, {}
+      active, waiting, prompts, held = false, false, {}, {}
       if params.publish_cancelled then return nil, variant("Cancelled", value) end
     elseif tag == "Prompt" or tag == "Projected" then
       if tag == "Projected" then
@@ -45,9 +50,10 @@ local function inbox(params)
       end
       prompts[#prompts + 1] = prompt
     elseif tag == "Nudge" or tag == "WorkflowResult" then
+      if tag == "WorkflowResult" then running = running - 1 end
       held[#held + 1] = variant(tag == "Nudge" and "Person" or "InternalAsyncCompletion", value)
-      if not active and not params.one_shot then
-        active = true
+      if waiting or (not active and not params.one_shot) then
+        active, waiting = true, false
         return variant("Followup", take())
       end
     elseif not active then
@@ -56,12 +62,15 @@ local function inbox(params)
       local hold = params.hold_until_completion
       for _, ref in ipairs(value.results) do
         if ref.settlement.constructor == "Interrupted" then hold = true end
+        if ref.settlement.constructor == "Started" then running = running + 1 end
       end
       local following = hold and nefor.json.mark_array({}) or take()
       return variant("Resume", { feedback = value, following = following })
     elseif tag == "Answer" then
-      if params.one_shot and #held > 0 and value.constructor == "Ok" then
-        return variant("Followup", take())
+      if params.one_shot and value.constructor == "Ok" then
+        if #held > 0 then return variant("Followup", take()) end
+        waiting = running > 0
+        if waiting then return end
       end
       return advance(), variant("Answer", value)
     elseif tag == "Completed" then

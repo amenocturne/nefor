@@ -26,7 +26,7 @@ if os.getenv('NEFOR_FLOW_REOPEN') == '1' then
     if #results == 1 then return mock.tool_calls {{ id = 'private-sibling-status', name = 'mag-status', arguments = { run_id = sibling } }} end
     local absent = nefor.json.decode(results[2].content)
     assert(#results == 2 and results[2].name == 'mag-status' and absent.run_id == sibling)
-    assert(absent.active == false and absent.status == 'await_run_unknown' and not absent.run)
+    assert(absent.active == false and absent.status == 'run_unknown' and not absent.run)
     assert(io.open('fresh-status-checked', 'w')):close()
     return mock.text('fresh private status checked')
   end }

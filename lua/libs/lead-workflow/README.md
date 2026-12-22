@@ -105,11 +105,12 @@ a `run_id`, the authored node tree, and how its result will reach the caller:
 
 - The root lead receives the run's completion as a notification and ends its
   turn while it waits.
-- A delegated agent calls `mag-await {run_id}` when its next step depends on
-  the result.
+- A delegated agent that answers while a run it started is still going waits:
+  that answer isn't its result. The run's result starts its next turn, and the
+  answer it gives once all of them have ended is its result.
 
 Run handles are session-scoped. The root lead can address any run in its
-session; a delegated agent can await or control only runs it started itself.
+session; a delegated agent can inspect or control only runs it started itself.
 Recent terminal outcomes are retained for a bounded window, so an old handle
 can expire.
 
@@ -129,9 +130,7 @@ catches up later. An empty projection sends no sidebar receipt.
 
 - `mag-status {run_id?}` returns the current state of active and recently
   completed runs, or of one run, without waiting.
-- `mag-await {run_id}` waits for one run's result. A run finishes only when all
-  its processes exit, so awaiting a run that never ends, such as a server,
-  never returns. Cancelling the wait does not stop the run.
+
 Script and process nodes run without a wall-clock bound when their timeout is
 `Timeout.Unlimited`; give a bound with `Timeout.Milliseconds(n)`,
 `Timeout.Seconds(n)`, or `Timeout.Minutes(n)` when an operation needs one.
@@ -142,8 +141,9 @@ out), or unauthorized (a delegated agent addressing a run it did not start).
 
 - `mag-terminate {run_id}` stops one active run and returns once the run
   confirms it has stopped (`TERMINATION_CONFIRM_TIMEOUT_MS`, currently 30
-  seconds, bounds that wait). The caller does not also receive that run's
-  completion notification.
+  seconds, bounds that wait). The lead gets no separate notification of a run
+  it stopped. A delegated agent that started the run gets its result as usual,
+  whoever stopped it.
 
 ## Workspaces
 
@@ -227,5 +227,5 @@ does not occur with them.
 
 - `init.lua` — tool definitions and their functions, workflow approval, MAG load/apply coordination,
   run control and result delivery.
-- `run-registry.lua` — ownership and waiter registry for detached runs.
+- `run-registry.lua` — ownership registry for detached runs.
 - `role.lua` — loads the config-owned lead and worker system prompts.

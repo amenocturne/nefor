@@ -61,7 +61,7 @@ function M.unused(node, handle, reason)
     if kind ~= "Interrupted" then
       slots[#slots + 1] = { index = i, id = ref.id, name = ref.name,
         conversation_id = ref.origin.constructor == "Conversation" and ref.origin.value or nil,
-        status = kind == "Returned" and "ok" or "error" }
+        status = (kind == "Returned" or kind == "Started") and "ok" or "error" }
     end
   end
   if #slots > 0 then

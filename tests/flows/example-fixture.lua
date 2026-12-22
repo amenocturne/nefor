@@ -37,11 +37,6 @@ local function drop_provider_selection()
   end
 end
 
-local cancel_hooks = {
-  ["F-busy-and-cancel/await"] = true,
-  ["F-busy-and-cancel/approval"] = true,
-}
-
 -- Two bugs, each raised once: an actor's handler for the first prompt, and
 -- the chat's own view while `/usage` is being typed.
 local function buggy_actor()
@@ -73,7 +68,7 @@ return function(phase, value)
   elseif phase == "composition-start" then
     if id == "F-busy-and-cancel/automatic-compaction" then compaction_translator() end
     if os.getenv("NEFOR_FLOW_DROP_PROVIDER_SELECTION") == "1" then drop_provider_selection() end
-    if cancel_hooks[id] then dofile(dir .. "/cancel-hook.lua") end
+    if id == "F-busy-and-cancel/approval" then dofile(dir .. "/cancel-hook.lua") end
     if id == "F-status-and-errors" and os.getenv("NEFOR_FLOW_BUGS") == "1" then buggy_actor() end
   elseif phase == "actor-start" then
     if id == "F-workflows" then

@@ -36,23 +36,15 @@ let finish = script("child-finish", ShellScriptParams {
 compile_graph(gate *> finish)
 ]=]
 
-local await_marker = [=[
-import nefor.{ShellScriptParams, Timeout, compile_graph, script}
-compile_graph(script("await-marker", ShellScriptParams {
-  script: "touch parent-awaiting-child",
-  cwd: ".", timeout: Timeout.Seconds(5),
-}))
-]=]
-
 local parent = [=[
 import agents.{}
 import nefor.{>>>, TextAnswer, ToolApprovalPolicy, Toolset, compile_graph, source}
 let worker = agents.agent<String, TextAnswer>("parent-worker", agents.AgentConfig {
   system: "FLOW_PARENT_WORKER",
   workflow_start: agents.start_workflows,
-  toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["mag-apply", "mag-await"]},
+  toolset: Toolset {policy: ToolApprovalPolicy.Default, tools: ["mag-apply"]},
 })
-compile_graph(source("task", "Start the gated child and await it.") >>> worker)
+compile_graph(source("task", "Report the gated child result.") >>> worker)
 ]=]
 
 local probe = [=[
@@ -118,15 +110,12 @@ function M.respond(request, decoded)
   local receipt = last.role == 'tool' and decoded(last.content)
 
   if system:find('FLOW_PARENT_WORKER', 1, true) then
-    if last.role == 'user' then return apply('lifecycle-child', child) end
-    if last.name == 'mag-apply' and receipt and receipt.status == 'executing' then
-      -- The gate prepares the batch in order at the same tool source. The
-      -- synchronous await assessment returns before the marker apply's compile
-      -- and assessment, so await registers before that apply can run.
-      return mock.tool_calls({
-        {name = 'mag-await', arguments = {run_id = receipt.run_id}},
-        {name = 'mag-apply', arguments = {file = 'lifecycle-await-marker.mag', content = await_marker}},
-      })
+    if last.role == 'user' and not deferred(last) then return apply('lifecycle-child', child) end
+    if last.name == 'mag-apply' and receipt and receipt.status == 'executing'
+        and receipt.run_name == 'lifecycle-child' and type(receipt.run_id) == 'string' then
+      local marker = assert(io.open(workspace .. 'parent-awaiting-child', 'w'))
+      assert(marker:close())
+      return mock.text('Child still running')
     end
     return mock.error('Parent worker did not remain pending on its child: ' .. nefor.json.encode(last))
   end

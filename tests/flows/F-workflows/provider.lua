@@ -46,19 +46,12 @@ local function respond(request)
     local source = cmd.name == 'list' and list_program or program
     return mock.tool_call('mag-apply', {file = cmd.name .. '.mag', content = source:format(cmd.name, nefor.json.encode(cmd.argv))})
   end
-  if last.role == 'tool' and (last.name == 'mag-apply' or last.name == 'mag-await') then
+  if last.role == 'tool' and last.name == 'mag-apply' then
     local receipt = decoded(last.content)
     for i = #request.messages - 1, 1, -1 do
       local user = request.messages[i]
       local cmd = user.role == 'user' and commands[user.content]
       if cmd and receipt then
-        -- A run that outlasts the tool's synchronous window answers with an
-        -- acknowledgment and delivers its result later; wait for it so a slow
-        -- machine takes the same path as a fast one.
-        if last.name == 'mag-apply' and receipt.status == 'executing' and cmd.name ~= 'delayed'
-            and type(receipt.run_id) == 'string' then
-          return mock.tool_call('mag-await', {run_id = receipt.run_id})
-        end
         if receipt.status == 'completed' and cmd.name ~= 'delayed' then
           return answer(receipt.result, cmd.prefix, cmd.name == 'list' and 'Right' or nil)
         end
