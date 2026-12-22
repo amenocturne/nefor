@@ -18,10 +18,7 @@ end
 -- when they are not an object.
 local function native_call(call)
   local arguments = call.arguments
-  if type(arguments) == "string" then
-    local ok, decoded = pcall(json.decode, arguments)
-    arguments = ok and decoded
-  end
+  if type(arguments) == "string" then arguments = json.decode(arguments) end
   if type(arguments) ~= "table" or json_data.is_array(arguments) then return nil end
   return { id = call.id, type = "function",
     ["function"] = { name = call.name, arguments = json.encode(arguments) } }
