@@ -13,9 +13,9 @@ local transport_retry = {
   response_headers_timeout_ms = 120000,
 }
 
--- Mock speaks OpenAI's wire protocol; ChatGPT declares provider tools to the gate.
+-- Mock scripts can observe and emit bus messages beyond the provider protocol.
 local wires = {
-  mock = { kind = "mock", binary = "mock-plugin", translator = "openai-provider" },
+  mock = { kind = "mock", binary = "mock-plugin", translator = "runtime.mock-translator" },
   chatgpt = { kind = "chatgpt", binary = "chatgpt-provider", translator = "chatgpt-provider", sends_tools = true },
   openai = { kind = "openai", binary = "openai-provider", translator = "openai-provider" },
 }
