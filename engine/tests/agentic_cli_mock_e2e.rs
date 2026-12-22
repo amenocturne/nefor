@@ -1773,7 +1773,7 @@ fn materialized_template_worker_receives_mag_authoring_context() {
         .join(session)
         .join("mag/runs")
         .join(item["run_id"].as_str().unwrap())
-        .join("workers/plan.llm%401%3A0/template-worker");
+        .join("workers/plan.inbox%401%3A0/template-worker");
     assert!(workspace.join("combine-notes.mag").is_file());
     assert!(workspace.join("mag.toml").is_file());
 }
@@ -5929,8 +5929,11 @@ fn saved_image_producers_stay_distinct_on_third_engine_bus() {
         });
         assert_eq!(terminal["status"], "completed");
         let reference = json!({"type":"media", "filename":"witness.png", "media_type":"image/png", "occurrence":source["image_occurrence"]});
-        let slot = json!({"id":"linked-image-call", "name":"read_image", "output":reference});
-        assert_eq!(terminal["result"]["value"]["results"], json!([slot]));
+        let slots = terminal["result"]["value"]["results"].as_array().unwrap();
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0]["id"], "linked-image-call");
+        assert_eq!(slots[0]["name"], "read_image");
+        assert_eq!(slots[0]["output"], reference);
         let refs = terminal
             .as_object_mut()
             .unwrap()

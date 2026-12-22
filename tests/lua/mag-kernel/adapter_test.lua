@@ -10,6 +10,7 @@
 local Registry = require("registry")
 local adapter  = require("factories.adapter")
 local llm      = require("factories.llm")
+local deps     = require("work-run").result_store()
 local Async = dofile(package.searchpath("kinds", package.path):match("^(.*)/") .. "/../../../../tests/lua/mag-kernel/async_compaction_fixture.lua")
 local schema = { version = 1, root = {
   kind = "named", name = "Task", body = { kind = "string" }
@@ -110,7 +111,7 @@ end
 
 do
   local msgs, emit = capture()
-  local inst = adapter.construct("docs-explorer.entry", { seed = "provider-in", schema = schema }, emit)
+  local inst = adapter.construct("docs-explorer.entry", { seed = "provider-in", schema = schema }, emit, deps)
   assert_true(inst ~= nil, "adapter constructs")
   local ready = find_kind(msgs, "mag.ready")
   assert_true(ready ~= nil, "adapter emits ready")
@@ -120,7 +121,7 @@ end
 
 do
   local msgs, emit = capture()
-  local inst = adapter.construct("docs-explorer.entry", { seed = "provider-in", schema = schema }, emit)
+  local inst = adapter.construct("docs-explorer.entry", { seed = "provider-in", schema = schema }, emit, deps)
 
   local completion = inst.deliver(single("__initial",
     "nefor.agent.Input", { value = { prompt = "explore the codebase" } }))
@@ -152,7 +153,7 @@ do
     assert_eq(#nefor.json.encode(envelope), target_size, "fixture reaches the exact projected size")
     local canonical = { value = value }
     local msgs, emit = capture()
-    local inst = adapter.construct("lead.entry", { schema = task_schema }, emit)
+    local inst = adapter.construct("lead.entry", { schema = task_schema }, emit, deps)
     inst.deliver(single("lead.source", "nefor.agent.Input", canonical))
     return find_kind(msgs, "generic-provider.ProviderOut"), canonical
   end
@@ -179,7 +180,7 @@ end
 
 do
   local msgs, emit = capture()
-  local inst = adapter.construct("code-writer.entry", { seed = "provider-in", schema = schema }, emit)
+  local inst = adapter.construct("code-writer.entry", { seed = "provider-in", schema = schema }, emit, deps)
 
   inst.deliver(single("docs-explorer.llm", "nefor.agent.Input",
     { value = "found the bug in foo.rs" }))
@@ -201,7 +202,7 @@ do
         schema = { kind = "record", fields = {} } },
     } } }
   local msgs, emit = capture()
-  local inst = adapter.construct("builder.entry", { schema = feedback_schema }, emit)
+  local inst = adapter.construct("builder.entry", { schema = feedback_schema }, emit, deps)
   inst.deliver({ shape = "union", messages = { {
     from = "build",
     tag = "nefor.agent.Input",
@@ -219,7 +220,7 @@ end
 
 do
   local msgs, emit = capture()
-  local inst = adapter.construct("code-writer.entry", { schema = schema }, emit)
+  local inst = adapter.construct("code-writer.entry", { schema = schema }, emit, deps)
   local continuation = {
     kind = "generic-provider.ProviderOut",
     value = { content = "continue" },
@@ -242,7 +243,7 @@ do
     task_schema, answer_schema, answer_schema,
   } } }
   local msgs, emit = capture()
-  local inst = adapter.construct("fan-in.entry", { schema = product_schema }, emit)
+  local inst = adapter.construct("fan-in.entry", { schema = product_schema }, emit, deps)
   inst.deliver({ shape = "product", messages = {
     { tag = "nefor.agent.Input", message = { value = { prompt = "coordinate" } },
       arrival = { constructor_id = "task-id" } },
@@ -276,7 +277,7 @@ do
     { kind = "named", name = "TextAnswer", body = { kind = "string" } },
   } } }
   local msgs, emit = capture()
-  local inst = adapter.construct("whole.entry", { schema = product_schema }, emit)
+  local inst = adapter.construct("whole.entry", { schema = product_schema }, emit, deps)
   inst.deliver({ shape = "product", whole = true, messages = {
     { tag = "nefor.agent.Input", message = { value = { { prompt = "go" }, "done" } } },
   } })
@@ -319,7 +320,7 @@ do
     if message.kind == "generic-provider.ProviderOut" then
       provider.deliver(single("fan-in.entry", message.kind, message))
     end
-  end)
+  end, deps)
   entry.deliver({ shape = "product", messages = {
     { tag = "nefor.agent.Input", message = { value = { prompt = "go" } } },
     { tag = "nefor.agent.Input", message = {
@@ -348,3 +349,17 @@ do
 end
 
 print("mag-kernel adapter_test: all assertions passed")
+
+-- An agent that takes a tool node's results reads the replies, not only which
+-- calls ran.
+do
+  local store = require("work-run").result_store()
+  local handle = { executor = "read", firing_id = "firing:1", results = { { id = "readme", name = "read_file" } } }
+  store.remember_results(handle, { { id = "readme", name = "read_file", output = "hello" } })
+  local msgs, emit = capture()
+  adapter.construct("summary.entry", { schema = schema }, emit, store).deliver(
+    single("read", "nefor.agent.Input", { value = { constructor = "Ok", value = handle } }))
+  local value = find_kind(msgs, "generic-provider.ProviderOut").messages[1].content.value
+  assert_eq(value.value.results[1].output, "hello")
+  assert_eq(handle.results[1].output, nil, "the routed handle stays a reference")
+end

@@ -28,6 +28,7 @@
 --   bus_deferred_reply(reply) -> claimed, admissions
 --   event(from, body) -> bool            pump()
 --   image_bindings() -> table
+--   with_replies(result) -> result, its tool handles holding their replies
 --   consumed_outputs({ { id, wire } })
 
 local WorkRun = require("work-run")
@@ -123,6 +124,7 @@ function M.new_run(meta, callbacks)
   function run.event(from, body) return work_run.compaction.event(from, body) == true end
   function run.pump() work_run.compaction.pump() end
   function run.image_bindings() return host.image_bindings end
+  run.with_replies = work_run.with_replies
   function run.consumed_outputs(outputs) work_run.consumed_outputs(outputs) end
   return run
 end

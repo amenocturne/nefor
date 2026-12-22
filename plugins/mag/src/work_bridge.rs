@@ -468,6 +468,16 @@ impl WorkRun for LuaWorkRun {
         }
     }
 
+    fn with_replies(&self, result: &Value) -> Value {
+        let replied = self
+            .lua
+            .to_value(result)
+            .map_err(MagError::from)
+            .and_then(|result| self.call::<LuaValue>("with_replies", result))
+            .and_then(|result| self.lua.from_value(result).map_err(MagError::from));
+        self.settle(replied)
+    }
+
     fn take_failure(&mut self) -> Option<String> {
         self.failure.borrow_mut().take()
     }

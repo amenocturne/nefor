@@ -218,6 +218,10 @@ impl WorkRun for FakeWork {
         self.world.bindings.borrow().clone()
     }
 
+    fn with_replies(&self, result: &Value) -> Value {
+        result.clone()
+    }
+
     fn take_failure(&mut self) -> Option<String> {
         None
     }

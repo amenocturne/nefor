@@ -17,13 +17,14 @@
 local graph_protocol = require("nefor.graph_protocol")
 local compaction_broker = require("compaction-broker")
 local compaction_policy = require("nefor.compaction_policy")
+local json_data = require("nefor.json_copy")
 local plain_data = require("plain-data")
 local Work = require("work")
 
 local M = {}
 
 function M.result_store()
-  local batches = {}
+  local batches, latest = {}, {}
 
   local function take_results(handle)
     if #handle.results == 0 then return nefor.json.mark_array({}) end
@@ -33,10 +34,34 @@ function M.result_store()
     return batch.results, nil, batch.discard
   end
 
-  local function remember_results(handle, results, discard)
+  -- A model outside the process takes its results from the bus, so nothing
+  -- here consumes the batch. Its handle can still be the run's result, and
+  -- that is always the executor's latest.
+  local function remember_results(handle, results, discard, external_model)
+    if external_model then
+      if latest[handle.executor] then batches[latest[handle.executor]] = nil end
+      latest[handle.executor] = handle.firing_id
+    end
     batches[handle.firing_id] = { executor = handle.executor, results = results, discard = discard }
   end
-  return { remember_results = remember_results, take_results = take_results }
+
+  -- Whoever reads a run's result or a typed task hasn't followed the calls
+  -- behind a tool handle in it, so there each reference carries its reply.
+  local function with_replies(value)
+    if not next(batches) then return value end
+    local replies = {}
+    return json_data.copy(value, function(source, copy)
+      local batch = batches[source.firing_id]
+      if batch and batch.executor == source.executor then
+        for i, ref in ipairs(source.results) do replies[ref] = batch.results[i] end
+      end
+      local reply = replies[source] or {}
+      for _, key in ipairs({ "output", "error", "output_path", "full_tool_output_path" }) do
+        copy[key] = reply[key]
+      end
+    end)
+  end
+  return { remember_results = remember_results, take_results = take_results, with_replies = with_replies }
 end
 
 -- A leveled sink over the host's single `nefor.log(msg)`. Level and run scope
@@ -255,6 +280,7 @@ function M.new(meta, view)
     local deps = {
       outputs = outputs,
       take_results = take_results,
+      with_replies = store.with_replies,
       next_collection_seq = view.next_collection_seq,
       compaction = run.compaction.facet(record.id),
       -- Runs queued work in the firing that queued it.
@@ -300,11 +326,8 @@ function M.new(meta, view)
       if not peer_conversation_id and conversation_peer then
         deps.external_peer = conversation_peer
       end
-      if peer_conversation_id or not conversation_peer then
-        deps.remember_results = function(handle, results, discard)
-          if deps.unused_tool_handle() then return end
-          store.remember_results(handle, results, discard)
-        end
+      deps.remember_results = function(...)
+        if not deps.unused_tool_handle() then store.remember_results(...) end
       end
       deps.unused_tool_handle = function()
         local wires = consumed[record.id]
@@ -327,6 +350,7 @@ function M.new(meta, view)
   })
 
 
+  run.with_replies = store.with_replies
   function run.open(record) return run.host:open(record) end
   function run.fire(id, activation) return run.host:fire(id, activation) end
 

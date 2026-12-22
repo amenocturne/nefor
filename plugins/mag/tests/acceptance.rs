@@ -1648,7 +1648,8 @@ async fn run_authored_tools(
                             &json!({
                                 "id": id, "name": tool,
                                 "origin": {"constructor": "Standalone", "value": null},
-                                "settlement": {"constructor": expected, "value": INVALID_ARGUMENTS}
+                                "settlement": {"constructor": expected, "value": INVALID_ARGUMENTS},
+                                "error": INVALID_ARGUMENTS
                             })
                         );
                     }
@@ -1739,14 +1740,16 @@ async fn run_authored_tools(
                     let slots = body["result"]["value"]["results"].as_array().unwrap();
                     assert_eq!(slots.len(), 3);
                     for (i, id) in ["call-a", "call-b", "call-c"].into_iter().enumerate() {
-                        let state = if empty_scope || i == 1 {
-                            "Failed"
+                        let (state, field, reply) = if empty_scope {
+                            ("Failed", "error", "echo is outside the tool scope".into())
+                        } else if i == 1 {
+                            ("Failed", "error", "gate rejected slot 2".into())
                         } else {
-                            "Returned"
+                            ("Returned", "output", format!("reply-{}", i + 1))
                         };
                         assert_eq!(
                             slots[i],
-                            json!({"id":id,"name":tool,"origin":{"constructor":"Standalone","value":null},"settlement":{"constructor":state,"value":null}})
+                            json!({"id":id,"name":tool,"origin":{"constructor":"Standalone","value":null},"settlement":{"constructor":state,"value":null},field:reply})
                         );
                     }
                     return;

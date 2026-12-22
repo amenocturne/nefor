@@ -510,7 +510,7 @@ do
     root = { kind = "named", name = "nefor.contracts.TextAnswer", body = {
       kind = "record", fields = { { name = "content", schema = { kind = "string" } } },
     } },
-  } }, relay_emit)
+  } }, relay_emit, require("work-run").result_store())
   relay.deliver(single("worker.llm", "nefor.agent.Result", {
     value = { content = string.rep("r", 40000) },
   }))

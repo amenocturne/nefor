@@ -82,11 +82,9 @@ M.declaration = {
 
 -- Lift boundary inputs into downstream provider turns. Dispatch on each
 -- declared tag (a type fact), extract the turn content per input, and preserve
--- the firing machine's product order. Pure: strings and structured values pass
--- through verbatim for the provider layer to serialize.
-local function selected_content(content)
-  return content
-end
+-- the firing machine's product order. Strings and structured values pass
+-- through verbatim for the provider layer to serialize; a tool handle carries
+-- its replies, since the model hasn't seen the calls.
 
 local function component_schema(schema, position)
   local root = type(schema) == "table" and schema.root or nil
@@ -96,7 +94,7 @@ local function component_schema(schema, position)
   return { version = schema.version, root = component }
 end
 
-local function turn_message(message, schema, arrival)
+local function turn_message(message, schema, with_replies)
   message = message or {}
   local content = message.value
   if content == nil then
@@ -104,11 +102,11 @@ local function turn_message(message, schema, arrival)
   end
   return { role = "user", content = {
     mag_type = schema,
-    value = selected_content(content, schema, arrival),
+    value = with_replies(content),
   } }
 end
 
-local function to_provider_input(activation, schema)
+local function to_provider_input(activation, schema, with_replies)
   local inputs = activation.messages or {}
   if #inputs == 1 and inputs[1].tag == PROVIDER_INPUT then return inputs[1].message end
 
@@ -116,7 +114,7 @@ local function to_provider_input(activation, schema)
   local projectable = {}
   for position, input in ipairs(inputs) do
     local input_schema = activation.whole and schema or component_schema(schema, position)
-    local message = turn_message(input.message, input_schema, input.arrival)
+    local message = turn_message(input.message, input_schema, with_replies)
     messages[position] = message
     projectable[position] = { value = message.content }
   end
@@ -133,7 +131,7 @@ local function to_provider_input(activation, schema)
 end
 
 -- construct(id, params, emit, deps) -> instance
-function M.construct(id, params, emit, _deps)
+function M.construct(id, params, emit, deps)
   params = params or {}
 
   local function sign(message)
@@ -149,7 +147,7 @@ function M.construct(id, params, emit, _deps)
   -- kernel then emits mag.Unit along any dependency edges).
   function instance.deliver(activation)
     activation = activation or {}
-    emit(sign(to_provider_input(activation, params.schema)))
+    emit(sign(to_provider_input(activation, params.schema, deps.with_replies)))
     return { status = "ok" }
   end
 

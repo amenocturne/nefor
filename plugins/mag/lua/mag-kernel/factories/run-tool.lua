@@ -121,7 +121,9 @@ function M.construct(id, params, emit, deps)
         value = (interrupted[i] or result.unanswered) and result.error or nefor.json.decode("null") } }
     end
     local handle = { executor = id, firing_id = control_metadata.firing_id, results = refs }
-    if not external_model and deps.remember_results and #results > 0 then deps.remember_results(handle, results, discard_tool_batch) end
+    if deps.remember_results and #results > 0 then
+      deps.remember_results(handle, results, discard_tool_batch, external_model)
+    end
     emit(sign({ kind = "generic-tool.ToolHandle", value = handle, control_metadata = control_metadata }),
       nil, discard_tool_batch)
   end

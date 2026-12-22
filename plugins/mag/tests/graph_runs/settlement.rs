@@ -554,10 +554,7 @@ fn a_wrapped_terminal_never_echoes_the_live_tool_body() {
     );
     assert_eq!(result["constructor_id"], terminal["constructor_id"]);
     assert_eq!(result["value"]["constructor"], "Wrapped");
-    assert_eq!(
-        result["value"]["value"]["results"][0]["settlement"]["constructor"],
-        "Returned"
-    );
+    assert_eq!(result["value"]["value"]["results"][0]["output"], body);
     for event in &events {
         let encoded = serde_json::to_string(event).unwrap();
         assert!(

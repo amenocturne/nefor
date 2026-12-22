@@ -321,7 +321,7 @@ reads exactly this — no alias fallbacks, no shape sniffing.
 | ----------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `nefor.tools.ToolCalls`       | graph → standalone tools      | `value = { calls = { { id, name, args }, … } }` |
 | `generic-tool.ToolCalls`      | provider actor → run-tool                | `value = { calls = { { id, name, args }, … }, request_local_tools = { name, … } }` |
-| `generic-tool.ToolHandle`     | run-tool → tool-result        | `results = { { id, name, output, error }, … }` (index-ordered to the calls)                                                       |
+| `generic-tool.ToolHandle`     | run-tool → tool-result        | `value = { executor, firing_id, results = { { id, name, origin, settlement }, … } }` (index-ordered to the calls)                |
 | `generic-provider.TextAnswer` | llm → result boundary         | `result` (raw provider result); `text?`, `text_answer?` (lifted when result is a table)                                           |
 
 The llm factory is the provider boundary: it normalizes the provider's native
@@ -330,9 +330,11 @@ typed `ToolCalls` value once. Neither wire accepts already-settled calls. The
 provider instance retains intrinsic settlements in private slots. The tool-result
 actor emits one prepared live batch in ProviderOut's value, not a copy of the
 raw ToolHandle. It retains image content and, for oversized text, only the
-usable ends, original byte count and persisted path. ToolHandle and the
-prepared batch still go to graph consumers. Their additional arrival
-observations carry only ordered
+usable ends, original byte count and persisted path. A ToolHandle refers to
+the replies instead of holding them. Where one leaves the run as its result,
+or enters an agent as its typed task, each reference also gets its reply's
+`output` or `error`, because that reader hasn't followed the calls. A prepared
+batch's additional arrival observation carries only ordered
 call identities, status and any per-call output path: a prepared batch is not
 a canonical conversation settlement, and session resume does not restore live
 MAG node inputs. The provider merges these

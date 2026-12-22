@@ -104,10 +104,13 @@ fn publish_completion<W: WorkRun>(
             }
         }
     }
-    let bindings = host.borrow().image_bindings();
-    let completion = Completion {
-        image_references: image_references(&result, &bindings),
-        result: result.clone(),
+    let completion = {
+        let host = host.borrow();
+        let result = host.with_replies(&result);
+        Completion {
+            image_references: image_references(&result, &host.image_bindings()),
+            result,
+        }
     };
     {
         let mut state = services.state.borrow_mut();

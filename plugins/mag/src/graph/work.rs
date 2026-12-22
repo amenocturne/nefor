@@ -76,6 +76,9 @@ pub(crate) trait WorkRun: WorkHost {
     /// Image occurrences bound to provider calls, for the run's result.
     fn image_bindings(&self) -> Value;
 
+    /// A run's result with the replies its tool handles refer to.
+    fn with_replies(&self, result: &Value) -> Value;
+
     /// The first error the host raised inside a call that could not return
     /// it. The run treats it as fatal.
     fn take_failure(&mut self) -> Option<String>;
