@@ -205,6 +205,12 @@ impl Engine {
         match update {
             ViewUpdate::View { root, .. } => {
                 self.reconciler.reconcile(*root);
+                let root = self.reconciler.root.as_ref();
+                if root.is_some_and(|root| find_path(root, &is_missing).is_some()) {
+                    return Err(TuiError::InvalidDesc(
+                        "the view keeps a child that is not on screen".into(),
+                    ));
+                }
             }
             ViewUpdate::Append { key, text } => {
                 append_to_instances(self.reconciler.root.as_mut(), key, &text)?;
@@ -1184,6 +1190,11 @@ fn find_scrollable_by_key(root: &WidgetInstance, key: &str) -> Option<Vec<usize>
 
 fn find_widget_by_key(root: &WidgetInstance, key: &str) -> Option<Vec<usize>> {
     find_path(root, &|inst| inst.last_desc.user_key() == Some(key))
+}
+
+/// A kept child that had nothing to keep.
+fn is_missing(inst: &WidgetInstance) -> bool {
+    inst.kind() == InstanceKind::Kept
 }
 
 fn find_path(

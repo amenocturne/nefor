@@ -18,8 +18,6 @@ impl Terminal {
     }
 
     fn frame(&mut self, frame: Value) -> bool {
-        let frame =
-            serde_json::from_value(frame.clone()).unwrap_or_else(|e| panic!("{e}: {frame}"));
         apply_frame(
             &mut self.engine,
             &mut self.bytes,
@@ -269,19 +267,29 @@ fn commands_and_wheel_scroll_the_same_full_widget_tree() {
 }
 
 #[test]
-fn a_rejected_append_leaves_the_painted_tree_and_following_frames_intact() {
-    let mut t = Terminal::new();
-    t.view(text("before", "stream"));
-    t.paint();
-    let before = t.engine.snapshot();
-    t.bytes.clear();
-    assert!(t.frame(json!({"kind":"append","key":"missing","text":"unwanted"})));
-    t.paint();
-    assert!(t.bytes.is_empty());
-    assert_eq!(t.engine.snapshot(), before);
-    assert!(t.frame(json!({"kind":"append","key":"stream","text":" after"})));
-    t.paint();
-    assert!(t.engine.snapshot().starts_with("before after"));
+fn a_rejected_view_or_append_is_shown_and_the_view_stays() {
+    let kept = |n| column(vec![json!({"kind":"kept"}); n]);
+    for (rejected, reason) in [
+        (
+            json!({"kind":"append","key":"missing","text":"x"}),
+            "missing",
+        ),
+        (json!({"kind":"view","root":{"kind":"unknown"}}), "invalid"),
+        (json!({"kind":"view","root":kept(8)}), "not on screen"),
+    ] {
+        let mut t = Terminal::new();
+        let mut rows = vec![text("", ""); 6];
+        rows.push(text("before", "stream"));
+        t.view(column(rows));
+        t.paint();
+        assert!(t.frame(rejected));
+        assert!(t.frame(json!({"kind":"append","key":"stream","text":" after"})));
+        t.paint();
+        let shown = t.engine.snapshot();
+        let words = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains(reason), "{shown}");
+        assert!(words.ends_with("before after"), "{shown}");
+    }
 }
 
 #[test]
@@ -525,7 +533,6 @@ fn set_value_replaces_only_the_named_draft_and_remount_starts_fresh() {
     other["focused"] = json!(false);
     t.view(column(vec![input("original"), other]));
     t.frame(json!({"kind":"set_value","key":"editor","value":"replacement","expected":"original"}));
-    t.frame(json!({"kind":"append","key":"missing","text":"unrelated"}));
     t.paint();
     assert!(t.engine.snapshot().starts_with("replacement"));
     assert!(t.engine.snapshot().contains("unrelated"));

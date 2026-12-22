@@ -39,13 +39,8 @@ pub async fn run(
                     paint(&mut engine, &mut tty, &mut last_render)?;
                     break;
                 };
-                match serde_json::from_value(frame) {
-                    Ok(frame) => {
-                        if !apply_frame(&mut engine, &mut tty, &mut last_render, frame)? {
-                            break;
-                        }
-                    }
-                    Err(error) => tracing::warn!(%error, "invalid display frame"),
+                if !apply_frame(&mut engine, &mut tty, &mut last_render, frame)? {
+                    break;
                 }
             }
             event = events.next() => {
@@ -81,10 +76,26 @@ fn apply_frame(
     engine: &mut Engine,
     tty: &mut impl std::io::Write,
     last_render: &mut Instant,
-    frame: DisplayFrame,
+    frame: serde_json::Value,
 ) -> Result<bool, TuiError> {
+    // A view holds only what changed, so after a rejected one the screen stays
+    // wrong until the next session. Say so on it.
+    let frame = match serde_json::from_value(frame) {
+        Ok(frame) => frame,
+        Err(error) => {
+            tracing::warn!(%error, "invalid display frame");
+            engine.set_frontend_error(Some(format!("invalid display frame: {error}")));
+            return Ok(true);
+        }
+    };
     let result = match frame {
-        DisplayFrame::View(update) => engine.update_view(update),
+        DisplayFrame::View(update) => {
+            let result = engine.update_view(update);
+            if let Err(error) = &result {
+                engine.set_frontend_error(Some(format!("display update rejected: {error}")));
+            }
+            result
+        }
         DisplayFrame::Scroll(command) => {
             // Scroll offsets are clamped against the layout of the latest view.
             paint(engine, tty, last_render)?;

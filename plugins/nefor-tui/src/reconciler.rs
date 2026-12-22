@@ -68,9 +68,6 @@ fn take_children(desc: &mut WidgetDescription) -> Vec<WidgetDescription> {
 /// the parent's children list (used as fallback when the description has
 /// no user-supplied `key`).
 pub(crate) fn mount_subtree(mut desc: WidgetDescription, position: usize) -> WidgetInstance {
-    if is_kept(&desc) {
-        tracing::warn!("the view keeps a child that is not mounted");
-    }
     let kind = kind_of(&desc);
     let key = instance_key(&desc, position);
     let children = take_children(&mut desc)
