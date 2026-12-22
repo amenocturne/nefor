@@ -8,7 +8,7 @@ assert(nefor.json.decode(nefor.json.encode({ value = run.stdout })).value == "sa
 assert(nefor.fs.is_dir(NEFOR_CONFIG_DIR))
 assert(type(nefor.fs.mkdir_p) == 'function' and type(nefor.fs.read) == 'function')
 assert(type(nefor.process.spawn) == 'function' and type(nefor.plugins.spawn) == 'function')
-assert(type(nefor.events) == 'table' and type(nefor.log.info) == 'function')
+assert(type(nefor.log.info) == 'function')
 assert(not pcall(nefor.engine.exit, 'soon'))
 
 local ts = '2026-04-23T00:00:00.000Z'

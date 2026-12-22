@@ -3,7 +3,6 @@
 //! owned bus connection.
 
 pub mod event_log;
-pub mod events;
 mod executor_stdio;
 pub mod lua;
 pub mod newtypes;

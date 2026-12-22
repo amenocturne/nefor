@@ -23,10 +23,6 @@ impl std::fmt::Display for LuaSourceLocation {
 }
 
 /// Errors produced by the Lua embedding layer.
-///
-/// [`LuaError::classify_runtime_error`] maps selected binding runtime errors
-/// into typed variants (`InvalidEventName`, `MissingHandler`) and falls back
-/// to [`LuaError::Other`].
 #[derive(Debug, thiserror::Error)]
 pub enum LuaError {
     /// Reading `init.lua` from disk failed; callers include the path when formatting.
@@ -42,23 +38,6 @@ pub enum LuaError {
         #[source]
         source: mlua::Error,
         location: Option<LuaSourceLocation>,
-    },
-
-    /// A Lua caller passed a malformed event name to `nefor.events.on` or
-    /// `nefor.events.emit`.
-    #[error("invalid event name {got:?}: {reason}")]
-    InvalidEventName {
-        // Include the rejected name to help locate the failing handler registration.
-        got: String,
-        reason: String,
-    },
-
-    /// A Lua caller passed something other than a function where a handler
-    /// was expected (`nefor.events.on(name, nil)`, etc.).
-    #[error("missing handler for {kind}: expected a Lua function")]
-    MissingHandler {
-        /// The API surface that rejected the call, e.g. `"nefor.events.on"`.
-        kind: &'static str,
     },
 
     /// Unclassified `mlua` error.
@@ -86,35 +65,6 @@ impl LuaError {
             _ => return None,
         };
         parse_line(msg, chunk_file)
-    }
-
-    /// Map known binding `mlua::Error::RuntimeError` messages into typed
-    /// [`LuaError`] variants, falling back to [`LuaError::Other`].
-    pub fn classify_runtime_error(err: mlua::Error) -> LuaError {
-        let msg = match &err {
-            mlua::Error::RuntimeError(m) => m.clone(),
-            _ => return LuaError::Other(err),
-        };
-
-        if msg.contains("name must be a non-empty string") {
-            return LuaError::InvalidEventName {
-                got: "".to_string(),
-                reason: "empty string".to_string(),
-            };
-        }
-        if msg.contains("name must be a string") || msg.contains("name too long") {
-            return LuaError::InvalidEventName {
-                got: "<non-string or too long>".to_string(),
-                reason: msg,
-            };
-        }
-        if msg.contains("handler must be a function") {
-            return LuaError::MissingHandler {
-                kind: "nefor.events.on",
-            };
-        }
-
-        LuaError::Other(err)
     }
 }
 
@@ -192,32 +142,5 @@ mod tests {
             col: Some(9),
         };
         assert_eq!(format!("{loc}"), "/x/init.lua:3:9");
-    }
-
-    #[test]
-    fn classify_empty_name_maps_to_invalid_event_name() {
-        let err =
-            mlua::Error::runtime("nefor.events.on: name must be a non-empty string (got \"\")");
-        let classified = LuaError::classify_runtime_error(err);
-        assert!(matches!(classified, LuaError::InvalidEventName { .. }));
-    }
-
-    #[test]
-    fn classify_handler_message_maps_to_missing_handler() {
-        let err = mlua::Error::runtime("nefor.events.on: handler must be a function (got nil)");
-        let classified = LuaError::classify_runtime_error(err);
-        assert!(matches!(
-            classified,
-            LuaError::MissingHandler {
-                kind: "nefor.events.on"
-            }
-        ));
-    }
-
-    #[test]
-    fn classify_unknown_message_falls_through_to_other() {
-        let err = mlua::Error::runtime("some unrelated error");
-        let classified = LuaError::classify_runtime_error(err);
-        assert!(matches!(classified, LuaError::Other(_)));
     }
 }

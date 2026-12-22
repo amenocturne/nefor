@@ -34,7 +34,6 @@ use super::{
     },
 };
 use crate::{
-    events::EventBus,
     executor_stdio::{Client, Stdio},
     paths::DataDir,
 };
@@ -115,12 +114,9 @@ fn run_owner(
     processes: &RuntimeProcessRegistry,
 ) -> mlua::Result<()> {
     let lua = super::vm::new_composition_lua();
-    let nefor = install_nefor_surface(
-        &lua,
-        config.data_dir,
-        move || config.engine_executable.canonicalize(),
-        Arc::new(EventBus::new()),
-    )?;
+    let nefor = install_nefor_surface(&lua, config.data_dir, move || {
+        config.engine_executable.canonicalize()
+    })?;
     lua.set_app_data(OwnAppendFrontier::default());
     let engine = nefor.get::<Table>("engine")?;
     let subscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));

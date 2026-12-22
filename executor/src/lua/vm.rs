@@ -2,11 +2,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use mlua::{Lua, LuaOptions, StdLib, Table};
 
-use crate::events::EventBus;
 use crate::lua::bindings;
 use crate::lua::error::LuaError;
 use crate::paths::DataDir;
@@ -76,14 +74,12 @@ pub(super) fn install_nefor_surface(
     lua: &Lua,
     data_dir: DataDir,
     engine_executable: impl Fn() -> std::io::Result<PathBuf> + Send + Sync + 'static,
-    bus: Arc<EventBus>,
 ) -> mlua::Result<Table> {
     let nefor = lua.create_table()?;
     nefor.set("version", env!("NEFOR_VERSION"))?;
     let engine = lua.create_table()?;
     bindings::engine::install_local_engine(lua, &engine, engine_executable)?;
     nefor.set("engine", engine)?;
-    bindings::install_events(lua, &nefor, bus)?;
     bindings::fs::install_fs(lua, &nefor, data_dir)?;
     bindings::install_json(lua, &nefor)?;
     bindings::install_log(lua, &nefor)?;

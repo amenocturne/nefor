@@ -80,11 +80,6 @@
 ---@field warn fun(message: string, fields?: table)
 ---@field error fun(message: string, fields?: table)
 
----@class nefor.events
----@field on fun(name: string, handler: fun(payload: string?)): integer
----@field off fun(subscription: integer)
----@field emit fun(name: string, payload?: string)
-
 ---@class nefor.bus
 ---@field set_resumed_predicate fun(predicate: fun(...: any): any)
 ---@field on_event fun(pattern: any, handler: fun(...: any))
@@ -126,7 +121,6 @@
 ---@field fs nefor.fs
 ---@field json nefor.json
 ---@field log nefor.log
----@field events nefor.events
 ---@field bus nefor.bus
 ---@field process nefor.process
 ---@field plugins nefor.plugins
