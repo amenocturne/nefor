@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use mlua::{Lua, LuaOptions, StdLib, Table};
 
-use crate::lua::bindings;
 use crate::lua::error::LuaError;
+use crate::lua::{bindings, callback_error};
 use crate::paths::DataDir;
 
 pub(crate) fn run_one_cooperative_task(
@@ -25,7 +25,7 @@ pub(crate) fn run_one_cooperative_task(
     let callback = callback_result?;
     cleanup_result?;
     if let Err(error) = callback.call::<()>(()) {
-        tracing::error!(error = %error, "cooperative Lua task failed");
+        callback_error::raised(lua, "deferred task", &error);
     }
     Ok(true)
 }

@@ -3,7 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
-use crate::newtypes::PluginName;
+use crate::newtypes::{PluginName, Timestamp};
 
 /// Where a given line in the log came from.
 ///
@@ -55,6 +55,18 @@ pub struct LogEntry {
     pub target: Option<PluginName>,
     /// Raw line text — verbatim, with no trailing newline.
     pub payload: String,
+}
+
+impl LogEntry {
+    /// A row Lua or the executor appends now.
+    pub(crate) fn step(target: Option<PluginName>, payload: String) -> Self {
+        Self {
+            ts: Timestamp::now().to_iso8601(),
+            origin: Origin::Step,
+            target,
+            payload,
+        }
+    }
 }
 
 #[cfg(test)]

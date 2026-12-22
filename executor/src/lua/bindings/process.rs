@@ -37,6 +37,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::super::callback_error::raised;
+
 /// Work queued by native tasks for the Lua executor to invoke.
 pub enum RuntimeCallback {
     Timer {
@@ -494,7 +496,7 @@ pub fn invoke_runtime_callback(lua: &Lua, callback: RuntimeCallback) {
                     .registry_value::<Function>(&handler)
                     .and_then(|f| f.call::<()>(()));
                 if let Err(error) = result {
-                    tracing::error!(%error, "timer callback failed");
+                    raised(lua, "timer", &error);
                 }
             }
         }
@@ -517,8 +519,8 @@ fn invoke_line_handler(lua: &Lua, key: &RegistryKey, line: &str, which: &str) {
             return;
         }
     };
-    if let Err(e) = func.call::<()>(line.to_owned()) {
-        tracing::error!(error = %e, handler = which, "process handler raised");
+    if let Err(error) = func.call::<()>(line.to_owned()) {
+        raised(lua, which, &error);
     }
 }
 
@@ -530,8 +532,8 @@ fn invoke_exit_handler(lua: &Lua, key: &RegistryKey, code: i32) {
             return;
         }
     };
-    if let Err(e) = func.call::<()>(code) {
-        tracing::error!(error = %e, "process on_exit handler raised");
+    if let Err(error) = func.call::<()>(code) {
+        raised(lua, "on_exit", &error);
     }
 }
 

@@ -16,9 +16,9 @@
 //! or compose with other handlers.
 //!
 //! Handlers run in the executor's Lua VM (single-threaded), in the same
-//! call site as `step`. Errors raised inside a handler are logged and
-//! swallowed so a faulty handler can't take down the executor loop or
-//! starve subsequent handlers.
+//! call site as `step`. Errors raised inside a handler are reported
+//! (`callback_error`) and don't take down the executor loop or starve
+//! subsequent handlers.
 
 use std::sync::{Arc, Mutex};
 
@@ -26,7 +26,7 @@ use mlua::{Function, Lua, RegistryKey, Table, Value};
 
 use crate::event_log::LogEntry;
 
-use super::super::log::log_entry_to_lua_table_with;
+use super::super::{callback_error::raised_for_row, log::log_entry_to_lua_table_with};
 
 /// One subscription kept in the registry. The function lives in the Lua
 /// registry so its lifetime tracks the VM, not Rust references; we hold
@@ -245,7 +245,7 @@ pub(crate) fn dispatch_subscriptions<'a>(
         let resumed = match is_resumed(lua, index + 1) {
             Ok(value) => value,
             Err(error) => {
-                tracing::error!(%error, "resumed predicate raised");
+                raised_for_row(lua, "resumed predicate", &error, &entry.payload);
                 continue;
             }
         };
@@ -293,8 +293,8 @@ pub(crate) fn dispatch_subscriptions<'a>(
             } else {
                 handler.call::<()>((env, before_attachment))
             };
-            if let Err(e) = result {
-                tracing::error!(error = %e, ?kind, "bus subscription handler raised");
+            if let Err(error) = result {
+                raised_for_row(lua, "bus subscription", &error, &entry.payload);
             }
         }
     }

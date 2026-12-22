@@ -1,9 +1,5 @@
 //! Lua owns composition. The pipe driver keeps running even when Lua blocks.
 
-use crate::{
-    event_log::{LogEntry, Origin},
-    newtypes::{PluginName, Timestamp},
-};
 use mlua::{Function, Lua, LuaSerdeExt, Table};
 use nefor::bus::{
     control::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
@@ -28,12 +24,15 @@ use super::{
         process::{self, RuntimeProcessRegistry},
         CooperativeTasks, SendTarget,
     },
+    callback_error,
     vm::{
         install_nefor_surface, install_runtime_options, load_init_chunk, run_one_cooperative_task,
     },
 };
 use crate::{
+    event_log::LogEntry,
     executor_stdio::{Client, Stdio},
+    newtypes::PluginName,
     paths::DataDir,
 };
 
@@ -155,6 +154,10 @@ fn run_owner(
     };
     install_publish(&lua, &engine, publish.clone())?;
     install_check_frame(&lua, &engine)?;
+    let report = publish.clone();
+    callback_error::publish_with(&lua, move |lua, payload| {
+        report(lua, vec![LogEntry::step(None, payload)]).map(|_| ())
+    });
     let send = publish.clone();
     install_send(&lua, &engine, move |lua, target, payload| {
         let payload = match normalize_line(payload) {
@@ -165,16 +168,7 @@ fn run_owner(
             SendTarget::Broadcast => None,
             SendTarget::Targeted(name) => Some(name),
         };
-        send(
-            lua,
-            vec![LogEntry {
-                ts: Timestamp::now().to_iso8601(),
-                origin: Origin::Step,
-                target,
-                payload,
-            }],
-        )
-        .map(Ok)
+        send(lua, vec![LogEntry::step(target, payload)]).map(Ok)
     })?;
     let exit = client.clone();
     engine.set(
@@ -374,18 +368,18 @@ impl PluginHooks {
             if let Some(batch) = &self.batch {
                 let lines = lua.create_sequence_from(lines)?;
                 if let Err(error) = batch.call::<()>((source, lines)) {
-                    tracing::error!(%error, peer = source, "invoke_from_plugin_batch handler raised");
+                    callback_error::raised(lua, "invoke_from_plugin_batch", &error);
                 }
             } else if let Some(single) = &self.single {
                 for line in lines {
                     if let Err(error) = single.call::<()>((source, line)) {
-                        tracing::error!(%error, peer = source, "invoke_from_plugin handler raised");
+                        callback_error::raised(lua, "invoke_from_plugin", &error);
                     }
                 }
             }
         } else if let Some(callback) = &self.observation {
             if let Err(error) = callback.call::<()>(lua.to_value(&observation)?) {
-                tracing::error!(%error, ?observation, "on_process_observation handler raised");
+                callback_error::raised(lua, "on_process_observation", &error);
             }
         }
         Ok(())
