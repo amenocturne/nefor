@@ -237,6 +237,7 @@ nefor.engine = {
   deliver = function(peer, payload)
     eq(peer, provider)
     native[#native + 1] = payload
+    return true
   end,
   send = function(payload) published[#published + 1] = json.decode(payload).body end,
 }

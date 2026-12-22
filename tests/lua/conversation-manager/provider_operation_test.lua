@@ -3,13 +3,15 @@ local old_engine = nefor.engine
 local sent, delivered = {}, {}
 nefor.engine = { now = function() return "t" end,
   send = function(payload) sent[#sent + 1] = nefor.json.decode(payload).body end }
-local capability_failure, cleanup_failure, lowered_prefix, lowered_tail
+local capability_failure, refuse, lowered_prefix, lowered_tail
 local translator = {
   kinds = { chat_append = "p.chat.append", chat_error = "p.chat.error", turn_error = "p.turn.error",
     chat_compaction_commit = "p.chat.compaction.commit", completion_event = "p.completion.event",
     models_list_requested = "p.models.list_requested", models_listed = "p.models.listed" },
   compaction_capability = function(_, _, options)
-    if capability_failure == "throw" then error("capability refused") end
+    if capability_failure == "refused" then
+      return nil, { code = "compaction_capability_failed", message = "capability refused" }
+    end
     if capability_failure == "invalid" then return {} end
     return { kind = options and options.capability or "supported" }
   end,
@@ -19,7 +21,8 @@ local translator = {
     input.context.messages[1].content = "adapter mutation"
     local chat_id = "temporary:" .. input.request.request_id
     return { chat_id = chat_id, create = { kind = "p.chat.create", chat_id = chat_id },
-      compact = { kind = "p.chat.compact", chat_id = chat_id }, messages = {} }
+      restore = input.context.restore and { kind = "p.chat.restore", chat_id = chat_id },
+      compact = { kind = "p.chat.compact", chat_id = chat_id }, messages = input.context.append or {} }
   end,
   compaction_outcome = function(_body, request)
     return { kind = "completed", request_id = request.request_id, conversation_id = request.conversation_id,
@@ -30,11 +33,14 @@ local translator = {
     return cp.provider == provider and cp.model == model and cp.format == "alternate.scalar.v1"
   end,
   cleanup_compaction = function(plan)
-    if cleanup_failure then error("cleanup refused") end
     return {{ kind = "p.chat.delete", chat_id = plan.chat_id }}
   end,
   cancel_compaction = function(plan) return {{ kind = "p.chat.cancel", chat_id = plan.chat_id }} end,
-  deliver = function(body) delivered[#delivered + 1] = body end,
+  deliver = function(body)
+    delivered[#delivered + 1] = body
+    if refuse and body.kind == refuse then return nil, { code = "writer_closed", message = "closed" } end
+    return true
+  end,
   publish = function(_, body) sent[#sent + 1] = body end,
   maybe_inject_static_token = function() end,
   outbound = function(env) return env.body end,
@@ -79,7 +85,7 @@ local frozen = { messages = {{role = "user", content = "frozen prefix"},
   compaction = { history_cutoff = 1, checkpoint = { artifact = "opaque prior checkpoint" } },
   tail_messages = {{ role = "assistant", content = "after checkpoint" }} }
 local env = pending("r", frozen)
-cleanup_failure = true
+refuse = "p.chat.delete"
 spec.to_plugin({env, env})
 assert(lowered_prefix == "frozen prefix" and frozen.messages[1].content == "frozen prefix")
 assert(lowered_tail and #lowered_tail == 1 and lowered_tail[1].content == "after checkpoint")
@@ -90,8 +96,9 @@ spec.from_plugin({terminal("r"), terminal("r")})
 assert(#sent == 2 and sent[1].kind == "conversation.context.compact.complete")
 assert(sent[1].checkpoint.artifact == "opaque scalar" and sent[1].epoch_id == "epoch" and sent[1].history_id[1] == 1)
 assert(sent[2].kind == "conversation.context.compact.cleanup_failed" and sent[2].resource_id == "temporary:r")
-spec.to_plugin({env}); assert(#delivered == 2, "settled duplicate is inert")
-cleanup_failure = false; sent, delivered = {}, {}
+assert(sent[2].error.code == "writer_closed" and delivered[3].kind == "p.chat.delete")
+spec.to_plugin({env}); assert(#delivered == 3, "settled duplicate is inert")
+refuse = nil; sent, delivered = {}, {}
 env = pending("cancel")
 spec.to_plugin({env}); assert(#delivered == 2 and lowered_tail == nil)
 spec.to_plugin({{from = "consumer", body = {kind = "conversation.context.compact.cancel", request_id = "cancel", conversation_id = "foreign"}}})
@@ -113,13 +120,13 @@ assert(sent[2].kind == "conversation.context.compact.failed" and sent[2].request
 assert(sent[2].conversation_id == "c" and sent[2].epoch_id == "epoch" and sent[2].history_id[1] == 1)
 assert(sent[2].provider == "p" and sent[2].model == "m")
 assert(sent[2].error.code == "compaction_prefix_incomplete" and sent[2].error.detail.field == "history_cutoff")
--- Capability exceptions/malformed contracts settle accepted operations, not just preparation.
-for _, failure in ipairs({"throw", "invalid"}) do
+-- Capability failures/malformed contracts settle accepted operations, not just preparation.
+for _, failure in ipairs({"refused", "invalid"}) do
   capability_failure = failure
   local before = #sent
   spec.to_plugin({pending("bad:" .. failure)})
   assert(#sent == before + 1 and sent[#sent].kind == "conversation.context.compact.failed")
-  assert(sent[#sent].error.code == (failure == "throw" and "compaction_capability_failed" or "compaction_capability_invalid"))
+  assert(sent[#sent].error.code == (failure == "refused" and "compaction_capability_failed" or "compaction_capability_invalid"))
   spec.to_plugin({{from = "mag", body = {kind = "conversation.compaction.prepare.request", request_id = "prep:" .. failure,
     provider = "p", model = "m", policy = {kind = "Disabled"}}}})
   assert(sent[#sent].request_id == "prep:" .. failure and sent[#sent].outcome.kind == "Error")
@@ -152,7 +159,6 @@ assert(sent[#sent].event == "failed" and spec._internals.pending_requests().nati
 local json_lines = require("libs.compositors.provider").json_lines
 local old_log = nefor.log
 nefor.log = { error = function() end }
-nefor.engine.error_kind = function() return nil end
 local function row(origin, from, body, target, historical)
   return { origin = origin, target = target, historical = historical,
     payload = nefor.json.encode({ type = "event", from = from, body = body }) }
@@ -179,46 +185,57 @@ do
   session_spec.from_plugin({terminal("session-bound")})
   assert(#sent == 1, "session reset cannot leave a compactor that later publishes success")
 end
-local deliver, inbound = translator.deliver, translator.inbound
 translator.inbound = function(native_env)
   if native_env.body.kind == "test.operation" then return { kind = "test.native-operation" } end
 end
--- A raising delivery leaves the process's state unknown; a closed writer
--- waits for the process observation that follows it.
-for _, case in ipairs({ { code = "raised" }, { code = "writer_closed" } }) do
-  local case_spec = new_spec()
-  local process = json_lines(case_spec)
-  local id = case.code
-  local admission = pending(id)
-  sent, delivered = {}, {}
-  translator.deliver = deliver
-  process.receive_msg(row("step", admission.from, admission.body))
-  assert(#delivered == 2, "temporary chat must be pending before operation failure")
+local isolated = new_spec()
+local process = json_lines(isolated)
+local admission = pending("unrelated")
+sent, delivered = {}, {}
+process.receive_msg(row("step", admission.from, admission.body))
+refuse = "test.native-operation"
+process.receive_msg(row("step", "consumer", { kind = "test.operation" }))
+assert(#sent == 0 and #delivered == 3 and delivered[3].kind == refuse)
+isolated.from_plugin({terminal("unrelated")})
+assert(#sent == 1 and sent[1].kind == "conversation.context.compact.complete" and sent[1].request_id == "unrelated")
+assert(#delivered == 4 and delivered[4].kind == "p.chat.delete")
+isolated.from_plugin({{from = "p", body = { kind = "p.chat.deleted", chat_id = "temporary:unrelated" }}})
 
-  local fault, attempts = {}, {}
-  nefor.engine.error_kind = function(err) if err == fault and case.code ~= "raised" then return case.code end end
-  translator.deliver = function(body)
-    attempts[#attempts + 1] = body.kind
-    error(fault, 0)
+for _, step in ipairs({"create", "restore", "append", "compact", "cancel"}) do
+  sent, delivered, refuse = {}, {}, "p.chat." .. step
+  local setup = pending(step)
+  if step == "restore" or step == "append" then
+    accepted[step].input.context.restore = step == "restore"
+    accepted[step].input.context.append = {{role = "user"}, {role = "assistant"}}
   end
-  process.receive_msg(row("step", "consumer", { kind = "test.operation" }))
-  if case.code == "writer_closed" then
-    assert(#sent == 0, "a closed writer settles nothing before the process observation")
-    case_spec.on_process_observation { kind = "transport_error", peer = "p", phase = "write",
-      reason = { kind = "write_io" } }
+  isolated.to_plugin({setup})
+  if step == "cancel" then
+    isolated.to_plugin({{from = "consumer", body = {kind = "conversation.context.compact.cancel",
+      conversation_id = "c", request_id = step}}})
+    assert(#sent == 2 and sent[1].error.code == "compaction_interrupted")
+    assert(sent[2].kind == "conversation.context.compact.cleanup_failed" and sent[2].error.code == "writer_closed")
+    assert(#delivered == 4 and delivered[3].kind == refuse)
+  else
+    assert(#sent == 1 and sent[1].error.code == "writer_closed" and sent[1].request_id == step)
+    assert(#delivered == (step == "create" and 1 or 3))
+    assert(delivered[step == "create" and 1 or 2].kind == refuse)
   end
-  assert(attempts[1] == "test.native-operation" and #attempts == 1, "no cleanup writes after a failed delivery")
-  assert(sent[1].kind == "conversation.context.compact.failed" and sent[1].request_id == id)
-  assert(sent[1].error.code == "provider_delivery_failed" and sent[1].error.outcome == "unknown")
-  assert(#sent == 2 and sent[2].kind == "conversation.context.compact.cleanup_failed"
-    and sent[2].resource_id == "temporary:" .. id)
-  local settled, writes = #sent, #attempts
-  case_spec.on_process_observation { kind = "exit", peer = "p", outcome = { kind = "clean_exit" } }
-  process.receive_msg(row("step", admission.from, admission.body))
-  case_spec.from_plugin({terminal(id)})
-  assert(#sent == settled and #attempts == writes, "late or duplicate observations are inert")
+  if step ~= "create" then
+    assert(delivered[#delivered].kind == "p.chat.delete" and delivered[#delivered].chat_id == "temporary:" .. step)
+    isolated.from_plugin({{from = "p", body = { kind = "p.chat.deleted", chat_id = "temporary:" .. step }}})
+    assert(#sent == (step == "cancel" and 2 or 1), "delete receipt is private")
+  end
 end
-translator.deliver, translator.inbound = deliver, inbound
+
+sent, delivered, refuse = {}, {}, nil
+isolated.to_plugin({pending("lost")})
+isolated.on_process_observation { kind = "transport_error", peer = "p", phase = "write", reason = { kind = "write_io" } }
+assert(sent[1].kind == "conversation.context.compact.failed" and sent[1].request_id == "lost")
+assert(sent[1].error.code == "provider_delivery_failed" and sent[1].error.outcome == "unknown")
+assert(sent[2].kind == "conversation.context.compact.cleanup_failed" and sent[2].resource_id == "temporary:lost")
+isolated.on_process_observation { kind = "exit", peer = "p", outcome = { kind = "clean_exit" } }
+isolated.from_plugin({terminal("lost")})
+assert(#sent == 2 and #delivered == 2, "no cleanup writes or duplicate settlements after loss")
 
 nefor.engine, nefor.log = old_engine, old_log
 print("provider_operation_test: all assertions passed")

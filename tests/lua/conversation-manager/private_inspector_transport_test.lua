@@ -8,9 +8,10 @@ local function queue(payload) bus[#bus + 1] = payload; return true end
 local function deliver(peer, payload)
   assert(peer == "nefor-tui")
   socket[#socket + 1] = json.decode(payload)
+  return true
 end
 nefor.engine = { now = function() return "at" end, send = queue, deliver = deliver,
-  deliver_batch = function(peer, batch) for _, p in ipairs(batch) do deliver(peer, p) end end }
+  deliver_batch = function(peer, batch) for _, p in ipairs(batch) do deliver(peer, p) end return true end }
 local transport = factory.new {
   now = nefor.engine.now, encode = json.encode, try_send = queue,
   mint = function() serial = serial + 1; return "token" .. serial end,
@@ -102,7 +103,7 @@ end
 nefor.engine = previous_engine
 
 nefor.engine = { now = function() return "at" end, send = queue, deliver = deliver,
-  deliver_batch = function(peer, batch) for _, p in ipairs(batch) do deliver(peer, p) end end }
+  deliver_batch = function(peer, batch) for _, p in ipairs(batch) do deliver(peer, p) end return true end }
 incoming, scope = request("before-tui-loss", reopened)
 pending = reply(incoming, scope, "held reply")
 assert(transport.pending_count() == 1)

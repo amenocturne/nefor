@@ -254,13 +254,13 @@ fn provider_adapter_normalizes_structured_compaction_errors() {
     lua.load(
         r#"
         local accepted_compaction, pending = compaction_fixture()
-        package.preload["throwing-provider"] = function()
+        package.preload["refusing-provider"] = function()
           return { translator = function(name)
             local t = require("openai-provider").translator(name)
             t.compaction_capability = function() return {kind="supported"} end
             t.compact_context = function()
-              error({ code = "request_shape_invalid", message = "bad compaction request",
-                detail = { field = "model" } }, 0)
+              return nil, { code = "request_shape_invalid", message = "bad compaction request",
+                detail = { field = "model" } }
             end
             return t
           end }
@@ -268,7 +268,7 @@ fn provider_adapter_normalizes_structured_compaction_errors() {
         local op = require("libs.compositors.provider")
         local spec = op.spawn_spec("broken", { "/bin/true" }, {
           selected_provider = function() return "broken" end,
-          translator = require("throwing-provider").translator,
+          translator = require("refusing-provider").translator,
           conversations = { context = function() error("must not read the live head") end,
             accepted_compaction = accepted_compaction },
         })
@@ -801,21 +801,12 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         Ok(())
     })?;
     engine_tbl.set("send", send_fn)?;
-    engine_tbl.set("error_kind", no_op.clone())?;
     let now_fn = lua.create_function(|_, _: ()| Ok("2026-05-07T00:00:00.000Z".to_owned()))?;
     engine_tbl.set("now", now_fn)?;
 
     let delivered_log = lua.create_table()?;
     lua.globals().set("_delivered_log", delivered_log)?;
-    let deliver_fn = lua.create_function(|lua, args: mlua::Variadic<Value>| {
-        let peer = match args.first() {
-            Some(Value::String(s)) => s.to_str()?.to_owned(),
-            _ => return Ok(()),
-        };
-        let payload = match args.get(1) {
-            Some(Value::String(s)) => s.to_str()?.to_owned(),
-            _ => return Ok(()),
-        };
+    let deliver_fn = lua.create_function(|lua, (peer, payload): (String, String)| {
         // Decode the payload to surface the body fields tests assert on.
         let json: Table = lua.globals().get::<Table>("nefor")?.get::<Table>("json")?;
         let decode: Function = json.get("decode")?;
@@ -853,7 +844,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         row.set("body", body)?;
         let n = log.len()?;
         log.set(n + 1, row)?;
-        Ok(())
+        Ok(true)
     })?;
     engine_tbl.set("deliver", deliver_fn)?;
     let plugins_fn = lua.create_function(|lua, _: ()| {
@@ -1003,7 +994,7 @@ fn provider_output_errors_and_capability_loss_release_exact_requests_once() {
 }
 
 #[test]
-fn routed_provider_egress_failure_settles_completion_compaction_and_model_locally() {
+fn routed_provider_refusal_is_local_until_process_loss() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
@@ -1041,11 +1032,25 @@ fn routed_provider_egress_failure_settles_completion_compaction_and_model_locall
       publish(pending("owner", "model", "compact"), "conversation-manager")
       local deliver = nefor.engine.deliver
       nefor.engine.deliver = function(peer,payload)
-        if nefor.json.decode(payload).body.kind == "owner.model.set" then error("egress failed after possible effects") end
+        if nefor.json.decode(payload).body.kind == "owner.model.set" then
+          return nil, {code="writer_closed", message="model write refused"}
+        end
         return deliver(peer,payload)
       end
       publish {kind="chat.model.set", provider="owner", model="model"}
       nefor.engine.deliver = deliver
+      assert(spec._internals.pending_requests().completion)
+      local model_failures = 0
+      for _,entry in ipairs(log) do
+        local body=nefor.json.decode(entry.payload).body
+        assert(body.kind~="conversation.provider.event.reported" and body.kind~="conversation.context.compact.failed")
+        if body.kind=="chat.model.set_failed" then
+          model_failures = model_failures + 1
+          assert(body.model=="model" and body.error=="model write refused")
+        end
+      end
+      assert(model_failures==1)
+      spec.on_process_observation {kind="transport_error",peer="owner",phase="write",reason={kind="write_io"}}
       local counts = {}
       for _,entry in ipairs(log) do
         local body=nefor.json.decode(entry.payload).body
@@ -1054,8 +1059,6 @@ fn routed_provider_egress_failure_settles_completion_compaction_and_model_locall
           assert(body.request_id=="completion" and body.event=="error" and body.error.outcome=="unknown")
         elseif body.kind=="conversation.context.compact.failed" then
           assert(body.request_id=="compact" and body.error.outcome=="unknown")
-        elseif body.kind=="chat.model.set_failed" then
-          assert(body.model=="model" and body.outcome=="unknown")
         end
       end
       assert(counts["conversation.provider.event.reported"]==1)
@@ -1112,7 +1115,12 @@ fn replaceable_compaction_uses_frozen_prefix_and_settles_before_cleanup() {
           t.checkpoint_compatible = function(cp, provider, model)
             return cp.provider==provider and cp.model==model and cp.format=="alternate.scalar.v1"
           end
-          t.cleanup_compaction = function() error("cleanup refused") end
+          t.cleanup_compaction = function(plan) return {{kind=name..".chat.delete",chat_id=plan.chat_id}} end
+          local deliver = t.deliver
+          t.deliver = function(body)
+            if body.kind == name..".chat.delete" then return nil, {code="writer_closed",message="cleanup refused"} end
+            return deliver(body)
+          end
           t.cancel_compaction = function(plan) return {{kind=name..".chat.cancel",chat_id=plan.chat_id}} end
           return t
         end}

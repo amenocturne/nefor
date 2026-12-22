@@ -191,16 +191,10 @@ function M.spawn_spec(name, command, opts)
 
   local clone_table = json_data.copy
 
-  local function read_context(conversation_id)
-    local ok, context, failure = pcall(conversations.context, conversations, conversation_id)
-    if ok and type(context) == "table" then return context end
-    return nil, ok and failure or nil
-  end
-
   local function read_watermark(conversation_id, context)
     if type(conversations.watermark) == "function" then
-      local ok, watermark = pcall(conversations.watermark, conversations, conversation_id)
-      if ok and type(watermark) == "number" then return watermark end
+      local watermark = conversations:watermark(conversation_id)
+      if type(watermark) == "number" then return watermark end
     end
     return type(context) == "table" and context.watermark or nil
   end
@@ -266,7 +260,7 @@ function M.spawn_spec(name, command, opts)
       return true
     end
 
-    local context, read_error = read_context(body.conversation_id)
+    local context, read_error = conversations:context(body.conversation_id)
     if not context then
       local fold_error = type(read_error) == "table" and read_error.code
       if conversations.observe and fold_error and fold_error ~= "conversation_not_found" then
@@ -305,9 +299,9 @@ function M.spawn_spec(name, command, opts)
       tool_specs = request_tool_specs(body),
       invocation = clone_table(body.invocation),
     }
-    local ok, native = pcall(translator.complete, request, context)
-    if not ok or type(native) ~= "table" then
-      fail_request(body, "provider_request_lowering_failed", ok and "provider returned no request" or tostring(native))
+    local native, failure = translator.complete(request, context)
+    if not native then
+      fail_request(body, failure.code, failure.message)
       return true
     end
 
@@ -340,6 +334,11 @@ function M.spawn_spec(name, command, opts)
       end
     end
 
+    local delivered, err = translator.deliver(native)
+    if not delivered then
+      fail_request(body, err.code, err.message)
+      return true
+    end
     pending_requests[body.request_id] = {
       conversation_id = body.conversation_id,
       session_generation = session_generation,
@@ -355,12 +354,12 @@ function M.spawn_spec(name, command, opts)
         context_watermark = context.watermark, history_id = clone_table(context.history_id),
         notice_id = body.notice_id, epoch_id = body.epoch_id })
     end
-    local delivered, delivery_error = pcall(translator.deliver, native)
-    if not delivered then
-      pending_requests[body.request_id] = nil
-      fail_request(body, "provider_request_delivery_failed", tostring(delivery_error))
-    end
     return true
+  end
+
+  local function log_refusal(kind, err, request_id)
+    nefor.log.error("provider: write refused", { provider = name, kind = kind,
+      request_id = request_id, code = err.code, error = err.message })
   end
 
   local function cancel_request(body)
@@ -371,8 +370,10 @@ function M.spawn_spec(name, command, opts)
     pending_requests[request_id] = nil
     cancelled_requests[request_id] = session_generation
     request_usage_versions[request_id] = nil
-    local ok, native = pcall(translator.cancel_completion, request_id)
-    if ok and type(native) == "table" then translator.deliver(native) end
+    -- The manager has already cancelled the invocation. Late usage still counts.
+    local native = translator.cancel_completion(request_id)
+    local ok, err = translator.deliver(native)
+    if not ok then log_refusal(native.kind, err, request_id) end
     return true
   end
 
@@ -444,53 +445,35 @@ function M.spawn_spec(name, command, opts)
   end
 
   local function extract_subscription(rule, snapshot)
-    if type(rule.extract) ~= "function" then return { kind = "unknown" } end
-    local ok, usage = pcall(rule.extract, clone_table(snapshot))
-    return ok and copy_usage(usage) or { kind = "unknown", reason = "usage_extraction_failed" }
+    return copy_usage(rule.extract(clone_table(snapshot)))
+  end
+
+  local function usage_snapshot(request_id, values, usage)
+    values[#values + 1] = { usage_id = usage_config.subscription.usage_id, usage = copy_usage(usage) }
+    emit_synthetic(name, conversation_protocol.usage_snapshot_reported {
+      request_id = request_id, values = values })
+  end
+
+  local function resolve_usage(usage)
+    set_usage(usage_config.subscription.usage_id, usage)
+    for id, values in pairs(usage_queries) do usage_snapshot(id, values, usage) end
+    usage_queries = {}
   end
 
   local function process_native_usage(body)
     local rule = usage_config and usage_config.subscription
-    if type(rule) ~= "table" or type(body) ~= "table" then return false end
+    if not rule then return false end
     if body.kind == rule.updated_kind then
-      local snapshot = clone_table(body)
-      snapshot.kind = nil
-      latest_subscription_snapshot = snapshot
-      set_usage(rule.usage_id, extract_subscription(rule, snapshot))
-      for request_id, query in pairs(usage_queries) do
-        if query[rule.usage_id] then
-          query.values[#query.values + 1] = { usage_id = rule.usage_id,
-            usage = copy_usage(usage_values[rule.usage_id]) }
-          emit_synthetic(name, conversation_protocol.usage_snapshot_reported {
-            request_id = request_id, values = query.values })
-          usage_queries[request_id] = nil
-        end
-      end
-      return true
-    end
-    if body.kind == rule.error_kind then
-      local unknown = { kind = "unknown", reason = body.message or "provider_error" }
+      latest_subscription_snapshot = clone_table(body)
+      latest_subscription_snapshot.kind = nil
+      resolve_usage(extract_subscription(rule, latest_subscription_snapshot))
+    elseif body.kind == rule.error_kind then
       latest_subscription_snapshot = nil
-      set_usage(rule.usage_id, unknown)
-      for request_id, query in pairs(usage_queries) do
-        if query[rule.usage_id] then
-          query.values[#query.values + 1] = { usage_id = rule.usage_id,
-            usage = copy_usage(unknown) }
-          emit_synthetic(name, conversation_protocol.usage_snapshot_reported {
-            request_id = request_id, values = query.values })
-          usage_queries[request_id] = nil
-        end
-      end
-      return true
+      resolve_usage({ kind = "unknown", reason = body.message or "provider_error" })
+    else
+      return false
     end
-    return false
-  end
-
-  local function request_native_usage()
-    local rule = usage_config and usage_config.subscription
-    if type(rule) == "table" and type(rule.request_kind) == "string" then
-      translator.deliver({ kind = rule.request_kind })
-    end
+    return true
   end
 
   local function poison_usage(usage_id, reason)
@@ -608,10 +591,8 @@ function M.spawn_spec(name, command, opts)
 
   local settled_compactions, cleanup_resources = {}, {}
   local function adapter_capability(provider, model, options)
-    local ok, capability = pcall(translator.compaction_capability, provider, model, options)
-    if not ok then
-      return nil, error_value.normalize(capability, "compaction_capability_failed", "Adapter capability evaluation failed")
-    end
+    local capability, err = translator.compaction_capability(provider, model, options)
+    if err then return nil, err end
     if type(capability) ~= "table" or (capability.kind ~= "supported"
         and capability.kind ~= "unsupported" and capability.kind ~= "unknown") then
       return nil, { code = "compaction_capability_invalid", message = "Adapter returned an invalid capability" }
@@ -627,6 +608,7 @@ function M.spawn_spec(name, command, opts)
         "Temporary compaction resource could not be released") })
   end
   local function publish_compaction_failed(request, failure)
+    settled_compactions[request.request_id] = true
     local normalized = error_value.normalize(failure, "provider_compaction_failed", "context compaction failed")
     if type(failure) == "table" then normalized.outcome = failure.outcome end
     emit_synthetic(name, conversation_protocol.context_compact_failed {
@@ -637,23 +619,21 @@ function M.spawn_spec(name, command, opts)
     })
   end
 
+  local function deliver_steps(steps)
+    for _, body in ipairs(steps) do
+      local ok, err = translator.deliver(body)
+      if not ok then return err end
+    end
+  end
+
   local function release_compaction(pending, cancel)
-    pending.cancelled = cancel
-    cleanup_resources[pending.plan.chat_id] = pending
-    local ok, failure = pcall(function()
-      if cancel then
-        for _, body in ipairs(translator.cancel_compaction(pending.plan, pending.request.request_id) or {}) do
-          translator.deliver(body)
-        end
-      end
-    end)
-    local cleaned, cleanup_error = pcall(function()
-      for _, body in ipairs(translator.cleanup_compaction(pending.plan, pending.request.request_id) or {}) do
-        translator.deliver(body)
-      end
-    end)
-    if not ok or not cleaned then
-      cleanup_failed(pending, not cleaned and cleanup_error or failure)
+    local plan, id = pending.plan, pending.request.request_id
+    local cancel_error = cancel and deliver_steps(translator.cancel_compaction(plan, id))
+    local delete_error = deliver_steps(translator.cleanup_compaction(plan, id))
+    if delete_error or cancel_error then cleanup_failed(pending, delete_error or cancel_error) end
+    if not delete_error then
+      pending.cancelled = cancel
+      cleanup_resources[plan.chat_id] = pending
     end
   end
 
@@ -661,7 +641,6 @@ function M.spawn_spec(name, command, opts)
     local pending = pending_compactions[chat_id]
     if not pending then return end
     pending_compactions[chat_id] = nil
-    settled_compactions[pending.request.request_id] = true
     publish_compaction_failed(pending.request, failure)
     if transport_lost then
       cleanup_failed(pending, { code = "compaction_cleanup_failed",
@@ -683,14 +662,13 @@ function M.spawn_spec(name, command, opts)
 
     -- Read the preserved acceptance prefix, not the current head; the head
     -- may already include sibling tool results or a newer checkpoint.
-    local ok, input, lookup_error = pcall(conversations.accepted_compaction, conversations,
+    local input, lookup_error = conversations:accepted_compaction(
       delta.conversation_id, request_id, delta.sequence)
-    if ok and input == nil and lookup_error == nil then return end
-    if not ok or input == nil then
-      settled_compactions[request_id] = true
+    if input == nil and lookup_error == nil then return end
+    if input == nil then
       publish_compaction_failed({ request_id = request_id, conversation_id = delta.conversation_id,
         epoch_id = binding.epoch_id, history_id = binding.history_id, provider = binding.provider,
-        model = binding.model }, ok and lookup_error or input)
+        model = binding.model }, lookup_error)
       return
     end
     input = clone_table(input)
@@ -698,39 +676,35 @@ function M.spawn_spec(name, command, opts)
     if request.provider ~= name then return end
     local capability, capability_error = adapter_capability(request.provider, request.model, request.provider_options)
     if not capability then
-      settled_compactions[request.request_id] = true
       publish_compaction_failed(request, capability_error)
       return true
     end
     if capability.kind ~= "supported" then
-      settled_compactions[request.request_id] = true
       publish_compaction_failed(request, { code = capability.kind == "unsupported" and "compaction_unsupported" or "compaction_capability_unknown", message = capability.reason })
       return true
     end
-    local lowered_ok, plan, failure = pcall(translator.compact_context, input)
-    if not lowered_ok or not plan then
-      settled_compactions[request.request_id] = true
-      publish_compaction_failed(request, lowered_ok and failure or plan)
+    local plan, failure = translator.compact_context(input)
+    if not plan then
+      publish_compaction_failed(request, failure)
       return true
     end
     if type(plan.chat_id) ~= "string" or plan.chat_id == "" or pending_compactions[plan.chat_id] then
-      settled_compactions[request.request_id] = true
       publish_compaction_failed(request, { code = "compaction_plan_invalid", message = "Temporary chat identity is invalid" })
       return true
     end
-    pending_compactions[plan.chat_id] = { request = request, plan = plan,
-      request_id = request.request_id, conversation_id = request.conversation_id }
-    local delivered, delivery_error = pcall(function()
-      translator.deliver(plan.create)
-      if plan.restore then translator.deliver(plan.restore) end
-      for _, message in ipairs(plan.messages or {}) do
-        translator.deliver({ kind = kinds.chat_append, chat_id = plan.chat_id, message = clone_table(message) })
-      end
-      translator.deliver(plan.compact)
-    end)
-    if not delivered then
-      settle_failed(plan.chat_id, delivery_error, true)
+    local ok, err = translator.deliver(plan.create)
+    if not ok then
+      publish_compaction_failed(request, err)
+      return
     end
+    pending_compactions[plan.chat_id] = { request = request, plan = plan }
+    if plan.restore then ok, err = translator.deliver(plan.restore) end
+    for _, message in ipairs(plan.messages or {}) do
+      if not ok then break end
+      ok, err = translator.deliver({ kind = kinds.chat_append, chat_id = plan.chat_id, message = message })
+    end
+    if ok then ok, err = translator.deliver(plan.compact) end
+    if not ok then settle_failed(plan.chat_id, err, false) end
     return true
   end
 
@@ -739,8 +713,8 @@ function M.spawn_spec(name, command, opts)
     if not pending then return false end
     -- Native wire uses a unique temporary chat identity, not a request ID.
     if body.request_id ~= nil and body.request_id ~= pending.request.request_id then return false end
-    local ok, outcome = pcall(translator.compaction_outcome, clone_table(body), pending.request)
-    if not ok then settle_failed(body.chat_id, outcome, false); return true end
+    local outcome, err = translator.compaction_outcome(clone_table(body), pending.request)
+    if err then settle_failed(body.chat_id, err, false); return true end
     if type(outcome) ~= "table" or outcome.request_id ~= pending.request.request_id
         or outcome.conversation_id ~= pending.request.conversation_id then
       settle_failed(body.chat_id, { code = "compaction_outcome_invalid", message = "Adapter outcome correlation mismatch" }, false)
@@ -751,16 +725,14 @@ function M.spawn_spec(name, command, opts)
       return true
     end
     local checkpoint, compatibility = outcome.checkpoint, outcome.compatibility
-    local compatible_ok, compatible = pcall(function()
-      return type(compatibility) == "table" and type(checkpoint) == "table"
+    local compatible = type(compatibility) == "table" and type(checkpoint) == "table"
         and compatibility.provider == pending.request.provider and compatibility.model == pending.request.model
         and checkpoint.provider == pending.request.provider and checkpoint.model == pending.request.model
         and type(checkpoint.format) == "string" and checkpoint.format ~= ""
         and compatibility.format == checkpoint.format
         and translator.checkpoint_compatible(checkpoint, pending.request.provider,
           pending.request.model, pending.request.provider_options)
-    end)
-    if not compatible_ok or not compatible then
+    if not compatible then
       settle_failed(body.chat_id, { code = "compaction_checkpoint_invalid", message = "Adapter checkpoint is incompatible" }, false)
       return true
     end
@@ -771,7 +743,7 @@ function M.spawn_spec(name, command, opts)
     outcome.provider, outcome.model = pending.request.provider, pending.request.model
     emit_synthetic(name, conversation_protocol.context_compact_complete(outcome))
     -- Canonical settlement is emitted first; resource cleanup cannot turn a
-    -- completed checkpoint into failure or hide it behind a delivery exception.
+    -- completed checkpoint into failure or hide it behind a refused write.
     release_compaction(pending, false)
     return true
   end
@@ -799,17 +771,13 @@ function M.spawn_spec(name, command, opts)
     end
     local key = input.request_id or input.model
     if not preparation_waiters[key] then
+      if not next(preparation_waiters) then
+        local ok, err = translator.deliver({ kind = kinds.models_list_requested })
+        if not ok then return { kind = "Error", error = err } end
+      end
       preparation_serial = preparation_serial + 1
       preparation_waiters[key] = { request_id = input.request_id or (name .. ":compaction-prepare:" .. preparation_serial),
         input = clone_table(input) }
-      local first = true
-      for waiter_key in pairs(preparation_waiters) do if waiter_key ~= key then first = false end end
-      local ok, delivery_failure = true, nil
-      if first then ok, delivery_failure = pcall(translator.deliver, { kind = kinds.models_list_requested }) end
-      if not ok then
-        preparation_waiters[key] = nil
-        return { kind = "Error", error = error_value.normalize(delivery_failure, "compaction_catalog_failed", "Catalog delivery failed") }
-      end
     end
     return { kind = "Waiting", request_id = preparation_waiters[key].request_id }
   end
@@ -850,7 +818,8 @@ function M.spawn_spec(name, command, opts)
     for _, env in ipairs(envs) do
       -- Static-token injection runs even when outbound drops the body
       -- (ready/goodbye both return nil from outbound).
-      translator.maybe_inject_static_token(env, opts)
+      local _, err = translator.maybe_inject_static_token(env, opts)
+      if err then log_refusal(kinds.auth_set, err) end
       if pending_usage_exposure and type(env.body) == "table"
           and env.body.kind == kinds.ready then
         emit_synthetic(name, conversation_protocol.usage_expose {
@@ -1003,9 +972,12 @@ function M.spawn_spec(name, command, opts)
     end
   end
 
-  -- The process is gone, or handling a row for it raised part way: what it
-  -- did with everything pending is unknown, so all of it fails.
   local function settle_all_unknown()
+    cancelled_requests = {}
+    latest_subscription_snapshot = nil
+    if next(usage_queries) then
+      resolve_usage({ kind = "unknown", reason = "provider_transport_lost" })
+    end
     fail_preparation({ code = "compaction_catalog_failed", message = "Provider transport lost during catalog preparation" })
     local resources = cleanup_resources
     cleanup_resources = {}
@@ -1026,34 +998,12 @@ function M.spawn_spec(name, command, opts)
         error = "Provider model selection delivery failed" })
     end
     local requests = pending_requests
-    pending_requests = {}
+    pending_requests, request_usage_versions = {}, {}
     for id, pending in pairs(requests) do
-      cancelled_requests[id] = nil
-      request_usage_versions[id] = nil
       report({ request_id = id, conversation_id = pending.conversation_id, event = "error",
         error = { code = "provider_delivery_failed", outcome = "unknown",
           message = "Provider delivery failed; prior effects are unknown" } })
     end
-  end
-
-  -- Handling one row raised part way. A generate request fails alone;
-  -- anything else may have left any pending work half done.
-  local function egress_failed(env)
-    local body = env.body
-    if body.kind == provider_protocol.generate.kind then
-      local id, cid = body.request_id, body.conversation_id
-      if body.provider == name and type(id) == "string" and type(cid) == "string" then
-        local pending = pending_requests[id]
-        if not pending or pending.conversation_id == cid then
-          pending_requests[id], cancelled_requests[id], request_usage_versions[id] = nil, nil, nil
-          report({ request_id = id, conversation_id = cid, event = "error",
-            error = { code = "provider_delivery_failed", outcome = "unknown",
-              message = "Provider invocation callback failed; physical delivery is unknown" } })
-        end
-      end
-      return
-    end
-    settle_all_unknown()
   end
 
   -- to_plugin (bus → binary) — per-envelope:
@@ -1130,28 +1080,23 @@ function M.spawn_spec(name, command, opts)
       end
       if type(env.body) == "table" and env.body.kind == conversation_protocol.usage_query_forwarded.kind
           and env.body.owner == name then
-        local values, waits_for_native = {}, {}
-        local native_id = usage_config and usage_config.subscription
-          and usage_config.subscription.usage_id
-        for _, usage_id in ipairs(env.body.usage_ids or {}) do
-          if usage_id == native_id then
-            waits_for_native[usage_id] = true
+        local values, needs_native = {}, false
+        local rule = usage_config and usage_config.subscription
+        for _, usage_id in ipairs(body.usage_ids or {}) do
+          if rule and usage_id == rule.usage_id then
+            needs_native = true
           else
-            values[#values + 1] = { usage_id = usage_id,
-              usage = copy_usage(usage_values[usage_id]) }
+            values[#values + 1] = { usage_id = usage_id, usage = copy_usage(usage_values[usage_id]) }
           end
         end
-        if next(waits_for_native) then
-          if latest_subscription_snapshot then
-            values[#values + 1] = { usage_id = native_id,
-              usage = extract_subscription(usage_config.subscription,
-                latest_subscription_snapshot) }
-            emit_synthetic(name, conversation_protocol.usage_snapshot_reported {
-              request_id = env.body.request_id, values = values })
+        if needs_native and latest_subscription_snapshot then
+          usage_snapshot(body.request_id, values, extract_subscription(rule, latest_subscription_snapshot))
+        elseif needs_native then
+          local ok, err = translator.deliver({ kind = rule.request_kind })
+          if ok then
+            usage_queries[body.request_id] = values
           else
-            waits_for_native.values = values
-            usage_queries[env.body.request_id] = waits_for_native
-            request_native_usage()
+            usage_snapshot(body.request_id, values, { kind = "unknown", reason = err.message })
           end
         elseif #values > 0 then
           emit_synthetic(name, conversation_protocol.usage_snapshot_reported {
@@ -1170,7 +1115,11 @@ function M.spawn_spec(name, command, opts)
             usage = copy_usage(usage_values[usage_id]) }
         end
         publish_usage_values(env.body.subscription_id, values)
-        request_native_usage()
+        local rule = usage_config and usage_config.subscription
+        if rule and wanted[rule.usage_id] then
+          local ok, err = translator.deliver({ kind = rule.request_kind })
+          if not ok then log_refusal(rule.request_kind, err, body.subscription_id) end
+        end
         goto continue
       end
       if type(body) == "table" and (body.kind == conversation_protocol.context_compact_cancelled.kind
@@ -1219,10 +1168,19 @@ function M.spawn_spec(name, command, opts)
 
       local inbound_body = translator.inbound(env)
       if inbound_body ~= nil then
+        local ok, err = translator.deliver(inbound_body)
         if inbound_body.kind == kinds.model_set then
-          pending_model_set = { model = inbound_body.model }
+          if ok then
+            pending_model_set = { model = inbound_body.model }
+          else
+            emit_synthetic(name, session_protocol.model_selection_failed {
+              provider = name, model = inbound_body.model, error = err.message })
+          end
+        elseif not ok and provider_tools and inbound_body.kind == kinds.web_request then
+          provider_tools.result(inbound_body.id, { error = err.message })
+        elseif not ok then
+          log_refusal(inbound_body.kind, err, inbound_body.request_id or inbound_body.id)
         end
-        translator.deliver(inbound_body)
       end
       ::continue::
     end
@@ -1291,7 +1249,6 @@ function M.spawn_spec(name, command, opts)
     on_process_observation = function(observation)
       if observation.peer == name then settle_all_unknown() end
     end,
-    egress_failed = egress_failed,
     compaction = {
       prepare = prepare_compaction,
       capability = translator.compaction_capability,
@@ -1343,17 +1300,7 @@ function M.json_lines(spec, passes)
         original_broadcast_step = replay.original_broadcast_step(entry),
         entry_target = entry.target }
       if owner_only[ev.kind] or (passes and not passes(env)) then return end
-      local ok, err = pcall(spec.to_plugin, { env })
-      if not ok then
-        -- A closed input means the process is gone; its exit observation
-        -- settles everything pending.
-        local kind = nefor.engine.error_kind(err)
-        if kind ~= "writer_closed" and kind ~= "unavailable" then
-          nefor.log.error("provider: handling a row for the process failed",
-            { provider = name, kind = ev.kind, error = tostring(err) })
-          spec.egress_failed(env)
-        end
-      end
+      spec.to_plugin({ env })
     end,
   }
   plugin.read_imported = true

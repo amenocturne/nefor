@@ -7,7 +7,7 @@ local translator = {
   kinds={models_list_requested="p.models.list_requested",models_listed="p.models.listed"},
   compaction_capability=function(_, _, options)return {kind=options and options.capability or "supported",reason="adapter evidence"}end,
   publish=function(_,body)published[#published+1]=body end,
-  deliver=function(body)native[#native+1]=body end,
+  deliver=function(body)native[#native+1]=body; return true end,
   maybe_inject_static_token=function()end,
   outbound=function()return nil end,
   inbound=function()return nil end,

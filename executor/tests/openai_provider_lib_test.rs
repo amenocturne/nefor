@@ -64,17 +64,17 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     let sent_log = lua.create_table()?;
     lua.globals().set("_sent_log", sent_log)?;
 
-    let deliver_fn = lua.create_function(|lua, args: mlua::Variadic<Value>| {
-        let peer = match args.first() {
-            Some(Value::String(s)) => s.to_str()?.to_owned(),
-            _ => return Ok(()),
-        };
-        let payload = match args.get(1) {
-            Some(Value::String(s)) => s.to_str()?.to_owned(),
-            _ => return Ok(()),
-        };
+    let deliver_fn = lua.create_function(|lua, (peer, payload): (String, String)| {
         let wire_bytes = payload.len() + 1;
-        let payload = nefor::bus::frame::normalize_line(payload).map_err(mlua::Error::external)?;
+        let payload = match nefor::bus::frame::normalize_line(payload) {
+            Ok(line) => line,
+            Err(err) => {
+                let fault = lua.create_table()?;
+                fault.set("code", err.kind())?;
+                fault.set("message", err.to_string())?;
+                return Ok((None, Some(fault)));
+            }
+        };
         let json: Table = lua.globals().get::<Table>("nefor")?.get::<Table>("json")?;
         let decode: Function = json.get("decode")?;
         let decoded: Value = decode.call(lua.create_string(&payload)?)?;
@@ -89,7 +89,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         row.set("body", body)?;
         let n = log.len()?;
         log.set(n + 1, row)?;
-        Ok(())
+        Ok((Some(true), None))
     })?;
     engine_tbl.set("deliver", deliver_fn)?;
 

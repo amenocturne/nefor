@@ -38,6 +38,7 @@ local spec = provider.spawn_spec(name, { "/bin/sh", "-c", native_ready }, {
       deliver = function(body)
         assert(body.kind == "fixture.catalog")
         catalogs = catalogs + 1
+        return true
       end,
       inbound = function() end,
     }

@@ -28,7 +28,7 @@ fn lua_with_adapter() -> Lua {
             local decoded = nefor.json.decode(payload)
             emitted[#emitted + 1] = decoded
           end,
-          deliver = function() end,
+          deliver = function() return true end,
         }
         function _G.last_result(id)
           for index = #emitted, 1, -1 do
@@ -428,6 +428,7 @@ fn deliveries_to_the_chatgpt_process_are_json_lines_from_the_engine() {
             nefor.engine.deliver = function(peer, line)
               assert(peer == "chatgpt")
               lines[#lines + 1] = line
+              return true
             end
             local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate" })
             t.deliver({ kind = "chatgpt.models.list_requested" })

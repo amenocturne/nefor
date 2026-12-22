@@ -215,14 +215,14 @@ function M.translator(name)
   -- The process reads one `{ from, body }` object per line. Everything the
   -- compositor hands it goes out under one sender, `engine`.
   local function deliver(body)
-    nefor.engine.deliver(name, json.encode({ from = "engine", body = body }))
+    return nefor.engine.deliver(name, json.encode({ from = "engine", body = body }))
   end
 
   -- Once, when the binary's <prefix>.ready first arrives and
   -- opts.static_token is set, deliver an auth.set direct to the peer
   -- (don't pollute the bus log; auth.set is a targeted control
   -- envelope). Idempotent — second ready is a no-op.
-  -- Returns true if an injection happened, false otherwise.
+  -- Returns false when skipped, otherwise the admission result.
   local function maybe_inject_static_token(env, opts)
     if injected_static then return false end
     if type(env) ~= "table" or type(env.body) ~= "table" then return false end
@@ -230,9 +230,9 @@ function M.translator(name)
     if type(opts) ~= "table" then return false end
     local token = opts.static_token
     if token == nil then return false end
-    deliver({ kind = kinds.auth_set, token = token })
-    injected_static = true
-    return true
+    local ok, err = deliver({ kind = kinds.auth_set, token = token })
+    injected_static = ok == true
+    return ok, err
   end
 
   -- Provider-owned cancel helper. Cancellation is keyed by the

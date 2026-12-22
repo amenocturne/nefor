@@ -10,7 +10,11 @@ local translator = {
   complete = function(request, context)
     return { request_id = request.request_id, messages = context.messages, watermark = context.watermark }
   end,
-  deliver = function(body) delivered[#delivered + 1] = body end,
+  deliver = function(body)
+    if body.request_id == 'middle' then return nil, { code = 'unavailable', message = 'not admitted' } end
+    delivered[#delivered + 1] = body
+    return true
+  end,
 }
 local function spec(opts)
   opts.selected_provider = function() return 'p' end
@@ -93,28 +97,6 @@ pending.fold_before_egress(create)
 invoke(pending, 'fresh-after-fault', 1)
 assert(#delivered == 4 and delivered[4].watermark == 1, 'fresh start must clear the fold fault')
 
-local handled = spec({ conversations = require('libs.provider-history').new {}, hooks = { intercept_to_plugin = function(env)
-  if env.body.request_id == 'middle' then error('provider callback failed before pending registration') end
-end } })
-handled.fold_before_egress(fresh)
-handled.fold_before_egress(create)
-invoke(handled, 'first', 1)
-assert(not pcall(invoke, handled, 'middle', 1))
-invoke(handled, 'last', 1)
-local function callback_failure(provider_name)
-  handled.egress_failed({ body = { kind = provider.generate.kind, request_id = 'middle',
-    conversation_id = 'c', provider = provider_name } })
-end
-local reports = #sent
-callback_failure('other')
-assert(#sent == reports, 'the wrong provider cannot settle the invocation')
-callback_failure('p')
-local terminal = sent[#sent]
-assert(#sent == reports + 1 and terminal.event == 'error' and terminal.request_id == 'middle')
-assert(terminal.error.code == 'provider_delivery_failed' and terminal.error.outcome == 'unknown')
-local inflight = handled._internals.pending_requests()
-assert(inflight.first and inflight.last and not inflight.middle, 'unrelated requests remain in flight')
-
 -- A provider process that speaks JSON lines: its actor folds every broadcast
 -- row, saved ones included, passes only live rows on, and publishes what the
 -- process writes.
@@ -122,7 +104,7 @@ local compositor = require('libs.compositors.provider')
 local lines_translator = {
   kinds = { completion_event = 'p.completion.event' },
   complete = translator.complete,
-  deliver = function(body) delivered[#delivered + 1] = body end,
+  deliver = translator.deliver,
   maybe_inject_static_token = function() end,
   outbound = function(env) return env.body end,
   inbound = function() return nil end,
@@ -151,28 +133,11 @@ assert(#delivered == 0, 'saved, withheld, owner-only and other-addressed rows st
 process.receive_msg(invocation('live'))
 assert(#delivered == 1 and delivered[1].request_id == 'live' and delivered[1].watermark == 1,
   'the folded prefix reaches a live invocation: ' .. json.encode(delivered))
+process.receive_msg(invocation('middle'))
+assert(#sent == 1 and sent[1].request_id == 'middle' and sent[1].event == 'failed')
+assert(sent[1].error.code == 'unavailable' and sent[1].error.message == 'not admitted')
 process.from_plugin_lines({ json.encode({ kind = 'p.completion.event', request_id = 'live',
   event = 'completed', result = { text = 'ok' } }) })
 local reported = sent[#sent]
 assert(reported.kind == provider.event_reported.kind and reported.provider == 'p'
   and reported.request_id == 'live' and reported.event == 'completed', json.encode(sent))
-
--- Handling a row that raises part way settles the invocation it carried.
-nefor.engine.error_kind = function() return nil end
-local logged = {}
-nefor.log = { error = function(message) logged[#logged + 1] = message end }
-local failing = compositor.json_lines(assert(compositor.spawn_spec('p', {'unused'}, {
-  selected_provider = function() return 'p' end,
-  translator = function() return lines_translator end,
-  conversations = require('libs.provider-history').new {},
-  hooks = { intercept_to_plugin = function(env)
-    if env.body.request_id == 'raises' then error('hook failed before the request was sent') end
-  end },
-})))
-sent = {}
-failing.receive_msg(fresh)
-failing.receive_msg(create)
-failing.receive_msg(invocation('raises'))
-local settled = sent[#sent]
-assert(#logged == 1 and settled and settled.request_id == 'raises' and settled.event == 'error'
-  and settled.error.code == 'provider_delivery_failed', json.encode(sent))
