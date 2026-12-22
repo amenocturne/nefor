@@ -103,7 +103,13 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         for (folder, id) in [(&own, "mine"), (&data.join("sessions"), "elsewhere")] {
             std::fs::write(
                 folder.join(format!("{id}.jsonl")),
-                format!("{{\"started_at\":\"2026-07-10T12:30:00Z\"}}\n{{\"kind\":\"chat.input.submit\",\"text\":\"{id}\"}}\n"),
+                format!(
+                    "{}\n{}\n",
+                    serde_json::json!({"started_at": "2026-07-10T12:30:00Z"}),
+                    serde_json::json!({"payload": serde_json::json!({
+                        "body": {"kind": "chat.input.submit", "text": id}
+                    }).to_string()})
+                ),
             )
             .unwrap();
         }
