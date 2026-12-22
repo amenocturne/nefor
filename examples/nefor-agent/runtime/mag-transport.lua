@@ -60,7 +60,8 @@ return function(command, opts)
 
   local function send(env)
     local ok, err = forward({ env })
-    if err then
+    -- A process that is gone is reported by its exit.
+    if err and err.code ~= "unavailable" and err.code ~= "writer_closed" then
       nefor.log.warn("MAG delivery refused", {
         kind = env.body.kind, id = env.body.id, code = err.code, error = err.message,
       })

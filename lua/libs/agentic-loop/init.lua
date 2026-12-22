@@ -686,10 +686,8 @@ local function new(opts, test_hooks)
       -- execute tool acks "executing" and the turn completes) and is no longer
       -- blocked on anything this entry point can see. Those detached runs are
       -- interrupted by lead-workflow's own `chat.interrupt_all` subscription
-      -- (it owns state.active_runs). Log so the next live repro is diagnosable
-      -- without a full trace — an interrupt landing here is expected whenever the
-      -- churning work is detached rather than a direct lead tool call.
-      nefor.log.warn(
+      -- (it owns state.active_runs). Every ordinary shutdown lands here too.
+      nefor.log.info(
         "agentic-loop: interrupt with no active lead run — lead is idle; " ..
         "detached dispatched runs are interrupted by lead-workflow", {})
       return false

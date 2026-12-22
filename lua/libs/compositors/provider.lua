@@ -328,7 +328,10 @@ function M.spawn_spec(name, command, opts)
     return true
   end
 
+  -- A write to a process that is gone needs no line of its own: its exit is
+  -- reported once and settles everything pending.
   local function log_refusal(kind, err, request_id)
+    if err.code == "unavailable" or err.code == "writer_closed" then return end
     nefor.log.error("provider: write refused", { provider = name, kind = kind,
       request_id = request_id, code = err.code, error = err.message })
   end

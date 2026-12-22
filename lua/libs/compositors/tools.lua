@@ -233,7 +233,8 @@ function M.gate_spec(gate_name, command, opts)
       translator.publish(tool_protocol.result {
         id = env.body.id, error = "Tool gate invocation refused: " .. fault.message,
       }, nil)
-    else
+    elseif fault.code ~= "unavailable" and fault.code ~= "writer_closed" then
+      -- A gate that is gone is reported by its exit.
       nefor.log.warn("tool-gate: delivery refused", {
         kind = env.body.kind, id = env.body.id, code = fault.code, error = fault.message,
       })
