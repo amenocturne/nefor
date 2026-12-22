@@ -95,43 +95,55 @@ pub(crate) fn supervise(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let entered = runtime.enter();
-    // Before binding the control socket, so a signal from here on is a stop
-    // request that unwinds and removes it rather than killing nefor.
-    let stops = Stops::from_signals()?;
-    let input = match frontend {
-        Frontend::Exec(opts) => {
-            // Listen before any engine starts, so a socket that cannot be
-            // bound is a usage error with nothing to stop.
-            match exec::Input::new(opts) {
-                Ok(input) => Some(input),
+    tokio::task::LocalSet::new().block_on(&runtime, async {
+        // Install handlers before binding the control socket so a stop removes it.
+        let mut stops = Stops::from_signals()?;
+        if let Frontend::Exec(opts) = frontend {
+            // A bind failure is a usage error, before any engine starts.
+            let input = match exec::Input::new(opts) {
+                Ok(input) => input,
                 Err(err) => {
                     eprintln!("nefor: {err:#}");
                     return Ok(ExitCode::from(2));
                 }
+            };
+            let (_directory, listener, mut command) = engine_command(&artifacts)?;
+            let mut engine = command
+                .args(args.initial)
+                .spawn()
+                .context("launching private engine")?;
+            let (_, code) = exec::run(&listener, opts, input, &mut stops, &mut engine).await?;
+            return Ok(code.into());
+        }
+        let mut screen = None;
+        let result = run_engines(
+            &artifacts,
+            frontend,
+            stops,
+            &args,
+            &destination,
+            &mut screen,
+        )
+        .await;
+        if let Some(screen) = screen {
+            let closed = screen.close().await;
+            if result.as_ref().is_ok_and(|(status, _)| status.success()) {
+                closed?;
             }
         }
-        _ => None,
-    };
-    drop(entered);
-    let (status, startup_offset, code) = tokio::task::LocalSet::new().block_on(
-        &runtime,
-        run(&artifacts, frontend, input, stops, &args, &destination),
-    )?;
-    if let (false, LogDestination::File(path)) = (status.success(), &destination) {
-        eprintln!("nefor: engine exited with {status}; see {destination} for details");
-        if let Some(offset) = startup_offset {
-            // Failure to replay the log must not replace the engine's exit status.
-            let _ = replay_startup(path, offset);
+        let (status, startup_offset) = result?;
+        if let (false, LogDestination::File(path)) = (status.success(), &destination) {
+            eprintln!("nefor: engine exited with {status}; see {destination} for details");
+            if let Some(offset) = startup_offset {
+                // Failure to replay the log must not replace the engine's exit status.
+                let _ = replay_startup(path, offset);
+            }
         }
-    }
-    if let Some(code) = code {
-        return Ok(code.into());
-    }
-    let code = status.code().or_else(|| status.signal().map(|n| 128 + n));
-    Ok(code
-        .and_then(|n| u8::try_from(n).ok())
-        .map_or(ExitCode::FAILURE, ExitCode::from))
+        let code = status.code().or_else(|| status.signal().map(|n| 128 + n));
+        Ok(code
+            .and_then(|n| u8::try_from(n).ok())
+            .map_or(ExitCode::FAILURE, ExitCode::from))
+    })
 }
 
 fn replay_startup(path: &Path, offset: u64) -> io::Result<()> {
@@ -163,7 +175,11 @@ fn seal_inherited_fds() -> io::Result<()> {
     Ok(())
 }
 
-fn engine_command(artifacts: &MatchedArtifacts<'_>, path: &Path) -> Command {
+fn engine_command(
+    artifacts: &MatchedArtifacts<'_>,
+) -> Result<(tempfile::TempDir, UnixListener, Command)> {
+    let (directory, path) = socket_directory(&env::temp_dir(), Path::new("/tmp"))?;
+    let listener = UnixListener::bind(&path)?;
     let mut command = Command::new(artifacts.engine);
     command
         .arg(artifacts.executor)
@@ -176,6 +192,7 @@ fn engine_command(artifacts: &MatchedArtifacts<'_>, path: &Path) -> Command {
         .env("NEFOR_CONFIG_DIR", artifacts.config)
         .env("NEFOR_DATA_DIR", artifacts.data)
         .env_remove(SESSION_REQUEST_ENV)
+        .stdin(Stdio::null())
         // Keep terminal signals out of the engine, not jobs inside it.
         .process_group(0)
         .kill_on_drop(true);
@@ -183,7 +200,7 @@ fn engine_command(artifacts: &MatchedArtifacts<'_>, path: &Path) -> Command {
         Some(checkout) => command.env("NEFOR_DEV_DIR", checkout),
         None => command.env_remove("NEFOR_DEV_DIR"),
     };
-    command
+    Ok((directory, listener, command))
 }
 
 /// Bytes `sockaddr_un.sun_path` holds on this platform, including the NUL.
@@ -310,48 +327,17 @@ async fn relay_terminal(
     )
     .await
 }
-type Outcome = (ExitStatus, Option<u64>, Option<u8>);
-async fn run(
-    artifacts: &MatchedArtifacts<'_>,
-    frontend: &Frontend,
-    input: Option<exec::Input>,
-    stops: Stops,
-    args: &LaunchArgs<'_>,
-    destination: &LogDestination,
-) -> Result<Outcome> {
-    let mut screen = None;
-    let result = run_engines(
-        artifacts,
-        frontend,
-        input,
-        stops,
-        args,
-        destination,
-        &mut screen,
-    )
-    .await;
-    if let Some(screen) = screen {
-        let closed = screen.close().await;
-        if result.as_ref().is_ok_and(|(status, ..)| status.success()) {
-            closed?;
-        }
-    }
-    result
-}
 async fn run_engines(
     artifacts: &MatchedArtifacts<'_>,
     frontend: &Frontend,
-    mut input: Option<exec::Input>,
     mut stops: Stops,
     args: &LaunchArgs<'_>,
     destination: &LogDestination,
     screen: &mut Option<Screen>,
-) -> Result<Outcome> {
+) -> Result<(ExitStatus, Option<u64>)> {
     let mut next: Option<Session> = None;
     loop {
-        let (_directory, path) = socket_directory(&env::temp_dir(), Path::new("/tmp"))?;
-        let listener = UnixListener::bind(&path)?;
-        let mut command = engine_command(artifacts, &path);
+        let (_directory, listener, mut command) = engine_command(artifacts)?;
         let log_offset = if let LogDestination::File(path) = destination {
             let file = log::open_file(path)?;
             let metadata = file.metadata()?;
@@ -369,12 +355,7 @@ async fn run_engines(
             command.args(args.initial);
         }
 
-        command.stdin(Stdio::null());
         let mut engine = command.spawn().context("launching private engine")?;
-        if let (Frontend::Exec(opts), Some(input)) = (frontend, input.take()) {
-            let (status, code) = exec::run(&listener, opts, input, &mut stops, &mut engine).await?;
-            return Ok((status, None, Some(code)));
-        }
         let mut stopping = false;
         let status = {
             let connection = async {
@@ -410,11 +391,7 @@ async fn run_engines(
             || next.is_none()
             || screen.as_ref().is_some_and(|s| s.task.is_none())
         {
-            return Ok((
-                status,
-                if screen.is_none() { log_offset } else { None },
-                None,
-            ));
+            return Ok((status, if screen.is_none() { log_offset } else { None }));
         }
     }
 }
