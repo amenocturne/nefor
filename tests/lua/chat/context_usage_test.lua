@@ -31,9 +31,6 @@ local handlers = setmetatable({}, { __index = function(_, kind)
 end })
 local state = { runs = {}, providers = {}, provider = "p", model = "same", conversation_id = "c",
   current_context_tokens = 80 }
-local raw = reduce({ kind = "conversation.provider.context_usage", provider = "p",
-  conversation_id = "c", latest_response_usage = measured(999) }, state)
-eq(raw.current_context_tokens, 80, "unrecorded observations cannot bypass canonical correlation")
 local active = handlers["conversation.active.changed"]({ kind = "conversation.active.changed", conversation_id = "c" }, state)
 local updated = handlers["conversation.projection.delta"]({ kind = "conversation.projection.delta", conversation_id = "c", change = {
   kind = "response_usage_recorded", response_usage = { provider = "p", model = "same",

@@ -186,21 +186,6 @@ fn turn_error_body(
     make_event(format!("{}turn.error", args.event_prefix()), m)
 }
 
-fn stream_tool_call_delta_body(
-    prefix: &str,
-    chat_id: &ChatId,
-    item_id: Option<&str>,
-    fragment: &str,
-) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    if let Some(item_id) = item_id {
-        m.insert("tool_call_id".into(), Value::String(item_id.to_owned()));
-    }
-    m.insert("fragment".into(), Value::String(fragment.to_owned()));
-    make_event(format!("{prefix}stream.tool_call_delta"), m)
-}
-
 fn retry_decision_body(
     args: &ServeArgs,
     request_id: &str,
@@ -3640,13 +3625,6 @@ async fn run_turn(
                             ResponseEvent::FunctionCallArgumentsDelta { delta, item_id } => {
                                 tool_state_observed = true;
                                 tool_buf.on_args_delta(item_id.as_deref(), &delta);
-                                let body = stream_tool_call_delta_body(
-                                    &ctx.args.event_prefix(),
-                                    chat_id,
-                                    item_id.as_deref(),
-                                    &delta,
-                                );
-                                send_line(&ctx.out_tx, body).await?;
                             }
                             ResponseEvent::FunctionCallArgumentsDone {
                                 arguments,
