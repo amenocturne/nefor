@@ -392,8 +392,6 @@ observe_action_scope = gate_spec.observe_action_scope
 -- The providers. Each follows the person's selection, keeps its own copy of
 -- each conversation's history, and turns transport retries into notices.
 local LUA_ROOT = runtime.roots.lua
--- The store behind the conversation reader (built below, after MAG).
-local conversation_service = require("libs.conversation-manager.service").new()
 local provider = require("libs.compositors.provider")
 local provider_specs = {}
 local provider_peers = {}
@@ -474,7 +472,6 @@ include(require("runtime.mag-stock-turn")(mag.stock_node_actor, {
 
 -- conversation-manager: the conversation reader.
 local conversation_manager_actor = conversation_manager.build({
-  service = conversation_service,
   read_imported = import_opening,
   resume_id = resume_id,
   settlement_ingress = settlement_ingress,
