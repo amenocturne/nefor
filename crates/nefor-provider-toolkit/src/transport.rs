@@ -10,17 +10,17 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
 /// One line the provider writes: a message body.
-pub(crate) type Line = Map<String, Value>;
+pub type Line = Map<String, Value>;
 
 /// One line the provider reads: a message and the name of its sender.
-#[derive(Debug)]
-pub(crate) struct Incoming {
-    pub(crate) from: String,
-    pub(crate) body: Map<String, Value>,
+#[derive(Debug, Clone)]
+pub struct Incoming {
+    pub from: String,
+    pub body: Map<String, Value>,
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum TransportError {
+pub enum TransportError {
     #[error("stdout writer closed")]
     WriterClosed,
     #[error(transparent)]
@@ -28,21 +28,19 @@ pub(crate) enum TransportError {
 }
 
 /// Queue one line for stdout; fails once the writer has stopped.
-pub(crate) async fn send_line(tx: &mpsc::Sender<Line>, line: Line) -> Result<(), TransportError> {
+pub async fn send_line(tx: &mpsc::Sender<Line>, line: Line) -> Result<(), TransportError> {
     tx.send(line)
         .await
         .map_err(|_| TransportError::WriterClosed)
 }
 
-pub(crate) fn ready_line() -> Line {
+pub fn ready_line() -> Line {
     Line::from_iter([("ready".into(), Value::Bool(true))])
 }
 
 /// Write each queued body as one line. A failed write ends the task, which
 /// closes the channel: senders observe that as a closed writer.
-pub(crate) fn spawn_stdout_writer(
-    capacity: usize,
-) -> (mpsc::Sender<Line>, tokio::task::JoinHandle<()>) {
+pub fn spawn_stdout_writer(capacity: usize) -> (mpsc::Sender<Line>, tokio::task::JoinHandle<()>) {
     let (tx, mut rx) = mpsc::channel::<Line>(capacity);
     let handle = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
@@ -64,7 +62,7 @@ pub(crate) fn spawn_stdout_writer(
 
 /// Read one `{ "from", "body" }` object per line. A line of another shape is
 /// reported and skipped; a read failure ends input after it is passed on.
-pub(crate) fn spawn_stdin_reader(
+pub fn spawn_stdin_reader(
     tx: mpsc::Sender<std::io::Result<Incoming>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -91,7 +89,7 @@ pub(crate) fn spawn_stdin_reader(
     })
 }
 
-pub(crate) fn parse_incoming(line: &str) -> Option<Incoming> {
+fn parse_incoming(line: &str) -> Option<Incoming> {
     let Value::Object(mut fields) = serde_json::from_str::<Value>(line).ok()? else {
         return None;
     };

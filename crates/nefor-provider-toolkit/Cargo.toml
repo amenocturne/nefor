@@ -5,18 +5,19 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "What the provider plugins share: HTTPS client construction and Server-Sent Events decoding"
+description = "Shared provider transport, tool registration, HTTPS and SSE decoding"
 
 [dependencies]
 bytes = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
 rustls-native-certs = "0.8"
 rustls-pki-types = "1"
+serde_json = { workspace = true }
+tokio = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
 tokio-rustls = "0.26"
 rcgen = "0.13"
 

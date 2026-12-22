@@ -11,8 +11,8 @@
 //! the per-`index` `(id, name, arguments)` triples so the dispatcher
 //! sees a clean list of finished tool calls in `StreamOutcome`.
 
+use nefor_provider_toolkit::http::reqwest_error_detail;
 use std::collections::BTreeMap;
-use std::error::Error as _;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -1057,29 +1057,6 @@ fn request_failure_message(error: &reqwest::Error) -> &'static str {
     } else {
         "could not send provider request"
     }
-}
-
-fn reqwest_error_detail(err: &reqwest::Error) -> String {
-    let mut parts = vec![err.to_string()];
-    if err.is_timeout() {
-        parts.push("timeout=true".into());
-    }
-    if err.is_connect() {
-        parts.push("connect=true".into());
-    }
-    if err.is_decode() {
-        parts.push("decode=true".into());
-    }
-    if let Some(status) = err.status() {
-        parts.push(format!("status={status}"));
-    }
-
-    let mut source = err.source();
-    while let Some(err) = source {
-        parts.push(format!("source: {err}"));
-        source = err.source();
-    }
-    parts.join("; ")
 }
 
 /// Pull every blank-line-delimited SSE frame out of `buffer`, parse the

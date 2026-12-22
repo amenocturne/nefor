@@ -104,6 +104,30 @@ pub fn add_native_roots(
     Ok(builder)
 }
 
+pub fn reqwest_error_detail(err: &reqwest::Error) -> String {
+    use std::error::Error as _;
+    let mut parts = vec![err.to_string()];
+    if err.is_timeout() {
+        parts.push("timeout=true".into());
+    }
+    if err.is_connect() {
+        parts.push("connect=true".into());
+    }
+    if err.is_decode() {
+        parts.push("decode=true".into());
+    }
+    if let Some(status) = err.status() {
+        parts.push(format!("status={status}"));
+    }
+
+    let mut source = err.source();
+    while let Some(err) = source {
+        parts.push(format!("source: {err}"));
+        source = err.source();
+    }
+    parts.join("; ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

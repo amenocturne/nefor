@@ -1,5 +1,6 @@
-//! What the provider plugins share: an HTTPS client that trusts the system's
-//! certificates, and Server-Sent Events decoding.
+//! Shared provider transport, tool registration, HTTPS and SSE decoding.
 
+pub mod catalog;
 pub mod http;
 pub mod sse;
+pub mod transport;

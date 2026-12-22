@@ -3,7 +3,7 @@
 
 mod error;
 mod publisher;
-mod transport;
+use nefor_provider_toolkit::transport;
 use publisher::{Publisher, ADMISSION_FAILURE};
 use transport::{
     ready_line, send_line, spawn_stdin_reader, spawn_stdout_writer, Incoming, Line, TransportError,
