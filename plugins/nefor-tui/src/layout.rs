@@ -1878,22 +1878,12 @@ pub fn wrap_styled(chars: &[StyledChar], width: u16, wrap: WrapMode) -> Vec<Vec<
         return Vec::new();
     }
     let limit = width as usize;
-    // Split on `\n` first so wrapping operates on logical lines.
-    let mut logical: Vec<Vec<StyledChar>> = Vec::new();
-    let mut line: Vec<StyledChar> = Vec::new();
-    for c in chars {
-        if c.ch == '\n' {
-            logical.push(std::mem::take(&mut line));
-            continue;
-        }
-        line.push(c.clone());
+    if chars.is_empty() {
+        return Vec::new();
     }
-    if !line.is_empty() || !chars.is_empty() {
-        logical.push(line);
-    }
-
     let mut wrapped: Vec<Vec<StyledChar>> = Vec::new();
-    for raw in logical {
+    // Split on `\n` first so wrapping operates on logical lines.
+    for raw in chars.split(|c| c.ch == '\n') {
         // Empty logical lines (consecutive `\n`s) carry the markdown
         // walker's block separators. Preserve them as empty visual rows
         // so blank lines actually render between blocks — without this
@@ -1904,14 +1894,14 @@ pub fn wrap_styled(chars: &[StyledChar], width: u16, wrap: WrapMode) -> Vec<Vec<
             continue;
         }
         match wrap {
-            WrapMode::None => wrapped.push(take_styled_columns(&raw, limit)),
-            WrapMode::Ellipsis => wrapped.push(take_styled_columns_with_ellipsis(&raw, limit)),
-            WrapMode::Tail => wrapped.push(take_styled_tail_columns(&raw, limit)),
+            WrapMode::None => wrapped.push(take_styled_columns(raw, limit)),
+            WrapMode::Ellipsis => wrapped.push(take_styled_columns_with_ellipsis(raw, limit)),
+            WrapMode::Tail => wrapped.push(take_styled_tail_columns(raw, limit)),
             WrapMode::TailEllipsis => {
-                wrapped.push(take_styled_tail_columns_with_ellipsis(&raw, limit))
+                wrapped.push(take_styled_tail_columns_with_ellipsis(raw, limit))
             }
-            WrapMode::Char => wrapped.extend(wrap_styled_char(&raw, limit)),
-            WrapMode::Word => wrapped.extend(wrap_styled_word(&raw, limit)),
+            WrapMode::Char => wrapped.extend(wrap_styled_char(raw, limit)),
+            WrapMode::Word => wrapped.extend(wrap_styled_word(raw, limit)),
         }
     }
     wrapped
