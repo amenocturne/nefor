@@ -510,6 +510,8 @@ nefor.artifact.compile(topology)
                 .and_then(Value::as_str)
                 .expect("tool-gate.tool.invoke.id must be a string")
                 .to_owned();
+            // The model joins these bus events when MAG returns the tool handle.
+            assert!(manager.step(&mut mag_in, "mag", &invoke).await.is_none());
             send(&mut gate_in, "mag", invoke).await;
 
             // The gate asks the source what the call means before deciding.
@@ -606,6 +608,11 @@ nefor.artifact.compile(topology)
             let gated_result = next_kind(&mut gate_out, "tool.result").await;
             assert_eq!(gated_result["name"], "read_file");
             assert_eq!(gated_result["output"], FIXTURE_CONTENT);
+            assert_eq!(gated_result["id"], upstream_invoke_id);
+            assert!(manager
+                .step(&mut mag_in, "tool-gate", &gated_result)
+                .await
+                .is_none());
             send(&mut mag_in, "tool-gate", gated_result).await;
         }
     }
