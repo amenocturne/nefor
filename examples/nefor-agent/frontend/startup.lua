@@ -1,4 +1,6 @@
--- Prepare the chosen frontend to observe the session before its first rows arrive.
+-- Build the frontend init.lua asked for, the terminal chat or `nefor exec`, and
+-- the functions init.lua calls to let it listen, show a saved session and take
+-- its first prompt. It listens before the first message of the session.
 local M = {}
 
 -- An initial TUI prompt uses the same input as typed text, unless the lead

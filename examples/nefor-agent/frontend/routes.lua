@@ -15,6 +15,8 @@ local retry_notice = require("frontend.retry_notice")
 local M = {}
 local function identity(body) return body end
 
+-- Returns two tables by message kind: whether the chat shows one from this
+-- sender, and what it gets for it.
 function M.live_routes(providers, gate)
   local sources, display = {}, {
     [session.session_start.kind] = identity,
@@ -47,8 +49,7 @@ function M.live_routes(providers, gate)
   allow(function(source) return source == gate or source == "mag" end, approval.permission_closed)
   allow(from("engine"), chat.instruction_notice, chat.graph_result_appended,
     approval.permission_requested, loop.request_completed)
-  -- The loop's refusal of a /compact it never forwarded (targeted, live only:
-  -- the fold drops historical rows and cold open does not stage it).
+  -- The loop refused a /compact before anything was recorded of it.
   allow(from("engine"), chat.compaction_failed)
   allow(from_provider, chat.models_listed, chat.models_list_failed, chat.auth_status, account_usage.values)
   sources[provider.event_reported.kind] = function(source, body, entry)

@@ -1,10 +1,27 @@
--- Chat presentation choices for the example frontend. The config owns one
--- reducer and its model per engine; the terminal only displays its view.
+-- The chat: what it lets you choose, and how its parts go together. It is one
+-- state, a function that changes it for every message (controller.lua), and one
+-- that draws it (view.lua). To follow a message, start with those two.
+--
+--   the transcript   entry.lua, transcript.lua    what is in it and how it changes
+--                    conversation_projection.lua  what the conversation adds to it
+--                    entries.lua                  how it is drawn
+--                    tool_presentation.lua, raw_selector.lua    tool calls in it
+--   the prompt       commands.lua, slash.lua, at_path.lua, history.lua
+--                    queued_input.lua             what was sent and not recorded yet
+--   workflows        run_panel.lua                the sidebar
+--                    preview_state.lua, preview_view.lua, inspector_results.lua
+--                                                 the inspector
+--   popups           popups.lua, sessions.lua, model_selection.lua
+--   keys that stop   exit_controls.lua, workflow_controls.lua
+--   the status line  statusline.lua, context_bar.lua, usage_view.lua
+--   opening          private_switch.lua, opening_messages.lua
+
 local defaults = require("config.defaults")
 local account_usage = require("nefor.account_usage_protocol")
+local history = require("frontend.chat.history")
 local quota_policy = require("frontend.chat.quota_policy")
 local usage_ids = defaults.usage_ids
-local history = require("frontend.chat.history")
+
 local presentation = {
   -- One centered line per entry. Use {} to hide the welcome banner.
   welcome_banner_lines = {
@@ -31,6 +48,7 @@ local presentation = {
 
 local M = {}
 
+-- `opening` says which session is about to open, if the person already chose one.
 function M.new(cfg, opening, saved_sessions)
   local usage = presentation.usage
   local statusline = require("frontend.chat.statusline").build(usage, presentation.welcome_banner_lines)

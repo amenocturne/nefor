@@ -1,4 +1,9 @@
--- Assemble the projection actor, connector and graceful session handoff.
+-- Put the frontend's parts together. frontend/startup.lua starts it and
+-- example_agent.lua decides what goes through:
+--
+--   bus <──> example_agent.lua <──> actor.lua <──> connector.lua <──> terminal
+--                                   │  chat/ holds the state and draws it
+--                                   └─ switch.lua leaves for another session
 local actor = require("frontend.actor")
 local connector = require("frontend.connector")
 local switch = require("frontend.switch")

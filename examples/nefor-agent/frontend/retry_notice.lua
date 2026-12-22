@@ -1,5 +1,4 @@
--- Derive ephemeral UI notices from already-admitted provider progress.
--- Only the safe message and retry display fields cross the frontend wire.
+-- The notice shown while a provider waits before it tries a request again.
 local chat = require("nefor.chat_protocol")
 
 local M = {}

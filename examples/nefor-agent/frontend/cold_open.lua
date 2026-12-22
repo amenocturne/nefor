@@ -1,6 +1,10 @@
--- Prepare the private TUI view of a saved session before opening it. Project
--- eligible rows from the recorder's imported prefix into local model events
--- bounded by matching session-start and resume-completion markers.
+-- What the chat shows of a saved session. The recorder has read the session's
+-- rows; this picks those the chat needs and returns them as one list, which
+-- chat/private_switch.lua turns into the transcript:
+--
+--   session_start, facts · instruction files · workflow results, resume_done
+--
+-- Tool output, provider traffic and everything else in the file stay out of it.
 
 local event = require("core.event")
 local conversation = require("nefor.conversation_protocol")
@@ -29,6 +33,7 @@ local function frame(envelope, body)
   return { from = envelope.from, body = payload }
 end
 
+-- Images are saved whole. The chat only says that there was one.
 local function display_fact(fact)
   local chunk = fact.kind == "content_chunk_appended" and fact.chunk
   if (chunk and chunk.kind == "structured" and image.is_image_media(chunk.data))
@@ -38,8 +43,8 @@ local function display_fact(fact)
   return fact
 end
 
--- The workflow emitted this receipt for the screen, not as a raw MAG terminal.
--- Copy only what the result block renders.
+-- How a workflow ended, as it was told to the screen. Only what the chat draws
+-- is copied.
 local function saved_graph_result(row, message)
   local b = message.body
   if row.target ~= screen or message.decoded.from ~= "engine"
@@ -93,6 +98,7 @@ function M.prepare(rows, opening, done, json_null)
       end
     end
   end
+  -- A workflow result has its place between the messages.
   if graph_timeline then
     table.insert(frames, 2, frame({ from = "frontend" }, { kind = messages.saved_in_order }))
   end

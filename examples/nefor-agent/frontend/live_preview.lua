@@ -1,5 +1,10 @@
--- Admission for the private TUI's existing live capability preview. Only the
--- example agent's live fold calls this; neither the replay path nor inputs use it.
+-- What the inspector shows of an agent while it works: its requests to the
+-- provider, the answer as it streams, its tool calls and their output.
+--
+-- These messages come from several senders and name a request, not an actor. This
+-- file remembers which running actor made each request, passes on what belongs
+-- to one, and copies only the fields that are drawn: a request also carries the
+-- whole context and the provider's options.
 local run_bindings = require("libs.mag-run-bindings")
 local graph = require("nefor.graph_protocol")
 local provider = require("nefor.provider_protocol")
@@ -12,6 +17,7 @@ local function present(v)
   return v ~= nil and not (nefor.json.is_null and nefor.json.is_null(v))
 end
 
+-- Whether a message that names a run and an actor names those of its request.
 local function matches(owner, claimed)
   if claimed == nil then return true end
   if type(claimed) ~= "table" then return false end
@@ -23,6 +29,8 @@ end
 
 local provider_terminal = { completed = true, result = true, failed = true, error = true, interrupted = true }
 
+-- Returns a function to call with every live message. It returns what the chat
+-- should get, or nothing.
 function M.new(providers, gate)
   local invoke_tool = tool.addressed(gate, tool.invoke).kind
   local runs, owners, bindings, session_id

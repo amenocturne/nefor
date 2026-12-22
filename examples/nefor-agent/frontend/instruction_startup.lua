@@ -1,4 +1,6 @@
--- Open the journal once both the Git scope and the staged session are ready.
+-- Hold the session back until it is known which instruction files apply to this
+-- folder. The Git process says where the repository begins; until it does, or
+-- fails, or takes too long, the first prompt would miss them.
 local event = require("core.event")
 local replay = require("libs.sessions.replay")
 

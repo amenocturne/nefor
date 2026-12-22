@@ -1,5 +1,12 @@
--- Typed input for the same chat actor that draws the terminal. The wrapper
--- decides when to stop; only the lead knows when a submitted request settles.
+-- `nefor exec`: the chat without a terminal. The nefor program sends prompts and
+-- controls as messages and prints what comes back.
+--
+--   opening ── the session and its provider are ready ──> running
+--   running ── told to stop, once every request is answered ──> settling
+--   settling ──> flushing ── the session is written ──> receipt ──> closed
+--
+-- `pending` holds the requests without an answer. `failed` waits for them too,
+-- after a process the lead needs has stopped.
 local chat = require("nefor.chat_protocol")
 local loop = require("nefor.agentic_loop_protocol")
 local actor = require("nefor.actor_protocol")

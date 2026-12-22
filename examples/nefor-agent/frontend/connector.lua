@@ -1,4 +1,5 @@
--- The host owns the Unix stream directly; there is no connector subprocess.
+-- The connection to the terminal: a Unix socket with one JSON message per line
+-- each way. What is sent there is listed in plugins/nefor-tui/README.md.
 local json = nefor.json
 local M = {}
 -- `lost` hears the channel close: the wrapper or the TUI is gone.

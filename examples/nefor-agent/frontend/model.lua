@@ -1,4 +1,5 @@
--- Run the example chat reducer and view inside the config, not the terminal.
+-- The chat as actor.lua runs it: turns what the terminal sends into messages for
+-- chat/init.lua, and the chat's `tui` calls into commands for the terminal.
 local chat = require("frontend.chat.init")
 local run_panel = require("frontend.chat.run_panel")
 local primitives = require("libs.tui.primitives")
@@ -10,8 +11,9 @@ local function now_ms()
   return os.time { year = y, month = m, day = d, hour = h, min = min, sec = s, isdst = false } * 1000 + tonumber(ms)
 end
 
+-- The chat calls the global `tui`: to build widgets, read the clock and scroll.
+-- It is there only while the chat runs.
 local function with_bindings(api, fn, ...)
-  -- Chat resolves tui at call time. These calls never yield.
   local previous = rawget(_G, "tui")
   rawset(_G, "tui", api)
   local a, b = fn(...)
@@ -19,6 +21,7 @@ local function with_bindings(api, fn, ...)
   return a, b
 end
 
+-- The message for an input, or nothing for one the chat has no use for.
 local function translate(input)
   local kind = input.kind
   if kind == "input.change" or kind == "input.submit" then
@@ -72,6 +75,8 @@ function M.new(cfg, opening, saved_sessions)
       local next_state, effects = with_bindings(api, spec.update, state, message)
       if not next_state.opening then
         local before, after = state.input_value or "", next_state.input_value or ""
+        -- The terminal edits the input by itself. When the chat changes it, say
+        -- what it should still hold, so that a key typed since isn't lost.
         local expected = before
         if message.kind == "input.changed" then
           expected = message.value

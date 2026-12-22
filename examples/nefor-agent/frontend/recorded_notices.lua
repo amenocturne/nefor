@@ -1,5 +1,7 @@
--- Restore lead instruction notices from recorded broadcast rows. Bind them
--- to the original producer and run, and show each notice once per session.
+-- The instruction files (AGENTS.md and the like) the lead read in a saved
+-- session. A row names the run that read the file; only those of the lead's run
+-- count, each file once. Every time the session was opened its runs started
+-- anew, so runs are told apart per opening.
 
 local chat = require("nefor.chat_protocol")
 local graph = require("nefor.graph_protocol")
@@ -21,7 +23,8 @@ local function lead_notice(envelope, bindings, session_id)
     and nonempty(body.notice_id) and nonempty(body.path) and nonempty(body.text)
 end
 
--- Called only for decoded historical broadcast events in record order.
+-- Returns a function to call with every saved row in order. It returns a notice
+-- to show, or nothing.
 function M.reader(session_id, json_null)
   assert(nonempty(session_id), "recorded notices require a session ID")
   local seen, bindings, producer = {}, mag_run_bindings.new(), nil

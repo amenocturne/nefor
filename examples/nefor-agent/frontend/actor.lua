@@ -1,5 +1,11 @@
--- Reduce local projections and terminal input into the chat model, then run
--- its effects in order. Only display data and commands go to the terminal.
+-- Runs the chat: gives it every message and every input, sends the terminal what
+-- changed on screen, and does what the chat asks for (its effects).
+--
+--   message or input ──> spec.update ──> new state ──> spec.view ──> terminal
+--                                   └──> effects ──> bus, timers, terminal
+--
+-- An error in the config's own code is shown over the screen, and everything goes
+-- on.
 local event = require("core.event")
 local actor_protocol = require("nefor.actor_protocol")
 local display = require("frontend.display")
@@ -56,6 +62,8 @@ function M.install(options)
     end
   end
 
+  -- Draw, then run the effects. While something on screen shows a time, draw
+  -- again in a second.
   local function finish(effects)
     -- Asked before drawing: a run that leaves the panel in between is then
     -- already missing from this view, and no tick has to remove it.
@@ -115,6 +123,7 @@ function M.install(options)
     send { kind = "frontend_error", message = "Lua error: " .. reason }
   end)
 
+  -- What the chat gets: the message's body, and who sent it.
   local function projected(envelope)
     local message = {}
     for key, value in pairs(envelope.body) do message[key] = value end
@@ -122,6 +131,7 @@ function M.install(options)
     return message
   end
 
+  -- Many messages, drawn once.
   local function batch(envelopes)
     if closing or quitting then return nil, "TUI has quit" end
     local effects = {}
