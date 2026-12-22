@@ -1,7 +1,7 @@
 import { installExampleWrapper, localLoaderGit, magCheckout } from "../../tools/example-package-fixtures";
 import { createHash } from "node:crypto";
 import {
-  accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
+  accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync,
   readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync, type Stats,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -94,7 +94,14 @@ function stageExample(config: string, files: string[]) {
   }
 }
 
-function runTui(flow: Flow, root: string, env: Record<string, string>, driver: string) {
+// Frontends overlap, so each one's output goes to a file, printed when it ends.
+async function runLogged(args: string[], env: FlowEnv, output: number) {
+  const child = Bun.spawn(args, { cwd: env.NEFOR_FLOW_WORKSPACE, env, stdout: output, stderr: output });
+  await child.exited;
+  return child;
+}
+
+async function runTui(flow: Flow, root: string, env: FlowEnv, driver: string, output: number, say: Say) {
   const { scenario, assertions } = flow.tui!;
   const script = join(root, "tui.json");
   const artifacts = join(root, "artifacts");
@@ -110,7 +117,7 @@ function runTui(flow: Flow, root: string, env: Record<string, string>, driver: s
   const args = [driver, "run-script", script, "--repo-root", env.NEFOR_FLOW_WORKSPACE,
     "--artifacts-dir", artifacts];
   for (const [name, value] of Object.entries(env)) args.push("--env", `${name}=${value}`);
-  const result = Bun.spawnSync(args, { cwd: env.NEFOR_FLOW_WORKSPACE, env, stdout: "inherit", stderr: "inherit" });
+  const result = await runLogged(args, env, output);
   // actions.jsonl begins with the spawn record; the following records are the
   // script steps in order, up to and including the first failure.
   const runs = existsSync(artifacts) ? readdirSync(artifacts) : [];
@@ -121,22 +128,20 @@ function runTui(flow: Flow, root: string, env: Record<string, string>, driver: s
   for (const [index, id] of assertions) {
     const action = records[index];
     if (!action) continue;
-    console.log(`  ${action.status} ${id} (TUI step ${index})`);
+    say(`  ${action.status} ${id} (TUI step ${index})`);
     if (action.status === "pass") passed++;
   }
-  if (!result.success || passed !== assertions.size) {
+  if (result.exitCode !== 0 || passed !== assertions.size) {
     throw new Error(`tui-driver exit ${result.exitCode}; ${passed}/${assertions.size} assertions passed`);
   }
 }
 
-function runHeadless(flow: Flow, env: Record<string, string>) {
-  const result = Bun.spawnSync(["bash", join(flow.dir, "headless.sh")], {
-    cwd: env.NEFOR_FLOW_WORKSPACE, env, stdout: "inherit", stderr: "inherit",
-  });
+async function runHeadless(flow: Flow, env: FlowEnv, output: number) {
+  const result = await runLogged(["bash", join(flow.dir, "headless.sh")], env, output);
   const log = env.NEFOR_FLOW_ASSERTION_LOG;
   if (!existsSync(log)) throw new Error(`headless.sh exit ${result.exitCode}; no flow_assert calls recorded`);
   const records = readFileSync(log, "utf8").trim().split("\n");
-  if (!result.success || records.some(record => !record.startsWith("pass "))) {
+  if (result.exitCode !== 0 || records.some(record => !record.startsWith("pass "))) {
     throw new Error(`headless.sh exit ${result.exitCode}; assertions did not pass (see ${log})`);
   }
 }
@@ -169,6 +174,8 @@ const warmFrontends = new Map<string, readonly number[]>([
   ["F-sessions/large-history/headless", [4]],
   ["F-startup/tui", [2]],
 ]);
+// Each frontend has its own terminal, workspace, home, data and sessions.
+const parallelFrontends = 5;
 const coldWitness = "F-status-and-errors/headless";
 const leadPrefix = "lead-turn-load-";
 
@@ -217,6 +224,7 @@ function flowEnv(flow: Flow, root: string, staged: { config: string; localDa: st
 }
 
 type FlowEnv = ReturnType<typeof flowEnv>;
+type Say = (line: string) => void;
 
 function prepareExample(root: string, files: string[], da: string) {
   const config = join(root, "config");
@@ -298,7 +306,7 @@ function cloneSeed(source: string, dest: string) {
 
 // Use only the original journal rows. A replay envelope can carry a saved
 // request/reply as data; it cannot witness a Build in the replacement engine.
-function observeLeadBuilds(env: FlowEnv, openings: readonly number[], seedHash?: string) {
+function observeLeadBuilds(env: FlowEnv, openings: readonly number[], say: Say, seedHash?: string) {
   const expected = seedHash === undefined ? "miss" : "hit";
   const cache = join(env.NEFOR_FLOW_DATA, "mag/cache");
   const roots = JSON.stringify([join(env.NEFOR_TEST_MAG_DIR, "lib"), join(repo, "mag/lib"), join(env.NEFOR_CONFIG_DIR, "mag/lib")]);
@@ -360,7 +368,7 @@ function observeLeadBuilds(env: FlowEnv, openings: readonly number[], seedHash?:
     throw new Error(`${cache}: expected journal opening counts [${openings}], got [${observed}]`);
   }
   for (const { producer, buildId, hash } of evidence) {
-    console.log(`  lead cache ${expected.toUpperCase()} ${hash} (${producer}, ${buildId})`);
+    say(`  lead cache ${expected.toUpperCase()} ${hash} (${producer}, ${buildId})`);
   }
   return evidence[0].hash;
 }
@@ -371,7 +379,7 @@ function prewarm(env: FlowEnv) {
     env, cwd: env.NEFOR_FLOW_WORKSPACE, stdout: "inherit", stderr: "inherit", timeout: 60_000,
   });
   if (!result.success) throw new Error(`setup turn failed (exit ${result.exitCode}, signal ${result.signalCode})`);
-  const hash = observeLeadBuilds(env, oneOpening);
+  const hash = observeLeadBuilds(env, oneOpening, console.log);
   const sealed = sealTree(cache);
   return { cache, hash, sealed };
 }
@@ -397,7 +405,7 @@ function snapshotBinaries(built: string, suite: string) {
   return target;
 }
 
-function main() {
+async function main() {
   const available = readdirSync(flows, { withFileTypes: true })
     .filter(entry => entry.isDirectory() && flowName.test(entry.name)).map(entry => entry.name).sort();
   // A flow may have a separate scenario with its own disposable example agent copy.
@@ -449,10 +457,14 @@ function main() {
   }
 
   let failed = 0;
-  for (const { flow, frontend, key } of plan) {
-    console.log(`${flow.id} (${frontend})`);
+  async function runFrontend({ flow, frontend, key }: typeof plan[number]) {
+    const root = join(suite, flow.id, frontend);
+    mkdirSync(root, { recursive: true });
+    const log = join(root, "output.log");
+    const output = openSync(log, "a");
+    const lines: string[] = [];
+    const say = (line: string) => lines.push(line);
     try {
-      const root = join(suite, flow.id, frontend);
       const openings = warmFrontends.get(key);
       const warm = openings ? stock! : undefined;
       const staged = warm?.staged ?? prepareExample(root, files, da);
@@ -466,19 +478,26 @@ function main() {
       } else if (key === coldWitness) {
         freshCache(env);
       }
-      if (frontend === "tui") runTui(flow, root, env, driver!);
-      else runHeadless(flow, env);
+      if (frontend === "tui") await runTui(flow, root, env, driver!, output, say);
+      else await runHeadless(flow, env, output);
       if (warm && openings) {
         clone!.check();
-        observeLeadBuilds(env, openings, warm.seed.hash);
+        observeLeadBuilds(env, openings, say, warm.seed.hash);
       } else if (key === coldWitness) {
-        observeLeadBuilds(env, oneOpening);
+        observeLeadBuilds(env, oneOpening, say);
       }
     } catch (error) {
       failed++;
-      console.error(`${flow.id} (${frontend}): ${error.message}`);
+      say(`${flow.id} (${frontend}): ${error.message}`);
+    } finally {
+      closeSync(output);
     }
+    console.log(`${flow.id} (${frontend})\n${readFileSync(log, "utf8")}${lines.join("\n")}`);
   }
+  const queue = plan.values();
+  await Promise.all(Array.from({ length: parallelFrontends }, async () => {
+    for (const item of queue) await runFrontend(item);
+  }));
   if (failed) throw new Error(`${failed} frontend run(s) failed; artifacts retained in ${suite}`);
   try {
     for (const tree of restorable) tree.restoreDirectories();
@@ -489,7 +508,7 @@ function main() {
 }
 
 try {
-  main();
+  await main();
 } catch (error) {
   console.error(`check-flows: ${error.message}`);
   process.exitCode = 1;

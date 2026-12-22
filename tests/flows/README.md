@@ -11,7 +11,11 @@ or download dependencies. Prepare these beforehand:
   `PATH`. TUI flows also need the environment's `tui-driver` on `PATH`.
 
 Each frontend gets its own disposable workspace, HOME, sessions, data, and
-TMPDIR. Only the local classifier and mock provider are configured. Failures
+TMPDIR, so the runner runs several at the same time (`parallelFrontends` in
+`run.ts`). It prints a frontend's output when that frontend ends; until then it
+is in `<frontend>/output.log` under the run's temp directory. The longest
+scenario sets how long a group takes: put independent checks in a scenario of
+their own instead of adding to a long one. Only the local classifier and mock provider are configured. Failures
 retain logs and driver artifacts under `tmp/check-flows.*`; a successful run
 removes its temp directories.
 
