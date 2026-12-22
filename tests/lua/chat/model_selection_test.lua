@@ -53,6 +53,10 @@ assert_true(guidance:find("/model chatgpt shared-model", 1, true) ~= nil,
 assert_true(guidance:find("/model openrouter shared-model", 1, true) ~= nil,
   "ambiguity guidance offers every runnable qualified command")
 
+local repeated = selection.listed({ providers = {} }, { provider = "only", models = { "m", "m" } })
+eq(selection.resolve("m", repeated.providers).kind, "select",
+  "one provider listing a model twice is still one provider")
+
 local unresolved = selection.resolve("no-such-model", providers)
 eq(unresolved.kind, "unresolved", "an unknown bare model is not guessed onto a provider")
 assert_true(selection.unresolved_message(unresolved):find("/model <provider> no-such-model", 1, true) ~= nil,

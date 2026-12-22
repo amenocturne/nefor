@@ -113,7 +113,10 @@ function M.resolve(args, providers)
     local models = providers[name].models
     if models then searched[#searched + 1] = name end
     for _, model in ipairs(models or {}) do
-      if model == text then owners[#owners + 1] = name end
+      if model == text then
+        owners[#owners + 1] = name
+        break
+      end
     end
   end
   if #owners == 1 then
