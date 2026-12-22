@@ -1,18 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs;
-#[cfg(target_os = "macos")]
-use std::fs::OpenOptions;
-#[cfg(target_os = "macos")]
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use nefor_cargo_test_harness::{
-    execute_prepared_manifest, prepare_paths_for_platform, verify_paths, PreparedArtifact,
-    PreparedArtifactRole, PreparedTestManifest, TestLane, MANIFEST_SCHEMA_VERSION,
+    execute_prepared_manifest, PreparedArtifact, PreparedArtifactRole, PreparedTestManifest,
+    TestLane, MANIFEST_SCHEMA_VERSION,
 };
 
 #[cfg(unix)]
@@ -20,7 +15,6 @@ unsafe extern "C" {
     fn kill(pid: i32, signal: i32) -> i32;
 }
 
-static SIGNING_LOCK: Mutex<()> = Mutex::new(());
 const CONTROLLED_TIMEOUT_MILLIS: u64 = 200;
 #[cfg(target_os = "macos")]
 const PREPARED_FIXTURE_BUDGET: Duration = Duration::from_secs(3);
@@ -42,47 +36,6 @@ fn temp_root(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     root
-}
-
-#[test]
-fn platform_preparation_writes_exact_manifest_and_rejects_missing_artifacts() {
-    let _signing = SIGNING_LOCK.lock().unwrap();
-    let root = temp_root("platform-preparation");
-    #[cfg(not(target_os = "macos"))]
-    {
-        let paths = vec![std::env::current_exe().unwrap()];
-        prepare_paths_for_platform(&paths, &root).unwrap();
-        verify_paths(&paths).unwrap();
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let binary = std::env::current_exe().unwrap();
-        prepare_paths_for_platform(std::slice::from_ref(&binary), &root).unwrap();
-        verify_paths(std::slice::from_ref(&binary)).unwrap();
-        let missing = root.join("missing executable");
-        let error = nefor_cargo_test_harness::sign_and_verify(&[missing]).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
-    }
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn post_sign_verification_rejects_a_mutated_executable() {
-    let _signing = SIGNING_LOCK.lock().unwrap();
-    let root = temp_root("invalid-signature");
-    let binary = root.join("mutated-fixture");
-    fs::copy(std::env::current_exe().unwrap(), &binary).unwrap();
-    nefor_cargo_test_harness::sign_and_verify(std::slice::from_ref(&binary)).unwrap();
-    OpenOptions::new()
-        .append(true)
-        .open(&binary)
-        .unwrap()
-        .write_all(b"signature-invalidating-byte")
-        .unwrap();
-    let error = verify_paths(&[binary]).unwrap_err();
-    assert!(error.to_string().contains("post-test verify failed"));
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -110,7 +63,6 @@ fn manifest_rejects_a_missing_watchdog_helper() {
 
 #[test]
 fn prepared_runner_aggregates_failure_timeout_and_later_success() {
-    let _signing = SIGNING_LOCK.lock().unwrap();
     let root = temp_root("controlled-outcomes");
     let repository = repository_root().canonicalize().unwrap();
     let fixture = std::env::current_exe().unwrap().canonicalize().unwrap();
@@ -123,7 +75,6 @@ fn prepared_runner_aggregates_failure_timeout_and_later_success() {
             debug_dir.join("nefor-test-watchdog").display()
         )
     });
-    prepare_paths_for_platform(&[fixture.clone(), watchdog.clone()], &root).unwrap();
     let descendant_pid = root.join("descendant.pid");
     let manifest = PreparedTestManifest {
         schema_version: MANIFEST_SCHEMA_VERSION,

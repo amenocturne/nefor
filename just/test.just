@@ -145,12 +145,12 @@ mag-kernel *args:
 session-inspector:
     bun test ./tools/session-inspector/server.test.ts
 
-# Focused MAG plugin target through prepared, signed binaries and the watchdog.
+# Focused MAG plugin target through prepared binaries and the watchdog.
 [positional-arguments]
 mag target="mag_plugin_default" *args:
     bun --no-env-file tools/test-plugin.ts mag-plugin "$@"
 
-# Focused basic-tools target through prepared, signed binaries and the watchdog.
+# Focused basic-tools target through prepared binaries and the watchdog.
 [positional-arguments]
 basic-tools target="basic_tools_default" *args:
     bun --no-env-file tools/test-plugin.ts basic-tools "$@"

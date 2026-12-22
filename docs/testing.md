@@ -12,11 +12,12 @@ The default and full Rust lanes use one prepared-artifact boundary:
 2. One Cargo producer builds the selected ordinary test executables and every
    workspace runtime binary, emitting machine-readable artifact paths.
 3. Stable doctests run through a separately labelled Cargo/rustdoc exception.
-   They run before signing because stable rustdoc cannot persist its executable
-   artifacts for later direct execution.
-4. The harness proves the producer inventory against metadata, writes a
-   read-only manifest, and strictly verifies every manifest executable on macOS,
-   signing one whose signature is not valid. This is a no-op on other platforms.
+   Stable rustdoc cannot persist its executable artifacts for later direct
+   execution.
+4. The harness proves the producer inventory against metadata and writes a
+   read-only manifest. It leaves the executables as the linker signed them: macOS
+   checks a changed executable again before its next start, and parallel steps
+   use the same files.
 5. The harness executes the exact manifest test paths from their package working
    directories. Default runs several binaries concurrently under one lane
    deadline. Full runs them serially in manifest order. Each binary has its own
@@ -24,15 +25,14 @@ The default and full Rust lanes use one prepared-artifact boundary:
    deadline, and terminates process descendants. Full-lane serialized-package
    arguments come from the same lane registry.
    Failures are aggregated instead of stopping later executables.
-6. Every signed path is strictly verified again after ordinary execution.
 
-After signing starts, the harness itself starts only the prepared watchdog and
-test executables plus signature verification. Full-lane operational checks that
-consume runtime binaries reuse the prepared target directory and a pre-signing
-Cargo metadata snapshot; they must not add a Cargo freshness pass.
+Once the manifest is written, the harness itself starts only the prepared
+watchdog and test executables. Full-lane operational checks that consume runtime
+binaries reuse the prepared target directory and a Cargo metadata snapshot taken
+before it; they must not add a Cargo freshness pass.
 
-Each run preserves its immutable manifest, Cargo JSON, phase logs, signing list,
-and watchdog output beneath `tmp/prepared-tests/`. These artifacts are the
+Each run preserves its immutable manifest, Cargo JSON, phase logs and
+watchdog output beneath `tmp/prepared-tests/`. These artifacts are the
 evidence boundary for inventory, phase timing, process kind, failures, and
 timeouts.
 

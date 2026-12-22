@@ -1354,7 +1354,6 @@ dependencies = [
  "git-worktree-plugin",
  "mag",
  "mlua",
- "nefor-cargo-test-harness",
  "nefor-lua-executor",
  "serde",
  "serde_json",

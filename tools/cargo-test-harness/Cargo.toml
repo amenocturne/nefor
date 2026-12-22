@@ -18,8 +18,8 @@ serde_json.workspace = true
 full-tests = []
 
 [[test]]
-name = "platform_preparation"
-path = "tests/platform_preparation.rs"
+name = "prepared_execution"
+path = "tests/prepared_execution.rs"
 required-features = ["full-tests"]
 
 [lints.rust]

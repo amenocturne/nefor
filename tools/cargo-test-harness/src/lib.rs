@@ -2,8 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(target_os = "macos")]
-use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
@@ -421,16 +419,6 @@ pub struct PreparedTestManifest {
 }
 
 impl PreparedTestManifest {
-    #[must_use]
-    pub fn signed_paths(&self) -> Vec<PathBuf> {
-        self.artifacts
-            .iter()
-            .map(|artifact| artifact.executable.clone())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
-
     pub fn tests(&self) -> impl Iterator<Item = &PreparedArtifact> {
         self.artifacts
             .iter()
@@ -776,9 +764,7 @@ pub fn run_doctests(
     let stdout = File::create(&stdout_path)?;
     let stderr = File::create(&stderr_path)?;
     phase_start("doctest", "cargo-doctest-exception");
-    eprintln!(
-        "stable rustdoc exception: doctests compile and execute conventionally before signing"
-    );
+    eprintln!("stable rustdoc exception: doctests compile and execute conventionally");
     let started = Instant::now();
     let status = Command::new(cargo_command())
         .current_dir(repository_root)
@@ -845,126 +831,7 @@ pub fn run_cargo_and_prepare(
             json_path.display()
         )));
     }
-    prepare_paths_for_platform(&paths, artifact_dir)?;
     Ok(PreparedArtifacts { paths })
-}
-
-pub fn prepare_paths_for_platform(paths: &[PathBuf], artifact_dir: &Path) -> io::Result<()> {
-    let manifest = artifact_dir.join("signed-executables.txt");
-    let mut output = File::create(&manifest)?;
-    for path in paths {
-        writeln!(output, "{}", path.display())?;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        sign_and_verify(paths)?;
-        eprintln!(
-            "=== MACOS TEST SIGNING: signed and verified {} Cargo-reported executables ===",
-            paths.len()
-        );
-    }
-    #[cfg(not(target_os = "macos"))]
-    eprintln!(
-        "=== TEST SIGNING: non-macOS no-op ({} artifacts) ===",
-        paths.len()
-    );
-    Ok(())
-}
-
-pub fn prepare_manifest_for_platform(
-    manifest: &PreparedTestManifest,
-    artifact_dir: &Path,
-) -> io::Result<()> {
-    let paths = manifest.signed_paths();
-    phase_start("sign-and-verify", "codesign");
-    let started = Instant::now();
-    prepare_paths_for_platform(&paths, artifact_dir)?;
-    eprintln!(
-        "=== PREPARED TEST PHASE END: sign-and-verify child_process_kind=codesign status=success elapsed={:.3}s artifacts={} ===",
-        started.elapsed().as_secs_f64(),
-        paths.len()
-    );
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-pub fn sign_and_verify(paths: &[PathBuf]) -> io::Result<()> {
-    for path in paths {
-        if !path.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("Cargo-reported executable is missing: {}", path.display()),
-            ));
-        }
-        // Signing rewrites the file, and macOS checks a changed executable again on its
-        // next start. The linker has already signed what Cargo built.
-        if verify_paths(std::slice::from_ref(path)).is_ok() {
-            continue;
-        }
-        run_codesign(
-            [
-                OsStr::new("--force"),
-                OsStr::new("--sign"),
-                OsStr::new("-"),
-                path.as_os_str(),
-            ],
-            path,
-            "sign",
-        )?;
-        run_codesign(
-            [
-                OsStr::new("--verify"),
-                OsStr::new("--strict"),
-                path.as_os_str(),
-            ],
-            path,
-            "verify",
-        )?;
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn run_codesign<const N: usize>(args: [&OsStr; N], path: &Path, operation: &str) -> io::Result<()> {
-    let output = Command::new("/usr/bin/codesign").args(args).output()?;
-    if output.status.success() {
-        return Ok(());
-    }
-    Err(io::Error::other(format!(
-        "codesign {operation} failed for {} with {}: {}",
-        path.display(),
-        output.status,
-        String::from_utf8_lossy(&output.stderr).trim()
-    )))
-}
-
-#[cfg(target_os = "macos")]
-pub fn verify_paths(paths: &[PathBuf]) -> io::Result<()> {
-    for path in paths {
-        run_codesign(
-            [
-                OsStr::new("--verify"),
-                OsStr::new("--strict"),
-                path.as_os_str(),
-            ],
-            path,
-            "post-test verify",
-        )?;
-    }
-    Ok(())
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn verify_paths(paths: &[PathBuf]) -> io::Result<()> {
-    for path in paths {
-        if !path.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("prepared executable is missing: {}", path.display()),
-            ));
-        }
-    }
-    Ok(())
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -994,8 +861,6 @@ pub fn execute_prepared_manifest(
     artifact_dir: &Path,
 ) -> io::Result<ExecutionSummary> {
     manifest.validate()?;
-    let signed_paths = manifest.signed_paths();
-    verify_paths(&signed_paths)?;
     let watchdog = manifest.watchdog_path()?;
     let started = Instant::now();
     let run = |test: &PreparedArtifact, global_remaining: Duration| -> io::Result<ExitStatus> {
@@ -1040,13 +905,7 @@ pub fn execute_prepared_manifest(
     };
     phase_start("execute", "prepared-test-via-watchdog");
     let execution = run_prepared_tests(manifest, started, timeout, run);
-    let verification = verify_paths(&signed_paths).map_err(|error| {
-        io::Error::other(format!(
-            "a prepared artifact was replaced or lost integrity after execution: {error}"
-        ))
-    });
     let summary = execution?;
-    verification?;
     eprintln!(
         "=== PREPARED TEST PHASE END: execute child_process_kind=prepared-test-via-watchdog status={} elapsed={:.3}s passed={} failed={} timed_out={} ===",
         summary.exit_code(),
@@ -1262,7 +1121,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(full.tests().count(), 2);
-        assert_eq!(full.signed_paths().len(), 3);
+        assert_eq!(full.artifacts.len(), 3);
 
         let default_producer = producer
             .lines()

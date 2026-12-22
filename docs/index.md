@@ -21,7 +21,7 @@ interfaces, providers, and tools are composition or plugin concerns.
 ## Development
 
 - [Verification lanes and prepared execution](testing.md) — deterministic lane
-  ownership, the single producer/signing boundary, and preserved run evidence.
+  ownership, the single producer, and preserved run evidence.
 
 ## Explore and compose
 

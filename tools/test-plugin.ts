@@ -36,14 +36,5 @@ const watchdog = helpers.find(item => item.target.name === "nefor-test-watchdog"
 const binaries = tests.filter(item => item.profile.test);
 if (!watchdog || binaries.length !== 1) throw new Error(`Expected watchdog and one test executable in ${artifacts}`);
 
-if (process.platform === "darwin") {
-  for (const path of executables) {
-    run("codesign", "--force", "--sign", "-", path);
-    run("codesign", "--verify", "--strict", path);
-  }
-}
 run(watchdog.executable, "--phase", phase, "--working-directory", `${repo}/plugins/${directory}`,
   "--artifact-root", artifacts, "--", binaries[0].executable, ...args);
-if (process.platform === "darwin") {
-  for (const path of executables) run("codesign", "--verify", "--strict", path);
-}

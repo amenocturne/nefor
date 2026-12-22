@@ -49,14 +49,6 @@ pub(crate) fn require_prepared_binaries(
         "{test_target} requires prepared runtime binaries in the active Cargo target. Missing: {}. Run `just prepare mag-e2e` with the same CARGO_TARGET_DIR, then retry the test.",
         missing.join(", ")
     );
-
-    let paths: Vec<_> = binaries.values().cloned().collect();
-    nefor_cargo_test_harness::verify_paths(&paths).unwrap_or_else(|error| {
-        panic!(
-            "{test_target} requires strictly signed runtime binaries in {}: {error}. Run `just prepare mag-e2e` with the same CARGO_TARGET_DIR, then retry the test.",
-            target_dir.display()
-        )
-    });
     binaries
 }
 

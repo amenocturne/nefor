@@ -30,7 +30,6 @@ serde_json = { workspace = true }
 git-worktree-plugin = { path = "../git-worktree" }
 nefor-lua-executor = { path = "../../executor" }
 tempfile = "3"
-nefor-cargo-test-harness = { path = "../../tools/cargo-test-harness" }
 
 [features]
 full-tests = []

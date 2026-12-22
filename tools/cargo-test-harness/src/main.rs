@@ -1,7 +1,7 @@
 use nefor_cargo_test_harness::{
-    build_prepared_manifest, execute_prepared_manifest, load_full_execution_plan,
-    prepare_manifest_for_platform, read_manifest, run_cargo_and_prepare, run_cargo_metadata,
-    run_cargo_producer, run_doctests, write_immutable_manifest, TestLane,
+    build_prepared_manifest, execute_prepared_manifest, load_full_execution_plan, read_manifest,
+    run_cargo_and_prepare, run_cargo_metadata, run_cargo_producer, run_doctests,
+    write_immutable_manifest, TestLane,
 };
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -68,12 +68,11 @@ fn run() -> io::Result<i32> {
     }
 
     let manifest = read_manifest(&manifest_path)?;
-    prepare_manifest_for_platform(&manifest, &artifact_dir)?;
     if invocation.prepare_only {
         eprintln!(
-            "=== PREPARED TEST PREPARE ONLY COMPLETE: tests={} signed_artifacts={} ===",
+            "=== PREPARED TEST PREPARE ONLY COMPLETE: tests={} artifacts={} ===",
             manifest.tests().count(),
-            manifest.signed_paths().len()
+            manifest.artifacts.len()
         );
         return Ok(0);
     }
