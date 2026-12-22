@@ -56,15 +56,10 @@ fn example_adapter_unit_tests() {
 /// `_test` global the Lua tests use to reset state and inspect recorded
 /// calls.
 ///
-/// Post-refactor the mock distinguishes between calls (send + deliver)
-/// for assertion convenience but also tracks **bus-log entries** —
-/// `nefor.engine.send` appends a Step entry to a synthesized log so tests
-/// can pass that log to `M.dispatch(log)` and exercise the wrapper
-/// `to_plugin` fan-out. `_test.bus_log()` returns the accumulated log.
+/// `_test.bus_log()` lets the MAG test inspect publications and feed each
+/// row back to `spec.receive_msg` to check that the adapter does not echo it.
 fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
     struct Shared {
-        // Recorded calls (both send and deliver). Same list shape as the
-        // pre-refactor harness so existing assertions keep working.
         calls: Mutex<Vec<(Option<String>, String)>>,
         // Synthesized bus log — append-only, mirrors what the production
         // executor would decode. Each `send` adds an entry; `deliver` does
@@ -190,8 +185,7 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
     })?;
     test_tbl.set("calls", calls_fn)?;
 
-    // _test.calls_clear() — drop the recorded history (calls only;
-    // bus_log is preserved so dispatch tests can drive accumulated log).
+    // Clear recorded calls without discarding published rows.
     let s4 = std::sync::Arc::clone(&shared);
     let clear_fn = lua.create_function(move |_, _: ()| {
         s4.calls.lock().unwrap().clear();
