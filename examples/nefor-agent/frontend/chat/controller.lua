@@ -1692,8 +1692,7 @@ local function sidebar_cursor_moved(msg, state, now)
 end
 
 local function sidebar_row_opened(_msg, state, now)
-  local rows = run_panel.row_model(state, now)
-  local row = rows[run_panel.clamp_cursor(state.sidebar_cursor, #rows)]
+  local row = run_panel.selected_row(state, now)
   if row == nil then
     local run_id = run_panel.recent_completed(state.runs, now)
     if run_id == nil then return state, {} end
@@ -1720,8 +1719,7 @@ local function sidebar_row_opened(_msg, state, now)
 end
 
 local function sidebar_row_folded(_msg, state, now)
-  local rows = run_panel.row_model(state, now)
-  local row = rows[run_panel.clamp_cursor(state.sidebar_cursor, #rows)]
+  local row = run_panel.selected_row(state, now)
   if row ~= nil and row.kind == "logical_node" then
     return run_panel.toggle_fold(state, row.run_id, row.logical_node.key), {}
   end
@@ -1734,8 +1732,7 @@ local function sidebar_termination_asked(msg, state, now)
       popup = { variant = "terminate_workflow", scope = "all" },
     }), {}
   end
-  local rows = run_panel.row_model(state, now)
-  local row = rows[run_panel.clamp_cursor(state.sidebar_cursor, #rows)]
+  local row = run_panel.selected_row(state, now)
   if row == nil then return state, {} end
   local run = state.runs[row.run_id]
   if not run or run.completed_at_ms ~= nil then return state, {} end
@@ -2069,14 +2066,14 @@ local function reduce(msg, state, handlers)
   -- Model and geometry can change without a navigation key (actor events,
   -- folds, linger pruning). Keep the focused selection valid and visible.
   if next_state.focus == "sidebar" then
-    local start, finish, cursor = run_panel.selected_visual_range(next_state, tui.now_ms())
+    local row, cursor = run_panel.selected_row(next_state, tui.now_ms())
     if cursor ~= (next_state.sidebar_cursor or 1) then
       next_state = shallow_merge(next_state, { sidebar_cursor = cursor })
     end
     local model_changed = kind:match("^mag%.") ~= nil or kind == "key.enter"
       or state.focus ~= next_state.focus
-    if start ~= nil and model_changed then
-      tui.scroll_reveal("sidebar", start, finish)
+    if row and model_changed then
+      tui.scroll_reveal("sidebar", row.visual_start, row.visual_end)
     end
   end
   next_state = inspector_results.reconcile(state, next_state, effects, msg)

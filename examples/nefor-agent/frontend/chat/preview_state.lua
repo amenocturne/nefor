@@ -240,13 +240,11 @@ end
 -- What a logical agent answered, or the failure that ended its run first.
 function M.agent_result(state, run_id, group)
   local run = state.runs[run_id]
-  local typed
-  for _, suffix in ipairs({ ".llm", ".structured-output" }) do
+  for _, suffix in ipairs({ ".structured-output", ".llm" }) do
     local node = run.nodes[group .. suffix]
     local output = node and node.last_output
-    if output and output.wire == "nefor.agent.Result" then typed = output end
+    if output and output.wire == "nefor.agent.Result" then return output end
   end
-  if typed then return typed end
   local failure = run.failure
   if failure and (failure.from == group or failure.from:sub(1, #group + 1) == group .. ".") then return failure end
 end

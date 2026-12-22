@@ -1,7 +1,5 @@
--- Run-panel sidebar widget: renders the active kernel runs as a column
--- of run headers and recursively nested logical nodes, and owns the pure-state mutators
--- (mag_run_started, actor_* transitions, mag_run_complete, prune) the
--- chat reducer calls.
+-- The workflow sidebar: a header per run with its nodes nested below, and the
+-- functions the chat reducer calls to follow a run from its `mag.*` events.
 
 local common = require("frontend.chat.common")
 local preview_state = require("frontend.chat.preview_state")
@@ -13,44 +11,17 @@ local NIL_SENTINEL = common.NIL_SENTINEL
 
 local M = { MAX_WIDTH = 36, LINGER_MS = 2000 }
 
-local GLYPHS = {
-  pending = "○",
-  running = "●",
-  done    = "✓",
-  error   = "✗",
-  skipped = "⊘",
-  -- A killed actor is a deliberate termination, distinct from a failed
-  -- one. Both share the ⊗ glyph — the distinction rides the row's label
-  -- text ("killed" vs "failed"), not the shape — so a failed run reads red
-  -- and terminated without inventing a second glyph.
-  killed  = "⊗",
-  failed  = "⊗",
-  -- MAG member activity states (mag.actor_busy / mag.actor_idle): `working`
-  -- is a live activation (ticks its current activation's elapsed), `idle` is
-  -- constructed-between-activations (renders quietly, no timer). The agent
-  -- loop's members visibly take turns instead of all ticking the run's
-  -- wall clock.
-  working = "●",
-  idle    = "·",
+-- How a node row looks. Killed and failed differ in the inspector's words, not
+-- here: both read as stopped, in red.
+local LOOK = {
+  pending = { glyph = "○", style = STYLE.panel_pending },
+  running = { glyph = "●", style = STYLE.panel_running },
+  done    = { glyph = "✓", style = STYLE.panel_done },
+  failed  = { glyph = "⊗", style = STYLE.panel_error },
+  killed  = { glyph = "⊗", style = STYLE.panel_error },
 }
 
-local NODE_STYLE = {
-  pending = STYLE.panel_pending,
-  running = STYLE.panel_running,
-  done    = STYLE.panel_done,
-  error   = STYLE.panel_error,
-  skipped = STYLE.panel_skipped,
-  killed  = STYLE.panel_error,
-  failed  = STYLE.panel_error,
-  working = STYLE.panel_running,
-  idle    = STYLE.status_dim,
-}
-
--- Node statuses that count as terminal (drive the done/total counter and
--- freeze the elapsed timer).
-local TERMINAL_STATUS = {
-  done = true, error = true, skipped = true, killed = true, failed = true,
-}
+local ENDED = { done = true, failed = true, killed = true }
 
 local function fmt_elapsed_ms(ms)
   local seconds = math.max(0, math.floor((ms or 0) / 1000))
@@ -82,56 +53,34 @@ end
 -- target. A newer completion replaces it; session reset clears the run map.
 -- This keeps the main panel quiet without making the just-finished preview
 -- unreachable or accumulating an unbounded debug history.
-local function newest_expired_id(runs, now_ms)
-  local newest_id, newest_at
-  for run_id, run in pairs(runs) do
-    if is_expired(run, now_ms) and (newest_at == nil
-        or run.completed_at_ms > newest_at
-        or (run.completed_at_ms == newest_at and run_id > newest_id)) then
-      newest_id, newest_at = run_id, run.completed_at_ms
+function M.recent_completed(runs, now_ms)
+  local newest
+  for _, run in pairs(runs) do
+    if is_expired(run, now_ms) and (newest == nil or run.completed_at_ms > newest.completed_at_ms
+        or (run.completed_at_ms == newest.completed_at_ms and run.run_id > newest.run_id)) then
+      newest = run
     end
   end
-  return newest_id
-end
-
-function M.recent_completed(runs, now_ms)
-  local run_id = newest_expired_id(runs, now_ms)
-  return run_id, run_id and runs[run_id] or nil
+  return newest and newest.run_id
 end
 
 function M.prune(runs, now_ms)
-  local retained = newest_expired_id(runs, now_ms)
-  local pruned = nil
+  local kept, recent, dropped = {}, M.recent_completed(runs, now_ms), false
   for run_id, run in pairs(runs) do
-    if is_expired(run, now_ms) and run_id ~= retained then
-      if pruned == nil then
-        pruned = {}
-        for k, v in pairs(runs) do pruned[k] = v end
-      end
-      pruned[run_id] = nil
-    end
+    if run_id == recent or not is_expired(run, now_ms) then kept[run_id] = run else dropped = true end
   end
-  return pruned or runs
+  return dropped and kept or runs
 end
 
--- `any_active` drives the render-keepalive animation in view.lua, so
--- the engine keeps ticking until the panel is empty. Once every run
--- has completed AND its linger window has closed, the panel is
--- effectively empty (the view filter drops them) — returning false
--- here lets the engine settle. Until then we stay active.
---
--- The wallclock_tick in plugins/nefor-tui/src/main.rs marks the
--- engine dirty every 1s independent of `has_active_animations`, so
--- the linger-window countdown advances even after `any_active` flips
--- false; the next reducer dispatch (or the view-side `is_expired`
--- filter on the next paint) finalises the removal.
+-- Whether a timer on the panel is running, so the view must keep repainting.
+-- The lead's run lasts the whole session and counts only while it works.
 function M.any_active(runs, now_ms)
   for _, run in pairs(runs) do
     if run.principal == "lead" and run.completed_at_ms == nil then
       for _, node in pairs(run.nodes) do
         if node.status == "working" then return true end
       end
-    elseif not is_expired(run, now_ms or 0) then return true end
+    elseif not is_expired(run, now_ms) then return true end
   end
   return false
 end
@@ -146,43 +95,33 @@ local function text(content, style, wrap)
   return tui.text { content = content, style = style, wrap = wrap or "none" }
 end
 
-local function duration_widget(elapsed, style)
-  return text(fmt_elapsed_ms(elapsed), style)
-end
-
 local function name_widget(name, style)
   return tui.expanded { fit = "loose", child = text(name, style, "ellipsis") }
 end
 
-local function group_row_widget(group, depth, now_ms, selected)
-  local style = selected and CURSOR_ROW_STYLE or NODE_STYLE[group.status] or STYLE.status_dim
-  local n = group.display_count
-  local count = n > 1 and (" (" .. n .. ")") or ""
+local function node_row_widget(row, now_ms, selected)
+  local node, look = row.logical_node, LOOK[row.logical_node.status]
+  local style = selected and CURSOR_ROW_STYLE or look.style
+  local count = node.display_count
   return tui.row { gap = 0, children = {
-    text(string.rep("  ", depth) .. (GLYPHS[group.status] or "·") .. " ", style),
-    duration_widget(group_elapsed_ms(group, now_ms), style),
+    text(string.rep("  ", row.depth) .. look.glyph .. " ", style),
+    text(fmt_elapsed_ms(group_elapsed_ms(node, now_ms)), style),
     text(" ", style),
-    name_widget(group.name, style),
-    text(count, style),
+    name_widget(node.name, style),
+    text(count > 1 and (" (" .. count .. ")") or "", style),
   } }
 end
 
-local function run_ident(run)
-  if type(run.run_name) == "string" and #run.run_name > 0 then return run.run_name end
-  return run.run_id and run.run_id:sub(1, 8) or "?"
+function M.run_title(run)
+  if type(run.run_name) == "string" and run.run_name ~= "" then return run.run_name end
+  return run.run_id:sub(1, 8)
 end
 
-local function run_elapsed_ms(run, now_ms)
-  local finish = run.completed_at_ms or now_ms
-  return math.max(0, finish - (run.started_at_ms or finish))
-end
-
--- Counts GROUPS (not raw actors). Duration is total workflow wall time,
--- independent of the activity-only timers on group and actor rows.
+-- Counts the rows under the header, not the actors behind them.
 local function count_terminal(nodes)
   local done = 0
   for _, node in ipairs(nodes) do
-    if TERMINAL_STATUS[node.status] then done = done + 1 end
+    if ENDED[node.status] then done = done + 1 end
   end
   return done
 end
@@ -190,28 +129,26 @@ end
 local function run_header_widget(row, now_ms, selected, active_turn_id)
   local run = row.run
   local style = selected and CURSOR_ROW_STYLE or STYLE.footer
-  local extra = {}
-  if run.rejected > 0 then extra[#extra + 1] = " ✗" .. run.rejected .. " rej" end
-  if run.noops > 0 then extra[#extra + 1] = " ⊘" .. run.noops end
+  local lead = run.principal == "lead"
+  local extra = (run.rejected > 0 and " ✗" .. run.rejected .. " rej" or "")
+    .. (run.noops > 0 and " ⊘" .. run.noops or "")
+  -- Total wall time, unlike the node rows, which count only their activity.
+  local elapsed = fmt_elapsed_ms((run.completed_at_ms or now_ms) - run.started_at_ms)
   return tui.row { gap = 0, children = {
-    text(run.principal == "lead" and (active_turn_id and "● " or "○ ") or "MAG ", style),
-    run.principal == "lead" and not active_turn_id and not run.completed_at_ms
-      and text("idle", style) or duration_widget(run_elapsed_ms(run, now_ms), style),
+    text(lead and (active_turn_id and "● " or "○ ") or "MAG ", style),
+    text(lead and not active_turn_id and not run.completed_at_ms and "idle" or elapsed, style),
     text(" ", style),
-    name_widget(run_ident(run), style),
+    name_widget(M.run_title(run), style),
     text(string.format(" (%d/%d)", row.done, row.total), style),
-    text(table.concat(extra), style),
+    text(extra, style),
   } }
 end
 
-local function actor_stale_text(node, now_ms)
-  if node.status == "working" then
-    local silent = now_ms - node.last_activity_ms
-    if silent >= preview_state.STALE_MS then
-      return "    ⚠ stale " .. fmt_elapsed_ms(silent)
-    end
+local function stale_text(node, now_ms)
+  local silent = now_ms - node.last_activity_ms
+  if node.status == "working" and silent >= preview_state.STALE_MS then
+    return "⚠ stale " .. fmt_elapsed_ms(silent)
   end
-  return nil
 end
 
 -- ── sidebar row model (fold state / cursor navigation) ────────────────
@@ -232,8 +169,7 @@ local function runs_in_creation_order(runs)
   local out = {}
   for run_id in pairs(runs) do out[#out + 1] = run_id end
   table.sort(out, function(a, b)
-    local ta = runs[a].started_at_ms or 0
-    local tb = runs[b].started_at_ms or 0
+    local ta, tb = runs[a].started_at_ms, runs[b].started_at_ms
     if ta ~= tb then return ta < tb end
     return a < b
   end)
@@ -263,12 +199,9 @@ function M.row_model(state, now_ms)
       append({ kind = "run_header", run_id = run_id, run = run, nodes = nodes,
         done = count_terminal(nodes), total = #nodes }, 1)
       local function append_logical_node(group, depth)
-        local stale_text
-        if #group.members == 1 then
-          stale_text = actor_stale_text(group.members[1].node, now_ms)
-        end
+        local stale = #group.members == 1 and stale_text(group.members[1].node, now_ms) or nil
         append({ kind = "logical_node", run_id = run_id, logical_node = group, depth = depth,
-          stale_text = stale_text }, stale_text ~= nil and 2 or 1)
+          stale_text = stale }, stale and 2 or 1)
         if run.unfolded[group.key] then
           for _, child in ipairs(group.children) do append_logical_node(child, depth + 1) end
         end
@@ -281,81 +214,43 @@ function M.row_model(state, now_ms)
   return rows
 end
 
-function M.selected_visual_range(state, now_ms)
-  local rows = M.row_model(state, now_ms)
-  local cursor = M.clamp_cursor(state.sidebar_cursor, #rows)
-  local row = rows[cursor]
-  if row == nil then return nil, nil, cursor, rows end
-  return row.visual_start, row.visual_end, cursor, rows
-end
-
--- Clamp a stored cursor against the current row model (rows shrink when
--- runs prune). Returns 0 only for an empty model.
+-- Rows disappear as runs expire, so a stored cursor is kept in range. It is 0
+-- only when there are no rows.
 function M.clamp_cursor(cursor, row_count)
-  local cur = cursor or 1
-  if cur > row_count then cur = row_count end
-  if cur < 1 then cur = math.min(1, row_count) end
-  return cur
+  return math.min(math.max(cursor or 1, 1), row_count)
 end
 
-local function panel_children(state, now_ms)
-  -- View-side filter note: row_model drops completed runs past their
-  -- linger window at paint time so the panel updates on the
-  -- wallclock_tick re-render even though the reducer-side `prune` only
-  -- runs on a fresh dispatch. Mirrors the toast widget's
-  -- defence-in-depth filter at view-time.
-  local focused = state.focus == "sidebar"
+-- The row under the cursor, or nil when there are none, and the cursor itself.
+function M.selected_row(state, now_ms)
   local rows = M.row_model(state, now_ms)
   local cursor = M.clamp_cursor(state.sidebar_cursor, #rows)
-  local children = {}
-  local first_run = true
-  for i, row in ipairs(rows) do
-    local on_cursor = focused and i == cursor
-    if row.kind == "run_header" then
-      if not first_run then
-        children[#children + 1] = tui.text { content = "", wrap = "none" }
-      end
-      first_run = false
-      children[#children + 1] = run_header_widget(row, now_ms, on_cursor, state.active_turn_id)
-    elseif row.kind == "logical_node" then
-      children[#children + 1] = group_row_widget(row.logical_node, row.depth, now_ms, on_cursor)
-      if row.stale_text ~= nil then
-        children[#children + 1] = tui.text {
-          content = string.rep("  ", row.depth + 2) .. row.stale_text:match("^%s*(.*)$"),
-          style   = STYLE.panel_stale,
-          wrap    = "none",
-        }
-      end
-    end
-  end
-  if #children == 0 then
-    local recent_id = M.recent_completed(state.runs, now_ms)
-    children[#children + 1] = tui.text {
-      content = recent_id and "Space: inspect last completed run" or "(no active runs)",
-      style   = STYLE.status_dim,
-      wrap    = "word",
-    }
-  end
-  return children
+  return rows[cursor], cursor
 end
 
 function M.panel(state)
   local now_ms = tui.now_ms()
-  -- Focused pane treatment: the title bar switches to the bright/bold
-  -- highlight vocabulary (popup_user) and carries an explicit focus
-  -- marker, so an active sidebar is unmistakable at a glance. Unfocused
-  -- it reads as quiet chrome (footer), exactly as before. The cursor row
-  -- stays THE in-pane focus indicator (CURSOR_ROW_STYLE, focus-gated in
-  -- panel_children).
   local focused = state.focus == "sidebar"
   local title_style = focused and STYLE.popup_user or STYLE.footer
-  local title_text  = focused and "▌ Workflows · focused" or "Workflows"
   local children = {
-    tui.text { content = title_text, style = title_style, wrap = "none" },
-    tui.text { content = string.rep("─", 30), style = title_style, wrap = "none" },
+    text(focused and "▌ Workflows · focused" or "Workflows", title_style),
+    text(string.rep("─", 30), title_style),
   }
-  for _, c in ipairs(panel_children(state, now_ms)) do
-    children[#children + 1] = c
+  local rows = M.row_model(state, now_ms)
+  local cursor = focused and M.clamp_cursor(state.sidebar_cursor, #rows)
+  for i, row in ipairs(rows) do
+    if row.kind == "run_header" then
+      if i > 1 then children[#children + 1] = text("") end
+      children[#children + 1] = run_header_widget(row, now_ms, i == cursor, state.active_turn_id)
+    else
+      children[#children + 1] = node_row_widget(row, now_ms, i == cursor)
+      if row.stale_text then
+        children[#children + 1] = text(string.rep("  ", row.depth + 2) .. row.stale_text, STYLE.panel_stale)
+      end
+    end
+  end
+  if #rows == 0 then
+    children[#children + 1] = text(M.recent_completed(state.runs, now_ms)
+      and "Space: inspect last completed run" or "(no active runs)", STYLE.status_dim, "word")
   end
   return tui.constrained {
     min_width = 28,
@@ -410,7 +305,7 @@ local function update_node(state, msg, now_ms, change)
 end
 
 local function ended(node, status, now_ms)
-  if TERMINAL_STATUS[node.status] then return node end
+  if ENDED[node.status] then return node end
   return shallow_merge(node, {
     status = status, finished_at_ms = now_ms,
     settled_at_ms = node.settled_at_ms or (node.status == "working" and now_ms or nil),

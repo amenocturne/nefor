@@ -230,11 +230,6 @@ end
 -- Opened from the sidebar on one node (`actor_ids` are its actors), on a whole
 -- run, or on the last completed run (`completed_archive`).
 
-local function run_title(run)
-  if type(run.run_name) == "string" and run.run_name ~= "" then return run.run_name end
-  return run.run_id:sub(1, 8)
-end
-
 local function actor_heading(actor_id) return text("· " .. actor_id, STYLE.popup_user, "none") end
 
 local function last_activity(last_ms, last_kind)
@@ -283,7 +278,7 @@ local function completed_digest(state, run, refs)
   end
   for _, widget in ipairs(agents) do nodes[#nodes + 1] = widget end
   if #nodes == 0 then return nil end
-  return { text("run " .. run_title(run) .. " · completed preview", STYLE.footer) }, nodes
+  return { text("run " .. run_panel.run_title(run) .. " · completed preview", STYLE.footer) }, nodes
 end
 
 local function completed_details(state, run, refs)
@@ -293,7 +288,7 @@ local function completed_details(state, run, refs)
     children[#children + 1] = preview_view.node(state, run.run_id, actor_id, refs)
   end
   if #ids == 0 then children[1] = text("No node details were captured.", STYLE.status_dim) end
-  return { text("run " .. run_title(run) .. " · completed node details", STYLE.footer),
+  return { text("run " .. run_panel.run_title(run) .. " · completed node details", STYLE.footer),
     text(#ids .. " nodes", STYLE.status) }, children
 end
 
@@ -316,7 +311,7 @@ local function activity(state, run, popup, refs)
     end
   end
   local header = {
-    text("run " .. run_title(run) .. " · chronological activity", STYLE.footer),
+    text("run " .. run_panel.run_title(run) .. " · chronological activity", STYLE.footer),
     text(#members .. " members · " .. table.concat(members, " · "), STYLE.status, "word"),
     last_activity(last_ms, last_kind),
   }
@@ -353,7 +348,7 @@ function views.node_inspector(state, popup)
   header[#header + 1] = text(string.rep("─", 48), STYLE.footer)
   return frame(popup, {
     title = "── " .. (popup.node_path and "node · " .. table.concat(popup.node_path, " / ")
-      or "run · " .. run_title(run)) .. " ──",
+      or "run · " .. run_panel.run_title(run)) .. " ──",
     style = STYLE.popup_user, width = "90%", height = "90%",
     header = tui.column { gap = 0, children = header },
     children = children,
