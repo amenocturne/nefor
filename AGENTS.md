@@ -94,3 +94,13 @@ Change the version or create and publish a stable release tag only when the user
 - Check `git log --oneline -10` before your first commit to match existing message style.
 - Minimal one-line commit messages — no body unless the "why" isn't obvious from the diff.
 - No Co-Authored-By lines, no emoji prefixes, no conventional-commit prefixes.
+
+## Warm builds in new worktrees (macOS)
+
+For a batch of worktrees on the same APFS volume, run `just build seed <directory>`
+once with a new absolute path outside the worktrees. Before the first build in
+each new checkout, run `just build warm <directory>` with that same path. It
+requires an absent `target/` and the standard Cargo target location. Build and
+run checks as usual. The seed contains external dependencies, not workspace
+binaries; Cargo checks freshness in each private copy. Make a new seed after
+toolchain or dependency changes. Never use a seed as a writable Cargo target.
