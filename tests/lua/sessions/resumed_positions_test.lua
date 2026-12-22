@@ -131,10 +131,10 @@ local payload = encode { from = 'conversation-manager', type = 'event', body = f
 journal('savedCheck', { first, { ts = 'saved-2', origin = 'step', payload = payload } })
 local reason = 'conversation fact rejected at line 3: invalid_event_id'
 local rejection = refused.check_import('savedCheck', validate)
-assert(rejection:find(reason, 1, true))
-assert(#log == 0 and not refused.current_id())
+assert(rejection == 'Session import failed: ' .. reason, rejection)
+assert(batches == 0 and #log == 0 and not refused.current_id())
 assert(not refused.init_import('savedCheck', 'select', 'opening', validate, error))
-assert(#log == 1 and not refused.current_id())
+assert(batches == 1 and #log == 1 and not refused.current_id())
 local failure = decode(log[1].payload).body
 assert(failure.kind == protocol.transition_failed.kind and failure.message == rejection)
 assert(failure.session_id == 'savedCheck' and failure.request_id == 'select' and failure.resume_id == 'opening')

@@ -137,8 +137,8 @@ local function cold_open(prefix, producer, opening)
 end
 
 local function assert_import_rejects(rows, code)
-  local ok, err = pcall(runtime.validate_import, rows)
-  assert(not ok and err == string.format("conversation fact rejected at line %d: %s", #rows + 1, code),
+  local ok, err = runtime.validate_import(rows)
+  assert(ok == nil and err == string.format("conversation fact rejected at line %d: %s", #rows + 1, code),
     "expected " .. code .. " on the final row, got " .. (ok and "accepted" or tostring(err)))
 end
 
@@ -185,8 +185,8 @@ local function cold_acceptance(cold_scenario)
     assert_state(a, png_a, before + 1)
     local pending = { table.unpack(a.rows, 1, append_index) }
     local outcome = a.rows[append_index + 1]
-    runtime.validate_import(pending)
-    runtime.validate_import({ table.unpack(a.rows, 1, append_index + 1) })
+    assert(runtime.validate_import(pending))
+    assert(runtime.validate_import({ table.unpack(a.rows, 1, append_index + 1) }))
     if cold_scenario == "cold-fresh" then
       -- Derive B's append and acceptance without A's unfinished append, so
       -- a failure in one reader cannot prevent testing the other reader.
@@ -194,7 +194,7 @@ local function cold_acceptance(cold_scenario)
       append_fresh(independent_b)
       local saved = rows_with_b(pending, independent_b)
       local c = cold_open(saved, "producer-C", "opening-C")
-      local ok, err = pcall(runtime.validate_import, saved)
+      local ok, err = runtime.validate_import(saved)
       assert(ok and c.image("next") == png_b,
         "fresh B acceptance: " .. (ok and "private admission OK" or tostring(err))
         .. "; seeded B image restored: " .. tostring(c.image("next") == png_b))
@@ -207,11 +207,10 @@ local function cold_acceptance(cold_scenario)
         saved[#saved + 1] = outcome
         b.receive(outcome)
         local diagnostic = b.emitted[#b.emitted]
-        local ok, err = pcall(assert_import_rejects, saved, "missing_image_occurrence")
-        assert(ok and diagnostic and diagnostic.kind == "conversation-manager.diagnostic"
+        assert_import_rejects(saved, "missing_image_occurrence")
+        assert(diagnostic and diagnostic.kind == "conversation-manager.diagnostic"
             and diagnostic.event_id == event_id and diagnostic.code == "missing_image_occurrence",
-          (ok and "private admission rejected correctly" or tostring(err))
-          .. "; live code: " .. tostring(diagnostic and diagnostic.code)
+          "live code: " .. tostring(diagnostic and diagnostic.code)
           .. "; live watermark: " .. tostring(b.watermark()))
         assert_state(b, nil, before)
       else
@@ -253,7 +252,7 @@ local function cold_acceptance(cold_scenario)
   assert_state(b, nil, before)
   if cold_scenario == "cold-partial-action" then
     append_fresh(b)
-    runtime.validate_import(rows_with_b(a.rows, b))
+    assert(runtime.validate_import(rows_with_b(a.rows, b)))
   end
 end
 
@@ -274,7 +273,7 @@ elseif scenario == "seeded" then
   local saved = { table.unpack(a.rows) }
   for _, row in ipairs(b.rows) do saved[#saved + 1] = row end
   saved[#a.rows + 1] = { origin = "step", payload = b.rows[1].payload, target = json.decode("null") }
-  runtime.validate_import(saved)
+  assert(runtime.validate_import(saved))
   -- seed_log presents the JSON null target as absent, but sets historical.
   saved[#a.rows + 1] = b.rows[1]
   local c = engine(saved, "opening-C")
@@ -282,8 +281,8 @@ elseif scenario == "seeded" then
   assert(c.image("prior") == png_a and c.image("next") == png_b,
     "seeded reconstruction must recover both accepted images")
   local function invalid_import(rows, code)
-    local ok, err = pcall(runtime.validate_import, rows)
-    assert(not ok and err:find(code, 1, true), tostring(err))
+    local ok, err = runtime.validate_import(rows)
+    assert(ok == nil and err:find(code, 1, true), tostring(err))
   end
   -- A non-event cannot supply the bytes for an otherwise valid receipt.
   local non_event = { table.unpack(saved) }
@@ -321,8 +320,8 @@ elseif scenario == "seeded" then
       envelope(control("session_start", "producer-A", "opening-B"), "sessions"),
       envelope({ kind = body.kind, session_id = "session", producer_id = "producer-B", from_resume = true }, "sessions") }) do
     saved[#a.rows + 1] = lookalike
-    local ok, err = pcall(runtime.validate_import, saved)
-    assert(not ok and err:find("missing_image_occurrence", 1, true), tostring(err))
+    local ok, err = runtime.validate_import(saved)
+    assert(ok == nil and err:find("missing_image_occurrence", 1, true), tostring(err))
   end
 else
   error("unknown image producer scenario")

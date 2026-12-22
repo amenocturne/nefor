@@ -337,8 +337,8 @@ local function new(options, test_hooks)
     local snapshot, failure = read_import(reader, target_session_id, verify_append)
     local closed, close_error = close_file(reader, failure)
     if not closed then return nil, import_failure(close_error) end
-    local valid, validation_error = pcall(validate_import, snapshot.rows)
-    if not valid then return nil, import_failure(validation_error) end
+    local _, validation_error = validate_import(snapshot.rows)
+    if validation_error then return nil, import_failure(validation_error) end
     snapshot.path = acquired.path
     return snapshot
   end

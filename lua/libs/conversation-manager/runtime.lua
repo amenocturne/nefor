@@ -92,11 +92,12 @@ function M.validate_import(rows)
           err = err or { code = "invalid_recorded_authority" }
         end
         if err then
-          error(string.format("conversation fact rejected at line %d: %s", index + 1, err.code), 0)
+          return nil, string.format("conversation fact rejected at line %d: %s", index + 1, err.code)
         end
       end
     end
   end
+  return true
 end
 
 function M.build(options)

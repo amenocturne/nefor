@@ -50,7 +50,7 @@ local ended = control('resume_ended', opening)
 local failed = control('transition_failed', opening)
 local acquisition = control('transition_failed', { operation = 'resume', before_activation = true,
   resume_id = 'resume', request_id = 'open', message = 'acquisition failed' })
-runtime.validate_import(seed)
+assert(runtime.validate_import(seed))
 local manager = runtime.build({ resume_id = 'resume', read_imported = true, emit = function() end })
 local owned = spec({ conversations = require('libs.provider-history').new { import_opening = 'resume' } })
 local shared = spec({ conversations = manager._internals.reader() })
