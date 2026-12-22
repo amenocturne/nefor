@@ -1994,10 +1994,15 @@ end
     std::fs::write(dir.join("fixture-config/mock-provider/acceptance.lua"), r#"
 local mock = require("libs.mock-provider")
 mock.serve { respond = function(request)
-  local last = request.messages[#request.messages]
   -- A run that outlasts the tool's synchronous window answers with an
   -- acknowledgment and delivers its result later; wait for it so a slow
-  -- machine takes the same path as a fast one.
+  -- machine takes the same path as a fast one. One that ends before the wait
+  -- starts is also announced after the wait's answer: look past that notice.
+  local last
+  for i = #request.messages, 1, -1 do
+    last = request.messages[i]
+    if not tostring(last.content):match("^%[mag_run%(") then break end
+  end
   if last.role == "tool" and last.name == "mag-apply" then
     local run_id = tostring(last.content):match('"status"%s*:%s*"executing".-"run_id"%s*:%s*"([^"]+)"')
       or tostring(last.content):match('"run_id"%s*:%s*"([^"]+)".-"status"%s*:%s*"executing"')
