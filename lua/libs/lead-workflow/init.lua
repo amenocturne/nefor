@@ -1796,9 +1796,8 @@ local function new(opts, test_hooks)
     if not validate_factories(inventory, pending.firing_id) then return false end
     local terminal_id, result_err = result_boundary(modification)
     if not terminal_id then return reject(error_prefix .. ": " .. result_err) end
-    local resolved, snapshot = pcall(resolve_model_snapshot)
-    if not resolved then return reject(error_prefix .. ": model snapshot resolver failed: " .. tostring(snapshot)) end
-    local snapshot_error
+    local snapshot, snapshot_error = resolve_model_snapshot()
+    if snapshot_error then return reject(error_prefix .. ": model snapshot resolver failed: " .. snapshot_error) end
     snapshot, snapshot_error = model_snapshot.copy(snapshot)
     if snapshot == nil then return reject(error_prefix .. ": invalid model snapshot: " .. tostring(snapshot_error)) end
     local overlay = compose_agent_params(inventory, pending.session_id, pending.run_id,

@@ -1122,6 +1122,20 @@ do
   end
 end
 
+do
+  fresh()
+  local reason = "current model snapshot requires non-empty provider and model"
+  lw._internals.configure({ resolve_model_snapshot = function() return nil, reason end })
+  write_mag_file("resolver-write", "resolver.mag", READ_ONLY_MAG)
+  _test.calls_clear()
+  execute_mag("resolver-exec", "resolver.mag")
+  feed_loaded(read_only_modification())
+  assert_eq(tool_result("resolver-exec").body.error, "mag apply: model snapshot resolver failed: " .. reason)
+  assert_eq(find_call(decode_calls(), function(call)
+    return call.body.kind == "mag.execute"
+  end), nil, "model resolution failure prevents execution")
+end
+
 -- Fresh mag apply: the load handshake — mag.load first, internal mag.execute only
 -- after the mag.loaded reply validates the modification.
 
