@@ -9,12 +9,12 @@
 --   the prompt       commands.lua, slash.lua, at_path.lua, history.lua
 --                    queued_input.lua             what was sent and not recorded yet
 --   workflows        run_panel.lua                the sidebar
---                    preview_state.lua, preview_view.lua, inspector_results.lua
+--                    inspector_state.lua, inspector_view.lua, inspector_results.lua
 --                                                 the inspector
---   popups           popups.lua, sessions.lua, model_selection.lua
+--   popups           popups.lua, session_picker.lua, model_selection.lua
 --   keys that stop   exit_controls.lua, workflow_controls.lua
 --   the status line  statusline.lua, context_bar.lua, usage_view.lua
---   opening          private_switch.lua, opening_messages.lua
+--   opening          opening.lua, opening_messages.lua
 
 local defaults = require("config.defaults")
 local account_usage = require("nefor.account_usage_protocol")
@@ -57,7 +57,7 @@ function M.new(cfg, opening, saved_sessions)
   local reduce = controller.build {
     submit = require("frontend.chat.commands").build(slash, usage, saved_sessions),
   }
-  reduce = require("frontend.chat.private_switch").wrap(reduce, slash)
+  reduce = require("frontend.chat.opening").wrap(reduce, slash)
   local view = require("frontend.chat.view").build { statusline = statusline, slash = slash }
 
   local state = controller.initial_state(opening)

@@ -1,6 +1,6 @@
 -- What the chat does differently until its session accepts input.
 --
--- An engine runs one session. When it opens a saved one, frontend/cold_open.lua
+-- An engine runs one session. When it opens a saved one, frontend/saved_session.lua
 -- hands over everything the session said as one batch, collected here and
 -- shown at once:
 --

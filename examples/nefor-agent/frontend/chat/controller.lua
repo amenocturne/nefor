@@ -27,7 +27,7 @@ local W       = tui_lib.widget
 
 local common        = require("frontend.chat.common")
 local chat_format = require("frontend.chat.chat_format")
-local preview_state = require("frontend.chat.preview_state")
+local inspector_state = require("frontend.chat.inspector_state")
 local inspector_results = require("frontend.chat.inspector_results")
 local run_panel    = require("frontend.chat.run_panel")
 local transcript   = require("frontend.chat.transcript")
@@ -415,7 +415,7 @@ end
 --
 -- MAG reports every run, the lead's own included, as `mag.*` messages. Each
 -- names its run, so runs that overlap don't mix. run_panel.lua keeps the records
--- the sidebar draws, preview_state.lua what the inspector shows of them.
+-- the sidebar draws, inspector_state.lua what the inspector shows of them.
 
 local function on_run(change)
   return function(msg, state)
@@ -757,7 +757,7 @@ end
 
 local function handle_conversation_event(msg, state)
   if msg.kind == conversation_protocol.fact_recorded.kind then
-    state = preview_state.record_call(state, msg.event)
+    state = inspector_state.record_call(state, msg.event)
   end
   local projection_state, actions = conversation_projection.reduce(
     state.conversation_projection, msg)
@@ -794,7 +794,7 @@ local function handle_compaction_rejected(msg, state)
   }, entry.submission_id)), {}
 end
 
--- A saved session is shown at once (private_switch.lua), in one of two ways: the
+-- A saved session is shown at once (opening.lua), in one of two ways: the
 -- conversation it ended with, or its rows one by one with workflow results
 -- between them.
 function M.show_saved_conversation(state, projection_state)
@@ -1347,14 +1347,14 @@ local message_handlers = {
   [graph_protocol.run_complete.kind] = on_run(run_panel.run_complete),
   [graph_protocol.run_failed.kind] = on_run(run_panel.run_failed),
 
-  [graph_protocol.arrival.kind] = on_output(preview_state.arrival),
-  [graph_protocol.firing.kind] = on_output(preview_state.firing),
-  [graph_protocol.diagnostic.kind] = on_output(preview_state.diagnostic),
-  [provider_protocol.invoke_requested.kind] = on_output(preview_state.call_started),
-  [provider_protocol.event.kind] = on_output(preview_state.provider_event),
-  [tool_protocol.invoke.kind] = on_output(preview_state.call_started),
-  [tool_protocol.stream.kind] = on_output(preview_state.tool_event),
-  [tool_protocol.result.kind] = on_output(preview_state.tool_event),
+  [graph_protocol.arrival.kind] = on_output(inspector_state.arrival),
+  [graph_protocol.firing.kind] = on_output(inspector_state.firing),
+  [graph_protocol.diagnostic.kind] = on_output(inspector_state.diagnostic),
+  [provider_protocol.invoke_requested.kind] = on_output(inspector_state.call_started),
+  [provider_protocol.event.kind] = on_output(inspector_state.provider_event),
+  [tool_protocol.invoke.kind] = on_output(inspector_state.call_started),
+  [tool_protocol.stream.kind] = on_output(inspector_state.tool_event),
+  [tool_protocol.result.kind] = on_output(inspector_state.tool_event),
   [conversation_protocol.tool_result_reply.kind] = inspector_results.reply,
   [inspector_results.timeout_kind] = inspector_results.timeout,
 }

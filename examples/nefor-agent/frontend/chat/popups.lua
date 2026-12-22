@@ -5,9 +5,9 @@
 local tui_lib = require("libs.tui")
 local W       = tui_lib.widget
 local common  = require("frontend.chat.common")
-local sessions = require("frontend.chat.sessions")
-local preview_state = require("frontend.chat.preview_state")
-local preview_view  = require("frontend.chat.preview_view")
+local sessions = require("frontend.chat.session_picker")
+local inspector_state = require("frontend.chat.inspector_state")
+local inspector_view  = require("frontend.chat.inspector_view")
 local run_panel     = require("frontend.chat.run_panel")
 local model_selection = require("frontend.chat.model_selection")
 
@@ -245,7 +245,7 @@ end
 
 -- What an agent was asked, or nil when `group` is not an agent.
 local function assignment_widget(state, run_id, group)
-  local is_agent, assignment = preview_state.agent_assignment(state, run_id, group)
+  local is_agent, assignment = inspector_state.agent_assignment(state, run_id, group)
   if not is_agent then return nil end
   return tui.column { gap = 0, children = {
     text("Initial assignment", STYLE.popup_user, "none"),
@@ -254,7 +254,7 @@ local function assignment_widget(state, run_id, group)
 end
 
 local function result_widget(state, run_id, group, expanded)
-  return preview_view.fact("Result", preview_state.agent_result(state, run_id, group), expanded)
+  return inspector_view.fact("Result", inspector_state.agent_result(state, run_id, group), expanded)
 end
 
 local function sorted_keys(map)
@@ -271,9 +271,9 @@ local DIGEST = { source = true, ["process-exec"] = true, ["shell-script"] = true
 local function completed_digest(state, run, refs)
   local nodes, agents = {}, {}
   for _, actor_id in ipairs(sorted_keys(run.nodes)) do
-    if DIGEST[preview_state.factory_kind(run.nodes[actor_id])] then
+    if DIGEST[inspector_state.factory_kind(run.nodes[actor_id])] then
       nodes[#nodes + 1] = actor_heading(actor_id)
-      nodes[#nodes + 1] = preview_view.node(state, run.run_id, actor_id, refs)
+      nodes[#nodes + 1] = inspector_view.node(state, run.run_id, actor_id, refs)
     end
     local group = actor_id:match("^(.*)%.llm$")
     if group then
@@ -290,7 +290,7 @@ local function completed_details(state, run, refs)
   local children, ids = {}, sorted_keys(run.nodes)
   for _, actor_id in ipairs(ids) do
     children[#children + 1] = actor_heading(actor_id)
-    children[#children + 1] = preview_view.node(state, run.run_id, actor_id, refs)
+    children[#children + 1] = inspector_view.node(state, run.run_id, actor_id, refs)
   end
   if #ids == 0 then children[1] = text("No node details were captured.", STYLE.status_dim) end
   return { text("run " .. run_panel.run_title(run) .. " · completed node details", STYLE.footer),
@@ -308,7 +308,7 @@ local function activity(state, run, popup, refs)
       if run.nodes[actor_id] then agent = agent or actor_id:match("^(.*)%.llm$") end
     end
   end
-  local items, last_ms, last_kind = preview_state.merged(state, run.run_id, selected)
+  local items, last_ms, last_kind = inspector_state.merged(state, run.run_id, selected)
   local members = {}
   for _, actor_id in ipairs(sorted_keys(run.nodes)) do
     if not selected or selected[actor_id] then
@@ -321,19 +321,19 @@ local function activity(state, run, popup, refs)
     last_activity(last_ms, last_kind),
   }
   local actor_ids = popup.actor_ids or sorted_keys(run.nodes)
-  if preview_state.waits(run, actor_ids) then
+  if inspector_state.waits(run, actor_ids) then
     local names = {}
-    for i, started in ipairs(preview_state.started_runs(state, run, actor_ids)) do names[i] = run_panel.run_title(started) end
+    for i, started in ipairs(inspector_state.started_runs(state, run, actor_ids)) do names[i] = run_panel.run_title(started) end
     if #names > 0 then header[#header + 1] = text("waits for " .. table.concat(names, ", "), STYLE.status, "word") end
   end
 
   local only = popup.actor_ids and #popup.actor_ids == 1 and popup.actor_ids[1]
   if only and not agent and run.nodes[only] then
-    return header, { preview_view.node(state, run.run_id, only, refs) }
+    return header, { inspector_view.node(state, run.run_id, only, refs) }
   end
   local children, last_actor = { agent and assignment_widget(state, run.run_id, agent) }, nil
   for index, item in ipairs(items) do
-    local widget = preview_view.activity(item, state, run.nodes[item.actor_id], index == #items,
+    local widget = inspector_view.activity(item, state, run.nodes[item.actor_id], index == #items,
       { hide_tool_streams = agent ~= nil }, refs)
     if widget then
       if item.actor_id ~= last_actor then children[#children + 1] = actor_heading(item.actor_id) end

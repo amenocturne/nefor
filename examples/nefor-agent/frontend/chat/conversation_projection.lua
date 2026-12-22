@@ -394,7 +394,7 @@ end
 
 -- === Saved sessions ===
 --
--- private_switch.lua collects the facts of a saved session in one of two ways:
+-- opening.lua collects the facts of a saved session in one of two ways:
 -- all of them, and then the conversation they end with; or one by one, when
 -- workflow results have to appear between the messages.
 

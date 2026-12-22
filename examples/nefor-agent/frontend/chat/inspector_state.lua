@@ -191,7 +191,7 @@ function M.capability(state, id)
   end
 end
 
--- live_preview admits only calls a run's own actors make: each starts once,
+-- inspector_feed admits only calls a run's own actors make: each starts once,
 -- streams, and settles at most once.
 function M.call_started(state, msg, now_ms)
   local id, invocation = msg.request_id or msg.id, msg.invocation

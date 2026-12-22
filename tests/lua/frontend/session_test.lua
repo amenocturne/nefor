@@ -35,7 +35,7 @@ nefor = {
     end
   end },
 }
-local example = require('frontend.example_agent')
+local example = require('frontend.session')
 local sessions = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local messages = require('frontend.chat.opening_messages')
@@ -369,7 +369,7 @@ io.stderr = real_stderr
 
 -- What agents do while they work reaches the inspector: the messages as their
 -- senders write them, through the frontend and into the chat's own state.
-local preview = require('frontend.chat.preview_state')
+local preview = require('frontend.chat.inspector_state')
 local run_panel = require('frontend.chat.run_panel')
 local provider = require('nefor.provider_protocol')
 local tool = require('nefor.tool_protocol')

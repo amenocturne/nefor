@@ -13,7 +13,7 @@ package.preload['libs.tui'] = function()
   return { widget = {}, util = require('libs.tui.util') }
 end
 
-local cold_open = require('frontend.cold_open')
+local saved_session = require('frontend.saved_session')
 local manager = require('libs.conversation-manager')
 local projection = require('libs.conversation-manager.projection')
 local protocol = require('nefor.conversation_protocol')
@@ -22,7 +22,7 @@ local chat = require('nefor.chat_protocol')
 local graph = require('nefor.graph_protocol')
 local messages = require('frontend.chat.opening_messages')
 local input_count = 0
-local update = require('frontend.chat.private_switch').wrap(require('frontend.chat.controller').build {
+local update = require('frontend.chat.opening').wrap(require('frontend.chat.controller').build {
   submit = function(_, state)
     input_count = input_count + 1
     return state, {}
@@ -122,7 +122,7 @@ io.open, io.input, io.lines, io.read, io.popen = no_artifact_read, no_artifact_r
 nefor.fs = setmetatable({}, { __index = function() return no_artifact_read end })
 
 local function collect(frame_rows, open_env, done_env)
-  local frames, err = cold_open.prepare(frame_rows, open_env, done_env)
+  local frames, err = saved_session.prepare(frame_rows, open_env, done_env)
   return frames or {}, frames ~= nil, err
 end
 local empty_done = lifecycle(sessions.resume_ended, 'fresh')
@@ -243,10 +243,10 @@ do
   history.persist = function(values) history_writes[#history_writes + 1] = values end
   tui.scroll_into_view = function() end
   tui.scroll_to = function() end
-  local reduce = require('frontend.chat.private_switch').wrap(require('frontend.chat.controller').build {
+  local reduce = require('frontend.chat.opening').wrap(require('frontend.chat.controller').build {
     submit = require('frontend.chat.commands').build(slash, {}),
   }, slash)
-  local engine_frontend = require('frontend.example_agent').new {
+  local engine_frontend = require('frontend.session').new {
     model = {
       initial_state = { entries = {}, runs = {}, usage = {}, input_value = '', prompt_history = {},
         instruction_notice_ids = {}, opening = { operation = 'resume', session_id = opening.body.session_id } },
@@ -317,7 +317,7 @@ do
   history.persist, tui.scroll_into_view = original_persist, original_scroll
   nefor.json.encode, nefor.engine, nefor.bus, nefor.log, nefor.process = original_encode, nil, nil, nil, nil
 end
-print('cold_open: atomic local restore gates Enter and emits one fresh input')
+print('saved_session: atomic local restore gates Enter and emits one fresh input')
 
 -- A later live rewind relies on the TUI's canonical history having been seeded.
 local body = record('lead', 'rewind_committed', { target_history_id = lead_messages()[1].id,
@@ -359,7 +359,7 @@ for i = begin_image, #rows do image_rows[#image_rows + 1] = rows[i] end
 local image_done = lifecycle(sessions.resume_ended, 'fresh')
 image_done.body.replayed = #image_rows
 local cold = display.new()
-for _, frame in ipairs(assert(cold_open.prepare(image_rows, opening, image_done))) do
+for _, frame in ipairs(assert(saved_session.prepare(image_rows, opening, image_done))) do
   if frame.body.kind == protocol.fact_recorded.kind then
     local event = frame.body.event
     if event.event_id == image_fact then assert(event.result.data == nil and event.result.occurrence == nil) end
@@ -379,4 +379,4 @@ local actual = display.saved_conversation(cold)
 assert(output(actual, 'picture') == '[Image result: image/png]')
 assert(type(output(expected, 'sibling')) == 'string')
 assert(output(actual, 'sibling') == output(expected, 'sibling'))
-print('cold_open: resolved and metadata-only continuation images render alike without reading image data')
+print('saved_session: resolved and metadata-only continuation images render alike without reading image data')

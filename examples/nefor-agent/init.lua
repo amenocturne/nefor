@@ -102,7 +102,7 @@ local defaults = require("config.defaults")
 local cfg, config_err = require("runtime.preferences").resolve(defaults)
 if config_err then return stop_startup(config_err) end
 -- --last and both session pickers look in the folder the journal writes.
-local saved_sessions = require("frontend.chat.sessions").new(settings.sessions_root)
+local saved_sessions = require("frontend.chat.session_picker").new(settings.sessions_root)
 local _, session_err = launch_arguments.resolve_session(startup, saved_sessions)
 if session_err then return stop_startup(session_err) end
 cfg.initial_popup = startup.popup

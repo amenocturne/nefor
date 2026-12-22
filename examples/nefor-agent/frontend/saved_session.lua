@@ -1,6 +1,6 @@
 -- What the chat shows of a saved session. The recorder has read the session's
 -- rows; this picks those the chat needs and returns them as one list, which
--- chat/private_switch.lua turns into the transcript:
+-- chat/opening.lua turns into the transcript:
 --
 --   session_start, facts · instruction files · workflow results, resume_done
 --

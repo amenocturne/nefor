@@ -32,7 +32,7 @@ return function(send, replies, run_id, conversation_id, calls_event, external, h
     local function firing(actor, firing_id, input)
       dispatch("mag.firing", { run_id = id, id = actor, firing_id = firing_id, arrivals = { { arrival_id = input } } })
     end
-    local preview = require("frontend.chat.preview_state")
+    local preview = require("frontend.chat.inspector_state")
     local round = require("frontend.chat.run_panel").actor_spawned(state(),
       { run_id = id, id = "round", factory = "nefor.factory.provider-round" }, 0)
     local call = { id = external[1].id, name = external[1].name }

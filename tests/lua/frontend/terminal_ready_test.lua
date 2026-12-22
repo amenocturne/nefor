@@ -28,7 +28,7 @@ nefor = {
     end
   end },
 }
-local frontend = require('frontend.example_agent')
+local frontend = require('frontend.session')
 local history = require('libs.lead-workflow.terminal-history')
 local session = require('nefor.session_protocol')
 local graph = require('nefor.graph_protocol')

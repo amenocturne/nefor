@@ -7,7 +7,7 @@
 -- The popup keeps the answers (`popup.tool_results`), so they go away with it.
 -- A change in that conversation can make an answer wrong; it is then asked again.
 local protocol = require("nefor.conversation_protocol")
-local preview_state = require("frontend.chat.preview_state")
+local inspector_state = require("frontend.chat.inspector_state")
 local popups = require("frontend.chat.popups")
 local common = require("frontend.chat.common")
 local merge = common.shallow_merge
@@ -86,7 +86,7 @@ function M.reconcile(previous, state, effects, msg)
   local changed = false
   local _, refs = popups.view(state)
   for _, ref in ipairs(refs) do
-    local key = preview_state.result_key(ref)
+    local key = inspector_state.result_key(ref)
     if not key or visible[key] then goto continue end
     local cached = current[key]
     if not cached then

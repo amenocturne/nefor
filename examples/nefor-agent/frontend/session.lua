@@ -9,7 +9,7 @@
 --
 -- What others report before the session is active is kept, and shown then. The
 -- rows of a saved session are prepared before the terminal connects
--- (cold_open.lua) and shown all at once.
+-- (saved_session.lua) and shown all at once.
 --
 -- Leaving, for another session or for good, ends the engine. Before that the
 -- recorder writes the rest of the session and says so (`flush`).
@@ -19,10 +19,10 @@ local envelope = require("core.envelope")
 local session = require("nefor.session_protocol")
 local conversation = require("nefor.conversation_protocol")
 local decode_owned = require("core.json_decode").owned
-local cold_open = require("frontend.cold_open")
+local saved_session = require("frontend.saved_session")
 local routes = require("frontend.routes")
 local messages = require("frontend.chat.opening_messages")
-local live_preview = require("frontend.live_preview")
+local inspector_feed = require("frontend.inspector_feed")
 local frontend = require("frontend.init")
 
 local M = {}
@@ -44,7 +44,7 @@ function M.new(options)
   local providers, gate = assert(options.provider_peers), assert(options.tool_gate)
   local exec, inspector = options.exec, options.inspector
   local sources, projections = routes.live_routes(providers, gate)
-  local in_inspector = live_preview.new(gate)
+  local in_inspector = inspector_feed.new(gate)
   -- Whether this engine was started to open a saved session.
   local resuming = options.resuming == true
 
@@ -169,7 +169,7 @@ function M.new(options)
     if not shown then log_error(err) end
   end
 
-  -- Everything else: what the agents of a workflow are doing (live_preview.lua),
+  -- Everything else: what the agents of a workflow are doing (inspector_feed.lua),
   -- and the messages routes.lua lists.
   local function report(entry, msg)
     if phase == "active" and in_inspector(msg) then return show(entry, msg.body) end
@@ -288,7 +288,7 @@ function M.new(options)
     -- Build what a saved session will show, from its rows.
     prepare_import = function(rows, opening, done, json_null)
       local err
-      prepared, err = cold_open.prepare(rows, opening, done, json_null)
+      prepared, err = saved_session.prepare(rows, opening, done, json_null)
       return prepared ~= nil, err
     end,
     start = function() frontend.install(parts) end,

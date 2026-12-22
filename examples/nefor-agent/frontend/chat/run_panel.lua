@@ -2,7 +2,7 @@
 -- functions the chat reducer calls to follow a run from its `mag.*` events.
 
 local common = require("frontend.chat.common")
-local preview_state = require("frontend.chat.preview_state")
+local inspector_state = require("frontend.chat.inspector_state")
 local run_projection = require("nefor.mag_run_projection")
 local STYLE   = common.STYLE
 local CURSOR_ROW_STYLE = common.CURSOR_ROW_STYLE
@@ -117,7 +117,7 @@ local function mark_waiting(run, nodes)
   for _, node in ipairs(nodes) do
     local ids = {}
     for i, member in ipairs(node.members) do ids[i] = member.id end
-    if node.status == "done" and preview_state.waits(run, ids) then node.status = "waiting" end
+    if node.status == "done" and inspector_state.waits(run, ids) then node.status = "waiting" end
     mark_waiting(run, node.children)
   end
 end
@@ -151,7 +151,7 @@ end
 
 local function stale_text(node, now_ms)
   local silent = now_ms - node.last_activity_ms
-  if node.status == "working" and silent >= preview_state.STALE_MS then
+  if node.status == "working" and silent >= inspector_state.STALE_MS then
     return "⚠ stale " .. fmt_elapsed_ms(silent)
   end
 end
@@ -278,14 +278,14 @@ end
 --
 -- `state.runs[run_id].nodes[actor_id]` is the one record of an actor. The
 -- `mag.*` lifecycle events below give it its status and times, and
--- preview_state adds what the actor received, produced and called. The
+-- inspector_state adds what the actor received, produced and called. The
 -- sidebar and the inspector both draw from it, so they cannot disagree.
 --
 -- An actor is pending when spawned, idle when ready and between activations,
 -- working during one, and then done, failed or killed. An end is final: the
 -- teardown that follows a finished run changes neither status nor times.
 
-local update_run = preview_state.update_run
+local update_run = inspector_state.update_run
 
 local function with_nodes(run, changed, now_ms)
   local nodes = shallow_merge(run.nodes, changed)
@@ -341,7 +341,7 @@ function M.actor_spawned(state, msg, now_ms)
   return update_run(state, msg.run_id, function(run)
     local seq = 1 -- spawn order, for runs that declare no nodes
     for _ in pairs(run.nodes) do seq = seq + 1 end
-    local node = run.nodes[msg.id] or shallow_merge(preview_state.spawned(msg), { seq = seq })
+    local node = run.nodes[msg.id] or shallow_merge(inspector_state.spawned(msg), { seq = seq })
     return { nodes = shallow_merge(run.nodes, { [msg.id] = shallow_merge(node, {
       status = "pending", last_activity_ms = now_ms,
     }) }) }

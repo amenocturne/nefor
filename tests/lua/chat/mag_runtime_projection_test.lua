@@ -1,7 +1,7 @@
 -- Feed MAG and capability facts to the chat controller, then read the run
 -- records the sidebar and the inspector draw from.
 local controller = require("frontend.chat.controller")
-local preview_state = require("frontend.chat.preview_state")
+local inspector_state = require("frontend.chat.inspector_state")
 local run_panel = require("frontend.chat.run_panel")
 local run_projection = require("nefor.mag_run_projection")
 
@@ -367,9 +367,9 @@ do
   local ids = { "worker.inbox", "worker.tools" }
   local status, done = decide("Pending", "Held", 5)
   eq(status, "waiting"); eq(done, 0, "a waiting worker isn't counted as finished")
-  eq(preview_state.started_runs(held, held.runs.outer, ids)[1].run_id, "workflow")
+  eq(inspector_state.started_runs(held, held.runs.outer, ids)[1].run_id, "workflow")
   held = completed(held, "workflow", 6)
-  eq(#preview_state.started_runs(held, held.runs.outer, ids), 0)
+  eq(#inspector_state.started_runs(held, held.runs.outer, ids), 0)
   status, done = decide("Answer", "Held", 7)
   eq(status, "done"); eq(done, 1)
 end
@@ -379,7 +379,7 @@ preview = spawned(preview, "run", "worker.entry", "entry", 100)
 preview = spawned(preview, "run", "worker.llm", "llm", 100, {
   params = { system = "base instructions\n\n---\n\nImplement the focused change." },
 })
-eq(preview_state.node(preview, "run", "worker.llm").started_at_ms, nil,
+eq(inspector_state.node(preview, "run", "worker.llm").started_at_ms, nil,
   "preview spawn does not start active time")
 preview = arrival(preview, {
   run_id = "run", arrival_id = "agent-result", from = "worker.llm",
@@ -387,22 +387,22 @@ preview = arrival(preview, {
   semantic_type = { kind = "named", name = "nefor.contracts.FinalAnswer" },
   constructor_id = "sha256:answer", value = { content = "Canonical answer" },
 }, 900)
-local typed_result = preview_state.agent_result(preview, "run", "worker")
+local typed_result = inspector_state.agent_result(preview, "run", "worker")
 eq(typed_result.value.content, "Canonical answer", "agent typed result is retained")
 eq(typed_result.arrival_id, "agent-result", "agent result keeps provenance")
 local late_failure = failed(preview, "run", 950, "worker.llm", "late run failure")
-eq(preview_state.agent_result(late_failure, "run", "worker").value.content, "Canonical answer",
+eq(inspector_state.agent_result(late_failure, "run", "worker").value.content, "Canonical answer",
   "typed output takes precedence over retained run failure")
 preview = busy(preview, "run", "worker.llm", 1000)
 preview = idle(preview, "run", "worker.llm", 1500)
 preview = completed(preview, "run", 10000)
-local llm = preview_state.node(preview, "run", "worker.llm")
+local llm = inspector_state.node(preview, "run", "worker.llm")
 eq(llm.started_at_ms, 1000, "preview active time begins at busy")
 eq(llm.settled_at_ms, 1500, "preview preserves last activity boundary")
 eq(llm.finished_at_ms, 10000, "the end of the run ends its actors")
 eq(run_projection.build_nodes(preview.runs.run)[2].active_ms, 500, "the node counts only its activation")
 
-local is_agent, assignment = preview_state.agent_assignment(preview, "run", "worker")
+local is_agent, assignment = inspector_state.agent_assignment(preview, "run", "worker")
 eq(is_agent, true, "standard logical agent is recognized by its llm member")
 eq(assignment, "Implement the focused change.", "delegated system overlay is exposed")
 
@@ -417,11 +417,11 @@ source = arrival(source, {
     role = "user", content = { value = { prompt = "Analyze the session." } },
   } } },
 }, 1)
-is_agent, assignment = preview_state.agent_assignment(source, "run", "lead")
+is_agent, assignment = inspector_state.agent_assignment(source, "run", "lead")
 eq(is_agent, true)
 eq(assignment, "Analyze the session.", "source agent assignment comes from its user arrival")
 
-is_agent, assignment = preview_state.agent_assignment(source, "run", "plain")
+is_agent, assignment = inspector_state.agent_assignment(source, "run", "plain")
 eq(is_agent, false, "arbitrary MAG nodes do not get an agent assignment section")
 eq(assignment, nil)
 
@@ -435,7 +435,7 @@ task = spawned(task, "task-run", "task", "source", 0, {
   params = { value = { prompt = "Full human task prompt" }, value_type = "sha256:task" },
   output_type = local_request_type,
 })
-local authored_task = preview_state.node(task, "task-run", "task").last_output
+local authored_task = inspector_state.node(task, "task-run", "task").last_output
 eq(authored_task.value.prompt, "Full human task prompt", "typed source value is retained before firing")
 eq(authored_task.semantic_type_id, "sha256:task")
 eq(authored_task.semantic_type, local_request_type,
@@ -444,7 +444,7 @@ eq(authored_task.semantic_type, local_request_type,
 local untyped = spawned(task, "task-run", "untyped", "source", 0, {
   params = { value = { prompt = "looks task-shaped" }, value_type = "sha256:unknown" },
 })
-eq(preview_state.node(untyped, "task-run", "untyped").last_output.semantic_type, nil,
+eq(inspector_state.node(untyped, "task-run", "untyped").last_output.semantic_type, nil,
   "prompt-shaped values never fabricate nominal Task evidence")
 task = arrival(task, {
   run_id = "task-run", arrival_id = "task-arrival", from = "task",
@@ -453,18 +453,18 @@ task = arrival(task, {
   constructor_id = "sha256:task", value = { prompt = "Full human task prompt" },
 }, 1)
 task = completed(task, "task-run", 2)
-local emitted_task = preview_state.node(task, "task-run", "task").last_output
+local emitted_task = inspector_state.node(task, "task-run", "task").last_output
 eq(emitted_task.value.prompt, "Full human task prompt", "typed Task survives arrival and finish")
 eq(emitted_task.arrival_id, "task-arrival", "source keeps exact emitted provenance")
 
 local failed_agent = started("failed", "subagent")
 failed_agent = spawned(failed_agent, "failed", "worker.llm", "llm", 0)
 failed_agent = failed(failed_agent, "failed", 1, "worker.llm", "provider disconnected")
-eq(preview_state.agent_result(failed_agent, "failed", "worker").value,
+eq(inspector_state.agent_result(failed_agent, "failed", "worker").value,
   "provider disconnected", "run failure is the no-result fallback")
 
 local function capability_values(projected)
-  return preview_state.node(projected, "run", "worker.run-tool").streams.capability or {}
+  return inspector_state.node(projected, "run", "worker.run-tool").streams.capability or {}
 end
 
 local function invocation(capability_id)
@@ -483,7 +483,7 @@ local function invoke(id, name, args)
   return { kind = "tool-gate.tool.invoke", gate = "tool-gate", id = id, name = name, args = args,
     invocation = invocation(id) }
 end
--- Which calls are admitted, and only once, is live_preview's job.
+-- Which calls are admitted, and only once, is inspector_feed's job.
 capabilities = observe(capabilities, invoke("scope/process-1", "process.exec", { command = { "printf", "same" } }), 1)
 capabilities = observe(capabilities, { kind = "tool.result", id = "scope/process-1", result = "same" }, 4)
 eq(#capability_values(capabilities), 2, "a call and its result are two activities")
@@ -516,11 +516,11 @@ local function fire_batch(projected, arrival_id, at_ms)
     arrivals = { { arrival_id = arrival_id, wire = "generic-tool.ToolCalls" } },
   }, at_ms)
 end
-eq(#preview_state.latest_tool_batch(preview_state.node(batches, "run", "worker.run-tool")), 0,
+eq(#inspector_state.latest_tool_batch(inspector_state.node(batches, "run", "worker.run-tool")), 0,
   "never-fired run-tool has an explicit empty latest batch")
 batches = fire_batch(batches, "tool-calls:1", 1)
 batches = observe(batches, invoke("old-1", "old-tool", {}), 2)
-eq(#preview_state.latest_tool_batch(preview_state.node(batches, "run", "worker.run-tool")), 1,
+eq(#inspector_state.latest_tool_batch(inspector_state.node(batches, "run", "worker.run-tool")), 1,
   "one invocation renders normally")
 batches = fire_batch(batches, "tool-calls:2", 4)
 batches = observe(batches, invoke("new-1", "first", {}), 5)
@@ -529,14 +529,14 @@ batches = observe(batches, {
   kind = "tool.stream", id = "new-2", stream = "stdout", text = "second-stream",
 }, 7)
 batches = observe(batches, { kind = "tool.result", id = "new-2", output = "second-result" }, 8)
-local latest = preview_state.latest_tool_batch(preview_state.node(batches, "run", "worker.run-tool"))
+local latest = inspector_state.latest_tool_batch(inspector_state.node(batches, "run", "worker.run-tool"))
 eq(#latest, 4, "latest batch includes every invocation and matching activity")
 eq(latest[1].value.value.id, "new-1", "invocation order selects the first call")
 eq(latest[2].value.value.id, "new-2", "invocation order selects the second call")
 eq(latest[3].value.text, "second-stream", "stream follows its invocation")
 eq(latest[4].value.value.output, "second-result", "result follows its invocation")
 batches = observe(batches, { kind = "tool.result", id = "old-1", output = "late-old" }, 9)
-latest = preview_state.latest_tool_batch(preview_state.node(batches, "run", "worker.run-tool"))
+latest = inspector_state.latest_tool_batch(inspector_state.node(batches, "run", "worker.run-tool"))
 eq(#latest, 4, "late prior result cannot change the selected latest batch")
 eq(latest[1].value.value.id, "new-1", "prior batch remains hidden after late result")
 
@@ -616,7 +616,7 @@ do
 end
 
 do
-  local preview_view = require("frontend.chat.preview_view")
+  local inspector_view = require("frontend.chat.inspector_view")
   local display = require("nefor.tool_display")
   local contract = display.generic("sample")
   local args = { text = "sample text" }
@@ -631,7 +631,7 @@ do
     eq(is_error, false)
     return { label = "Sample display", primary = "sample text" }
   end
-  local widget = preview_view.activity({ value = {
+  local widget = inspector_view.activity({ value = {
     kind = "tool_call", value = { name = "sample", arguments = args },
   } }, { runs = {}, tool_displays = { sample = contract } }, {}, true, {})
   display.project, tui = original_project, original_tui
@@ -641,11 +641,11 @@ end
 do
   -- A failed tool's concise error is clipped to 160 bytes; a two-byte
   -- character straddling that budget is dropped whole.
-  local preview_view = require("frontend.chat.preview_view")
+  local inspector_view = require("frontend.chat.inspector_view")
   local original_tui = tui
   tui = { text = function(spec) return spec end }
   local before = string.rep("e", 159)
-  local widget = preview_view.activity({ value = {
+  local widget = inspector_view.activity({ value = {
     kind = "error", value = { name = "run_tool", error = before .. "é tail" },
   } }, { runs = {} }, {}, true, {})
   tui = original_tui

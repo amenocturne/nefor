@@ -19,7 +19,7 @@ end
 for _, name in ipairs { "core.json_decode", "core.event" } do package.loaded[name] = nil end
 
 local manager = require("libs.conversation-manager.runtime")
-local cold_open = require("frontend.cold_open")
+local saved_session = require("frontend.saved_session")
 local session = { session_id = "s", producer_id = "p", resume_id = "r", from_resume = true }
 local function envelope(from, kind, body)
   body = body or {}
@@ -41,7 +41,7 @@ local function open(saved)
   end
   local before = copies
   assert(manager.validate_import(rows))
-  assert(cold_open.prepare(rows, control("sessions.session_start"),
+  assert(saved_session.prepare(rows, control("sessions.session_start"),
     control("sessions.resume_done", { replayed = #rows }), json_null))
   local history = require("libs.provider-history").new()
   local reader = manager.build { read_imported = true, emit = function() end }

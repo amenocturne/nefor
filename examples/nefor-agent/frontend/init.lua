@@ -1,7 +1,7 @@
 -- Put the frontend's parts together. frontend/startup.lua starts it and
--- example_agent.lua decides what goes through:
+-- session.lua decides what goes through:
 --
---   bus <──> example_agent.lua <──> actor.lua <──> connector.lua <──> terminal
+--   bus <──> session.lua <──> actor.lua <──> connector.lua <──> terminal
 --                                   │  chat/ holds the state and draws it
 --                                   └─ switch.lua leaves for another session
 local actor = require("frontend.actor")

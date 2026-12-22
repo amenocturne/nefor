@@ -71,7 +71,7 @@ local wrong_source = report('round'); wrong_source.from = 'another'
 
 -- Private delivery shares live admission, keeps deferred neighbor order, and
 -- never hands the retry report (or its diagnostics) to the model.
-local frontend = require('frontend.example_agent').new {
+local frontend = require('frontend.session').new {
   model = {
     initial_state = false,
     view = function() return { kind = 'text', content = '' } end,

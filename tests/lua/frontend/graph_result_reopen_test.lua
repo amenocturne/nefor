@@ -11,9 +11,9 @@ local manager = require('libs.conversation-manager')
 local conversation = require('nefor.conversation_protocol')
 local session = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
-local prepare = require('frontend.cold_open').prepare
+local prepare = require('frontend.saved_session').prepare
 local controller = require('frontend.chat.controller')
-local private_switch = require('frontend.chat.private_switch')
+local opening = require('frontend.chat.opening')
 local slash = require('frontend.chat.slash')
 
 local identity = { session_id = 'saved', producer_id = 'recorder', request_id = 'request', resume_id = 'resume' }
@@ -98,7 +98,7 @@ local function restore(mode, omit_block)
   local start = session.session_start(identity); start.from_resume = true
   local done = session.resume_ended(identity); done.replayed = #rows
   local admitted = 0
-  local update = private_switch.wrap(controller.build {
+  local update = opening.wrap(controller.build {
     submit = function(_, state) admitted = admitted + 1; return state, {} end,
   }, slash)
   local frames = assert(prepare(rows, frame('sessions', start), frame('sessions', done)))

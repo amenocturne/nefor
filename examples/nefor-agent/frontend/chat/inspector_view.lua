@@ -1,10 +1,10 @@
 -- How the inspector draws one actor of a workflow and one thing it did, from the
--- records preview_state.lua keeps. A node type can have a profile that says what
+-- records inspector_state.lua keeps. A node type can have a profile that says what
 -- to leave out; anything else is shown as plain data.
 local tool_display = require("nefor.tool_display")
 local utf8_prefix = require("nefor.utf8_prefix")
 local common = require("frontend.chat.common")
-local preview_state = require("frontend.chat.preview_state")
+local inspector_state = require("frontend.chat.inspector_state")
 local STYLE = common.STYLE
 
 local M = {}
@@ -158,7 +158,7 @@ local RENDER_PROFILES = {
 -- the texts and the next paint has them.
 local function result_widget(state, ref, name, refs)
   refs[#refs + 1] = ref
-  local key = preview_state.result_key(ref)
+  local key = inspector_state.result_key(ref)
   local reply = key and (state.popup.tool_results or {})[key]
   local children = {
     tui.text { content = tostring(name or "tool") .. " · " .. ref.tool_call_id, style = STYLE.system },
@@ -172,7 +172,7 @@ end
 
 local function arrival_renderer(state, run_id, refs)
   return function(key, arrival)
-    local slots, slot_refs = preview_state.result_slots(state, run_id, arrival.arrival_id)
+    local slots, slot_refs = inspector_state.result_slots(state, run_id, arrival.arrival_id)
     if not slots then return value_widget(key, arrival.value) end
     local children = { tui.text { content = key, style = STYLE.status_dim } }
     for index, result in ipairs(slots) do
@@ -186,8 +186,8 @@ end
 
 -- All about one actor: what it was made with, received, produced and did.
 function M.node(state, run_id, actor_id, refs)
-  local node = preview_state.node(state, run_id, actor_id)
-  local kind = preview_state.factory_kind(node)
+  local node = inspector_state.node(state, run_id, actor_id)
+  local kind = inspector_state.factory_kind(node)
   local profile = RENDER_PROFILES[kind] or {}
   local children = { tui.text { content = tostring(node.factory or "actor") .. " · " .. node.status,
     style = STYLE.status, wrap = "word" } }
@@ -201,8 +201,8 @@ function M.node(state, run_id, actor_id, refs)
     add(section("Input", node.inputs, render_arrival))
     add(section("Output", node.outputs, render_arrival))
   end
-  local items = kind == "run-tool" and preview_state.latest_tool_batch(node)
-    or preview_state.merged(state, run_id, { [actor_id] = true })
+  local items = kind == "run-tool" and inspector_state.latest_tool_batch(node)
+    or inspector_state.merged(state, run_id, { [actor_id] = true })
   local activity = {}
   for index, item in ipairs(items) do
     activity[#activity + 1] = M.activity(item, state, node, index == #items, profile, refs)
@@ -223,12 +223,12 @@ function M.activity(item, state, node, is_last, options, refs)
   local result = kind == "tool_result" or kind == "error"
   local stream = kind == "stdout" or kind == "stderr"
   if result or stream then
-    local call = preview_state.capability(state, item.capability_id)
+    local call = inspector_state.capability(state, item.capability_id)
     if call and call.tool_slot then
       -- Such a call answers the model. Show the text the model read, never the
       -- raw output or stream it was cut from.
       if stream then return nil end
-      local ref = preview_state.tool_result_ref(state, call.run_id, call.tool_slot.firing_id,
+      local ref = inspector_state.tool_result_ref(state, call.run_id, call.tool_slot.firing_id,
         call.tool_slot.index, call.actor_id)
       if ref then return result_widget(state, ref, value.value.name, refs) end
       return tui.text { content = "Called by the workflow itself, not by a model. The result went to the next node or the workflow's output.",

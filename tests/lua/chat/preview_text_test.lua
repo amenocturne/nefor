@@ -2,7 +2,7 @@
 tui = setmetatable({}, { __index = function(_, kind)
   return function(desc) desc.type = kind; return desc end
 end })
-local sessions = require("frontend.chat.sessions")
+local sessions = require("frontend.chat.session_picker")
 local popups = require("frontend.chat.popups")
 local function contents(tree, out)
   out = out or {}
