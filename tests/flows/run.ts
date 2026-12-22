@@ -1,7 +1,7 @@
 import { installExampleWrapper, localLoaderGit, magCheckout } from "../../tools/example-package-fixtures";
 import { createHash } from "node:crypto";
 import {
-  accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync,
+  accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync,
   readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync, type Stats,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -385,9 +385,11 @@ function prewarm(env: FlowEnv) {
 }
 
 // Any Cargo run on the same target directory, such as a `--features full-tests`
-// test build in another lane, re-links the debug binaries in place. The lead
+// test build in another lane, re-links the debug binaries. The lead
 // cache key includes mag-plugin's bytes, so a seeded cache would miss after
-// such a re-link. Every scenario runs from one copy taken at the start.
+// such a re-link. Every scenario runs from one snapshot taken at the start.
+// Cargo replaces a re-linked file, so a hard link keeps the old bytes. macOS
+// checks every new executable file on its first run; a link is not a new file.
 function snapshotBinaries(built: string, suite: string) {
   const source = join(built, "debug");
   const target = join(suite, "target");
@@ -400,7 +402,13 @@ function snapshotBinaries(built: string, suite: string) {
     } catch {
       continue;
     }
-    copyFileSync(path, join(target, "debug", entry.name), constants.COPYFILE_FICLONE);
+    const snapshot = join(target, "debug", entry.name);
+    try {
+      linkSync(path, snapshot);
+    } catch (error) {
+      if (error.code !== "EXDEV") throw error; // CARGO_TARGET_DIR is on another disk.
+      copyFileSync(path, snapshot);
+    }
   }
   return target;
 }
