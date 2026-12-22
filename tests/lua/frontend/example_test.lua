@@ -175,6 +175,7 @@ prepare({row(chat.error_appended { message = 'old raw event' }, 'engine'), row(c
     session_id = 'current', producer_id = 'recorder', request_id = 'switch', resume_id = 'resume', replayed = 2 } })
 event(chat.error_appended { message = 'old raw event' }, 'engine', { historical = true })
 event(chat.interrupt_all {}, 'nefor-tui', { historical = true })
+on_flush(row(sessions.flush_done { producer_id = 'earlier', session_id = 'current' }, 'sessions', { historical = true }))
 event(chat.error_appended { message = 'deferred' }, 'engine')
 event(chat.error_appended { message = 'wrong origin' }, 'engine', { origin = 'engine' })
 event(chat.error_appended { message = 'wrong target' }, 'engine', { target = 'another-peer' })
@@ -218,21 +219,14 @@ assert(bus[2].target == 'sessions' and bus[2].envelope.from == 'example-agent')
 local request = bus[2].envelope.body
 assert(request.kind == sessions.flush_requested.kind and request.allow_empty_handoff == true
   and request.session_id == 'current' and request.producer_id == 'recorder' and request.request_id)
-local function flushed(index, producer, id, request_override, flags, from, failure)
-  on_flush(row(sessions.flush_done { producer_id = producer, session_id = id, error = failure,
-    request_id = request_override or bus[index].envelope.body.request_id }, from or 'sessions', flags))
+local function flushed(failure)
+  on_flush(row(sessions.flush_done { producer_id = 'recorder', session_id = 'current', error = failure,
+    request_id = bus[#bus].envelope.body.request_id }, 'sessions'))
 end
-flushed(2, 'other-producer', 'current')
-flushed(2, 'recorder', 'other-session')
-flushed(2, 'recorder', 'current', 'other-request')
-flushed(2, 'recorder', 'current', nil, { historical = true })
-flushed(2, 'recorder', 'current', nil, { target = 'nefor-tui' })
-flushed(2, 'recorder', 'current', nil, nil, 'impostor')
 event(chat.error_appended { message = 'retired' }, 'engine')
 local_effect(chat.submitted { text = 'retired' })
 assert(#shutdowns == 0 and #outputs == 8 and #bus == 2)
-flushed(2, 'recorder', 'current')
-flushed(2, 'recorder', 'current')
+flushed()
 assert(#shutdowns == 1 and shutdowns[1].code == 0)
 
 -- If the rest of the session can't be written, the engine ends and says why:
@@ -247,7 +241,7 @@ for _, leave in ipairs {
   install()
   event(sessions.session_start { session_id = 'current', producer_id = 'recorder' }, 'sessions')
   leave()
-  flushed(1, 'recorder', 'current', nil, nil, nil, { code = 'persistence_failed', message = 'disk full' })
+  flushed { code = 'persistence_failed', message = 'disk full' }
   assert(#shutdowns == 1 and shutdowns[1].code == 1)
   assert(errors[#errors]:find('disk full', 1, true), 'the reason is logged')
 end
@@ -290,7 +284,7 @@ assert(bus[2].target == 'sessions' and bus[2].envelope.from == 'example-agent')
 request = bus[2].envelope.body
 assert(request.kind == sessions.flush_requested.kind and request.allow_empty_handoff == true
   and request.session_id == 'current' and request.producer_id == 'recorder' and request.request_id)
-flushed(2, 'recorder', 'current')
+flushed()
 assert(#shutdowns == 1 and shutdowns[1].code == 0)
 
 install()

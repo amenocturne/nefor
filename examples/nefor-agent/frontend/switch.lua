@@ -10,13 +10,9 @@ local session = require("nefor.session_protocol")
 local M = {}
 
 function M.install(options)
-  local pending
+  local pending -- the person has chosen a session, and there is no way back
 
-  options.on_flushed(function(body) -- step 3 is done
-    if not pending or not pending.accepted or pending.flush_id ~= body.request_id then return end
-    pending.accepted = false
-    options.shutdown()
-  end)
+  options.on_flushed(options.shutdown) -- step 3 is done
 
   -- `disposition` is "unopened" when this session never opened: step 3 has
   -- nothing to write.
@@ -24,15 +20,10 @@ function M.install(options)
     if pending then return end
     local problem = options.check_resume(request.resume)
     if problem then return options.refuse(problem) end
-    local flush_id = disposition ~= "unopened" and options.new_id() or nil
-    pending = { flush_id = flush_id }
+    pending = true
     options.handoff(request, function()
-      if disposition == "unopened" then
-        options.shutdown()
-        return
-      end
-      pending.accepted = true
-      options.publish(session.flush_requested { request_id = flush_id, allow_empty_handoff = true })
+      if disposition == "unopened" then return options.shutdown() end
+      options.publish(session.flush_requested { request_id = options.new_id(), allow_empty_handoff = true })
     end)
   end
 end

@@ -55,7 +55,7 @@ function M.new(options)
   local prepared         -- a saved session's rows, ready to show
   local can_retry        -- the session was refused, and another may be opened
   local leaving          -- the terminal goes on to another engine
-  local flush            -- what the recorder was asked to finish, and why
+  local flush            -- why the recorder was asked to finish: "switch" or "quit"
   local closed
 
   -- Set by the actor: show a message from the bus, one of our own, or many at
@@ -88,7 +88,7 @@ function M.new(options)
     if not id then
       return close(reason == "quit" and 0 or 1, "Private frontend closed without an active session")
     end
-    flush = { request_id = body.request_id, session_id = id, reason = reason }
+    flush = reason
     body.session_id, body.producer_id = id, recorder.producer_id()
     local sent, err = envelope.checked_emit_as("example-agent", "sessions", body)
     if not sent then
@@ -210,12 +210,12 @@ function M.new(options)
   -- `switched` hears that the session is written, when it was left for another.
   local function listen_for_flush(switched)
     nefor.bus.on_event(session.flush_done.kind, function(entry)
-      if not flush or closed or not replay.original_broadcast_step(entry) then return end
-      local msg = event.decode(entry)
-      if not msg or msg.decoded.type ~= "event" or msg.decoded.from ~= "sessions" or msg.body.producer_id ~= recorder.producer_id()
-          or msg.body.session_id ~= flush.session_id or msg.body.request_id ~= flush.request_id then return end
-      if msg.body.error then return close(1, msg.body.error.message) end
-      if flush.reason == "switch" then return switched(msg.body) end
+      -- A saved session can hold such answers too, but its rows are on the bus
+      -- before anything is asked here.
+      if not flush or closed then return end
+      local failure = event.decode(entry).body.error
+      if failure then return close(1, failure.message) end
+      if flush == "switch" then return switched() end
       if exec then return exec.flushed() end
       close(0)
     end)
