@@ -985,9 +985,7 @@ async fn dispatch_event(
         }
         "reset" => {
             ctx.chats.cancel_all_turns().await;
-            for token in ctx.compactions.lock().await.values() {
-                token.cancel();
-            }
+            interrupt_compactions(&ctx.compactions).await;
             ctx.chats.reset_all().await;
             Ok(())
         }
@@ -1013,9 +1011,7 @@ async fn dispatch_event(
             // turn mid-stream would otherwise emit a confusing 401 turn
             // error after the user explicitly asked to log out.
             ctx.chats.cancel_all_turns().await;
-            for token in ctx.compactions.lock().await.values() {
-                token.cancel();
-            }
+            interrupt_compactions(&ctx.compactions).await;
             // Snapshot the refresh token BEFORE apply_logout clears it;
             // post the revoke on a background task so the user-visible
             // status update lands immediately. Revoke failures are
@@ -2175,6 +2171,40 @@ fn compaction_result(
     make_event(format!("{}compaction.result", args.event_prefix()), fields)
 }
 
+async fn interrupt_compactions(requests: &Mutex<ActiveCompactions>) {
+    for token in requests.lock().await.values() {
+        token.cancel();
+    }
+}
+
+async fn finish_compaction(
+    requests: &Mutex<ActiveCompactions>,
+    args: &ServeArgs,
+    id: String,
+    cancel: &Arc<CancellationToken>,
+    result: Result<(String, Value), String>,
+) -> Option<Map<String, Value>> {
+    let mut active = requests.lock().await;
+    if !Arc::ptr_eq(active.get(&id)?, cancel) {
+        return None;
+    }
+    active.remove(&id);
+    // Explicit cancellation removed the entry. Logout and reset leave Lua waiting.
+    if cancel.is_cancelled() {
+        let mut fields = Map::new();
+        fields.insert("request_id".into(), Value::String(id));
+        fields.insert(
+            "error".into(),
+            serde_json::json!({"code":"compaction_interrupted", "message":"interrupted"}),
+        );
+        return Some(make_event(
+            format!("{}compaction.result", args.event_prefix()),
+            fields,
+        ));
+    }
+    Some(compaction_result(args, id, result))
+}
+
 async fn handle_compaction_request(
     ctx: &DispatcherContext,
     body: &Map<String, Value>,
@@ -2200,16 +2230,11 @@ async fn handle_compaction_request(
     let worker = ctx.clone();
     ctx.spawn_background(async move {
         let result = compact(&worker, request, &cancel).await;
-        let mut active = worker.compactions.lock().await;
-        if !active
-            .get(&id)
-            .is_some_and(|owner| Arc::ptr_eq(owner, &cancel))
-        {
-            return Ok(());
+        let reply = finish_compaction(&worker.compactions, &worker.args, id, &cancel, result).await;
+        if let Some(reply) = reply {
+            send_event(&worker.out_tx, reply).await?;
         }
-        active.remove(&id);
-        drop(active);
-        send_event(&worker.out_tx, compaction_result(&worker.args, id, result)).await
+        Ok(())
     });
     Ok(())
 }
@@ -4255,6 +4280,30 @@ mod tests {
     fn direct_provider_chats_fall_back_to_their_chat_id() {
         let chat_id = ChatId::new("direct-chat");
         assert_eq!(logical_routing_id(None, &chat_id), "direct-chat");
+    }
+
+    #[tokio::test]
+    async fn logout_after_compaction_http_success_still_answers_interrupted() {
+        let token = Arc::new(CancellationToken::new());
+        let active = Mutex::new(ActiveCompactions::from([("r".into(), token.clone())]));
+        let answer = Ok((
+            "model".into(),
+            serde_json::json!({"items":[{"type":"compaction"}]}),
+        ));
+        interrupt_compactions(&active).await;
+        let reply = finish_compaction(&active, &args(), "r".into(), &token, answer)
+            .await
+            .unwrap();
+        assert_eq!(reply["request_id"], "r");
+        assert_eq!(
+            reply
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(Value::as_str),
+            Some("compaction_interrupted")
+        );
+        assert!(!reply.contains_key("model_context_artifact"));
+        assert!(active.lock().await.is_empty());
     }
 
     #[test]
