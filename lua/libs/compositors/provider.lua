@@ -558,7 +558,7 @@ function M.spawn_spec(name, command, opts)
     end
   end
 
-  local settled_compactions, cleanup_resources = {}, {}
+  local settled_compactions = {}
   local function adapter_capability(provider, model, options)
     local capability, err = translator.compaction_capability(provider, model, options)
     if err then return nil, err end
@@ -568,17 +568,8 @@ function M.spawn_spec(name, command, opts)
     end
     return capability
   end
-  local function cleanup_failed(pending, failure)
-    cleanup_resources[pending.plan.chat_id] = nil
-    if pending.cleanup_reported then return end
-    pending.cleanup_reported = true
-    emit_synthetic(name, conversation_protocol.context_compact_cleanup_failed {
-      request_id = pending.request.request_id, conversation_id = pending.request.conversation_id,
-      resource_id = pending.plan.chat_id,
-      error = error_value.normalize(failure, "compaction_cleanup_failed",
-        "Temporary compaction resource could not be released") })
-  end
   local function publish_compaction_failed(request, failure)
+    pending_compactions[request.request_id] = nil
     settled_compactions[request.request_id] = true
     local normalized = error_value.normalize(failure, "provider_compaction_failed", "context compaction failed")
     if type(failure) == "table" then normalized.outcome = failure.outcome end
@@ -590,34 +581,18 @@ function M.spawn_spec(name, command, opts)
     })
   end
 
-  local function deliver_steps(steps)
-    for _, body in ipairs(steps) do
-      local ok, err = translator.deliver(body)
-      if not ok then return err end
-    end
-  end
-
-  local function release_compaction(pending, cancel)
-    local plan, id = pending.plan, pending.request.request_id
-    local cancel_error = cancel and deliver_steps(translator.cancel_compaction(plan, id))
-    local delete_error = deliver_steps(translator.cleanup_compaction(plan, id))
-    if delete_error or cancel_error then cleanup_failed(pending, delete_error or cancel_error) end
-    if not delete_error then
-      cleanup_resources[plan.chat_id] = pending
-    end
-  end
-
-  local function settle_failed(chat_id, failure, cancel, transport_lost)
-    local pending = pending_compactions[chat_id]
-    if not pending then return end
-    pending_compactions[chat_id] = nil
-    publish_compaction_failed(pending.request, failure)
-    if transport_lost then
-      cleanup_failed(pending, { code = "compaction_cleanup_failed",
-        message = "Provider transport lost during cleanup" })
+  local function cancel_compaction(request, failure)
+    local id = request.request_id
+    if failure then
+      publish_compaction_failed(request, failure)
     else
-      release_compaction(pending, cancel)
+      -- The conversation manager has already settled this operation.
+      pending_compactions[id] = nil
+      settled_compactions[id] = true
     end
+    local native = translator.cancel_compaction(id)
+    local ok, err = translator.deliver(native)
+    if not ok then log_refusal(native.kind, err, id) end
   end
 
   local function begin_compaction(delta)
@@ -625,10 +600,7 @@ function M.spawn_spec(name, command, opts)
     if type(binding) ~= "table" or binding.provider ~= name
         or type(binding.request_id) ~= "string" or type(delta.sequence) ~= "number" then return end
     local request_id = binding.request_id
-    if settled_compactions[request_id] then return end
-    for _, pending in pairs(pending_compactions) do
-      if pending.request.request_id == request_id then return end
-    end
+    if settled_compactions[request_id] or pending_compactions[request_id] then return end
 
     -- Read the preserved acceptance prefix, not the current head; the head
     -- may already include sibling tool results or a newer checkpoint.
@@ -653,69 +625,42 @@ function M.spawn_spec(name, command, opts)
       publish_compaction_failed(request, { code = capability.kind == "unsupported" and "compaction_unsupported" or "compaction_capability_unknown", message = capability.reason })
       return true
     end
-    local plan, failure = translator.compact_context(input)
-    if not plan then
-      publish_compaction_failed(request, failure)
-      return true
-    end
-    if type(plan.chat_id) ~= "string" or plan.chat_id == "" or pending_compactions[plan.chat_id] then
-      publish_compaction_failed(request, { code = "compaction_plan_invalid", message = "Temporary chat identity is invalid" })
-      return true
-    end
-    local ok, err = translator.deliver(plan.create)
-    if not ok then
-      publish_compaction_failed(request, err)
-      return
-    end
-    pending_compactions[plan.chat_id] = { request = request, plan = plan }
-    if plan.restore then ok, err = translator.deliver(plan.restore) end
-    for _, message in ipairs(plan.messages or {}) do
-      if not ok then break end
-      ok, err = translator.deliver({ kind = kinds.chat_append, chat_id = plan.chat_id, message = message })
-    end
-    if ok then ok, err = translator.deliver(plan.compact) end
-    if not ok then settle_failed(plan.chat_id, err, false) end
-    return true
+    local native, failure = translator.compact_context(input)
+    if not native then return publish_compaction_failed(request, failure) end
+    pending_compactions[request_id] = request
+    local ok, err = translator.deliver(native)
+    if not ok then publish_compaction_failed(request, err) end
   end
 
   local function finish_compaction(body)
-    local pending = type(body.chat_id) == "string" and pending_compactions[body.chat_id] or nil
-    if not pending then return false end
-    -- Native wire uses a unique temporary chat identity, not a request ID.
-    if body.request_id ~= nil and body.request_id ~= pending.request.request_id then return false end
-    local outcome, err = translator.compaction_outcome(clone_table(body), pending.request)
-    if err then settle_failed(body.chat_id, err, false); return true end
-    if type(outcome) ~= "table" or outcome.request_id ~= pending.request.request_id
-        or outcome.conversation_id ~= pending.request.conversation_id then
-      settle_failed(body.chat_id, { code = "compaction_outcome_invalid", message = "Adapter outcome correlation mismatch" }, false)
-      return true
+    local request = pending_compactions[body.request_id]
+    if not request then return end
+    local outcome, err = translator.compaction_outcome(clone_table(body), request)
+    if err then return publish_compaction_failed(request, err) end
+    if type(outcome) ~= "table" or outcome.request_id ~= request.request_id
+        or outcome.conversation_id ~= request.conversation_id then
+      return publish_compaction_failed(request, { code = "compaction_outcome_invalid", message = "Adapter outcome correlation mismatch" })
     end
     if outcome.kind ~= "completed" then
-      settle_failed(body.chat_id, outcome.error, false)
-      return true
+      return publish_compaction_failed(request, outcome.error)
     end
     local checkpoint, compatibility = outcome.checkpoint, outcome.compatibility
     local compatible = type(compatibility) == "table" and type(checkpoint) == "table"
-        and compatibility.provider == pending.request.provider and compatibility.model == pending.request.model
-        and checkpoint.provider == pending.request.provider and checkpoint.model == pending.request.model
+        and compatibility.provider == request.provider and compatibility.model == request.model
+        and checkpoint.provider == request.provider and checkpoint.model == request.model
         and type(checkpoint.format) == "string" and checkpoint.format ~= ""
         and compatibility.format == checkpoint.format
-        and translator.checkpoint_compatible(checkpoint, pending.request.provider,
-          pending.request.model, pending.request.provider_options)
+        and translator.checkpoint_compatible(checkpoint, request.provider,
+          request.model, request.provider_options)
     if not compatible then
-      settle_failed(body.chat_id, { code = "compaction_checkpoint_invalid", message = "Adapter checkpoint is incompatible" }, false)
-      return true
+      return publish_compaction_failed(request, { code = "compaction_checkpoint_invalid", message = "Adapter checkpoint is incompatible" })
     end
-    pending_compactions[body.chat_id] = nil
-    settled_compactions[pending.request.request_id] = true
-    outcome.epoch_id = pending.request.epoch_id
-    outcome.history_id = clone_table(pending.request.history_id)
-    outcome.provider, outcome.model = pending.request.provider, pending.request.model
+    pending_compactions[body.request_id] = nil
+    settled_compactions[request.request_id] = true
+    outcome.epoch_id = request.epoch_id
+    outcome.history_id = clone_table(request.history_id)
+    outcome.provider, outcome.model = request.provider, request.model
     emit_synthetic(name, conversation_protocol.context_compact_complete(outcome))
-    -- Canonical settlement is emitted first; resource cleanup cannot turn a
-    -- completed checkpoint into failure or hide it behind a refused write.
-    release_compaction(pending, false)
-    return true
   end
 
   local catalog, catalog_known, preparation_waiters = {}, false, {}
@@ -797,30 +742,10 @@ function M.spawn_spec(name, command, opts)
         if body.kind == kinds.turn_error and body.chat_id == nil and pending_model_set == nil then
           fail_preparation(body.error or body.message)
         end
-        if cleanup_resources[body.chat_id] then
-          if body.kind == name .. ".chat.deleted" then
-            cleanup_resources[body.chat_id] = nil
-            goto continue
-          elseif body.kind == kinds.chat_error then
-            cleanup_failed(cleanup_resources[body.chat_id], body.error or body.message)
-            goto continue
-          elseif body.kind == kinds.turn_error then
-            -- The interrupted turn can finish while delete is in flight.
-            goto continue
-          end
-        end
-        if body.kind == kinds.chat_compaction_commit then
+        if body.kind == kinds.compaction_result then
           finish_compaction(body)
           goto continue
         end
-        if pending_compactions[body.chat_id]
-            and (body.kind == kinds.chat_compaction_commit
-              or body.kind == kinds.chat_error
-              or body.kind == kinds.turn_error) then
-          finish_compaction(body)
-          goto continue
-        end
-        if pending_compactions[body.chat_id] then goto continue end
       end
 
       if type(env.body) == "table" and process_native_usage(env.body) then
@@ -934,16 +859,9 @@ function M.spawn_spec(name, command, opts)
       account_read({ kind = "unknown", reason = "provider_transport_lost" })
     end
     fail_preparation({ code = "compaction_catalog_failed", message = "Provider transport lost during catalog preparation" })
-    local resources = cleanup_resources
-    cleanup_resources = {}
-    for _, resource in pairs(resources) do
-      cleanup_failed(resource, { code = "compaction_cleanup_failed", message = "Provider transport lost during cleanup" })
-    end
-    local compactions = {}
-    for id in pairs(pending_compactions) do compactions[#compactions + 1] = id end
-    for _, id in ipairs(compactions) do
-      settle_failed(id, { code = "provider_delivery_failed", outcome = "unknown",
-        message = "Provider compaction delivery failed; prior effects are unknown" }, true, true)
+    for _, request in pairs(pending_compactions) do
+      publish_compaction_failed(request, { code = "provider_delivery_failed", outcome = "unknown",
+        message = "Provider compaction delivery failed; prior effects are unknown" })
     end
     if pending_model_set then
       local pending = pending_model_set
@@ -997,10 +915,8 @@ function M.spawn_spec(name, command, opts)
       end
       if env.session_control == session_protocol.session_start.kind then
         fail_preparation({ code = "compaction_session_changed", message = "Session changed during preparation" })
-        local chats = {}
-        for chat_id in pairs(pending_compactions) do chats[#chats + 1] = chat_id end
-        for _, chat_id in ipairs(chats) do
-          settle_failed(chat_id, { code = "compaction_session_changed", message = "Session changed during compaction" }, true)
+        for _, request in pairs(pending_compactions) do
+          cancel_compaction(request, { code = "compaction_session_changed", message = "Session changed during compaction" })
         end
         session_generation = session_generation + 1
         pending_requests = {}
@@ -1048,27 +964,16 @@ function M.spawn_spec(name, command, opts)
         end
         goto continue
       end
-      if type(body) == "table" and (body.kind == conversation_protocol.context_compact_cancelled.kind
-          or (body.kind == conversation_protocol.projection_delta.kind and type(body.change) == "table"
-            and body.change.kind == "context_compaction_failed")) then
-        local request_id = body.request_id or body.change.request_id
-        for chat_id, pending in pairs(pending_compactions) do
-          if pending.request.request_id == request_id and pending.request.conversation_id == body.conversation_id then
-            pending_compactions[chat_id] = nil
-            settled_compactions[request_id] = true
-            release_compaction(pending, true)
-            break
-          end
-        end
-        goto continue
-      end
-      if type(body) == "table" and body.kind == conversation_protocol.context_compact_cancel.kind then
-        for chat_id, pending in pairs(pending_compactions) do
-          if pending.request.request_id == body.request_id
-              and pending.request.conversation_id == body.conversation_id then
-            settle_failed(chat_id, { code = "compaction_interrupted", message = body.reason or "Compaction interrupted" }, true)
-            break
-          end
+      if kind == conversation_protocol.context_compact_cancelled.kind
+          or kind == conversation_protocol.context_compact_cancel.kind
+          or (kind == conversation_protocol.projection_delta.kind and type(body.change) == "table"
+            and body.change.kind == "context_compaction_failed") then
+        local request_id = kind == conversation_protocol.projection_delta.kind and body.change.request_id or body.request_id
+        local request = pending_compactions[request_id]
+        if request and request.conversation_id == body.conversation_id then
+          local failure = kind == conversation_protocol.context_compact_cancel.kind and {
+            code = "compaction_interrupted", message = body.reason or "Compaction interrupted" }
+          cancel_compaction(request, failure)
         end
         goto continue
       end

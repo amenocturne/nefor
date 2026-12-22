@@ -308,6 +308,9 @@ local function translator(name, options)
     emit = function(body) t.publish(name, body) end,
   }
 
+  t.kinds.compaction_request = prefix .. "compaction.request"
+  t.kinds.compaction_cancel = prefix .. "compaction.cancel"
+  t.kinds.compaction_result = prefix .. "compaction.result"
   local compaction_format = "chatgpt.responses.compaction.v1"
   t.compaction_capability = function(provider)
     if provider ~= name then
@@ -332,54 +335,41 @@ local function translator(name, options)
         or request.provider ~= name or not nonempty(request.model) then
       return nil, "conversation compaction request identity is missing"
     end
-    local chat_id = "conversation-compact:" .. request.request_id
-    local plan = {
-      chat_id = chat_id,
-      create = {
-        kind = prefix .. "chat.create", chat_id = chat_id,
-        conversation_id = request.conversation_id, model = request.model,
-        provider_options = request.provider_options ~= nil and copy(request.provider_options) or nil,
-      },
+    local body = {
+      kind = t.kinds.compaction_request, request_id = request.request_id,
+      conversation_id = request.conversation_id, model = request.model, trigger = request.trigger,
+      provider_options = request.provider_options ~= nil and copy(request.provider_options) or nil,
       messages = {},
-      compact = { kind = prefix .. "chat.compact", chat_id = chat_id, trigger = request.trigger },
-      delete = { kind = prefix .. "chat.delete", chat_id = chat_id },
     }
     local selected = context.compaction
     local checkpoint = type(selected) == "table" and selected.checkpoint or nil
     local messages = context.messages
     if t.checkpoint_compatible(checkpoint, request.provider, request.model, request.provider_options) then
-      plan.restore = {
-        kind = prefix .. "chat.compaction.restore", chat_id = chat_id,
-        model_context_artifact = copy(checkpoint.artifact),
-      }
+      body.model_context_artifact = copy(checkpoint.artifact)
       messages = context.tail_messages or {}
     end
-    for index, message in ipairs(messages) do plan.messages[index] = t.context_message(message) end
-    return plan
+    for index, message in ipairs(messages) do body.messages[index] = t.context_message(message) end
+    if #body.messages == 0 then nefor.json.mark_array(body.messages) end
+    return body
   end
 
   t.compaction_outcome = function(body, request)
-    local outcome = { request_id = request.request_id, conversation_id = request.conversation_id }
+    if body.error ~= nil then return nil, body.error end
+    local outcome = { request_id = body.request_id, conversation_id = request.conversation_id }
     local checkpoint = { provider = name, model = body.model, format = compaction_format,
       artifact = copy(body.model_context_artifact) }
-    if body.kind == t.kinds.chat_compaction_commit
-        and t.checkpoint_compatible(checkpoint, request.provider, request.model, request.provider_options) then
+    if t.checkpoint_compatible(checkpoint, request.provider, request.model, request.provider_options) then
       outcome.kind = "completed"
       outcome.checkpoint = checkpoint
       outcome.compatibility = { provider = name, model = request.model, format = compaction_format }
     else
-      outcome.kind = "failed"
-      outcome.error = body.kind == t.kinds.chat_compaction_commit
-        and { code = "compaction_checkpoint_invalid", message = "Native checkpoint is incompatible or empty" }
-        or require("nefor.error").normalize(body.error or body.message,
-          "provider_compaction_failed", "context compaction failed")
+      return nil, { code = "compaction_checkpoint_invalid", message = "Native checkpoint is incompatible or empty" }
     end
     return outcome
   end
-  t.cancel_compaction = function(plan)
-    return {{ kind = prefix .. "chat.cancel", chat_id = plan.chat_id }}
+  t.cancel_compaction = function(request_id)
+    return { kind = t.kinds.compaction_cancel, request_id = request_id }
   end
-  t.cleanup_compaction = function(plan) return { plan.delete } end
 
   t.inbound = function(env)
     local body = type(env) == "table" and env.body or nil

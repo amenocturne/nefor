@@ -35,9 +35,6 @@ function M.translator(name)
     reasoning_set_ack       = prefix .. "reasoning.set_ack",
     turn_error              = prefix .. "turn.error",
     chat_error              = prefix .. "chat.error",
-    chat_compaction_commit  = prefix .. "chat.compaction.commit",
-    chat_compaction_restore = prefix .. "chat.compaction.restore",
-    chat_append             = prefix .. "chat.append",
     completion_request      = prefix .. "completion.request",
     completion_cancel       = prefix .. "completion.cancel",
     completion_event        = prefix .. "completion.event",
@@ -80,10 +77,6 @@ function M.translator(name)
       return body
     elseif k == kinds.reasoning_set_ack then
       body.kind = session_protocol.reasoning_selection_ack.kind
-      body.provider = name
-      return body
-    elseif k == kinds.chat_compaction_commit then
-      body.kind = chat_protocol.compaction_commit.kind
       body.provider = name
       return body
     elseif k == kinds.hello then

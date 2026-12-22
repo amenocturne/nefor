@@ -541,11 +541,11 @@ Conversation-manager records admission and terminal facts. Admission is not
 completion: a continuation waits for the matching recorded completion/failure
 and a fresh canonical read. Only a completed commit replaces the opaque context
 checkpoint and advances the epoch; failure preserves measurement and eligibility.
-The compositor delegates to a replaceable capability/operation adapter and owns
-its temporary resource cleanup, not the artifact's contents. A pending
-compaction delta names the accepted request and sequence. The compositor asks
-its conversation reader to reconstruct that request’s exact prefix and earlier
-checkpoint at acceptance, not at delivery. No lifecycle delta carries the
+A pending compaction delta names the accepted request and sequence. The
+compositor asks its conversation reader to reconstruct the prefix and earlier
+checkpoint as of acceptance, then sends one private request through the provider
+adapter. The compositor tracks the request by ID and treats the checkpoint as
+opaque. No lifecycle delta carries the
 prefix, its tail, or the checkpoint artifact. Manual `/compact`
 queries fresh canonical context and binds the same epoch, history, watermark and
 safe cutoff before admission. Cancellation, actor teardown and session changes
@@ -756,8 +756,8 @@ arrives as its process observation, and a row its actor failed to hand over
 part way settles as unknown loss too; a failed generate request settles alone.
 The provider settles its pending completion, compaction and model-selection
 obligations before publishing the existing correlated failures. Loss is
-unknown, not an effects-free rejection; compaction may have delivered earlier
-control items.
+unknown, not an effects-free rejection: the provider may already have received
+the request.
 Late completion, model and compaction acknowledgments do not restore settled work.
 
 The example waits for replay and live readiness before accepting exec input.

@@ -47,10 +47,17 @@ and returns each `tool_call` (`id`, `name`, `arguments`) without waiting for
 its result. `completed` carries `text`, `reasoning` and `finish_reason`;
 `error` carries `message`. `tool.register` advertises tools.
 
-Only compaction uses a temporary `chat_id`: `.chat.create`, optional
-`.chat.compaction.restore`, `.chat.append` for each message, then `.chat.compact`.
-The provider returns a checkpoint in `.chat.compaction.commit`. Use `.chat.cancel`
-to interrupt compaction and `.chat.delete` to release the chat.
+Send one private `<prefix>.compaction.request` with `request_id`,
+`conversation_id`, `model`, a `messages` array and optional `provider_options`
+and `trigger`. With a compatible checkpoint, pass its artifact as
+`model_context_artifact` and include only messages after that checkpoint up to
+the compaction cutoff. Otherwise send the full history through the cutoff.
+
+`<prefix>.compaction.result` echoes `request_id` and carries either `model` and
+the new `model_context_artifact` (`chatgpt.responses.compaction.v1`) or an
+`error` with `code` and `message`. To interrupt, send `<prefix>.compaction.cancel`
+with `request_id`. The caller settles the interruption without waiting for a
+reply and ignores late results.
 
 Usage adds `<prefix>.usage.requested`, `.usage.updated`, and `.usage.error`.
 The update payload carries the backend's primary/secondary windows, reset
@@ -102,7 +109,7 @@ are JSON-encoded into the established `tool-results` store, while the routed
 result carries a bounded summary and retrievable `output_path` into model
 projection.
 
-Direct completions and compaction chats accept an optional closed
+Completion and compaction requests accept an optional closed
 `provider_options` object. Its only supported field is
 `service_tier: "fast"`, which maps to `service_tier: "priority"` on Responses requests,
 matching Codex's ChatGPT subscription transport;
@@ -170,8 +177,8 @@ Stream deltas are awaited in the invocation itself; a full output queue
 applies backpressure instead of dropping progress or spawning relay tasks.
 Once stdout is gone, the turn stops and drops its active response reader.
 
-Compaction and completion slots are released by their exact generation, including
-when a chat has been deleted and recreated. Required uncorrelated output
+Compaction and completion slots are released by their exact generation, independently
+of each other. Required uncorrelated output
 failure, writer closure, and terminal stdin faults end the local transport;
 owned HTTP/background tasks are cancelled and joined before dispatcher exit.
 Completed tasks are reaped during operation. Bounded malformed JSON remains

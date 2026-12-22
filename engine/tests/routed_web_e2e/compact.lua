@@ -59,24 +59,22 @@ local function finish(code, reason)
   nefor.engine.exit(code)
 end
 
-local baseline_chat
+local baseline_id
 local from_plugin = spec.from_plugin
 spec.from_plugin = function(envs)
   from_plugin(envs)
   for _, env in ipairs(envs) do
     local body = env.body
-    if type(body) == "table" and baseline_chat ~= nil and body.chat_id == baseline_chat then
-      if body.kind == comparator.kinds.chat_compaction_commit then
-        baseline_chat = nil
-        -- Delay acceptance until the live head advances to test whether the compositor reads the
-        -- original sequence.
-        case.add_late_facts()
-        nefor.engine.send(nefor.json.encode({
-          type = "event", from = "conversation-manager", ts = nefor.engine.now(), body = case.delta,
-        }))
-      elseif body.kind == comparator.kinds.chat_error or body.kind == comparator.kinds.turn_error then
-        finish(1, "acceptance baseline: " .. nefor.json.encode(body))
-      end
+    if type(body) == "table" and body.kind == comparator.kinds.compaction_result
+        and baseline_id ~= nil and body.request_id == baseline_id then
+      if body.error then return finish(1, "acceptance baseline: " .. nefor.json.encode(body)) end
+      baseline_id = nil
+      -- Delay acceptance until the live head advances to test whether the compositor reads the
+      -- original sequence.
+      case.add_late_facts()
+      nefor.engine.send(nefor.json.encode({
+        type = "event", from = "conversation-manager", ts = nefor.engine.now(), body = case.delta,
+      }))
     end
   end
 end
@@ -100,9 +98,8 @@ actor.spawn {
     if type(body) ~= "table" then return end
     if not started and body.kind == "chat.auth.status" and body.provider == provider and body.state == "connected" then
       started = true
-      -- Only the temporary native chat identity changes, not the conversation or its input.
       case.baseline.request.request_id = case.event.request_id .. ":baseline"
-      baseline_chat = parity.deliver_baseline(comparator, case.baseline)
+      baseline_id = parity.deliver_baseline(comparator, case.baseline)
     elseif body.request_id == case.event.request_id then
       if body.kind == "conversation.context.compact.complete" then
         if LOCAL_HISTORY then

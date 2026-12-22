@@ -27,7 +27,7 @@ use crate::responses::{
     ResponsesTurnContext, UsageSnapshot,
 };
 use crate::state::{
-    ChatConfiguration, ChatId, Chats, ChatsError, HistoryEntry, Message, ServiceTier, ToolCall,
+    ChatConfiguration, ChatId, Chats, HistoryEntry, Message, ServiceTier, ToolCall,
     ToolCallFunction, TurnToken,
 };
 use crate::translator;
@@ -138,75 +138,32 @@ fn usage_error_body(args: &ServeArgs, message: &str) -> Map<String, Value> {
     make_event(format!("{}usage.error", args.event_prefix()), fields)
 }
 
+async fn report_refresh_error(
+    ctx: &DispatcherContext,
+    error: ChatgptError,
+) -> Result<String, ChatgptError> {
+    let snap = if matches!(error, ChatgptError::RefreshFailed(_)) {
+        ctx.auth.apply_error(format!("refresh: {error}")).await
+    } else {
+        ctx.auth.snapshot().await
+    };
+    send_event(&ctx.out_tx, auth_status_body(&ctx.args, &snap)).await?;
+    Ok(match error {
+        ChatgptError::Http(e) => format!("token refresh failed: HTTP transport error: {e}"),
+        ChatgptError::RefreshTransient(message) => {
+            format!("token refresh temporarily unavailable: {message}")
+        }
+        e => format!("token refresh failed: {e}"),
+    })
+}
+
 async fn handle_refresh_error(
     ctx: &DispatcherContext,
     chat_id: Option<&ChatId>,
     error: ChatgptError,
 ) -> Result<(), ChatgptError> {
-    match error {
-        ChatgptError::Http(e) => {
-            let snap = ctx.auth.snapshot().await;
-            send_event(&ctx.out_tx, auth_status_body(&ctx.args, &snap)).await?;
-            send_event(
-                &ctx.out_tx,
-                turn_error_body(
-                    &ctx.args,
-                    chat_id,
-                    &format!("token refresh failed: HTTP transport error: {e}"),
-                ),
-            )
-            .await
-        }
-        ChatgptError::RefreshTransient(message) => {
-            let snap = ctx.auth.snapshot().await;
-            send_event(&ctx.out_tx, auth_status_body(&ctx.args, &snap)).await?;
-            send_event(
-                &ctx.out_tx,
-                turn_error_body(
-                    &ctx.args,
-                    chat_id,
-                    &format!("token refresh temporarily unavailable: {message}"),
-                ),
-            )
-            .await
-        }
-        e @ ChatgptError::RefreshFailed(_) => {
-            let snap = ctx.auth.apply_error(format!("refresh: {e}")).await;
-            send_event(&ctx.out_tx, auth_status_body(&ctx.args, &snap)).await?;
-            send_event(
-                &ctx.out_tx,
-                turn_error_body(&ctx.args, chat_id, &format!("token refresh failed: {e}")),
-            )
-            .await
-        }
-        e => {
-            let snap = ctx.auth.snapshot().await;
-            send_event(&ctx.out_tx, auth_status_body(&ctx.args, &snap)).await?;
-            send_event(
-                &ctx.out_tx,
-                turn_error_body(&ctx.args, chat_id, &format!("token refresh failed: {e}")),
-            )
-            .await
-        }
-    }
-}
-
-fn chat_created_body(args: &ServeArgs, chat_id: &ChatId) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    make_event(format!("{}chat.created", args.event_prefix()), m)
-}
-
-fn chat_appended_body(args: &ServeArgs, chat_id: &ChatId) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    make_event(format!("{}chat.appended", args.event_prefix()), m)
-}
-
-fn chat_deleted_body(args: &ServeArgs, chat_id: &ChatId) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    make_event(format!("{}chat.deleted", args.event_prefix()), m)
+    let message = report_refresh_error(ctx, error).await?;
+    send_event(&ctx.out_tx, turn_error_body(&ctx.args, chat_id, &message)).await
 }
 
 fn chat_error_body(args: &ServeArgs, chat_id: &ChatId, message: String) -> Map<String, Value> {
@@ -431,26 +388,7 @@ fn reasoning_set_ack_body(
     make_event(format!("{}reasoning.set_ack", args.event_prefix()), m)
 }
 
-fn chat_compaction_commit_body(
-    args: &ServeArgs,
-    chat_id: &ChatId,
-    model: &str,
-    trigger: &str,
-    before_items: usize,
-    after_items: usize,
-    compacted_items: &[ResponseItem],
-) -> Map<String, Value> {
-    let mut artifact = Map::new();
-    artifact.insert("kind".into(), Value::String("responses.compaction".into()));
-    artifact.insert("opaque".into(), Value::Bool(true));
-    artifact.insert(
-        "item_count".into(),
-        Value::Number((after_items as u64).into()),
-    );
-    artifact.insert(
-        "items".into(),
-        serde_json::to_value(compacted_items).unwrap_or(Value::Array(Vec::new())),
-    );
+fn compaction_artifact(compacted_items: &[ResponseItem]) -> Value {
     let encrypted = compacted_items.iter().any(|item| match item {
         ResponseItem::Compaction { .. } => true,
         ResponseItem::ContextCompaction {
@@ -462,86 +400,10 @@ fn chat_compaction_commit_body(
         } => encrypted_content.is_some(),
         _ => false,
     });
-    artifact.insert("encrypted".into(), Value::Bool(encrypted));
-    let summary_text = compaction_summary_text(compacted_items);
-
-    let mut metadata = Map::new();
-    metadata.insert(
-        "before_items".into(),
-        Value::Number((before_items as u64).into()),
-    );
-    metadata.insert(
-        "after_items".into(),
-        Value::Number((after_items as u64).into()),
-    );
-    metadata.insert(
-        "retained_messages".into(),
-        Value::Number((after_items as u64).into()),
-    );
-    metadata.insert(
-        "has_summary".into(),
-        Value::Bool(summary_text.as_deref().is_some_and(|s| !s.is_empty())),
-    );
-
-    let mut m = Map::new();
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m.insert("strategy".into(), Value::String("responses-compact".into()));
-    m.insert("trigger".into(), Value::String(trigger.to_owned()));
-    m.insert("model".into(), Value::String(model.to_owned()));
-    m.insert(
-        "display_summary".into(),
-        Value::String(summary_text.unwrap_or_else(|| {
-            format!(
-                "Native compaction installed: {before_items} history items sealed into {after_items} model-context items."
-            )
-        })),
-    );
-    m.insert("model_context_artifact".into(), Value::Object(artifact));
-    m.insert("metadata".into(), Value::Object(metadata));
-    make_event(format!("{}chat.compaction.commit", args.event_prefix()), m)
-}
-
-fn compaction_summary_text(items: &[ResponseItem]) -> Option<String> {
-    for item in items.iter().rev() {
-        let ResponseItem::CompactionSummary { text, summary, .. } = item else {
-            continue;
-        };
-        if let Some(text) = non_empty_trimmed(text.as_deref()) {
-            return Some(text.to_owned());
-        }
-        if let Some(text) = summary.as_ref().and_then(text_from_summary_value) {
-            return Some(text);
-        }
-    }
-    None
-}
-
-fn text_from_summary_value(value: &Value) -> Option<String> {
-    match value {
-        Value::String(s) => non_empty_trimmed(Some(s)).map(str::to_owned),
-        Value::Array(parts) => {
-            let text = parts
-                .iter()
-                .filter_map(|part| {
-                    part.get("text")
-                        .and_then(Value::as_str)
-                        .and_then(|s| non_empty_trimmed(Some(s)))
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            non_empty_trimmed(Some(&text)).map(str::to_owned)
-        }
-        Value::Object(map) => map
-            .get("text")
-            .and_then(Value::as_str)
-            .and_then(|s| non_empty_trimmed(Some(s)).map(str::to_owned)),
-        _ => None,
-    }
-}
-
-fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
-    let trimmed = value?.trim();
-    (!trimmed.is_empty()).then_some(trimmed)
+    serde_json::json!({
+        "kind": "responses.compaction", "opaque": true, "encrypted": encrypted,
+        "item_count": compacted_items.len(), "items": compacted_items,
+    })
 }
 
 pub async fn send_event(
@@ -889,6 +751,7 @@ pub struct DispatcherContext {
     pub out_tx: mpsc::Sender<Line>,
     stream_retry_policy: StreamRetryPolicy,
     direct_completions: Arc<DirectCompletions>,
+    compactions: Arc<Mutex<ActiveCompactions>>,
     web_executions: Arc<WebExecutions>,
     shutdown: CancellationToken,
     tasks: Arc<std::sync::Mutex<tokio::task::JoinSet<()>>>,
@@ -962,6 +825,7 @@ impl DispatcherContext {
                 ..StreamRetryPolicy::default()
             },
             direct_completions: Arc::new(DirectCompletions::default()),
+            compactions: Arc::default(),
             web_executions: Arc::new(WebExecutions::default()),
             shutdown: CancellationToken::new(),
             tasks: Arc::new(std::sync::Mutex::new(tokio::task::JoinSet::new())),
@@ -1043,6 +907,7 @@ pub async fn run_dispatch_loop(
     ctx.shutdown.cancel();
     ctx.chats.release_all_turns().await;
     ctx.direct_completions.runs.lock().await.clear();
+    ctx.compactions.lock().await.clear();
     ctx.web_executions.cancel_all().await;
     let mut tasks = {
         let mut guard = ctx
@@ -1109,31 +974,20 @@ async fn dispatch_event(
             }
             Ok(())
         }
-        "chat.create" => handle_chat_create(&ctx.args, &ctx.chats, &ctx.out_tx, body).await,
-        "chat.append" => handle_chat_append(&ctx.args, &ctx.chats, &ctx.out_tx, body).await,
-        "chat.compact" => handle_chat_compact(ctx, body).await,
-        "chat.compaction.restore" => {
-            handle_chat_compaction_restore(&ctx.args, &ctx.chats, &ctx.out_tx, body).await
-        }
-        "chat.delete" => handle_chat_delete(&ctx.args, &ctx.chats, &ctx.out_tx, body).await,
-        "chat.cancel" => {
-            match read_chat_id(body) {
-                Some(cid) => {
-                    if !ctx.chats.cancel_turn(&cid).await {
-                        tracing::debug!(
-                            chat_id = %cid,
-                            "chat.cancel for unknown or finished request; no-op"
-                        );
-                    }
-                }
-                None => {
-                    tracing::debug!("chat.cancel without chat_id; no-op");
+        "compaction.request" => handle_compaction_request(ctx, body).await,
+        "compaction.cancel" => {
+            if let Some(id) = read_request_id(body) {
+                if let Some(token) = ctx.compactions.lock().await.remove(&id) {
+                    token.cancel();
                 }
             }
             Ok(())
         }
         "reset" => {
             ctx.chats.cancel_all_turns().await;
+            for token in ctx.compactions.lock().await.values() {
+                token.cancel();
+            }
             ctx.chats.reset_all().await;
             Ok(())
         }
@@ -1159,6 +1013,9 @@ async fn dispatch_event(
             // turn mid-stream would otherwise emit a confusing 401 turn
             // error after the user explicitly asked to log out.
             ctx.chats.cancel_all_turns().await;
+            for token in ctx.compactions.lock().await.values() {
+                token.cancel();
+            }
             // Snapshot the refresh token BEFORE apply_logout clears it;
             // post the revoke on a background task so the user-visible
             // status update lands immediately. Revoke failures are
@@ -1404,11 +1261,11 @@ struct ParsedMessage {
 fn parse_provider_message(value: Option<&Value>) -> Result<ParsedMessage, String> {
     let obj = value
         .and_then(Value::as_object)
-        .ok_or_else(|| "chat.append `message` must be an object".to_owned())?;
+        .ok_or_else(|| "`message` must be an object".to_owned())?;
     let role = obj
         .get("role")
         .and_then(Value::as_str)
-        .ok_or_else(|| "chat.append message missing `role`".to_owned())?;
+        .ok_or_else(|| "message missing `role`".to_owned())?;
     let content = obj.get("content").and_then(|v| match v {
         Value::Null => None,
         Value::String(s) => Some(s.clone()),
@@ -1469,7 +1326,7 @@ fn parse_provider_message(value: Option<&Value>) -> Result<ParsedMessage, String
                 tool_call_failures: Vec::new(),
             })
         }
-        other => Err(format!("chat.append message has unknown role `{other}`")),
+        other => Err(format!("message has unknown role `{other}`")),
     }
 }
 
@@ -2231,455 +2088,215 @@ async fn send_completion_event(
     send_event(&ctx.out_tx, body).await
 }
 
-async fn handle_chat_create(
-    args: &ServeArgs,
-    chats: &Arc<Chats>,
-    out_tx: &mpsc::Sender<Line>,
-    body: &Map<String, Value>,
-) -> Result<(), ChatgptError> {
-    let chat_id = match read_chat_id(body) {
-        Some(id) => id,
-        None => {
-            send_event(
-                out_tx,
-                turn_error_body(args, None, "chat.create missing `chat_id`"),
-            )
-            .await?;
-            return Ok(());
-        }
-    };
-    let model = body
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let conversation_id = read_conversation_id(body);
-    let system = body
-        .get("system")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    // The caller distinguishes false (disable tools) from absent (use the catalog).
-    // A list limits the catalog to the named tools.
-    let tools_field = body.get("tools");
-    let tool_allowlist: Option<Vec<String>> =
-        if let Some(false) = tools_field.and_then(Value::as_bool) {
-            Some(Vec::new())
-        } else {
-            tools_field.and_then(Value::as_array).map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
-        };
-    let tool_overrides: Option<Vec<crate::catalog::ToolSpec>> = None;
-    let reasoning_effort = match parse_reasoning_effort(body.get("reasoning_effort")) {
-        Ok(v) => v,
-        Err(e) => {
-            send_event(out_tx, chat_error_body(args, &chat_id, e)).await?;
-            return Ok(());
-        }
-    };
-    let provider_options = match parse_completion_provider_options(body.get("provider_options")) {
-        Ok(options) => options,
-        Err(error) => {
-            send_event(out_tx, chat_error_body(args, &chat_id, error)).await?;
-            return Ok(());
-        }
-    };
+type ActiveCompactions = HashMap<String, Arc<CancellationToken>>;
 
-    match chats
-        .recreate(
-            chat_id.clone(),
-            ChatConfiguration {
-                model,
-                conversation_id: None,
-                system,
-                tool_overrides,
-                tool_allowlist,
-                reasoning_effort,
-                service_tier: provider_options,
-            },
-        )
-        .await
-    {
-        Ok(()) => {
-            if let Some(conversation_id) = conversation_id {
-                if let Err(error) = chats.set_conversation_id(&chat_id, conversation_id).await {
-                    send_event(out_tx, chat_error_body(args, &chat_id, error.to_string())).await?;
-                    return Ok(());
-                }
-            }
-            send_event(out_tx, chat_created_body(args, &chat_id)).await
-        }
-        Err(e) => send_event(out_tx, chat_error_body(args, &chat_id, e.to_string())).await,
-    }
+struct CompactionRequest {
+    conversation_id: String,
+    model: String,
+    service_tier: Option<ServiceTier>,
+    history: Vec<HistoryEntry>,
 }
 
-async fn handle_chat_append(
-    args: &ServeArgs,
-    chats: &Arc<Chats>,
-    out_tx: &mpsc::Sender<Line>,
-    body: &Map<String, Value>,
-) -> Result<(), ChatgptError> {
-    let chat_id = match read_chat_id(body) {
-        Some(id) => id,
-        None => {
-            send_event(
-                out_tx,
-                turn_error_body(args, None, "chat.append missing `chat_id`"),
+impl CompactionRequest {
+    fn parse(body: &Map<String, Value>) -> Result<Self, String> {
+        let conversation_id =
+            read_conversation_id(body).ok_or("missing compaction conversation_id")?;
+        let model = body
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or("missing compaction model")?
+            .to_owned();
+        let service_tier = parse_completion_provider_options(body.get("provider_options"))?;
+        let mut history = Vec::new();
+        if let Some(artifact) = body.get("model_context_artifact") {
+            let items: Vec<ResponseItem> = serde_json::from_value(
+                artifact
+                    .get("items")
+                    .ok_or("missing compaction items")?
+                    .clone(),
             )
-            .await?;
-            return Ok(());
+            .map_err(|e| format!("invalid compaction items: {e}"))?;
+            if items.is_empty() {
+                return Err("empty compaction items".into());
+            }
+            history.extend(items.into_iter().map(HistoryEntry::from));
         }
-    };
-    let parsed = match parse_provider_message(body.get("message")) {
-        Ok(m) => m,
-        Err(msg) => {
-            send_event(out_tx, chat_error_body(args, &chat_id, msg)).await?;
-            return Ok(());
-        }
-    };
-    match chats.append(&chat_id, parsed.message).await {
-        Ok(()) => {
-            // Surface tool-call parse failures as synthetic tool
-            // result messages so the model sees what went wrong and
-            // can self-correct on the next turn.
-            for failure in &parsed.tool_call_failures {
-                if let Some(id) = &failure.id {
-                    let error_content = format!(
+        let messages = body
+            .get("messages")
+            .and_then(Value::as_array)
+            .ok_or("compaction messages must be an array")?;
+        for message in messages {
+            let parsed = parse_provider_message(Some(message))?;
+            history.push(parsed.message.into());
+            for failure in parsed.tool_call_failures {
+                if let Some(id) = failure.id {
+                    let content = format!(
                         "Failed to parse tool call: {}. Raw: {}",
                         failure.error, failure.raw
                     );
-                    let tool_msg = Message::tool_result(id.clone(), error_content);
-                    let _ = chats.append(&chat_id, tool_msg).await;
+                    history.push(Message::tool_result(id, content).into());
                 } else {
-                    tracing::warn!(
-                        error = %failure.error,
-                        raw = %failure.raw,
-                        "tool_call parse failed and no id to surface error to model",
-                    );
+                    tracing::warn!(error = %failure.error, raw = %failure.raw, "tool_call parse failed without id");
                 }
             }
-            send_event(out_tx, chat_appended_body(args, &chat_id)).await
         }
-        Err(e) => send_event(out_tx, chat_error_body(args, &chat_id, e.to_string())).await,
-    }
-}
-
-async fn handle_chat_compaction_restore(
-    args: &ServeArgs,
-    chats: &Arc<Chats>,
-    out_tx: &mpsc::Sender<Line>,
-    body: &Map<String, Value>,
-) -> Result<(), ChatgptError> {
-    let chat_id = match read_chat_id(body) {
-        Some(id) => id,
-        None => {
-            send_event(
-                out_tx,
-                turn_error_body(args, None, "chat.compaction.restore missing `chat_id`"),
-            )
-            .await?;
-            return Ok(());
+        if history.is_empty() {
+            return Err("nothing to compact".into());
         }
-    };
-    let items_value = body
-        .get("items")
-        .cloned()
-        .or_else(|| {
-            body.get("model_context_artifact")
-                .and_then(|v| v.get("items"))
-                .cloned()
+        Ok(Self {
+            conversation_id,
+            model,
+            service_tier,
+            history,
         })
-        .unwrap_or(Value::Array(Vec::new()));
-    let items: Vec<ResponseItem> = match serde_json::from_value(items_value) {
-        Ok(v) => v,
-        Err(e) => {
-            send_event(
-                out_tx,
-                chat_error_body(args, &chat_id, format!("invalid compaction items: {e}")),
-            )
-            .await?;
-            return Ok(());
-        }
-    };
-    match chats.replace_with_native_history(&chat_id, items).await {
-        Ok(()) => send_event(out_tx, chat_appended_body(args, &chat_id)).await,
-        Err(e) => send_event(out_tx, chat_error_body(args, &chat_id, e.to_string())).await,
     }
 }
 
-async fn handle_chat_compact(
+fn compaction_result(
+    args: &ServeArgs,
+    id: String,
+    result: Result<(String, Value), String>,
+) -> Map<String, Value> {
+    let mut fields = Map::new();
+    fields.insert("request_id".into(), Value::String(id));
+    match result {
+        Ok((model, artifact)) => {
+            fields.insert("model".into(), Value::String(model));
+            fields.insert("model_context_artifact".into(), artifact);
+        }
+        Err(message) => {
+            fields.insert(
+                "error".into(),
+                serde_json::json!({"code":"provider_compaction_failed", "message":message}),
+            );
+        }
+    }
+    make_event(format!("{}compaction.result", args.event_prefix()), fields)
+}
+
+async fn handle_compaction_request(
     ctx: &DispatcherContext,
     body: &Map<String, Value>,
 ) -> Result<(), ChatgptError> {
-    let chat_id = match read_chat_id(body) {
-        Some(id) => id,
-        None => {
-            send_event(
-                &ctx.out_tx,
-                turn_error_body(&ctx.args, None, "chat.compact missing `chat_id`"),
-            )
-            .await?;
-            return Ok(());
+    let Some(id) = read_request_id(body) else {
+        tracing::warn!("compaction.request without request_id");
+        return Ok(());
+    };
+    if ctx.compactions.lock().await.contains_key(&id) {
+        return Ok(());
+    }
+    let request = match CompactionRequest::parse(body) {
+        Ok(request) => request,
+        Err(error) => {
+            return send_event(&ctx.out_tx, compaction_result(&ctx.args, id, Err(error))).await
         }
     };
-    let trigger = body
-        .get("trigger")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("manual")
-        .to_owned();
-
-    let cancel = match ctx.chats.begin_turn(&chat_id).await {
-        Ok(t) => t,
-        Err(ChatsError::Busy(_)) => {
-            send_event(
-                &ctx.out_tx,
-                turn_error_body(&ctx.args, Some(&chat_id), "busy"),
-            )
-            .await?;
+    let cancel = Arc::new(CancellationToken::new());
+    ctx.compactions
+        .lock()
+        .await
+        .insert(id.clone(), cancel.clone());
+    let worker = ctx.clone();
+    ctx.spawn_background(async move {
+        let result = compact(&worker, request, &cancel).await;
+        let mut active = worker.compactions.lock().await;
+        if !active
+            .get(&id)
+            .is_some_and(|owner| Arc::ptr_eq(owner, &cancel))
+        {
             return Ok(());
         }
-        Err(e) => {
-            send_event(
-                &ctx.out_tx,
-                chat_error_body(&ctx.args, &chat_id, e.to_string()),
-            )
-            .await?;
-            return Ok(());
-        }
-    };
-
-    let result = compact_chat(ctx, &chat_id, &trigger, &cancel).await;
-    ctx.chats.end_turn_if_current(&chat_id, &cancel).await;
-    result
+        active.remove(&id);
+        drop(active);
+        send_event(&worker.out_tx, compaction_result(&worker.args, id, result)).await
+    });
+    Ok(())
 }
 
-async fn compact_chat(
+async fn compact(
     ctx: &DispatcherContext,
-    chat_id: &ChatId,
-    trigger: &str,
-    cancel: &TurnToken,
-) -> Result<(), ChatgptError> {
-    let snapshot = match ctx.chats.snapshot(chat_id).await {
-        Ok(s) => s,
-        Err(e) => {
-            send_event(
-                &ctx.out_tx,
-                chat_error_body(&ctx.args, chat_id, e.to_string()),
-            )
-            .await?;
-            return Ok(());
-        }
-    };
-    let before_items = snapshot.history.len();
-    if before_items == 0 {
-        send_event(
-            &ctx.out_tx,
-            turn_error_body(&ctx.args, Some(chat_id), "nothing to compact"),
-        )
-        .await?;
-        return Ok(());
+    request: CompactionRequest,
+    cancel: &CancellationToken,
+) -> Result<(String, Value), String> {
+    let CompactionRequest {
+        conversation_id,
+        model,
+        service_tier,
+        history,
+    } = request;
+    let (provider_tool_names, tools) =
+        translator::tools_to_responses_format(&ctx.catalog.all().await, &ctx.args.provider_name)
+            .map_err(|e| e.to_string())?;
+    let mut translated = translator::history_to_input(&history, None);
+    if translated.input.is_empty() && translated.instructions.is_empty() {
+        return Err("nothing to compact".into());
     }
-
-    let tools_specs = match snapshot.tool_overrides.clone() {
-        Some(t) => t,
-        None => ctx.catalog.all().await,
-    };
-    let filtered_specs: Vec<_> = match &snapshot.tool_allowlist {
-        Some(allowed) => tools_specs
-            .into_iter()
-            .filter(|t| allowed.iter().any(|a| a == &t.name))
-            .collect(),
-        None => tools_specs,
-    };
-    let (provider_tool_names, tools_json) =
-        match translator::tools_to_responses_format(&filtered_specs, &ctx.args.provider_name) {
-            Ok(mapped) => mapped,
-            Err(error) => {
-                send_event(
-                    &ctx.out_tx,
-                    turn_error_body(&ctx.args, Some(chat_id), &error.to_string()),
-                )
-                .await?;
-                return Ok(());
-            }
-        };
-    let mut translated =
-        translator::history_to_input(&snapshot.history, snapshot.system.as_deref());
-    if let Err(error) = provider_tool_names.map_input_to_provider(&mut translated.input) {
-        send_event(
-            &ctx.out_tx,
-            turn_error_body(&ctx.args, Some(chat_id), &error.to_string()),
-        )
-        .await?;
-        return Ok(());
-    }
-    let supports_reasoning = if ctx.chats.model_reasoning_unsupported(&snapshot.model).await {
-        false
-    } else if let Some(api) = ctx.chats.model_capability_reasoning(&snapshot.model).await {
-        api
-    } else {
-        translator::model_supports_reasoning(&snapshot.model)
-    };
-    let reasoning = supports_reasoning.then_some(Reasoning {
-        effort: snapshot.reasoning_effort,
-        summary: Some(ReasoningSummary::Concise),
-    });
-    let conversation_id = logical_routing_id(snapshot.conversation_id.as_deref(), chat_id);
-    let provider_routing = provider_routing_identity(&conversation_id);
-    let mut response_turn = ResponsesTurnContext::new(
-        provider_routing.session_id,
-        provider_routing.thread_id.clone(),
-    );
-
-    let auth_snap = ctx.auth.snapshot().await;
-    if !matches!(auth_snap.state, AuthState::Connected) {
-        send_event(&ctx.out_tx, auth_status_body(&ctx.args, &auth_snap)).await?;
-        send_event(
-            &ctx.out_tx,
-            turn_error_body(
-                &ctx.args,
-                Some(chat_id),
-                "auth not connected; cannot compact chat",
-            ),
-        )
-        .await?;
-        return Ok(());
-    }
-    if let Err(e) = ctx.auth.current_access_token().await {
-        handle_refresh_error(ctx, Some(chat_id), e).await?;
-        return Ok(());
-    }
-    let auth_snap = ctx.auth.snapshot().await;
-
-    let mut input = translated.input;
-    input.push(ResponseItem::CompactionTrigger {});
+    provider_tool_names
+        .map_input_to_provider(&mut translated.input)
+        .map_err(|e| e.to_string())?;
+    translated.input.push(ResponseItem::CompactionTrigger {});
+    let supports_reasoning = !ctx.chats.model_reasoning_unsupported(&model).await
+        && ctx
+            .chats
+            .model_capability_reasoning(&model)
+            .await
+            .unwrap_or_else(|| translator::model_supports_reasoning(&model));
+    let routing = provider_routing_identity(&conversation_id);
+    let mut turn = ResponsesTurnContext::new(routing.session_id, routing.thread_id.clone());
     let req = ResponsesApiRequest {
-        model: snapshot.model.clone(),
+        model: model.clone(),
         instructions: translated.instructions,
-        input,
-        tools: tools_json,
+        input: translated.input,
+        tools,
         tool_choice: "auto".into(),
         parallel_tool_calls: false,
-        reasoning,
+        reasoning: supports_reasoning.then_some(Reasoning {
+            effort: None,
+            summary: Some(ReasoningSummary::Concise),
+        }),
         store: false,
         stream: true,
         include: vec![],
-        service_tier: snapshot
-            .service_tier
-            .map(|tier| tier.as_wire_value().to_owned()),
-        prompt_cache_key: Some(provider_routing.thread_id),
+        service_tier: service_tier.map(|tier| tier.as_wire_value().to_owned()),
+        prompt_cache_key: Some(routing.thread_id),
         text: None,
     };
-
-    let compacted = tokio::select! {
-        _ = cancel.cancelled() => {
-            send_event(
-                &ctx.out_tx,
-                turn_error_body(&ctx.args, Some(chat_id), "interrupted"),
-            )
-            .await?;
-            return Ok(());
-        }
-        result = ctx.responses_client.compact_v2(&req, &auth_snap, &mut response_turn) => result,
-    };
-
-    let compacted = match compacted {
-        Ok(mut items) if !items.is_empty() => {
-            if let Err(error) = provider_tool_names.map_output_to_internal(&mut items) {
-                send_event(
-                    &ctx.out_tx,
-                    turn_error_body(&ctx.args, Some(chat_id), &error.to_string()),
-                )
-                .await?;
-                return Ok(());
-            }
-            items
-        }
-        Ok(_) => {
-            send_event(
-                &ctx.out_tx,
-                turn_error_body(&ctx.args, Some(chat_id), "compact returned no items"),
-            )
-            .await?;
-            return Ok(());
-        }
-        Err(ChatgptError::ResponsesEndpoint { status, body }) => {
-            send_event(
-                &ctx.out_tx,
-                turn_error_body(
-                    &ctx.args,
-                    Some(chat_id),
-                    &format!("compact HTTP {status}: {}", snippet(&body)),
-                ),
-            )
-            .await?;
-            return Ok(());
-        }
-        Err(e) => {
-            send_event(
-                &ctx.out_tx,
-                turn_error_body(&ctx.args, Some(chat_id), &format!("compact failed: {e}")),
-            )
-            .await?;
-            return Ok(());
-        }
-    };
-
-    let after_items = compacted.len();
-    if let Err(e) = ctx
-        .chats
-        .replace_with_native_history(chat_id, compacted.clone())
-        .await
-    {
-        send_event(
-            &ctx.out_tx,
-            chat_error_body(&ctx.args, chat_id, e.to_string()),
-        )
-        .await?;
-        return Ok(());
+    let auth = ctx.auth.snapshot().await;
+    if !matches!(auth.state, AuthState::Connected) {
+        send_event(&ctx.out_tx, auth_status_body(&ctx.args, &auth))
+            .await
+            .map_err(|e| e.to_string())?;
+        return Err("auth not connected; cannot compact chat".into());
     }
-
-    send_event(
-        &ctx.out_tx,
-        chat_compaction_commit_body(
-            &ctx.args,
-            chat_id,
-            &snapshot.model,
-            trigger,
-            before_items,
-            after_items,
-            &compacted,
-        ),
-    )
-    .await
-}
-
-async fn handle_chat_delete(
-    args: &ServeArgs,
-    chats: &Arc<Chats>,
-    out_tx: &mpsc::Sender<Line>,
-    body: &Map<String, Value>,
-) -> Result<(), ChatgptError> {
-    let chat_id = match read_chat_id(body) {
-        Some(id) => id,
-        None => {
-            send_event(
-                out_tx,
-                turn_error_body(args, None, "chat.delete missing `chat_id`"),
-            )
-            .await?;
-            return Ok(());
-        }
-    };
-    chats.cancel_turn(&chat_id).await;
-    match chats.delete(&chat_id).await {
-        Ok(()) => send_event(out_tx, chat_deleted_body(args, &chat_id)).await,
-        Err(e) => send_event(out_tx, chat_error_body(args, &chat_id, e.to_string())).await,
+    // A shared refresh can rotate credentials and must finish once started.
+    if cancel.is_cancelled() {
+        return Err("interrupted".into());
     }
+    if let Err(e) = ctx.auth.current_access_token().await {
+        return Err(report_refresh_error(ctx, e)
+            .await
+            .map_err(|e| e.to_string())?);
+    }
+    let auth = ctx.auth.snapshot().await;
+    let mut items = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err("interrupted".into()),
+        result = ctx.responses_client.compact_v2(&req, &auth, &mut turn) => result,
+    }
+    .map_err(|error| match error {
+        ChatgptError::ResponsesEndpoint { status, body } => {
+            format!("compact HTTP {status}: {}", snippet(&body))
+        }
+        e => format!("compact failed: {e}"),
+    })?;
+    if items.is_empty() {
+        return Err("compact returned no items".into());
+    }
+    provider_tool_names
+        .map_output_to_internal(&mut items)
+        .map_err(|e| e.to_string())?;
+    Ok((model, compaction_artifact(&items)))
 }
 
 #[derive(Default)]
@@ -4640,32 +4257,32 @@ mod tests {
         assert_eq!(logical_routing_id(None, &chat_id), "direct-chat");
     }
 
-    #[tokio::test]
-    async fn chat_create_preserves_the_conversation_identity() {
-        let chats = Arc::new(Chats::with_default_model(Some("test-model".into())));
-        let (out_tx, mut out_rx) = mpsc::channel(4);
+    #[test]
+    fn compaction_restores_native_calls_before_their_neutral_results() {
         let body = serde_json::json!({
-            "chat_id": "r7/worker.llm@r2",
-            "conversation_id": "conversation-stable"
-        })
-        .as_object()
-        .expect("object")
-        .clone();
-
-        handle_chat_create(&args(), &chats, &out_tx, &body)
-            .await
-            .expect("create");
-        let created = out_rx.recv().await.expect("created event");
-        assert_eq!(created["kind"], "chatgpt.chat.created");
-
-        let snapshot = chats
-            .snapshot(&ChatId::new("r7/worker.llm@r2"))
-            .await
-            .expect("snapshot");
-        assert_eq!(
-            snapshot.conversation_id.as_deref(),
-            Some("conversation-stable")
+            "conversation_id":"stable", "model":"m",
+            "model_context_artifact":{"items":[{"type":"function_call", "name":"read", "arguments":"{}", "call_id":"c"}]},
+            "messages":[{"role":"tool","tool_call_id":"c","content":"answer"}, {"role":"system","content":"policy"}]
+        });
+        let request = CompactionRequest::parse(body.as_object().unwrap()).unwrap();
+        assert_eq!(request.conversation_id, "stable");
+        let translated = translator::history_to_input(&request.history, None);
+        assert_eq!(translated.instructions, "policy");
+        assert!(
+            matches!(translated.input.as_slice(), [ResponseItem::FunctionCall {..}, ResponseItem::FunctionCallOutput {output, ..}] if output == "answer")
         );
+    }
+
+    #[test]
+    fn compaction_rejects_bad_checkpoint_instead_of_compacting_only_the_tail() {
+        for items in [
+            serde_json::json!([]),
+            serde_json::json!([{"type":"compaction"}]),
+        ] {
+            let body = serde_json::json!({"conversation_id":"stable", "model":"m", "model_context_artifact":{"items":items}, "messages":[{"role":"user","content":"tail"}]});
+            let result = CompactionRequest::parse(body.as_object().unwrap());
+            assert!(matches!(result, Err(error) if error.contains("compaction items")));
+        }
     }
 
     #[test]

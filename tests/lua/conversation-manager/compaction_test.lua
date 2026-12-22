@@ -230,7 +230,7 @@ eq(late.pending_compaction,nil); eq(late.policy_state.epoch_id,live.policy_state
 print("conversation_manager_compaction_test: all assertions passed")
 
 -- Capture the actual ChatGPT plugin stdin frames, not a re-encoding of the
--- translator plan. No provider process or credentials are needed.
+-- translator request. No provider process or credentials are needed.
 local adapter = require("chatgpt-provider")
 local compositor = require("libs.compositors.provider")
 local json = nefor.json
@@ -287,11 +287,20 @@ for _, compatible in ipairs({ true, false }) do
   local id, event, baseline = case.id, case.event, case.baseline
   local delta, history_reader = case.delta, case.reader
   local expected = native_frames(baseline)
-  local expected_kinds = compatible
-    and { "chat.create", "chat.compaction.restore", "chat.append", "chat.compact" }
-    or { "chat.create", "chat.append", "chat.append", "chat.compact" }
-  eq(#expected, #expected_kinds)
-  for i, kind in ipairs(expected_kinds) do eq(json.decode(expected[i]).body.kind, provider .. "." .. kind) end
+  eq(#expected, 1)
+  local compact_body = json.decode(expected[1]).body
+  eq(compact_body.kind, provider .. ".compaction.request")
+  eq(compact_body.request_id, event.request_id)
+  eq(compact_body.conversation_id, id)
+  eq(compact_body.model, parity.model)
+  eq(compact_body.trigger, "manual")
+  assert(same_json(compact_body.provider_options, json.decode('{"service_tier":"fast","opaque":{"empty":[]}}')))
+  local source = baseline.context
+  local messages = compatible and source.tail_messages or source.messages
+  assert(json.is_array(compact_body.messages))
+  eq(#compact_body.messages, #messages)
+  for i, entry in ipairs(messages) do eq(compact_body.messages[i].content, entry.content) end
+  assert(same_json(compact_body.model_context_artifact, compatible and source.compaction.checkpoint.artifact or nil))
 
   local function new_compositor()
     return assert(compositor.spawn_spec(provider, { "unused" }, {
@@ -314,7 +323,7 @@ for _, compatible in ipairs({ true, false }) do
     local actual = dispatch(event.sequence)
     assert(#actual == #expected, id .. ": frame count after " .. stage)
     for i, payload in ipairs(actual) do
-      assert(same_envelope(payload, expected[i]), id .. ": " .. expected_kinds[i] .. " envelope after " .. stage
+      assert(same_envelope(payload, expected[i]), id .. ": request envelope after " .. stage
         .. "\nexpected " .. expected[i] .. "\nactual   " .. payload)
     end
   end
@@ -338,13 +347,9 @@ for _, compatible in ipairs({ true, false }) do
   eq(case.live().pending_compaction.request_id, event.request_id)
   notify(spec, delta, event.sequence)
   notify(spec, delta, event.sequence)
-  local count, chat_id = 0, nil
-  for _, payload in ipairs(native) do
-    local body = json.decode(payload).body
-    if body.kind == provider .. ".chat.compact" then count, chat_id = count + 1, body.chat_id end
-  end
-  eq(count, 1, "only the matched acceptance can send one native request")
-  local commit = { from = provider, body = { kind = provider .. ".chat.compaction.commit", chat_id = chat_id,
+  eq(#native, 1, "only the matched acceptance can send one native request")
+  assert(same_envelope(native[1], expected[1]))
+  local commit = { from = provider, body = { kind = provider .. ".compaction.result", request_id = event.request_id,
     model = parity.model, model_context_artifact = { items = { { type = "compaction", encrypted_content = "advanced artifact" } } } } }
   spec.from_plugin({ commit, commit })
   eq(#published, 1)

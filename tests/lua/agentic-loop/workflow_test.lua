@@ -1594,8 +1594,6 @@ do
   assert_eq(compact.body.history_id[1], "fresh")
   assert_eq(compact.body.history_cutoff, 1, "exclude the whole unfinished tool batch")
   assert_eq(compact.body.trigger, "manual")
-  assert_eq(find_kind(calls, "mock.chat.create"), nil,
-    "agentic-loop does not orchestrate provider chats")
 
   _test.calls_clear()
   manager_delta({

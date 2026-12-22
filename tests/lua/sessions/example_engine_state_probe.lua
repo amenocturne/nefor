@@ -68,7 +68,7 @@ nefor.engine.deliver = function(peer, payload)
       and env.operation ~= 'capability.cancel' and not tostring(env.operation):match('^write%.') then
     native_work[peer] = (native_work[peer] or 0) + 1
   end
-  if type(kind) == 'string' and (kind:match('%.completion%.request$') or kind:match('%.compact%.request$') or kind:match('%.chat%.compact$')
+  if type(kind) == 'string' and (kind:match('%.completion%.request$') or kind:match('%.compact%.request$') or kind:match('%.compaction%.request$')
       or kind == tool_protocol.capability_invoke.kind or tool_protocol.has_addressed_kind(kind, tool_protocol.capability_invoke)
       or tool_protocol.has_addressed_kind(kind, tool_protocol.invoke) or kind == tool_protocol.invoke.kind) then
     native_work[kind] = (native_work[kind] or 0) + 1

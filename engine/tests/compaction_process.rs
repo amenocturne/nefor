@@ -166,10 +166,12 @@ fn addressed_cancel_during_hard_compaction_does_not_commit_or_strand_next_turn()
     let requested = witness["cancelled_request"]
         .as_str()
         .expect("held actual request ID");
-    assert_eq!(
-        native.iter().filter(|row| row["kind"] == "cancel").count(),
-        1
-    );
+    let cancellations: Vec<_> = native
+        .iter()
+        .filter(|row| row["kind"] == "cancel")
+        .map(|row| row["body"]["request_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(cancellations, [requested]);
     let provider_requests: Vec<_> = native
         .iter()
         .filter(|row| row["kind"] == "request")
@@ -196,7 +198,7 @@ fn addressed_cancel_during_hard_compaction_does_not_commit_or_strand_next_turn()
         .any(|e| e["kind"] == "context_compaction_failed" && e["request_id"] == requested));
     assert!(!facts
         .iter()
-        .any(|e| e["kind"] == "context_compaction_committed" && e["request_id"] == requested));
+        .any(|e| e["kind"] == "context_compaction_completed" && e["request_id"] == requested));
     assert_eq!(
         facts
             .iter()
@@ -479,12 +481,10 @@ fn production_compaction_process() {
                 assert!(requests[1]["body"]["request"]
                     .to_string()
                     .contains("Context usage is 65%"));
-                let frozen: Vec<_> = native
-                    .iter()
-                    .filter(|e| e["kind"] == "frozen_message")
-                    .collect();
+                let compact = native.iter().find(|e| e["kind"] == "compact").unwrap();
+                let frozen = compact["body"]["messages"].as_array().unwrap();
                 assert!(
-                    !serde_json::to_string(&frozen).unwrap().contains("self1"),
+                    !serde_json::to_string(frozen).unwrap().contains("self1"),
                     "batch excluded from frozen prefix"
                 );
                 assert_eq!(
@@ -623,19 +623,19 @@ fn manual_compaction_of_large_session() {
             .collect::<Vec<_>>(),
         ["request", "compact", "request"]
     );
-    let chat_id = &effects[1]["body"]["chat_id"];
-    let seed_appends: Vec<_> = native
+    let seed_messages: Vec<_> = effects[1]["body"]["messages"]
+        .as_array()
+        .unwrap()
         .iter()
-        .filter(|row| row["kind"] == "frozen_message" && &row["body"]["chat_id"] == chat_id)
-        .filter_map(|row| row["body"]["message"]["content"].as_str())
+        .filter_map(|message| message["content"].as_str())
         .filter(|content| content.len() == 1024 * 1024)
         .collect();
     assert_eq!(
-        seed_appends.len(),
+        seed_messages.len(),
         5,
         "all seeded messages reach the native mock"
     );
-    for (index, content) in seed_appends.iter().enumerate() {
+    for (index, content) in seed_messages.iter().enumerate() {
         assert!(content.bytes().all(|byte| byte == b'1' + index as u8));
     }
     let context = &effects[2]["body"]["request"]["conversation_context"];

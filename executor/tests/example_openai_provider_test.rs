@@ -201,19 +201,17 @@ fn provider_adapter_owns_universal_compaction_lifecycle() {
         spec.to_plugin({{ type = "event", from = "conversation-manager",
           body = pending("chatgpt", "gpt-5.6-sol", "compact-1") }})
         local delivered = _test.delivered()
-        assert(#delivered == 3)
-        assert(delivered[1].kind == "chatgpt.chat.create")
-        assert(delivered[1].conversation_id == "lead")
-        assert(delivered[1].body.model == "gpt-5.6-sol")
-        assert(delivered[2].kind == "chatgpt.chat.append")
-        assert(delivered[2].body.message.content == "frozen context")
-        assert(delivered[3].kind == "chatgpt.chat.compact")
+        assert(#delivered == 1 and delivered[1].kind == "chatgpt.compaction.request")
+        local request = delivered[1].body
+        assert(request.conversation_id == "lead" and request.request_id == "compact-1")
+        assert(request.model == "gpt-5.6-sol" and request.trigger == "manual")
+        assert(#request.messages == 1 and request.messages[1].content == "frozen context")
 
         spec.from_plugin({{
           type = "event", from = "chatgpt",
           body = {
-            kind = "chatgpt.chat.compaction.commit",
-            chat_id = "conversation-compact:compact-1",
+            kind = "chatgpt.compaction.result",
+            request_id = "compact-1",
             model = "gpt-5.6-sol",
             model_context_artifact = {
               kind = "responses.compaction",
@@ -222,10 +220,23 @@ fn provider_adapter_owns_universal_compaction_lifecycle() {
           },
         }})
         local sent = _test.sent()
-        local cleanup = _test.delivered()
         assert(#sent == 1)
         assert(sent[1].kind == "conversation.context.compact.complete")
-        assert(#cleanup == 1 and cleanup[1].kind == "chatgpt.chat.delete")
+        assert(sent[1].body.request_id == "compact-1")
+        local checkpoint = sent[1].body.checkpoint
+        assert(checkpoint.format == "chatgpt.responses.compaction.v1")
+        assert(checkpoint.artifact.items[1].encrypted_content == "sealed")
+
+        spec.to_plugin({{ type = "event", from = "conversation-manager",
+          body = pending("chatgpt", "gpt-5.6-sol", "compact-failure") }})
+        local failure = { type = "event", from = "chatgpt", body = {
+          kind = "chatgpt.compaction.result", request_id = "compact-failure",
+          error = { code = "provider_unavailable", message = "service unavailable" } } }
+        spec.from_plugin({failure, failure})
+        sent = _test.sent()
+        assert(#sent == 1 and sent[1].kind == "conversation.context.compact.failed")
+        assert(sent[1].body.request_id == "compact-failure" and sent[1].body.conversation_id == "lead")
+        assert(sent[1].body.error.code == "provider_unavailable" and sent[1].body.error.message == "service unavailable")
         "#,
     )
     .exec()
@@ -289,7 +300,7 @@ fn provider_adapter_recovers_the_concrete_missing_model_failure() {
             t.compaction_capability = function() return {kind="supported"} end
             t.compact_context = function()
               return nil, { code = "provider_compaction_failed",
-                message = "no model configured: pass `model` in chat.create or set the provider default via model.set (the user picks via `/model` in the chat surface)",
+                message = "no model configured for this request",
                 context = { field = "model", provider = name } }
             end
             return t
@@ -1061,8 +1072,8 @@ fn routed_provider_refusal_is_local_until_process_loss() {
       local before=#log
       spec.from_plugin({{type="event",from="owner",body={kind="owner.model.set_ack",model="model"}}})
       spec.from_plugin({{type="event",from="owner",body={kind="owner.completion.event",request_id="completion",event="completed"}}})
-      spec.from_plugin({{type="event",from="owner",body={kind="owner.chat.compaction.commit",
-        chat_id="conversation-compact:compact",model="model",model_context_artifact={}}}})
+      spec.from_plugin({{type="event",from="owner",body={kind="owner.compaction.result",
+        request_id="compact",model="model",model_context_artifact={items={{type="compaction",encrypted_content="late"}}}}}})
       assert(#log==before,"late acknowledgments are inert")
       spec.on_process_observation {kind="transport_error",peer="owner",phase="write",reason={kind="write_io"}}
       local function count(kind)
@@ -1081,7 +1092,7 @@ fn routed_provider_refusal_is_local_until_process_loss() {
 }
 
 #[test]
-fn replaceable_compaction_uses_frozen_prefix_and_settles_before_cleanup() {
+fn replaceable_compaction_uses_frozen_prefix_and_settles_once() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
@@ -1096,9 +1107,8 @@ fn replaceable_compaction_uses_frozen_prefix_and_settles_before_cleanup() {
           t.compact_context = function(input)
             prefix_seen = input.context.messages[1].content
             input.context.messages[1].content = "adapter mutation"
-            return {chat_id="temporary:"..input.request.request_id,
-              create={kind=name..".chat.create",chat_id="temporary:"..input.request.request_id},
-              compact={kind=name..".chat.compact",chat_id="temporary:"..input.request.request_id},messages={}}
+            return {kind=name..".compaction.request",request_id=input.request.request_id,
+              conversation_id=input.request.conversation_id,model=input.request.model,messages=input.context.messages}
           end
           t.compaction_outcome = function(body, request)
             return {kind="completed",request_id=request.request_id,conversation_id=request.conversation_id,
@@ -1108,13 +1118,7 @@ fn replaceable_compaction_uses_frozen_prefix_and_settles_before_cleanup() {
           t.checkpoint_compatible = function(cp, provider, model)
             return cp.provider==provider and cp.model==model and cp.format=="alternate.scalar.v1"
           end
-          t.cleanup_compaction = function(plan) return {{kind=name..".chat.delete",chat_id=plan.chat_id}} end
-          local deliver = t.deliver
-          t.deliver = function(body)
-            if body.kind == name..".chat.delete" then return nil, {code="writer_closed",message="cleanup refused"} end
-            return deliver(body)
-          end
-          t.cancel_compaction = function(plan) return {{kind=name..".chat.cancel",chat_id=plan.chat_id}} end
+          t.kinds.compaction_result = name..".compaction.result"
           return t
         end}
       end
@@ -1126,27 +1130,25 @@ fn replaceable_compaction_uses_frozen_prefix_and_settles_before_cleanup() {
       local env={type="event",from="conversation-manager",body=pending("alternate", "m", "r", context)}
       spec.to_plugin({env,env})
       assert(prefix_seen=="frozen prefix" and context.messages[1].content=="frozen prefix")
-      assert(#_test.delivered()==2,"duplicate pending must not dispatch")
-      local terminal={type="event",from="alternate",body={kind="alternate.chat.compaction.commit",chat_id="temporary:r"}}
+      assert(#_test.delivered()==1,"duplicate pending must not dispatch")
+      local terminal={type="event",from="alternate",body={kind="alternate.compaction.result",model="m",model_context_artifact="opaque scalar"}}
       terminal.body.request_id="wrong"
       spec.from_plugin({terminal})
       assert(#_test.sent()==0,"wrong request must not settle")
       terminal.body.request_id="r"
       spec.from_plugin({terminal,terminal})
       local sent=_test.sent()
-      assert(#sent==2)
+      assert(#sent==1)
       assert(sent[1].kind=="conversation.context.compact.complete")
       assert(sent[1].body.checkpoint.artifact=="opaque scalar")
       assert(sent[1].body.epoch_id=="epoch" and sent[1].body.history_id[1]==1)
-      assert(sent[2].kind=="conversation.context.compact.cleanup_failed")
-      assert(sent[2].body.request_id=="r" and sent[2].body.resource_id=="temporary:r")
       spec.to_plugin({env})
       assert(#_test.delivered()==0,"duplicate accepted request after settlement is inert")
-    "#).exec().expect("alternate opaque compactor and cleanup settlement");
+    "#).exec().expect("alternate opaque compactor settlement");
 }
 
 #[test]
-fn compaction_cancellation_releases_only_correlated_resource_and_late_terminal_is_inert() {
+fn compaction_cancellation_targets_only_the_matching_request_and_late_terminal_is_inert() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
@@ -1158,7 +1160,7 @@ fn compaction_cancellation_releases_only_correlated_resource_and_late_terminal_i
         translator=require("chatgpt-provider").translator,tool_gate="gate",conversations={context=function() error("no reread") end, accepted_compaction=accepted_compaction}})
       local env={type="event",from="conversation-manager",body=pending("chatgpt", "m", "cancel")}
       spec.to_plugin({env})
-      assert(#_test.delivered()==3)
+      assert(#_test.delivered()==1)
       spec.to_plugin({{type="event",from="consumer",body={kind="conversation.context.compact.cancel",
         conversation_id="foreign",request_id="cancel"}}})
       assert(#_test.sent()==0 and #_test.delivered()==0)
@@ -1166,9 +1168,9 @@ fn compaction_cancellation_releases_only_correlated_resource_and_late_terminal_i
         conversation_id="lead",request_id="cancel"}}})
       local sent=_test.sent(); local delivered=_test.delivered()
       assert(#sent==1 and sent[1].body.error.code=="compaction_interrupted")
-      assert(#delivered==2 and delivered[1].kind=="chatgpt.chat.cancel" and delivered[2].kind=="chatgpt.chat.delete")
-      spec.from_plugin({{type="event",from="chatgpt",body={kind="chatgpt.chat.compaction.commit",
-        chat_id="conversation-compact:cancel",model="m",model_context_artifact={items={{}}}}}})
+      assert(#delivered==1 and delivered[1].kind=="chatgpt.compaction.cancel" and delivered[1].body.request_id=="cancel")
+      spec.from_plugin({{type="event",from="chatgpt",body={kind="chatgpt.compaction.result",
+        request_id="cancel",model="m",model_context_artifact={items={{type="compaction",encrypted_content="late"}}}}}})
       assert(#_test.sent()==0)
     "#).exec().expect("correlated cancellation and replay safety");
 }

@@ -100,14 +100,9 @@ function M.new(compatible, provider_options, on_recorded)
 end
 
 function M.deliver_baseline(translator, baseline)
-  local plan = assert(translator.compact_context(baseline))
-  translator.deliver(plan.create)
-  if plan.restore then translator.deliver(plan.restore) end
-  for _, msg in ipairs(plan.messages) do
-    translator.deliver({ kind = translator.kinds.chat_append, chat_id = plan.chat_id, message = msg })
-  end
-  translator.deliver(plan.compact)
-  return plan.chat_id
+  local request = assert(translator.compact_context(baseline))
+  translator.deliver(request)
+  return request.request_id
 end
 
 return M

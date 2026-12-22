@@ -3,7 +3,6 @@ local count = 0
 local model = "gpt-test"
 local fresh_prompt = "Human input after cancelling automatic compaction"
 local fresh_checkpoint = "fresh-authored-compaction-for-human-prompt"
-local latest_frozen_user = {}
 
 local function witness(kind, body)
   local f=assert(io.open(DIR.."/native.jsonl","a")); f:write(nefor.json.encode{kind=kind,body=body},"\n"); f:close()
@@ -100,23 +99,25 @@ count=count+1
     event(id,"completed",{result={text="done",finish_reason="stop"}})
   end
 end)
-nefor.on(name..".chat.append",function(body)
-  witness("frozen_message",body)
-  if CASE == "authored-cancel" and body.message.role == "user" then
-    latest_frozen_user[body.chat_id] = body.message.content
-  end
-end)
+local function compact_result(request_id, checkpoint)
+  nefor.emit_raw(name..".compaction.result", {
+    request_id = request_id, model = "gpt-test",
+    model_context_artifact = { items = {{ type = "compaction", encrypted_content = checkpoint }} },
+  })
+end
 local compact_count = 0
-nefor.on(name..".chat.compact",function(body)
+nefor.on(name..".compaction.request",function(body)
   witness("compact",body)
   compact_count=compact_count+1
   if CASE=="cancel" or (CASE=="authored-cancel" and compact_count==1) then return end
-  local checkpoint = "opaque-native-test"
-  if CASE == "authored-cancel" and latest_frozen_user[body.chat_id] == fresh_prompt then checkpoint = fresh_checkpoint end
-  nefor.emit_raw(name..".chat.compaction.commit",{chat_id=body.chat_id,model="gpt-test",model_context_artifact={items={{type="compaction",encrypted_content=checkpoint}}}})
+  local latest_user
+  for _, message in ipairs(body.messages) do
+    if message.role == "user" then latest_user = message.content end
+  end
+  compact_result(body.request_id, latest_user == fresh_prompt and fresh_checkpoint or "opaque-native-test")
 end)
 
-nefor.on(name..".chat.cancel",function(body)
+nefor.on(name..".compaction.cancel",function(body)
   witness("cancel",body)
-  nefor.emit_raw(name..".chat.compaction.commit",{chat_id=body.chat_id,model="gpt-test",model_context_artifact={items={{type="compaction",encrypted_content="late"}}}})
+  compact_result(body.request_id, "late")
 end)

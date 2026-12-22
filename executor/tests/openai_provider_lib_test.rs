@@ -347,7 +347,7 @@ fn inbound_drops_canonical_compaction_request() {
         .expect("eval");
     assert!(
         matches!(v, Value::Nil),
-        "agentic-loop owns canonical history materialization and sends the prefixed chat.compact"
+        "the provider compositor dispatches accepted compactions"
     );
 }
 
@@ -642,7 +642,8 @@ fn chatgpt_compaction_plan_restores_only_its_opaque_checkpoint() {
                     }},
                 },
             }))
-            return plan.restore ~= nil, #plan.messages, plan.messages[1].role
+            assert(plan.messages[1].content == "new")
+            return plan.model_context_artifact.items[1].encrypted_content == "sealed", #plan.messages, plan.messages[1].role
             "#,
         )
         .eval()
@@ -687,7 +688,8 @@ fn chatgpt_compaction_plan_falls_back_to_full_context_for_foreign_checkpoint() {
                 request = { request_id = "compact-1" }, context = context(nil),
             })
             assert(missing == nil)
-            return plan.restore ~= nil, plan.messages[1].content, other.restore ~= nil, why
+            assert(other.messages[1].content == "full")
+            return plan.model_context_artifact ~= nil, plan.messages[1].content, other.model_context_artifact ~= nil, why
             "#,
         )
         .eval()

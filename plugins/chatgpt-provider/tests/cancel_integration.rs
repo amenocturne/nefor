@@ -157,6 +157,15 @@ async fn read_request_json(stream: &mut tokio::net::TcpStream) -> Value {
     }
 }
 
+async fn expect_cancelled_socket(stream: &mut tokio::net::TcpStream) {
+    // Cancelling before the client consumes the headers can reset the socket.
+    match stream.read(&mut [0]).await {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("expected the cancelled connection to close, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
     // --- local HTTP server: conn1 hangs open (cancel target), conn2
@@ -172,12 +181,7 @@ async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
         s1.write_all(headers.as_bytes()).await.expect("headers");
         request_tx.send(request.to_string()).await.unwrap();
-        // Cancelling before the client consumes the headers can reset the socket.
-        match s1.read(&mut [0]).await {
-            Ok(0) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
-            other => panic!("expected the cancelled connection to close, got {other:?}"),
-        }
+        expect_cancelled_socket(&mut s1).await;
 
         // conn2: full streaming response with a delta + completion.
         let (mut s2, _) = listener.accept().await.expect("accept 2");
@@ -253,19 +257,6 @@ async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
     );
     assert_eq!(request.matches(r#""type":"web_search""#).count(), 0);
 
-    // A persistent chat may use the same id without replacing or owning
-    // the request-local completion state.
-    in_tx
-        .send(Ok(event_env(
-            &kind("chat.create"),
-            &[
-                ("chat_id", Value::String("shared-id".into())),
-                ("model", Value::String("chat-model".into())),
-                ("system", Value::String("persistent system".into())),
-            ],
-        )))
-        .await
-        .expect("create colliding persistent chat");
     let assert_not_cancelled_terminal = |msg: &Line| {
         if msg["kind"] == kind("completion.event") && msg["request_id"] == "shared-id" {
             assert!(
@@ -277,19 +268,6 @@ async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
             );
         }
     };
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            let msg = out_rx.recv().await.expect("dispatch output");
-            assert_not_cancelled_terminal(&msg);
-            if msg["kind"] == kind("chat.created") {
-                assert_eq!(msg["chat_id"], "shared-id");
-                break;
-            }
-        }
-    })
-    .await
-    .expect("colliding chat id remains available");
-
     // --- 2. cancel c1, plus an unknown-id cancel (must be a no-op) ---
     in_tx
         .send(Ok(event_env(
@@ -626,7 +604,54 @@ async fn direct_completions_keep_independent_local_allowlists() {
 }
 
 #[tokio::test]
-async fn chat_compaction_preserves_fast_service_tier() {
+async fn cancelling_compaction_drops_http_but_same_id_completion_finishes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (in_tx, mut out_rx, loop_handle) =
+        start_direct_harness(url.clone(), test_responses_client(url)).await;
+    in_tx
+        .send(Ok(event_env(
+            &kind("compaction.request"),
+            &[
+                ("request_id", Value::from("shared-id")),
+                ("conversation_id", Value::from("conversation")),
+                ("model", Value::from("test-model")),
+                (
+                    "messages",
+                    serde_json::json!([{"role":"user","content":"remember this"}]),
+                ),
+            ],
+        )))
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut compact, _) = listener.accept().await.unwrap();
+        let request = read_request_json(&mut compact).await;
+        assert_eq!(request["input"][1]["type"], "compaction_trigger");
+        compact.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").await.unwrap();
+
+        submit_direct_completion(&in_tx, "shared-id").await;
+        let (mut generation, _) = listener.accept().await.unwrap();
+        let _ = read_request_json(&mut generation).await;
+        assert_eq!(compact.try_read(&mut [0]).unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        in_tx.send(Ok(event_env(&kind("compaction.cancel"), &[("request_id", Value::from("shared-id"))]))).await.unwrap();
+        expect_cancelled_socket(&mut compact).await;
+        generation.write_all(concat!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
+            "data: [DONE]\n\n"
+        ).as_bytes()).await.unwrap();
+        generation.shutdown().await.unwrap();
+        let done = wait_for_completion_event(&mut out_rx, "shared-id", "completed", Duration::from_secs(5)).await.expect("same-id completion");
+        assert_eq!(done["text"], "hello");
+    }).await.expect("completion must run alongside compaction and survive its cancellation");
+    finish_harness(in_tx, loop_handle).await;
+}
+
+#[tokio::test]
+async fn direct_compaction_preserves_fast_service_tier_and_checkpoint_before_tail() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let (request_tx, mut request_rx) = mpsc::channel::<Value>(1);
@@ -660,56 +685,59 @@ async fn chat_compaction_preserves_fast_service_tier() {
     .await;
     in_tx
         .send(Ok(event_env(
-            &kind("chat.create"),
+            &kind("compaction.request"),
             &[
-                ("chat_id", Value::String("compact-fast".into())),
-                ("model", Value::String("test-model".into())),
-                (
-                    "provider_options",
-                    serde_json::json!({"service_tier": "fast"}),
-                ),
+                ("request_id", Value::from("compact-fast")),
+                ("conversation_id", Value::from("conversation")),
+                ("model", Value::from("test-model")),
+                ("provider_options", serde_json::json!({"service_tier":"fast"})),
+                ("model_context_artifact", serde_json::json!({"items":[
+                    {"type":"message","role":"user","content":[{"type":"input_text","text":"original"}]},
+                    {"type":"compaction","encrypted_content":"prior"}
+                ]})),
+                ("messages", serde_json::json!([
+                    {"role":"assistant","content":"first","provider_context":{
+                        "provider":PROVIDER,"model":"test-model","format":"chatgpt.responses.output_items.v1",
+                        "artifact":{"items":[{"type":"message","role":"assistant",
+                            "content":[{"type":"output_text","text":"native"}]}]}
+                    }},
+                    {"role":"user","content":"second"}
+                ])),
             ],
         )))
         .await
-        .expect("create chat");
-    wait_for_kind(&mut out_rx, &kind("chat.created"), Duration::from_secs(2))
-        .await
-        .expect("chat created");
-    in_tx
-        .send(Ok(event_env(
-            &kind("chat.append"),
-            &[
-                ("chat_id", Value::String("compact-fast".into())),
-                (
-                    "message",
-                    serde_json::json!({"role":"user","content":"remember this"}),
-                ),
-            ],
-        )))
-        .await
-        .expect("append message");
-    wait_for_kind(&mut out_rx, &kind("chat.appended"), Duration::from_secs(2))
-        .await
-        .expect("message appended");
-    in_tx
-        .send(Ok(event_env(
-            &kind("chat.compact"),
-            &[("chat_id", Value::String("compact-fast".into()))],
-        )))
-        .await
-        .expect("compact chat");
+        .expect("compact request");
 
-    let request = request_rx.recv().await.expect("compaction request");
+    let request = tokio::time::timeout(Duration::from_secs(5), request_rx.recv())
+        .await
+        .expect("compaction POST")
+        .expect("compaction request");
     assert_eq!(request["service_tier"], "priority");
-    assert_eq!(request["input"][1]["type"], "compaction_trigger");
     assert_eq!(request["tools"].as_array().map(Vec::len), Some(0));
-    wait_for_kind(
+    let input = request["input"].as_array().unwrap();
+    assert_eq!(input.len(), 5);
+    assert_eq!(input[0]["role"], "user");
+    assert_eq!(input[0]["content"][0]["text"], "original");
+    assert_eq!(input[1]["type"], "compaction");
+    assert_eq!(input[1]["encrypted_content"], "prior");
+    assert_eq!(input[2]["role"], "assistant");
+    assert_eq!(input[2]["content"][0]["text"], "first");
+    assert_eq!(input[3]["role"], "user");
+    assert_eq!(input[3]["content"][0]["text"], "second");
+    assert_eq!(input[4]["type"], "compaction_trigger");
+    let result = wait_for_kind(
         &mut out_rx,
-        &kind("chat.compaction.commit"),
+        &kind("compaction.result"),
         Duration::from_secs(5),
     )
     .await
-    .expect("compaction committed");
+    .expect("compaction result");
+    assert_eq!(result["request_id"], "compact-fast");
+    assert_eq!(result["model"], "test-model");
+    assert_eq!(
+        result["model_context_artifact"]["items"],
+        serde_json::json!([{"type":"compaction","encrypted_content":"sealed"}])
+    );
 
     finish_harness(in_tx, loop_handle).await;
     server.await.expect("server");

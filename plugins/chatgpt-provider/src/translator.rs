@@ -54,7 +54,7 @@ pub struct Translated {
 ///   dropped because the Responses API rejects function_call_output
 ///   items that do not match an earlier unanswered function_call item.
 ///
-/// An optional explicit `system_prompt` (from `chat.create`) is
+/// An optional explicit `system_prompt` is
 /// prepended to any inline system messages — both contribute to the
 /// final `instructions`.
 pub fn history_to_input(history: &[HistoryEntry], system_prompt: Option<&str>) -> Translated {

@@ -100,9 +100,9 @@ local function check(context, adapter, compatible)
       provider = adapter, model = "model", trigger = "manual" }, context = context }))
     assert(domain.equal(plan.messages, actual), "compaction and completion consume the same model messages")
     if compatible then
-      assert(domain.equal(plan.restore.model_context_artifact, context.compaction.checkpoint.artifact))
+      assert(domain.equal(plan.model_context_artifact, context.compaction.checkpoint.artifact))
     else
-      assert(plan.restore == nil)
+      assert(plan.model_context_artifact == nil)
     end
   end
   print(adapter .. (compatible and " checkpoint" or " full") .. " frame bytes: " .. row.wire_bytes)

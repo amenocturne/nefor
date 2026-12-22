@@ -27,14 +27,6 @@ impl ServiceTier {
     }
 }
 
-// Message shape — internal history representation.
-//
-// Mirrors openai-provider's `Message` field-for-field so the same shape
-// flows across the bus on `chat.append`. The translator (translator.rs)
-// converts `Vec<Message>` into the Responses API's
-// `(instructions, input: Vec<ResponseItem>)` at request time; chat
-// history never sees the Responses-API typing.
-
 /// One assistant tool call as the model returned it. Used both in the
 /// outgoing assistant message and the in-memory history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,7 +220,7 @@ struct ChatState {
     /// routing and prompt caching remain sticky while mutable provider state
     /// stays request-scoped.
     conversation_id: Option<String>,
-    /// Optional system prompt (set on chat.create). Translator pulls
+    /// Optional system prompt (from the request). Translator pulls
     /// this out into the Responses-API `instructions` field; never goes
     /// into the `input` array.
     system: Option<String>,
@@ -461,8 +453,7 @@ impl Chats {
         }
     }
 
-    /// Create the chat state value shared by strict create and
-    /// recreate. `model` overrides the plugin default; `system` becomes
+    /// Create the chat state. `model` overrides the plugin default; `system` becomes
     /// the Responses-API `instructions` for every turn; the two tool
     /// fields are optional gates layered over the catalog.
     async fn build_chat(&self, configuration: ChatConfiguration) -> Result<ChatState, ChatsError> {
@@ -514,26 +505,6 @@ impl Chats {
             return Err(ChatsError::AlreadyExists(id));
         }
         g.insert(id, chat);
-        Ok(())
-    }
-
-    /// Create a fresh chat state, replacing any stale in-process state
-    /// with the same id. The agentic loop can replay or restart with a
-    /// reused chat id; replacement prevents an old poisoned history from
-    /// leaking into a nominally new conversation.
-    pub(crate) async fn recreate(
-        &self,
-        id: ChatId,
-        configuration: ChatConfiguration,
-    ) -> Result<(), ChatsError> {
-        let chat = self.build_chat(configuration).await?;
-        let mut g = self.inner.lock().await;
-        if g.insert(id.clone(), chat).is_some() {
-            tracing::warn!(
-                chat_id = %id,
-                "replacing existing chat state during chat.create"
-            );
-        }
         Ok(())
     }
 
@@ -646,19 +617,6 @@ impl Chats {
             }
         }
         chat.history.push(message.into());
-        Ok(())
-    }
-
-    pub async fn replace_with_native_history(
-        &self,
-        id: &ChatId,
-        items: Vec<ResponseItem>,
-    ) -> Result<(), ChatsError> {
-        let mut g = self.inner.lock().await;
-        let chat = g
-            .get_mut(id)
-            .ok_or_else(|| ChatsError::NotFound(id.clone()))?;
-        chat.history = items.into_iter().map(HistoryEntry::from).collect();
         Ok(())
     }
 
@@ -924,41 +882,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recreate_replaces_existing_history() {
-        let c = Chats::with_default_model(Some("m".into()));
-        let id = ChatId::new("dup");
-        c.create(id.clone(), None, Some("old".into()), None, None, None)
-            .await
-            .expect("first");
-        c.push_user(&id, "stale".into()).await.expect("push");
-
-        c.recreate(
-            id.clone(),
-            ChatConfiguration {
-                model: Some("new-model".into()),
-                conversation_id: None,
-                system: Some("new".into()),
-                tool_overrides: None,
-                tool_allowlist: None,
-                reasoning_effort: None,
-                service_tier: Some(ServiceTier::Fast),
-            },
-        )
-        .await
-        .expect("recreate");
-        c.set_conversation_id(&id, "conversation-1".into())
-            .await
-            .expect("conversation identity");
-
-        let snap = c.snapshot(&id).await.expect("snapshot");
-        assert!(snap.history.is_empty());
-        assert_eq!(snap.model, "new-model");
-        assert_eq!(snap.service_tier, Some(ServiceTier::Fast));
-        assert_eq!(snap.conversation_id.as_deref(), Some("conversation-1"));
-        assert_eq!(snap.system.as_deref(), Some("new"));
-    }
-
-    #[tokio::test]
     async fn delete_removes_chat() {
         let c = Chats::with_default_model(Some("m".into()));
         let id = ChatId::new("x");
@@ -1080,7 +1003,7 @@ mod tests {
     #[tokio::test]
     async fn create_errors_when_no_model_and_no_default() {
         // Production startup ships with `with_default_model(None)`. A
-        // `chat.create` without an explicit `model` field MUST error
+        // request without an explicit `model` field MUST error
         // rather than fall back to a hardcoded string — the user picks
         // via `/model` and the picker drives `set_default_model`. The
         // previous code silently filled in `gpt-5-codex`, which the
@@ -1299,29 +1222,6 @@ mod tests {
                 .await,
             None
         );
-    }
-
-    #[tokio::test]
-    async fn replace_with_native_history_installs_compaction_items() {
-        let c = Chats::with_default_model(Some("m".into()));
-        let id = ChatId::new("a");
-        c.create(id.clone(), None, None, None, None, None)
-            .await
-            .expect("create");
-        c.push_user(&id, "old".into()).await.expect("push");
-
-        c.replace_with_native_history(
-            &id,
-            vec![ResponseItem::Compaction {
-                encrypted_content: "sealed".into(),
-            }],
-        )
-        .await
-        .expect("replace");
-
-        let h = c.snapshot(&id).await.expect("h").history;
-        assert_eq!(h.len(), 1);
-        assert!(matches!(h[0], HistoryEntry::Native { .. }));
     }
 
     #[tokio::test]

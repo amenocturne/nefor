@@ -96,7 +96,7 @@ async fn run_serve(args: ServeArgs, limits: StreamLimits) -> Result<(), ChatgptE
     let auth = Arc::new(AuthStore::load_from_disk(&auth_path).await?);
 
     // No baked-in default model — the user picks via `/model` (or the
-    // engine sends `model.set` on startup); `chat.create` envelopes
+    // engine sends `model.set` on startup); requests
     // typically include `model` explicitly.
     let chats = Arc::new(Chats::with_default_model(None));
     let catalog = Arc::new(ToolCatalog::new());

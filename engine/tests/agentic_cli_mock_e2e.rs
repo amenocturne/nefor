@@ -7369,7 +7369,7 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
     let provider = &live["provider_contexts"]["mock-plugin"][conversation];
     assert_eq!(provider["compaction"], *checkpoint);
     assert_eq!(provider["watermark"], manager["watermark"]);
-    assert_eq!(live["native_work"]["mock-plugin.chat.compact"], 1);
+    assert_eq!(live["native_work"]["mock-plugin.compaction.request"], 1);
     assert_eq!(live["native_work"]["mock-plugin.completion.request"], 2);
 
     let id = live["session_id"].as_str().unwrap();
