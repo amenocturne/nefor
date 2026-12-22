@@ -662,7 +662,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     engine_tbl.set("plugins", plugins_fn)?;
     let defer_fn = lua.create_function(|_, callback: Function| callback.call::<()>(()))?;
     engine_tbl.set("defer", defer_fn)?;
-    let check_log_entry = lua.create_function(|_, _: Value| Ok(()))?;
+    let check_log_entry = lua.create_function(|_, _: Value| Ok(true))?;
     engine_tbl.set("check_log_entry", check_log_entry)?;
     let publish = lua.create_function(|lua, rows: Table| {
         let count = rows.raw_len();

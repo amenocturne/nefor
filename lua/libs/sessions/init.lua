@@ -96,51 +96,50 @@ local function new(options, test_hooks)
     return sessions_dir .. "/" .. id .. ".jsonl"
   end
 
-  ---@param path string
-  local function ensure_dir(path)
-    -- Best-effort recursive mkdir via the Rust binding. Idempotent on
-    -- EEXIST; any permission error surfaces on the next io.open the
-    -- writer attempts (the return value here is intentionally ignored —
-    -- the next write is the source of truth on success).
-    nefor.fs.mkdir_p(path)
+  local function close_file(fh, failure)
+    local closed, err = fh:close()
+    if not closed then
+      local message = "Failed to close session file: " .. tostring(err or "already closed")
+      return nil, failure and (failure .. "; " .. message) or message
+    end
+    if failure then return nil, failure end
+    return true
   end
 
-  ---@param path string
-  ---@param session_id string
-  ---@return file*|nil, string|nil
   local function open_session_file(path, session_id)
-    local probe = io.open(path, "r")
+    local dir = nefor.fs.mkdir_p(sessions_dir)
+    if not dir.ok then return nil, dir.error end
+    local probe, probe_error, errno = io.open(path, "r")
+    if not probe and errno ~= 2 then return nil, probe_error end -- ENOENT on first submit
     local has_content = false
     if probe then
-      has_content = (probe:read("*l") or "") ~= ""
-      probe:close()
+      local line, read_error = probe:read("*l")
+      local closed, err = close_file(probe, read_error)
+      if not closed then return nil, err end
+      has_content = (line or "") ~= ""
     end
-
     local fh, err = nefor.fs.open_append(path)
-    if not fh then return nil, tostring(err) end
-
+    if not fh then return nil, err end
     if not has_content then
-      local header_line = json.encode({
+      local encoded, header_line = pcall(json.encode, {
         _session   = true,
         session_id = session_id,
         started_at = nefor.engine.now(),
       })
-      local written, write_error = fh:write(header_line .. "\n")
-      local flushed, flush_error = fh:flush()
-      if not written or not flushed then
-        fh:close()
-        return nil, tostring(write_error or flush_error)
-      end
+      if not encoded then return close_file(fh, tostring(header_line)) end
+      local ok, failure = fh:write(header_line .. "\n")
+      if ok then ok, failure = fh:flush() end
+      if not ok then return close_file(fh, failure) end
     end
-
-    return fh, nil, has_content
+    return fh
   end
 
-  local function close_session_file()
-    if state.current_session_file then
-      pcall(state.current_session_file.close, state.current_session_file)
-      state.current_session_file = nil
-    end
+  local function close_session_file(failure)
+    local fh = state.current_session_file
+    state.current_session_file = nil
+    if fh then return close_file(fh, failure) end
+    if failure then return nil, failure end
+    return true
   end
 
   -- The live prefix for the generation's first opening, once.
@@ -151,32 +150,24 @@ local function new(options, test_hooks)
   end
 
   local function close_and_prune_if_empty()
-    close_session_file()
-    if state.should_prune_session and state.current_session_path then
-      pcall(os.remove, state.current_session_path)
-      local id = state.current_session_id
-      if id and sessions_dir then
-        pcall(nefor.fs.remove_dir_all, sessions_dir .. "/" .. id)
-      end
-    end
-    state.should_prune_session = true
+    local closed, err = close_session_file()
+    if not closed then return nil, err end
     state.pending = {}
-    persistence_error = nil
-  end
-
-  local function session_file_exists(path)
-    local fh = io.open(path, "r")
-    if fh then
-      fh:close()
-      return true
+    if not state.current_session_path then return true end
+    -- An opening without a submit normally has no journal or output directory.
+    local removed, remove_error, errno = os.remove(state.current_session_path)
+    if not removed and errno ~= 2 then return nil, remove_error end
+    local dir = sessions_dir .. "/" .. state.current_session_id
+    if nefor.fs.exists(dir) then
+      local result = nefor.fs.remove_dir_all(dir)
+      if not result.ok then return nil, result.error end
     end
-    return false
+    return true
   end
 
   local function ensure_current_session_file()
     if state.current_session_file then return state.current_session_file end
     if not state.current_session_path then return nil end
-    if sessions_dir then ensure_dir(sessions_dir) end
     local fh, err =
         open_session_file(state.current_session_path, state.current_session_id)
     if not fh then
@@ -218,7 +209,7 @@ local function new(options, test_hooks)
       target  = entry.target,
       payload = entry.payload,
     })
-    if not ok then return nil, line end
+    if not ok then return nil, tostring(line) end
     return fh:write(line .. "\n")
   end
 
@@ -278,17 +269,12 @@ local function new(options, test_hooks)
       return nil, string.format("invalid session id %q", tostring(session_id))
     end
     local path = session_path_for(session_id)
-    if action == "resume" then
-      if not session_file_exists(path) then
-        return nil, string.format("session '%s' does not exist", session_id)
-      end
-    elseif action == "create" then
+    if action == "create" then
       if nefor.fs.exists(path) or nefor.fs.exists(sessions_dir .. "/" .. session_id) then
         return nil, string.format("session '%s' already exists", session_id)
       end
-      ensure_dir(sessions_dir)
-    else
-      return nil, "unknown session operation"
+      -- Startup may be transient; only the first submit requires a writable journal.
+      nefor.fs.mkdir_p(sessions_dir)
     end
     return { ok = true, path = path }
   end
@@ -313,62 +299,64 @@ local function new(options, test_hooks)
     return false
   end
 
-  local function decode_jsonl_row(line, index)
-    if line:sub(-1) ~= "\n" then error("unterminated session JSONL line " .. index, 0) end
-    local decoded, row = pcall(json.decode, line)
-    if not decoded then error("invalid JSON at session line " .. index, 0) end
-    return row
-  end
-
-  local function read_import(reader, total, target_session_id, validate_import, verify_append)
-    local ok, snapshot = pcall(function()
-      -- The append-only writer assumes a complete, newline-terminated prefix.
-      local journal = verify_append and {}
-      local function read_row(index)
-        local line = reader:read("*L")
-        if not line then error("cannot read session JSONL line " .. index, 0) end
-        if journal then journal[index] = line end
-        return decode_jsonl_row(line, index)
+  local function read_import(reader, target_session_id, verify_append)
+    local total, err = file_size(reader)
+    if not total then return nil, "Failed to acquire session reader: " .. err end
+    local journal = verify_append and {}
+    local rows, offset, index = {}, 0, 0
+    local json_null = json.decode("null")
+    repeat
+      index = index + 1
+      local line, read_error = reader:read("*L")
+      if not line then
+        return nil, "cannot read session JSONL line " .. index .. (read_error and ": " .. read_error or "")
       end
-      local header = read_row(1)
-      if type(header) ~= "table" or header._session ~= true or header.session_id ~= target_session_id then
-        error("invalid session header", 0)
-      end
-      local rows, offset = {}, assert(reader:seek())
-      local json_null = json.decode("null")
-      while offset < total do
-        local index = #rows + 1
-        local row = read_row(index + 1)
-        local valid, err = pcall(nefor.engine.check_log_entry, row)
-        if not valid then error(("invalid session row at line %d: %s"):format(index + 1, err), 0) end
+      if line:sub(-1) ~= "\n" then return nil, "unterminated session JSONL line " .. index end
+      if journal then journal[index] = line end
+      offset = offset + #line
+      local decoded, row = pcall(json.decode, line)
+      if not decoded then return nil, "invalid JSON at session line " .. index end
+      if index == 1 then
+        if type(row) ~= "table" or row._session ~= true or row.session_id ~= target_session_id then
+          return nil, "invalid session header at line 1"
+        end
+      else
+        local valid, failure = nefor.engine.check_log_entry(row)
+        if not valid then return nil, ("invalid session row at line %d: %s"):format(index, failure.message) end
         local target = row.target
         if target == json_null then target = nil end
-        rows[index] = { ts = row.ts, origin = row.origin, target = target, payload = row.payload }
-        offset = assert(reader:seek())
+        rows[index - 1] = { ts = row.ts, origin = row.origin, target = target, payload = row.payload }
       end
-      assert(offset == total, "session file changed during import")
-      validate_import(rows)
-      return { rows = rows, journal = journal }
-    end)
-    if not ok then return nil, "Session import failed: " .. tostring(snapshot) end
+    until offset >= total
+    if offset ~= total then return nil, "session file changed during import" end
+    return { rows = rows, journal = journal, json_null = json_null }
+  end
+
+  local function import_failure(err)
+    return "Session import failed: " .. (type(err) == "table" and err.message or err)
+  end
+
+  local function load_import(target_session_id, validate_import, verify_append)
+    local acquired, err = acquire_session("resume", target_session_id)
+    if not acquired then return nil, err end
+    local reader, read_error, errno = io.open(acquired.path, "r")
+    if not reader then
+      if errno == 2 then return nil, string.format("session '%s' does not exist", target_session_id) end
+      return nil, "Failed to acquire session reader: " .. read_error
+    end
+    local snapshot, failure = read_import(reader, target_session_id, verify_append)
+    local closed, close_error = close_file(reader, failure)
+    if not closed then return nil, import_failure(close_error) end
+    local _, validation_error = validate_import(snapshot.rows)
+    if validation_error then return nil, import_failure(validation_error) end
+    snapshot.path = acquired.path
     return snapshot
   end
 
   -- Check a selection without changing the open writer or publishing anything.
-  -- The replacement engine imports it afresh before publishing live events.
   local function check_import(target_session_id, validate_import)
-    local acquired, err = acquire_session("resume", target_session_id)
-    if not acquired then return err end
-    local reader, read_error = io.open(acquired.path, "r")
-    if not reader then return "Failed to acquire session reader: " .. tostring(read_error) end
-    local total, size_error = file_size(reader)
-    if not total then
-      reader:close()
-      return "Failed to acquire session reader: " .. tostring(size_error)
-    end
-    local _, import_error = read_import(reader, total, target_session_id, validate_import)
-    reader:close()
-    return import_error
+    local _, err = load_import(target_session_id, validate_import)
+    return err
   end
 
   ---@param target_session_id string
@@ -384,63 +372,46 @@ local function new(options, test_hooks)
       if defer_activation then defer_activation(publish) else publish() end
     end
 
-    local acquired, error_message = acquire_session("resume", target_session_id)
-    if not acquired then
-      reject(error_message)
-      return nil
-    end
-
-    -- Hold the actual reader (not just an existence probe) before activation.
-    local reader, read_error = io.open(acquired.path, "r")
-    local total
-    if reader then total, read_error = file_size(reader) end
-    if not reader or total == nil then
-      if reader then reader:close() end
-      reject("Failed to acquire session reader: " .. tostring(read_error))
-      return nil
-    end
+    local snapshot, import_error = load_import(target_session_id, validate_import, true)
+    if not snapshot then return reject(import_error) end
     resume_id = resume_id or uuid_v4()
-    local import_start, import_done
-    local snapshot, import_error = read_import(reader, total, target_session_id, function(rows)
-      validate_import(rows)
-      local opening = control_envelope(session_protocol.session_start {
-        session_id = target_session_id, from_resume = true, request_id = request_id, resume_id = resume_id,
-        from_import = true,
-      })
-      local done = control_envelope(session_protocol.resume_ended {
-        session_id = target_session_id, request_id = request_id, replayed = #rows, resume_id = resume_id,
-      })
-      import_start = json.encode(opening)
-      import_done = json.encode(done)
-      if prepare_import then prepare_import(rows, opening, done, json.decode("null")) end
-    end, true)
-    reader:close()
-    if not snapshot then
-      reject(import_error)
-      return nil
+    local opening = control_envelope(session_protocol.session_start {
+      session_id = target_session_id, from_resume = true, request_id = request_id, resume_id = resume_id,
+      from_import = true,
+    })
+    local done = control_envelope(session_protocol.resume_ended {
+      session_id = target_session_id, request_id = request_id, replayed = #snapshot.rows, resume_id = resume_id,
+    })
+    local encoded, import_start = pcall(json.encode, opening)
+    if not encoded then return reject(import_failure(tostring(import_start))) end
+    local done_encoded, import_done = pcall(json.encode, done)
+    if not done_encoded then return reject(import_failure(tostring(import_done))) end
+    if prepare_import then
+      local _, failure = prepare_import(snapshot.rows, opening, done, snapshot.json_null)
+      if failure then return reject(import_failure(failure)) end
     end
-    local fh, err = nefor.fs.open_verified_append(acquired.path, snapshot.journal)
+    local path = snapshot.path
+    local fh, err = nefor.fs.open_verified_append(path, snapshot.journal)
     snapshot.journal = nil
     if not fh then
       if nefor.log then nefor.log.error("sessions.resume: failed to open session file", {
-        path = acquired.path, error = err,
+        path = path, error = err,
       }) end
       reject(tostring(err))
       return nil
     end
     local saved_count, before_saved = #snapshot.rows, 0
     if saved_count > 0 then
-      local ok, position = pcall(nefor.engine.publish, snapshot.rows)
-      if not ok then
-        fh:close()
-        reject("Session import failed: " .. tostring(position))
-        return nil
+      local position, failure = nefor.engine.publish(snapshot.rows)
+      if not position then
+        local _, message = close_file(fh, import_failure(failure))
+        return reject(message)
       end
       before_saved = position - saved_count
     end
     local function activate()
       state.current_session_id = target_session_id
-      state.current_session_path = acquired.path
+      state.current_session_path = path
       state.current_session_file = fh
       state.should_prune_session = false
       -- Live rows that preceded activation belong to this opening, in log
@@ -456,7 +427,11 @@ local function new(options, test_hooks)
     if defer_activation then
       -- Keep the writer and opening facts inactive until the composition
       -- has installed its readers and settled its startup prerequisites.
-      defer_activation(activate, function() fh:close() end)
+      defer_activation(activate, function()
+        local closed, failure = close_file(fh)
+        if not closed then transition_failed("resume", request_id, target_session_id, failure, resume_id, true) end
+        return closed, failure
+      end)
     else
       activate()
     end
@@ -465,11 +440,8 @@ local function new(options, test_hooks)
 
   local function do_shutdown()
     state.shutting_down = true
-    if persistence_error then return nil, persistence_error.message end
-    if state.should_prune_session then
-      close_and_prune_if_empty()
-      return true
-    end
+    if persistence_error then return close_session_file(persistence_error.message) end
+    if state.should_prune_session then return close_and_prune_if_empty() end
     local fh, path = state.current_session_file, state.current_session_path
     if not fh then return nil, "Missing session journal" end
     local ending = control_envelope(session_protocol.session_end { session_id = state.current_session_id })
@@ -477,9 +449,10 @@ local function new(options, test_hooks)
     if ok then
       ok, err = append_row(fh, { ts = ending.ts, origin = "step", payload = json.encode(ending) })
     end
-    if ok then ok, err = fh:sync(path) end
-    close_session_file()
-    return ok, err
+    if not ok then return close_session_file(err) end
+    local synced, sync_error = fh:sync(path)
+    if not synced then return close_session_file(sync_error) end
+    return close_session_file()
   end
 
   ---@param target_session_id string|nil
@@ -624,7 +597,8 @@ local function new(options, test_hooks)
       end,
       do_shutdown        = do_shutdown,
       reset_state        = function()
-        close_session_file()
+        local closed, err = close_session_file()
+        if not closed then return nil, err end
         persistence_error = nil
         state.pending = {}
         state.current_session_id    = nil

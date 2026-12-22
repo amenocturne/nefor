@@ -9,7 +9,9 @@ end
 local function decode(line) return assert(payloads[tonumber(line) or line], line) end
 
 local log, batches, predicate = {}, 0, nil
+local refuse_batch
 local function publish(rows)
+  if refuse_batch then return nil, refuse_batch end
   batches = batches + 1
   for _, row in ipairs(rows) do
     for key in pairs(row) do
@@ -31,10 +33,16 @@ nefor = {
   engine = {
     now = function() return 'boot' end,
     check_log_entry = function(row)
-      assert(type(row.ts) == 'string' and type(row.origin) == 'string' and type(row.payload) == 'string')
+      if type(row.ts) ~= 'string' or type(row.origin) ~= 'string' or type(row.payload) ~= 'string' then
+        return nil, { code = 'invalid_log_entry', message = 'missing row field' }
+      end
+      return true
     end,
     publish = publish,
-    send = function(payload) publish {{ ts = 'boot', origin = 'step', payload = payload }} end,
+    send = function(payload)
+      batches = batches + 1
+      log[#log + 1] = { ts = 'boot', origin = 'step', payload = payload }
+    end,
   },
   fs = {
     open_verified_append = function(path, expected_lines)
@@ -98,6 +106,36 @@ assert(not invalid.init_import('invalid', 'request', 'resume', function() error(
   nil, function(failure) reject = failure end))
 assert(batches == 0 and not invalid.current_id())
 reject()
-assert(decode(log[1].payload).body.kind == protocol.transition_failed.kind)
-assert(not read(1, 0).historical)
-print('sessions: one saved batch, independent attachment, delayed activation and invalid-row rejection passed')
+local rejected = decode(log[1].payload).body
+assert(rejected.kind == protocol.transition_failed.kind and rejected.message:find('missing row field', 1, true))
+assert(#log == 1 and not invalid.current_id() and not read(1, 0).historical)
+
+journal('retry', { first })
+local retry = assert(Sessions.new { root = scratch })
+refuse_batch = { code = 'publish_failed', message = 'batch refused' }
+assert(not retry.init_import('retry', 'open', 'attempt', function() end))
+assert(#log == 2 and not retry.current_id())
+local failed = decode(log[2].payload).body
+assert(failed.kind == protocol.transition_failed.kind and failed.message:find('batch refused', 1, true))
+assert(failed.session_id == 'retry' and failed.request_id == 'open' and failed.resume_id == 'attempt')
+
+refuse_batch = nil
+local reopened, count, before = retry.init_import('retry', 'again', 'next', function() end)
+assert(reopened == 'retry' and count == 1 and before == 2 and log[before + 1].payload == first.payload)
+
+log, batches = {}, 0
+local refused = assert(Sessions.new { root = scratch })
+journal('savedCheck', { first, second })
+local function reject_history(rows)
+  assert(#rows == 2)
+  return nil, 'invalid conversation at line 3'
+end
+assert(refused.check_import('savedCheck', reject_history):find('invalid conversation at line 3', 1, true))
+assert(not refused.init_import('savedCheck', 'select', 'opening', reject_history, error))
+assert(#log == 1 and decode(log[1].payload).body.message:find('invalid conversation at line 3', 1, true))
+assert(not refused.init_import('retry', 'select', 'opening', function() return true end, function()
+  return nil, 'cannot prepare screen'
+end))
+assert(#log == 2 and decode(log[2].payload).body.message:find('cannot prepare screen', 1, true))
+assert(not refused.current_id())
+print('sessions: saved positions, independent attachment, delayed activation and import failures passed')

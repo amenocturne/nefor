@@ -52,7 +52,8 @@ end
 if phase == 'cold' then
   local publish = nefor.engine.publish
   nefor.engine.publish = function(rows)
-    local last = publish(rows)
+    local last, err = publish(rows)
+    if not last then return nil, err end
     -- This same-session, same-producer start is outside the saved prefix.
     wrong_control(session_protocol.session_start)
     wrong_control(session_protocol.resume_ended)

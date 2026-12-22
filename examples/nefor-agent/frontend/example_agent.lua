@@ -348,8 +348,9 @@ function M.new(options)
   local function prepare_import(rows, opening_envelope, done_envelope, json_null)
     assert(replay.same_opening(expected, opening_envelope.body), "unexpected private startup identity")
     local events, err = cold_open.prepare(rows, opening_envelope, done_envelope, json_null)
-    if not events then error(err, 0) end
+    if not events then return nil, err end
     prepared = { count = #rows, events = events }
+    return true
   end
   return {
     prepare_import = prepare_import,
