@@ -1896,6 +1896,7 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
                 "dynamic-each",
                 "dynamic-index",
                 "dynamic-output",
+                "dynamic-publish",
                 "host-port",
                 "source",
                 "workflow-results",
