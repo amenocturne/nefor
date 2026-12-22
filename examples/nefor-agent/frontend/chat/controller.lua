@@ -36,7 +36,6 @@ local popups       = require("frontend.chat.popups")
 local usage_view   = require("frontend.chat.usage_view")
 local context_usage = require("nefor.context_usage")
 local Entry        = require("frontend.chat.entry")
-local tool_display = require("nefor.tool_display")
 local workflow_controls = require("frontend.chat.workflow_controls")
 local exit_controls = require("frontend.chat.exit_controls")
 local queued_input = require("frontend.chat.queued_input")
@@ -49,6 +48,7 @@ local shallow_merge = common.shallow_merge
 local NIL_SENTINEL  = common.NIL_SENTINEL -- clears a field in a merge
 local publish       = common.publish
 local format_args   = chat_format.format_args
+
 local M = {}
 
 -- === State ===
@@ -58,12 +58,13 @@ local M = {}
 -- something happened are cleared.
 local function fresh_session()
   return {
-    runs = {},
-    providers = {},
-    usage = {},
+    runs = {},       -- workflows by run id (run_panel.lua)
+    providers = {},  -- by name (model_selection.lua)
+    usage = {},      -- what accounts have used, by usage id
     conversation_id = NIL_SENTINEL,
     conversation_projection = conversation_projection.new(),
-    instruction_notice_ids = {},
+    instruction_notice_ids = {}, -- the instruction files already shown
+    -- Whose choice the model is (model_selection.lua).
     completed_resume_id = NIL_SENTINEL,
     model_from_history = NIL_SENTINEL,
     model_selected_by_user = NIL_SENTINEL,
@@ -273,15 +274,10 @@ local function handle_request_completed(msg, state)
 end
 
 local function handle_popup(msg, state)
-  local v = msg.level or "info"
-  return shallow_merge(state, {
-    popup = {
-      variant = v,
-      title   = msg.title or v,
-      body    = msg.message or msg.text or "",
-      source  = msg.source,
-    },
-  }), {}
+  local level = msg.level or "info"
+  return shallow_merge(state, { popup = {
+    variant = level, title = msg.title or level, body = msg.message or msg.text or "", source = msg.source,
+  } }), {}
 end
 
 local function handle_toast(msg, state)
@@ -292,17 +288,7 @@ local function handle_toast(msg, state)
 end
 
 local function handle_graph_result_append(msg, state)
-  return transcript.append_graph_result(state,
-    Entry.graph_result(
-      msg.run_id or "",
-      msg.status or "success",
-      msg.nodes or {},
-      msg.error,
-      msg.duration_ms,
-      msg.run_name,
-      msg.invocation_label,
-      msg.invocation_kind)
-  ), {}
+  return transcript.append_graph_result(state, Entry.graph_result(msg)), {}
 end
 
 -- === Providers, models and tools ===
@@ -376,14 +362,7 @@ end
 -- How each tool's calls are shown. The tool says so itself.
 local function handle_tool_register(msg, state)
   local displays = {}
-  for _, spec in ipairs(msg.tools or {}) do
-    if type(spec.name) ~= "string" or spec.name == "" then
-      error("tool.register: tool name must be a non-empty string")
-    end
-    local ok, err = tool_display.validate(spec.display)
-    if not ok then error("tool.register " .. spec.name .. ": " .. tostring(err)) end
-    displays[spec.name] = spec.display
-  end
+  for _, tool in ipairs(msg.tools) do displays[tool.name] = tool.display end
   return shallow_merge(state, { tool_displays = displays }), {}
 end
 
@@ -618,7 +597,7 @@ end
 function on_conversation.message(state, action)
   if action.text == "" then return state end
   local reconciled, matched = queued_input.reconcile_echo(
-    state, action.submission_ids, action.message_id, action.turn_id, action.text)
+    state, action.submission_ids, action.message_id, action.turn_id)
   if matched then return reconciled end
   return transcript.push_entry(state,
     Entry.bind_canonical(Entry.user(action.text), action.message_id, action.turn_id))

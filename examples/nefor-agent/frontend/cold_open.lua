@@ -60,7 +60,7 @@ local function saved_graph_result(row, message)
     run_id = b.run_id, status = b.status, nodes = nodes,
     duration_ms = type(b.duration_ms) == "number" and b.duration_ms or nil,
   }
-  for _, key in ipairs { "run_name", "invocation_label", "invocation_kind", "error" } do
+  for _, key in ipairs { "run_name", "invocation_label", "error" } do
     if type(b[key]) == "string" then body[key] = b[key] end
   end
   return body

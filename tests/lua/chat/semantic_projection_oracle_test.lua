@@ -252,7 +252,7 @@ eq(plain_count, 1, "the later plain text remains a distinct message")
 local decorated = { entries = {} }
 for _, entry in ipairs(live.entries) do decorated.entries[#decorated.entries + 1] = entry end
 for _, entry in ipairs({
-  Entry.graph_result("mag-run", "success", {}),
+  Entry.graph_result({ run_id = "mag-run", status = "success" }),
   Entry.compaction("complete", { request_id = "compact" }),
   { kind = "toast", text = "notice" }, { kind = "popup" }, { kind = "sidebar" },
 }) do table.insert(decorated.entries, 2, entry) end

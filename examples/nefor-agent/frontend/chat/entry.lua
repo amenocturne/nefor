@@ -69,17 +69,16 @@ function M.tool_call(id, name, arguments, display, turn_id, raw_number)
   }
 end
 
-function M.graph_result(run_id, status, nodes, err, duration_ms, run_name,
-    invocation_label, invocation_kind)
+function M.graph_result(result)
   return {
     role = "graph", kind = "graph_result",
-    run_id = run_id, status = status, nodes = nodes,
-    error = err, duration_ms = duration_ms,
-    run_name = run_name, invocation_label = invocation_label,
-    invocation_kind = invocation_kind,
+    run_id = result.run_id, run_name = result.run_name, status = result.status,
+    nodes = result.nodes or {}, error = result.error, duration_ms = result.duration_ms,
+    invocation_label = result.invocation_label,
   }
 end
 
+-- An instruction file the lead read, AGENTS.md or another.
 function M.agents_md(path, dir, text, notice_id)
   return {
     kind = "agents_md", role = "system",

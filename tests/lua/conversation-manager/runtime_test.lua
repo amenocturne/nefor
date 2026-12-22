@@ -660,7 +660,7 @@ do
   local lead = require("libs.agentic-loop.conversation_projection")
   local domain_equal = manager.domain.equal
   local store = manager.new()
-  local chat_full = chat.reduce(nil, { kind = "conversation.active.changed", conversation_id = "replayed" })
+  local chat_full = chat.reduce(chat.new(), { kind = "conversation.active.changed", conversation_id = "replayed" })
   local chat_compact = chat_full
   local lead_full, lead_compact = lead.new(), lead.new()
   for _, reducer in ipairs({ lead_full, lead_compact }) do
