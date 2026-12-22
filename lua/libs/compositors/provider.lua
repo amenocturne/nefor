@@ -89,7 +89,7 @@ function M.spawn_spec(name, command, opts)
     return nil, require("core.settings").invalid("provider.spawn_spec: opts.tool_gate is required for provider-owned tools")
   end
   local kinds = translator.kinds
-  local pending_compactions = {}
+  local pending_compactions, settled_compactions = {}, {}
   local pending_requests = {}
   local usage_config = opts.usage
   local usage_values = {}
@@ -554,7 +554,6 @@ function M.spawn_spec(name, command, opts)
     end
   end
 
-  local settled_compactions = {}
   local function adapter_capability(provider, model, options)
     local capability, err = translator.compaction_capability(provider, model, options)
     if err then return nil, err end
@@ -564,9 +563,13 @@ function M.spawn_spec(name, command, opts)
     end
     return capability
   end
+  local function settle_compaction(id)
+    pending_compactions[id] = nil
+    settled_compactions[id] = true
+  end
+
   local function publish_compaction_failed(request, failure)
-    pending_compactions[request.request_id] = nil
-    settled_compactions[request.request_id] = true
+    settle_compaction(request.request_id)
     local normalized = error_value.normalize(failure, "provider_compaction_failed", "context compaction failed")
     if type(failure) == "table" then normalized.outcome = failure.outcome end
     emit_synthetic(name, conversation_protocol.context_compact_failed {
@@ -579,13 +582,8 @@ function M.spawn_spec(name, command, opts)
 
   local function cancel_compaction(request, failure)
     local id = request.request_id
-    if failure then
-      publish_compaction_failed(request, failure)
-    else
-      -- The conversation manager has already settled this operation.
-      pending_compactions[id] = nil
-      settled_compactions[id] = true
-    end
+    if failure then publish_compaction_failed(request, failure)
+    else settle_compaction(id) end
     local native = translator.cancel_compaction(id)
     local ok, err = translator.deliver(native)
     if not ok then log_refusal(native.kind, err, id) end
@@ -651,8 +649,7 @@ function M.spawn_spec(name, command, opts)
     if not compatible then
       return publish_compaction_failed(request, { code = "compaction_checkpoint_invalid", message = "Adapter checkpoint is incompatible" })
     end
-    pending_compactions[body.request_id] = nil
-    settled_compactions[request.request_id] = true
+    settle_compaction(body.request_id)
     outcome.epoch_id = request.epoch_id
     outcome.history_id = clone_table(request.history_id)
     outcome.provider, outcome.model = request.provider, request.model
