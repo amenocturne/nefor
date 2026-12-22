@@ -284,7 +284,7 @@ do
   eq(waiting[#waiting].content, "  (loading…)")
 
   -- Its list fails, say offline: the picker says why and keeps what it knew.
-  picking.popup.query, picking.runs = "", {}
+  picking.popup.query, picking.runs, picking.entries = "", {}, {}
   local offline = handlers["chat.models.list_failed"]({ provider = "openrouter", message = "request failed:\n  offline" }, picking)
   local shown, kept = require("frontend.chat.popups").model_picker_lines(offline)
   local first

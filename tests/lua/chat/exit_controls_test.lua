@@ -13,17 +13,16 @@ local function state(extra)
   return out
 end
 
-local armed, decisions = controls.press(state(), 100)
-eq(#decisions, 1)
-eq(decisions[1].kind, "schedule_exit_timeout")
-eq(decisions[1].delay_ms, controls.DOUBLE_PRESS_DELAY_MS)
+local armed, decision = controls.press(state(), 100)
+eq(decision.kind, "schedule_exit_timeout")
+eq(decision.delay_ms, controls.DOUBLE_PRESS_DELAY_MS)
 eq(armed.exit_token, 1)
 eq(armed.last_ctrl_c_ms, 100)
 eq(armed.toasts[1].text, "Press Ctrl+C twice to exit")
 eq(armed.toasts[1].ttl_ms, controls.WARNING_TTL_MS)
 
-local exited, exit_decisions = controls.press(armed, 650)
-eq(exit_decisions[1].kind, "exit")
+local exited, exit_decision = controls.press(armed, 650)
+eq(exit_decision.kind, "exit")
 eq(exited.exit_token, nil)
 eq(#exited.toasts, 0)
 
@@ -47,12 +46,12 @@ eq(reset_after_timeout.last_ctrl_c_ms, nil)
 eq(#reset_after_timeout.toasts, 0,
   "an intervening action dismisses the warning after the latch expires")
 
-local rearmed, rearm_decisions = controls.press(reset, 200)
-eq(rearm_decisions[1].kind, "schedule_exit_timeout")
+local rearmed, rearm_decision = controls.press(reset, 200)
+eq(rearm_decision.kind, "schedule_exit_timeout")
 eq(rearmed.exit_token, 2, "an intervening action makes the next Ctrl+C a fresh first press")
 
-local late, late_decisions = controls.press(armed, 701)
-eq(late_decisions[1].kind, "schedule_exit_timeout")
+local late, late_decision = controls.press(armed, 701)
+eq(late_decision.kind, "schedule_exit_timeout")
 eq(late.exit_token, 2, "a press after the deadline starts a fresh sequence")
 
 print("exit_controls_test: all assertions passed")

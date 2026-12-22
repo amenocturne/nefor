@@ -871,19 +871,12 @@ local function quit(state)
 end
 
 local function handle_ctrl_c(_msg, state)
-  local next_state, decisions = exit_controls.press(state, tui.now_ms())
-  local effects = {}
-  for _, decision in ipairs(decisions) do
-    if decision.kind == "schedule_exit_timeout" then
-      effects[#effects + 1] = {
-        kind = "dispatch_after", delay_ms = decision.delay_ms,
-        body = chat_protocol.exit_timeout { token = decision.token },
-      }
-    elseif decision.kind == "exit" then
-      return quit(next_state)
-    end
-  end
-  return next_state, effects
+  local next_state, decision = exit_controls.press(state, tui.now_ms())
+  if decision.kind == "exit" then return quit(next_state) end
+  return next_state, { {
+    kind = "dispatch_after", delay_ms = decision.delay_ms,
+    body = chat_protocol.exit_timeout { token = decision.token },
+  } }
 end
 
 local function handle_exit_timeout(msg, state)
