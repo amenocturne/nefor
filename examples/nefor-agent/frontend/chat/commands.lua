@@ -8,7 +8,6 @@ local session_protocol = require("nefor.session_protocol")
 local common = require("frontend.chat.common")
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL = common.NIL_SENTINEL
-local sessions = require("frontend.chat.sessions")
 local at_path = require("frontend.chat.at_path")
 local history = require("frontend.chat.history")
 local transcript = require("frontend.chat.transcript")
@@ -22,7 +21,7 @@ local controller = require("frontend.chat.controller")
 local begin_session_transition = controller.lifecycle_context.begin_session_transition
 local request_session_resume = controller.lifecycle_context.request_session_resume
 
-local function submit(slash, usage_config, msg, state)
+local function submit(slash, usage_config, saved_sessions, msg, state)
   local text = msg.value or ""
   -- Slash autocomplete open + Enter → run the highlighted match,
   -- regardless of what fragment the user actually typed. Browser-style
@@ -255,14 +254,8 @@ local function submit(slash, usage_config, msg, state)
       local id = args:match("^([%w%-]+)") or args
       return request_session_resume(state, id)
     end
-    local rows = sessions.list_recent()
     return shallow_merge(state, {
-      input_value = "", completion = NIL_SENTINEL,
-      popup = {
-        variant  = "session_picker",
-        sessions = rows,
-        cursor   = 1,
-      },
+      input_value = "", completion = NIL_SENTINEL, popup = saved_sessions.picker(),
     }), {}
   end
   if cmd ~= nil then
@@ -319,6 +312,6 @@ local function submit(slash, usage_config, msg, state)
   return cleared, effects
 end
 
-return { build = function(slash, usage_config)
-  return function(msg, state) return submit(slash, usage_config, msg, state) end
+return { build = function(slash, usage_config, saved_sessions)
+  return function(msg, state) return submit(slash, usage_config, saved_sessions, msg, state) end
 end }

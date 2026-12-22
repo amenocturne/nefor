@@ -101,7 +101,9 @@ local approval_settings = {
 local defaults = require("config.defaults")
 local cfg, config_err = require("runtime.preferences").resolve(defaults)
 if config_err then return stop_startup(config_err) end
-local _, session_err = launch_arguments.resolve_session(startup, require("frontend.chat.sessions").list_recent)
+-- --last and both session pickers look in the folder the journal writes.
+local saved_sessions = require("frontend.chat.sessions").new(settings.sessions_root)
+local _, session_err = launch_arguments.resolve_session(startup, saved_sessions)
 if session_err then return stop_startup(session_err) end
 cfg.initial_popup = startup.popup
 cfg.default_provider = startup.provider or cfg.default_provider
@@ -538,7 +540,8 @@ local opening_err
 opening, opening_err = frontend_startup.prepare {
   startup = startup, channel = private_channel,
   replacement_request_id = replacement_request_id, resume_id = resume_id,
-  preferences = cfg, sessions = sessions, loop = agentic_loop, shutdown = shutdown,
+  preferences = cfg, sessions = sessions, saved_sessions = saved_sessions,
+  loop = agentic_loop, shutdown = shutdown,
   instructions = instructions, timeout_ms = settings.startup_timeout_ms,
   stop_startup = stop_startup, apply_mode = startup_args.apply_mode,
   required_plugins = { mag.name, TOOL_GATE, git_worktree_tools.name, FILE_SOURCE },

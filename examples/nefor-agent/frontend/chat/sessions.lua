@@ -1,14 +1,9 @@
 -- Session-picker data layer. Lists saved sessions; selection is a
 -- private frontend request, not a message to the engine bus.
 local chat_protocol = require("nefor.chat_protocol")
-local common = require("frontend.chat.common")
 local utf8_prefix = require("nefor.utf8_prefix")
 
 local M = {}
-
-function M.session_dir()
-  return common.sessions_root()
-end
 
 -- Extract `text` from a session-log JSONL line carrying a
 -- chat.input.submit event. The wire shape is:
@@ -96,21 +91,17 @@ local function extract_started_at(header_line)
   return header_line:match('"started_at"%s*:%s*"([^"]+)"')
 end
 
--- List up to `limit` newest sessions on disk. Each row:
+-- List up to `limit` newest sessions saved in `root`. Each row:
 --   { id, path, started_at, preview }
 -- Preview is best-effort: scan the JSONL for the first
--- `chat.input.submit` event and pull `text`. Sessions with no submits
--- (e.g. crashed boots) get a "(no submits)" placeholder. started_at
--- comes from the header — falls back to "?" if the header is missing
--- or malformed.
-function M.list_recent(limit)
-  local dir = M.session_dir()
-  if dir == nil then return {} end
+-- `chat.input.submit` event and pull `text`. started_at comes from the
+-- header — falls back to "?" if the header is missing or malformed.
+local function list_recent(root, limit)
   local sessions = {}
-  for _, file in ipairs(nefor.fs.list_dir(dir) or {}) do
+  for _, file in ipairs(nefor.fs.list_dir(root) or {}) do
     local id = not file.is_dir and file.name:match("^([%w%-]+)%.jsonl$")
     if id then
-      sessions[#sessions + 1] = { id = id, path = dir .. "/" .. file.name, modified_at = file.modified_at or 0 }
+      sessions[#sessions + 1] = { id = id, path = root .. "/" .. file.name, modified_at = file.modified_at or 0 }
     end
   end
   table.sort(sessions, function(a, b)
@@ -146,6 +137,17 @@ function M.list_recent(limit)
     end
   end
   return enriched
+end
+
+-- The sessions saved in one folder. `picker` is the popup that both
+-- `nefor resume` and /resume open.
+function M.new(root)
+  return {
+    list_recent = function(limit) return list_recent(root, limit) end,
+    picker = function()
+      return { variant = "session_picker", root = root, sessions = list_recent(root), cursor = 1 }
+    end,
+  }
 end
 
 -- Shared preview-only clipping leaves durable prompts unchanged.

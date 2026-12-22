@@ -41,7 +41,7 @@ function M.prepare(opts)
     request_id = request_id, startup = opts.replacement_request_id == nil,
   } or nil
   local frontend = require("frontend.example_agent").new {
-    exec = exec, model = require("frontend.model").new(opts.preferences, opening),
+    exec = exec, model = require("frontend.model").new(opts.preferences, opening, opts.saved_sessions),
     open_link = require("runtime.open-link"),
     channel = opts.channel, sessions = sessions,
     provider_peers = opts.provider_peers, tool_gate = opts.tool_gate, inspector = opts.inspector,

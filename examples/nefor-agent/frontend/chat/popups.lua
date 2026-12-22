@@ -216,7 +216,7 @@ function M.session_picker(state)
       style   = STYLE.status_dim, wrap = "word",
     },
     tui.text {
-      content = "Sessions live at " .. (sessions.session_dir() or "<unknown>"),
+      content = "Sessions live at " .. p.root,
       style   = STYLE.status_dim, wrap = "word",
     },
   }}

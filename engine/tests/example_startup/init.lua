@@ -77,6 +77,29 @@ if fixture == "provider-retry" then
     nefor.engine.exit(0); error("fixture stopped the config", 0)
   end
 end
+if fixture == "own-sessions-root" then
+  package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
+  local frontend = {}
+  package.loaded["frontend.startup"] = frontend
+  local function listed(popup)
+    assert(popup.variant == "session_picker")
+    local ids = {}
+    for i, row in ipairs(popup.sessions) do ids[i] = row.id end
+    return "lists " .. table.concat(ids, ", ")
+  end
+  frontend.prepare = function(opts)
+    local startup = opts.startup
+    local chosen = startup.popup and "startup picker " .. listed(startup.popup)
+      or "resumes " .. tostring(startup.session_id)
+    local chat = require("frontend.model").new(opts.preferences, nil, opts.saved_sessions)
+    local started = require("nefor.session_protocol").session_start { session_id = "open", producer_id = "journal" }
+    started._event_source = "sessions"
+    local state = chat.update(chat.initial_state, started)
+    state = chat.update(state, { kind = "input.submit", value = "/resume", target_key = "input" }, true)
+    print("fixture: " .. chosen .. "; /resume " .. listed(state.popup))
+    nefor.engine.exit(0); error("fixture stopped the config", 0)
+  end
+end
 if fixture == "missing-cli-resume" then
   nefor.bus.on_event("sessions.transition_failed", function(entry)
     io.stderr:write("fixture rejection: " .. entry.payload .. "\n")

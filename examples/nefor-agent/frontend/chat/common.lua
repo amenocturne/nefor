@@ -9,17 +9,12 @@ M.shallow_merge   = util.shallow_merge
 M.NIL_SENTINEL    = util.NIL
 M.bordered_box    = util.bordered_box
 
--- Match the config’s `nefor.fs.data_root()` in the TUI VM:
+-- Where the input history is kept, in the same order as `nefor.fs.data_root()`:
 --   1. NEFOR_DATA_DIR — resolved by the wrapper.
 --   2. XDG_DATA_HOME/nefor — standard XDG.
 --   3. $HOME/.local/share/nefor — XDG default fallback.
 -- Returns nil only when NEFOR_DATA_DIR and XDG_DATA_HOME and HOME are
 -- all unset (no sane default available).
---
--- The chat surface runs inside the nefor-tui plugin's Lua VM where the
--- executor `nefor.fs.*` bindings aren't installed; this resolver is a
--- matching reimplementation rather than a delegation. Centralised here
--- so the session picker and the input-history file stay in sync.
 function M.data_root()
   local override = os.getenv("NEFOR_DATA_DIR")
   if override ~= nil and override ~= "" then return override end
@@ -28,14 +23,6 @@ function M.data_root()
   local home = os.getenv("HOME") or ""
   if home == "" then return nil end
   return home .. "/.local/share/nefor"
-end
-
-function M.sessions_root()
-  local override = os.getenv("NEFOR_SESSIONS_DIR")
-  if override ~= nil and override ~= "" then return override end
-  local root = M.data_root()
-  if root == nil then return nil end
-  return root .. "/sessions"
 end
 
 -- Drop nil holes from an array so reducer-built children lists stay

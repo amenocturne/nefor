@@ -34,7 +34,7 @@ local function translate(input)
   end
 end
 
-function M.new(cfg, opening)
+function M.new(cfg, opening, saved_sessions)
   local queued
   local function display(command) queued[#queued + 1] = { kind = "display", command = command } end
   local api = setmetatable({
@@ -47,7 +47,7 @@ function M.new(cfg, opening)
     end,
     copy_to_clipboard = function(text) display { kind = "copy", text = text } end,
   }, { __index = primitives })
-  local spec = with_bindings(api, chat.new, cfg, opening)
+  local spec = with_bindings(api, chat.new, cfg, opening, saved_sessions)
   return {
     initial_state = spec.initial_state,
     view = function(state) return primitives.encode(with_bindings(api, spec.view, state)) end,

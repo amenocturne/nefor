@@ -31,14 +31,14 @@ local presentation = {
 
 local M = {}
 
-function M.new(cfg, opening)
+function M.new(cfg, opening, saved_sessions)
   local usage = presentation.usage
   local statusline = require("frontend.chat.statusline").build(usage, true, presentation.welcome_banner_lines)
   local slash = require("frontend.chat.slash").bind(usage, presentation.path_completion)
   local controller = require("frontend.chat.controller")
   local reduce = controller.build {
     usage_policy = usage,
-    submit = require("frontend.chat.commands").build(slash, usage),
+    submit = require("frontend.chat.commands").build(slash, usage, saved_sessions),
   }
   reduce = require("frontend.chat.private_switch").wrap(reduce, slash)
   local view = require("frontend.chat.view").build { statusline = statusline, slash = slash }

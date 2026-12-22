@@ -97,6 +97,26 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
     }
     let data = scratch.path().join("data");
     std::fs::create_dir_all(data.join("sessions")).expect("session fixture directory");
+    if fixture == "own-sessions-root" {
+        let own = scratch.path().join("own-sessions");
+        std::fs::create_dir(&own).unwrap();
+        for (folder, id) in [(&own, "mine"), (&data.join("sessions"), "elsewhere")] {
+            std::fs::write(
+                folder.join(format!("{id}.jsonl")),
+                format!("{{\"started_at\":\"2026-07-10T12:30:00Z\"}}\n{{\"kind\":\"chat.input.submit\",\"text\":\"{id}\"}}\n"),
+            )
+            .unwrap();
+        }
+        // The edit a person makes to keep sessions in a folder of their own.
+        let init = example.join("stock-init.lua");
+        let source = std::fs::read_to_string(&init).unwrap();
+        let chosen = source
+            .lines()
+            .find(|line| line.starts_with("settings.sessions_root ="))
+            .expect("the example chooses its sessions root");
+        let edited = format!("settings.sessions_root = {:?}", own.display().to_string());
+        std::fs::write(&init, source.replacen(chosen, &edited, 1)).unwrap();
+    }
     let target = scratch.path().join("fixture-target");
     std::fs::create_dir_all(target.join("bin")).expect("classifier layout");
     std::fs::create_dir_all(target.join("debug")).expect("plugin layout");
@@ -120,14 +140,22 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
     let config = root.join("engine/tests/example_startup");
     // These probes stop before installing actors, so there is no frontend
     // to connect or session to flush. Never start the live provider commands.
-    let mut command = if matches!(fixture, "shared-model-default" | "provider-retry") {
+    let mut command = if matches!(
+        fixture,
+        "shared-model-default" | "provider-retry" | "own-sessions-root"
+    ) {
         let mut engine = tokio::process::Command::new(executor.with_file_name("nefor-engine"));
         engine
             .arg(executor)
             .arg("--private-executor-child-v1")
             .arg(&config)
             .arg(&data)
-            .args(["--", "--exec", "--mode", "auto"]);
+            .arg("--");
+        if args.is_empty() {
+            engine.args(["--exec", "--mode", "auto"]);
+        } else {
+            engine.args(args);
+        }
         engine
     } else {
         let mut wrapper = tokio::process::Command::new(executor.with_file_name("nefor"));
@@ -237,6 +265,23 @@ async fn example_openai_providers_share_one_encoded_retry_policy() {
         output.stdout,
         b"fixture: provider commands share one retry policy\n"
     );
+}
+
+#[tokio::test]
+async fn saved_sessions_are_found_in_the_folder_the_config_chose() {
+    for (selector, found) in [
+        ("--last", "resumes mine"),
+        ("--picker", "startup picker lists mine"),
+    ] {
+        let args = ["--channel", "/unused", selector, "--mode", "safe"];
+        let output = run_example("own-sessions-root", &args).await;
+        assert!(output.status.success(), "{selector}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("fixture: {found}; /resume lists mine\n"),
+            "{selector}"
+        );
+    }
 }
 
 #[tokio::test]

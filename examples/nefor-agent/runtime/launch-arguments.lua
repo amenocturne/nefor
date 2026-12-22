@@ -9,13 +9,13 @@ M.value_flags = {
   ["--mode"] = { requires = "one of: safe, auto, yolo", field = "mode" },
 }
 
-function M.resolve_session(startup, list_recent)
+function M.resolve_session(startup, saved_sessions)
   if startup.last then
-    local latest = list_recent(1)[1]
+    local latest = saved_sessions.list_recent(1)[1]
     if not latest then return nil, { code = "no_session", message = "No saved conversation to resume" } end
     startup.session_id = latest.id
   elseif startup.picker then
-    startup.popup = { variant = "session_picker", sessions = list_recent(), cursor = 1 }
+    startup.popup = saved_sessions.picker()
   end
   return true
 end
