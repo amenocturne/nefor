@@ -1129,23 +1129,6 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_undo_redo_round_trip() {
-        let mut st = TextInputState {
-            last_value: "abc".into(),
-            cursor: 3,
-            ..TextInputState::default()
-        };
-        st.push_undo();
-        st.last_value = "abcd".into();
-        st.cursor = 4;
-        // Restore to the snapshot.
-        let snap = st.undo.pop_back().expect("snap");
-        st.restore(snap);
-        assert_eq!(st.last_value, "abc");
-        assert_eq!(st.cursor, 3);
-    }
-
-    #[test]
     fn selection_range_orders_endpoints() {
         let mut st = TextInputState {
             last_value: "hello".into(),

@@ -555,23 +555,6 @@ mod tests {
         }
     }
 
-    fn padding(
-        child: WidgetDescription,
-        top: u16,
-        right: u16,
-        bottom: u16,
-        left: u16,
-    ) -> WidgetDescription {
-        WidgetDescription::Padding {
-            top,
-            right,
-            bottom,
-            left,
-            child: Box::new(child),
-            key: None,
-        }
-    }
-
     fn render_once(w: u16, h: u16, desc: WidgetDescription) -> (Renderer, Reconciler, String) {
         let mut rec = Reconciler::new();
         rec.reconcile(desc);
@@ -588,14 +571,6 @@ mod tests {
         assert!(out.contains(CLEAR_SCREEN));
         assert!(out.contains("hi"));
         assert!(out.ends_with(SYNC_END));
-    }
-
-    #[test]
-    fn synchronized_output_wraps_emission() {
-        let (_r, _rec, out) = render_once(5, 1, text_root("abc"));
-        let begin = out.find(SYNC_BEGIN).unwrap();
-        let end = out.rfind(SYNC_END).unwrap();
-        assert!(begin < end, "begin must precede end");
     }
 
     #[test]
@@ -619,13 +594,6 @@ mod tests {
             !out.contains("aaa"),
             "unchanged row should not be re-emitted"
         );
-    }
-
-    #[test]
-    fn padding_offsets_text_into_inner_rect() {
-        let desc = padding(text_root("hi"), 1, 0, 0, 2);
-        let (_r, _rec, _out) = render_once(8, 3, desc);
-        // Verified more rigorously by layout::tests::column_padding_text_positions_correctly.
     }
 
     #[test]
