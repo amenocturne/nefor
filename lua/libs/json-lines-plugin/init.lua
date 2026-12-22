@@ -20,6 +20,8 @@
 -- line is logged and skipped and the rest of the batch is still handled. When
 -- the failed line carries a string `id`, `on_failed(id, message)` lets the
 -- owner answer that call with an error, so its caller does not wait forever.
+-- A failure nobody was answered about is raised after the batch, so the
+-- executor shows it like any other raised callback.
 local M = {}
 
 function M.new(opts)
@@ -33,6 +35,7 @@ function M.new(opts)
   end
 
   local function receive(lines)
+    local unanswered
     for _, line in ipairs(lines) do
       if line:find("%S") then
         local ok, value = pcall(nefor.json.decode, line)
@@ -50,12 +53,16 @@ function M.new(opts)
               if not answered then
                 nefor.log.error("json-lines-plugin: answering a failed line failed",
                   { plugin = name, id = id, error = tostring(answer_err) })
+                unanswered = unanswered or answer_err
               end
+            else
+              unanswered = unanswered or err
             end
           end
         end
       end
     end
+    if unanswered then error(unanswered, 0) end
   end
 
   -- Success means queued, not read by the process.

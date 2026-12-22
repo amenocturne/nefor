@@ -6,7 +6,12 @@ local events = {
   live = { kind = 'shown', text = 'Hello' },
   next = { kind = 'shown', text = 'Hello world' },
   last = { kind = 'shown', text = 'Hello world!' },
+  raised = { kind = 'actor.handler_failed',
+    message = 'runtime error: loop.lua:7: bug\nstack traceback:\n\tloop.lua:7: in function <loop.lua:1>' },
+  raised_again = { kind = 'actor.handler_failed', message = 'runtime error: view.lua:9: a later bug' },
 }
+local lua_errors = {}
+nefor = { bus = { on_event = function(kind, handler) lua_errors[kind] = handler end } }
 package.loaded['core.json_decode'] = { owned = function(payload)
   return { type = 'event', from = 'conversation', ts = '2026-12-02T00:00:00Z', body = events[payload] }
 end }
@@ -75,10 +80,22 @@ ingress { input = { kind = 'input.change', target_key = 'prompt', value = 'ordin
 assert(#sent == 4 and #published == 0, 'ordinary editing must not echo the view')
 ingress { input = { kind = 'input.submit', target_key = 'prompt', value = 'ordinary input' } }
 assert(#published == 1 and published[1].kind == 'chat.input.submit' and published[1].text == 'ordinary input')
+local raise = lua_errors['actor.handler_failed']
+raise { payload = 'raised' }
+assert(#sent == 5 and sent[5].kind == 'frontend_error')
+assert(sent[5].message == 'Lua error: runtime error: loop.lua:7: bug', 'the traceback stays in the log')
+raise { payload = 'raised_again' }
+ingress { input = { kind = 'input.change', target_key = 'prompt', value = 'still typing' } }
+assert(#sent == 5, 'the first error stays while the person types')
+ingress { input = { kind = 'key.tab' } }
+assert(#sent == 6 and sent[6].kind == 'frontend_error' and sent[6].message == nil)
+raise { payload = 'raised_again' }
+assert(#sent == 7 and sent[7].message == 'Lua error: runtime error: view.lua:9: a later bug')
 ingress { input = { kind = 'key.ctrl_d', mods = { 'ctrl' } } }
-assert(#sent == 5 and sent[5].kind == 'close')
+assert(#sent == 9 and sent[8].message == nil and sent[9].kind == 'close')
 ingress { input = { kind = 'input.submit', value = 'too late' } }
 ingress { frontend_quit = true }
 assert(table.concat(lifecycle, ',') == 'chat.input.submit,interrupt,flush')
 fold { payload = 'live' }
-assert(#sent == 5)
+raise { payload = 'raised' }
+assert(#sent == 9)

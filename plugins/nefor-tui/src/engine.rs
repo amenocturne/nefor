@@ -966,7 +966,7 @@ impl Engine {
                 .collect();
             self.frontend_error.reconcile(WidgetDescription::Text {
                 key: None,
-                content: format!("Frontend error: {message}"),
+                content: message,
                 wrap: crate::desc::WrapMode::Word,
                 style: None,
             });

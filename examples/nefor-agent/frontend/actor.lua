@@ -1,6 +1,7 @@
 -- Reduce local projections and terminal input into the chat model, then run
 -- its effects in order. Only display data and commands go to the terminal.
 local event = require("core.event")
+local actor_protocol = require("nefor.actor_protocol")
 local display = require("frontend.display")
 
 local M = {}
@@ -9,6 +10,7 @@ function M.install(options)
   local spec = options.model
   local model, shown = spec.initial_state, nil
   local closing, quitting, tick_pending = false, false, false
+  local error_shown = false
   local connection
 
   local function send(frame)
@@ -82,6 +84,11 @@ function M.install(options)
       quitting = true
       options.quit()
     elseif not closing and type(frame.input) == "table" then
+      local kind = frame.input.kind
+      if error_shown and (kind == "input.submit" or kind:match("^key%.")) then
+        error_shown = false
+        send { kind = "frontend_error" }
+      end
       dispatch(frame.input, true)
     end
   end)
@@ -92,6 +99,21 @@ function M.install(options)
       options.quit()
     end)
   end
+
+  -- A Lua callback raised, in this frontend or anywhere else in the config.
+  -- The terminal draws the line over whatever is on screen, so it shows even
+  -- when the chat's own update or view is what broke. The first error usually
+  -- causes the next ones, so it stays until the person presses a key or sends
+  -- a message; typing leaves it. The engine log has every one in full.
+  nefor.bus.on_event(actor_protocol.handler_failed.kind, function(entry)
+    if closing or quitting then return end
+    local body = event.decode(entry).body
+    if options.exec then return options.exec.observe(body) end
+    if error_shown then return end
+    error_shown = true
+    local reason = body.message:match("^(.-)\nstack traceback:") or body.message
+    send { kind = "frontend_error", message = "Lua error: " .. reason }
+  end)
 
   local function projected(envelope)
     local message = {}

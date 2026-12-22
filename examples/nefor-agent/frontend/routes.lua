@@ -8,7 +8,6 @@ local graph = require("nefor.graph_protocol")
 local approval = require("nefor.approval_protocol")
 local tool = require("nefor.tool_protocol")
 local provider = require("nefor.provider_protocol")
-local actor = require("nefor.actor_protocol")
 local loop = require("nefor.agentic_loop_protocol")
 local replay = require("libs.sessions.replay")
 local retry_notice = require("frontend.retry_notice")
@@ -47,7 +46,7 @@ function M.live_routes(providers, gate)
   end
   allow(function(source) return source == gate or source == "mag" end, approval.permission_closed)
   allow(from("engine"), chat.instruction_notice, chat.graph_result_appended,
-    approval.permission_requested, actor.handler_failed, loop.request_completed)
+    approval.permission_requested, loop.request_completed)
   -- The loop's refusal of a /compact it never forwarded (targeted, live only:
   -- the fold drops historical rows and cold open does not stage it).
   allow(from("engine"), chat.compaction_failed)

@@ -29,7 +29,7 @@ Inside the repository every plugin speaks JSON lines, built on
   (`git-worktree` reads `{id, operation, args}`);
 - each line is handled on its own: a line that fails to decode or to handle is
   logged and skipped, and a failed line with a string `id` is answered through
-  the actor's `on_failed`;
+  the actor's `on_failed`, or raised again after the batch;
 - there are no size limits.
 
 The runner starts `command[1]` directly; it does not invoke a shell, set a
@@ -116,8 +116,13 @@ Seeded rows keep their exact payloads and are never written to a plugin again.
 ## Errors and shutdown
 
 A line a plugin's actor cannot decode or handle is logged and skipped; it fails
-only itself. Actors report failures for the requests they handle. The
-executor logs unexpected callback errors.
+only itself. Actors report failures for the requests they handle.
+
+When a Lua callback raises, the executor logs the error and publishes
+`{"kind":"actor.handler_failed","message":"…"}` from `engine`, for every kind of
+callback. The message is valid UTF-8 of about 2 KB at most. An error raised
+while handling this event is only logged. It reports a bug and is not the
+outcome of any request.
 
 Writer queues have no cap: a peer that reads slowly is never dropped or cut off; the engine logs how far behind it is (lines, bytes, the oldest line's age) and whether it is still reading. Frame admission does not bound serialization or value-construction allocations.
 

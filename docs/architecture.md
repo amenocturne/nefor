@@ -315,7 +315,7 @@ repository; the example bootstraps it the way lazy.nvim is bootstrapped.
 Lua owns behavior that is composition-specific or bus-aware:
 
 - Handing each process's stdout lines to the actor that spawned it (`lua/core/actor.lua`).
-- Talking to plugins that speak their own protocol. Such a plugin is a plain program that knows nothing about nefor; inside this repository the convention is one JSON object per line, with `{"ready":true}` once it can take work. Its owning actor translates between the bus and the plugin and decides when to announce it on the bus (`lua/libs/json-lines-plugin`; git-worktree and basic-tools are such plugins, through `libs.compositors.tools.git_worktree_actor_spec` and `capability_tools_spec`, and so are MAG, through the example's `runtime/mag-transport.lua`, and tool-gate, through `libs.compositors.tools.gate_spec`; each of these two is handed every bus message with its sender, and its actor publishes each body it writes; openai-provider and mock-plugin take the same `{from, body}` lines through `libs.compositors.provider.json_lines`, which folds every broadcast row into the provider's state before passing live rows through the provider compositor). A line whose handling raises is logged and skipped without failing the rest of its batch; when it carries an `id`, the owner answers that call with an error.
+- Talking to plugins that speak their own protocol. Such a plugin is a plain program that knows nothing about nefor; inside this repository the convention is one JSON object per line, with `{"ready":true}` once it can take work. Its owning actor translates between the bus and the plugin and decides when to announce it on the bus (`lua/libs/json-lines-plugin`; git-worktree and basic-tools are such plugins, through `libs.compositors.tools.git_worktree_actor_spec` and `capability_tools_spec`, and so are MAG, through the example's `runtime/mag-transport.lua`, and tool-gate, through `libs.compositors.tools.gate_spec`; each of these two is handed every bus message with its sender, and its actor publishes each body it writes; openai-provider and mock-plugin take the same `{from, body}` lines through `libs.compositors.provider.json_lines`, which folds every broadcast row into the provider's state before passing live rows through the provider compositor). A line whose handling raises is logged and skipped without failing the rest of its batch; when it carries an `id`, the owner answers that call with an error, and otherwise the error is raised again after the batch.
 - Actor spawning and dispatch wiring (`examples/nefor-agent/init.lua`, `lua/core/actor.lua`).
 - Session root selection, persistence, replacement, resume, and replay (`examples/nefor-agent/init.lua`, `lua/libs/sessions`). Rust remains session-blind; the example agent defaults the root to `$NEFOR_DATA_DIR/sessions` and permits `NEFOR_SESSIONS_DIR` to replace it.
 - Command classification and whole-workflow assessment (`lua/libs/tool-validator`, `lua/libs/lead-workflow`); see [Tool approval](#tool-approval) for who decides what.
@@ -716,8 +716,23 @@ compatible runtime/config installation and a new process.
 ## Lua actor failure reporting
 
 Actors report expected failures in messages for the work they handle. Only
-the actor knows which requests are affected and what needs cleanup. The
-executor logs unexpected callback errors; they are not request outcomes.
+the actor knows which requests are affected and what needs cleanup.
+
+A Lua callback that raises is a bug, not an expected failure. The executor is
+the one place that catches it, whichever callback it was: a bus handler,
+plugin output, a process observation, a timer, a socket or subprocess callback,
+or a deferred task. It logs the whole error and publishes one
+`actor.handler_failed` event whose bounded `message` starts with the error and
+continues with its traceback. The other readers of the same row still run. A
+bus handler that raises on such an event is only logged, so it cannot feed
+itself. The event never ends a request: the runtime cannot know which work was
+affected.
+
+The example's frontend actor subscribes to the event itself, apart from the
+chat's projections, and shows the error with the terminal's `frontend_error`
+command. That works when the chat's own update or view is what raised, and
+before a session opens. The line stays until the next key press or
+submission. In `exec` the same event becomes an `error` frame.
 
 ## Owner-local delivery failure settlement
 

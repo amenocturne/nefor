@@ -3137,6 +3137,31 @@ end
 }
 
 #[test]
+fn exec_reports_an_actor_bug_beside_the_answer() {
+    if deadline::supervise() {
+        return;
+    }
+    let dir = isolated_example("exec-actor-bug-");
+    add_fixture_layer(
+        &dir,
+        "actor-bug",
+        r#"
+return function(phase, value)
+  if phase == "composition-start" then
+    nefor.bus.on_event("chat.input.submit", function() error("fixture: actor bug", 0) end)
+  end
+  return value
+end
+"#,
+    );
+    let plain = run(&dir, &["exec", "--one-shot", "hello"]);
+    assert!(!success(&plain).contains("fixture: actor bug"));
+    let stderr = String::from_utf8_lossy(&plain.stderr);
+    let shown = "nefor: Lua error: runtime error: fixture: actor bug";
+    assert_eq!(stderr.matches(shown).count(), 1, "{stderr}");
+}
+
+#[test]
 fn uncertain_workflow_is_not_prompted_or_dispatched_in_auto() {
     if deadline::supervise() {
         return;

@@ -118,7 +118,8 @@ restored from a saved session (`read_imported`) sees them with
 
 When `on_ready` or `on_line` raises, that line is logged and skipped, and the
 rest of the batch is still handled. If the line had a string `id`,
-`on_failed(id, message)` runs.
+`on_failed(id, message)` runs. Without one, the error is raised again after the
+batch, so the person sees it.
 
 Real actors to read:
 

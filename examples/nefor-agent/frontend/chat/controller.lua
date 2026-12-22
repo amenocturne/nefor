@@ -9,7 +9,6 @@ local provider_protocol = require("nefor.provider_protocol")
 local account_usage = require("nefor.account_usage_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local approval_protocol = require("nefor.approval_protocol")
-local actor_protocol = require("nefor.actor_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
 local session_protocol = require("nefor.session_protocol")
@@ -661,11 +660,6 @@ local function handle_request_completed(msg, state)
   if not matched then return state, {} end
   return transcript.push_entry(next_state,
     Entry.error("Lead unavailable", "Lead host has ended; open a new session", false)), {}
-end
-
-local function handle_actor_failure(msg, state)
-  return transcript.push_entry(state,
-    Entry.error("Lua actor failed: " .. msg.actor, msg.message)), {}
 end
 
 local function handle_usage_values(msg, state)
@@ -1629,7 +1623,6 @@ local message_handlers = {
   [session_protocol.resume_ended.kind] = handle_resume_done,
   [chat_protocol.error_appended.kind] = handle_error_append,
   [agentic_loop_protocol.request_completed.kind] = handle_request_completed,
-  [actor_protocol.handler_failed.kind] = handle_actor_failure,
   [chat_protocol.instruction_notice.kind]     = handle_instruction_notice,
   [chat_protocol.submitted.kind]           = handle_chat_submit,
   [conversation_protocol.tool_result_reply.kind] = inspector_results.reply,

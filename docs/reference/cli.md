@@ -54,8 +54,8 @@ successful turn as, for example:
 ```
 
 A non-successful completion carries an error. Treat request IDs as opaque.
-Trouble that belongs to no turn, such as a tool that could not be registered, is
-an event of its own; without `--json` it is a line on stderr:
+Trouble that belongs to no turn, such as a tool that could not be registered
+or an actor with a bug, is an event of its own; without `--json` it is a line on stderr:
 
 ```json
 {"type":"error","title":"Tool advertisement rejected: extra","message":"Invalid display for broken: ..."}

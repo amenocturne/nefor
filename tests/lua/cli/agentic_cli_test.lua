@@ -105,8 +105,8 @@ do
   opening.bind(function(frame) shown = frame end)
   opening.observe(chat.error_appended { title = "Lead program failed to compile", message = "bad.mag" })
   assert(shown.type == "error" and shown.message == "bad.mag", "no turn can report why the session won't open")
-  opening.observe(require("nefor.actor_protocol").handler_failed { actor = "sessions", message = "boom" })
-  assert(shown.title == "Lua actor failed: sessions" and shown.message == "boom")
+  opening.observe(require("nefor.actor_protocol").handler_failed { message = "boom" })
+  assert(shown.title == "Lua error" and shown.message == "boom")
 end
 control("f", "prompt", "again")
 receive { type = "shutdown" }

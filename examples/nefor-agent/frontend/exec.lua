@@ -70,7 +70,7 @@ function M.new(opts)
       if body.non_terminal or phase == "opening" then report_error(body.title, body.message) end
       return
     elseif body.kind == actor.handler_failed.kind then
-      return report_error("Lua actor failed: " .. body.actor, body.message)
+      return report_error("Lua error", body.message)
     end
     if body.kind ~= loop.request_completed.kind or not pending[body.request_id]
         or body.session_id ~= session_id then return end

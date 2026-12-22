@@ -1086,7 +1086,8 @@ do
   eq(#logged, 1, "the failed line is logged once")
   eq(logged[1].fields.id, "middle")
 
-  -- Without an id there is no call to answer; the line is only logged.
+  -- Without an id there is no call to answer: the batch raises once it is
+  -- handled, and the executor reports it.
   local seen = {}
   local bare = require("libs.json-lines-plugin").new {
     name = "bare", on_ready = function() end,
@@ -1095,7 +1096,8 @@ do
       seen[#seen + 1] = value.n
     end,
   }
-  bare.from_plugin_lines({ '{"n":1}', '{"fail":true}', '{"n":3}' })
+  local ok, err = pcall(bare.from_plugin_lines, { '{"n":1}', '{"fail":true}', '{"n":3}' })
+  assert(not ok and tostring(err):find("fixture: bare line raised", 1, true))
   eq(table.concat(seen, ","), "1,3", "lines around an unanswerable failure are handled")
   eq(#logged, 2, "the line without an id is logged")
   nefor.log.error = error_log

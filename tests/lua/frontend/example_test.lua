@@ -17,7 +17,7 @@ nefor = {
   end },
   bus = {
     on_fold = function(f) fold = f end,
-    on_event = function(kind, f) assert(kind == 'sessions.flush_done'); on_flush = f end,
+    on_event = function(kind, f) if kind == 'sessions.flush_done' then on_flush = f end end,
   },
   process = { after = function(ms, callback)
     assert(ms == 2000); on_timeout = callback; return function() end

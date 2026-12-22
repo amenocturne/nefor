@@ -409,7 +409,7 @@ fn a_frontend_error_is_visible_without_a_view_and_does_not_consume_keys() {
     t.input();
     t.frame(json!({"kind":"frontend_error","message":"view: broken"}));
     t.paint();
-    assert!(t.engine.snapshot().contains("Frontend error: view: broken"));
+    assert!(t.engine.snapshot().starts_with("view: broken"));
     t.events([
         key(KeyCode::Tab, KeyModifiers::NONE),
         key(KeyCode::Enter, KeyModifiers::NONE),

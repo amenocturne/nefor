@@ -42,6 +42,28 @@ local cancel_hooks = {
   ["F-busy-and-cancel/approval"] = true,
 }
 
+-- Two bugs, each raised once: an actor's handler for the first prompt, and
+-- the chat's own view while `/usage` is being typed.
+local function buggy_actor()
+  local raised = false
+  nefor.bus.on_event("chat.input.submit", function()
+    if raised then return end
+    raised = true
+    error("fixture: the actor has a bug", 0)
+  end)
+end
+
+local function buggy_view(view)
+  local raised = false
+  return function(state, ...)
+    if not raised and state.input_value == "/usage" then
+      raised = true
+      error("fixture: the view has a bug", 0)
+    end
+    return view(state, ...)
+  end
+end
+
 return function(phase, value)
   local id = os.getenv("NEFOR_FLOW_ID")
   local dir = assert(os.getenv("NEFOR_FLOW_DIR"))
@@ -52,6 +74,7 @@ return function(phase, value)
     if id == "F-busy-and-cancel/automatic-compaction" then compaction_translator() end
     if os.getenv("NEFOR_FLOW_DROP_PROVIDER_SELECTION") == "1" then drop_provider_selection() end
     if cancel_hooks[id] then dofile(dir .. "/cancel-hook.lua") end
+    if id == "F-status-and-errors" and os.getenv("NEFOR_FLOW_BUGS") == "1" then buggy_actor() end
   elseif phase == "actor-start" then
     if id == "F-workflows" then
       -- An idle event from the previous turn can follow the next submission.
@@ -90,6 +113,7 @@ return function(phase, value)
       end
     end
   elseif phase == "chat-view" then
+    if id == "F-status-and-errors" and os.getenv("NEFOR_FLOW_BUGS") == "1" then return buggy_view(value) end
     if id == "F-sessions/private-file-only" or id == "F-sessions/terminal-mag" then
       local observe = dofile(dir .. "/observe.lua")
       return function(state, ...)

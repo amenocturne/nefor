@@ -112,7 +112,7 @@ fn sigterm_restores_raw_mode_and_alternate_screen() {
         read_until(&mut master, b"\x1b[?2004h");
         assert_ne!(terminal_flags(&master), original);
         child.stdin.take().unwrap().write_all(b"!").unwrap();
-        read_until(&mut master, b"Frontend error: a broken view");
+        read_until(&mut master, b"a broken view");
         assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
         let teardown = read_until(&mut master, b"\x1b[?25h");
         assert!(teardown.windows(8).any(|bytes| bytes == b"\x1b[?1049l"));

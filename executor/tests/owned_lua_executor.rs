@@ -48,6 +48,8 @@ mod unix {
         let status = timeout(TEST_LIMIT, local.status()).await.unwrap().unwrap();
         assert_eq!(status.code(), Some(17));
         println!("ok: subscriptions and deferred work survive a handler error");
+        callback_errors().await;
+        println!("ok: every kind of raised callback publishes one report");
         output().await;
         println!("ok: protocol-shaped Lua stdout and raw native output stayed byte-exact and outside the bus; Lua chose exit 17");
         process_observation().await;
@@ -277,6 +279,34 @@ mod unix {
         })
         .await;
         assert!(waited.is_ok(), "{what} ({pid}) is still running");
+    }
+
+    async fn callback_errors() {
+        let case = Case::new();
+        let mut child = case.command("callback_errors.lua", false, &case.argv("errors"));
+        let status = timeout(TEST_LIMIT, child.status()).await.unwrap().unwrap();
+        assert_eq!(status.code(), Some(0));
+        let mut reports: Vec<String> = serde_json::from_str(&case.read("reports.json")).unwrap();
+        for report in &mut reports {
+            *report = report.lines().next().unwrap().to_owned();
+        }
+        reports.sort();
+        let expected = [
+            "defer",
+            "entry",
+            "event\u{fffd}",
+            "exit",
+            "observation",
+            "plugin output",
+            "predicate",
+            "stderr",
+            "stdout",
+            "timer",
+        ];
+        assert_eq!(
+            reports,
+            expected.map(|text| format!("runtime error: {text}"))
+        );
     }
 
     async fn output() {
