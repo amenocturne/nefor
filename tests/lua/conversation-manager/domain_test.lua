@@ -279,7 +279,43 @@ local invalid_cases = {
   { "dangling retry message", function(s) create(s, "c", "lead") end, fact("e", "c", "retry_started", { retry_id = "r", message_id = "missing" }), "message_not_found" },
 }
 for _, case in ipairs(invalid_cases) do
-  local store = manager.new(); case[2](store); local before = store:get("c"); rejects(store, case[3], case[4]); eq(store:get("c"), before, case[1] .. " is atomic")
+  local store = manager.new(); case[2](store); local before = domain.copy(store:peek("c")); rejects(store, case[3], case[4]); eq(store:peek("c"), before, case[1] .. " is atomic")
+end
+
+-- A rejected fact is absent from the log, so nothing of it may survive in the
+-- live conversation: a rebuild from the accepted facts must be identical.
+do
+  local function against_rebuild(id, steps)
+    local live, rebuilt = manager.new(), manager.new()
+    for index, step in ipairs(steps) do
+      local value = fact(id .. ":" .. index, id, step[1], step[2])
+      if step.rejected then
+        rejects(live, value, step.rejected)
+      else
+        local conversation, e, _, event = live:append(value)
+        ok(conversation, e)
+        ok(rebuilt:apply_recorded(nefor.json.decode(nefor.json.encode(event))))
+      end
+      eq(rebuilt:peek(id), live:peek(id), id .. " differs after step " .. index)
+    end
+    return live:peek(id)
+  end
+
+  local delivered = against_rebuild("empty-delivery", {
+    { "created" },
+    { "message_started", { message_id = "refused", role = "user", delivery_id = "" }, rejected = "invalid_delivery_id" },
+    { "message_started", { message_id = "first", role = "user" } },
+  })
+  eq(delivered.head, { 1 }, "a refused message takes no place in history")
+
+  local answered = against_rebuild("refused-discard", {
+    { "created" },
+    { "message_started", { message_id = "answer", role = "assistant" } },
+    { "message_completed", { message_id = "answer", visibility = "discarded", provider_context = {} },
+      rejected = "invalid_provider_context" },
+    { "message_completed", { message_id = "answer" } },
+  })
+  eq(answered.messages[1].visibility, "transcript", "a refused discard keeps the message")
 end
 
 -- Creation validates provenance at the boundary, while retries may deliberately be conversation-level.

@@ -136,9 +136,6 @@ handlers.message_started = function(c, event)
       actual = copy(event.history_id),
     })
   end
-  event.history_id = allocated
-  local parent_key = history_path.key(parent)
-  c.history_child_max[parent_key] = allocated[#allocated]
   if event.delivery_id ~= nil and (type(event.delivery_id) ~= "string" or event.delivery_id == "" or event.role ~= "user") then
     return err("invalid_delivery_id", { message_id = event.message_id })
   end
@@ -148,6 +145,8 @@ handlers.message_started = function(c, event)
   if event.authored_prompt ~= nil and event.role ~= "user" then
     return err("invalid_authored_prompt_role", { message_id = event.message_id, role = event.role })
   end
+  event.history_id = allocated
+  c.history_child_max[history_path.key(parent)] = allocated[#allocated]
   local message = {
     id = event.message_id, history_id = copy(allocated), role = event.role, status = "open",
     visibility = event.visibility or "transcript",
@@ -314,7 +313,7 @@ handlers.tool_error_recorded = function(c, e) return finish_exchange(c, e, "erro
 -- Visibility may only narrow at a message's terminal fact: content already
 -- streamed to a surface can be retracted, but nothing that was recorded as
 -- diagnostic may be promoted into the transcript afterwards.
-local function settle_visibility(message, event)
+local function check_visibility(message, event)
   if event.visibility == nil then return true end
   if not visibilities[event.visibility] then
     return err("invalid_visibility", { message_id = message.id, visibility = event.visibility })
@@ -322,7 +321,6 @@ local function settle_visibility(message, event)
   if message.visibility ~= "transcript" and event.visibility == "transcript" then
     return err("invalid_visibility_promotion", { message_id = message.id })
   end
-  message.visibility = event.visibility
   return true
 end
 
@@ -331,7 +329,7 @@ handlers.message_completed = function(c, event)
   local message = find_message(c, event.message_id)
   if not message then return err("message_not_found", { message_id = event.message_id }) end
   if message.status ~= "open" then return err("message_not_open", { message_id = event.message_id, status = message.status }) end
-  ok, e = settle_visibility(message, event); if not ok then return nil, e end
+  ok, e = check_visibility(message, event); if not ok then return nil, e end
   for _, exchange_id in ipairs(message.exchange_ids) do
     local exchange = c.exchange_by_id[exchange_id]
     if exchange.status == "call_open" then
@@ -346,6 +344,7 @@ handlers.message_completed = function(c, event)
     return err("invalid_provider_context", { message_id = message.id })
   end
   message.status = "completed"
+  message.visibility = event.visibility or message.visibility
   c.open_messages = c.open_messages - 1
   local turn = message.turn_id and find_turn(c, message.turn_id) or nil
   if turn then turn.open_messages = turn.open_messages - 1 end
@@ -368,8 +367,9 @@ handlers.message_interrupted = function(c, event)
   local message = find_message(c, event.message_id)
   if not message then return err("message_not_found", { message_id = event.message_id }) end
   if message.status ~= "open" then return err("message_not_open", { message_id = event.message_id, status = message.status }) end
-  ok, e = settle_visibility(message, event); if not ok then return nil, e end
+  ok, e = check_visibility(message, event); if not ok then return nil, e end
   message.status = "interrupted"
+  message.visibility = event.visibility or message.visibility
   message.completed_sequence = event.sequence
   c.open_messages = c.open_messages - 1
   local turn = message.turn_id and find_turn(c, message.turn_id) or nil
