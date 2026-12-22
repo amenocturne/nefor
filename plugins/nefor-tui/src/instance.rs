@@ -28,6 +28,8 @@ pub enum KeyId {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstanceKind {
+    /// A kept child with nothing mounted: takes no space, draws nothing.
+    Kept,
     Text,
     Spans,
     Markdown,
@@ -135,7 +137,7 @@ impl WidgetInstance {
 /// Default state slot for a freshly mounted instance.
 pub fn default_state(kind: InstanceKind) -> InstanceState {
     match kind {
-        InstanceKind::Text => InstanceState::Text,
+        InstanceKind::Kept | InstanceKind::Text => InstanceState::Text,
         InstanceKind::Spans => InstanceState::Spans,
         InstanceKind::Markdown => InstanceState::Markdown,
         InstanceKind::Animation => InstanceState::Animation(AnimationState::default()),
@@ -166,6 +168,7 @@ pub fn default_state(kind: InstanceKind) -> InstanceState {
 
 pub fn kind_of(desc: &WidgetDescription) -> InstanceKind {
     match desc {
+        WidgetDescription::Kept => InstanceKind::Kept,
         WidgetDescription::Text { .. } => InstanceKind::Text,
         WidgetDescription::Spans { .. } => InstanceKind::Spans,
         WidgetDescription::Markdown { .. } => InstanceKind::Markdown,

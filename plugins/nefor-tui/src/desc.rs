@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WidgetDescription {
+    /// The child already mounted in this slot, unchanged. A view that
+    /// changes one row sends that row and keeps the rest.
+    Kept,
     Text {
         content: String,
         style: Option<Style>,
@@ -262,6 +265,7 @@ impl WidgetDescription {
     /// Static type tag used as half of the reconciler's match key.
     pub fn type_tag(&self) -> &'static str {
         match self {
+            WidgetDescription::Kept => "kept",
             WidgetDescription::Text { .. } => "text",
             WidgetDescription::Spans { .. } => "spans",
             WidgetDescription::Markdown { .. } => "markdown",
@@ -284,6 +288,7 @@ impl WidgetDescription {
     /// User-supplied `key` field, if any.
     pub fn user_key(&self) -> Option<&str> {
         match self {
+            WidgetDescription::Kept => None,
             WidgetDescription::Text { key, .. }
             | WidgetDescription::Spans { key, .. }
             | WidgetDescription::Markdown { key, .. }

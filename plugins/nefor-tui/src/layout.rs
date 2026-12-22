@@ -116,6 +116,7 @@ pub fn layout(inst: &mut WidgetInstance, c: Constraints) -> Size {
         }
     }
     let size = match inst.kind() {
+        InstanceKind::Kept => c.constrain(Size::default()),
         InstanceKind::Text => layout_text(inst, c),
         InstanceKind::Spans => layout_spans(inst, c),
         InstanceKind::Markdown => layout_markdown(inst, c),
@@ -161,7 +162,7 @@ pub fn paint(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer) {
         InstanceKind::Padding => paint_padding(inst, rect, out),
         InstanceKind::Stack => paint_stack(inst, rect, out),
         InstanceKind::Expanded | InstanceKind::Constrained => paint_passthrough(inst, rect, out),
-        InstanceKind::Spacer => { /* empty */ }
+        InstanceKind::Spacer | InstanceKind::Kept => { /* empty */ }
         InstanceKind::Fill => paint_fill(inst, rect, out),
         InstanceKind::Align => paint_align(inst, rect, out),
         InstanceKind::Anchored => paint_anchored(inst, rect, out),

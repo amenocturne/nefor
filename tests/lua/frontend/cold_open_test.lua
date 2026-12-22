@@ -4,7 +4,10 @@ package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .
 -- Use the actual domain fold, canonical projection and controller. Mock only
 -- JSON encoding/decoding and TUI/child process primitives.
 local payloads = {}
-nefor = { json = { decode = function(payload) return assert(payloads[payload], payload) end } }
+nefor = { json = {
+  decode = function(payload) return assert(payloads[payload], payload) end,
+  mark_array = function(items) return items end,
+} }
 tui = { now_ms = function() return 0 end }
 package.preload['libs.tui'] = function()
   local nil_sentinel = {}

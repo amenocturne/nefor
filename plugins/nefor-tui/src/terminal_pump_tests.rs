@@ -360,6 +360,42 @@ fn selection_keeps_its_anchor_outside_the_viewport_during_drag_autoscroll() {
 }
 
 #[test]
+fn a_view_that_keeps_children_draws_what_the_whole_view_would() {
+    let list = || {
+        let rows = (0..12).map(|i| text(&format!("row {i}"), &format!("r{i}")));
+        json!({"kind":"scrollable","key":"list","stick_to":"end","scrollbar":"auto",
+            "selectable":true,"child":column(rows.collect())})
+    };
+    let screen = |list: Value, prompt: Value, clock: &str| {
+        column(vec![
+            json!({"kind":"expanded","flex":1,"fit":"tight","child":list}),
+            prompt,
+            text(clock, "clock"),
+        ])
+    };
+    let kept = || json!({"kind":"kept"});
+    let mut whole = Terminal::new();
+    let mut partial = Terminal::new();
+    for t in [&mut whole, &mut partial] {
+        t.view(screen(list(), input(""), "1s"));
+        t.paint();
+        t.events([key(KeyCode::Char('x'), KeyModifiers::NONE)]);
+        assert!(t.frame(json!({"kind":"scroll_by","key":"list","delta":-4})));
+    }
+    whole.view(screen(list(), input(""), "2s"));
+    partial.view(json!({"kind":"column","gap":0,"selectable":false,
+        "children":[kept(), kept(), text("2s", "clock")]}));
+    whole.paint();
+    partial.paint();
+    let drawn = partial.engine.snapshot();
+    assert!(
+        drawn.contains("2s") && drawn.contains("row 2") && drawn.contains('x'),
+        "{drawn}"
+    );
+    assert_eq!(drawn, whole.engine.snapshot());
+}
+
+#[test]
 fn time_alone_redraws_only_for_the_next_animation_frame() {
     let mut t = Terminal::new();
     t.view(text("still", "label"));

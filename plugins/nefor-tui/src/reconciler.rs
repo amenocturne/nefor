@@ -7,17 +7,12 @@
 //! recursed. Otherwise the old subtree is unmounted and a fresh one
 //! mounted in its place.
 //!
-//! Sequencing per frame is depth-first: unmount deleted subtrees, then
-//! mount fresh subtrees, then run updates on retained instances. Phase 1
-//! has no user-visible lifecycle callbacks so the three phases collapse
-//! into a single recursive pass; the ordering matters once mount/unmount
-//! callbacks land in later phases.
-
-use std::collections::HashMap;
+//! A child described as [`WidgetDescription::Kept`] is the instance already
+//! mounted in that slot, subtree and all.
 
 use crate::desc::WidgetDescription;
 use crate::instance::{
-    default_state, instance_key, kind_of, InstanceKey, InstanceState, LayoutResult, WidgetInstance,
+    default_state, instance_key, kind_of, InstanceState, LayoutResult, WidgetInstance,
 };
 
 #[derive(Debug, Default)]
@@ -42,34 +37,31 @@ impl Reconciler {
     /// preserved), or unmounted as a result.
     pub fn reconcile(&mut self, new_desc: WidgetDescription) -> ReconcileSummary {
         let mut summary = ReconcileSummary::default();
-        let new_root_key = instance_key(&new_desc, 0);
-        let prev = self.root.take();
-        let next = match prev {
-            Some(inst) if inst.key == new_root_key => update_instance(inst, new_desc, &mut summary),
-            Some(inst) => {
-                unmount_subtree(inst, &mut summary);
+        self.root = Some(match self.root.take() {
+            Some(inst) if is_kept(&new_desc) => inst,
+            Some(inst) if inst.key == instance_key(&new_desc, 0) => {
+                update_instance(inst, new_desc, &mut summary)
+            }
+            old => {
+                if let Some(inst) = old {
+                    count_unmounted(&inst, &mut summary);
+                }
                 mount_subtree(new_desc, 0, &mut summary)
             }
-            None => mount_subtree(new_desc, 0, &mut summary),
-        };
-        self.root = Some(next);
+        });
         summary
     }
 }
 
-/// Build a fresh instance subtree for `desc`. `position` is the slot in
-/// the parent's children list (used as fallback when the description has
-/// no user-supplied `key`).
-pub(crate) fn mount_subtree(
-    desc: WidgetDescription,
-    position: usize,
-    summary: &mut ReconcileSummary,
-) -> WidgetInstance {
-    summary.mounted += 1;
-    let kind = kind_of(&desc);
-    let key = instance_key(&desc, position);
-    let children = match &desc {
-        WidgetDescription::Text { .. }
+fn is_kept(desc: &WidgetDescription) -> bool {
+    matches!(desc, WidgetDescription::Kept)
+}
+
+/// Move the children out, so that the instance tree is their only copy.
+fn take_children(desc: &mut WidgetDescription) -> Vec<WidgetDescription> {
+    match desc {
+        WidgetDescription::Kept
+        | WidgetDescription::Text { .. }
         | WidgetDescription::Spans { .. }
         | WidgetDescription::Markdown { .. }
         | WidgetDescription::Animation { .. }
@@ -78,20 +70,37 @@ pub(crate) fn mount_subtree(
         | WidgetDescription::TextInput { .. } => Vec::new(),
         WidgetDescription::Column { children, .. }
         | WidgetDescription::Row { children, .. }
-        | WidgetDescription::Stack { children, .. } => children
-            .iter()
-            .enumerate()
-            .map(|(i, c)| mount_subtree(c.clone(), i, summary))
-            .collect(),
+        | WidgetDescription::Stack { children, .. } => std::mem::take(children),
         WidgetDescription::Padding { child, .. }
         | WidgetDescription::Expanded { child, .. }
         | WidgetDescription::Constrained { child, .. }
         | WidgetDescription::Align { child, .. }
         | WidgetDescription::Anchored { child, .. }
         | WidgetDescription::Scrollable { child, .. } => {
-            vec![mount_subtree((**child).clone(), 0, summary)]
+            vec![std::mem::replace(&mut **child, WidgetDescription::Kept)]
         }
-    };
+    }
+}
+
+/// Build a fresh instance subtree for `desc`. `position` is the slot in
+/// the parent's children list (used as fallback when the description has
+/// no user-supplied `key`).
+pub(crate) fn mount_subtree(
+    mut desc: WidgetDescription,
+    position: usize,
+    summary: &mut ReconcileSummary,
+) -> WidgetInstance {
+    summary.mounted += 1;
+    if is_kept(&desc) {
+        tracing::warn!("the view keeps a child that is not mounted");
+    }
+    let kind = kind_of(&desc);
+    let key = instance_key(&desc, position);
+    let children = take_children(&mut desc)
+        .into_iter()
+        .enumerate()
+        .map(|(i, child)| mount_subtree(child, i, summary))
+        .collect();
     let mut state = default_state(kind);
     if let (InstanceState::TextInput(input), WidgetDescription::TextInput { value, .. }) =
         (&mut state, &desc)
@@ -111,44 +120,16 @@ pub(crate) fn mount_subtree(
 /// reconciled by `(type_tag, key_id)` match.
 fn update_instance(
     mut inst: WidgetInstance,
-    new_desc: WidgetDescription,
+    mut new_desc: WidgetDescription,
     summary: &mut ReconcileSummary,
 ) -> WidgetInstance {
     summary.reused += 1;
-
-    let new_children = match &new_desc {
-        WidgetDescription::Text { .. }
-        | WidgetDescription::Spans { .. }
-        | WidgetDescription::Markdown { .. }
-        | WidgetDescription::Animation { .. }
-        | WidgetDescription::Spacer { .. }
-        | WidgetDescription::Fill { .. }
-        | WidgetDescription::TextInput { .. } => Vec::new(),
-        WidgetDescription::Column { children, .. }
-        | WidgetDescription::Row { children, .. }
-        | WidgetDescription::Stack { children, .. } => children.clone(),
-        WidgetDescription::Padding { child, .. }
-        | WidgetDescription::Expanded { child, .. }
-        | WidgetDescription::Constrained { child, .. }
-        | WidgetDescription::Align { child, .. }
-        | WidgetDescription::Anchored { child, .. }
-        | WidgetDescription::Scrollable { child, .. } => vec![(**child).clone()],
-    };
-
-    inst.children = reconcile_children(std::mem::take(&mut inst.children), new_children, summary);
-    let is_leaf = matches!(
-        new_desc,
-        WidgetDescription::Text { .. }
-            | WidgetDescription::Spans { .. }
-            | WidgetDescription::Markdown { .. }
-            | WidgetDescription::Animation { .. }
-            | WidgetDescription::Spacer { .. }
-            | WidgetDescription::Fill { .. }
-    );
-    if is_leaf && inst.last_desc != new_desc {
+    let new_children = take_children(&mut new_desc);
+    inst.children = reconcile_children(inst.children, new_children, summary);
+    if inst.last_desc != new_desc {
         inst.layout.cached_constraints = None;
+        inst.last_desc = new_desc;
     }
-    inst.last_desc = new_desc;
     inst
 }
 
@@ -157,48 +138,38 @@ fn reconcile_children(
     new_children: Vec<WidgetDescription>,
     summary: &mut ReconcileSummary,
 ) -> Vec<WidgetInstance> {
-    // Index old children by their stored key; preserves insertion order
-    // among same-key collisions (none should exist) but tolerates them.
-    let mut old_map: HashMap<InstanceKey, Vec<WidgetInstance>> = HashMap::new();
-    for inst in old_children {
-        old_map.entry(inst.key.clone()).or_default().push(inst);
-    }
-
-    let mut out: Vec<WidgetInstance> = Vec::with_capacity(new_children.len());
+    let mut old: Vec<Option<WidgetInstance>> = old_children.into_iter().map(Some).collect();
+    let mut out = Vec::with_capacity(new_children.len());
     for (i, desc) in new_children.into_iter().enumerate() {
-        let candidate_key = instance_key(&desc, i);
-        let reused = old_map
-            .get_mut(&candidate_key)
-            .and_then(|bucket| (!bucket.is_empty()).then(|| bucket.remove(0)));
-        match reused {
-            Some(inst) => out.push(update_instance(inst, desc, summary)),
-            None => out.push(mount_subtree(desc, i, summary)),
+        if is_kept(&desc) {
+            if let Some(inst) = old.get_mut(i).and_then(Option::take) {
+                out.push(inst);
+                continue;
+            }
         }
+        let key = instance_key(&desc, i);
+        let matches = |slot: &Option<WidgetInstance>| slot.as_ref().is_some_and(|o| o.key == key);
+        // Children rarely move, so look in the same slot first.
+        let slot = match old.get(i) {
+            Some(slot) if matches(slot) => Some(i),
+            _ => old.iter().position(matches),
+        };
+        out.push(match slot.and_then(|slot| old[slot].take()) {
+            Some(inst) => update_instance(inst, desc, summary),
+            None => mount_subtree(desc, i, summary),
+        });
     }
-
-    // Anything left in `old_map` is dropped: depth-first unmount.
-    for (_, leftovers) in old_map.drain() {
-        for inst in leftovers {
-            unmount_subtree(inst, summary);
-        }
+    for inst in old.iter().flatten() {
+        count_unmounted(inst, summary);
     }
-
     out
 }
 
-fn unmount_subtree(inst: WidgetInstance, summary: &mut ReconcileSummary) {
-    // Depth-first: descend before counting the parent so the deepest
-    // children unmount before their ancestors. Phase 1 has no Lua-visible
-    // unmount hooks; the bookkeeping exists so phase-4 widget state
-    // (text_input, scrollable) drops cleanly.
-    for child in inst.children {
-        unmount_subtree(child, summary);
-    }
+fn count_unmounted(inst: &WidgetInstance, summary: &mut ReconcileSummary) {
     summary.unmounted += 1;
-    // Explicitly drop here so the rename in later phases (when state /
-    // last_desc grow real Drop impls) doesn't change observable behaviour.
-    let _ = inst.state;
-    let _ = inst.last_desc;
+    for child in &inst.children {
+        count_unmounted(child, summary);
+    }
 }
 
 #[cfg(test)]
@@ -332,5 +303,25 @@ mod tests {
             }
             other => panic!("unexpected key shape: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_kept_child_stays_as_it_is_mounted() {
+        let mut r = Reconciler::new();
+        r.reconcile(column(
+            vec![
+                column(vec![text("long", None)], Some("transcript")),
+                text("1s", None),
+            ],
+            None,
+        ));
+        let s = r.reconcile(column(
+            vec![WidgetDescription::Kept, text("2s", None)],
+            None,
+        ));
+        assert_eq!((s.reused, s.mounted, s.unmounted), (2, 0, 0));
+        let root = r.root.as_ref().expect("root present");
+        assert_eq!(root.children[0].children[0].last_desc, text("long", None));
+        assert_eq!(root.children[1].last_desc, text("2s", None));
     }
 }
