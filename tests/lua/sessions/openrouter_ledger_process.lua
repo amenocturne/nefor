@@ -41,9 +41,9 @@ local provider = assert(compositor.spawn_spec(p.name, {
         *'"kind":"openrouter.completion.request"'*)
           printf '%s\n' "$line" >> "$1"
           case "$line" in *'"request_id":"priced-invocation"'*) ;; *) exit 2 ;; esac
-          usage='{"kind":"completion.event","request_id":"priced-invocation","event":"usage","completion_id":"priced-completion","usage":{"extensions":{"cost":1.175,"is_byok":false}}}'
+          usage='{"kind":"openrouter.completion.event","request_id":"priced-invocation","event":"usage","completion_id":"priced-completion","usage":{"extensions":{"cost":1.175,"is_byok":false}}}'
           # A retried observation for the same completion is not a second charge.
-          printf '%s\n' "$usage" "$usage" '{"kind":"completion.event","request_id":"priced-invocation","event":"completed"}'
+          printf '%s\n' "$usage" "$usage" '{"kind":"openrouter.completion.event","request_id":"priced-invocation","event":"completed"}'
           ;;
       esac
     done
