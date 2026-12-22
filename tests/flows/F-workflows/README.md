@@ -40,3 +40,7 @@ The TUI also keeps the session open to check three lifecycle cases:
 - **F-workflows-13:** A worker drafts a valid JSON record with the wrong field
   type, gets a validation rejection, edits the draft, and submits it. The lead
   renders the corrected integer from the workflow result.
+
+The `live-look` scenario covers **F-workflows-16**: one agent writes its answer
+in two halves. The mock holds the second until the terminal is resized, and the
+driver resizes it once the inspector shows the first while the agent works.

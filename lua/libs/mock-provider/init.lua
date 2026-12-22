@@ -49,12 +49,15 @@ local function with_options(response, opts)
   opts = opts or {}
   response.reasoning = opts.reasoning
   response.delay_ms = opts.delay_ms
+  response.hold = opts.hold
   return response
 end
 
 --- A streamed text answer. `opts.reasoning` (string or list of chunks) is
 --- streamed on the reasoning channel first; `opts.delay_ms` waits before the
---- first event.
+--- first event. `opts.hold()` is called after the first piece of the text, and
+--- the rest is sent once it returns: a scenario can wait there, with
+--- `nefor.sleep`, for what it wants to see first.
 function M.text(text, opts)
   assert(type(text) == "string", "mock.text: text must be a string")
   return with_options({ kind = "text", text = text }, opts)
@@ -198,10 +201,11 @@ function M.serve(config)
     return not run.cancelled
   end
 
-  local function stream(run, request_id, event, chunks)
+  local function stream(run, request_id, event, chunks, hold)
     for i, chunk in ipairs(chunks) do
       if run.cancelled then return false end
       emit_event(request_id, event, { text = chunk })
+      if i == 1 and hold then hold() end
       if i < #chunks and pace_ms > 0 and not wait(run, pace_ms) then return false end
     end
     return not run.cancelled
@@ -234,7 +238,7 @@ function M.serve(config)
     -- openai-provider, which streams no deltas for them.
     local text = response.text or ""
     if response.kind == "text" and #text > 0
-        and not stream(run, request_id, "text_delta", codepoint_chunks(text, chunk_codepoints)) then
+        and not stream(run, request_id, "text_delta", codepoint_chunks(text, chunk_codepoints), response.hold) then
       return
     end
     if run.cancelled then return end
