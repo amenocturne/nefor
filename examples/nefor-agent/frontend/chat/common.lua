@@ -1,4 +1,4 @@
--- Shared styles, layout helpers and data paths for the chat surface.
+-- Colors, styles and small helpers the chat modules share.
 
 local tui_lib = require("libs.tui")
 local util    = tui_lib.util
@@ -8,22 +8,6 @@ local M = {}
 M.shallow_merge   = util.shallow_merge
 M.NIL_SENTINEL    = util.NIL
 M.bordered_box    = util.bordered_box
-
--- Where the input history is kept, in the same order as `nefor.fs.data_root()`:
---   1. NEFOR_DATA_DIR — resolved by the wrapper.
---   2. XDG_DATA_HOME/nefor — standard XDG.
---   3. $HOME/.local/share/nefor — XDG default fallback.
--- Returns nil only when NEFOR_DATA_DIR and XDG_DATA_HOME and HOME are
--- all unset (no sane default available).
-function M.data_root()
-  local override = os.getenv("NEFOR_DATA_DIR")
-  if override ~= nil and override ~= "" then return override end
-  local xdg = os.getenv("XDG_DATA_HOME")
-  if xdg ~= nil and xdg ~= "" then return xdg .. "/nefor" end
-  local home = os.getenv("HOME") or ""
-  if home == "" then return nil end
-  return home .. "/.local/share/nefor"
-end
 
 -- Drop nil holes from an array so reducer-built children lists stay
 -- dense. Lua's table constructor with conditionally-nil entries leaves
