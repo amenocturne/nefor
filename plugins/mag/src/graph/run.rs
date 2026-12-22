@@ -833,7 +833,6 @@ impl<H: WorkHost> Routing<'_, H> {
                     .iter()
                     .map(|message| FiringArrival {
                         arrival_id: message.arrival.arrival_id.clone(),
-                        edge_id: message.arrival.edge_id.clone(),
                         wire: message.arrival.protocol_wire.clone(),
                     })
                     .collect(),

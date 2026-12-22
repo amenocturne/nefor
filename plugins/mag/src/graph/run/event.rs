@@ -108,11 +108,12 @@ pub(crate) struct Done {
     pub(crate) outputs: Vec<Output>,
 }
 
-/// One arrival a firing consumed.
+/// One arrival a firing consumed. It names the arrival and nothing else about
+/// where it came from: a route's id is the JSON text of both its ports, types
+/// included, and would make every firing tens of kilobytes long.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FiringArrival {
     pub(crate) arrival_id: String,
-    pub(crate) edge_id: Option<String>,
     pub(crate) wire: String,
 }
 
@@ -241,15 +242,7 @@ impl RunEvent {
                 put("shape", shape.map(|shape| json!(shape)));
                 let arrivals: Vec<Value> = arrivals
                     .iter()
-                    .map(|arrival| {
-                        let mut entry = Map::new();
-                        entry.insert("arrival_id".into(), json!(arrival.arrival_id));
-                        if let Some(edge_id) = &arrival.edge_id {
-                            entry.insert("edge_id".into(), json!(edge_id));
-                        }
-                        entry.insert("wire".into(), json!(arrival.wire));
-                        Value::Object(entry)
-                    })
+                    .map(|arrival| json!({"arrival_id": arrival.arrival_id, "wire": arrival.wire}))
                     .collect();
                 // Lua's empty table decodes as an empty object.
                 let arrivals = if arrivals.is_empty() {

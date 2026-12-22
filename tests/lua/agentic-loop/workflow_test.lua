@@ -214,117 +214,6 @@ do
   end
 end
 
-
-
--- The legacy per-turn shape the mag plugin's `mag.loaded` reply
--- carries (source → entry adapter → lead llm → output; the spawner derives
--- its source, entry, and llm seams from this, never hardcodes them).
-local RESULT_TYPE_ID = "sha256:aa6047bf525dee9532563264d6e0d119dd2359ae92013e228bf405f434c4b8cd"
-local AGENT_ERROR_TYPE_ID = "sha256:2324ecf4ddda81471726a55b775bf564c1b3c814f3db279252da16843bfed431"
-
-local function primitive(name)
-  return { kind = "primitive", name = name }
-end
-
-local function named(name, body)
-  return { kind = "named", name = name, arguments = {}, body = body }
-end
-
-local function provider_error_type()
-  local optional_identifier = named("nefor.contracts.OptionalIdentifier", {
-    kind = "record", fields = {
-      { name = "present", type = primitive("Bool") },
-      { name = "value", type = primitive("String") },
-    },
-  })
-  return named("nefor.contracts.ProviderError", { kind = "record", fields = {
-    { name = "detail", type = optional_identifier },
-    { name = "message", type = primitive("String") },
-  } })
-end
-
-local function agent_error_type()
-  local reason = {
-    kind = "adt", name = "nefor.contracts.AgentErrorReason", arguments = {},
-    constructors = {
-      { name = "ProviderError", payload = provider_error_type() },
-    },
-  }
-  return named("nefor.contracts.AgentError", { kind = "record", fields = {
-    { name = "last_output", type = primitive("JsonValue") },
-    { name = "reason", type = reason },
-  } })
-end
-
-local function text_answer_type()
-  return named("nefor.contracts.TextAnswer", primitive("String"))
-end
-
-local function result_type()
-  return {
-    kind = "adt", name = "core.types.Result",
-    arguments = { agent_error_type(), text_answer_type() },
-    constructors = {
-      { name = "Error", payload = agent_error_type() },
-      { name = "Ok", payload = text_answer_type() },
-    },
-  }
-end
-
-local function actor_endpoint(id)
-  return { constructor = "ActorEndpoint", value = { id = id } }
-end
-
-local function actor_port(id, semantic_type, type_id, wire)
-  return { endpoint = actor_endpoint(id), type = semantic_type or {},
-    type_id = type_id or "test-type", wire = wire }
-end
-
-local function lead_artifact()
-  local task_type = {
-    kind = "named", name = "example.LeadTurnInput", arguments = json.decode("[]"),
-  }
-  return {
-    types = { task = task_type, [RESULT_TYPE_ID] = result_type(),
-      [AGENT_ERROR_TYPE_ID] = agent_error_type() },
-    actors = {
-      { id = "lead.source", factory = "nefor.factory.source", type_arguments = { task_type },
-        params = { ["$mag"] = "packed-value", value = {
-          value = { prompt = "<initial task text>" },
-        } } },
-      { id = "lead.entry", factory = "nefor.factory.adapter", type_arguments = { task_type },
-        params = { ["$mag"] = "packed-value", value = { seed = "provider-in" } } },
-      { id = "lead.llm", factory = "nefor.factory.llm", type_arguments = {},
-        params = { ["$mag"] = "packed-value", value = { tools = { "read_file", "mag" } } } },
-    },
-    routes = {
-      { id = "source/entry",
-        from = actor_port("lead.source", task_type, "task", "nefor.graph.Value"),
-        to = actor_port("lead.entry", task_type, "task", "nefor.agent.Input"), transforms = {} },
-      { id = "entry/llm",
-        from = actor_port("lead.entry", {}, "provider", "generic-provider.ProviderOut"),
-        to = actor_port("lead.llm", {}, "provider", "generic-provider.ProviderOut"), transforms = {} },
-      { id = "llm/run-tool",
-        from = actor_port("lead.llm", {}, "tool-calls", "generic-tool.ToolCalls"),
-        to = actor_port("lead.run-tool", {}, "tool-calls", "generic-tool.ToolCalls"), transforms = {} },
-    },
-    messages = { { to = actor_port("lead.source", {}, "unit", "mag.Unit"),
-      transforms = {}, semantic_type = {}, semantic_type_id = "unit",
-      content = { ["$mag"] = "packed-value", value = { kind = "mag.Unit" } } } },
-    nodes = {}, kills = {},
-    result = { from = {
-      type = "nefor.contracts.TextAnswer", type_id = "test-type",
-      leaves = { { port = actor_port("lead.llm", "nefor.contracts.TextAnswer", nil,
-        "generic-provider.TextAnswer"), steps = {} } }, through = {},
-    } },
-  }
-end
-
-local function program_artifact()
-  return { format = "nefor.mag", version = 4, kind = "program",
-    program = { initial = lead_artifact(), operations = {} } }
-end
-
 local function task_prompt(input)
   return input.packet.value.value.messages[1].content
 end
@@ -606,12 +495,12 @@ local function submit_input(text, submission_id)
     assert_eq(load.target, "mag", "mag.load targets the mag plugin")
     assert_eq(load.body.entry, "agentic-loop/lead.mag",
       "the shipped turn-program is the load entry")
+    assert_eq(load.body.keep, true, "MAG keeps the program it compiles")
     _test.calls_clear()
     send_to_loop("mag", {
       kind = "mag.loaded",
       in_reply_to = load.body.id,
       hash = "sha256:test",
-      artifact = program_artifact(),
     })
     calls = decode_calls()
   end
@@ -683,7 +572,7 @@ do
   assert(project_pending_conversation(decode_calls()), "empty restored session creates one conversation")
   assert_eq(find_kind(decode_calls(), "mag.execute"), nil)
   _test.calls_clear()
-  local loaded = { kind = "mag.loaded", in_reply_to = load.body.id, hash = "sha256:test", artifact = program_artifact() }
+  local loaded = { kind = "mag.loaded", in_reply_to = load.body.id, hash = "sha256:test" }
   raw_send_to_loop("mag", loaded)
   raw_send_to_loop("mag", loaded)
   raw_send_to_loop("conversation-manager", snapshot)
@@ -1279,7 +1168,7 @@ for _, started in ipairs({ false, true }) do
   end
   assert(completed.active and completed.queued)
   local p = agentic_loop._internals.state.lead_program
-  assert(p.failed and not (p.run_id or p.binding or p.scope or p.load_id or p.artifact))
+  assert(p.failed and not (p.run_id or p.binding or p.scope or p.load_id or p.hash))
   _test.calls_clear()
   raw_send_to_loop("mag", { kind = "mag.run_started", run_id = execute.run_id, scope = "late" })
   agentic_loop.submit("after loss", { submission_id = "after" })
@@ -1393,7 +1282,7 @@ do
   _test.calls_clear()
   send_to_loop("mag", {
     kind = "mag.loaded", in_reply_to = load.body.id,
-    hash = "sha256:cold", artifact = program_artifact(),
+    hash = "sha256:cold",
   })
   calls = decode_calls()
   local exec = find_kind(calls, "mag.execute")
@@ -1437,7 +1326,7 @@ do
   assert_eq(reasoning_fact.body.fact.provenance.reasoning_effort, "low")
 end
 
--- Opening executes the immutable artifact. Begin carries text and selection; history stays canonical.
+-- Opening executes the program MAG keeps. Begin carries text and selection; history stays canonical.
 do
   fresh_loop()
   local exec = open_host("hello lead")
@@ -1458,15 +1347,8 @@ do
   })
   assert_eq(agentic_loop._internals.state.conversation_id, manager_conversation_id,
     "derived child creation cannot replace the active root")
-  local mod = lead_artifact()
-  assert_eq(exec.body.artifact.format, "nefor.mag",
-    "lead execution carries the cached immutable artifact inline")
-  assert_eq(exec.body.artifact.program.initial.actors[1].params.value.value.prompt,
-    "<initial task text>", "execute overlays do not mutate the cached artifact")
-  assert_eq(mod.messages[1].to.endpoint.value.id, "lead.source", "Unit activation targets the source actor")
-  assert_eq(mod.messages[1].content.value.kind, "mag.Unit",
-    "the source activation remains a Unit message")
-  assert(json.is_array(mod.types.task.arguments), "artifact retains descriptor arrays")
+  assert_eq(exec.body.kept, "sha256:test", "lead execution names the program MAG keeps")
+  assert_eq(exec.body.artifact, nil, "the program itself never travels on the log")
   assert_eq(exec.body.params_overlay, nil, "host execution does not contain turn parameters")
   local first = start_host(exec.body, "r7")
   local begin = first.packet.value.value
@@ -2325,7 +2207,7 @@ do
   assert_eq(find_kind(decode_calls(), "mag.execute"), nil, "replay does not launch a graph")
   local load = assert(find_kind(decode_calls(), "mag.load")).body
   agentic_loop.submit("post-resume")
-  raw_send_to_loop("mag", { kind = "mag.loaded", in_reply_to = load.id, hash = "sha256:test", artifact = program_artifact() })
+  raw_send_to_loop("mag", { kind = "mag.loaded", in_reply_to = load.id, hash = "sha256:test" })
   local overlay = start_host(assert(find_kind(decode_calls(), "mag.execute")).body, "replayed").packet.value.value
   assert_eq(overlay.conversation_context, nil, "post-resume turn does not forward provider-private checkpoints")
   assert_eq(overlay.history, nil, "post-resume turn does not duplicate universal messages")
@@ -2453,7 +2335,7 @@ for _, status in ipairs({ "miss", "hit" }) do
   agentic_loop._internals.reset()
   _test.calls_clear()
   send_to_loop("mag", { kind = "mag.loaded", in_reply_to = load.body.id,
-    build = { status = status }, artifact = {}, hash = "sha256:late" })
+    build = { status = status }, hash = "sha256:late" })
   assert_eq(find_kind(decode_calls(), "mag.execute"), nil, "reset ignores late build reply")
 end
 
@@ -2534,7 +2416,7 @@ for _, readiness_outcome in ipairs({ "ready", "failed", "cancel", "reset" }) do
   local load = find_kind(decode_calls(), "mag.load")
   assert(load, "accepted input requests lead program")
   send_to_loop("mag", { kind = "mag.loaded", in_reply_to = load.body.id,
-    hash = "sha256:test", artifact = program_artifact() })
+    hash = "sha256:test" })
   assert_eq(find_kind(decode_calls(), "mag.execute"), nil, "pending catalog does not execute")
   assert_eq(run_model_snapshot_resolutions, 0, "snapshot is deferred until actual admission")
   assert_eq(#agentic_loop._internals.state.pending_user_inputs, 1, "accepted input remains owned")
@@ -2597,7 +2479,7 @@ for _, readiness_outcome in ipairs({ "ready", "failed", "cancel", "reset" }) do
   end
   _test.calls_clear()
   send_to_loop("mag", { kind = "mag.loaded", in_reply_to = load.body.id,
-    hash = "sha256:test", artifact = program_artifact() })
+    hash = "sha256:test" })
   local execute = find_kind(decode_calls(), "mag.execute")
   assert_eq(execute ~= nil, readiness_outcome == "ready", "late load cannot revive cancelled/failed/reset input")
   assert_eq(run_model_snapshot_resolutions, readiness_outcome == "ready" and 1 or 0,

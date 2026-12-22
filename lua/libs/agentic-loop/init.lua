@@ -74,13 +74,13 @@ local function new(opts, test_hooks)
     pending_model_selection = nil, ---@type table|nil { provider, model }
 
     -- The shipped lead program. `source_dir`/`entry` are composition-owned
-    -- (new { lead_program = … }); the artifact is loaded once per
-    -- session through the mag plugin and retained inline as an immutable envelope.
+    -- (new { lead_program = … }). The mag plugin compiles it once per session
+    -- and keeps it: the config's own program is nothing the log has to carry.
     lead_program = {
       source_dir = opts.lead_program.source_dir,
       entry      = opts.lead_program.entry,
       module_roots = nil, ---@type string[]|nil explicit ordered search roots
-      artifact    = nil,   ---@type table|nil   retained compiled artifact
+      hash       = nil,   ---@type string|nil  names the program the mag plugin keeps
       load_id    = nil,   ---@type string|nil  in-flight mag.load request id
     },
 
@@ -362,16 +362,17 @@ local function new(opts, test_hooks)
   local handle_lead_program_error
 
   -- Kick the lead program load handshake (idempotent while in flight). The
-  -- mag.loaded reply returns the exact immutable program artifact and flushes queued submits.
+  -- mag.loaded reply names the kept program and flushes queued submits.
   local function ensure_lead_program_loaded()
     if opening_blocks_work() then return end
     local p = state.lead_program
-    if p.failed or p.artifact ~= nil or p.load_id ~= nil then return end
+    if p.failed or p.hash ~= nil or p.load_id ~= nil then return end
     p.load_id = "lead-turn-load-" .. envelope.uuid_lite()
     local source_dir = p.source_dir
     local module_roots = lead_program_module_roots(source_dir)
-    local admitted, err = envelope.checked_emit("mag", mag_workspace.compile_request(p.load_id, source_dir, p.entry,
-      module_roots, p.project_build))
+    local request = mag_workspace.compile_request(p.load_id, source_dir, p.entry, module_roots, p.project_build)
+    request.keep = true
+    local admitted, err = envelope.checked_emit("mag", request)
     if not admitted then
       handle_lead_program_error({ in_reply_to = p.load_id, message = "Lead program load was not published: " .. tostring(err) })
       return
@@ -390,7 +391,7 @@ local function new(opts, test_hooks)
     local p = state.lead_program
     p.commands = nil
     p.tool_turns = nil
-    p.artifact = nil
+    p.hash = nil
     p.run_id, p.binding, p.scope, p.failed, p.occurrence = nil, nil, nil, nil, nil
     p.load_id = nil
   end
@@ -399,21 +400,7 @@ local function new(opts, test_hooks)
     local p = state.lead_program
     if p.load_id == nil or body.in_reply_to ~= p.load_id then return end
     p.load_id = nil
-    local artifact = body.artifact
-    local decoded, decode_error = mag_workspace.decode_artifact(artifact)
-    if not decoded or decoded.kind ~= "program" then
-      fail_open_requests({
-        code = "lead_program_unavailable",
-        message = tostring(decode_error or "Lead program has no executable data"),
-      })
-      emit("nefor-tui", chat_protocol.error_appended {
-        title = "Lead program unavailable",
-        message = tostring(decode_error or "mag.loaded did not carry a program envelope"),
-        retryable = true,
-      })
-      return
-    end
-    p.artifact = artifact
+    p.hash = body.hash
     flush_pending_user_inputs()
   end
 
@@ -439,7 +426,7 @@ local function new(opts, test_hooks)
     local ok, failure = envelope.checked_emit_as("agentic-loop", "mag", graph_protocol.execute {
       id = p.run_id, run_id = p.run_id, run_name = "lead",
       conversation_id = state.conversation_id, session_id = current_session_id(),
-      principal = "lead", host_binding = p.binding, artifact = p.artifact, model_snapshot = snapshot,
+      principal = "lead", host_binding = p.binding, kept = p.hash, model_snapshot = snapshot,
     })
     if not ok then handle_execute_rejection({ in_reply_to = p.run_id, message = tostring(failure) }) end
   end
@@ -618,7 +605,7 @@ local function new(opts, test_hooks)
     end
     if state.pending_steer or conversation_commit_pending() or not conversation_ready() then return end
     local p = state.lead_program
-    if p.artifact == nil or p.failed or not provider_ready() then return end
+    if p.hash == nil or p.failed or not provider_ready() then return end
     if p.run_id and not p.scope then return end
     local waiting = #state.pending_user_inputs > 0 or #state.deferred_queue > 0
     if p.scope and not waiting then return end
@@ -2138,7 +2125,7 @@ local function new(opts, test_hooks)
           source_dir = initial_source,
           entry = initial_entry,
           module_roots = nil,
-          artifact = nil,
+          hash = nil,
           load_id = nil,
         }
         state.conversation:reset()

@@ -1826,15 +1826,19 @@ async fn start_lead(
         stdin,
         obj(json!({
             "kind": "mag.load", "id": "load", "source_dir": example_dir(),
-            "module_roots": module_roots(), "entry": "agentic-loop/lead.mag",
+            "module_roots": module_roots(), "entry": "agentic-loop/lead.mag", "keep": true,
         })),
     )
     .await;
     let loaded = next_event_of_kind(reader, "mag.loaded").await;
+    assert!(
+        loaded.get("artifact").is_none(),
+        "a kept program stays in MAG"
+    );
     send_event(stdin, obj(json!({
         "kind": "mag.execute", "id": "execute", "run_id": run, "session_id": SESSION_ID,
         "principal": "lead", "conversation_id": CONVERSATION_ID, "host_binding": "session-opening",
-        "artifact": loaded["artifact"], "model_snapshot": model_snapshot(PROVIDER, "test-model"),
+        "kept": loaded["hash"], "model_snapshot": model_snapshot(PROVIDER, "test-model"),
     }))).await;
     let started = next_event_of_kind(reader, "mag.run_started").await;
     assert_eq!(started["run_id"], run);

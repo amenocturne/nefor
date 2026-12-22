@@ -28,7 +28,7 @@ end
 -- The graph is already open and idle; admission is not under test here.
 local lead = loop._internals.state.lead_program
 lead.run_id, lead.binding, lead.scope, lead.occurrence = "lead-run", "binding", "scope", 0
-lead.artifact, lead.commands = {}, {}
+lead.hash, lead.commands = "sha256:test", {}
 loop.submit("first prompt")
 local root = assert(sent("conversation.fact.append")).fact.conversation_id
 event("conversation-manager", { kind = "conversation.projection.delta", conversation_id = root, sequence = 1,

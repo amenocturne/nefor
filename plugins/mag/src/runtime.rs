@@ -7,8 +7,8 @@
 // per message it publishes: the body alone, which its owning actor puts on
 // the bus as sent by MAG. The message kinds are MAG's protocol: `mag.ping`
 // (liveness), `mag.load`/`mag.build` (compile and return an immutable
-// versioned artifact), `mag.execute` (run an inline immutable program
-// artifact: register the constellation, deliver its initial messages, stream
+// versioned artifact, or keep it and return its hash), `mag.execute` (run an
+// inline or kept immutable program artifact: register the constellation, deliver its initial messages, stream
 // lifecycle events, and reply `mag.run_result` with the sink's final result),
 // and the control and reply kinds below.
 //
@@ -408,7 +408,7 @@ async fn run_dispatch_loop(
                             compiler.admit(out_tx, in_rx, host, kind, &body).await?;
                             continue;
                         }
-                        handle_event(out_tx, &from, &body, host, &mut active, &mut bridge).await?;
+                        handle_event(out_tx, &from, &body, host, &compiler.kept, &mut active, &mut bridge).await?;
                     }
                     Some(Err(e)) => return Err(e.into()),
                     None => {
@@ -633,6 +633,7 @@ async fn handle_event(
     source: &str,
     body: &Map<String, Value>,
     host: &RustRuntime,
+    kept: &KeptPrograms,
     active: &mut ActiveExecutes,
     bridge: &mut CapabilityBridge,
 ) -> Result<(), MagError> {
@@ -759,6 +760,7 @@ async fn handle_event(
                 source,
                 body,
                 in_reply_to,
+                kept,
                 (host, active, bridge),
             )
             .await
@@ -868,10 +870,19 @@ enum CompileFailure {
 }
 
 type CompileOutcome = Result<CompiledArtifact, CompileFailure>;
-type CompileCompletion = (Option<String>, CompileOutcome);
+type CompileCompletion = (CompileJobInfo, CompileOutcome);
+
+/// Programs compiled with `keep`, by hash, for as long as the process runs.
+type KeptPrograms = HashMap<String, Value>;
+
+struct CompileJobInfo {
+    id: Option<String>,
+    /// Hold the program here and reply with its hash alone.
+    keep: bool,
+}
 
 struct CompileJob {
-    id: Option<String>,
+    info: CompileJobInfo,
     request: CompileRequest,
 }
 
@@ -879,6 +890,7 @@ struct CompileJob {
 struct CompilerQueue {
     running: JoinSet<CompileCompletion>,
     pending: VecDeque<CompileJob>,
+    kept: KeptPrograms,
 }
 
 impl CompilerQueue {
@@ -919,7 +931,11 @@ impl CompilerQueue {
             Ok(request) => request,
             Err(error) => return send_event(out_tx, error_body(id, &error)).await,
         };
-        self.pending.push_back(CompileJob { id: id.map(str::to_owned), request });
+        let info = CompileJobInfo {
+            id: id.map(str::to_owned),
+            keep: body.get("keep") == Some(&Value::Bool(true)),
+        };
+        self.pending.push_back(CompileJob { info, request });
         if self.running.is_empty() {
             self.start_next(host);
         }
@@ -928,9 +944,9 @@ impl CompilerQueue {
 
     fn start_next(&mut self, host: &RustRuntime) {
         debug_assert!(self.running.is_empty());
-        if let Some(CompileJob { id, request }) = self.pending.pop_front() {
+        if let Some(CompileJob { info, request }) = self.pending.pop_front() {
             let contracts = host.registry_contracts().unwrap_or_else(|_| Value::Array(Vec::new()));
-            self.running.spawn_blocking(move || (id, compile(request, contracts)));
+            self.running.spawn_blocking(move || (info, compile(request, contracts)));
         }
     }
 
@@ -947,8 +963,8 @@ impl CompilerQueue {
         if self.abandon_if_ingress_closed(in_rx) {
             return Ok(());
         }
-        let (id, result) = completion?;
-        finish_compile(out_tx, id.as_deref(), host, result).await?;
+        let (info, result) = completion?;
+        finish_compile(out_tx, &info, host, &mut self.kept, result).await?;
         if !self.abandon_if_ingress_closed(in_rx) && !out_tx.is_closed() {
             self.start_next(host);
         }
@@ -992,16 +1008,22 @@ fn compile(request: CompileRequest, contracts: Value) -> CompileOutcome {
 
 async fn finish_compile(
     out_tx: &mpsc::Sender<Line>,
-    in_reply_to: Option<&str>,
+    info: &CompileJobInfo,
     host: &RustRuntime,
+    kept: &mut KeptPrograms,
     outcome: CompileOutcome,
 ) -> Result<(), MagError> {
+    let in_reply_to = info.id.as_deref();
     let CompiledArtifact { artifact, build, hash, decoded, schemas } = match outcome {
         Ok(compiled) => compiled,
         Err(CompileFailure::Message(error)) => return send_event(out_tx, error_body(in_reply_to, &error)).await,
         Err(CompileFailure::Compiler(error)) => return send_event(out_tx, mag_error_body(in_reply_to, &error)).await,
     };
-    if artifact.get("kind").and_then(Value::as_str) == Some("program") {
+    let is_program = artifact.get("kind").and_then(Value::as_str) == Some("program");
+    if info.keep && !is_program {
+        return send_event(out_tx, error_body(in_reply_to, "only a program can be kept")).await;
+    }
+    if is_program {
         let preflight = host.preflight_program(&decoded.initial, &decoded.operations)?;
         if !preflight.ok {
             return send_event(out_tx, error_body(in_reply_to,
@@ -1011,9 +1033,20 @@ async fn finish_compile(
     if let Err(error) = schemas {
         return send_event(out_tx, error_body(in_reply_to, &error)).await;
     }
-    let factories = host.registry_names().unwrap_or_default();
-    let contracts = host.registry_contracts().unwrap_or_else(|_| Value::Array(Vec::new()));
-    let mut reply = loaded_body(in_reply_to, &hash, artifact, &factories, contracts);
+    if info.keep {
+        let mut reply = loaded_body(in_reply_to, &hash);
+        if let Some(build) = build {
+            reply.insert("build".into(), build);
+        }
+        kept.insert(hash, artifact);
+        return send_event(out_tx, reply).await;
+    }
+    let mut reply = loaded_body(in_reply_to, &hash);
+    reply.insert("artifact".into(), artifact);
+    // The kernel registry's factory names — the control plane's validation
+    // source of truth for reasoner/factory types.
+    reply.insert("factories".into(), serde_json::json!(host.registry_names().unwrap_or_default()));
+    reply.insert("factory_contracts".into(), host.registry_contracts().unwrap_or_else(|_| Value::Array(Vec::new())));
     // Whoever approves this artifact needs each factory's own account of its
     // nodes. When the registry cannot say, the field is absent and the
     // approver reports that; nothing is invented here.
@@ -1216,7 +1249,7 @@ fn parse_model_snapshot(
         .map(Some)
 }
 
-/// Run an inline immutable program envelope through the kernel.
+/// Run an immutable program envelope, inline or kept, through the kernel.
 /// Creates the run's own kernel context (begin_run), registers the
 /// constellation, delivers the initial messages (each actor constructs lazily
 /// at its first firing), streams lifecycle events, and — for a synchronous
@@ -1230,13 +1263,19 @@ async fn handle_execute(
     source: &str,
     body: &Map<String, Value>,
     in_reply_to: Option<&str>,
+    kept: &KeptPrograms,
     runtime: (&RustRuntime, &mut ActiveExecutes, &mut CapabilityBridge),
 ) -> Result<(), MagError> {
     let (host, active, bridge) = runtime;
-    let artifact = match body.get("artifact") {
-        Some(artifact) => artifact,
-        None => return send_event(out_tx, error_body(in_reply_to,
-            "mag.execute requires an inline nefor.mag program envelope")).await,
+    let artifact = match (body.get("artifact"), body.get("kept").and_then(Value::as_str)) {
+        (Some(artifact), None) => artifact,
+        (None, Some(hash)) => match kept.get(hash) {
+            Some(artifact) => artifact,
+            None => return send_event(out_tx, error_body(in_reply_to,
+                &format!("mag.execute names a program that was not kept: {hash}"))).await,
+        },
+        _ => return send_event(out_tx, error_body(in_reply_to,
+            "mag.execute requires either an inline nefor.mag program envelope or the hash of a kept program")).await,
     };
     let decoded = match artifact_program(artifact) {
         Ok(decoded) => decoded,
@@ -1955,9 +1994,6 @@ fn pong_body(in_reply_to: Option<&str>) -> Map<String, Value> {
 fn loaded_body(
     in_reply_to: Option<&str>,
     hash: &str,
-    artifact: Value,
-    factories: &[String],
-    contracts: Value,
 ) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("kind".into(), Value::String(LOADED_KIND.into()));
@@ -1965,14 +2001,6 @@ fn loaded_body(
         m.insert("in_reply_to".into(), Value::String(id.to_owned()));
     }
     m.insert("hash".into(), Value::String(hash.to_owned()));
-    m.insert("artifact".into(), artifact);
-    // The kernel registry's factory names — the control plane's validation
-    // source of truth for reasoner/factory types.
-    m.insert(
-        "factories".into(),
-        Value::Array(factories.iter().cloned().map(Value::String).collect()),
-    );
-    m.insert("factory_contracts".into(), contracts);
     m
 }
 
