@@ -33,7 +33,7 @@ local M = {}
 
 function M.new(cfg, opening, saved_sessions)
   local usage = presentation.usage
-  local statusline = require("frontend.chat.statusline").build(usage, true, presentation.welcome_banner_lines)
+  local statusline = require("frontend.chat.statusline").build(usage, presentation.welcome_banner_lines)
   local slash = require("frontend.chat.slash").bind(usage, presentation.path_completion)
   local controller = require("frontend.chat.controller")
   local reduce = controller.build {
@@ -51,7 +51,6 @@ function M.new(cfg, opening, saved_sessions)
   state.model = cfg.default_model
   state.provider = cfg.default_provider
   state.reasoning_effort = cfg.default_reasoning_effort
-  state.mode = "default"
   state.gate_mode = "safe"
   -- Recall submissions from previous processes on arrow-up.
   state.prompt_history = history.load()

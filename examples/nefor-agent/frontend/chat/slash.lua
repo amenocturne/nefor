@@ -87,20 +87,7 @@ local function slash_arg_filter(query, state, usage_config)
   if cmd.name == "raw" then
     return raw_selector.candidates(state and state.entries or {}, arg_query)
   end
-  if type(cmd.arg_completions) ~= "table" then return {} end
-
-  local out = {}
-  for _, arg in ipairs(cmd.arg_completions) do
-    local arg_name = tostring(arg.name or "")
-    if arg_name:lower():sub(1, #arg_query) == arg_query then
-      out[#out + 1] = {
-        name = cmd.name .. " " .. arg_name,
-        hint = arg.hint,
-        takes_args = false,
-      }
-    end
-  end
-  return out
+  return {}
 end
 
 local function slash_filter(query, state, usage_config)
@@ -111,10 +98,9 @@ local function slash_filter(query, state, usage_config)
   return ranked_command_matches((query or ""):lower(), usage_config)
 end
 
--- Parse `/cmd args` out of an input value. Returns (cmd, args, has_ws).
--- `cmd` nil when text isn't a slash command.
+-- Split `/cmd args` into both, or return nothing when `text` isn't a command.
 function M.parse(text, usage_config)
-  if text:sub(1, 1) ~= "/" then return nil, nil, false end
+  if text:sub(1, 1) ~= "/" then return nil end
   local cmd, rest = text:match("^/(%S+)%s*(.*)$")
   -- Absolute filesystem paths also start with `/`. Treat `/Users/a.png`
   -- or `/tmp/paste.png` as plain chat text so clipboard-image paths can
@@ -126,10 +112,9 @@ function M.parse(text, usage_config)
     for _, entry in ipairs(commands(usage_config)) do
       if entry.name == cmd then known = true; break end
     end
-    if not known then return nil, nil, false end
+    if not known then return nil end
   end
-  local has_ws = text:find("^/%S+%s") ~= nil
-  return cmd, (rest ~= "" and rest or nil), has_ws
+  return cmd, (rest ~= "" and rest or nil)
 end
 
 -- @-path filesystem source.

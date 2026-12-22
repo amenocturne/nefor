@@ -2,13 +2,7 @@ local error_value = require("nefor.error")
 
 local M = {}
 
-local version = 0
 local local_identity = 0
-
-local function next_v()
-  version = version + 1
-  return version
-end
 
 local function next_local_id()
   local_identity = local_identity + 1
@@ -18,7 +12,6 @@ end
 local function copy(entry)
   local t = {}
   for k, v in pairs(entry) do t[k] = v end
-  t.v = next_v()
   return t
 end
 
@@ -28,66 +21,55 @@ function M.next_submission_id()
 end
 
 function M.user(text, submission_id)
-  local v = next_v()
   local local_id = next_local_id()
   return {
     role = "user", kind = "text", text = text,
-    local_id = local_id, submission_ids = { submission_id or local_id }, v = v,
+    local_id = local_id, submission_ids = { submission_id or local_id },
   }
 end
 
 function M.system(text)
-  local v = next_v()
-  return { role = "system", kind = "text", text = text, v = v }
+  return { role = "system", kind = "text", text = text }
 end
 
 function M.error(title, message, retryable)
-  local v = next_v()
   return {
     role = "system",
     kind = "error",
     title = title,
     message = message,
     retryable = retryable == true,
-    v = v,
   }
 end
 
 function M.assistant_stream()
-  local v = next_v()
-  return { role = "assistant", kind = "stream", text = "", streaming = true, v = v }
+  return { role = "assistant", kind = "stream", text = "", streaming = true }
 end
 
 function M.tool_call(id, name, arguments, display, turn_id, raw_number)
-  local v = next_v()
   return {
     role = "tool", kind = "tool_call",
     id = id, turn_id = turn_id,
     name = name, arguments = arguments, display = display,
     raw_number = raw_number,
-    v = v,
   }
 end
 
 function M.graph_result(run_id, status, nodes, err, duration_ms, run_name,
     invocation_label, invocation_kind)
-  local v = next_v()
   return {
     role = "graph", kind = "graph_result",
     run_id = run_id, status = status, nodes = nodes,
     error = err, duration_ms = duration_ms,
     run_name = run_name, invocation_label = invocation_label,
     invocation_kind = invocation_kind,
-    v = v,
   }
 end
 
 function M.agents_md(path, dir, text, notice_id)
-  local v = next_v()
   return {
     kind = "agents_md", role = "system",
     path = path, dir = dir, text = text, notice_id = notice_id,
-    v = v,
   }
 end
 
@@ -119,7 +101,6 @@ function M.compaction(status, compaction, submission_id)
     display_summary = summary,
     model_context_artifact = compaction.model_context_artifact,
     metadata = compaction.metadata,
-    v = next_v(),
   }
 end
 
@@ -134,12 +115,6 @@ end
 function M.set_text(entry, text)
   local new = copy(entry)
   new.text = text
-  return new
-end
-
-function M.set_model(entry, model)
-  local new = copy(entry)
-  new.model = model
   return new
 end
 

@@ -125,7 +125,6 @@ actions = reduce({
     },
   },
 })
-eq(actions[1].answer, "answer", "terminal turn carries accumulated answer")
 eq(actions[1].terminal.model, "universal-model", "terminal model reaches the surface")
 eq(actions[1].terminal.duration_ms, 42, "terminal duration reaches the surface")
 eq(actions[1].terminal.usage.output_tokens, 3, "terminal usage reaches the surface")

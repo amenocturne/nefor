@@ -36,7 +36,7 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
   if #text == 0 then return state, {} end
   if state.pending_rewind ~= nil then return state, {} end
   -- Slash dispatch.
-  local cmd, args, _has_ws = slash.parse(text)
+  local cmd, args = slash.parse(text)
   if cmd == "stop" then
     local next_state = shallow_merge(state, { input_value = "", completion = NIL_SENTINEL })
     return controller.stop_turn(next_state)

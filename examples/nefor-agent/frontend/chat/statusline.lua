@@ -10,16 +10,6 @@ local usage_view = require("frontend.chat.usage_view")
 local quota_policy = require("frontend.chat.quota_policy")
 local M = {}
 
-M.MODE_BORDER_STYLES = {
-  default = STYLE.input_border,
-}
-
-function M.input_border_style(state, focused)
-  local canonical = not focused and STYLE.input_border_unfocused
-    or M.MODE_BORDER_STYLES[state.mode or "default"] or STYLE.input_border
-  return canonical
-end
-
 local function build_segments(state, usage_config)
   local segs = {}
   if state.gate_mode == "safe" then
@@ -29,7 +19,7 @@ local function build_segments(state, usage_config)
   elseif state.gate_mode == "auto" then
     segs[#segs + 1] = { spans = { { text = "AUTO", fg = C.status_warn, bold = true } } }
   end
-  local model = state.model or (state.stats and state.stats.model)
+  local model = state.model or state.last_turn_model
   if model then
     local label = model
     if type(state.reasoning_effort) == "string" and #state.reasoning_effort > 0 then
@@ -108,24 +98,24 @@ local function welcome_banner(lines)
   }
 end
 
-function M.build(usage_config, private, welcome_lines)
-  local function render(state)
-    if not private then return view(state, usage_config) end
-    local label
-    if not state.session_id or state.opening then
-      label = "Opening session…"
-    elseif state.provider then
-      local status = (state.providers[state.provider] or {}).status
-      if not status then label = "Waiting for provider status…"
-      elseif status ~= "connected" then label = "Provider not connected" end
-    end
-    if label then return tui.text { content = label, style = STYLE.status_dim, wrap = "none" } end
-    return view(state, usage_config)
-  end
+-- Why there is nothing to measure yet, if so.
+local function waiting_for(state)
+  if not state.session_id or state.opening then return "Opening session…" end
+  if not state.provider then return nil end
+  local status = (state.providers[state.provider] or {}).status
+  if not status then return "Waiting for provider status…" end
+  if status ~= "connected" then return "Provider not connected" end
+end
+
+function M.build(usage_config, welcome_lines)
   return {
     welcome_banner = function() return welcome_banner(welcome_lines) end,
-    input_border_style = M.input_border_style,
-    view = render,
+    view = function(state)
+      local waiting = waiting_for(state)
+      if waiting then return tui.text { content = waiting, style = STYLE.status_dim, wrap = "none" } end
+      return view(state, usage_config)
+    end,
   }
 end
+
 return M

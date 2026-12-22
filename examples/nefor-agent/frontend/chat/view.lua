@@ -99,12 +99,7 @@ local function render(state, statusline, slash)
   local switching = state.opening ~= nil
   local input_focused = not switching and not popup_owns_keys
     and state.focus ~= "sidebar"
-  local input_border_style
-  if type(statusline.input_border_style) == "function" then
-    input_border_style = statusline.input_border_style(state, input_focused)
-  else
-    input_border_style = input_focused and STYLE.input_border or STYLE.input_border_unfocused
-  end
+  local input_border_style = input_focused and STYLE.input_border or STYLE.input_border_unfocused
   if state.rewind_notice ~= nil then input_border_style = STYLE.popup_user end
   -- The prompt widget owns trigger detection + popup rendering + Tab
   -- routing for both slash and @-path completion. Chat.lua declares
@@ -204,11 +199,6 @@ local function render(state, statusline, slash)
 end
 
 function M.build(deps)
-  deps = deps or {}
-  assert(type(deps.statusline) == "table", "chat view requires a statusline dependency")
-  assert(type(deps.slash) == "table", "chat view requires a slash dependency")
-  assert(type(deps.statusline.view) == "function", "chat statusline requires view(state)")
-  assert(type(deps.slash.completions) == "function", "chat slash requires completions()")
   return function(state)
     return render(state, deps.statusline, deps.slash)
   end

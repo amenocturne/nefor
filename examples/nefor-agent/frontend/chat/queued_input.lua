@@ -252,11 +252,6 @@ local function take_queued_entry(state)
   return next_state, queued
 end
 
-function M.discard(state)
-  local next_state = take_queued_entry(state)
-  return next_state
-end
-
 function M.restore(state)
   local next_state, queued = take_queued_entry(state)
   if queued == nil then return next_state, false end

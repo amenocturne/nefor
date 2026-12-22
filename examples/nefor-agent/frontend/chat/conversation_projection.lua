@@ -18,8 +18,6 @@ local function initial(active_conversation_id, facts)
   return {
     active_conversation_id = active_conversation_id,
     messages = {},
-    exchanges = {},
-    turn_text = {},
     user_prompts = {},
     history_head = {},
     pending_edit = nil,
@@ -153,12 +151,10 @@ end
 
 local function snapshot_actions(state, projection, actions, ordered)
   state.messages = {}
-  state.exchanges = {}
-  state.turn_text = {}
   state.user_prompts = {}
   state.history_head = projection.history_head or {}
   state.pending_edit = projection.pending_edit
-  action(actions, "snapshot_reset", {})
+  action(actions, "snapshot_reset")
 
   local exchange_by_id = {}
   local exchange_by_call_id = {}
@@ -210,7 +206,6 @@ local function snapshot_actions(state, projection, actions, ordered)
         action(actions, "text_delta", {
           text = message.text, message_id = message.id, turn_id = message.turn_id,
         })
-        if message.turn_id ~= nil then state.turn_text[message.turn_id] = message.text end
       end
       for _, call in ipairs(message.tool_calls or {}) do
         local exchange = exchange_by_id[call.id] or exchange_by_call_id[call.id]
@@ -218,7 +213,6 @@ local function snapshot_actions(state, projection, actions, ordered)
         -- In an ordered private restore this can be a provisional call
         -- without its final ID or name. Wait for recorded completion.
         if not ordered or (type(call.name) == "string" and call.name ~= "" and exchange_id ~= nil) then
-          state.exchanges[exchange_id] = call.status
           action(actions, "tool_started", {
             exchange_id = exchange_id,
             name = call.name,
@@ -261,7 +255,6 @@ local function snapshot_actions(state, projection, actions, ordered)
     if turn.status ~= "open" then
       action(actions, "turn_restored", {
         turn_id = turn.id,
-        run_id = turn.run_id,
         status = turn.status,
         terminal = turn.terminal,
       })
@@ -374,8 +367,6 @@ function M.reduce(previous, body)
     active_conversation_id = active,
     facts = previous.facts,
     messages = copy_map(previous.messages),
-    exchanges = copy_map(previous.exchanges),
-    turn_text = copy_map(previous.turn_text),
     user_prompts = {},
     history_head = previous.history_head,
     pending_edit = previous.pending_edit,
@@ -391,7 +382,6 @@ function M.reduce(previous, body)
   if kind == "turn_started" then
     action(actions, "turn_started", {
       turn_id = change.turn_id,
-      run_id = change.run_id,
     })
   elseif kind == "message_started" then
     local clears_rewind = state.pending_edit ~= nil
@@ -399,7 +389,7 @@ function M.reduce(previous, body)
     record_message(state, change.message)
     if clears_rewind then
       state.pending_edit = nil
-      action(actions, "rewind_cleared", {})
+      action(actions, "rewind_cleared")
     end
   elseif kind == "content_chunk_appended" then
     local message = state.messages[change.message_id]
@@ -419,9 +409,6 @@ function M.reduce(previous, body)
       state.messages[change.message_id] = message
       message.streamed = true
       if chunk.kind == "text" then
-        if message.turn_id ~= nil then
-          state.turn_text[message.turn_id] = (state.turn_text[message.turn_id] or "") .. chunk.data
-        end
         action(actions, "text_delta", {
           text = chunk.data, message_id = change.message_id, turn_id = message.turn_id,
         })
@@ -437,13 +424,9 @@ function M.reduce(previous, body)
   elseif kind == "message_interrupted" then
     if settle_hidden(state, actions, change.message) then return state, actions end
     complete_tool_message(actions, change.message)
-    action(actions, "message_interrupted", {
-      message = change.message,
-      turn_id = change.turn_id,
-    })
+    action(actions, "message_interrupted")
   elseif kind == "tool_exchange_started" or kind == "tool_call_completed" then
     local exchange = change.exchange or {}
-    state.exchanges[exchange.id] = exchange.status
     action(actions, "tool_started", {
       exchange_id = exchange.id,
       name = exchange.name,
@@ -452,7 +435,6 @@ function M.reduce(previous, body)
     })
   elseif kind == "tool_result_recorded" or kind == "tool_error_recorded" then
     local exchange = change.exchange or {}
-    state.exchanges[exchange.id] = exchange.status
     if exchange.allocation ~= "continuation" then
       local is_error = kind == "tool_error_recorded"
       local output = exchange.result
@@ -473,9 +455,7 @@ function M.reduce(previous, body)
   elseif kind == "turn_completed" or kind == "turn_failed" or kind == "turn_interrupted" then
     action(actions, kind, {
       turn_id = change.turn_id,
-      run_id = change.run_id,
       terminal = change.terminal,
-      answer = state.turn_text[change.turn_id],
     })
   elseif kind == "response_usage_recorded" then
     action(actions, "response_usage_updated", { response_usage = change.response_usage })

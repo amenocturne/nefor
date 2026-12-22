@@ -68,10 +68,9 @@ local function idle_screen()
     pending = false,
     in_flight = NIL_SENTINEL,
     turn_started_at = NIL_SENTINEL,
-    last_turn_duration_ms = NIL_SENTINEL,
     active_turn_id = NIL_SENTINEL,
     active_turn_entry_start = NIL_SENTINEL,
-    stats = {},
+    last_turn_model = NIL_SENTINEL,
     current_context_tokens = NIL_SENTINEL,
     popup = NIL_SENTINEL,
     popup_queue = NIL_SENTINEL,
@@ -990,37 +989,28 @@ function on_conversation.turn_restored(state, action)
   return state
 end
 
-local NO_TURN = {
-  active_turn_id = NIL_SENTINEL,
-  active_turn_entry_start = NIL_SENTINEL,
-  turn_discarded_assistant = NIL_SENTINEL,
-}
+local function end_turn(state, action)
+  state = drop_toasts(state, "turn_id", action.turn_id)
+  return shallow_merge(settle_terminal_provider_round(state, action.terminal), {
+    active_turn_id = NIL_SENTINEL,
+    active_turn_entry_start = NIL_SENTINEL,
+    turn_discarded_assistant = NIL_SENTINEL,
+  })
+end
 
 function on_conversation.turn_completed(state, action)
-  local terminal = action.terminal or {}
-  local usage = type(terminal.usage) == "table" and terminal.usage or {}
-  state = settle_terminal_provider_round(drop_toasts(state, "turn_id", action.turn_id), terminal)
-  state = shallow_merge(shallow_merge(state, NO_TURN), {
-    stats = shallow_merge(state.stats or {}, {
-      model = terminal.model,
-      last_turn_duration_ms = terminal.duration_ms,
-      last_turn_input_tokens = usage.input_tokens or usage.prompt_tokens,
-      last_turn_output_tokens = usage.output_tokens or usage.completion_tokens,
-    }),
-  })
-  return transcript.flush_graph_results_if_stable(state)
+  local model = (action.terminal or {}).model
+  return transcript.flush_graph_results_if_stable(
+    shallow_merge(end_turn(state, action), { last_turn_model = model }))
 end
 
 -- End a turn that gave no answer, and say why.
 local function end_turn_with(state, action, entry)
-  state = drop_toasts(state, "turn_id", action.turn_id)
-  state = shallow_merge(settle_terminal_provider_round(state, action.terminal), NO_TURN)
-  return transcript.push_entry(transcript.flush_graph_results(state), entry)
+  return transcript.push_entry(transcript.flush_graph_results(end_turn(state, action)), entry)
 end
 
 function on_conversation.turn_interrupted(state, action)
-  local terminal = action.terminal or {}
-  return end_turn_with(state, action, interrupted_entry(terminal))
+  return end_turn_with(state, action, interrupted_entry(action.terminal or {}))
 end
 
 function on_conversation.turn_failed(state, action)

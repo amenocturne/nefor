@@ -146,10 +146,6 @@ function M.append_reasoning_delta(state, delta, message_id, turn_id)
 end
 
 function M.finalize_assistant(state, final_text, model, duration_ms, message_id, turn_id)
-  local now = tui.now_ms()
-  local turn_dur = duration_ms
-    or (state.turn_started_at and (now - state.turn_started_at))
-    or nil
   local idx = target_entry_index(state, message_id)
 
   if idx == nil then
@@ -163,13 +159,11 @@ function M.finalize_assistant(state, final_text, model, duration_ms, message_id,
         entries              = new_entries,
         pending              = false,
         turn_started_at      = NIL_SENTINEL,
-        last_turn_duration_ms = turn_dur,
       })
     end
     return shallow_merge(state, {
       pending              = false,
       turn_started_at      = NIL_SENTINEL,
-      last_turn_duration_ms = turn_dur,
     })
   end
 
@@ -188,7 +182,6 @@ function M.finalize_assistant(state, final_text, model, duration_ms, message_id,
       in_flight            = live_entry_index(new_entries) or NIL_SENTINEL,
       pending              = false,
       turn_started_at      = NIL_SENTINEL,
-      last_turn_duration_ms = turn_dur,
     })
   end
 
@@ -196,7 +189,6 @@ function M.finalize_assistant(state, final_text, model, duration_ms, message_id,
     in_flight            = live_entry_index(state.entries) or NIL_SENTINEL,
     pending              = false,
     turn_started_at      = NIL_SENTINEL,
-    last_turn_duration_ms = turn_dur,
   })
 end
 

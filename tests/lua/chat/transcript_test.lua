@@ -131,7 +131,7 @@ eq(reasoning_only.entries[1].streaming, false, "reasoning-only assistant no long
 eq(reasoning_only.entries[1].model, "reasoning-model")
 eq(reasoning_only.entries[1].output_tokens, 7)
 local reasoning_again = transcript.close_lead_unit(reasoning_only)
-eq(reasoning_again.entries[1].v, reasoning_only.entries[1].v,
+eq(reasoning_again.entries[1], reasoning_only.entries[1],
   "duplicate abnormal close does not rewrite a settled reasoning entry")
 
 local partial_text = transcript.append_reasoning_delta({
