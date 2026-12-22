@@ -600,8 +600,8 @@ as audit-only `discarded` history while excluding it from provider context, and
 the chat projection retracts it from the surface. Local tool calls are not
 delivered until the successful round commits, so provisional function-call state
 does not imply an external side effect. Recovery is unbounded until cancellation
-by default, with an optional elapsed limit owned by provider configuration and a
-shared half-open gate that coordinates concurrent turns after an outage.
+by default, with an optional elapsed limit owned by provider configuration. Each
+request retries on its own; none waits for another.
 
 ## Provider HTTPS trust
 

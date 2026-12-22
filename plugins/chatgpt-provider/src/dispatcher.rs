@@ -888,7 +888,6 @@ pub struct DispatcherContext {
     pub web_client: Arc<WebClient>,
     pub out_tx: mpsc::Sender<Line>,
     stream_retry_policy: StreamRetryPolicy,
-    recovery_gate: Arc<ProviderRecoveryGate>,
     direct_completions: Arc<DirectCompletions>,
     web_executions: Arc<WebExecutions>,
     shutdown: CancellationToken,
@@ -962,7 +961,6 @@ impl DispatcherContext {
                 budget: stream_retry_budget,
                 ..StreamRetryPolicy::default()
             },
-            recovery_gate: Arc::new(ProviderRecoveryGate::default()),
             direct_completions: Arc::new(DirectCompletions::default()),
             web_executions: Arc::new(WebExecutions::default()),
             shutdown: CancellationToken::new(),
@@ -3322,72 +3320,6 @@ struct StreamRetryPolicy {
     budget: Option<Duration>,
 }
 
-#[derive(Debug, Default)]
-struct RecoveryGateState {
-    open_until: Option<tokio::time::Instant>,
-    probe_in_flight: bool,
-}
-
-/// Coordinates recovery across every turn owned by one provider process. Once
-/// any turn observes a transient stream failure, new requests wait behind one
-/// half-open probe instead of stampeding the same unhealthy upstream path.
-#[derive(Debug, Default)]
-struct ProviderRecoveryGate {
-    state: Mutex<RecoveryGateState>,
-    changed: Notify,
-}
-
-impl ProviderRecoveryGate {
-    async fn record_failure(&self, delay: Duration) -> Duration {
-        let now = tokio::time::Instant::now();
-        let candidate = now + delay;
-        let mut state = self.state.lock().await;
-        state.open_until = Some(
-            state
-                .open_until
-                .map_or(candidate, |existing| existing.max(candidate)),
-        );
-        state.probe_in_flight = false;
-        let remaining = state
-            .open_until
-            .expect("recovery deadline was just set")
-            .saturating_duration_since(now);
-        drop(state);
-        self.changed.notify_waiters();
-        remaining
-    }
-
-    async fn admit(&self, cancel: &TurnToken) -> bool {
-        loop {
-            let wait_until = {
-                let mut state = self.state.lock().await;
-                let Some(open_until) = state.open_until else {
-                    return true;
-                };
-                if tokio::time::Instant::now() >= open_until && !state.probe_in_flight {
-                    state.probe_in_flight = true;
-                    return true;
-                }
-                open_until
-            };
-            tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return false,
-                _ = self.changed.notified() => {},
-                _ = tokio::time::sleep_until(wait_until) => {},
-            }
-        }
-    }
-
-    async fn record_success(&self) {
-        let mut state = self.state.lock().await;
-        state.open_until = None;
-        state.probe_in_flight = false;
-        drop(state);
-        self.changed.notify_waiters();
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RetryDecisionReason {
     RetryableProvisionalFailure,
@@ -3767,9 +3699,6 @@ async fn run_turn(
         } else {
             None
         };
-        if !ctx.recovery_gate.admit(cancel).await {
-            break;
-        }
         let mut stream = match open_response_stream(
             &ctx.responses_client,
             &req,
@@ -3782,7 +3711,6 @@ async fn run_turn(
         {
             Ok(s) => {
                 auth_401_recovery_stage = 0;
-                ctx.recovery_gate.record_success().await;
                 s
             }
             Err(error @ ChatgptError::ResponsesStreamRecoveryTimeout { .. }) => {
@@ -4187,7 +4115,7 @@ async fn run_turn(
                 ctx.stream_retry_policy,
             );
             let delay = if decision.retry {
-                ctx.recovery_gate.record_failure(candidate_delay).await
+                candidate_delay
             } else {
                 Duration::ZERO
             };
@@ -4205,6 +4133,7 @@ async fn run_turn(
                     operation_usage,
                     iter_usage,
                 ));
+                tokio::time::sleep(delay).await;
                 continue;
             }
             iter_errored = Some(terminal_stream_failure_message(&failure, decision, attempt));
@@ -5682,30 +5611,6 @@ mod tests {
         assert_eq!(
             pre_output_retry_delay_ceiling(99),
             Duration::from_millis(PRE_OUTPUT_RETRY_MAX_DELAY_MS),
-        );
-    }
-
-    #[tokio::test]
-    async fn provider_recovery_gate_admits_one_half_open_probe() {
-        let gate = Arc::new(ProviderRecoveryGate::default());
-        let cancel = TurnToken::new();
-        gate.record_failure(Duration::from_millis(10)).await;
-
-        assert!(gate.admit(&cancel).await, "first request becomes the probe");
-        let waiting_gate = gate.clone();
-        let waiting_cancel = TurnToken::new();
-        let waiter = tokio::spawn(async move { waiting_gate.admit(&waiting_cancel).await });
-        assert!(
-            tokio::time::timeout(Duration::from_millis(20), waiter)
-                .await
-                .is_err(),
-            "a second request remains gated while the probe is in flight"
-        );
-
-        gate.record_success().await;
-        assert!(
-            gate.admit(&cancel).await,
-            "success reopens normal admission"
         );
     }
 

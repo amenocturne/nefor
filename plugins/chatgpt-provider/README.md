@@ -121,9 +121,8 @@ context. Tool calls are delivered only after a successful terminal event, so an
 abandoned attempt cannot have executed a local tool.
 
 Recovery continues until success or explicit cancellation by default. Backoff
-uses full jitter with a 30-second ceiling, and one provider-process recovery gate
-admits a single half-open probe after a shared outage so concurrent agents do not
-retry in lockstep. Set `--stream-retry-timeout-seconds <seconds>` only when an
+uses full jitter with a 30-second ceiling. Each request retries on its own; none
+waits for another. Set `--stream-retry-timeout-seconds <seconds>` only when an
 embedding needs a finite elapsed recovery window.
 
 A failed Responses stream attempt on the request-scoped completion wire emits

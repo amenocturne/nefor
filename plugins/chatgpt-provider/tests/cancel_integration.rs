@@ -836,6 +836,7 @@ async fn legacy_native_web_context_replays_without_hosted_activity() {
 }
 
 struct ScriptedSseReply {
+    status: &'static str,
     body: String,
     declared_length: usize,
     linger: Duration,
@@ -845,6 +846,7 @@ impl ScriptedSseReply {
     fn complete(body: impl Into<String>) -> Self {
         let body = body.into();
         Self {
+            status: "200 OK",
             declared_length: body.len(),
             body,
             linger: Duration::ZERO,
@@ -854,6 +856,7 @@ impl ScriptedSseReply {
     fn truncated(body: impl Into<String>) -> Self {
         let body = body.into();
         Self {
+            status: "200 OK",
             declared_length: body.len() + 64,
             body,
             linger: Duration::ZERO,
@@ -862,9 +865,16 @@ impl ScriptedSseReply {
 
     fn stalled(linger: Duration) -> Self {
         Self {
+            status: "200 OK",
             body: String::new(),
             declared_length: 64,
             linger,
+        }
+    }
+    fn unavailable() -> Self {
+        Self {
+            status: "503 Service Unavailable",
+            ..Self::complete("")
         }
     }
 }
@@ -879,8 +889,8 @@ async fn serve_scripted_sse(
         let _ = read_request_json(&mut stream).await;
         hits.fetch_add(1, Ordering::SeqCst);
         let headers = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            reply.declared_length,
+            "HTTP/1.1 {}\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            reply.status, reply.declared_length,
         );
         stream
             .write_all(headers.as_bytes())
@@ -1082,6 +1092,58 @@ async fn truncated_body_before_output_replays_once_then_succeeds() {
     assert_eq!(completed["stream_attempts"], 2);
     assert_eq!(completed["terminal_event_seen"], true);
     assert_eq!(hits.load(Ordering::SeqCst), 2, "exactly one replay");
+
+    finish_harness(in_tx, loop_handle).await;
+    server.await.expect("server");
+}
+
+#[tokio::test]
+async fn cancelling_a_recovering_request_lets_the_next_request_through() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let server = tokio::spawn(serve_scripted_sse(
+        listener,
+        vec![
+            ScriptedSseReply::truncated(""),
+            ScriptedSseReply::unavailable(),
+            ScriptedSseReply::complete(concat!(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"answered\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\"}}\n\n"
+            )),
+        ],
+        hits.clone(),
+    ));
+    let base_url = format!("http://{addr}");
+    let (in_tx, mut out_rx, loop_handle) =
+        start_direct_harness(base_url.clone(), test_responses_client(base_url)).await;
+
+    submit_direct_completion(&in_tx, "killed-worker").await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while hits.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the replay reaches the server and is told to back off");
+    in_tx
+        .send(Ok(event_env(
+            &kind("completion.cancel"),
+            &[("request_id", Value::String("killed-worker".into()))],
+        )))
+        .await
+        .expect("cancel the recovering request");
+
+    submit_direct_completion(&in_tx, "lead-step").await;
+    let completed = wait_for_completion_event(
+        &mut out_rx,
+        "lead-step",
+        "completed",
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("the next request is sent and answered");
+    assert_eq!(completed["text"], "answered");
 
     finish_harness(in_tx, loop_handle).await;
     server.await.expect("server");
