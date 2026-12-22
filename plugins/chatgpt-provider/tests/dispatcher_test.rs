@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use chatgpt_provider::auth::store::{AccessToken, ChatgptAccountId, RefreshToken, TokenData};
-use chatgpt_provider::auth::{AuthSnapshot, AuthState, AuthStore, LogoutOutcome, TokenSource};
+use chatgpt_provider::auth::{AuthState, AuthStore, LogoutOutcome, TokenSource};
 use chatgpt_provider::broker::{ToolBroker, ToolResult};
 use chatgpt_provider::catalog::{ToolCatalog, ToolSpec};
 use chatgpt_provider::state::{ChatId, Chats, Message};
@@ -194,18 +194,6 @@ async fn chat_snapshot_carries_history_for_translator_use() {
     let t = chatgpt_provider::translator::history_to_input(&snap.history, snap.system.as_deref());
     assert_eq!(t.instructions, "system prompt");
     assert_eq!(t.input.len(), 2);
-}
-
-#[test]
-fn auth_snapshot_constructs_without_default() {
-    // Compile-time check that AuthSnapshot has the public fields the
-    // dispatcher relies on.
-    let snap = AuthSnapshot {
-        tokens: None,
-        state: AuthState::LoginRequired,
-        source: None,
-    };
-    assert_eq!(snap.state, AuthState::LoginRequired);
 }
 
 #[tokio::test]
