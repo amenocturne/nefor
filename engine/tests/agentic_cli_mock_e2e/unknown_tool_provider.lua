@@ -1,7 +1,8 @@
 -- Provider behavior for the unknown-tool case of agentic_cli_mock_e2e.rs. The
 -- lead and a delegated typed worker each call one tool that exists nowhere for
 -- them and one that exists but is outside their allowlist, then report the
--- answers they were given.
+-- answers they were given. Each starts with a call whose arguments aren't a
+-- JSON object.
 
 local mock = require("libs.mock-provider")
 
@@ -52,6 +53,9 @@ local function respond(request)
     and string.find(request.system, WORKER_SYSTEM, 1, true) ~= nil
 
   if last.role ~= "tool" then
+    if rejections(request) == "" and not text_of(last.content):find("JSON object", 1, true) then
+      return mock.tool_calls({ { name = "bash", arguments = worker and '["git"]' or '{"command": "git' } })
+    end
     if rejections(request) == "" then return mock.tool_call("bash", { command = "git status" }) end
     -- The delegated run finished after the lead's turn; nothing more to do.
     return mock.text("LEAD " .. rejections(request))

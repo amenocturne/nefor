@@ -2617,6 +2617,14 @@ fn unusable_tool_call_answers_with_the_callers_available_tools() {
         "worker report missing; retained artifacts: {}",
         dir.display()
     );
+    // Neither unusable first call entered the history the next requests were
+    // built from: each model was told, and went on.
+    for reason in [
+        "invalid JSON arguments for bash. No calls were executed.",
+        "was not executed because function.arguments must be a JSON object",
+    ] {
+        assert!(persisted.contains(reason), "{reason}");
+    }
     let trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
     assert!(
         !trace.contains("basic-tools.file.execute") && !trace.contains("basic-tools.tool.invoke"),
