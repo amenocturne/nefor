@@ -1678,10 +1678,9 @@ fn paint_scrollable(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer
     // Copy the scratch buffer (which contains only the visible window)
     // directly into the output framebuffer.
     for r in 0..viewport_h as usize {
-        let dst_row = rect.row as usize + r;
-        if dst_row >= out.lines.len() {
-            break;
-        }
+        let Some(dst_row) = out.resolve_row(rect.row as usize + r) else {
+            continue;
+        };
         let dst_line = &mut out.lines[dst_row];
         let src_line = scratch.lines.get(r);
         for col in 0..content_w as usize {

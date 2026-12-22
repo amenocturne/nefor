@@ -579,21 +579,16 @@ impl Engine {
         )
     }
 
-    /// Paint the captured selectable's content into a content-sized
-    /// scratch frame buffer and extract the selection text using
-    /// content-coords. Decoupling extraction from the live framebuffer
-    /// is the core of the auto-scroll copy fix: scroll position no
-    /// longer aliases the selection bounds.
+    /// Paint the selected rows of the captured selectable into a scratch
+    /// frame buffer and read the text from it. Anchor and drag are content
+    /// coords, so rows that have scrolled away are copied too.
     ///
     /// Two shapes:
-    /// - **Scrollable** — paint the *child* into a scratch buffer at
-    ///   `(content_w, content_h)` (the unbounded content size from the
-    ///   last layout pass). Anchor + drag content coords already index
-    ///   into that buffer.
-    /// - **Non-scrollable** (sidebar Column, prompt TextInput) — paint
-    ///   the captured widget itself into a scratch at `rect.width ×
-    ///   rect.height`. Content-coord = screen-coord relative to the
-    ///   rect's top-left, since there's no scrolled virtual content.
+    /// - **Scrollable** — its *child* is painted, at the content size from
+    ///   the last layout pass.
+    /// - **Non-scrollable** (sidebar Column, prompt TextInput) — the widget
+    ///   itself is painted at `rect`'s size. Content-coord = screen-coord
+    ///   relative to the rect's top-left, since there's no scrolled content.
     ///
     /// Returns `None` when the captured widget is no longer in the
     /// tree or when its geometry is unusable (no render has fired
@@ -610,49 +605,35 @@ impl Engine {
         let path = find_widget_by_key(root, key)?;
         let target = mouse_instance_at_path(root, &path)?;
 
-        match &target.state {
-            InstanceState::Scrollable(s) => {
-                // Scrollable: paint the child into a content-sized scratch.
-                let content_w = scrollable_content_width(target, rect);
-                let content_h = s.content_height;
-                if content_h == 0 || content_w == 0 {
-                    return None;
-                }
-                let mut scratch = crate::render::FrameBuffer::new(content_w, content_h);
-                if let Some(child) = target.children.first_mut() {
-                    let child_rect = crate::layout::Rect {
-                        row: 0,
-                        col: 0,
-                        width: content_w,
-                        height: content_h,
-                    };
-                    crate::layout::paint(child, child_rect, &mut scratch);
-                }
-                let range = SelectionRange::normalised(anchor, drag);
-                Some(extract_selection_text(&scratch, range))
-            }
-            _ => {
-                // Non-scrollable selectable (Column, TextInput, ...): paint
-                // the widget itself into a scratch at the captured rect's
-                // size. No virtual content extent — content-coord directly
-                // mirrors screen-coord relative to the rect's top-left.
-                let content_w = rect.width;
-                let content_h = rect.height;
-                if content_w == 0 || content_h == 0 {
-                    return None;
-                }
-                let mut scratch = crate::render::FrameBuffer::new(content_w, content_h);
-                let local_rect = crate::layout::Rect {
-                    row: 0,
-                    col: 0,
-                    width: content_w,
-                    height: content_h,
-                };
-                crate::layout::paint(target, local_rect, &mut scratch);
-                let range = SelectionRange::normalised(anchor, drag);
-                Some(extract_selection_text(&scratch, range))
-            }
+        let (width, height, painted) = match &target.state {
+            InstanceState::Scrollable(s) => (
+                scrollable_content_width(target, rect),
+                s.content_height,
+                target.children.first_mut(),
+            ),
+            _ => (rect.width, rect.height, Some(target)),
+        };
+        if width == 0 || height == 0 {
+            return None;
         }
+        let mut range = SelectionRange::normalised(anchor, drag);
+        let first = range.start_row;
+        let rows = height
+            .min(range.end_row.saturating_add(1))
+            .saturating_sub(first);
+        let mut scratch = crate::render::FrameBuffer::with_offset(width, rows, first as usize);
+        if let Some(painted) = painted {
+            let content = crate::layout::Rect {
+                row: 0,
+                col: 0,
+                width,
+                height,
+            };
+            crate::layout::paint(painted, content, &mut scratch);
+        }
+        range.start_row -= first;
+        range.end_row -= first;
+        Some(extract_selection_text(&scratch, range))
     }
 
     /// Walk the current tree for the deepest `selectable = true` widget

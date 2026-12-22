@@ -404,6 +404,26 @@ fn a_view_that_keeps_children_draws_what_the_whole_view_would() {
 }
 
 #[test]
+fn a_selection_below_the_first_row_copies_a_nested_scrollable() {
+    let mut t = Terminal::new();
+    let list = json!({"kind":"scrollable","key":"list","scrollbar":"never","selectable":false,
+        "child":text("one\ntwo\nthree", "rows")});
+    let mut panel = column(vec![
+        text("title", "title"),
+        json!({"kind":"constrained","max_height":3,"child":list}),
+    ]);
+    panel["key"] = json!("panel");
+    panel["selectable"] = json!(true);
+    t.view(panel);
+    t.events([
+        mouse(MouseEventKind::Down(MouseButton::Left), 0, 2),
+        mouse(MouseEventKind::Drag(MouseButton::Left), 4, 3),
+        mouse(MouseEventKind::Up(MouseButton::Left), 4, 3),
+    ]);
+    assert_eq!(t.input().last().unwrap()["selected_text"], "two\nthree");
+}
+
+#[test]
 fn time_alone_redraws_only_for_the_next_animation_frame() {
     let mut t = Terminal::new();
     t.view(text("still", "label"));
