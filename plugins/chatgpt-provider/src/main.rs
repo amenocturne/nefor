@@ -18,7 +18,6 @@ use tokio::sync::mpsc;
 use chatgpt_provider::auth::oauth::run_login;
 use chatgpt_provider::auth::store::default_auth_path;
 use chatgpt_provider::auth::AuthStore;
-use chatgpt_provider::broker::ToolBroker;
 use chatgpt_provider::catalog::ToolCatalog;
 use chatgpt_provider::config::{Cli, Command, ServeArgs};
 use chatgpt_provider::dispatcher::{
@@ -101,7 +100,6 @@ async fn run_serve(args: ServeArgs) -> Result<(), ChatgptError> {
     // typically include `model` explicitly.
     let chats = Arc::new(Chats::with_default_model(None));
     let catalog = Arc::new(ToolCatalog::new());
-    let broker = Arc::new(ToolBroker::new());
     let responses_client = Arc::new(ResponsesClient::new(
         args.base_url.clone(),
         installation_id,
@@ -113,7 +111,6 @@ async fn run_serve(args: ServeArgs) -> Result<(), ChatgptError> {
         chats,
         auth,
         catalog,
-        broker,
         responses_client,
         out_tx.clone(),
     );

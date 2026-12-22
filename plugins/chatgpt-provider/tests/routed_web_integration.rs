@@ -6,7 +6,6 @@ use std::thread;
 use std::time::Duration;
 
 use chatgpt_provider::auth::AuthStore;
-use chatgpt_provider::broker::ToolBroker;
 use chatgpt_provider::catalog::ToolCatalog;
 use chatgpt_provider::config::ServeArgs;
 use chatgpt_provider::dispatcher::{run_dispatch_loop, DispatcherContext};
@@ -202,7 +201,6 @@ async fn routed_requests_settle_out_of_order_cancel_once_and_preserve_exact_payl
         chats,
         auth,
         Arc::new(ToolCatalog::new()),
-        Arc::new(ToolBroker::new()),
         responses_client,
         out_tx,
     );
@@ -370,7 +368,6 @@ async fn validation_errors_return_without_http() {
         Arc::new(Chats::with_default_model(None)),
         auth,
         Arc::new(ToolCatalog::new()),
-        Arc::new(ToolBroker::new()),
         responses_client,
         out_tx,
     );

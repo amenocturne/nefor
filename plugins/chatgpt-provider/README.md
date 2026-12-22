@@ -43,10 +43,9 @@ in `tool.register`, and private web requests are accepted only from `engine`.
 Same chat-scoped event shape as `openai-provider` with `chatgpt` as the
 default prefix: `<prefix>.chat.create`, `.chat.append`, `.chat.complete`,
 `.chat.delete`, stream events (`<prefix>.stream.delta` / `.stream.end`),
-session stats, auth status, model list/status, and lifecycle events. Tool
-calling is supported via a `ToolBroker` that consumes `tool.register`, invokes
-registered tools, and correlates `tool.result` events back to the in-flight
-turn.
+session stats, auth status, model list/status, and lifecycle events. `tool.register`
+advertises tools. The provider returns tool calls to the caller rather than
+waiting for their results.
 
 Usage adds `<prefix>.usage.requested`, `.usage.updated`, and `.usage.error`.
 The update payload carries the backend's primary/secondary windows, reset
@@ -71,7 +70,7 @@ web client posts exactly one supported command family to `POST /alpha/search`.
 Each call uses the model carried by the originating model invocation and a
 stable provider routing identity derived from its conversation scope, so
 search/open/click/find/screenshot references remain usable across related calls.
-Calls execute concurrently outside the completion `ToolBroker`; cancellation
+Calls execute concurrently independently of completions; cancellation
 removes only the named web execution, emits one cancellation result, and ignores
 late completion.
 

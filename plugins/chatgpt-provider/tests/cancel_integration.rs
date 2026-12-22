@@ -18,7 +18,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chatgpt_provider::auth::AuthStore;
-use chatgpt_provider::broker::ToolBroker;
 use chatgpt_provider::catalog::ToolCatalog;
 use chatgpt_provider::config::ServeArgs;
 use chatgpt_provider::dispatcher::{run_dispatch_loop, DispatcherContext};
@@ -235,11 +234,10 @@ async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
     // Static token → Connected without any network refresh.
     let _ = auth.apply_auth_set("test-token".into()).await;
     let catalog = Arc::new(ToolCatalog::new());
-    let broker = Arc::new(ToolBroker::new());
     let responses_client = Arc::new(test_responses_client(format!("http://{addr}")));
 
     let (out_tx, mut out_rx) = mpsc::channel::<Line>(256);
-    let ctx = DispatcherContext::new(args, chats, auth, catalog, broker, responses_client, out_tx);
+    let ctx = DispatcherContext::new(args, chats, auth, catalog, responses_client, out_tx);
 
     let (in_tx, in_rx) = mpsc::channel::<std::io::Result<Incoming>>(64);
     let loop_handle = tokio::spawn(run_dispatch_loop(ctx, in_rx));
@@ -441,7 +439,6 @@ async fn invalid_direct_completion_options_fail_once_before_http() {
         chats,
         auth,
         catalog,
-        Arc::new(ToolBroker::new()),
         Arc::new(test_responses_client(format!("http://{addr}"))),
         out_tx,
     );
@@ -587,7 +584,6 @@ async fn direct_completions_keep_independent_local_allowlists() {
         chats,
         auth,
         catalog,
-        Arc::new(ToolBroker::new()),
         Arc::new(test_responses_client(format!("http://{addr}"))),
         out_tx,
     );
@@ -983,7 +979,6 @@ async fn start_direct_harness_with_budget(
         chats,
         auth,
         Arc::new(ToolCatalog::new()),
-        Arc::new(ToolBroker::new()),
         Arc::new(client),
         out_tx,
     )
@@ -1465,7 +1460,6 @@ async fn direct_completion_replays_encrypted_reasoning_before_tool_output() {
         chats,
         auth,
         catalog,
-        Arc::new(ToolBroker::new()),
         Arc::new(test_responses_client(format!("http://{addr}"))),
         out_tx,
     );

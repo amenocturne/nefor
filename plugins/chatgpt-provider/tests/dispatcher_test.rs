@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use chatgpt_provider::auth::store::{AccessToken, ChatgptAccountId, RefreshToken, TokenData};
 use chatgpt_provider::auth::{AuthState, AuthStore, LogoutOutcome, TokenSource};
-use chatgpt_provider::broker::{ToolBroker, ToolResult};
 use chatgpt_provider::catalog::{ToolCatalog, ToolSpec};
 use chatgpt_provider::state::{ChatId, Chats, Message};
 
@@ -18,14 +17,12 @@ fn dummy_tokens() -> TokenData {
 }
 
 #[tokio::test]
-async fn chats_and_catalog_and_broker_compose_for_a_tool_turn_shape() {
+async fn tool_registration_and_chat_turn_reservation() {
     // No baked-in default model — production startup ships with None.
     // The test passes an explicit per-chat model into `create()` instead.
     let chats = Arc::new(Chats::with_default_model(None));
     let catalog = Arc::new(ToolCatalog::new());
-    let broker = Arc::new(ToolBroker::new());
 
-    // 1. tool plugin registers a tool.
     catalog
         .register_from(
             "basic-tools",
@@ -47,7 +44,6 @@ async fn chats_and_catalog_and_broker_compose_for_a_tool_turn_shape() {
         Some("basic-tools")
     );
 
-    // 2. chat is created and a user message is appended.
     let chat_id = ChatId::new("c1");
     chats
         .create(
@@ -65,27 +61,12 @@ async fn chats_and_catalog_and_broker_compose_for_a_tool_turn_shape() {
         .await
         .expect("push user");
 
-    // 3. begin_turn reserves the slot.
     let _cancel = chats.begin_turn(&chat_id).await.expect("begin turn");
     assert!(
         chats.begin_turn(&chat_id).await.is_err(),
         "second begin_turn must error with Busy"
     );
 
-    // 4. broker registration + delivery oneshot pattern.
-    let rx = broker.register("call_1".into()).await;
-    let delivered = broker
-        .deliver(ToolResult {
-            id: "call_1".into(),
-            output: Some("darwin".into()),
-            error: None,
-        })
-        .await;
-    assert!(delivered);
-    let r = rx.await.expect("oneshot");
-    assert_eq!(r.output.as_deref(), Some("darwin"));
-
-    // 5. end_turn releases the slot.
     chats.end_turn(&chat_id).await;
     let _again = chats.begin_turn(&chat_id).await.expect("post-end_turn");
 }

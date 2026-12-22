@@ -15,7 +15,6 @@ use tokio_util::sync::CancellationToken;
 use crate::auth::{
     AuthSnapshot, AuthState, AuthStore, LoginLease, LoginStartOutcome, LogoutOutcome,
 };
-use crate::broker::{ToolBroker, ToolResult};
 use crate::catalog::ToolCatalog;
 use crate::config::ServeArgs;
 use crate::error::ChatgptError;
@@ -36,10 +35,6 @@ use crate::transport::{send_line, Incoming, Line, TransportError};
 use crate::web::{SearchRequest, WebClient, WebCommand};
 
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// Cap on tool-call iterations per turn. The model can loop forever
-/// asking for tools; this prevents runaways.
-pub const TOOL_LOOP_MAX_ITERATIONS: u32 = 20;
 
 /// Provider attempts remain provisional until a semantic terminal event. A
 /// transient failure may therefore discard the whole attempt and replay it,
@@ -1067,7 +1062,6 @@ pub struct DispatcherContext {
     pub chats: Arc<Chats>,
     pub auth: Arc<AuthStore>,
     pub catalog: Arc<ToolCatalog>,
-    pub broker: Arc<ToolBroker>,
     pub responses_client: Arc<ResponsesClient>,
     pub web_client: Arc<WebClient>,
     pub out_tx: mpsc::Sender<Line>,
@@ -1124,7 +1118,6 @@ impl DispatcherContext {
         chats: Arc<Chats>,
         auth: Arc<AuthStore>,
         catalog: Arc<ToolCatalog>,
-        broker: Arc<ToolBroker>,
         responses_client: Arc<ResponsesClient>,
         out_tx: mpsc::Sender<Line>,
     ) -> Self {
@@ -1140,7 +1133,6 @@ impl DispatcherContext {
             chats,
             auth,
             catalog,
-            broker,
             responses_client,
             web_client,
             out_tx,
@@ -1264,41 +1256,15 @@ async fn dispatch_event(
         None => return Ok(()),
     };
 
-    match kind {
-        "tool.register" => {
-            let tools = body
-                .get("tools")
-                .map(ToolCatalog::parse_tools)
-                .unwrap_or_default();
-            let from_str = from.to_owned();
-            tracing::info!(plugin = %from_str, count = tools.len(), "tool.register");
-            ctx.catalog.register_from(&from_str, tools).await;
-            return Ok(());
-        }
-        "tool.result" => {
-            let id = match body.get("id").and_then(Value::as_str) {
-                Some(s) if !s.is_empty() => s.to_owned(),
-                _ => {
-                    tracing::warn!("tool.result missing required `id`; dropping");
-                    return Ok(());
-                }
-            };
-            let output = body.get("output").map(tool_output_for_text_model);
-            let error = body.get("error").and_then(Value::as_str).map(str::to_owned);
-            let delivered = ctx
-                .broker
-                .deliver(ToolResult {
-                    id: id.clone(),
-                    output,
-                    error,
-                })
-                .await;
-            if !delivered {
-                tracing::debug!(id = %id, "tool.result for unknown id; dropping");
-            }
-            return Ok(());
-        }
-        _ => {}
+    if kind == "tool.register" {
+        let tools = body
+            .get("tools")
+            .map(ToolCatalog::parse_tools)
+            .unwrap_or_default();
+        let from_str = from.to_owned();
+        tracing::info!(plugin = %from_str, count = tools.len(), "tool.register");
+        ctx.catalog.register_from(&from_str, tools).await;
+        return Ok(());
     }
 
     let prefix = ctx.args.event_prefix();
@@ -3034,31 +3000,6 @@ async fn compact_chat(
     .await
 }
 
-fn tool_output_for_text_model(value: &Value) -> String {
-    if let Some(s) = value.as_str() {
-        return s.to_owned();
-    }
-
-    if value.get("type").and_then(Value::as_str) == Some("media") {
-        let media_type = value
-            .get("media_type")
-            .and_then(Value::as_str)
-            .unwrap_or("media");
-        if media_type.starts_with("image/") {
-            let filename = value
-                .get("filename")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("image");
-            return format!(
-                "ERROR: Cannot read \"{filename}\" (this model does not support image input). Inform the user."
-            );
-        }
-    }
-
-    value.to_string()
-}
-
 async fn handle_chat_delete(
     args: &ServeArgs,
     chats: &Arc<Chats>,
@@ -3951,7 +3892,6 @@ async fn run_turn(
     async {
         let turn_id = uuid::Uuid::new_v4().to_string();
         let started = Instant::now();
-        let mut iterations: u32 = 0;
         let mut final_text = String::new();
         let mut final_reasoning = String::new();
         let mut final_finish_reason: Option<String> = None;
@@ -3986,24 +3926,6 @@ async fn run_turn(
             ResponsesTurnContext::new(provider_routing.session_id, provider_routing.thread_id);
 
         loop {
-            iterations += 1;
-            if iterations > TOOL_LOOP_MAX_ITERATIONS {
-                tracing::warn!(cap = TOOL_LOOP_MAX_ITERATIONS, "tool-loop cap hit");
-                errored = true;
-                final_finish_reason = Some("error".into());
-                let msg = format!(
-                    "tool-loop iteration cap hit ({} iterations); aborting",
-                    TOOL_LOOP_MAX_ITERATIONS
-                );
-                final_error = Some(msg.clone());
-                send_line(
-                    &ctx.out_tx,
-                    turn_error_body(&ctx.args, Some(chat_id), &msg),
-                )
-                .await?;
-                break;
-            }
-
             let snapshot = match ctx.chats.snapshot(chat_id).await {
                 Ok(s) => s,
                 Err(e) => {
@@ -4258,7 +4180,6 @@ async fn run_turn(
                                     auth_401_recovery_stage = 1;
                                     operation_usage =
                                         Some(OperationUsage::record_iteration(operation_usage, None));
-                                    iterations = iterations.saturating_sub(1);
                                     continue;
                                 }
                                 Auth401Action::ForceRefresh => {}
@@ -4280,7 +4201,6 @@ async fn run_turn(
                                                 operation_usage,
                                                 None,
                                             ));
-                                            iterations = iterations.saturating_sub(1);
                                             continue;
                                         }
                                         Err(error) => {
@@ -4328,7 +4248,6 @@ async fn run_turn(
                                 .await;
                             operation_usage =
                                 Some(OperationUsage::record_iteration(operation_usage, None));
-                            iterations = iterations.saturating_sub(1);
                             continue;
                         }
                         let msg = format!("HTTP {status}: {}", snippet(&body));
@@ -4728,7 +4647,6 @@ async fn run_turn(
                         operation_usage,
                         iter_usage,
                     ));
-                    iterations = iterations.saturating_sub(1);
                     if direct_request.is_none() {
                         let body = stream_retry_body(&ctx.args, chat_id, attempt, delay, &failure);
                         send_line(&ctx.out_tx, body).await?;
@@ -5618,21 +5536,6 @@ mod tests {
                 None,
                 Some("Bearer fresh".into())
             ]
-        );
-    }
-
-    #[test]
-    fn media_tool_output_becomes_user_visible_error_for_text_model() {
-        let output = serde_json::json!({
-            "type": "media",
-            "media_type": "image/png",
-            "filename": "diagram.png",
-            "data": "abc"
-        });
-        let text = tool_output_for_text_model(&output);
-        assert_eq!(
-            text,
-            "ERROR: Cannot read \"diagram.png\" (this model does not support image input). Inform the user."
         );
     }
 
