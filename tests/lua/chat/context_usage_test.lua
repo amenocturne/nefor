@@ -22,10 +22,16 @@ eq(context_usage.from_response({ prompt_tokens = 80, completion_tokens = 20 }).t
 eq(context_usage.from_response({ total_tokens = 12, billing_components = {} }), nil,
   "operation billing totals are not responses")
 local controller = require("frontend.chat.controller")
-local handlers = controller.default_handlers()
+local reduce = controller.build()
+local handlers = setmetatable({}, { __index = function(_, kind)
+  return function(msg, state)
+    msg.kind = kind
+    return reduce(msg, state)
+  end
+end })
 local state = { runs = {}, providers = {}, provider = "p", model = "same", conversation_id = "c",
   current_context_tokens = 80 }
-local raw = controller.build()({ kind = "conversation.provider.context_usage", provider = "p",
+local raw = reduce({ kind = "conversation.provider.context_usage", provider = "p",
   conversation_id = "c", latest_response_usage = measured(999) }, state)
 eq(raw.current_context_tokens, 80, "unrecorded observations cannot bypass canonical correlation")
 local active = handlers["conversation.active.changed"]({ kind = "conversation.active.changed", conversation_id = "c" }, state)
@@ -80,7 +86,7 @@ local function delta(current, change)
 end
 local racing = handlers["conversation.active.changed"]({
   kind = "conversation.active.changed", conversation_id = "c",
-}, { providers = {}, provider = "p", model = "same", conversation_id = "c",
+}, { runs = {}, providers = {}, provider = "p", model = "same", conversation_id = "c",
   entries = {}, current_context_tokens = 80 })
 racing = delta(racing, { kind = "turn_started", turn_id = "late-turn" })
 racing = delta(racing, { kind = "message_started", message = {
@@ -140,9 +146,8 @@ for _, msg in ipairs({ session.session_end { session_id = "old", producer_id = "
   eq(second_usage.first, nil, "second controller clears the other account's usage")
   eq(first_usage.session, nil, "first controller clears session usage")
   eq(second_usage.session, nil, "second controller clears session usage")
-  local defaults = controller.default_handlers()
-  eq(next(defaults[msg.kind](msg, usage_state(msg)).usage), nil,
-    "unconfigured handlers do not inherit a built controller's policy")
+  eq(next(reduce(msg, usage_state(msg)).usage), nil,
+    "an unconfigured controller does not inherit a built controller's policy")
 end
 
 print("context_usage_test: all assertions passed")

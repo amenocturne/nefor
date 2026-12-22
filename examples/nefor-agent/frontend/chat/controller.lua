@@ -139,7 +139,7 @@ end
 -- The prompt widget's `handle()` consumes a fixed set of kinds when a
 -- completion is active (key.up/down/tab/escape) and on every value
 -- change. Wrap it so the reducer can fold the state patch back into
--- chat.lua's flat state shape.
+-- the flat screen state.
 local function prompt_widget_opts(state)
   return {
     state       = {
@@ -157,7 +157,7 @@ end
 
 local function fold_prompt_patch(state, patch)
   -- The widget's patch keys are { value, completion, history_cursor }
-  -- inside `state.<patch>`; translate them into chat.lua's flat fields.
+  -- inside `state.<patch>`; translate them into the screen state's flat fields.
   local out = {}
   if patch.value          ~= nil then out.input_value    = patch.value          end
   if patch.completion     ~= nil then out.completion     = patch.completion     end
@@ -725,10 +725,6 @@ local function handle_tool_start(msg, state)
 end
 
 local function handle_tool_register(msg, state)
-  -- Session history may contain an older persisted catalog. A live gate
-  -- registration already established in this process is authoritative;
-  -- replay only rebuilds the catalog on cold start / late attachment.
-  if state.replay_mode and state.tool_displays_live then return state, {} end
   local displays = {}
   for _, spec in ipairs(msg.tools or {}) do
     if type(spec.name) ~= "string" or spec.name == "" then
@@ -738,9 +734,7 @@ local function handle_tool_register(msg, state)
     if not ok then error("tool.register " .. spec.name .. ": " .. tostring(err)) end
     displays[spec.name] = spec.display
   end
-  local patch = { tool_displays = displays }
-  if not state.replay_mode then patch.tool_displays_live = true end
-  return shallow_merge(state, patch), {}
+  return shallow_merge(state, { tool_displays = displays }), {}
 end
 
 local function handle_tool_end(msg, state)
@@ -771,7 +765,6 @@ local function handle_graph_result_append(msg, state)
 end
 
 local function handle_popup(msg, state)
-  if state.replay_mode then return state, {} end
   local v = msg.level or "info"
   return shallow_merge(state, {
     popup = {
@@ -800,12 +793,10 @@ local function handle_toast(msg, state)
 end
 
 local function handle_model_set_ack(msg, state)
-  if state.replay_mode then return state, {} end
   return model_selection.acknowledge(state, msg), {}
 end
 
 local function handle_model_set_failed(msg, state)
-  if state.replay_mode then return state, {} end
   local next_state, rolled_back = model_selection.reject(state, msg)
   if not rolled_back then return state, {} end
   return shallow_merge(next_state, {
@@ -820,7 +811,6 @@ local function handle_model_set_failed(msg, state)
 end
 
 local function handle_reasoning_set_ack(msg, state)
-  if state.replay_mode then return state, {} end
   return shallow_merge(state, {
     provider = msg.provider or state.provider,
     reasoning_effort = msg.effort or msg.reasoning_effort or state.reasoning_effort,
@@ -849,7 +839,6 @@ local function handle_auth_status(msg, state)
 end
 
 local function handle_tool_popup_request(msg, state)
-  if state.replay_mode then return state, {} end
   local args = msg.args
   local body
   if msg.input_pretty ~= nil then
@@ -909,10 +898,8 @@ end
 -- every event carries its `run_id` — panel state keys straight off it,
 -- so overlapping runs render independently.
 
--- Restored runs come from `present_cold_terminal_runs`, never from replayed events.
 local function on_run(change)
   return function(msg, state)
-    if state.replay_mode then return state, {} end
     return change(state, msg, tui.now_ms()), {}
   end
 end
@@ -1630,7 +1617,7 @@ function M.key_help()
   return table.concat(lines, "\n")
 end
 
-local default_handlers = {
+local message_handlers = {
   ["input.changed"]               = handle_input_changed,
   [chat_protocol.exit_timeout.kind] = handle_exit_timeout,
   [chat_protocol.escape_timeout.kind] = handle_escape_timeout,
@@ -1871,30 +1858,20 @@ end
 -- `submit` handles what the person sends from the prompt (`input.submit`).
 function M.build(options)
   options = options or {}
-  local handlers = M.default_handlers(options.usage_policy)
-  handlers["input.submit"] = options.submit
+  local account_ids = {}
+  for _, usage_id in ipairs((options.usage_policy or {}).account_ids or {}) do account_ids[usage_id] = true end
+  local handlers = handlers_for(keys)
+  local function add(kind, handler)
+    assert(handlers[kind] == nil, "a key binding and a handler both take " .. kind)
+    handlers[kind] = handler
+  end
+  for kind, handler in pairs(message_handlers) do add(kind, handler) end
+  add("input.submit", options.submit)
+  add(session_protocol.session_start.kind, function(msg, state) return handle_session_start(msg, state, account_ids) end)
+  add(session_protocol.session_end.kind, function(msg, state) return handle_session_end(msg, state, account_ids) end)
   return function(msg, state)
     return reduce(msg, state, handlers)
   end
-end
-
-function M.default_handlers(usage_policy)
-  local account_ids = {}
-  for _, usage_id in ipairs((usage_policy or {}).account_ids or {}) do
-    account_ids[usage_id] = true
-  end
-  local copy = handlers_for(keys)
-  for kind, handler in pairs(default_handlers) do
-    assert(copy[kind] == nil, "a key binding and a handler both take " .. kind)
-    copy[kind] = handler
-  end
-  copy[session_protocol.session_end.kind] = function(msg, state)
-    return handle_session_end(msg, state, account_ids)
-  end
-  copy[session_protocol.session_start.kind] = function(msg, state)
-    return handle_session_start(msg, state, account_ids)
-  end
-  return copy
 end
 
 function M.stop_turn(state)

@@ -2894,7 +2894,14 @@ end
 
 -- Stub the TUI host only; use the shared chat controller for the transcript.
 tui = { now_ms = function() return 1000 end }
-local chat = require("frontend.chat.controller").default_handlers()
+local controller = require("frontend.chat.controller")
+local reduce = controller.build()
+local chat = setmetatable({}, { __index = function(_, kind)
+  return function(msg, state)
+    msg.kind = kind
+    return reduce(msg, state)
+  end
+end })
 
 -- Show one error if the owner is gone at completion or the delivery receipt
 -- is negative, even when the parent terminal crosses the receipt in flight.
@@ -2962,7 +2969,8 @@ for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
   assert_true(not json.encode(notice):find("child result", 1, true), "child payload is not visible")
   local state = chat["conversation.active.changed"]({
     kind = "conversation.active.changed", conversation_id = "lead",
-  }, { entries = {}, turn_started_at = 1 })
+  }, { entries = {}, runs = {}, conversation_projection = controller.initial_state().conversation_projection,
+    turn_started_at = 1 })
   local project = chat["conversation.projection.delta"]
   local function delta(change)
     state = project({ kind = "conversation.projection.delta", conversation_id = "lead", change = change }, state)

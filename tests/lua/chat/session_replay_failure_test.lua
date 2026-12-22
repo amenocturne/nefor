@@ -1,6 +1,12 @@
-tui = { scroll_to = function() end, scroll_into_view = function() end }
+tui = { now_ms = function() return 0 end, scroll_to = function() end, scroll_into_view = function() end }
 local controller = require("frontend.chat.controller")
-local handlers = controller.default_handlers()
+local reduce = controller.build()
+local handlers = setmetatable({}, { __index = function(_, kind)
+  return function(msg, state)
+    msg.kind = kind
+    return reduce(msg, state)
+  end
+end })
 local function apply(kind, body, state) return handlers["sessions." .. kind](body, state) end
 -- Model a private replacement at the lifecycle reducer boundary, without a bus.
 local initial = { entries = {}, runs = {}, usage = {}, gate_mode = "safe", session_switch_supported = true }
@@ -79,7 +85,7 @@ assert(apply("resume_done", opening, requestless) == requestless, "unexpected re
 assert(apply("resume_done", unrequested, requestless).resume_loading == nil)
 
 -- A host that ended cannot produce a canonical echo for a subsequent submit.
-local submitted = handlers["chat.input.submit"]({ _event_source = "startup", text = "try again", submission_id = "after" }, { entries = {} })
+local submitted = handlers["chat.input.submit"]({ _event_source = "startup", text = "try again", submission_id = "after" }, controller.initial_state())
 assert(submitted.pending and submitted.pending_submission_ids[1] == "after")
 local rejected_input = handlers["chat.error.append"]({ submission_id = "after", title = "Lead unavailable",
   message = "Lead host has ended; open a new session", retryable = false }, submitted)

@@ -187,7 +187,14 @@ eq(selection.acknowledge(picked_without_history, boot_ack), picked_without_histo
 -- Run the real lifecycle handlers, reopening the same session rather than
 -- using a different session ID to bypass the stale-history check.
 local controller = require("frontend.chat.controller")
-local handlers = controller.default_handlers()
+tui = { now_ms = function() return 0 end }
+local reduce = controller.build()
+local handlers = setmetatable({}, { __index = function(_, kind)
+  return function(msg, state)
+    msg.kind = kind
+    return reduce(msg, state)
+  end
+end })
 local protocol = require("nefor.session_protocol")
 local start = { session_id = "resumed", producer_id = "recorder-1", resume_id = "resume-1", from_resume = true }
 local active_opening = handlers[protocol.session_start.kind](start, controller.initial_state())

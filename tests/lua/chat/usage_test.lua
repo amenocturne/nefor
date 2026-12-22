@@ -71,10 +71,10 @@ local ids = { "plan/limits", "cost/total", "absent/total" }
 local policy = { command_ids = ids }
 local submit = require("frontend.chat.commands").build(
   require("frontend.chat.slash").bind(policy, { max_entries = 1, excluded_names = {} }), policy)
-local answer = controller.default_handlers()[account_usage.values.kind]
+local answer = controller.build()
 local function values(id, value) return account_usage.values { values = { { usage_id = id, usage = value } } } end
 
-local state = { providers = { plan = { status = "connected" }, cost = { status = "connected" } }, entries = {},
+local state = { providers = { plan = { status = "connected" }, cost = { status = "connected" } }, runs = {}, entries = {},
   usage = { ["plan/limits"] = { kind = "unknown" } } }
 local shown, effects = submit({ kind = "input.submit", value = "/usage" }, state)
 assert(#effects == 1 and effects[1].body.kind == account_usage.query.kind)

@@ -330,9 +330,17 @@ do
   local live_context = require("libs.agentic-loop.conversation_projection").new()
   local store = manager.new()
   local id, sequence = "batch", 0
-  local handlers = require("frontend.chat.controller").default_handlers()
+  local controller = require("frontend.chat.controller")
+  tui = { now_ms = function() return 0 end }
+  local reduce = controller.build()
+  local handlers = setmetatable({}, { __index = function(_, kind)
+    return function(msg, state)
+      msg.kind = kind
+      return reduce(msg, state)
+    end
+  end })
   local activate = { kind = "conversation.active.changed", conversation_id = id }
-  local live_state = handlers[activate.kind](activate, { entries = {} })
+  local live_state = handlers[activate.kind](activate, controller.initial_state())
   local function tools(state)
     local out = {}
     for _, entry in ipairs(state.entries) do
@@ -404,7 +412,7 @@ do
   local snapshot = canonical_projection.conversation(conversation)
   local provider = canonical_projection.context(conversation)
   local body = snapshot_body(id, snapshot)
-  local restored = handlers[activate.kind](activate, { entries = {}, replay_mode = true })
+  local restored = handlers[activate.kind](activate, controller.initial_state())
   local seen, replayed = tools(live_state), tools(handlers[body.kind](body, restored))
   for i, name in ipairs(ids) do
     local position = #ids + 2 - i

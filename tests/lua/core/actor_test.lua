@@ -168,10 +168,12 @@ do
   assert_eq(received[2], "actor.handler_failed")
 
   local function identity(value) return value end
-  tui = { text = identity, column = identity }
+  tui = { text = identity, column = identity, now_ms = function() return 1000 end }
   local body = report.body
-  local handlers = require("frontend.chat.controller").default_handlers()
-  local state, effects = handlers[body.kind](body, { entries = {}, pending = true, turn_started_at = 42 })
+  local controller = require("frontend.chat.controller")
+  local waiting = controller.initial_state()
+  waiting.pending, waiting.turn_started_at = true, 42
+  local state, effects = controller.build()(body, waiting)
   assert_true(state.pending and state.turn_started_at == 42, "report does not settle a turn")
   assert_eq(#effects, 0)
   local widget = require("frontend.chat.entries").render(state.entries[1])
