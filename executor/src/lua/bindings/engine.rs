@@ -7,12 +7,12 @@
 //!   serialized `LogEntry` with `Origin::Step`. Lua dispatch decides who
 //!   receives the message when the executor reads the row back. A target
 //!   is routing information for Lua, not a delivery instruction to the broker.
-//! * [`deliver`](EngineOps::deliver) — **delivery**. Writes to one peer’s
+//! * [`deliver`](EngineOps::deliver) — **delivery**. Queues a line for one peer’s
 //!   stdin without publishing, for example to fan out an event or reply
 //!   directly to a handshake. Lua exposes this as
 //!   `nefor.engine.deliver(peer, payload)`.
 //! * [`deliver_batch`](EngineOps::deliver_batch) — **batch delivery**.
-//!   Writes an ordered batch to one peer, whole, with no other delivery
+//!   Queues an ordered batch for one peer, with no other delivery
 //!   interleaved. Lua exposes this as
 //!   `nefor.engine.deliver_batch(peer, payloads)`.
 //!
@@ -73,18 +73,12 @@ pub trait EngineOps: Send + Sync {
 
     /// Forward an ordered batch to one peer without logging it.
     ///
-    /// The default preserves compatibility for recording implementations;
-    /// production overrides this to enqueue the batch atomically so later
-    /// sends and connection close cannot overtake it.
+    /// The binding validates all lines before passing them to the host.
     fn deliver_batch(
         &self,
         target: PluginName,
         payloads: Vec<String>,
     ) -> Result<(), AdmissionError> {
-        let payloads = payloads
-            .into_iter()
-            .map(normalize_line)
-            .collect::<Result<Vec<_>, _>>()?;
         for payload in payloads {
             self.deliver(target.clone(), payload)?;
         }
@@ -222,16 +216,23 @@ pub(crate) fn install_defer(
 pub(crate) fn install_delivery(
     lua: &Lua,
     engine: &Table,
-    single: impl Fn(&Lua, PluginName, String) -> mlua::Result<()> + mlua::MaybeSend + 'static,
-    batch: impl Fn(&Lua, PluginName, Vec<String>) -> mlua::Result<()> + mlua::MaybeSend + 'static,
+    enqueue: impl Fn(PluginName, Vec<String>) -> mlua::Result<Result<(), AdmissionError>>
+        + Clone
+        + mlua::MaybeSend
+        + 'static,
 ) -> mlua::Result<()> {
-    // nefor.engine.deliver(peer, payload) — write `payload` to one peer's
-    // stdin without appending a log entry. Used by the dispatch hook's
-    // per-peer fan-out (the original emission already produced its
-    // canonical Plugin entry at ingress). Targeted only — there is no
-    // broadcast variant because a fan-out call site always names one
-    // peer at a time. See module-level docstring for the send vs deliver
-    // split.
+    let batch = move |lua: &Lua, peer: PluginName, payloads: Vec<String>| {
+        let lines = payloads
+            .into_iter()
+            .map(normalize_line)
+            .collect::<Result<_, _>>();
+        let result = match lines {
+            Ok(lines) => enqueue(peer, lines)?,
+            Err(error) => Err(error),
+        };
+        admission_result(lua, result.map(|_| true))
+    };
+    let single = batch.clone();
     let deliver_fn = lua.create_function(move |lua, args: mlua::Variadic<Value>| {
         let peer = match args.first() {
             Some(Value::String(s)) => {
@@ -265,7 +266,7 @@ pub(crate) fn install_delivery(
                 ));
             }
         };
-        single(lua, peer, payload)
+        single(lua, peer, vec![payload])
     })?;
     engine.set("deliver", deliver_fn)?;
 
@@ -427,22 +428,10 @@ pub(crate) fn install_engine_ops(
 
     install_check_frame(lua, engine)?;
 
-    let single_ops = Arc::clone(&ops);
-    let batch_ops = Arc::clone(&ops);
-    install_delivery(
-        lua,
-        engine,
-        move |_, peer, payload| {
-            single_ops
-                .deliver(peer, payload)
-                .map_err(mlua::Error::external)
-        },
-        move |_, peer, payloads| {
-            batch_ops
-                .deliver_batch(peer, payloads)
-                .map_err(mlua::Error::external)
-        },
-    )?;
+    let delivery = Arc::clone(&ops);
+    install_delivery(lua, engine, move |peer, payloads| {
+        Ok(delivery.deliver_batch(peer, payloads))
+    })?;
 
     let ops_for_plugins = Arc::clone(&ops);
     install_plugin_list(lua, engine, move |_| Ok(ops_for_plugins.plugins()))?;
@@ -467,9 +456,7 @@ mod tests {
         deliveries: Mutex<Vec<(PluginName, String)>>,
         plugins: Mutex<Vec<PluginName>>,
         exit_code: Mutex<Option<i32>>,
-        // When set, deliver() returns Err with this message — lets tests
-        // exercise the error surface without needing a real broker.
-        deliver_err: Mutex<Option<String>>,
+        deliver_err: Mutex<Option<AdmissionError>>,
     }
 
     impl RecordOps {
@@ -495,10 +482,6 @@ mod tests {
             *self.plugins.lock().unwrap() = names;
         }
 
-        fn set_deliver_err(&self, msg: &str) {
-            *self.deliver_err.lock().unwrap() = Some(msg.to_owned());
-        }
-
         fn exit_code(&self) -> Option<i32> {
             *self.exit_code.lock().unwrap()
         }
@@ -512,7 +495,7 @@ mod tests {
         }
         fn deliver(&self, target: PluginName, payload: String) -> Result<(), AdmissionError> {
             if let Some(e) = self.deliver_err.lock().unwrap().clone() {
-                return Err(AdmissionError::Unavailable(e));
+                return Err(e);
             }
             self.deliveries.lock().unwrap().push((target, payload));
             Ok(())
@@ -789,14 +772,43 @@ mod tests {
     }
 
     #[test]
-    fn engine_deliver_surfaces_unknown_peer_error() {
+    fn engine_delivery_returns_refusals_without_recording_lines() {
         let (lua, ops) = setup();
-        ops.set_deliver_err("target plugin 'nope' is not connected");
-        let err = lua
-            .load(r#"nefor.engine.deliver("nope", "x")"#)
-            .exec()
-            .expect_err("unknown peer must surface as Lua error");
-        assert!(err.to_string().contains("not connected"), "got: {err}");
+        *ops.deliver_err.lock().unwrap() = Some(AdmissionError::Unavailable("nope".into()));
+        lua.load(
+            r#"
+            local ok, err = nefor.engine.deliver("nope", "x")
+            assert(ok == nil and err.code == "unavailable" and err.message:find("nope"))
+            "#,
+        )
+        .exec()
+        .unwrap();
+        *ops.deliver_err.lock().unwrap() = Some(AdmissionError::WriterClosed("peer".into()));
+        lua.load(
+            r#"
+            local ok, err = nefor.engine.deliver_batch("peer", {"first", "second"})
+            assert(ok == nil and err.code == "writer_closed" and err.message:find("peer"))
+            "#,
+        )
+        .exec()
+        .unwrap();
+        assert!(ops.delivered().is_empty());
+    }
+
+    #[test]
+    fn engine_delivery_checks_framing_before_recording_any_line() {
+        let (lua, ops) = setup();
+        lua.load(
+            r#"
+            local ok, err = nefor.engine.deliver("peer", "bad\nline")
+            assert(ok == nil and err.code == "invalid_framing")
+            ok, err = nefor.engine.deliver_batch("peer", {"first", "bad\nline"})
+            assert(ok == nil and err.code == "invalid_framing")
+            "#,
+        )
+        .exec()
+        .unwrap();
+        assert!(ops.delivered().is_empty());
     }
 
     #[test]

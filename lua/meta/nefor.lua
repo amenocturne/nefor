@@ -18,6 +18,10 @@
 ---@field env? table<string, string>
 ---@field stdin? string
 
+---@class nefor.DeliveryError
+---@field code 'invalid_framing'|'unavailable'|'writer_closed'
+---@field message string
+
 ---@class nefor.engine
 ---@field version fun(): string
 ---@field release_version string
@@ -26,8 +30,8 @@
 ---@field cwd fun(): string?, string?
 ---@field plugins fun(): string[]
 ---@field defer fun(callback: fun())
----@field deliver fun(peer: string, payload: string)
----@field deliver_batch fun(peer: string, payloads: string[])
+---@field deliver fun(peer: string, payload: string): true?, nefor.DeliveryError?
+---@field deliver_batch fun(peer: string, payloads: string[]): true?, nefor.DeliveryError?
 ---@field send fun(...: any)
 ---@field try_send fun(...: any): any
 ---@field try_send_indexed fun(...: any): any

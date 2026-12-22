@@ -1,12 +1,15 @@
 local _, dir, fixture = table.unpack(nefor.runtime.argv)
-local function fails(call, needle, ...)
-    local ok, err = pcall(call, ...)
-    assert(not ok and tostring(err):find(needle, 1, true), tostring(err))
-    return err
+local function refused(call, code, ...)
+    local ok, err = call(...)
+    assert(ok == nil and err.code == code)
+    assert(type(err.message) == 'string' and err.message ~= '')
+end
+local function queued(ok, err)
+    assert(ok == true and err == nil)
 end
 local send, batch = nefor.engine.deliver, nefor.engine.deliver_batch
 -- Delivery names a running process; before the spawn there is none.
-fails(send, 'unavailable', 'delivery-peer', 'boot')
+refused(send, 'unavailable', 'delivery-peer', 'boot')
 nefor.plugins.spawn({name = 'delivery-peer', command = {fixture, 'owned-delivery-peer', dir}})
 local cursor, active = 0, false
 function dispatch(log)
@@ -16,14 +19,15 @@ function dispatch(log)
         if payload == 'route' then
             assert(i == 1)
             active = true
-            local missing = fails(send, 'unavailable', 'missing', 'undelivered')
-            assert(nefor.engine.error_kind(missing) == 'unavailable', tostring(nefor.engine.error_kind(missing)))
-            fails(batch, 'invalid_framing', 'delivery-peer', {'not even the first', 'bad\nline'})
-            assert(select('#', send('delivery-peer', ' Ж\0raw \n')) == 0)
-            assert(select('#', batch('delivery-peer', {'first', 'second\n'})) == 0)
+            refused(send, 'unavailable', 'missing', 'undelivered')
+            refused(batch, 'unavailable', 'missing', {'undelivered'})
+            refused(send, 'invalid_framing', 'delivery-peer', 'bad\nline')
+            refused(batch, 'invalid_framing', 'delivery-peer', {'not even the first', 'bad\nline'})
+            queued(send('delivery-peer', ' Ж\0raw \n'))
+            queued(batch('delivery-peer', {'first', 'second\n'}))
             -- EOF follows the queued lines, so the peer reads exactly them.
             nefor.engine.close_input('delivery-peer')
-            fails(send, 'unavailable', 'delivery-peer', 'after close')
+            refused(send, 'unavailable', 'delivery-peer', 'after close')
             assert(nefor.engine.try_send_indexed('delivery-done') == 2)
             active = false
         end

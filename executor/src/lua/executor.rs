@@ -80,22 +80,23 @@ pub(crate) async fn run_config(
 }
 
 fn process_result(frame: BusFrame) -> mlua::Result<()> {
-    match frame {
-        BusFrame::ProcessResult { error: None, .. } => Ok(()),
-        BusFrame::ProcessResult {
-            error: Some(error), ..
-        } => Err(match error {
-            // Typed so `nefor.engine.error_kind` can classify a refused delivery.
-            ProcessError::Unavailable { peer } => {
-                mlua::Error::external(AdmissionError::Unavailable(peer.to_string()))
-            }
-            ProcessError::WriterClosed { peer } => {
-                mlua::Error::external(AdmissionError::WriterClosed(peer.to_string()))
-            }
-            ProcessError::Failed { message } => mlua::Error::runtime(message),
-        }),
-        _ => Err(mlua::Error::runtime("unexpected process operation result")),
-    }
+    process_admission(frame)?.map_err(mlua::Error::external)
+}
+
+fn process_admission(frame: BusFrame) -> mlua::Result<Result<(), AdmissionError>> {
+    let BusFrame::ProcessResult { error, .. } = frame else {
+        return Err(mlua::Error::runtime("unexpected process operation result"));
+    };
+    Ok(match error {
+        None => Ok(()),
+        Some(ProcessError::Unavailable { peer }) => {
+            Err(AdmissionError::Unavailable(peer.to_string()))
+        }
+        Some(ProcessError::WriterClosed { peer }) => {
+            Err(AdmissionError::WriterClosed(peer.to_string()))
+        }
+        Some(ProcessError::Failed { message }) => return Err(mlua::Error::runtime(message)),
+    })
 }
 
 fn bus_tail(frame: BusFrame) -> mlua::Result<usize> {
@@ -208,26 +209,14 @@ fn run_owner(
         }
     })?;
     let delivery = client.clone();
-    let deliver = move |peer: PluginName, lines: Vec<String>| {
+    install_delivery(&lua, &engine, move |peer, lines| {
         let peer = ProcessName::new(peer.as_str()).map_err(mlua::Error::external)?;
-        let lines = lines
-            .into_iter()
-            .map(normalize_line)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(mlua::Error::external)?;
-        process_result(delivery.request(|request_id| BusCommand::Deliver {
+        process_admission(delivery.request(|request_id| BusCommand::Deliver {
             request_id,
             peer,
             lines,
         })?)
-    };
-    let single = deliver.clone();
-    install_delivery(
-        &lua,
-        &engine,
-        move |_, peer, line| single(peer, vec![line]),
-        move |_, peer, lines| deliver(peer, lines),
-    )?;
+    })?;
     lua.globals().set("nefor", nefor.clone())?;
     install_runtime_options(&lua, &nefor, &runtime_argv)?;
     load_init_chunk(&lua, &init).map_err(mlua::Error::external)?;
