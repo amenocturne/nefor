@@ -1402,9 +1402,27 @@ pub mod kernel {
                 json!({"finish_reason":"stop", "text":"Task A published"}),
                 None,
             );
-            assert!(drain().iter().any(|e| e["kind"] == "mag.arrival"
-                && e["from"] == "parent.inbox"
-                && e["value"]["value"]["value"] == "Task A published"));
+            let answers = |events: &[Event]| {
+                events
+                    .iter()
+                    .filter(|e| {
+                        e["kind"] == "mag.arrival"
+                            && e["from"] == "parent.inbox"
+                            && e["wire"] == "nefor.nudges.Decision"
+                    })
+                    .map(|e| &e["value"]["value"][0])
+                    .filter(|outcome| outcome["constructor"] == "Answer")
+                    .map(|outcome| outcome["value"].clone())
+                    .collect::<Vec<_>>()
+            };
+            let published = drain();
+            assert_eq!(
+                answers(&published),
+                [json!({"constructor":"Ok", "value":"Task A published"})]
+            );
+            assert!(published
+                .iter()
+                .any(|e| e["kind"] == SHELL && e["node_id"] == "keep-run-live"));
 
             let start_b = initial
                 .iter()
@@ -1438,12 +1456,16 @@ pub mod kernel {
                 None,
             );
             let revised = drain();
-            assert!(
-                revised.iter().any(|e| e
-                    .get("fact")
-                    .is_some_and(|f| f["chunk"]["data"] == "Task A private result")),
-                "B's candidate is revised with A's result before it publishes"
-            );
+            assert!(answers(&revised).is_empty());
+            let late_results = |events: &[Event]| {
+                events
+                    .iter()
+                    .filter_map(|e| e.get("fact"))
+                    .filter(|f| f["chunk"]["data"] == "Task A private result")
+                    .count()
+            };
+            assert_eq!(late_results(&events), 0);
+            assert_eq!(late_results(&revised), 1);
             mock_reply(
                 &host,
                 stock_request(&revised),
@@ -1451,9 +1473,11 @@ pub mod kernel {
                 None,
             );
             let after = drain();
-            assert!(after.iter().any(|e| e["kind"] == "mag.arrival"
-                && e["from"] == "parent.inbox"
-                && e["value"]["value"]["value"] == "Task B published"));
+            assert_eq!(late_results(&after), 0);
+            assert_eq!(
+                answers(&after),
+                [json!({"constructor":"Ok", "value":"Task B published"})]
+            );
             // Publishing ends B's work: no further provider round or worker tool call.
             // The barrier's own script still fires on B's answer.
             assert!(!after
