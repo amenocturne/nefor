@@ -27,10 +27,10 @@ local function canonical_entry(entry)
       turn_id = entry.turn_id, text = entry.text or "", reasoning = entry.reasoning and entry.reasoning.text or nil,
     }
   end
-  if entry.kind == "tool_call" and type(entry.exchange_id or entry.id) == "string" then
+  if entry.kind == "tool_call" and type(entry.id) == "string" then
     return {
-      kind = "exchange", exchange_id = entry.exchange_id or entry.id,
-      turn_id = entry.turn_id, name = entry.name, arguments = entry.raw_input,
+      kind = "exchange", exchange_id = entry.id,
+      turn_id = entry.turn_id, name = entry.name, arguments = entry.arguments,
       result = entry.output, error = entry.error == true,
     }
   end

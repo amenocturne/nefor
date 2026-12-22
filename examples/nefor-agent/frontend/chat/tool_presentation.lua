@@ -14,8 +14,7 @@ local function delayed_mag_delivery(entry, args)
 end
 
 function M.projection(entry)
-  local args = entry.raw_input
-  if args == nil then args = entry.input_table or entry.input end
+  local args = entry.arguments
   local contract = entry.display or display.generic(entry.name)
   local projected, err = display.project(contract, args, entry.output, entry.error)
   if not projected then error("tool display invariant: " .. tostring(err)) end

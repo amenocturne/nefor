@@ -118,12 +118,8 @@ end
 local function raw_tool_expanded(entry)
   local rows = { tui.text { content = "▼ " .. (entry.name or "?"), style = entry.error and STYLE.tool_error or STYLE.tool_name, wrap = "none" } }
   rows[#rows + 1] = tui.text { content = "  input:", style = STYLE.footer, wrap = "none" }
-  local raw_input = entry.raw_input
-  local input_text
-  if type(raw_input) == "table" then input_text = pretty_json(raw_input)
-  elseif raw_input ~= nil then input_text = tostring(raw_input)
-  else input_text = entry.input_table and pretty_json(entry.input_table) or entry.input end
-  if input_text and input_text ~= "(object)" and #input_text > 0 then rows[#rows + 1] = tui.text { content = pad_block("  " .. input_text:gsub("\n", "\n  ")), style = { fg = C.md_code_fg, bg = C.md_code_block_bg }, wrap = "word" } end
+  local input_text = type(entry.arguments) == "table" and pretty_json(entry.arguments) or tostring(entry.arguments)
+  if #input_text > 0 then rows[#rows + 1] = tui.text { content = pad_block("  " .. input_text:gsub("\n", "\n  ")), style = { fg = C.md_code_fg, bg = C.md_code_block_bg }, wrap = "word" } end
   local label = entry.error and "  error:" or "  output:"
   if entry.output == nil and not entry.error then label = "  running..." end
   rows[#rows + 1] = tui.text { content = label, style = entry.error and STYLE.status_danger or STYLE.footer, wrap = "none" }

@@ -56,13 +56,12 @@ function M.assistant_stream()
   return { role = "assistant", kind = "stream", text = "", streaming = true, v = v }
 end
 
-function M.tool_call(id, name, input, input_table, display, raw_input, turn_id, raw_number)
+function M.tool_call(id, name, arguments, display, turn_id, raw_number)
   local v = next_v()
   return {
     role = "tool", kind = "tool_call",
-    id = id, exchange_id = id, turn_id = turn_id,
-    name = name, input = input, input_table = input_table,
-    raw_input = raw_input, display = display,
+    id = id, turn_id = turn_id,
+    name = name, arguments = arguments, display = display,
     raw_number = raw_number,
     v = v,
   }
@@ -164,13 +163,11 @@ function M.set_output(entry, output, err_flag, completion_delivery)
   return new
 end
 
-function M.set_tool_call(entry, name, input, input_table, display, raw_input, turn_id)
+function M.set_tool_call(entry, name, arguments, display, turn_id)
   local new = copy(entry)
   new.name = name
-  new.input = input
-  new.input_table = input_table
+  new.arguments = arguments
   new.display = display
-  new.raw_input = raw_input
   if turn_id ~= nil then new.turn_id = turn_id end
   return new
 end

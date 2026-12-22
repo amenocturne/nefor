@@ -670,16 +670,8 @@ local function handle_tool_start(msg, state)
   if msg.input == nil then
     error("tool projection " .. msg.id .. ": arguments must be present")
   end
-  local input_str
-  if type(msg.input) == "string" then input_str = msg.input
-  elseif type(msg.input) == "table" then input_str = "(object)"
-  else input_str = tostring(msg.input) end
-  local raw_input = msg.input
-  local contract = (state.tool_displays or {})[msg.name]
-  local next_state = transcript.upsert_tool_call(
-    state, msg.id, msg.name, input_str,
-    type(msg.input) == "table" and msg.input or nil,
-    contract, raw_input, msg.turn_id)
+  local next_state = transcript.upsert_tool_call(state, msg.id, msg.name, msg.input,
+    (state.tool_displays or {})[msg.name], msg.turn_id)
   return refresh_prompt_completion(next_state), {}
 end
 
