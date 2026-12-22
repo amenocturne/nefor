@@ -277,7 +277,7 @@ function M.build(options)
 
   local function handle_rewind_request(body)
     if not nonempty(body.request_id) or not nonempty(body.conversation_id)
-        or not nonempty(body.message_id) or type(body.expected_head) ~= "table" then
+        or not nonempty(body.message_id) or type(body.expected_head) ~= "string" then
       send(conversation_protocol.rewind_rejected { request_id = body.request_id,
         conversation_id = body.conversation_id, code = "invalid_rewind_request" })
       return
@@ -294,8 +294,8 @@ function M.build(options)
       conversation_id = body.conversation_id,
       kind = "rewind_committed",
       request_id = body.request_id,
-      target_history_id = target and domain.copy(target.history_id),
-      expected_head = domain.copy(body.expected_head),
+      target_history_id = target and target.id,
+      expected_head = body.expected_head,
     })
     if not conversation then
       send(conversation_protocol.rewind_rejected { request_id = body.request_id,
@@ -328,7 +328,7 @@ function M.build(options)
       turn_id = body.turn_id,
       request_id = body.request_id,
       history_cutoff = body.history_cutoff,
-      epoch_id = body.epoch_id, history_id = domain.copy(body.history_id),
+      epoch_id = body.epoch_id, history_id = body.history_id,
       context_watermark = body.context_watermark, trigger = body.trigger, tool_call_id = body.tool_call_id,
       provider = body.provider,
       model = body.model,
@@ -347,7 +347,7 @@ function M.build(options)
     return append_fact({ kind = "context_compaction_failed",
       event_id = "compaction:" .. op.request_id .. ":failed",
       conversation_id = conversation_id, request_id = op.request_id,
-      epoch_id = op.epoch_id, history_id = domain.copy(op.history_id),
+      epoch_id = op.epoch_id, history_id = op.history_id,
       provider = op.provider, model = op.model, error = failure,
     })
   end
@@ -374,7 +374,7 @@ function M.build(options)
       conversation_id = body.conversation_id,
       kind = kind,
       request_id = body.request_id,
-      epoch_id = body.epoch_id, history_id = domain.copy(body.history_id),
+      epoch_id = body.epoch_id, history_id = body.history_id,
       provider = body.provider, model = body.model,
       checkpoint = domain.copy(body.checkpoint), compatibility = domain.copy(body.compatibility),
       optional_usage = domain.copy(body.optional_usage),
@@ -386,7 +386,7 @@ function M.build(options)
       local conversation = store:owned(body.conversation_id)
       local op = conversation and conversation.compaction_by_id[body.request_id]
       if op and op.status == "pending" and body.epoch_id == op.epoch_id
-          and domain.equal(body.history_id, op.history_id)
+          and body.history_id == op.history_id
           and body.provider == op.provider and body.model == op.model then
         fail_compaction(body.conversation_id, op, { code = "compaction_commit_rejected",
           message = failure.code, context = domain.copy(failure.context) })
@@ -419,7 +419,7 @@ function M.build(options)
     if kind == "context_notice_delivered" and inclusion then
       fact.context_watermark = fact.context_watermark or inclusion.context_watermark
     end
-    fact.history_id = fact.history_id or domain.copy(inclusion and inclusion.history_id or c.head)
+    fact.history_id = fact.history_id or inclusion and inclusion.history_id or c.head
     fact.event_id = body.event_id or (fact.notice_id .. ":" .. kind .. ":" .. tostring(body.request_id or body.expected_watermark))
     local after, e, duplicate, event = store:append(fact)
     if not after then

@@ -350,7 +350,7 @@ end
 
 -- Structured and dynamic final-output repair cannot bypass the common hard gate.
 for _, dynamic in ipairs({ false, true }) do
-  local view = { context = { history_length = 1 }, watermark = 0, history_id = {"h"},
+  local view = { context = { history_length = 1 }, watermark = 0, history_id = "h",
     policy_state = { epoch_id = "original", notices = {} } }
   local requested
   local fixture = { sync = {

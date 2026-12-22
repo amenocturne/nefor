@@ -32,7 +32,7 @@ local translator = {
   complete = function(request, context) return { request_id = request.request_id, messages = context.messages } end,
 }
 package.preload["operation-test-adapter"] = function() return { translator = function() return translator end } end
-local context = { messages = {}, watermark = 7, history_id = {1} }
+local context = { messages = {}, watermark = 7, history_id = "m1" }
 local accepted, lookups = {}, 0
 local function new_spec()
   return require("libs.compositors.provider").spawn_spec("p", {"unused"}, {
@@ -52,7 +52,7 @@ local serial = 7
 local function pending(id, frozen)
   serial = serial + 1
   local request = { request_id = id, conversation_id = "c", provider = "p", model = "m", epoch_id = "epoch",
-    history_id = {1}, context_watermark = serial - 1, history_cutoff = frozen and 2 or 1, trigger = "manual" }
+    history_id = "m1", context_watermark = serial - 1, history_cutoff = frozen and 2 or 1, trigger = "manual" }
   local binding = { status = "pending" }
   for k, v in pairs(request) do binding[k] = v end
   accepted[id] = { sequence = serial, input = { request = request,
@@ -77,7 +77,7 @@ local wrong = terminal("r"); wrong.body.request_id = "wrong"
 spec.from_plugin({wrong}); assert(#sent == 0)
 spec.from_plugin({terminal("r"), terminal("r")})
 assert(#sent == 1 and sent[1].kind == "conversation.context.compact.complete")
-assert(sent[1].checkpoint.artifact == "opaque scalar" and sent[1].epoch_id == "epoch" and sent[1].history_id[1] == 1)
+assert(sent[1].checkpoint.artifact == "opaque scalar" and sent[1].epoch_id == "epoch" and sent[1].history_id == "m1")
 sent, delivered = {}, {}
 env = pending("cancel")
 spec.to_plugin({env}); assert(#delivered == 1 and lowered_tail == nil)
@@ -98,7 +98,7 @@ accepted.unreadable.failure = { code = "compaction_prefix_incomplete", detail = 
 spec.to_plugin({unreadable})
 assert(#sent == 1 and #delivered == 2, "failed reconstruction settles without native dispatch")
 assert(sent[1].kind == "conversation.context.compact.failed" and sent[1].request_id == "unreadable")
-assert(sent[1].conversation_id == "c" and sent[1].epoch_id == "epoch" and sent[1].history_id[1] == 1)
+assert(sent[1].conversation_id == "c" and sent[1].epoch_id == "epoch" and sent[1].history_id == "m1")
 assert(sent[1].provider == "p" and sent[1].model == "m")
 assert(sent[1].error.code == "compaction_prefix_incomplete" and sent[1].error.detail.field == "history_cutoff")
 sent, delivered = {}, {}

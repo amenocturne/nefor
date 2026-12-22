@@ -6966,12 +6966,9 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
         .find(|message| message["role"] == "user" && message["text"] == prompt)
         .unwrap();
     assert_eq!(before["projection"]["pending_edit"]["text"], prompt);
-    assert!(target["history_id"]
-        .as_array()
-        .is_some_and(|path| !path.is_empty()));
     assert_eq!(
         before["projection"]["pending_edit"]["source_history_id"],
-        target["history_id"]
+        target["id"]
     );
     assert_ne!(
         before["context"]["history_id"],
@@ -7010,26 +7007,26 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     );
     assert!(new.get("pending_edit").is_none());
     assert!(edited["loop"].get("pending_edit").is_none());
-    let common = rewound["loop"]["history_head"].as_array().unwrap();
-    assert!(!common.is_empty());
+    let common = &rewound["loop"]["history_head"];
     assert_eq!(rewound["loop"]["history_head"], live_context["history_id"]);
-    let old_head = old["history_head"].as_array().unwrap();
-    let new_head = new["history_head"].as_array().unwrap();
-    assert!(old_head.starts_with(common) && new_head.starts_with(common));
-    assert_ne!(
-        old_head[common.len()],
-        new_head[common.len()],
-        "heads must descend from distinct siblings"
-    );
+    let replacement = &new["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["text"] == EDIT)
+        .unwrap()["id"];
+    assert_ne!(target["id"], *replacement);
+    for prompt in [&target["id"], replacement] {
+        assert_eq!(
+            edited["loop"]["parents"][prompt.as_str().unwrap()],
+            *common,
+            "both prompts follow the same message"
+        );
+    }
     for (projection, observation) in [(old, &reopened), (new, &edited)] {
         let head = projection["messages"].as_array().unwrap().last().unwrap();
-        let message_id = head["id"].as_str().unwrap();
-        assert_eq!(head["history_id"], projection["history_head"]);
-        assert_eq!(observation["loop"]["history_head"], head["history_id"]);
-        assert_eq!(
-            edited["loop"]["history_index"][message_id],
-            head["history_id"]
-        );
+        assert_eq!(head["id"], projection["history_head"]);
+        assert_eq!(observation["loop"]["history_head"], head["id"]);
     }
     let mut branch = expected[..2].to_vec();
     branch.extend([

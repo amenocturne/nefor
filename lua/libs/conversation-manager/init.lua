@@ -7,12 +7,11 @@ local function readonly(conversation)
 end
 
 -- Whether a fact is the one an event was recorded from. The manager gave the
--- event its sequence, and a started message its place in the history.
+-- event its sequence.
 local function recorded_from(event, fact)
   local original = {}
   for key, value in pairs(event) do original[key] = value end
   original.sequence = nil
-  if fact.kind == "message_started" and fact.history_id == nil then original.history_id = nil end
   return domain.equal(original, fact)
 end
 
@@ -32,7 +31,7 @@ local function append_to(conversations, event_index, fact, stats)
   if prior then
     if recorded_from(prior, fact) then
       local event = domain.copy(fact)
-      event.sequence, event.history_id = prior.sequence, domain.copy(prior.history_id)
+      event.sequence = prior.sequence
       local current = conversations[prior.conversation_id]
       return current, nil, true, event
     end
@@ -64,8 +63,10 @@ local function apply_recorded_to(conversations, event_index, event, stats)
     return domain.error("invalid_conversation_id", { kind = event.kind })
   end
 
+  local current = conversations[event.conversation_id]
   local prior = event_index[event.event_id]
   if prior then
+    if current then domain.read_positions(current, event) end
     if domain.equal(prior, event) then
       return conversations[prior.conversation_id], nil, true
     end
@@ -76,7 +77,6 @@ local function apply_recorded_to(conversations, event_index, event, stats)
     })
   end
 
-  local current = conversations[event.conversation_id]
   local expected = current and current.last_sequence + 1 or 1
   if event.sequence ~= expected then
     return domain.error("noncontiguous_sequence", {

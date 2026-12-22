@@ -215,10 +215,10 @@ snapshot_state = select(1, projection.reduce(snapshot_state, {
 local snapshot_actions
 snapshot_state, snapshot_actions = rebuild(snapshot_state, "snapshot", {
   messages = {
-    { id = "user", history_id = { 1 }, turn_id = "turn-s", role = "user", status = "completed", text = "",
+    { id = "user", turn_id = "turn-s", role = "user", status = "completed", text = "",
       authored_prompt = "session-derived prompt", structured = { task_data },
       submission_ids = { "submission-s" } },
-    { id = "generic-user", history_id = { 1, 1 }, role = "user", status = "completed",
+    { id = "generic-user", role = "user", status = "completed",
       text = "", structured = { { value = { prompt = "not authored" } } } },
     {
       id = "assistant-call", turn_id = "turn-s", role = "assistant", text = "",
@@ -505,7 +505,7 @@ do
     eq(#rewind_state.user_prompts, 1)
     eq(rewind_state.user_prompts[1].message_id, "u1")
     eq(rewind_state.user_prompts[1].text, "first")
-    eq(#rewind_state.history_head, #head - 1)
+    eq(rewind_state.history_head, "tool:missing")
     eq(rewind_state.messages.u2, nil)
     eq(rewind_state.messages["u2-replacement"], nil)
     eq(rewind_actions[1].kind, "snapshot_reset")
@@ -536,7 +536,7 @@ do
       rewind_state, rewind_actions = projection.reduce(rewind_state, {
         kind = "conversation.projection.delta", conversation_id = "rewind", sequence = sequence,
         change = { kind = "message_started", message = {
-          id = "u2-replacement", history_id = { 1, 1, 2 }, role = "user",
+          id = "u2-replacement", role = "user",
         } },
       })
       eq(rewind_state.pending_edit, nil)
@@ -552,10 +552,10 @@ do
   }))
   interrupted = select(1, rebuild(interrupted, "interrupted", {
     messages = {
-      { id = "u-open", history_id = { 1 }, role = "user", status = "interrupted",
+      { id = "u-open", role = "user", status = "interrupted",
         visibility = "transcript", text = "partial", display_text = "partial" },
     },
-    exchanges = {}, turns = {}, compactions = {}, history_head = { 1 },
+    exchanges = {}, turns = {}, compactions = {}, history_head = "u-open",
   }))
   eq(#interrupted.user_prompts, 0,
     "picker excludes user messages the manager cannot rewind")

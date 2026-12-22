@@ -30,7 +30,7 @@ local function compact_fields(store, id, request_id, cutoff, terminal)
   local op = terminal and c.compaction_by_id[request_id]
   return { request_id = request_id, history_cutoff = cutoff, provider = "openai", model = "one",
     epoch_id = op and op.epoch_id or domain.policy_state(c).epoch_id,
-    history_id = domain.copy(op and op.history_id or c.head), context_watermark = c.last_sequence, trigger = "manual",
+    history_id = op and op.history_id or c.head, context_watermark = c.last_sequence, trigger = "manual",
     checkpoint = terminal == "completed" and { provider = "openai", model = "one", format = "test", artifact = {} } or nil,
     compatibility = terminal == "completed" and { provider = "openai", model = "one", format = "test" } or nil,
     error = terminal == "failed" and { code = "failure", message = "failure" } or nil }
@@ -123,7 +123,7 @@ do
   eq(provider.content, prompt, "provider context receives plain authored text")
   eq(provider.structured[1], envelope, "provider projection retains canonical type evidence")
   append(store, fact("rewind-display", "display", "rewind_committed", {
-    target_history_id = resumed.history_id, expected_head = resumed.history_id,
+    target_history_id = resumed.id, expected_head = resumed.id,
   }))
   eq(store:peek("display").pending_edit.text, prompt,
     "rewind restores the exact multiline authored prompt")
@@ -139,7 +139,7 @@ do
     message_id = "generic-user",
   }))
   rejects(generic, fact("generic-rewind", "generic-structured", "rewind_committed", {
-    target_history_id = completed.messages[1].history_id,
+    target_history_id = completed.messages[1].id,
     expected_head = completed.head,
   }), "invalid_rewind_target")
 end
@@ -306,7 +306,7 @@ do
     { "message_started", { message_id = "refused", role = "user", delivery_id = "" }, rejected = "invalid_delivery_id" },
     { "message_started", { message_id = "first", role = "user" } },
   })
-  eq(delivered.head, { 1 }, "a refused message takes no place in history")
+  eq(delivered.head, "first", "a refused message takes no place in history")
 
   local answered = against_rebuild("refused-discard", {
     { "created" },
@@ -354,7 +354,7 @@ do
   local function binding(extra)
     local c = store:peek("late")
     local out = { notice_id = "n", provider = "openai", model = "one", epoch_id = domain.policy_state(c).epoch_id,
-      history_id = domain.copy(c.head) }
+      history_id = c.head }
     for key, value in pairs(extra) do out[key] = value end
     return out
   end
@@ -637,12 +637,10 @@ do
   }), "invalid_provider_context")
 end
 
--- Materialized history paths make rewind an append-only head movement. New
--- messages allocate collision-free siblings while inactive branches remain
--- immutable and replay reconstructs the same active head.
+-- A rewind only moves the head. What comes next starts a branch of its own, the
+-- one it left stays as it was, and a replay ends at the same head.
 do
   local projection = require("libs.conversation-manager.projection")
-  local history_path = require("nefor.history_path")
   local store = manager.new()
   local recorded = {}
   local function recorded_append(value)
@@ -656,39 +654,36 @@ do
     actor = "branch", purpose = "lead",
   } }))
   local function message(id, role, text)
-    local conversation, event = recorded_append(fact(id .. ":start", "branch", "message_started", {
+    recorded_append(fact(id .. ":start", "branch", "message_started", {
       message_id = id, role = role,
     }))
     recorded_append(fact(id .. ":chunk", "branch", "content_chunk_appended", {
       message_id = id, chunk = { kind = "text", data = text },
     }))
     recorded_append(fact(id .. ":done", "branch", "message_completed", { message_id = id }))
-    return event.history_id, conversation
+    return id
   end
 
-  local system_id = message("system", "system", "rules")
+  message("system", "system", "rules")
   local first_id = message("m1", "user", "first")
-  message("a1", "assistant", "answer one")
+  local answer_id = message("a1", "assistant", "answer one")
   local second_id = message("m2", "user", "second\nline")
   message("a2", "assistant", "answer two")
   local before_rewind = store:get("branch")
-  eq(history_path.parent(second_id), { 1, 1, 1 }, "parent drops the final component")
-  eq(history_path.prefixes(second_id), { { 1 }, { 1, 1 }, { 1, 1, 1 }, { 1, 1, 1, 1 } },
-    "prefixes represent complete ancestry")
-
   recorded_append(fact("rewind", "branch", "rewind_committed", {
     target_history_id = second_id,
     expected_head = before_rewind.head,
   }))
   local rewound = store:get("branch")
-  eq(rewound.head, { 1, 1, 1 }, "head moves to the selected prompt parent")
+  eq(rewound.head, answer_id, "head moves to the selected prompt parent")
   eq(rewound.pending_edit.text, "second\nline", "exact multiline text is retained")
   rejects(store, fact("stale", "branch", "rewind_committed", {
     target_history_id = first_id, expected_head = before_rewind.head,
   }), "stale_rewind_target")
 
   local sibling_id = message("m3", "user", "replacement")
-  eq(sibling_id, { 1, 1, 1, 2 }, "new submission allocates a sibling component")
+  local messages = store:peek("branch").message_by_id
+  eq(messages[sibling_id].parent, messages[second_id].parent, "the new prompt follows what the old one did")
   message("a3", "assistant", "replacement answer")
   local public = projection.conversation(store:peek("branch"))
   eq(#public.messages, 5, "inactive sibling messages stay out of active projection")
@@ -698,8 +693,7 @@ do
     "inactive branch remains immutable")
 
   local replayed = manager.new(); ok(replayed:replay(nefor.json.decode(nefor.json.encode(recorded))))
-  eq(replayed:get("branch"), store:get("branch"), "append-only replay is equivalent")
-  eq(system_id, { 1 }); eq(first_id, { 1, 1 })
+  eq(replayed:peek("branch"), store:peek("branch"), "append-only replay is equivalent")
 end
 
 -- Completed compactions are checkpoints on one ancestry path only. Rewinding
@@ -715,7 +709,7 @@ do
       message_id = id, chunk = { kind = "text", data = text },
     }))
     append(store, fact(id .. ":d", "compact-branch", "message_completed", { message_id = id }))
-    return store:get("compact-branch").messages[#store:get("compact-branch").messages].history_id
+    return id
   end
   message("system", "system", "rules")
   local old_prompt = message("old-user", "user", "old")

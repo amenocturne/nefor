@@ -108,7 +108,7 @@ fn install_compaction_fixture(lua: &Lua) {
             context = context or { messages = {{ role = "user", content = "frozen context" }} }
             context.watermark = sequence - 1
             local request = { request_id = request_id, conversation_id = "lead", provider = provider,
-              model = model, epoch_id = "epoch", history_id = {1}, trigger = "manual",
+              model = model, epoch_id = "epoch", history_id = "m1", trigger = "manual",
               context_watermark = context.watermark, history_cutoff = #context.messages }
             local compaction = { status = "pending" }
             for k, v in pairs(request) do compaction[k] = v end
@@ -1146,7 +1146,7 @@ fn replaceable_compaction_uses_frozen_prefix_and_settles_once() {
       assert(#sent==1)
       assert(sent[1].kind=="conversation.context.compact.complete")
       assert(sent[1].body.checkpoint.artifact=="opaque scalar")
-      assert(sent[1].body.epoch_id=="epoch" and sent[1].body.history_id[1]==1)
+      assert(sent[1].body.epoch_id=="epoch" and sent[1].body.history_id=="m1")
     "#).exec().expect("alternate opaque compactor settlement");
 }
 

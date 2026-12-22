@@ -33,7 +33,7 @@ local function initial(active_conversation_id, facts)
     active_conversation_id = active_conversation_id,
     messages = {},     -- by id, what later changes need to know about each
     user_prompts = {}, -- what a rewind can return to
-    history_head = {},
+    history_head = "",
     pending_edit = nil, -- the prompt a rewind returned to, until it is sent again
     -- Shared by every state that follows. `rewinds` and `tool_text` keep what
     -- a delta still to come will ask for, by conversation and sequence.
@@ -70,7 +70,7 @@ local function record_message(state, message)
     visibility = message.visibility or previous.visibility,
     streamed = previous.streamed,
   }
-  if message.history_id then state.history_head = message.history_id end
+  state.history_head = message.id
 end
 
 -- A message ended. Says whether it is part of the transcript; if it isn't,
@@ -84,7 +84,7 @@ local function settle_message(state, actions, message)
 end
 
 local function remember_user_prompt(state, message)
-  if not message.history_id or message.status ~= "completed" then return end
+  if message.status ~= "completed" then return end
   local text = chat_text.text(message)
   if text then state.user_prompts[#state.user_prompts + 1] = { message_id = message.id, text = text } end
 end
@@ -187,7 +187,7 @@ end
 -- later rows of a saved session follow.
 local function draw_conversation(state, actions, conversation, restoring)
   state.messages, state.user_prompts = {}, {}
-  state.history_head = conversation.history_head or {}
+  state.history_head = conversation.history_head
   state.pending_edit = conversation.pending_edit
   action(actions, "snapshot_reset")
 
@@ -438,7 +438,7 @@ function M.replay_saved_fact(state, body)
   })
   -- Diagnostic messages can advance the rewind head without a display action.
   if next_state.active_conversation_id == fact.conversation_id then
-    next_state.history_head = domain.copy(folded.head)
+    next_state.history_head = folded.head
   end
   return next_state, actions
 end

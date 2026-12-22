@@ -95,7 +95,7 @@ local function reopened_pending_compaction_without_terminal_is_not_in_progress()
   record { kind = 'active_selected', event_id = 'selected' }
   record { kind = 'context_compaction_requested', event_id = 'requested', request_id = 'old-compact',
     trigger = 'manual', provider = 'mock', model = 'mock-model', epoch_id = 'created',
-    history_id = {}, history_cutoff = 0, context_watermark = 2 }
+    history_id = '', history_cutoff = 0, context_watermark = 2 }
   local state, effects = event(sessions.resume_ended { session_id = 'saved', resume_id = 'import' }, 'sessions')
   assert(#effects == 0 and not state.opening and #state.entries == 1)
   local entry = state.entries[1]
@@ -104,7 +104,7 @@ local function reopened_pending_compaction_without_terminal_is_not_in_progress()
   local requested = store:peek('lead').compactions[1]
   local folded, _, _, settled = store:append { kind = 'context_compaction_failed', event_id = 'abandoned',
     conversation_id = 'lead', request_id = requested.request_id, provider = 'mock', model = 'mock-model',
-    epoch_id = requested.epoch_id, history_id = {}, error = { code = 'compaction_interrupted', message = 'stopped early' } }
+    epoch_id = requested.epoch_id, history_id = '', error = { code = 'compaction_interrupted', message = 'stopped early' } }
   state = event(conversation.projection_delta { conversation_id = 'lead', sequence = settled.sequence,
     change = require('libs.conversation-manager.projection').wire_change(folded, settled) }, 'conversation-manager')
   assert(#state.entries == 1 and state.entries[1].status == 'interrupted')

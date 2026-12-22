@@ -524,7 +524,7 @@ append_fact("edit-end", "message_completed", { message_id = "edit" })
 -- Rewind is a correlated manager command. Only its canonical committed fact is
 -- persisted; the marker names its sequence and stale heads reject.
 local before_rewind = actor._internals.get("replayed")
-local rewind_target = before_rewind.messages[#before_rewind.messages].history_id
+local rewind_target = before_rewind.messages[#before_rewind.messages].id
 local rewind_head = before_rewind.history_head
 receive({
   kind = "conversation.rewind.request",
@@ -548,8 +548,7 @@ eq(after.messages[#after.messages].content.value, large_record.value)
 local rewind_fact = body_at(#emitted - 2)
 eq(rewind_fact.kind, "conversation.fact.recorded")
 eq(rewind_fact.event.kind, "rewind_committed")
-local equal = require("libs.conversation-manager.domain").equal
-assert(equal(rewind_fact.event.target_history_id, rewind_target))
+eq(rewind_fact.event.target_history_id, rewind_target)
 eq(rewind_fact.event.message_id, nil, "durable fact format remains unchanged")
 receive({ kind = "conversation.rewind.request", request_id = "rewind-1",
   conversation_id = "replayed", message_id = "edit", expected_head = rewind_head })
@@ -635,7 +634,6 @@ do
   send(proposal)
   eq(#rows, 3)
   eq(repeated.duplicate, true)
-  eq(repeated.event.history_id[1], 1, "the acknowledgement names the place already assigned")
   runtime.validate_import(rows)
 
   local saved = rows
@@ -647,7 +645,6 @@ do
   end
   resend(proposal)
   eq(repeated.duplicate, true)
-  eq(repeated.event.history_id[1], 1, "a reopened session still knows it")
 end
 
 -- Compare the actual wire publications against the old full projection, then

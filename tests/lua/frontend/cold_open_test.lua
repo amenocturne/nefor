@@ -96,8 +96,8 @@ save('engine', notice('saved-first', 'old-run', 'Recorded first text'))
 message('lead', 'answer', 'assistant', 'real answer')
 message('lead', 'removed', 'user', 'discarded draft')
 local before_rewind = lead_messages()
-record('lead', 'rewind_committed', { target_history_id = before_rewind[3].history_id,
-  expected_head = before_rewind[3].history_id })
+record('lead', 'rewind_committed', { target_history_id = before_rewind[3].id,
+  expected_head = before_rewind[3].id })
 assert(store:peek('lead').pending_edit.text == 'discarded draft')
 save('sessions', lifecycle(sessions.session_start, 'later').body)
 save('engine', notice('stale-binding', 'old-run', 'old producer binding must not admit this'))
@@ -320,7 +320,7 @@ end
 print('cold_open: atomic local restore gates Enter and emits one fresh input')
 
 -- A later live rewind relies on the TUI's canonical history having been seeded.
-local body = record('lead', 'rewind_committed', { target_history_id = lead_messages()[1].history_id,
+local body = record('lead', 'rewind_committed', { target_history_id = lead_messages()[1].id,
   expected_head = store:peek('lead').head })
 apply(body, 'conversation-manager')
 apply(protocol.projection_delta { conversation_id = 'lead', sequence = body.event.sequence,

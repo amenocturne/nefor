@@ -13,7 +13,7 @@ function M.new(conversations, notice_for_root, append)
 
     -- Same-head dispatches can precede the recorded facts in the same bus
     -- batch. Stable IDs coalesce them; a rewind before entry can record anew.
-    local message_id = prefix .. table.concat(conversation.history_head, ".")
+    local message_id = prefix .. conversation.history_head
     local function fact(kind, fields)
       fields.kind = kind
       fields.event_id = message_id .. ":" .. kind

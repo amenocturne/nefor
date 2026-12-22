@@ -23,9 +23,9 @@ local function start()
   local function snapshot()
     assert(trace.last.kind == conversation.context_request.kind)
     actor.receive { kind = conversation.context_snapshot.kind, request_id = trace.last.request_id,
-      conversation_id = node.id, found = true, context = { watermark = 2, history_length = 1, history_id = { 1 },
+      conversation_id = node.id, found = true, context = { watermark = 2, history_length = 1, history_id = "m1",
         policy_state = { epoch_id = "epoch", delivered_notice_id = "notice", notices = {
-          notice = { epoch_id = "epoch", provider = "p", model = "a", history_id = { 1 } },
+          notice = { epoch_id = "epoch", provider = "p", model = "a", history_id = "m1" },
         } } } }
   end
   snapshot()
@@ -66,7 +66,7 @@ for _, outcome in ipairs({ "failed", "completed" }) do
   actor.receive { kind = conversation.context_compact_accepted.kind, conversation_id = node.id, request_id = request.request_id }
   actor.receive { kind = conversation.context_compact_cancelled.kind, conversation_id = node.id, request_id = request.request_id }
   local event = { kind = "context_compaction_" .. outcome, request_id = request.request_id, conversation_id = node.id,
-    epoch_id = "epoch", provider = "p", model = "b", history_id = { 1 }, sequence = 4 }
+    epoch_id = "epoch", provider = "p", model = "b", history_id = "m1", sequence = 4 }
   if outcome == "failed" then event.error = { code = "compaction_interrupted" } end
   actor.receive { kind = conversation.fact_recorded.kind, event = event }
   assert(not trace.closed and #trace.messages == 0)

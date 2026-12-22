@@ -35,20 +35,20 @@ assert(policy.preflight(tiny,state,{kind="completed_response",total_tokens=810},
 assert(decision(1200).kind == "Compact")
 assert(state.notified_through == nil, "preflight has no effects")
 local appended={kind="context_notice_appended",notice_id="notice",epoch_id="created",message_id="message",
-  provider="p",model="m",history_id={1},milestone_percent=80}
+  provider="p",model="m",history_id="m1",milestone_percent=80}
 state=policy.reduce(state,appended)
 assert(state.notified_through == nil)
 assert(decision(810,state).kind == "Allow", "outstanding notice coalesces retries")
-local scope={kind="supported",provider="p",model="m",history_id={1}}
+local scope={kind="supported",provider="p",model="m",history_id="m1"}
 assert(policy.self_eligibility(p,state,scope) == nil)
-local included={kind="context_notice_included",notice_id="notice",epoch_id="created",provider="p",model="m",history_id={1},request_id="r1"}
+local included={kind="context_notice_included",notice_id="notice",epoch_id="created",provider="p",model="m",history_id="m1",request_id="r1"}
 state=policy.reduce(state,included)
 assert(state.notified_through == 80)
 included.request_id="r2"
 state=policy.reduce(state,included)
 assert(#state.notices.notice.request_ids == 2)
 assert(policy.self_eligibility(p,state,scope) == nil, "inclusion is not delivery")
-local delivered={kind="context_notice_delivered",notice_id="notice",epoch_id="created",provider="p",model="m",history_id={1},request_id="other"}
+local delivered={kind="context_notice_delivered",notice_id="notice",epoch_id="created",provider="p",model="m",history_id="m1",request_id="other"}
 assert(policy.reduce(state,delivered).delivered_notice_id == nil)
 delivered.request_id="r2"
 state=policy.reduce(state,delivered)
@@ -58,7 +58,7 @@ assert(decision(810,state).kind == "Allow")
 assert(decision(610,state).kind == "Allow")
 scope.model="other"
 assert(policy.self_eligibility(p,state,scope) == nil)
-scope.model="m"; scope.history_id={2}
+scope.model="m"; scope.history_id="m2"
 assert(policy.self_eligibility(p,state,scope) == nil)
 local failed=policy.reduce(state,{kind="context_compaction_failed",request_id="c"})
 assert(failed.epoch_id == "created" and failed.delivered_notice_id == "notice")
@@ -79,7 +79,7 @@ print("compaction pure policy assertions passed")
 
 assert(policy.lower(nil) == nil)
 assert(policy.lower(nefor.json.decode("null")) == nil)
-assert(policy.self_eligibility(policy.validate(disabled),state,{kind="supported",provider="p",model="m",history_id={1}}) == nil)
+assert(policy.self_eligibility(policy.validate(disabled),state,{kind="supported",provider="p",model="m",history_id="m1"}) == nil)
 assert(policy.lower({constructor="Thresholds"}) == nil)
 assert(policy.lower({constructor="Thresholds",value=nefor.json.decode("null")}) == nil)
 assert(policy.lower({constructor="Disabled",value={}}) == nil)

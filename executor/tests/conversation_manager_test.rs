@@ -39,6 +39,12 @@ fn conversation_manager_domain_laws() {
         .set_name(test_path.display().to_string())
         .exec()
         .unwrap_or_else(|error| panic!("domain_test.lua failed:\n{error}"));
+    lua.load(include_str!(
+        "../../tests/lua/conversation-manager/saved_positions_test.lua"
+    ))
+    .set_name("saved_positions_test.lua")
+    .exec()
+    .unwrap_or_else(|error| panic!("saved_positions_test.lua failed:\n{error}"));
 }
 
 #[test]

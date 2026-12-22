@@ -74,7 +74,7 @@ local function fixture(mode, omit_block)
     if mode == 'rewound' then
       local branch = store:peek('lead')
       local first = require('libs.conversation-manager.projection').transcript(branch).messages[1]
-      fact('rewind_committed', { target_history_id = first.history_id, expected_head = branch.head })
+      fact('rewind_committed', { target_history_id = first.id, expected_head = branch.head })
       saved(rows, 'engine', receipt('after-rewind'), 'nefor-tui')
     end
     fact('turn_started', { turn_id = 'turn-2', run_id = 'lead-host' })
@@ -180,5 +180,5 @@ assert(tool_entry(state, 'saved-exchange').output == nil, 'a later live turn mus
 local final_head
 state, order, blocks, update, final_head = restore('notice')
 assert(blocks.actual and not order:find('not a transcript message', 1, true))
-assert(manager.domain.equal(state.conversation_projection.history_head, final_head), 'rewind must retain the actual canonical head')
+assert(state.conversation_projection.history_head == final_head, 'rewind must retain the actual canonical head')
 print('graph_result_reopen: recorded boundaries, atomic adoption, unfinished turn, rewind, tools and active selection passed')

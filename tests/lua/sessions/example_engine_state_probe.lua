@@ -163,10 +163,8 @@ local function inspect(path)
     loop_view.watermark = loop_projection:sequence()
     loop_view.history_head = folded.head
     loop_view.pending_edit = folded.pending_edit
-    loop_view.history_index = {}
-    for _, message in ipairs(folded.messages) do
-      loop_view.history_index[message.id] = message.history_id
-    end
+    loop_view.parents = {}
+    for _, message in ipairs(folded.messages) do loop_view.parents[message.id] = message.parent end
   end
   local f = assert(io.open(path or 'actor-observation.json', 'w'))
   assert(f:write(nefor.json.encode({ session_id = recorder.current_id(), producer_id = recorder.producer_id(),

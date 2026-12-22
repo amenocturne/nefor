@@ -26,7 +26,7 @@ local opaque = { provider = "chatgpt", model = "model",
 local function compact(id, cutoff)
   local c = store:peek("wire")
   local binding = { request_id = id, provider = "chatgpt", model = "model",
-    epoch_id = domain.policy_state(c).epoch_id, history_id = domain.copy(c.head),
+    epoch_id = domain.policy_state(c).epoch_id, history_id = c.head,
     context_watermark = c.last_sequence, trigger = "manual", history_cutoff = cutoff }
   add("context_compaction_requested", binding)
   binding.checkpoint = { provider = "chatgpt", model = "model", format = "chatgpt.responses.compaction.v1",
@@ -51,7 +51,7 @@ add("message_completed", { message_id = "call", provider_context = opaque })
 add("message_started", { message_id = "image", role = "tool", tool_call_id = "image-call", tool_name = "read_image" })
 add("message_completed", { message_id = "image" })
 message("question", "user", "continue from this image")
-local question = domain.copy(store:peek("wire").message_by_id.question.history_id)
+local question = "question"
 
 local function check(context, adapter, compatible)
   local before = json.encode(context)
@@ -123,7 +123,7 @@ end
 -- Rewind drops a newer checkpoint and the latest prompt, but retains the
 -- earlier image and compatible prefix checkpoint. Continue still carries one history.
 compact("later", 4)
-add("rewind_committed", { target_history_id = question, expected_head = domain.copy(store:peek("wire").head) })
+add("rewind_committed", { target_history_id = question, expected_head = store:peek("wire").head })
 local rewound = projection.context(store:peek("wire"))
 assert(rewound.compaction.request_id == "prefix")
 assert(#rewound.messages == 3)

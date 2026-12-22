@@ -38,7 +38,7 @@ local strip=false
 translator.complete=function(native_request,view)
   return {kind="native.complete",request_id=native_request.request_id,messages=strip and {} or view.messages}
 end
-context={messages={{id="notice-message",role="system",content="usage notice"}},watermark=7,history_id={1},
+context={messages={{id="notice-message",role="system",content="usage notice"}},watermark=7,history_id="m1",
   policy_state={notices={n={message_id="notice-message",epoch_id="e"}}}}
 local function invoke(id,notice)
   spec.to_plugin({{from="conversation-manager",body={kind="conversation.provider.invoke",approval_policy="Default",provider="p",model="m",request_id=id,

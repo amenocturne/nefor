@@ -1,7 +1,6 @@
 local M = {}
 local json_data = require("nefor.json_copy")
 local chat_text = require("nefor.chat_text")
-local history_path = require("nefor.history_path")
 local context_policy = require("libs.model-context-policy")
 
 -- Derive indexes from transcript facts so they are not a second source of conversation state.
@@ -30,6 +29,51 @@ local function equal(a, b, seen)
   return true
 end
 M.equal = equal
+
+-- A position in a conversation is the id of the message there, and "" is the
+-- place before the first one. A message follows the one that was at the head
+-- when it started, so a rewind only moves the head, and what comes next starts
+-- a branch of its own.
+--
+-- The positions from the first message to `head`.
+function M.branch(message_by_id, head)
+  local branch = { [""] = true }
+  while head ~= "" do
+    branch[head] = true
+    head = message_by_id[head].parent
+  end
+  return branch
+end
+
+local function add_message(c, message)
+  message.parent = c.head
+  c.messages[#c.messages + 1] = message
+  c.message_by_id[message.id] = message
+  c.head = message.id
+  c.branch[message.id] = true
+end
+
+-- Sessions saved by 0.4 and before write a position as the list of turns taken
+-- from the start: { 1, 2 } is the second message that followed the first. The
+-- order of the facts already says where a message started.
+function M.read_positions(c, event)
+  if event.kind == "message_started" then event.history_id = nil end
+  local following
+  for _, field in ipairs { "history_id", "target_history_id", "expected_head" } do
+    if type(event[field]) == "table" then
+      if not following then
+        following = {}
+        for _, message in ipairs(c.messages) do
+          local siblings = following[message.parent] or {}
+          following[message.parent], siblings[#siblings + 1] = siblings, message.id
+        end
+      end
+      local at = ""
+      for _, turn in ipairs(event[field]) do at = (following[at] or {})[turn] end
+      event[field] = at
+    end
+  end
+end
 
 local function err(code, context)
   return nil, { code = code, context = context or {} }
@@ -80,8 +124,8 @@ handlers.created = function(conversation, event)
     id = event.conversation_id,
     status = "active",
     provenance = copy(event.provenance or {}),
-    messages = {}, message_by_id = {}, history_by_key = {},
-    history_child_max = {}, head = {}, pending_edit = nil,
+    messages = {}, message_by_id = {},
+    head = "", branch = M.branch({}, ""), pending_edit = nil,
     exchanges = {}, exchange_by_id = {}, exchange_by_tool_call_id = {},
     retries = {}, retry_by_id = {},
     turns = {}, turn_by_id = {},
@@ -97,7 +141,7 @@ handlers.response_usage_recorded = function(c, event)
   local measured = require("nefor.context_usage").measurement(event.latest_response_usage)
   if not measured then return err("invalid_response_usage", {}) end
   c.response_usages[#c.response_usages + 1] = {
-    history_id = copy(c.head), sequence = event.sequence,
+    history_id = c.head, sequence = event.sequence,
     provider = event.provider, model = event.model, request_id = event.request_id,
     latest_response_usage = copy(measured),
   }
@@ -127,16 +171,6 @@ handlers.message_started = function(c, event)
   if event.visibility ~= nil and not visibilities[event.visibility] then
     return err("invalid_visibility", { message_id = event.message_id, visibility = event.visibility })
   end
-  local parent = history_path.copy(c.head)
-  local allocated, allocation_error = history_path.allocate(parent, c.history_child_max)
-  if not allocated then return err(allocation_error, { message_id = event.message_id }) end
-  if event.history_id ~= nil and not equal(event.history_id, allocated) then
-    return err("invalid_history_id", {
-      message_id = event.message_id,
-      expected = allocated,
-      actual = copy(event.history_id),
-    })
-  end
   if event.delivery_id ~= nil and (type(event.delivery_id) ~= "string" or event.delivery_id == "" or event.role ~= "user") then
     return err("invalid_delivery_id", { message_id = event.message_id })
   end
@@ -146,10 +180,8 @@ handlers.message_started = function(c, event)
   if event.authored_prompt ~= nil and event.role ~= "user" then
     return err("invalid_authored_prompt_role", { message_id = event.message_id, role = event.role })
   end
-  event.history_id = allocated
-  c.history_child_max[history_path.key(parent)] = allocated[#allocated]
   local message = {
-    id = event.message_id, history_id = copy(allocated), role = event.role, status = "open",
+    id = event.message_id, role = event.role, status = "open",
     visibility = event.visibility or "transcript",
     turn_id = event.turn_id, tool_call_id = event.tool_call_id,
     submission_ids = copy(event.submission_ids or {}),
@@ -160,9 +192,7 @@ handlers.message_started = function(c, event)
     tool_exchange_id = tool_exchange and tool_exchange.id,
     chunks = {}, attempts = {}, exchange_ids = {},
   }
-  c.messages[#c.messages + 1] = message; c.message_by_id[message.id] = message
-  c.history_by_key[history_path.key(message.history_id)] = message
-  c.head = copy(message.history_id)
+  add_message(c, message)
   if message.role == "user" and message.visibility == "transcript" then
     c.pending_edit = nil
   end
@@ -439,30 +469,25 @@ handlers.rewind_committed = function(c, event)
       open_turns = open_turns,
     })
   end
-  if not history_path.valid(event.target_history_id) then
-    return err("invalid_rewind_target", { target_history_id = copy(event.target_history_id) })
+  local target = event.target_history_id
+  if target == nil then return err("invalid_rewind_target", {}) end
+  if event.expected_head ~= c.head then
+    return err("stale_rewind_target", { expected_head = event.expected_head, actual_head = c.head })
   end
-  if not history_path.valid(event.expected_head, true) or not equal(event.expected_head, c.head) then
-    return err("stale_rewind_target", { expected_head = copy(event.expected_head), actual_head = copy(c.head) })
-  end
-  local message = c.history_by_key[history_path.key(event.target_history_id)]
+  local message = c.message_by_id[target]
   if not message or message.role ~= "user" or message.visibility ~= "transcript"
-      or message.status ~= "completed" or not history_path.is_prefix(message.history_id, c.head) then
-    return err("invalid_rewind_target", { target_history_id = copy(event.target_history_id) })
+      or message.status ~= "completed" or not c.branch[target] then
+    return err("invalid_rewind_target", { target_history_id = target })
   end
   local prompt = chat_text.text(message)
-  if prompt == nil then
-    return err("invalid_rewind_target", { target_history_id = copy(event.target_history_id) })
-  end
+  if prompt == nil then return err("invalid_rewind_target", { target_history_id = target }) end
   -- Rewind admission needs a candidate while the store still owns the old
   -- head, edit and sequence. Only top-level fields change in this fold.
   local after = {}
   for key, value in pairs(c) do after[key] = value end
-  after.head = history_path.parent(message.history_id)
-  after.pending_edit = {
-    source_history_id = copy(message.history_id),
-    text = prompt,
-  }
+  after.head = message.parent
+  after.branch = M.branch(c.message_by_id, after.head)
+  after.pending_edit = { source_history_id = target, text = prompt }
   return after
 end
 
@@ -480,23 +505,21 @@ function M.policy_state(c, provider, model)
   table.sort(facts, function(a, b) return a.sequence < b.sequence end)
   local policy = require("nefor.compaction_policy")
   for _, f in ipairs(facts) do
-    if history_path.is_prefix(f.history_id, c.head)
+    if c.branch[f.history_id]
         and (f.kind == "context_compaction_completed" or provider == nil
           or (f.provider == provider and f.model == model)) then
       local scoped = copy(f)
-      scoped.history_id = history_path.key(c.head)
+      scoped.history_id = c.head
       state = policy.reduce(state, scoped)
     end
   end
-  for _, notice in pairs(state.notices or {}) do notice.history_id = copy(c.head) end
-  if state.outstanding_notice then state.outstanding_notice.history_id = copy(c.head) end
   return state
 end
 
 local function current_epoch(c)
   local epoch = c.initial_epoch_id
   for _, op in ipairs(c.compactions) do
-    if op.status == "completed" and history_path.is_prefix(op.history_id, c.head) then epoch = op.request_id end
+    if op.status == "completed" and c.branch[op.history_id] then epoch = op.request_id end
   end
   return epoch
 end
@@ -522,7 +545,7 @@ handlers.context_notice_appended = function(c, event)
   if c.notice_by_id[event.notice_id] then return err("notice_id_conflict") end
   if c.open_messages ~= 0 or c.open_exchanges ~= 0 then return err("notice_while_active_exchange") end
   if event.epoch_id ~= current_epoch(c) or not pair_matches(c, event)
-      or not equal(event.history_id, c.head) then return err("stale_notice_binding") end
+      or event.history_id ~= c.head then return err("stale_notice_binding") end
   if event.expected_watermark ~= c.last_sequence then return err("stale_context_watermark") end
   if not finite(event.milestone_percent) or not finite(event.measured_percent)
       or not finite(event.total_tokens) or not finite(event.regular_window)
@@ -530,26 +553,22 @@ handlers.context_notice_appended = function(c, event)
   for _, notice in pairs(c.notice_by_id) do
     if not notice.delivered and notice.epoch_id == event.epoch_id
         and notice.provider == event.provider and notice.model == event.model
-        and history_path.is_prefix(notice.history_id, c.head) then return err("notice_pending") end
+        and c.branch[notice.history_id] then return err("notice_pending") end
   end
   local message = c.message_by_id[event.message_id]
   if message then
     if message.role ~= "system" or message.status ~= "completed"
-        or not history_path.is_prefix(message.history_id, c.head) then return err("invalid_notice_message") end
+        or not c.branch[message.id] then return err("invalid_notice_message") end
   else
     if type(event.text) ~= "string" or event.text == "" then return err("invalid_notice_text") end
-    local allocated, allocation_error = history_path.allocate(c.head, c.history_child_max)
-    if not allocated then return err(allocation_error) end
-    c.history_child_max[history_path.key(c.head)] = allocated[#allocated]
     message = { id = event.message_id, role = "system", status = "completed",
-      visibility = "diagnostic", history_id = copy(allocated), chunks = { { kind = "text", data = event.text } },
+      visibility = "diagnostic", chunks = { { kind = "text", data = event.text } },
       exchange_ids = {}, attempts = {}, completed_sequence = event.sequence }
-    c.messages[#c.messages + 1] = message; c.message_by_id[message.id] = message
-    c.history_by_key[history_path.key(allocated)] = message; c.head = copy(allocated)
+    add_message(c, message)
   end
   local recorded = copy(event)
   recorded.text = nil
-  recorded.history_id = copy(message.history_id)
+  recorded.history_id = message.id
   recorded.request_ids = {}
   c.notice_by_id[event.notice_id] = recorded
   c.notice_facts[#c.notice_facts + 1] = copy(recorded)
@@ -561,9 +580,9 @@ local function notice_evidence(c, event, delivered)
   if not notice or event.epoch_id ~= current_epoch(c) or notice.epoch_id ~= event.epoch_id
       or notice.provider ~= event.provider or notice.model ~= event.model
       or not pair_matches(c, event)
-      or not history_path.is_prefix(notice.history_id, c.head)
-      or not history_path.is_prefix(event.history_id, c.head)
-      or (not delivered and not equal(event.history_id, c.head)) then return err("stale_notice_binding") end
+      or not c.branch[notice.history_id]
+      or not c.branch[event.history_id]
+      or (not delivered and event.history_id ~= c.head) then return err("stale_notice_binding") end
   if not nonempty(event.request_id) then return err("invalid_request_id") end
   if not finite(event.context_watermark) or event.context_watermark % 1 ~= 0
       or event.context_watermark < notice.sequence or event.context_watermark > c.last_sequence then
@@ -572,7 +591,7 @@ local function notice_evidence(c, event, delivered)
   local inclusion = (notice.inclusions or {})[event.request_id]
   if delivered then
     if not inclusion or inclusion.context_watermark ~= event.context_watermark
-        or not equal(inclusion.history_id, event.history_id) then return err("notice_request_mismatch") end
+        or inclusion.history_id ~= event.history_id then return err("notice_request_mismatch") end
     if notice.delivered then return err("notice_already_delivered") end
     notice.delivered = true
   else
@@ -595,7 +614,7 @@ handlers.context_notice_delivered = function(c, e) return notice_evidence(c, e, 
 function M.context_messages(c)
   local out = {}
   for _, m in ipairs(c.messages) do
-    if m.status ~= "open" and m.visibility ~= "discarded" and history_path.is_prefix(m.history_id, c.head) then
+    if m.status ~= "open" and m.visibility ~= "discarded" and c.branch[m.id] then
       out[#out + 1] = m
     end
   end
@@ -622,7 +641,7 @@ handlers.context_compaction_requested = function(c, event)
   if c.compaction_by_id[event.request_id] then return err("compaction_request_conflict") end
   local pending = M.pending_compaction(c)
   if pending then return err("compaction_pending", { request_id = pending.request_id }) end
-  if event.epoch_id ~= current_epoch(c) or not equal(event.history_id, c.head)
+  if event.epoch_id ~= current_epoch(c) or event.history_id ~= c.head
       or not pair_matches(c, event) then return err("stale_compaction_binding") end
   if event.context_watermark ~= c.last_sequence then return err("stale_context_watermark") end
   if event.trigger ~= "manual" and event.trigger ~= "self" and event.trigger ~= "hard" then return err("invalid_compaction_trigger") end
@@ -636,7 +655,7 @@ handlers.context_compaction_requested = function(c, event)
   if M.safe_history_cutoff(c, all, cutoff) ~= cutoff then return err("unsafe_history_cutoff") end
   c.compactions[#c.compactions + 1] = {
     request_id = event.request_id, conversation_id = c.id, status = "pending", history_cutoff = cutoff,
-    history_id = copy(c.head), epoch_id = event.epoch_id, context_watermark = event.context_watermark,
+    history_id = c.head, epoch_id = event.epoch_id, context_watermark = event.context_watermark,
     trigger = event.trigger, tool_call_id = event.tool_call_id, requested_sequence = event.sequence,
     provenance_provider = c.provenance.provider,
     provider = event.provider, model = event.model, provider_options = copy(event.provider_options),
@@ -650,9 +669,9 @@ local function finish_compaction(status)
     local op = c.compaction_by_id[event.request_id]
     if not op then return err("compaction_request_not_found") end
     if op.status ~= "pending" then return err("compaction_request_terminal") end
-    if event.epoch_id ~= op.epoch_id or not equal(event.history_id, op.history_id)
+    if event.epoch_id ~= op.epoch_id or event.history_id ~= op.history_id
         or event.provider ~= op.provider or event.model ~= op.model
-        or current_epoch(c) ~= op.epoch_id or not history_path.is_prefix(op.history_id, c.head) then
+        or current_epoch(c) ~= op.epoch_id or not c.branch[op.history_id] then
       return err("stale_compaction_binding")
     end
     if status == "completed" then
@@ -705,6 +724,7 @@ function M.fold(conversation, event)
   if not handler then return err("unknown_event_kind", { kind = event.kind }) end
   if not conversation and event.kind ~= "created" then return err("created_required", { conversation_id = event.conversation_id, kind = event.kind }) end
   if conversation then
+    M.read_positions(conversation, event)
     if event.conversation_id ~= conversation.id then return err("conversation_id_mismatch", { expected = conversation.id, actual = event.conversation_id }) end
     if event.sequence ~= conversation.last_sequence + 1 then return err("noncontiguous_sequence", { conversation_id = conversation.id, expected = conversation.last_sequence + 1, actual = event.sequence }) end
   end
@@ -729,7 +749,7 @@ end
 function M.read_model(conversation)
   if not conversation then return nil end
   local out = copy(conversation)
-  out.message_by_id = nil; out.history_by_key = nil; out.history_child_max = nil
+  out.message_by_id = nil; out.branch = nil
   out.exchange_by_id = nil; out.exchange_by_tool_call_id = nil
   out.retry_by_id = nil; out.turn_by_id = nil; out.compaction_by_id = nil; out.notice_by_id = nil
   out.open_messages = nil; out.open_exchanges = nil

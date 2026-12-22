@@ -1475,7 +1475,7 @@ local function answer_manual_compaction_context(cutoff)
     kind = "conversation.context.snapshot", request_id = query.body.request_id, found = true,
     conversation_id = manager_conversation_id,
     context = { safe_history_cutoff = cutoff or 2, history_length = 2,
-      watermark = 123, history_id = { "fresh" }, policy_state = { epoch_id = "fresh-epoch" } },
+      watermark = 123, history_id = "fresh", policy_state = { epoch_id = "fresh-epoch" } },
   })
 end
 
@@ -1501,7 +1501,7 @@ do
   assert_eq(compact.body.model, "test-model", "compaction carries the active model")
   assert_eq(compact.body.epoch_id, "fresh-epoch")
   assert_eq(compact.body.context_watermark, 123)
-  assert_eq(compact.body.history_id[1], "fresh")
+  assert_eq(compact.body.history_id, "fresh")
   assert_eq(compact.body.history_cutoff, 1, "exclude the whole unfinished tool batch")
   assert_eq(compact.body.trigger, "manual")
 

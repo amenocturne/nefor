@@ -7,7 +7,7 @@ local function last(out, kind)
 end
 local function make(policy, tokens, capability, local_specs, full_turn, prompt_only)
   local out, log, facts = {}, {}, {}
-  local view = { context = { history_length = 2 }, watermark = 4, history_id = { "h" },
+  local view = { context = { history_length = 2 }, watermark = 4, history_id = "h",
     policy_state = { epoch_id = "e", notices = {} } }
   if tokens then view.latest_response_usage = { kind = "completed_response", total_tokens = tokens } end
   local operation, appends, binds, acknowledgments = nil, 0, 0, 0
@@ -21,7 +21,7 @@ local function make(policy, tokens, capability, local_specs, full_turn, prompt_o
       assert(args.text:find("self_compact", 1, true))
       eq(args.expected_watermark, view.watermark)
       local n = { notice_id = "notice" .. appends, epoch_id = view.policy_state.epoch_id,
-        provider = "p", model = "m", history_id = { "h" }, milestone_percent = args.notice_data.milestone_percent }
+        provider = "p", model = "m", history_id = "h", milestone_percent = args.notice_data.milestone_percent }
       view.policy_state.notices[n.notice_id] = n; view.policy_state.outstanding_notice = n
       view.watermark = view.watermark + 1
       return { kind = "Accepted", notice_id = n.notice_id, epoch_id = n.epoch_id, watermark = view.watermark }
@@ -73,7 +73,7 @@ local function make(policy, tokens, capability, local_specs, full_turn, prompt_o
     local m = last(out, "capability.invoke")
     actor.handle_observation({ binding = "conversation", value = { kind = "context_included",
       request_id = m.ref, notice_id = m.request.notice_id, epoch_id = m.request.epoch_id,
-      context_watermark = view.watermark, history_id = { "h" } } })
+      context_watermark = view.watermark, history_id = "h" } })
   end
   local function commit(tokens_after)
     assert(operation)

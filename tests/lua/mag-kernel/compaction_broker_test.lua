@@ -40,8 +40,8 @@ local notice = facet.bind_notice({conversation_id="c",request_id="native-request
 assert(emitted[#emitted].request_id=="native-request" and emitted[#emitted].command_id==notice.id)
 broker.event("conversation-manager",{kind="conversation.context.notice.accepted",command_id=notice.id,request_id="native-request",conversation_id="c",operation="context_notice_included",receipt={kind="Accepted",notice_id="n"}})
 broker.pump(); assert(results[6].value.kind=="Accepted")
-local compact=facet.request_compaction({conversation_id="c",provider="p",model="m",epoch_id="old",history_id={1}},done)
-local terminal={kind="conversation.fact.recorded",event={kind="context_compaction_completed",request_id=compact.id,conversation_id="c",provider="p",model="m",epoch_id="old",history_id={1},sequence=11}}
+local compact=facet.request_compaction({conversation_id="c",provider="p",model="m",epoch_id="old",history_id="m1"},done)
+local terminal={kind="conversation.fact.recorded",event={kind="context_compaction_completed",request_id=compact.id,conversation_id="c",provider="p",model="m",epoch_id="old",history_id="m1",sequence=11}}
 broker.event("conversation-manager",terminal); broker.pump(); assert(results[7].value.request_id==compact.id)
 broker.event("conversation-manager",{kind="conversation.context.compact.accepted",request_id=compact.id,conversation_id="c"}); broker.pump(); assert(#results==7)
 local compact2=facet.request_compaction({conversation_id="c",provider="p",epoch_id="old"},done)
@@ -81,9 +81,9 @@ f.barrier({conversation_id="c"},result);isolated.pump()
 assert(isolated_results[2].error.code=="rejected")
 
 -- A canonical completion already queued is still detachable before its pump.
-local operation=f.request_compaction({conversation_id="other",epoch_id="old",provider="p",model="m",history_id={1}},result)
+local operation=f.request_compaction({conversation_id="other",epoch_id="old",provider="p",model="m",history_id="m1"},result)
 local completed={kind="conversation.fact.recorded",event={kind="context_compaction_completed",request_id=operation.id,
-  conversation_id="other",epoch_id="wrong",provider="p",model="m",history_id={1},sequence=4}}
+  conversation_id="other",epoch_id="wrong",provider="p",model="m",history_id="m1",sequence=4}}
 isolated.event("conversation-manager",completed); isolated.pump(); assert(#isolated_results==2)
 completed.event.epoch_id="old"
 isolated.event("conversation-manager",completed)

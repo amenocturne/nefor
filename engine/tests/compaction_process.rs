@@ -723,16 +723,11 @@ fn rewind_publishes_no_history_and_keeps_its_prefix_after_a_restart() {
         1,
         "duplicates and stale requests do not commit another rewind"
     );
-    assert_eq!(
-        rewinds[0]["target_history_id"],
-        serde_json::json!(vec![1; 19])
-    );
-    assert_eq!(rewinds[0]["expected_head"], serde_json::json!(vec![1; 20]));
+    assert_eq!(rewinds[0]["target_history_id"], "original");
+    assert_eq!(rewinds[0]["expected_head"], "later");
     assert_eq!(rewinds[0]["sequence"], result["sequence"]);
     assert!(rewinds[0].get("message_id").is_none());
-    let mut sibling = vec![1; 18];
-    sibling.push(2);
-    assert_eq!(result["edited_head"], serde_json::json!(sibling));
+    assert_eq!(result["edited_head"], "edited");
     let bytes = result["live_delta_bytes"].as_u64().unwrap();
     assert!((1..1024).contains(&bytes), "live_delta_bytes: {bytes}");
 }

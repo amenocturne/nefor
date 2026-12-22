@@ -71,15 +71,9 @@ function M.preflight(policy, state, observation, regular_window)
   return { kind = "Notice", notice_data = { milestone_percent = milestone,
     measured_percent = percent, total_tokens = observation.total_tokens, regular_window = regular_window } }
 end
-local function equal(a, b)
-  if type(a) ~= "table" or type(b) ~= "table" then return a == b end
-  for k, v in pairs(a) do if not equal(v, b[k]) then return false end end
-  for k in pairs(b) do if a[k] == nil then return false end end
-  return true
-end
 local function compatible(notice, scope)
   return notice ~= nil and notice.provider == scope.provider and notice.model == scope.model
-    and equal(notice.history_id, scope.history_id)
+    and notice.history_id == scope.history_id
 end
 function M.self_eligibility(policy, state, capability)
   if capability.kind ~= "supported" then return nil, "compaction_unsupported" end

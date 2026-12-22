@@ -135,8 +135,8 @@ local resumed=manager.new()
 for _, event in ipairs(events) do assert(resumed:apply_recorded(domain.copy(event))) end
 eq(projection.context(resumed:peek("b")),context(nil))
 -- Rewind removes the notice and checkpoint on the abandoned branch, not their stored facts.
-local head=domain.copy(store:owned("b").head)
-local target=domain.copy(store:owned("b").messages[2].history_id)
+local head=store:owned("b").head
+local target=store:owned("b").messages[2].id
 add("rewind_committed",{target_history_id=target,expected_head=head})
 eq(context().policy_state.epoch_id,"b:1"); eq(context().policy_state.delivered_notice_id,nil)
 eq(context().compaction,nil)

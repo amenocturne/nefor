@@ -8,7 +8,6 @@ local json = nefor.json
 local service = require("libs.conversation-manager.service").new()
 local writer = service:writer()
 local equal = require("libs.conversation-manager.domain").equal
-local history_path = require("nefor.history_path")
 local sessions = assert(require("libs.sessions").new { root = DIR .. "/sessions" })
 local resumed = os.getenv("COMPACTION_TEST_PHASE") == "resume"
 local runtime = require("libs.conversation-manager.runtime")
@@ -51,16 +50,16 @@ end
 
 local kept_count = 18
 local function kept_text(i) return string.rep(string.char(64 + i), 1024) end
-local function assert_message(c, id, path, text)
+local function assert_message(c, id, parent, text)
   local message = assert(c.message_by_id[id], id)
-  assert(equal(message.history_id, path) and message.status == "completed", id)
+  assert(message.parent == parent and message.status == "completed", id)
   assert(#message.chunks == 1 and message.chunks[1].data == text, id)
 end
 local request
 local publication = {}
 local function assert_rewound()
   local c = assert(writer:owned("rewind"))
-  assert(equal(c.head, witness.retained_head) and c.last_sequence == witness.sequence)
+  assert(c.head == witness.retained_head and c.last_sequence == witness.sequence)
   assert(writer:stats().event_ids == witness.event_ids)
 end
 local function observe(entry)
@@ -81,8 +80,8 @@ local function observe(entry)
     local c = assert(writer:owned("rewind"))
     assert(#c.messages == kept_count + 2)
     witness = { session_id = sessions.current_id(), original_head = c.head,
-      retained_head = c.message_by_id["kept-" .. kept_count].history_id,
-      target_history_id = c.message_by_id.original.history_id,
+      retained_head = "kept-" .. kept_count,
+      target_history_id = "original",
       sequence = c.last_sequence + 1, event_ids = writer:stats().event_ids + 1 }
     request = { kind = "conversation.rewind.request", request_id = "attempt", conversation_id = "rewind",
       expected_head = witness.original_head, message_id = "original" }
@@ -90,8 +89,8 @@ local function observe(entry)
   elseif kind == "conversation.fact.recorded" and body.event.kind == "rewind_committed" then
     local event = body.event
     assert(event.request_id == "attempt" and event.conversation_id == "rewind")
-    assert(event.sequence == witness.sequence and equal(event.expected_head, witness.original_head))
-    assert(equal(event.target_history_id, witness.target_history_id) and event.message_id == nil)
+    assert(event.sequence == witness.sequence and event.expected_head == witness.original_head)
+    assert(event.target_history_id == witness.target_history_id and event.message_id == nil)
     publication[#publication + 1] = body.duplicate and "duplicate fact" or "fact"
   elseif kind == "conversation.projection.delta" and body.change.kind == "rewind_committed" then
     local change = body.change
@@ -134,15 +133,12 @@ local function observe(entry)
     local c = assert(writer:owned("rewind"))
     assert(c.last_sequence == witness.sequence + 3)
     assert(#c.messages == kept_count + 3)
-    assert(equal(history_path.parent(c.head), witness.retained_head))
-    assert(not equal(c.head, witness.target_history_id))
-    assert_message(c, "edited", c.head, "edited prompt")
-    assert_message(c, "original", witness.target_history_id, "original prompt")
-    assert_message(c, "later", witness.original_head, "later prompt")
-    local prefix = {}
+    assert(c.head == "edited")
+    assert_message(c, "edited", witness.retained_head, "edited prompt")
+    assert_message(c, "original", witness.retained_head, "original prompt")
+    assert_message(c, "later", "original", "later prompt")
     for i = 1, kept_count do
-      prefix[i] = 1
-      assert_message(c, "kept-" .. i, prefix, kept_text(i))
+      assert_message(c, "kept-" .. i, i > 1 and "kept-" .. i - 1 or "", kept_text(i))
     end
     witness.edited_head = c.head
     finish(witness)

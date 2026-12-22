@@ -10,7 +10,7 @@ return function(make, thresholds, calls, eq, count, last)
     t.transport.raw.handle_observation({ binding = "conversation", id = "native-request",
       value = { kind = "context_included", request_id = "native-request",
         notice_id = m.request.notice_id, epoch_id = m.request.epoch_id,
-        context_watermark = t.view.watermark, history_id = { "h" } } })
+        context_watermark = t.view.watermark, history_id = "h" } })
   end
   local function reply(t, result)
     t.transport.raw.deliver({ kind = "reply", ref = last(t.out, "capability.invoke").ref, result = result })

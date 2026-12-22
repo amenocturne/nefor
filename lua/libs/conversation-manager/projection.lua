@@ -1,6 +1,5 @@
 local domain = require("libs.conversation-manager.domain")
 local chat_text = require("nefor.chat_text")
-local history_path = require("nefor.history_path")
 local model_context = require("libs.model-context")
 local images = require("libs.conversation-manager.image-occurrences")
 
@@ -141,7 +140,6 @@ local function projected_message(conversation, message, include_provider_context
   local display_text = chat_text.display_text(presentation, type(nefor) == "table" and nefor.json or nil)
   local projected = {
     id = message.id,
-    history_id = domain.copy(message.history_id),
     turn_id = message.turn_id,
     submission_ids = domain.copy(message.submission_ids or {}),
     input_cause = message.input_cause,
@@ -184,7 +182,7 @@ local function provider_message(projected)
 end
 
 local function active_message(conversation, message)
-  return history_path.is_prefix(message.history_id, conversation.head)
+  return conversation.branch[message.id]
 end
 
 local function in_model_history(conversation, message)
@@ -234,7 +232,7 @@ local function compaction_request(compaction)
   return {
     request_id = compaction.request_id,
     history_cutoff = compaction.history_cutoff,
-    history_id = domain.copy(compaction.history_id),
+    history_id = compaction.history_id,
     provider = compaction.provider,
     model = compaction.model,
     provider_options = domain.copy(compaction.provider_options),
@@ -257,7 +255,7 @@ local function latest_response(conversation, provider, model)
   local cutoff = 0
   local latest
   for _, compaction in ipairs(conversation.compactions) do
-    if compaction.status == "completed" and history_path.is_prefix(compaction.history_id, conversation.head) then
+    if compaction.status == "completed" and conversation.branch[compaction.history_id] then
       if (compaction.terminal_sequence or 0) > cutoff then
         cutoff = compaction.terminal_sequence or 0
         latest = compaction.optional_usage and { sequence = cutoff, history_id = compaction.history_id,
@@ -267,7 +265,7 @@ local function latest_response(conversation, provider, model)
   end
   local function consider(usage)
     if (provider == nil or (usage.provider == provider and usage.model == model))
-        and usage.sequence > cutoff and history_path.is_prefix(usage.history_id, conversation.head)
+        and usage.sequence > cutoff and conversation.branch[usage.history_id]
         and (not latest or usage.sequence > latest.sequence) then latest = usage end
   end
   for _, usage in ipairs(conversation.response_usages or {}) do consider(usage) end
@@ -276,7 +274,7 @@ local function latest_response(conversation, provider, model)
     local measured = require("nefor.context_usage").measurement(terminal.latest_response_usage)
     if message.status == "completed" and message.visibility ~= "discarded" and measured then
       local turn = message.turn_id and conversation.turn_by_id[message.turn_id]
-      consider({ history_id = message.history_id, sequence = message.completed_sequence,
+      consider({ history_id = message.id, sequence = message.completed_sequence,
         provider = terminal.provider or (turn and turn.provenance.provider) or conversation.provenance.provider,
         model = terminal.model, latest_response_usage = measured })
     end
@@ -308,7 +306,7 @@ local function conversation_projection(conversation, include_provider_context, d
   end
   local compactions = {}
   for _, compaction in ipairs(conversation.compactions) do
-    if history_path.is_prefix(compaction.history_id, conversation.head) then
+    if conversation.branch[compaction.history_id] then
       compactions[#compactions + 1] = public_compaction(compaction, false)
     end
   end
@@ -324,7 +322,7 @@ local function conversation_projection(conversation, include_provider_context, d
     response_usage = latest_response(conversation, conversation.provenance.provider, conversation.provenance.model),
     policy_state = domain.policy_state(conversation, conversation.provenance.provider, conversation.provenance.model),
     pending_edit = domain.copy(conversation.pending_edit),
-    history_head = domain.copy(conversation.head),
+    history_head = conversation.head,
     terminal = domain.copy(conversation.terminal),
     last_sequence = conversation.last_sequence,
     watermark = conversation.last_sequence,
@@ -360,7 +358,7 @@ function M.context(conversation, options)
   for index = #conversation.compactions, 1, -1 do
     local candidate = conversation.compactions[index]
     if candidate.status == "completed"
-        and history_path.is_prefix(candidate.history_id, conversation.head)
+        and conversation.branch[candidate.history_id]
         and candidate.history_cutoff <= length
         and (options.provider == nil or (candidate.provider == options.provider and candidate.model == options.model)) then
       selected = candidate
@@ -386,7 +384,7 @@ function M.context(conversation, options)
     safe_history_cutoff = options.view == "model" and domain.safe_history_cutoff(conversation, source, length) or nil,
     compaction = public_compaction(selected, options.view ~= "model"),
     watermark = conversation.last_sequence,
-    history_id = domain.copy(conversation.head),
+    history_id = conversation.head,
     policy_state = domain.policy_state(conversation, options.provider, options.model),
     latest_response_usage = (function()
       local usage = latest_response(conversation, options.provider, options.model)
@@ -449,7 +447,7 @@ function M.accepted_compaction(conversation, request_id, sequence)
     end
   end
   local accepted = {
-    head = op.history_id, last_sequence = watermark,
+    head = op.history_id, branch = domain.branch(conversation.message_by_id, op.history_id), last_sequence = watermark,
     provenance = { provider = op.provenance_provider }, initial_epoch_id = conversation.initial_epoch_id,
     message_by_id = conversation.message_by_id, messages = messages, exchange_by_id = exchanges, turn_by_id = conversation.turn_by_id,
     compactions = through(conversation.compactions, "terminal_sequence", watermark),

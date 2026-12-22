@@ -22,12 +22,6 @@ local function reason(err)
   return err or "compaction_failed"
 end
 
-local function same_path(a, b)
-  if type(a) ~= "table" or type(b) ~= "table" or #a ~= #b then return false end
-  for i, part in ipairs(a) do if b[i] ~= part then return false end end
-  return true
-end
-
 -- A command has exactly one continuation. Admission and provider artifact
 -- publication are deliberately absent from the list of replies.
 local function reply(command, body)
@@ -54,7 +48,7 @@ local function reply(command, body)
     local event = body.event
     if event.conversation_id ~= command.conversation_id or event.epoch_id ~= command.epoch_id
         or event.provider ~= command.provider or event.model ~= command.model
-        or not same_path(event.history_id, command.history_id) then return end
+        or event.history_id ~= command.history_id then return end
     if event.kind == "context_compaction_failed" then return nil, reason(event.error) end
     if event.kind == "context_compaction_completed" then
       return { status = "compacted", request_id = event.request_id,
@@ -185,7 +179,7 @@ function M.new(publish, _deps)
     local notice = round.notice
     if not notice or round.inclusion or body.notice_id ~= notice.notice_id or body.epoch_id ~= notice.epoch_id
         or body.model ~= round.model or body.context_watermark ~= round.turn.watermark
-        or not same_path(body.history_id, notice.history_id) then return end
+        or body.history_id ~= notice.history_id then return end
     round.inclusion = { conversation_id = round.id, turn_id = round.turn_id, request_id = body.request_id,
       notice_id = notice.notice_id, epoch_id = notice.epoch_id, context_watermark = body.context_watermark,
       history_id = body.history_id, provider = round.provider, model = round.model }

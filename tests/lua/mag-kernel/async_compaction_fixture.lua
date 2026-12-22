@@ -58,7 +58,7 @@ function M.disabled()
   return M.new({
     barrier = function() return { watermark = 0 } end,
     prepare = function() return { kind = "Ready", capability = { kind = "supported" } } end,
-    read = function() return { watermark = 0, history_id = {}, context = { history_length = 0 },
+    read = function() return { watermark = 0, history_id = "", context = { history_length = 0 },
       policy_state = { epoch_id = "initial", notices = {} } } end,
   })
 end
