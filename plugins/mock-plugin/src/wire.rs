@@ -5,8 +5,8 @@
 //! other top-level field, and writes one message body per line.
 
 use serde_json::{Map, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::{mpsc, oneshot};
 
 /// One line the plugin writes: a message body.
 pub(crate) type Line = Map<String, Value>;
@@ -60,13 +60,18 @@ pub(crate) fn spawn_stdout_writer(
 
 /// Read one `{ "from", "body" }` object per line. A line of another shape is
 /// reported and skipped; a read failure ends input after it is passed on.
-pub(crate) fn spawn_stdin_reader(tx: mpsc::Sender<Input>) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(tokio::io::stdin()).lines();
-        loop {
-            let next = match lines.next_line().await {
-                Ok(Some(line)) if line.trim().is_empty() => continue,
-                Ok(Some(line)) => match parse_incoming(&line) {
+///
+/// Its own thread, because the runtime can't end while tokio's stdin read is
+/// blocked: a panic in the main task would leave the process running, silent.
+/// The returned receiver resolves once input has ended.
+pub(crate) fn spawn_stdin_reader(tx: mpsc::Sender<Input>) -> oneshot::Receiver<()> {
+    let (ended, input_ended) = oneshot::channel();
+    std::thread::spawn(move || {
+        let _ended: oneshot::Sender<()> = ended;
+        for line in std::io::stdin().lines() {
+            let next = match line {
+                Ok(line) if line.trim().is_empty() => continue,
+                Ok(line) => match parse_incoming(&line) {
                     Some(incoming) => Ok(incoming),
                     None => {
                         tracing::warn!(line = %line.chars().take(200).collect::<String>(),
@@ -74,15 +79,15 @@ pub(crate) fn spawn_stdin_reader(tx: mpsc::Sender<Input>) -> tokio::task::JoinHa
                         continue;
                     }
                 },
-                Ok(None) => return,
                 Err(error) => Err(error),
             };
             let failed = next.is_err();
-            if tx.send(next).await.is_err() || failed {
+            if tx.blocking_send(next).is_err() || failed {
                 return;
             }
         }
-    })
+    });
+    input_ended
 }
 
 pub(crate) fn parse_incoming(line: &str) -> Option<Incoming> {

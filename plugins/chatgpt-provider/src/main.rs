@@ -59,8 +59,8 @@ async fn main() -> anyhow::Result<()> {
             // No subcommand → plugin mode. Engines spawn the binary
             // with `--name`/`--base-url` and we take over stdio.
             let result = run_serve(ServeArgs::from(&cli), StreamLimits::from(&cli)).await;
-            // Dispatcher-owned work has settled before serve returns. Tokio's
-            // blocking stdin read cannot be aborted and must not delay exit.
+            // Dispatcher-owned work has settled before serve returns. A DNS
+            // lookup can still block one of the runtime's threads; don't wait.
             match result {
                 Ok(()) => std::process::exit(0),
                 Err(error) => {
@@ -77,7 +77,7 @@ async fn run_serve(args: ServeArgs, limits: StreamLimits) -> Result<(), ChatgptE
 
     let (out_tx, writer_handle) = spawn_stdout_writer(CHANNEL_CAP);
     let (in_tx, in_rx) = mpsc::channel::<std::io::Result<Incoming>>(CHANNEL_CAP);
-    let reader_handle = spawn_stdin_reader(in_tx);
+    spawn_stdin_reader(in_tx);
 
     send_event(&out_tx, ready_line()).await?;
     tracing::info!(
@@ -120,8 +120,6 @@ async fn run_serve(args: ServeArgs, limits: StreamLimits) -> Result<(), ChatgptE
     if result.is_ok() {
         emit_goodbye(&args, &out_tx, "stream closed").await;
     }
-    reader_handle.abort();
-    let _ = reader_handle.await;
     drop(out_tx);
     if let Err(error) = writer_handle.await {
         panic!("stdout writer failed: {error}");

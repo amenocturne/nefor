@@ -76,7 +76,7 @@ mod policy;
 use std::collections::HashMap;
 
 use serde_json::{Map, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
 use crate::policy::{
@@ -122,7 +122,6 @@ async fn main() {
         eprintln!("tool-gate: {e}");
         std::process::exit(1);
     }
-    std::process::exit(0);
 }
 
 fn parse_args() -> (Denied, Option<String>) {
@@ -146,7 +145,7 @@ fn parse_args() -> (Denied, Option<String>) {
 async fn run(policy: Denied, file_source: Option<String>) -> Result<(), TransportError> {
     let (out_tx, writer_handle) = spawn_stdout_writer();
     let (in_tx, mut in_rx) = mpsc::channel::<Result<Incoming, std::io::Error>>(CHANNEL_CAP);
-    let _reader_handle = spawn_stdin_reader(in_tx);
+    spawn_stdin_reader(in_tx);
 
     send_event(
         &out_tx,
@@ -1494,15 +1493,15 @@ fn spawn_stdout_writer() -> (mpsc::Sender<Line>, tokio::task::JoinHandle<()>) {
 
 /// Read one `{ "from", "body" }` object per line. A line of another shape is
 /// reported and skipped; a read failure ends input after it is passed on.
-fn spawn_stdin_reader(
-    tx: mpsc::Sender<Result<Incoming, std::io::Error>>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(tokio::io::stdin()).lines();
-        loop {
-            let next = match lines.next_line().await {
-                Ok(Some(line)) if line.trim().is_empty() => continue,
-                Ok(Some(line)) => match parse_incoming(&line) {
+///
+/// Its own thread, because the runtime can't end while tokio's stdin read is
+/// blocked: a panic in the main task would leave the process running, silent.
+fn spawn_stdin_reader(tx: mpsc::Sender<Result<Incoming, std::io::Error>>) {
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            let next = match line {
+                Ok(line) if line.trim().is_empty() => continue,
+                Ok(line) => match parse_incoming(&line) {
                     Some(incoming) => Ok(incoming),
                     None => {
                         tracing::warn!(line = %line.chars().take(200).collect::<String>(),
@@ -1510,15 +1509,14 @@ fn spawn_stdin_reader(
                         continue;
                     }
                 },
-                Ok(None) => return,
                 Err(error) => Err(error),
             };
             let failed = next.is_err();
-            if tx.send(next).await.is_err() || failed {
+            if tx.blocking_send(next).is_err() || failed {
                 return;
             }
         }
-    })
+    });
 }
 
 fn parse_incoming(line: &str) -> Option<Incoming> {

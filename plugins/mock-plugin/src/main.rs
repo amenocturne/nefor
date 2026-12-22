@@ -8,7 +8,7 @@ mod wire;
 use std::path::PathBuf;
 
 use clap::Parser;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::error::MockError;
 use crate::lua_host::LuaHost;
@@ -51,8 +51,6 @@ async fn main() {
             1
         }
     };
-    // Tokio stdin uses a non-cancellable blocking read. Tasks have been
-    // reclaimed by run; do not let that read defer process-loss observation.
     std::process::exit(code);
 }
 
@@ -72,7 +70,7 @@ async fn run() -> Result<(), MockError> {
 
     let (out_tx, writer_handle) = wire::spawn_stdout_writer(CHANNEL_CAP);
     let (in_tx, mut in_rx) = mpsc::channel::<Input>(CHANNEL_CAP);
-    let mut reader_handle = wire::spawn_stdin_reader(in_tx);
+    let mut input_ended = wire::spawn_stdin_reader(in_tx);
 
     // Load the script before writing ready, so a broken script fails before
     // the plugin claims it can take work.
@@ -82,7 +80,7 @@ async fn run() -> Result<(), MockError> {
     }
     tokio::select! {
         result = host.exec_script(&script_name, &script_src) => result?,
-        _ = &mut reader_handle => return Err(MockError::InputEnded),
+        _ = &mut input_ended => return Err(MockError::InputEnded),
         _ = out_tx.closed() => return Err(wire::WriterClosed.into()),
     }
 
@@ -90,11 +88,11 @@ async fn run() -> Result<(), MockError> {
     tracing::info!("ready");
     tokio::select! {
         result = host.on_ready() => result?,
-        _ = &mut reader_handle => return Err(MockError::InputEnded),
+        _ = &mut input_ended => return Err(MockError::InputEnded),
         _ = out_tx.closed() => return Err(wire::WriterClosed.into()),
     }
 
-    run_dispatch_loop(&host, &mut in_rx, &out_tx, &mut reader_handle).await?;
+    run_dispatch_loop(&host, &mut in_rx, &out_tx, &mut input_ended).await?;
 
     // Shutdown path: fire the Lua handler, then let tasks drop.
     tokio::select! {
@@ -115,7 +113,7 @@ async fn run_dispatch_loop(
     host: &LuaHost,
     in_rx: &mut mpsc::Receiver<Input>,
     out_tx: &mpsc::Sender<Line>,
-    reader_handle: &mut tokio::task::JoinHandle<()>,
+    input_ended: &mut oneshot::Receiver<()>,
 ) -> Result<(), MockError> {
     let mut tasks = tokio::task::JoinSet::new();
     let mut outcome = async {
@@ -160,7 +158,7 @@ async fn run_dispatch_loop(
                             loop {
                                 tokio::select! {
                                     result = &mut dispatch => { result?; break; }
-                                    _ = &mut *reader_handle => return Err(MockError::InputEnded),
+                                    _ = &mut *input_ended => return Err(MockError::InputEnded),
                                     _ = out_tx.closed() => return Err(wire::WriterClosed.into()),
                                     completed = tasks.join_next(), if !tasks.is_empty() => {
                                         match completed {
@@ -231,10 +229,10 @@ mod tests {
             }))
             .await
             .unwrap();
-        let mut reader = tokio::spawn(std::future::pending::<()>());
+        let (_open, mut input_ended) = oneshot::channel();
         let result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
             tokio::join!(
-                run_dispatch_loop(&host, &mut in_rx, &out_tx, &mut reader),
+                run_dispatch_loop(&host, &mut in_rx, &out_tx, &mut input_ended),
                 async {
                     out_rx.recv().await.unwrap();
                     drop(out_rx);
@@ -246,8 +244,6 @@ mod tests {
         .unwrap();
         assert!(matches!(result, Err(MockError::WriterClosed(_))));
         // The loop returns only after aborting and joining its owned scripts.
-        reader.abort();
-        let _ = reader.await;
         drop(in_tx);
     }
 }

@@ -6,7 +6,7 @@
 //! input line are ignored.
 
 use serde_json::{Map, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 
 /// One line the provider writes: a message body.
@@ -62,15 +62,15 @@ pub fn spawn_stdout_writer(capacity: usize) -> (mpsc::Sender<Line>, tokio::task:
 
 /// Read one `{ "from", "body" }` object per line. A line of another shape is
 /// reported and skipped; a read failure ends input after it is passed on.
-pub fn spawn_stdin_reader(
-    tx: mpsc::Sender<std::io::Result<Incoming>>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(tokio::io::stdin()).lines();
-        loop {
-            let next = match lines.next_line().await {
-                Ok(Some(line)) if line.trim().is_empty() => continue,
-                Ok(Some(line)) => match parse_incoming(&line) {
+///
+/// Its own thread, because the runtime can't end while tokio's stdin read is
+/// blocked: a panic in the main task would leave the process running, silent.
+pub fn spawn_stdin_reader(tx: mpsc::Sender<std::io::Result<Incoming>>) {
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            let next = match line {
+                Ok(line) if line.trim().is_empty() => continue,
+                Ok(line) => match parse_incoming(&line) {
                     Some(incoming) => Ok(incoming),
                     None => {
                         tracing::warn!(line = %line.chars().take(200).collect::<String>(),
@@ -78,15 +78,14 @@ pub fn spawn_stdin_reader(
                         continue;
                     }
                 },
-                Ok(None) => return,
                 Err(error) => Err(error),
             };
             let failed = next.is_err();
-            if tx.send(next).await.is_err() || failed {
+            if tx.blocking_send(next).is_err() || failed {
                 return;
             }
         }
-    })
+    });
 }
 
 fn parse_incoming(line: &str) -> Option<Incoming> {

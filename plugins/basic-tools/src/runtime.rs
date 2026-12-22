@@ -16,7 +16,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::error::ToolError;
@@ -49,9 +49,7 @@ async fn main() {
         eprintln!("basic-tools: {e}");
         std::process::exit(1);
     }
-    // Force exit: `tokio::io::stdin()` parks a non-cancellable blocking
-    // reader thread; letting the runtime drop naturally would hang the
-    // process and keep the engine's `child.wait()` pending.
+    // Don't wait for file work still running on the runtime's blocking threads.
     std::process::exit(0);
 }
 
@@ -84,7 +82,7 @@ fn parse_args() -> bool {
 async fn run(prepared_writes_only: bool) -> io::Result<()> {
     let (out_tx, writer) = spawn_stdout_writer();
     let (in_tx, mut in_rx) = mpsc::channel::<io::Result<Line>>(CHANNEL_CAP);
-    let _reader_handle = spawn_stdin_reader(in_tx);
+    spawn_stdin_reader(in_tx);
 
     send_event(&out_tx, ready_line()).await?;
     tracing::info!(capabilities = CAPABILITIES.len(), "ready");
@@ -121,28 +119,29 @@ fn spawn_stdout_writer() -> (mpsc::Sender<Line>, tokio::task::JoinHandle<()>) {
 
 /// Read one JSON object per line. A line that is not one is reported and
 /// skipped; a read failure ends input after it is passed on.
-fn spawn_stdin_reader(tx: mpsc::Sender<io::Result<Line>>) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(tokio::io::stdin()).lines();
-        loop {
-            let next = match lines.next_line().await {
-                Ok(Some(line)) if line.trim().is_empty() => continue,
-                Ok(Some(line)) => match serde_json::from_str::<Line>(&line) {
+///
+/// Its own thread, because the runtime can't end while tokio's stdin read is
+/// blocked: a panic in the main task would leave the process running, silent.
+fn spawn_stdin_reader(tx: mpsc::Sender<io::Result<Line>>) {
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            let next = match line {
+                Ok(line) if line.trim().is_empty() => continue,
+                Ok(line) => match serde_json::from_str::<Line>(&line) {
                     Ok(request) => Ok(request),
                     Err(error) => {
                         tracing::warn!(%error, "ignoring a line that is not a JSON object");
                         continue;
                     }
                 },
-                Ok(None) => return,
                 Err(error) => Err(error),
             };
             let failed = next.is_err();
-            if tx.send(next).await.is_err() || failed {
+            if tx.blocking_send(next).is_err() || failed {
                 return;
             }
         }
-    })
+    });
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

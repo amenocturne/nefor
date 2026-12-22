@@ -7,7 +7,8 @@ use git_worktree_plugin::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
+use tokio::sync::mpsc;
 use tokio::task::{JoinError, JoinSet};
 
 /// Create, open and locate Git worktrees. Reads one JSON request per line on
@@ -40,7 +41,16 @@ async fn main() {
 async fn run() -> std::io::Result<()> {
     let mut stdout = tokio::io::stdout();
     write_line(&mut stdout, &json!({ "ready": true })).await?;
-    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    // Its own thread, because the runtime can't end while tokio's stdin read is
+    // blocked: a panic in the main task would leave the process running, silent.
+    let (tx, mut lines) = mpsc::channel(1);
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            if tx.blocking_send(line).is_err() {
+                return;
+            }
+        }
+    });
     let mut tasks = JoinSet::new();
     let result = loop {
         tokio::select! {
@@ -49,9 +59,9 @@ async fn run() -> std::io::Result<()> {
                     break Err(error);
                 }
             }
-            line = lines.next_line() => match line {
-                Ok(Some(line)) if line.trim().is_empty() => (),
-                Ok(Some(line)) => match serde_json::from_str::<Request>(&line) {
+            line = lines.recv() => match line {
+                Some(Ok(line)) if line.trim().is_empty() => (),
+                Some(Ok(line)) => match serde_json::from_str::<Request>(&line) {
                     Ok(request) => {
                         tasks.spawn_blocking(move || {
                             json!({ "id": request.id, "output": invoke(&request.operation, request.args) })
@@ -59,8 +69,8 @@ async fn run() -> std::io::Result<()> {
                     }
                     Err(error) => eprintln!("git-worktree: ignoring malformed request: {error}"),
                 },
-                Ok(None) => break Ok(()),
-                Err(error) => break Err(error),
+                None => break Ok(()),
+                Some(Err(error)) => break Err(error),
             }
         }
     };

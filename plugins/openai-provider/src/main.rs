@@ -56,8 +56,7 @@ async fn main() {
         eprintln!("openai-provider: {e}");
         std::process::exit(1);
     }
-    // Match mock-plugin / nefor-tui: force-exit so the parked stdin
-    // reader doesn't hang the process on shutdown.
+    // A DNS lookup can still block one of the runtime's threads; don't wait.
     std::process::exit(0);
 }
 
@@ -75,7 +74,7 @@ async fn run() -> Result<(), LlmError> {
 
     let (out_tx, mut writer_handle) = spawn_stdout_writer(CHANNEL_CAP);
     let (in_tx, mut in_rx) = mpsc::channel::<std::io::Result<Incoming>>(CHANNEL_CAP);
-    let reader_handle = spawn_stdin_reader(in_tx);
+    spawn_stdin_reader(in_tx);
 
     send_event(&out_tx, ready_line()).await?;
     tracing::info!(
@@ -115,8 +114,6 @@ async fn run() -> Result<(), LlmError> {
         })
         .await;
     let cleanup = tasks.shutdown().await;
-    reader_handle.abort();
-    let _ = reader_handle.await;
     drop(in_rx);
     if result.is_ok() && cleanup.is_ok() {
         match tokio::time::timeout(

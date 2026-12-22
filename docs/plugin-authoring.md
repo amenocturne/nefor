@@ -69,8 +69,11 @@ hands it the terminal while it runs.
 ### Stopping
 
 A plugin runs until its stdin reaches EOF. It then finishes or abandons its
-work, kills any child process groups it still holds, and exits. There is no
-shutdown message. The config closes a plugin's stdin with
+work, kills any child process groups it still holds, and exits. A plugin that
+fails exits too: while it runs, the actors that asked it something keep waiting.
+In a tokio program, read stdin on a thread of its own. The runtime can't end
+while `tokio::io::stdin()` is blocked, so a panic would not end the process.
+There is no shutdown message. The config closes a plugin's stdin with
 `nefor.engine.close_input(name)`. The engine reports the exit to the config at
 `on_process_observation`, after the plugin's last stdout lines; it does not
 restart the plugin or stop anything else.

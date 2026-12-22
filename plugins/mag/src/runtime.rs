@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
@@ -215,9 +215,7 @@ async fn main() {
         eprintln!("mag: {e}");
         std::process::exit(1);
     }
-    // Force exit: `tokio::io::stdin()` parks a non-cancellable blocking
-    // reader thread; letting the runtime drop naturally would hang the
-    // process. Same fix as reasoner-graph / nefor-tui.
+    // Don't wait for a compile still running on the runtime's blocking threads.
     std::process::exit(0);
 }
 
@@ -225,7 +223,7 @@ async fn run() -> Result<(), MagError> {
     let data_root = resolve_data_root()?;
     let (out_tx, writer) = spawn_stdout_writer();
     let (in_tx, mut in_rx) = mpsc::channel::<Input>(CHANNEL_CAP);
-    let _reader_handle = spawn_stdin_reader(in_tx);
+    spawn_stdin_reader(in_tx);
 
     send_event(&out_tx, Map::from_iter([("ready".into(), Value::Bool(true))])).await?;
     tracing::info!("ready");
@@ -2499,13 +2497,15 @@ fn spawn_stdout_writer() -> (mpsc::Sender<Line>, tokio::task::JoinHandle<()>) {
 
 /// Read one `{ "from", "body" }` object per line. A line of another shape is
 /// reported and skipped; a read failure ends input after it is passed on.
-fn spawn_stdin_reader(tx: mpsc::Sender<Input>) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(tokio::io::stdin()).lines();
-        loop {
-            let next = match lines.next_line().await {
-                Ok(Some(line)) if line.trim().is_empty() => continue,
-                Ok(Some(line)) => match parse_incoming(&line) {
+///
+/// Its own thread, because the runtime can't end while tokio's stdin read is
+/// blocked: a panic in the main task would leave the process running, silent.
+fn spawn_stdin_reader(tx: mpsc::Sender<Input>) {
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            let next = match line {
+                Ok(line) if line.trim().is_empty() => continue,
+                Ok(line) => match parse_incoming(&line) {
                     Some(incoming) => Ok(incoming),
                     None => {
                         tracing::warn!(line = %line.chars().take(200).collect::<String>(),
@@ -2513,15 +2513,14 @@ fn spawn_stdin_reader(tx: mpsc::Sender<Input>) -> tokio::task::JoinHandle<()> {
                         continue;
                     }
                 },
-                Ok(None) => return,
                 Err(error) => Err(error),
             };
             let failed = next.is_err();
-            if tx.send(next).await.is_err() || failed {
+            if tx.blocking_send(next).is_err() || failed {
                 return;
             }
         }
-    })
+    });
 }
 
 fn parse_incoming(line: &str) -> Option<Incoming> {

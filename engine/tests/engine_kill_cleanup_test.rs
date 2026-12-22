@@ -7,7 +7,7 @@
 
 use std::{
     path::Path,
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -140,4 +140,67 @@ nefor.process.spawn { cmd = "/bin/sh", args = { "-c", [[
     let status = status.unwrap();
     assert_eq!(status.code(), Some(128 + libc::SIGKILL), "{status}");
     wait_for("the peer to see EOF", || !alive(peer));
+}
+
+// A plugin that fails must exit, or whoever waits for its answer waits forever.
+// With nobody reading its output it can't write its first line, and its report
+// of that panics.
+#[test]
+fn plugins_exit_when_their_output_is_gone_though_stdin_stays_open() {
+    let temp = tempfile::tempdir().unwrap();
+    let script = temp.path().join("mock.lua");
+    std::fs::write(&script, "").unwrap();
+    let script = script.to_str().unwrap();
+    let retry = r#"{"max_attempts":1,"max_rounds":1,"backoff_multiplier":2,"initial_delay_ms":1,"max_delay_ms":1,"round_cooldown_ms":1,"jitter_bps":0,"response_headers_timeout_ms":1000}"#;
+    let url = "http://127.0.0.1:1";
+    let plugins: [(&str, &[&str]); 7] = [
+        ("basic-tools", &["--read-file-max-bytes", "1024"]),
+        ("chatgpt-provider", &["--base-url", url]),
+        ("git-worktree", &[]),
+        ("mag-plugin", &[]),
+        ("mock-plugin", &["--script", script]),
+        (
+            "openai-provider",
+            &["--name", "p", "--base-url", url, "--retry-policy", retry],
+        ),
+        ("tool-gate", &[]),
+    ];
+    let start = |(name, args): (&str, &[&str]), stdin: Stdio, output: [Stdio; 2]| {
+        let [stdout, stderr] = output;
+        Command::new(Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name(name))
+            .args(args)
+            .env("HOME", temp.path())
+            .env("NEFOR_DATA_DIR", temp.path())
+            .stdin(stdin)
+            .stdout(stdout)
+            .stderr(stderr)
+            .spawn()
+            .unwrap_or_else(|error| panic!("start {name}: {error}"))
+    };
+    // macOS checks a new executable on its first start, for seconds on a busy
+    // machine. Take that out of the wait below.
+    for plugin in plugins {
+        let output = [Stdio::null(), Stdio::null()];
+        start(plugin, Stdio::null(), output).wait().unwrap();
+    }
+    let mut running = plugins.map(|plugin| {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = [writer.try_clone().unwrap().into(), writer.into()];
+        (plugin.0, start(plugin, Stdio::piped(), output))
+    });
+    let deadline = Instant::now() + LIMIT;
+    let mut stuck = Vec::new();
+    for (name, child) in &mut running {
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                stuck.push(*name);
+                child.kill().unwrap();
+                child.wait().unwrap();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert!(stuck.is_empty(), "still running: {stuck:?}");
 }
