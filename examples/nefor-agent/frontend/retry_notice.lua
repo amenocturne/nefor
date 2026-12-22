@@ -30,6 +30,12 @@ function M.toast(body)
   }
 end
 
+function M.text(reason, provenance)
+  local delay = provenance.delay_ms
+  local wait = type(delay) == "number" and (" in %d s"):format(math.ceil(delay / 1000)) or ""
+  return "Retrying" .. wait .. ": " .. tostring(reason)
+end
+
 -- A recorded retry's notice stays up until the next attempt starts, and long
 -- enough to read when that is at once.
 function M.ttl_ms(provenance)

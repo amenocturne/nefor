@@ -758,8 +758,20 @@ local function handle_popup(msg, state)
   }), {}
 end
 
+local function drop_toasts(state, field, value)
+  if value == nil then return state end
+  local kept = {}
+  for _, toast in ipairs(state.toasts or {}) do
+    if toast[field] ~= value then kept[#kept + 1] = toast end
+  end
+  return shallow_merge(state, { toasts = kept })
+end
+
+-- A toast replaces the one shown under the same id. One that belongs to a turn
+-- ends with it.
 local function handle_toast(msg, state)
   if state.replay_mode then return state, {} end
+  state = drop_toasts(state, "id", msg.id)
   local now = tui.now_ms()
   local ttl = msg.ttl_ms or 2000
   local toasts = {}
@@ -770,6 +782,7 @@ local function handle_toast(msg, state)
     level         = msg.level or "info",
     started_at_ms = now,
     ttl_ms        = ttl,
+    turn_id       = msg.turn_id,
   }
   return shallow_merge(state, { toasts = toasts }), {}
 end
@@ -938,11 +951,7 @@ end
 local function replace_pending_compaction(state, compaction, status)
   compaction = compaction or {}
   -- A retry notice carries the compaction's id and ends with it.
-  local toasts = {}
-  for _, toast in ipairs(state.toasts or {}) do
-    if toast.id ~= compaction.request_id then toasts[#toasts + 1] = toast end
-  end
-  state = shallow_merge(state, { toasts = toasts })
+  state = drop_toasts(state, "id", compaction.request_id)
   local entries = {}
   local replaced = false
   for i, entry in ipairs(state.entries or {}) do
@@ -1170,12 +1179,18 @@ local function apply_conversation_action(state, item, ordered_cold)
   end
   if item.kind == "retry_started" then
     local retry = item.retry or {}
+    local provenance = retry.provenance or {}
     return select(1, handle_toast({
-      id = retry.id,
+      -- The provider's own report of this retry may be on screen already.
+      id = provenance.request_id or retry.id,
+      turn_id = item.turn_id,
       level = "warning",
-      text = "Retrying: " .. display_value(retry.reason or "provider retry"),
-      ttl_ms = retry_notice.ttl_ms(retry.provenance),
+      text = retry_notice.text(retry.reason, provenance),
+      ttl_ms = retry_notice.ttl_ms(provenance),
     }, state))
+  end
+  if item.kind == "turn_completed" or item.kind == "turn_interrupted" or item.kind == "turn_failed" then
+    state = drop_toasts(state, "turn_id", item.turn_id)
   end
   if item.kind == "turn_restored" then
     local terminal = item.terminal or {}

@@ -1,7 +1,8 @@
 local root = assert(arg[1])
 package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
 local now = 0
-nefor = { json = { mark_array = function(value) return value end },
+nefor = { json = { mark_array = function(value) return value end,
+    decode = function(text) assert(text == 'null'); return {} end },
   engine = { now = function() return ('2026-01-01T00:00:00.%03dZ'):format(now) end } }
 local history = require('frontend.chat.history')
 history.load = function() return {} end
@@ -135,6 +136,63 @@ local function retry_notice_ends_with_its_compaction()
   end
 end
 
+-- The model node, the conversation store and the chat, with only the provider
+-- played by the test.
+local function a_turn_waiting_to_retry()
+  local event, current = surface()
+  event(sessions.session_start { session_id = 'active', producer_id = 'recorder' }, 'sessions')
+  local store = require('libs.conversation-manager').new()
+  local projection = require('libs.conversation-manager.projection')
+  local queue, request, receive = {}, nil, nil
+  local function settle()
+    while #queue > 0 do
+      local body = table.remove(queue, 1)
+      if body.kind == conversation.fact_append.kind then
+        local folded, failure, _, recorded = store:append(body.fact)
+        assert(folded, failure and failure.code)
+        local id = recorded.conversation_id
+        event(conversation.active_changed { session_id = 'active', conversation_id = id }, 'conversation-manager')
+        event(conversation.projection_delta { session_id = 'active', conversation_id = id,
+          sequence = recorded.sequence, change = projection.change(store:peek(id), recorded) }, 'conversation-manager')
+        receive { kind = conversation.fact_recorded.kind, event = recorded }
+      elseif body.kind == 'conversation.provider.invoke.request' then
+        request = body
+      end
+    end
+  end
+  local node = require('runtime.mag-model').new(function(body) queue[#queue + 1] = body end)
+  receive = node
+  local function send(body) receive(body); settle() end
+  send { kind = 'graph.node.model_prompt', run_id = 'r', node_id = 'n', firing_id = 'f',
+    input = { constructor = 'Left', value = 'question' }, params = { system = '', provider = 'chatgpt',
+      model = 'm', tool_approval_policy = { constructor = 'ReadOnly' } } }
+  local function report(name, fields)
+    local body = { kind = 'conversation.provider.event', conversation_id = request.conversation_id,
+      provider = 'chatgpt', request_id = request.request_id, event = name }
+    for key, value in pairs(fields) do body[key] = value end
+    send(body)
+  end
+  event(chat.toast { id = 'other', text = 'unrelated', ttl_ms = 60000 }, 'engine')
+  event(chat.toast { id = request.request_id, text = 'the provider\'s own report', ttl_ms = 60000 }, 'chatgpt')
+  report('retry_decision', { retry = true, attempt = 1, delay_ms = 30000,
+    failure_message = 'HTTP 503 Service Unavailable', error = 'HTTP 503 Service Unavailable: secret upstream text' })
+  local toasts = current().toasts
+  assert(#toasts == 2, 'one notice per retrying request')
+  assert(toasts[2].text == 'Retrying in 30 s: HTTP 503 Service Unavailable', toasts[2].text)
+  assert(toasts[2].ttl_ms > 30000)
+  return current, send, report
+end
+
+local function retry_notice_ends_with_its_turn()
+  local current, send = a_turn_waiting_to_retry()
+  send { kind = 'graph.node.cancel', run_id = 'r', node_id = 'n', reason = 'interrupt' }
+  assert(#current().toasts == 1 and current().toasts[1].id == 'other', 'a cancel during the wait drops the notice')
+
+  local finished, _, report = a_turn_waiting_to_retry()
+  report('completed', { text = 'answer' })
+  assert(#finished().toasts == 1 and finished().toasts[1].id == 'other', 'an answer drops the notice')
+end
+
 local function superseded_resume_events_cannot_mutate_acknowledged_replacement()
   local event, current, view = surface()
   local opening = sessions.session_start { session_id = 'resume-a', producer_id = 'old', from_resume = true,
@@ -208,6 +266,7 @@ fresh_instances_do_not_share_mutable_state()
 slash_compact_settles_pending_entry_when_the_loop_refuses_it()
 reopened_pending_compaction_without_terminal_is_not_in_progress()
 retry_notice_ends_with_its_compaction()
+retry_notice_ends_with_its_turn()
 superseded_resume_events_cannot_mutate_acknowledged_replacement()
 double_ctrl_c_exits_consistently_across_chat_contexts()
 help_lists_key_bindings_and_slash_commands()

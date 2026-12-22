@@ -68,7 +68,8 @@ function M.observe(turn, body)
     if turn.message then turn.recorder:interrupt_message(turn.message, body, "discarded") end
     M.reset(turn)
     if event ~= "attempt_discarded" then
-      turn.recorder:retry(body.error or body.message or body.retry_reason or "provider_retry", body)
+      -- `error` can quote the upstream's response; `failure_message` never does.
+      turn.recorder:retry(body.failure_message or "provider retry", body)
     end
   elseif event == "tool_call" then
     turn.observed[#turn.observed + 1] = body
