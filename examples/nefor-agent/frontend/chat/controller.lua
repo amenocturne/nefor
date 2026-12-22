@@ -1086,21 +1086,22 @@ local function present_conversation(state, projection_state, actions, restoring)
   return state
 end
 
-function M.present_cold_conversation(state, projection_state)
-  return present_conversation(state, projection_state, conversation_projection.present_cold(projection_state))
+function M.show_saved_conversation(state, projection_state)
+  return present_conversation(state, projection_state, conversation_projection.saved_conversation(projection_state))
 end
 
-function M.fold_cold_transcript(state, msg)
+-- One row of a saved session, on a state of its own: nothing shows yet.
+function M.replay_saved_row(state, msg)
   if msg.kind == chat_protocol.graph_result_appended.kind then
     return (handle_graph_result_append(msg, state))
   end
-  local projection_state, actions = conversation_projection.fold_cold_ordered(state.conversation_projection, msg)
+  local projection_state, actions = conversation_projection.replay_saved_fact(state.conversation_projection, msg)
   return present_conversation(state, projection_state, actions, true)
 end
 
-function M.present_cold_transcript(state, staged)
-  -- The saved prefix can end during a turn. Flush visible blocks without
-  -- fabricating a terminal event or making an old turn active again.
+-- Show what the replayed rows add up to. They can end in the middle of a turn,
+-- which is not made active again.
+function M.show_replayed_rows(state, staged)
   staged = transcript.flush_graph_results(staged)
   local entries = {}
   for i, entry in ipairs(staged.entries) do

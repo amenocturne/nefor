@@ -42,15 +42,15 @@ local function collect(saved, message, state)
   elseif message.kind == messages.saved_notice then
     saved.notices[#saved.notices + 1] = message
   elseif saved.timeline then
-    saved.timeline = controller.fold_cold_transcript(saved.timeline, message)
+    saved.timeline = controller.replay_saved_row(saved.timeline, message)
   else
-    projection.fold_cold(saved.projection, message)
+    projection.add_saved_fact(saved.projection, message)
   end
 end
 
 local function present(saved, state)
-  if saved.timeline then state = controller.present_cold_transcript(state, saved.timeline)
-  else state = controller.present_cold_conversation(state, saved.projection) end
+  if saved.timeline then state = controller.show_replayed_rows(state, saved.timeline)
+  else state = controller.show_saved_conversation(state, saved.projection) end
   for _, notice in ipairs(saved.notices) do state = controller.add_instruction_notice(state, notice) end
   return state
 end

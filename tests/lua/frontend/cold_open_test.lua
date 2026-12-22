@@ -371,7 +371,7 @@ for _, frame in ipairs(assert(cold_open.prepare(image_rows, opening, image_done)
   if frame.body.kind == protocol.fact_recorded.kind then
     local event = frame.body.event
     if event.event_id == image_fact then assert(event.result.data == nil and event.result.occurrence == nil) end
-    display.fold_cold(cold, frame.body)
+    display.add_saved_fact(cold, frame.body)
   end
 end
 local resolved = display.reduce(display.new(), protocol.active_changed { conversation_id = id })
@@ -383,7 +383,7 @@ local function output(actions, wanted_id)
     if action.kind == 'tool_completed' and action.exchange_id == wanted_id then return action.output end
   end
 end
-local actual = display.present_cold(cold)
+local actual = display.saved_conversation(cold)
 assert(output(actual, 'picture') == '[Image result: image/png]')
 assert(type(output(expected, 'sibling')) == 'string')
 assert(output(actual, 'sibling') == output(expected, 'sibling'))

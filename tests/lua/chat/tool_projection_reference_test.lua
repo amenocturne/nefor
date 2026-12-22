@@ -9,7 +9,7 @@ local protocol = require("nefor.conversation_protocol")
 local function run(omit, legacy)
   local id = "mixed-image"
   local store, lead = manager.new(), lead_factory.new()
-  local state = chat.reduce(nil, protocol.active_changed { conversation_id = id })
+  local state = chat.reduce(chat.new(), protocol.active_changed { conversation_id = id })
   local function event(kind, fields, held)
     local fact = fields or {}
     fact.kind, fact.conversation_id = kind, id

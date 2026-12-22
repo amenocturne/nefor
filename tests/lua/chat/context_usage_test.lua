@@ -29,7 +29,8 @@ local handlers = setmetatable({}, { __index = function(_, kind)
     return reduce(msg, state)
   end
 end })
-local state = { runs = {}, providers = {}, provider = "p", model = "same", conversation_id = "c",
+local state = { runs = {}, providers = {}, entries = {}, provider = "p",
+  conversation_projection = require("frontend.chat.conversation_projection").new(), model = "same", conversation_id = "c",
   current_context_tokens = 80 }
 local active = handlers["conversation.active.changed"]({ kind = "conversation.active.changed", conversation_id = "c" }, state)
 local updated = handlers["conversation.projection.delta"]({ kind = "conversation.projection.delta", conversation_id = "c", change = {
@@ -52,6 +53,7 @@ local other_model = handlers["conversation.projection.delta"]({ kind = "conversa
 eq(other_model.current_context_tokens, 123, "stale model observation is ignored")
 -- A rewind restores the measurement recorded on the branch it returns to.
 local function rewound(from, branch)
+  branch.exchanges, branch.turns, branch.compactions = {}, {}, {}
   from.conversation_projection.facts.rewinds.c = { [1] = branch }
   return handlers["conversation.projection.delta"]({ conversation_id = "c", sequence = 1,
     change = { kind = "rewind_committed" } }, from)
@@ -88,6 +90,7 @@ end
 local racing = handlers["conversation.active.changed"]({
   kind = "conversation.active.changed", conversation_id = "c",
 }, { runs = {}, providers = {}, provider = "p", model = "same", conversation_id = "c",
+  conversation_projection = require("frontend.chat.conversation_projection").new(),
   entries = {}, current_context_tokens = 80 })
 racing = delta(racing, { kind = "turn_started", turn_id = "late-turn" })
 racing = delta(racing, { kind = "message_started", message = {

@@ -1,3 +1,17 @@
+-- What happens in the conversation on screen, as small actions for the chat to
+-- carry out (`on_conversation` in controller.lua).
+--
+-- conversation-manager says two things about every fact it records:
+--
+--   conversation.fact.recorded     the fact itself. Each conversation is folded
+--                                  into a copy kept here, to draw all of it
+--                                  when a saved session opens or after a rewind.
+--   conversation.projection.delta  what the fact changes for a reader. For the
+--                                  conversation on screen it becomes actions.
+--
+-- A delta doesn't repeat the text of a tool result. It says where one belongs,
+-- and the text comes from the copy.
+
 local conversation_protocol = require("nefor.conversation_protocol")
 local completed_text = require("nefor.completed_text_projection")
 local chat_text = require("nefor.chat_text")
@@ -17,10 +31,12 @@ end
 local function initial(active_conversation_id, facts)
   return {
     active_conversation_id = active_conversation_id,
-    messages = {},
-    user_prompts = {},
+    messages = {},     -- by id, what later changes need to know about each
+    user_prompts = {}, -- what a rewind can return to
     history_head = {},
-    pending_edit = nil,
+    pending_edit = nil, -- the prompt a rewind returned to, until it is sent again
+    -- Shared by every state that follows. `rewinds` and `tool_text` keep what
+    -- a delta still to come will ask for, by conversation and sequence.
     facts = facts or { conversations = {}, rewinds = {}, tool_text = {} },
   }
 end
@@ -35,478 +51,393 @@ local function action(actions, kind, fields)
   actions[#actions + 1] = value
 end
 
-local function terminal_text(terminal)
-  if type(terminal) ~= "table" then return nil end
-  if type(terminal.error) == "string" then return terminal.error end
-  if type(terminal.message) == "string" then return terminal.message end
-  if type(terminal.reason) == "string" then return terminal.reason end
-  return nil
-end
+-- === Messages ===
 
--- Hidden messages never become conversation on a surface. Diagnostic messages
--- remain model context; discarded transport attempts are audit-only. Either may
--- be classified only after content streamed, so the surface must retract it.
+-- Diagnostic messages are for the model only, and discarded ones were tried
+-- and thrown away. Neither is part of the transcript, which may turn out after
+-- the text started to show.
 local function hidden(message)
-  return type(message) == "table"
-    and (message.visibility == "diagnostic" or message.visibility == "discarded")
+  return message.visibility == "diagnostic" or message.visibility == "discarded"
 end
 
 local function record_message(state, message)
-  if type(message) ~= "table" or type(message.id) ~= "string" then return end
   local previous = state.messages[message.id] or {}
   state.messages[message.id] = {
     role = message.role,
     turn_id = message.turn_id,
     authored_prompt = message.authored_prompt or previous.authored_prompt,
     display_text = message.display_text or previous.display_text,
-    visibility = message.visibility or previous.visibility or "transcript",
-    streamed = previous.streamed == true,
+    visibility = message.visibility or previous.visibility,
+    streamed = previous.streamed,
   }
-  if type(message.history_id) == "table" then state.history_head = message.history_id end
+  if message.history_id then state.history_head = message.history_id end
 end
 
--- Returns true when a terminal fact hides a message from the surface, retracting
--- anything already streamed for it.
-local function settle_hidden(state, actions, message)
-  local recorded = state.messages[type(message) == "table" and message.id or ""]
-  local was_streamed = type(recorded) == "table" and recorded.streamed == true
+-- A message ended. Says whether it is part of the transcript; if it isn't,
+-- what was already shown of it is taken back.
+local function settle_message(state, actions, message)
+  local was_shown = (state.messages[message.id] or {}).streamed
   record_message(state, message)
-  if not hidden(message) then return false end
-  if was_streamed then
-    action(actions, "message_discarded", {
-      message_id = message.id,
-      turn_id = message.turn_id,
-    })
-  end
-  return true
-end
-
-local function visible_text(message)
-  if type(message) ~= "table" then return "" end
-  local text = chat_text.display_text(message, type(nefor) == "table" and nefor.json or nil)
-  if text ~= "" then return text end
-  if type(message.display_text) == "string" then return message.display_text end
-  return ""
-end
-
-local function exchange_arguments(exchange)
-  local arguments = type(exchange) == "table" and exchange.arguments or nil
-  if type(arguments) == "table" then
-    return arguments.arguments or arguments.args or arguments
-  end
-  return arguments or {}
+  if not hidden(message) then return true end
+  if was_shown then action(actions, "message_discarded", { message_id = message.id }) end
+  return false
 end
 
 local function remember_user_prompt(state, message)
-  if type(message.history_id) ~= "table" or message.status ~= "completed"
-      or (message.visibility or "transcript") ~= "transcript" then return end
+  if not message.history_id or message.status ~= "completed" then return end
   local text = chat_text.text(message)
-  if text == nil then return end
-  state.user_prompts[#state.user_prompts + 1] = {
-    message_id = message.id,
-    text = text,
-  }
+  if text then state.user_prompts[#state.user_prompts + 1] = { message_id = message.id, text = text } end
 end
 
-local function message_completed(state, actions, message)
-  if settle_hidden(state, actions, message) then return end
-  if type(message) ~= "table" then return end
-  if message.role == "user" and message.input_cause ~= "internal_async_completion" then
-    local text = visible_text(message)
-    local recorded = state.messages[message.id]
-    if text == "" and type(recorded) == "table"
-        and type(recorded.display_text) == "string" then text = recorded.display_text end
-    remember_user_prompt(state, message)
-    action(actions, "message", {
-      role = message.role,
-      text = text,
-      message_id = message.id,
-      turn_id = message.turn_id,
-      submission_ids = message.submission_ids,
-    })
-  elseif message.role == "assistant" then
-    action(actions, "assistant_completed", {
-      text = message.text or "",
-      message_id = message.id,
-      turn_id = message.turn_id,
-      terminal = message.terminal,
-    })
+-- A finished workflow is told to the lead as a user message; it isn't one.
+local function user_message(state, actions, message)
+  if message.input_cause == conversation_protocol.input_cause.internal_async_completion then return end
+  local text = chat_text.display_text(message, nefor.json)
+  if text == "" then text = state.messages[message.id].display_text or "" end
+  remember_user_prompt(state, message)
+  action(actions, "message", {
+    text = text, message_id = message.id, turn_id = message.turn_id, submission_ids = message.submission_ids,
+  })
+end
+
+local function assistant_message(actions, message)
+  action(actions, "assistant_completed", {
+    text = message.text or "", message_id = message.id, turn_id = message.turn_id, terminal = message.terminal,
+  })
+end
+
+-- === Tool calls ===
+
+local function tool_started(actions, exchange, id, turn_id)
+  local arguments = exchange.arguments
+  if type(arguments) == "table" then arguments = arguments.arguments or arguments.args or arguments end
+  action(actions, "tool_started", {
+    exchange_id = id, name = exchange.name, arguments = arguments or {}, turn_id = turn_id,
+  })
+end
+
+-- Results that share one budget ("continuation") get their final text only when
+-- all of their round are in. They arrive as tool messages instead.
+local function tool_ended(actions, exchange)
+  if exchange.allocation == "continuation" then return end
+  local failed = exchange.status == "error"
+  if not failed and exchange.status ~= "result" then return end
+  local output = exchange.result
+  if failed then output = exchange.error end
+  if image.is_image_reference(output) or images.is_image_metadata(output) then output = nil end
+  action(actions, "tool_completed", {
+    exchange_id = exchange.id, output = output, error = failed, completion_delivery = exchange.completion_delivery,
+  })
+end
+
+local function tool_message(actions, message)
+  if message.tool_allocation ~= "continuation" or hidden(message) then return end
+  local output = message.content
+  if message.tool_image_media_type then output = "[Image result: " .. message.tool_image_media_type .. "]" end
+  if output == nil then return end
+  action(actions, "tool_completed", {
+    exchange_id = message.tool_exchange_id, output = output, error = message.tool_error,
+    completion_delivery = message.completion_delivery,
+  })
+end
+
+-- === A whole conversation ===
+
+local function index_exchanges(conversation)
+  local by_id, by_call_id, has_message = {}, {}, {}
+  for _, exchange in ipairs(conversation.exchanges) do
+    by_id[exchange.id] = exchange
+    if exchange.tool_call_id then by_call_id[exchange.tool_call_id] = exchange end
+  end
+  for _, message in ipairs(conversation.messages) do
+    if message.role == "tool" and message.tool_call_id then has_message[message.tool_call_id] = true end
+  end
+  return function(id, call_id) return by_id[id] or by_call_id[call_id or id] end, has_message
+end
+
+-- `open` is set for a message of a saved session that later rows continue.
+local function draw_assistant(state, actions, message, find_exchange, has_message, open)
+  local id, turn_id = message.id, message.turn_id
+  if message.reasoning and message.reasoning ~= "" then
+    action(actions, "reasoning_delta", { text = message.reasoning, message_id = id, turn_id = turn_id })
+    state.messages[id].streamed = open
+  end
+  if message.text and message.text ~= "" then
+    action(actions, "text_delta", { text = message.text, message_id = id, turn_id = turn_id })
+    state.messages[id].streamed = open
+  end
+  local calls = message.tool_calls or {}
+  for _, call in ipairs(calls) do
+    local exchange = find_exchange(call.id)
+    -- A call still being written has no name yet; the row that completes it does.
+    if call.name and call.name ~= "" then
+      tool_started(actions, {
+        name = call.name, arguments = (exchange or call).arguments,
+      }, exchange and exchange.id or call.id, turn_id)
+    end
+  end
+  if not open then assistant_message(actions, message) end
+  for _, call in ipairs(calls) do
+    local exchange = find_exchange(call.id)
+    if exchange and not has_message[exchange.tool_call_id] then tool_ended(actions, exchange) end
   end
 end
 
-local function complete_tool_message(actions, message)
-  if message and message.tool_allocation == "continuation" and not hidden(message) then
-    local output = message.content
-    if message.tool_image_media_type then output = "[Image result: " .. message.tool_image_media_type .. "]" end
-    if output == nil then return end
-    action(actions, "tool_completed", {
-      exchange_id = message.tool_exchange_id,
-      output = output,
-      error = message.tool_error,
-      completion_delivery = message.completion_delivery,
-      turn_id = message.turn_id,
-    })
-  end
-end
-
-local function snapshot_actions(state, projection, actions, ordered)
-  state.messages = {}
-  state.user_prompts = {}
-  state.history_head = projection.history_head or {}
-  state.pending_edit = projection.pending_edit
+-- Clear the transcript and draw this conversation. `restoring` is set when
+-- later rows of a saved session follow.
+local function draw_conversation(state, actions, conversation, restoring)
+  state.messages, state.user_prompts = {}, {}
+  state.history_head = conversation.history_head or {}
+  state.pending_edit = conversation.pending_edit
   action(actions, "snapshot_reset")
 
-  local exchange_by_id = {}
-  local exchange_by_call_id = {}
-  local tool_message_by_call_id = {}
-  for _, exchange in ipairs(projection.exchanges or {}) do
-    exchange_by_id[exchange.id] = exchange
-    if type(exchange.tool_call_id) == "string" then
-      exchange_by_call_id[exchange.tool_call_id] = exchange
-    end
-  end
-  for _, message in ipairs(projection.messages or {}) do
-    if message.role == "tool" and type(message.tool_call_id) == "string" then
-      tool_message_by_call_id[message.tool_call_id] = true
-    end
-  end
-
-  local function complete_exchange(exchange)
-    if type(exchange) ~= "table" or exchange.allocation == "continuation" then return end
-    if exchange.status ~= "result" and exchange.status ~= "error" then return end
-    local is_error = exchange.status == "error"
-    local output = exchange.result
-    if is_error then output = exchange.error end
-    if image.is_image_reference(output) or images.is_image_metadata(output) then output = nil end
-    action(actions, "tool_completed", {
-      exchange_id = exchange.id,
-      output = output,
-      error = is_error,
-      completion_delivery = exchange.completion_delivery,
-    })
-  end
-
-  for _, message in ipairs(projection.messages or {}) do
+  local find_exchange, has_message = index_exchanges(conversation)
+  for _, message in ipairs(conversation.messages) do
     record_message(state, message)
     if hidden(message) then
-      -- Hidden messages never replay into the transcript.
+      -- Not part of the transcript.
+    elseif message.role == "user" then
+      user_message(state, actions, message)
     elseif message.role == "assistant" then
-      local has_reasoning = type(message.reasoning) == "string" and message.reasoning ~= ""
-      local has_text = type(message.text) == "string" and message.text ~= ""
-      if ordered and message.status == "open" and (has_reasoning or has_text) then
-        -- Later completion can still hide this partially rendered message.
-        state.messages[message.id].streamed = true
-      end
-      if has_reasoning then
-        action(actions, "reasoning_delta", {
-          text = message.reasoning, message_id = message.id, turn_id = message.turn_id,
-        })
-      end
-      if has_text then
-        action(actions, "text_delta", {
-          text = message.text, message_id = message.id, turn_id = message.turn_id,
-        })
-      end
-      for _, call in ipairs(message.tool_calls or {}) do
-        local exchange = exchange_by_id[call.id] or exchange_by_call_id[call.id]
-        local exchange_id = exchange and exchange.id or call.id
-        -- In an ordered private restore this can be a provisional call
-        -- without its final ID or name. Wait for recorded completion.
-        if not ordered or (type(call.name) == "string" and call.name ~= "" and exchange_id ~= nil) then
-          action(actions, "tool_started", {
-            exchange_id = exchange_id,
-            name = call.name,
-            arguments = exchange_arguments(exchange or call),
-            turn_id = message.turn_id,
-          })
-        end
-      end
-      if not ordered or message.status ~= "open" then
-        action(actions, "assistant_completed", {
-          text = message.text or "",
-          message_id = message.id,
-          turn_id = message.turn_id,
-          terminal = message.terminal,
-        })
-      end
-      for _, call in ipairs(message.tool_calls or {}) do
-        local exchange = exchange_by_id[call.id] or exchange_by_call_id[call.id]
-        local provider_call_id = type(exchange) == "table" and exchange.tool_call_id or nil
-        if provider_call_id == nil or not tool_message_by_call_id[provider_call_id] then
-          complete_exchange(exchange)
-        end
-      end
-    elseif message.role == "user" and message.input_cause ~= "internal_async_completion" then
-      local text = visible_text(message)
-      remember_user_prompt(state, message)
-      action(actions, "message", {
-        role = message.role,
-        text = text,
-        message_id = message.id,
-        turn_id = message.turn_id,
-        submission_ids = message.submission_ids,
-      })
+      draw_assistant(state, actions, message, find_exchange, has_message, restoring and message.status == "open")
     elseif message.role == "tool" then
-      complete_tool_message(actions, message)
-      complete_exchange(exchange_by_id[message.tool_exchange_id] or exchange_by_call_id[message.tool_call_id])
+      tool_message(actions, message)
+      local exchange = find_exchange(message.tool_exchange_id, message.tool_call_id)
+      if exchange then tool_ended(actions, exchange) end
     end
   end
-  for _, turn in ipairs(projection.turns or {}) do
+  for _, turn in ipairs(conversation.turns) do
     if turn.status ~= "open" then
-      action(actions, "turn_restored", {
-        turn_id = turn.id,
-        status = turn.status,
-        terminal = turn.terminal,
-      })
+      action(actions, "turn_restored", { turn_id = turn.id, status = turn.status, terminal = turn.terminal })
     end
   end
-  for _, compaction in ipairs(projection.compactions or {}) do
+  for _, compaction in ipairs(conversation.compactions) do
     action(actions, "compaction_" .. compaction.status, { compaction = compaction })
   end
-  action(actions, "response_usage_restored", { response_usage = projection.response_usage })
-  if type(projection.pending_edit) == "table" then
-    action(actions, "rewind_restored", { pending_edit = projection.pending_edit })
+  action(actions, "response_usage_restored", { response_usage = conversation.response_usage })
+  if conversation.pending_edit then
+    action(actions, "rewind_restored", { pending_edit = conversation.pending_edit })
   end
 end
 
-local function fold_recorded(facts, body, cold, ordered)
-  if body.duplicate then return end
-  local event = body.event
-  local id = event.conversation_id
-  -- The transcript projector excludes image references from continuation
-  -- text allocation. Mark recorded metadata locally, never resolve the image.
-  if cold and event.kind == "tool_result_recorded" and images.is_image_metadata(event.result) then
-    event = copy_map(event)
-    event.result = copy_map(event.result)
-    event.result.occurrence = event.event_id
-  end
-  local folded, failure = domain.fold(facts.conversations[id], event)
-  if not folded then
-    error(("chat cannot fold %s at %s:%s: %s"):format(
-      event.kind, id, event.sequence, failure.code))
-  end
-  facts.conversations[id] = folded
-  local tool_text = canonical_projection.capture_tool_text(folded, event)
-  if tool_text then
-    local by_sequence = facts.tool_text[id] or {}
-    by_sequence[event.sequence] = tool_text
-    facts.tool_text[id] = by_sequence
-  end
-  if (not cold or ordered) and event.kind == "rewind_committed" then
-    -- Replay can deliver later facts before this rewind's projection marker.
-    -- Capture the branch at the fact, not at marker delivery.
-    local rewinds = facts.rewinds[id] or {}
-    rewinds[event.sequence] = canonical_projection.transcript(folded)
-    facts.rewinds[id] = rewinds
-  end
-  return folded, event
+-- === One change ===
+
+local on_change = {}
+
+function on_change.turn_started(_state, actions, change)
+  action(actions, "turn_started", { turn_id = change.turn_id })
 end
 
-function M.fold_cold(state, body)
-  if body.duplicate then return end
-  fold_recorded(state.facts, body, true)
-  if body.event.kind == "active_selected" then state.active_conversation_id = body.event.conversation_id end
+function on_change.message_started(state, actions, change)
+  record_message(state, change.message)
+  if state.pending_edit and change.message.role == "user" then
+    state.pending_edit = nil
+    action(actions, "rewind_cleared")
+  end
 end
 
-function M.present_cold(state)
-  local id = state.active_conversation_id
-  local actions = {}
-  if id then
-    local projection = canonical_projection.transcript(state.facts.conversations[id])
-    projection.pending_edit = nil
-    action(actions, "active_changed", { conversation_id = id })
-    snapshot_actions(state, projection, actions)
-  end
-  return actions
-end
-
-function M.reduce(previous, body)
-  previous = previous or M.new()
-  if type(body) ~= "table" then return previous, {} end
-
-  if body.kind == conversation_protocol.fact_recorded.kind then
-    fold_recorded(previous.facts, body)
-    return previous, {}
-  end
-
-  if body.kind == conversation_protocol.active_changed.kind then
-    if type(body.conversation_id) ~= "string" or body.conversation_id == "" then
-      return initial(nil, previous.facts), { { kind = "active_cleared" } }
+function on_change.content_chunk_appended(state, actions, change)
+  local message, chunk = state.messages[change.message_id], change.chunk
+  if not message or hidden(message) then return end
+  message = copy_map(message)
+  state.messages[change.message_id] = message
+  if message.role == "user" then
+    if chunk.kind == "structured" and not message.display_text then
+      message.display_text = chat_text.display_text(
+        { role = "user", authored_prompt = message.authored_prompt, structured = { chunk.data } }, nefor.json)
     end
-    if previous.active_conversation_id == body.conversation_id then return previous, {} end
-    return initial(body.conversation_id, previous.facts), {
-      { kind = "active_changed", conversation_id = body.conversation_id },
-    }
-  end
-
-  if body.kind ~= conversation_protocol.projection_delta.kind
-      or type(body.change) ~= "table" or type(body.change.kind) ~= "string" then return previous, {} end
-  local active = previous.active_conversation_id
-  local by_sequence = previous.facts.tool_text[body.conversation_id]
-  local sequence = type(body.sequence) == "number" and body.sequence or nil
-  local wire = body.change
-  if wire.completed_text_message ~= nil then
-    if active == nil or body.conversation_id ~= active then return previous, {} end
-    wire = completed_text.decode(wire)
-  end
-  local change, consumed = canonical_projection.resolve_tool_text(
-    wire, by_sequence and sequence and by_sequence[sequence])
-  if not change then return previous, {} end
-
-  local replacement
-  if change.kind == "rewind_committed" then
-    local rewinds = previous.facts.rewinds[body.conversation_id]
-    replacement = rewinds and rewinds[body.sequence]
-    if not replacement then return previous, {} end
-    rewinds[body.sequence] = nil
-  end
-  if sequence then canonical_projection.retire_tool_text(by_sequence, sequence, consumed) end
-  if active == nil or body.conversation_id ~= active then return previous, {} end
-
-  local state = {
-    active_conversation_id = active,
-    facts = previous.facts,
-    messages = copy_map(previous.messages),
-    user_prompts = {},
-    history_head = previous.history_head,
-    pending_edit = previous.pending_edit,
-  }
-  for index, prompt in ipairs(previous.user_prompts or {}) do state.user_prompts[index] = prompt end
-  local actions = {}
-
-  local kind = change.kind
-  if replacement then
-    snapshot_actions(state, replacement, actions)
-    return state, actions
-  end
-  if kind == "turn_started" then
-    action(actions, "turn_started", {
-      turn_id = change.turn_id,
-    })
-  elseif kind == "message_started" then
-    local clears_rewind = state.pending_edit ~= nil
-      and type(change.message) == "table" and change.message.role == "user"
-    record_message(state, change.message)
-    if clears_rewind then
-      state.pending_edit = nil
-      action(actions, "rewind_cleared")
-    end
-  elseif kind == "content_chunk_appended" then
-    local message = state.messages[change.message_id]
-    local chunk = change.chunk
-    if hidden(message) then
-      -- Model context only; no delta reaches the transcript.
-    elseif message and message.role == "user" and type(chunk) == "table"
-        and chunk.kind == "structured" and message.display_text == nil then
-      message = copy_map(message)
-      state.messages[change.message_id] = message
-      message.display_text = chat_text.display_text({
-        role = "user", authored_prompt = message.authored_prompt, structured = { chunk.data },
-      }, type(nefor) == "table" and nefor.json or nil)
-    elseif message and message.role == "assistant" and type(chunk) == "table"
-        and type(chunk.data) == "string" and chunk.data ~= "" then
-      message = copy_map(message)
-      state.messages[change.message_id] = message
-      message.streamed = true
-      if chunk.kind == "text" then
-        action(actions, "text_delta", {
-          text = chunk.data, message_id = change.message_id, turn_id = message.turn_id,
-        })
-      elseif chunk.kind == "reasoning" then
-        action(actions, "reasoning_delta", {
-          text = chunk.data, message_id = change.message_id, turn_id = message.turn_id,
-        })
-      end
-    end
-  elseif kind == "message_completed" then
-    message_completed(state, actions, change.message)
-    complete_tool_message(actions, change.message)
-  elseif kind == "message_interrupted" then
-    if settle_hidden(state, actions, change.message) then return state, actions end
-    complete_tool_message(actions, change.message)
-    action(actions, "message_interrupted")
-  elseif kind == "tool_exchange_started" or kind == "tool_call_completed" then
-    local exchange = change.exchange or {}
-    action(actions, "tool_started", {
-      exchange_id = exchange.id,
-      name = exchange.name,
-      arguments = exchange_arguments(exchange),
-      turn_id = change.turn_id,
-    })
-  elseif kind == "tool_result_recorded" or kind == "tool_error_recorded" then
-    local exchange = change.exchange or {}
-    if exchange.allocation ~= "continuation" then
-      local is_error = kind == "tool_error_recorded"
-      local output = exchange.result
-      if is_error then output = exchange.error end
-      action(actions, "tool_completed", {
-        exchange_id = exchange.id,
-        output = output,
-        error = is_error,
-        completion_delivery = exchange.completion_delivery,
-        turn_id = change.turn_id,
+  elseif message.role == "assistant" and type(chunk.data) == "string" and chunk.data ~= "" then
+    message.streamed = true
+    if chunk.kind == "text" or chunk.kind == "reasoning" then
+      action(actions, chunk.kind .. "_delta", {
+        text = chunk.data, message_id = change.message_id, turn_id = message.turn_id,
       })
     end
-  elseif kind == "retry_started" then
-    action(actions, "retry_started", {
-      retry = change.retry,
-      turn_id = change.turn_id,
-    })
-  elseif kind == "turn_completed" or kind == "turn_failed" or kind == "turn_interrupted" then
-    action(actions, kind, {
-      turn_id = change.turn_id,
-      terminal = change.terminal,
-    })
-  elseif kind == "response_usage_recorded" then
-    action(actions, "response_usage_updated", { response_usage = change.response_usage })
-  elseif kind == "context_compaction_pending" then
-    action(actions, "compaction_pending", { compaction = change.compaction })
-  elseif kind == "context_compaction_completed" then
-    action(actions, "compaction_completed", { compaction = change.compaction })
-  elseif kind == "context_compaction_failed" then
-    action(actions, "compaction_failed", { compaction = change.compaction })
-  elseif kind == "conversation_interrupted" or kind == "conversation_failed" then
-    action(actions, kind, {
-      terminal = change.terminal,
-      message = terminal_text(change.terminal),
-    })
   end
-  for _, message in ipairs(change.context_message_updates or {}) do
-    complete_tool_message(actions, message)
+end
+
+function on_change.message_completed(state, actions, change)
+  local message = change.message
+  if not settle_message(state, actions, message) then return end
+  if message.role == "user" then user_message(state, actions, message)
+  elseif message.role == "assistant" then assistant_message(actions, message)
+  elseif message.role == "tool" then tool_message(actions, message) end
+end
+
+function on_change.message_interrupted(state, actions, change)
+  if not settle_message(state, actions, change.message) then return end
+  tool_message(actions, change.message)
+  action(actions, "message_interrupted")
+end
+
+function on_change.tool_exchange_started(_state, actions, change)
+  tool_started(actions, change.exchange, change.exchange.id, change.turn_id)
+end
+on_change.tool_call_completed = on_change.tool_exchange_started
+
+function on_change.tool_result_recorded(_state, actions, change)
+  tool_ended(actions, change.exchange)
+end
+on_change.tool_error_recorded = on_change.tool_result_recorded
+
+function on_change.retry_started(_state, actions, change)
+  action(actions, "retry_started", { retry = change.retry, turn_id = change.turn_id })
+end
+
+local function turn_ended(_state, actions, change)
+  action(actions, change.kind, { turn_id = change.turn_id, terminal = change.terminal })
+end
+on_change.turn_completed, on_change.turn_failed, on_change.turn_interrupted = turn_ended, turn_ended, turn_ended
+
+function on_change.response_usage_recorded(_state, actions, change)
+  action(actions, "response_usage_updated", { response_usage = change.response_usage })
+end
+
+local function compaction_changed(_state, actions, change)
+  action(actions, change.kind:gsub("^context_", ""), { compaction = change.compaction })
+end
+on_change.context_compaction_pending = compaction_changed
+on_change.context_compaction_completed = compaction_changed
+on_change.context_compaction_failed = compaction_changed
+
+function on_change.conversation_interrupted(_state, actions)
+  action(actions, "conversation_interrupted")
+end
+
+function on_change.conversation_failed(_state, actions, change)
+  local terminal = change.terminal or {}
+  local message
+  for _, field in ipairs { "error", "message", "reason" } do
+    if not message and type(terminal[field]) == "string" then message = terminal[field] end
   end
+  action(actions, "conversation_failed", { terminal = terminal, message = message })
+end
+
+-- === Facts and deltas ===
+
+-- Add a fact to the copy of its conversation. Keeps what the fact's delta will
+-- need as it is now, because more facts can arrive before that delta.
+local function fold_fact(facts, body, saved)
+  if body.duplicate then return end
+  local fact, id = body.event, body.event.conversation_id
+  -- A saved image is not read back. Marking it keeps its size out of the budget
+  -- the other tool results share.
+  if saved and fact.kind == "tool_result_recorded" and images.is_image_metadata(fact.result) then
+    fact = copy_map(fact)
+    fact.result = copy_map(fact.result)
+    fact.result.occurrence = fact.event_id
+  end
+  local folded, failure = domain.fold(facts.conversations[id], fact)
+  if not folded then
+    error(("chat cannot fold %s at %s:%s: %s"):format(fact.kind, id, fact.sequence, failure.code))
+  end
+  facts.conversations[id] = folded
+  local function keep(kept, value)
+    kept[id] = kept[id] or {}
+    kept[id][fact.sequence] = value
+  end
+  local tool_text = canonical_projection.capture_tool_text(folded, fact)
+  if tool_text then keep(facts.tool_text, tool_text) end
+  if fact.kind == "rewind_committed" then keep(facts.rewinds, canonical_projection.transcript(folded)) end
+  return folded, fact
+end
+
+-- What a delta changes on screen, with the tool texts it refers to, and the
+-- conversation a rewind returned to. Nothing for another conversation.
+local function change_on_screen(state, body)
+  local id, sequence = body.conversation_id, body.sequence
+  local on_screen = id ~= nil and id == state.active_conversation_id
+  local change = body.change
+  if change.completed_text_message ~= nil then
+    if not on_screen then return end
+    change = completed_text.decode(change)
+  end
+  local texts = state.facts.tool_text[id]
+  local resolved, consumed = canonical_projection.resolve_tool_text(change, texts and sequence and texts[sequence])
+  if not resolved then return end
+  local rewound
+  if resolved.kind == "rewind_committed" then
+    local rewinds = state.facts.rewinds[id] or {}
+    rewound = rewinds[sequence]
+    if not rewound then return end
+    rewinds[sequence] = nil
+  end
+  if sequence then canonical_projection.retire_tool_text(texts, sequence, consumed) end
+  if on_screen then return resolved, rewound end
+end
+
+-- Returns the next state and the actions.
+function M.reduce(previous, body)
+  if body.kind == conversation_protocol.fact_recorded.kind then
+    fold_fact(previous.facts, body)
+    return previous, {}
+  end
+  if body.kind == conversation_protocol.active_changed.kind then
+    local id = body.conversation_id
+    if not id or id == "" then return initial(nil, previous.facts), { { kind = "active_cleared" } } end
+    if previous.active_conversation_id == id then return previous, {} end
+    return initial(id, previous.facts), { { kind = "active_changed", conversation_id = id } }
+  end
+
+  local change, rewound = change_on_screen(previous, body)
+  if not change then return previous, {} end
+  local state, actions = copy_map(previous), {}
+  state.messages, state.user_prompts = copy_map(previous.messages), copy_map(previous.user_prompts)
+  if rewound then
+    draw_conversation(state, actions, rewound)
+    return state, actions
+  end
+  if on_change[change.kind] then on_change[change.kind](state, actions, change) end
+  for _, message in ipairs(change.context_message_updates or {}) do tool_message(actions, message) end
   return state, actions
 end
 
--- Facts already arrived in log order on the prepared private channel. Derive
--- the same display changes locally; never publish them or replay provider work.
-function M.fold_cold_ordered(state, body)
-  local folded, event = fold_recorded(state.facts, body, true, true)
-  if not event then return state, {} end
-  if event.kind == "active_selected" then
-    local next_state, actions = M.reduce(state, conversation_protocol.active_changed { conversation_id = event.conversation_id })
-    if next_state ~= state then
-      snapshot_actions(next_state, canonical_projection.transcript(folded), actions, true)
-      for i = #folded.turns, 1, -1 do
-        local turn = folded.turns[i]
-        if turn.status == "open" then
-          action(actions, "restore_open_boundary", { turn_id = turn.id })
-          break
-        end
+-- === Saved sessions ===
+--
+-- private_switch.lua collects the facts of a saved session in one of two ways:
+-- all of them, and then the conversation they end with; or one by one, when
+-- workflow results have to appear between the messages.
+
+function M.add_saved_fact(state, body)
+  local _, fact = fold_fact(state.facts, body, true)
+  if fact and fact.kind == "active_selected" then state.active_conversation_id = fact.conversation_id end
+end
+
+function M.saved_conversation(state)
+  state.facts.rewinds = {}
+  local id, actions = state.active_conversation_id, {}
+  if not id then return actions end
+  action(actions, "active_changed", { conversation_id = id })
+  local conversation = canonical_projection.transcript(state.facts.conversations[id])
+  conversation.pending_edit = nil
+  draw_conversation(state, actions, conversation)
+  return actions
+end
+
+function M.replay_saved_fact(state, body)
+  local folded, fact = fold_fact(state.facts, body, true)
+  if not fact then return state, {} end
+  if fact.kind == "active_selected" then
+    local next_state, actions = M.reduce(state, conversation_protocol.active_changed { conversation_id = fact.conversation_id })
+    if next_state == state then return state, actions end
+    draw_conversation(next_state, actions, canonical_projection.transcript(folded), true)
+    for i = #folded.turns, 1, -1 do
+      if folded.turns[i].status == "open" then
+        action(actions, "restore_open_boundary", { turn_id = folded.turns[i].id })
+        break
       end
     end
     return next_state, actions
   end
-  if event.kind == "context_compaction_requested" then return state, {} end
-  local change = canonical_projection.change(folded, event)
-  if event.kind == "tool_exchange_started"
-      and (type(change.exchange.name) ~= "string" or change.exchange.name == "") then
-    return state, {}
-  end
+  -- How a compaction ended is shown. That one was asked for is not.
+  if fact.kind == "context_compaction_requested" then return state, {} end
+  local change = canonical_projection.change(folded, fact)
+  if fact.kind == "tool_exchange_started" and (change.exchange.name or "") == "" then return state, {} end
   local next_state, actions = M.reduce(state, conversation_protocol.projection_delta {
-    conversation_id = event.conversation_id, sequence = event.sequence, change = change,
+    conversation_id = fact.conversation_id, sequence = fact.sequence, change = change,
   })
   -- Diagnostic messages can advance the rewind head without a display action.
-  if next_state.active_conversation_id == event.conversation_id then
+  if next_state.active_conversation_id == fact.conversation_id then
     next_state.history_head = domain.copy(folded.head)
   end
   return next_state, actions

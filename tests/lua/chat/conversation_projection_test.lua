@@ -51,7 +51,7 @@ actions = reduce({
   },
 })
 eq(actions[1].kind, "reasoning_delta", "reasoning remains distinct")
-eq(before_stream.messages.assistant.streamed, false, "streaming does not mutate the previous assistant record")
+eq(before_stream.messages.assistant.streamed, nil, "streaming does not mutate the previous assistant record")
 eq(state.messages.assistant.streamed, true, "the new assistant record is marked streamed")
 actions = reduce({
   kind = "conversation.projection.delta", conversation_id = "root",
@@ -238,6 +238,7 @@ snapshot_state, snapshot_actions = rebuild(snapshot_state, "snapshot", {
   turns = {
     { id = "turn-s", run_id = "run-s", status = "completed", terminal = { model = "m" } },
   },
+  compactions = {},
 })
 local tool_end_index
 local final_text_index

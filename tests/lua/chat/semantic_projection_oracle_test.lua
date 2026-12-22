@@ -148,7 +148,7 @@ end
 -- Fold recorded facts the way a reopened session does.
 local function reopened(facts)
   local cold = surface_projection.new()
-  for _, fact in ipairs(facts) do surface_projection.fold_cold(cold, { event = fact }) end
+  for _, fact in ipairs(facts) do surface_projection.add_saved_fact(cold, { event = fact }) end
   return cold
 end
 
@@ -234,7 +234,7 @@ local saved = {}
 for index, event in ipairs(events) do saved[index] = event.recorded end
 local cold = reopened(saved)
 cold.active_conversation_id = projection.id
-local replay = apply_actions({ entries = {} }, surface_projection.present_cold(cold))
+local replay = apply_actions({ entries = {} }, surface_projection.saved_conversation(cold))
 eq(semantic.normalize(replay).canonical, expected,
   "a reopened session converges with live semantic transcript")
 eq(expected[1].text, [[{"prompt":"same"}]],
@@ -475,7 +475,7 @@ do
   local provider = canonical_projection.context(conversation)
   local reopening = reopened(facts)
   reopening.active_conversation_id = id
-  local restored = controller.present_cold_conversation(controller.initial_state(), reopening)
+  local restored = controller.show_saved_conversation(controller.initial_state(), reopening)
   local seen, replayed = tools(live_state), tools(restored)
   for i, name in ipairs(ids) do
     local position = #ids + 2 - i
