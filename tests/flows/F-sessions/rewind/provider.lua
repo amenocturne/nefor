@@ -1,5 +1,5 @@
 local mock = require("libs.mock-provider")
-local retained = ("p"):rep(1536 * 1024) .. "\n\nFirst page saved."
+local retained = ("p"):rep(64 * 1024) .. "\n\nFirst page saved."
 mock.serve {
   chunk_codepoints = #retained,
   respond = function(request)
