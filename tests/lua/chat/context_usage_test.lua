@@ -127,9 +127,4 @@ local wrong_model = delta(applicable, { kind = "message_completed", message = {
 } })
 eq(wrong_model.current_context_tokens, 0, "completion for another model is ignored")
 
-local session = require("nefor.session_protocol")
-local ended = reduce(session.session_end { session_id = "old" },
-  { session_id = "old", runs = {}, entries = {}, usage = { ["plan/limits"] = { kind = "free" } } })
-eq(next(ended.usage), nil, "account usage ends with its session")
-
 print("context_usage_test: all assertions passed")

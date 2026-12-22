@@ -18,10 +18,7 @@ local function identity(body) return body end
 -- Returns two tables by message kind: whether the chat shows one from this
 -- sender, and what it gets for it.
 function M.live_routes(providers, gate)
-  local sources, display = {}, {
-    [session.session_start.kind] = identity,
-    [session.session_end.kind] = identity,
-  }
+  local sources, display = {}, { [session.session_start.kind] = identity }
   local function allow(check, ...)
     for i = 1, select("#", ...) do
       local kind = select(i, ...).kind

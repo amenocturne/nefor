@@ -53,66 +53,58 @@ local M = {}
 
 -- === State ===
 
--- What the screen holds about its session, before anything has happened in it.
--- A session that ended leaves these values too. Fields that only exist once
--- something happened are cleared.
-local function fresh_session()
+-- What the screen holds before anything has happened. A field that is nil here
+-- exists once something happened.
+function M.initial_state(opening)
   return {
+    -- The session. `opening` is set until it is usable: { operation = "new" or
+    -- "resume", session_id, request_id, startup }. /new and /resume set it again.
+    opening = opening,
+    session_id = nil,
+    entries = {},    -- the transcript
     runs = {},       -- workflows by run id (run_panel.lua)
     providers = {},  -- by name (model_selection.lua)
     usage = {},      -- what accounts have used, by usage id
-    conversation_id = NIL_SENTINEL,
+    tool_displays = {},
+    conversation_id = nil,
     conversation_projection = conversation_projection.new(),
     instruction_notice_ids = {}, -- the instruction files already shown
     -- Whose choice the model is (model_selection.lua).
-    completed_resume_id = NIL_SENTINEL,
-    model_from_history = NIL_SENTINEL,
-    model_selected_by_user = NIL_SENTINEL,
-    pending_model_selection = NIL_SENTINEL,
-  }
-end
+    completed_resume_id = nil,
+    model_from_history = nil,
+    model_selected_by_user = nil,
+    pending_model_selection = nil,
 
--- What belongs to the turn in progress and to whatever is open over the
--- transcript. It ends with the session; the transcript itself stays readable.
-local function idle_screen()
-  return {
     -- The turn. `pending`: something was sent and nothing has come back yet.
     -- `in_flight`: the place of the entry an answer is streaming into.
     pending = false,
-    in_flight = NIL_SENTINEL,
-    turn_started_at = NIL_SENTINEL,
-    active_turn_id = NIL_SENTINEL,
-    active_turn_entry_start = NIL_SENTINEL,
-    last_turn_model = NIL_SENTINEL,
-    current_context_tokens = NIL_SENTINEL,
-    -- What is open. Questions wait in the queue for the one on screen.
-    popup = NIL_SENTINEL,
-    popup_queue = {},
-    completion = NIL_SENTINEL,
-    raw_tool_id = NIL_SENTINEL,
-    raw_selector = raw_selector.initial(),
-    -- Repeated Esc (workflow_controls.lua) and going back to a prompt.
-    last_esc_ms = NIL_SENTINEL,
-    escape_token = NIL_SENTINEL,
-    escape_count = NIL_SENTINEL,
-    pending_rewind = NIL_SENTINEL,
-    rewind_notice = NIL_SENTINEL,
-  }
-end
+    in_flight = nil,
+    turn_started_at = nil,
+    active_turn_id = nil,
+    active_turn_entry_start = nil,
+    last_turn_model = nil,
+    current_context_tokens = nil,
 
-function M.initial_state(opening)
-  return shallow_merge(shallow_merge(shallow_merge({}, fresh_session()), idle_screen()), {
-    entries = {},
-    input_value = "",
-    sidebar_cursor = 1,
-    tool_displays = {},
-    escape_token_seq = 0,
-    exit_token_seq = 0,
+    -- What is open. Questions wait in the queue for the one on screen.
+    popup = nil,
+    popup_queue = {},
+    completion = nil,
+    raw_tool_id = nil,
+    raw_selector = raw_selector.initial(),
     toasts = {},
-    -- Set until the session is usable: { operation = "new" or "resume",
-    -- session_id, request_id, startup }. /new and /resume set it again.
-    opening = opening,
-  })
+    sidebar_cursor = 1,
+
+    input_value = "",
+    -- Repeated Esc and Ctrl+C (workflow_controls.lua, exit_controls.lua), and
+    -- going back to a prompt.
+    last_esc_ms = nil,
+    escape_token = nil,
+    escape_token_seq = 0,
+    escape_count = nil,
+    exit_token_seq = 0,
+    pending_rewind = nil,
+    rewind_notice = nil,
+  }
 end
 
 -- === Shared by the handlers below ===
@@ -215,15 +207,6 @@ end
 
 local function handle_resume_done(msg, state)
   return shallow_merge(state, { opening = NIL_SENTINEL, completed_resume_id = msg.resume_id }), {}
-end
-
-local function handle_session_end(_msg, state)
-  state = close_and_flush_lead_unit(state)
-  return shallow_merge(shallow_merge(shallow_merge(state, idle_screen()), fresh_session()), {
-    session_id = NIL_SENTINEL,
-    input_value = "",
-    toasts = {},
-  }), {}
 end
 
 -- The session could not be opened, or could not be left for another one.
@@ -1314,7 +1297,6 @@ local message_handlers = {
 
   [session_protocol.session_start.kind] = handle_session_start,
   [session_protocol.resume_ended.kind] = handle_resume_done,
-  [session_protocol.session_end.kind] = handle_session_end,
 
   [chat_protocol.submitted.kind] = handle_chat_submit,
   [chat_protocol.instruction_notice.kind] = handle_instruction_notice,

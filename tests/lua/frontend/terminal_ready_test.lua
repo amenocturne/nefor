@@ -143,7 +143,6 @@ adopt(done); fold(done)
 assert(counts() == 0 and #outputs == 2 and shutdowns == 1, 'a failed atomic view stops before terminal projection')
 
 for _, stop in ipairs {
-  function() fold(frame(session.session_end(expected))) end,
   function() connector_exit('peer closed') end,
   function() stdout(encode { frontend_quit = true }) end,
 } do

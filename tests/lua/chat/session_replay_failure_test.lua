@@ -17,9 +17,6 @@ assert(refused.session_id == "old" and not refused.opening, "a refusal leaves th
 assert(#refused.entries == 1 and refused.entries[1].kind == "error")
 assert(refused.entries[1].title == "Session switch failed" and refused.entries[1].message == "disk unavailable")
 
-local ended = reduce(session.session_end { session_id = "old" }, live)
-assert(ended.session_id == nil and ended.input_value == "")
-
 local waiting = controller.initial_state { operation = "resume", session_id = "selected", request_id = "r" }
 local reading = reduce(session.session_start { session_id = "selected", from_resume = true }, waiting)
 assert(reading.session_id == "selected" and reading.opening, "a saved session is not usable until its rows are read")

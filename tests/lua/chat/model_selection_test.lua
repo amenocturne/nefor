@@ -188,8 +188,8 @@ local picked_without_history = selection.acknowledge(selection.request(opening, 
 eq(selection.acknowledge(picked_without_history, boot_ack), picked_without_history,
   "a confirmed pick is protected from boot even without an earlier restore")
 
--- Run the real lifecycle handlers, reopening the same session rather than
--- using a different session ID to bypass the stale-history check.
+-- Run the real lifecycle handlers. Every engine opens one session, so opening
+-- the same session again starts from a new state.
 local controller = require("frontend.chat.controller")
 tui = { now_ms = function() return 0 end }
 local reduce = controller.build()
@@ -208,11 +208,8 @@ end
 active_opening = completed(start, active_opening)
 local still_open = selection.acknowledge(selection.request(active_opening, "openrouter", "new-model"), user_ack)
 local next_opening = { session_id = "resumed", producer_id = "recorder-2", resume_id = "resume-2", from_resume = true }
-local pending_at_close = selection.request(still_open, "openrouter", "never-acknowledged")
-local closed = handlers[protocol.session_end.kind](start, pending_at_close)
-local loading = handlers[protocol.session_start.kind](next_opening, closed)
+local loading = handlers[protocol.session_start.kind](next_opening, controller.initial_state())
 local reopened = completed(next_opening, loading)
-eq(reopened.pending_model_selection, nil, "a pending pick does not cross an accepted opening")
 local next_ack = { provider = "openrouter", model = "saved-model", reasoning_effort = "high",
   selection_origin = "session_history", session_id = "resumed", resume_id = "resume-2", _event_source = "engine" }
 local model_ack = handlers[protocol.model_selection_ack.kind]
@@ -256,10 +253,11 @@ local picked = model_ack(user_ack, selection.request(refreshed, "openrouter", "n
 eq(picked.reasoning_effort, "medium", "explicit model selection can adopt its cached default")
 eq(model_ack(next_ack, picked), picked, "stale history still cannot undo the explicit model selection")
 
-local ended = handlers[protocol.session_end.kind](next_opening, refreshed)
-local fresh = handlers[protocol.session_start.kind]({ session_id = "fresh", producer_id = "recorder-3" }, ended)
-eq(model_catalog(catalog_event("high", 200000), fresh).reasoning_effort, "high",
-  "a new opening can initialize from catalog defaults again")
+local fresh = handlers[protocol.session_start.kind]({ session_id = "fresh", producer_id = "recorder-3" },
+  controller.initial_state())
+local booted = model_ack({ provider = "openrouter", model = "saved-model", selection_origin = "provider_boot" }, fresh)
+eq(model_catalog(catalog_event("high", 200000), booted).reasoning_effort, "high",
+  "a new session starts from the catalog's default")
 eq(model_ack({ provider = "openrouter", model = "saved-model", reasoning_effort = "medium",
   selection_origin = "provider_boot" }, fresh).reasoning_effort, "medium",
   "a fresh opening can accept a provider boot default")

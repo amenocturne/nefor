@@ -6,7 +6,6 @@
 --   waiting ── session_start ─────────────────────────────> active   a new session
 --   waiting ── session_start ──> reading ── resume_done ──> active   a saved one
 --   waiting ── transition_failed ──> over                            it can't open
---   active ── session_end ──> over
 --
 -- What others report before the session is active is kept, and shown then. The
 -- rows of a saved session are prepared before the terminal connects
@@ -168,14 +167,6 @@ function M.new(options)
     prepared, rows_seen = nil, 0
     await_saved_runs(current)
     activate(current)
-  end
-
-  on[session.session_end.kind] = function(entry, msg, control)
-    if control ~= msg.kind or not replay.same_session(current, msg.body) then return end
-    stop_awaiting_runs()
-    show(entry)
-    if inspector then inspector.lifecycle(msg.kind, msg.body) end
-    end_session()
   end
 
   -- The recorder has no such session, or can't write one. Nothing is lost, so

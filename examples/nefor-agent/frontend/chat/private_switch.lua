@@ -108,7 +108,7 @@ function M.wrap(update, slash)
     elseif kind == messages.switch_refused then
       return controller.opening_failed(state, message.message), {}
 
-    elseif broken and kind ~= chat.exit_timeout.kind and kind ~= session.session_end.kind then
+    elseif broken and kind ~= chat.exit_timeout.kind then
       return state, {}
     elseif saved and kind ~= session.resume_ended.kind then
       local ok, err = pcall(collect, saved, message, state)
