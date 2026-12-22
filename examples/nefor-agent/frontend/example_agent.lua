@@ -214,10 +214,10 @@ function M.new(options)
       local msg = event.decode(entry)
       if not msg or msg.decoded.type ~= "event" or msg.decoded.from ~= "sessions" or msg.body.producer_id ~= recorder.producer_id()
           or msg.body.session_id ~= flush.session_id or msg.body.request_id ~= flush.request_id then return end
+      if msg.body.error then return close(1, msg.body.error.message) end
       if flush.reason == "switch" then return switched(msg.body) end
-      if exec and not msg.body.error then return exec.flushed() end
-      if msg.body.error then log_error(msg.body.error) end
-      close(msg.body.error and 1 or 0, "Terminal closed")
+      if exec then return exec.flushed() end
+      close(0)
     end)
   end
 

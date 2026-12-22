@@ -15,10 +15,6 @@ function M.install(options)
   options.on_flushed(function(body) -- step 3 is done
     if not pending or not pending.accepted or pending.flush_id ~= body.request_id then return end
     pending.accepted = false
-    if body.error then
-      options.failed(body.error)
-      return
-    end
     options.shutdown()
   end)
 

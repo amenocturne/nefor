@@ -235,6 +235,23 @@ flushed(2, 'recorder', 'current')
 flushed(2, 'recorder', 'current')
 assert(#shutdowns == 1 and shutdowns[1].code == 0)
 
+-- If the rest of the session can't be written, the engine ends and says why:
+-- the terminal already waits for the next one, and would wait forever.
+for _, leave in ipairs {
+  function()
+    input { next_session = { request_id = 'next-request' } }
+    input { accepted = true }
+  end,
+  function() input { frontend_quit = true } end,
+} do
+  install()
+  event(sessions.session_start { session_id = 'current', producer_id = 'recorder' }, 'sessions')
+  leave()
+  flushed(1, 'recorder', 'current', nil, nil, nil, { code = 'persistence_failed', message = 'disk full' })
+  assert(#shutdowns == 1 and shutdowns[1].code == 1)
+  assert(errors[#errors]:find('disk full', 1, true), 'the reason is logged')
+end
+
 -- What a provider reported before the session opened is shown, and the screen
 -- asks for account usage once, after the resume has ended.
 do

@@ -23,7 +23,6 @@ function M.install(options)
     end,
     check_resume = options.check_resume,
     refuse = options.refuse,
-    failed = options.failed,
     shutdown = options.shutdown,
   }
   stop_display = actor.install {
