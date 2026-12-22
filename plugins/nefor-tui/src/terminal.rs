@@ -3,11 +3,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, EventStream};
 use futures::StreamExt;
-use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, BufReader},
-    sync::mpsc,
-    time::interval,
-};
+use tokio::{sync::mpsc, time::interval};
 
 use crate::clipboard_image::{is_clipboard_image_paste_key, save_system_clipboard_image};
 use crate::engine::Engine;
@@ -18,11 +14,12 @@ use crate::mouse::from_crossterm as from_mouse_event;
 use crate::tty::{open_tty, RawModeGuard};
 use crate::view_protocol::{DisplayCommand, DisplayFrame};
 
-pub(super) async fn run_terminal(
+/// Keep both channels across sessions. Drop the display sender and await
+/// this task to restore the terminal on shutdown.
+pub async fn run(
     out: mpsc::UnboundedSender<Input>,
-    incoming: impl AsyncRead + Unpin,
+    mut incoming: mpsc::UnboundedReceiver<serde_json::Value>,
 ) -> Result<(), TuiError> {
-    let mut lines = BufReader::new(incoming).lines();
     let mut tty = open_tty()?;
     let _guard = RawModeGuard::enter(open_tty()?)?;
     let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
@@ -33,13 +30,12 @@ pub(super) async fn run_terminal(
     send_input(&mut engine, &out)?;
     loop {
         tokio::select! {
-            line = lines.next_line() => {
-                let Some(line) = line? else {
+            frame = incoming.recv() => {
+                let Some(frame) = frame else {
                     paint(&mut engine, &mut tty, &mut last_render)?;
                     break;
                 };
-                if line.trim().is_empty() { continue; }
-                match serde_json::from_str(&line) {
+                match serde_json::from_value(frame) {
                     Ok(frame) => {
                         if !apply_frame(&mut engine, &mut tty, &mut last_render, frame)? {
                             break;

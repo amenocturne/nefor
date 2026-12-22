@@ -24,4 +24,5 @@ pub mod view_protocol;
 mod private_channel;
 mod terminal;
 
-pub use private_channel::run;
+pub use private_channel::encode_input;
+pub use terminal::run;

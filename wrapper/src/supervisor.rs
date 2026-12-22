@@ -12,7 +12,6 @@ use std::{
     process::{ExitCode, ExitStatus, Stdio},
 };
 use tokio::{
-    io::{AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf},
     net::UnixListener,
     process::{Child, Command},
     signal::unix::{signal, SignalKind},
@@ -264,37 +263,28 @@ fn socket_directory(root: &Path, fallback: &Path) -> Result<(tempfile::TempDir, 
 
 struct Screen {
     task: Option<tokio::task::JoinHandle<Result<()>>>,
-    input: BufReader<ReadHalf<DuplexStream>>,
-    output: WriteHalf<DuplexStream>,
-    partial: Vec<u8>,
+    input: mpsc::UnboundedReceiver<nefor_tui::input_protocol::Input>,
+    output: mpsc::UnboundedSender<serde_json::Value>,
 }
 impl Screen {
     fn start() -> Self {
-        let (peer, terminal) = tokio::io::duplex(64 * 1024);
-        let (input, output) = tokio::io::split(peer);
+        // Input can accumulate during a switch without blocking display or shutdown.
+        let (events, input) = mpsc::unbounded_channel();
+        let (output, display) = mpsc::unbounded_channel();
         let task = tokio::task::spawn_local(async move {
-            nefor_tui::run(terminal)
+            nefor_tui::run(events, display)
                 .await
                 .map_err(|e| anyhow::anyhow!("terminal: {e}"))
         });
         Self {
             task: Some(task),
-            input: BufReader::new(input),
+            input,
             output,
-            partial: Vec::new(),
         }
     }
     async fn close(mut self) -> Result<()> {
-        // The read half keeps the duplex alive; explicitly signal display EOF.
-        self.output.shutdown().await?;
-        let mut sink = tokio::io::sink();
-        let (wait, drain) = tokio::join!(
-            finished(&mut self.task),
-            tokio::io::copy(&mut self.input, &mut sink)
-        );
-        wait?;
-        drain?;
-        Ok(())
+        drop(self.output);
+        finished(&mut self.task).await
     }
 }
 async fn finished(task: &mut Option<tokio::task::JoinHandle<Result<()>>>) -> Result<()> {
@@ -320,8 +310,7 @@ async fn relay_terminal(
     channel::relay(
         socket,
         &mut screen.input,
-        &mut screen.partial,
-        &mut screen.output,
+        &screen.output,
         finished(&mut screen.task),
         next,
     )

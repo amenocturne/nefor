@@ -41,24 +41,23 @@ fn read_until(tty: &mut File, needle: &[u8]) -> Vec<u8> {
 // Re-enter this test in a fresh session so only the child owns the PTY.
 #[tokio::main(flavor = "current_thread")]
 async fn supervise_terminal() {
-    use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::signal::unix::{signal, SignalKind};
+    use tokio::sync::mpsc;
 
     let mut terminate = signal(SignalKind::terminate()).unwrap();
-    let (screen, peer) = duplex(1024);
-    let task = tokio::spawn(nefor_tui::run(screen));
-    let mut peer = BufReader::new(peer);
-    let mut line = String::new();
-    peer.read_line(&mut line).await.unwrap();
-    let frame: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let (display, screen) = mpsc::unbounded_channel();
+    let (out, mut inputs) = mpsc::unbounded_channel();
+    let task = tokio::spawn(nefor_tui::run(out, screen));
+    let bytes = nefor_tui::encode_input(inputs.recv().await.unwrap()).unwrap();
+    let frame: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(frame["input"]["kind"], "resize");
     // Don't let the parent's raw-mode probe consume the first paint too.
     std::io::stdin().read_exact(&mut [0]).unwrap();
-    peer.write_all(b"{\"kind\":\"frontend_error\",\"message\":\"a broken view\"}\n")
-        .await
+    display
+        .send(serde_json::json!({"kind":"frontend_error","message":"a broken view"}))
         .unwrap();
     terminate.recv().await.unwrap();
-    drop(peer);
+    drop(display);
     task.await.unwrap().unwrap();
 }
 

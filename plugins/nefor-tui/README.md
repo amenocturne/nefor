@@ -2,9 +2,9 @@
 
 `nefor-tui` draws a widget tree and reads the terminal. It runs no Lua, accepts
 no chat or bus messages, and has no built-in command bindings. `nefor` calls
-`nefor_tui::run` once with a Tokio duplex stream. It keeps the terminal task
-alive across session switches, relays frames between the stream and the
-config, and closes the stream and awaits terminal restoration on exit.
+`nefor_tui::run` once with input and display channels. It keeps the terminal
+and queued input alive across session switches, relays frames to and from the
+config socket, and closes display and awaits terminal restoration on exit.
 
 ## Display and input
 
