@@ -9,7 +9,6 @@ pub mod executor;
 pub mod executor_child;
 
 pub mod log;
-pub mod vm;
+mod vm;
 
 pub use error::LuaError;
-pub use vm::LuaHost;

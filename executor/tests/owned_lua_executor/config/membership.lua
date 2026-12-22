@@ -6,7 +6,9 @@ local function names()
 end
 assert(names() == '')
 for _, name in ipairs({'z-first', 'a-second'}) do
-    nefor.plugins.spawn({name = name, command = {fixture, 'owned-membership-peer'}})
+    local spec = {name = name, command = {fixture, 'owned-membership-peer'}}
+    nefor.plugins.spawn(spec)
+    assert(not pcall(nefor.plugins.spawn, spec))
 end
 -- A spawn is an engine operation, not a registration for after init.
 assert(names() == 'a-second,z-first')

@@ -96,20 +96,6 @@ pub(crate) async fn stop_and_reap(registry: &RuntimeProcessRegistry) {
     }
 }
 
-pub fn terminate_runtime_processes(registry: &RuntimeProcessRegistry) {
-    lock(registry)
-        .controls
-        .retain(|control| control.stop.send(Some(ProcessStop::Kill)).is_ok());
-}
-
-pub fn active_runtime_processes(registry: &RuntimeProcessRegistry) -> usize {
-    let mut registry = lock(registry);
-    registry
-        .controls
-        .retain(|control| !control.stop.is_closed());
-    registry.controls.len()
-}
-
 fn lock<T>(mutex: &SyncMutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
@@ -937,12 +923,9 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         };
-        assert_eq!(active_runtime_processes(&registry), 1);
-        terminate_runtime_processes(&registry);
-        while active_runtime_processes(&registry) != 0 && std::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert_eq!(active_runtime_processes(&registry), 0);
+        assert_eq!(lock(&registry).controls.len(), 1);
+        stop_and_reap(&registry).await;
+        assert!(lock(&registry).controls.is_empty());
         assert_ne!(
             unsafe { libc::kill(pid, 0) },
             0,

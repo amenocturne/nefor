@@ -29,10 +29,6 @@ impl std::fmt::Display for LuaSourceLocation {
 /// to [`LuaError::Other`].
 #[derive(Debug, thiserror::Error)]
 pub enum LuaError {
-    /// Failed to initialize the Lua VM or install the `nefor` global table.
-    #[error("failed to initialize Lua VM: {0}")]
-    VmInit(#[source] mlua::Error),
-
     /// Reading `init.lua` from disk failed; callers include the path when formatting.
     #[error("failed to read init.lua: {0}")]
     InitLuaRead(#[source] std::io::Error),

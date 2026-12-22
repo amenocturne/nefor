@@ -9,12 +9,10 @@ pub mod plugins;
 pub mod process;
 mod unix_lines;
 
-pub use bus::{install_bus, EventSubscriptions, SharedSubscriptions};
-pub use engine::{CooperativeTasks, EngineOps, SendTarget};
+pub use engine::{CooperativeTasks, SendTarget};
 pub use exec::install_exec;
 pub use fs::install_fs;
 pub use json::install_json;
-pub use plugins::install_plugins;
 pub use process::install_process;
 
 use std::sync::Arc;

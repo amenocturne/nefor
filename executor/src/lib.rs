@@ -8,4 +8,3 @@ mod executor_stdio;
 pub mod lua;
 pub mod newtypes;
 pub mod paths;
-pub mod plugin_registry;

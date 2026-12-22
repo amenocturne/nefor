@@ -1,4 +1,4 @@
-//! `nefor.plugins.spawn` registers a subprocess to launch when startup finishes.
+//! `nefor.plugins.spawn` starts a subprocess through the engine.
 //!
 //! The command is an argument array, not a shell command; use a wrapper script
 //! for shell expansion, environment changes, or a working directory.
@@ -6,31 +6,6 @@
 use crate::newtypes::PluginName;
 use mlua::{Lua, Table, Value};
 use nefor::bus::{control::ProcessName, ProcessSpec, TerminalMode};
-
-use crate::plugin_registry::SharedPluginRegistry;
-
-/// Install `nefor.plugins.spawn` onto `nefor_tbl`.
-pub fn install_plugins(
-    lua: &Lua,
-    nefor_tbl: &Table,
-    plugins: SharedPluginRegistry,
-) -> mlua::Result<()> {
-    let tbl = lua.create_table()?;
-    let spawn_fn = lua.create_function(move |_, opts: Table| {
-        let spec = parse_spawn(opts)?;
-        let mut guard = match plugins.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard
-            .register(spec)
-            .map_err(|e| mlua::Error::runtime(e.to_string()))
-    })?;
-    tbl.set("spawn", spawn_fn)?;
-
-    nefor_tbl.set("plugins", tbl)?;
-    Ok(())
-}
 
 fn parse_spawn(opts: Table) -> mlua::Result<ProcessSpec> {
     // Give unsupported spawn options a specific replacement instead of a generic field error.
@@ -152,16 +127,24 @@ pub(crate) fn install_remote_plugins(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plugin_registry::PluginRegistry;
     use std::sync::{Arc, Mutex};
 
-    fn setup() -> (Lua, SharedPluginRegistry) {
+    fn setup() -> (Lua, Arc<Mutex<Vec<ProcessSpec>>>) {
         let lua = Lua::new();
-        let plugins: SharedPluginRegistry = Arc::new(Mutex::new(PluginRegistry::new()));
+        let specs = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&specs);
         let nefor = lua.create_table().unwrap();
-        install_plugins(&lua, &nefor, Arc::clone(&plugins)).unwrap();
+        install_remote_plugins(&lua, &nefor, move |name, command, terminal| {
+            recorded.lock().unwrap().push(ProcessSpec {
+                name,
+                command,
+                terminal,
+            });
+            Ok(())
+        })
+        .unwrap();
         lua.globals().set("nefor", nefor).unwrap();
-        (lua, plugins)
+        (lua, specs)
     }
 
     #[test]
@@ -170,8 +153,7 @@ mod tests {
         lua.load(r#"nefor.plugins.spawn { name = "demo", command = { "demo-bin" } }"#)
             .exec()
             .expect("ok");
-        let guard = plugins.lock().unwrap();
-        let specs = guard.list();
+        let specs = plugins.lock().unwrap();
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].name.as_str(), "demo");
         assert_eq!(specs[0].command, ["demo-bin".to_string()]);
@@ -188,8 +170,7 @@ mod tests {
         )
         .exec()
         .expect("ok");
-        let guard = plugins.lock().unwrap();
-        let specs = guard.list();
+        let specs = plugins.lock().unwrap();
         assert_eq!(specs.len(), 1);
         assert_eq!(
             specs[0].command,
@@ -210,40 +191,7 @@ mod tests {
         .exec()
         .expect("ok");
         let guard = plugins.lock().unwrap();
-        assert_eq!(guard.list()[0].terminal, TerminalMode::Foreground);
-    }
-
-    #[test]
-    fn spawn_rejects_a_second_foreground_terminal_owner() {
-        let (lua, plugins) = setup();
-        let error = lua
-            .load(
-                r#"
-                nefor.plugins.spawn {
-                    name = "first-ui",
-                    command = { "first-ui" },
-                    terminal = "foreground",
-                }
-                nefor.plugins.spawn {
-                    name = "second-ui",
-                    command = { "second-ui" },
-                    terminal = "foreground",
-                }
-                "#,
-            )
-            .exec()
-            .expect_err("second foreground owner must be rejected");
-
-        let message = error.to_string();
-        assert!(
-            message.contains("first-ui"),
-            "owner missing from: {message}"
-        );
-        assert!(
-            message.contains("second-ui"),
-            "requester missing from: {message}"
-        );
-        assert_eq!(plugins.lock().unwrap().list().len(), 1);
+        assert_eq!(guard[0].terminal, TerminalMode::Foreground);
     }
 
     #[test]
@@ -284,19 +232,6 @@ mod tests {
             .exec()
             .expect_err("reserved");
         assert!(err.to_string().contains("engine"));
-    }
-
-    #[test]
-    fn spawn_rejects_duplicate_name() {
-        let (lua, _) = setup();
-        lua.load(r#"nefor.plugins.spawn { name = "p", command = { "a" } }"#)
-            .exec()
-            .expect("first ok");
-        let err = lua
-            .load(r#"nefor.plugins.spawn { name = "p", command = { "b" } }"#)
-            .exec()
-            .expect_err("dup");
-        assert!(err.to_string().contains("already registered"));
     }
 
     #[test]

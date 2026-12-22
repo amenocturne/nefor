@@ -350,52 +350,26 @@ fn image_producer_cold_duplicate_unused_token_is_still_global() {
 
 #[test]
 fn inspection_availability_uses_native_filesystem_without_changing_canonical_preview() {
-    use nefor_lua_executor::events::EventBus;
-    use nefor_lua_executor::lua::LuaHost;
+    use nefor_lua_executor::lua::bindings::{install_fs, install_json};
     use nefor_lua_executor::paths::DataDir;
-    use nefor_lua_executor::plugin_registry::PluginRegistry;
-    use std::sync::{Arc, Mutex};
 
-    let data = tempfile::TempDir::new().expect("isolated engine data");
-    let host = LuaHost::new(
-        Arc::new(EventBus::new()),
-        Arc::new(Mutex::new(PluginRegistry::new())),
-        Arc::new(RecordingOps::default()),
-        DataDir::new(data.path().to_path_buf()),
-    )
-    .expect("create engine Lua host with native fs");
+    let data = tempfile::tempdir().unwrap();
+    let lua = Lua::new();
+    let nefor = lua.create_table().unwrap();
+    install_json(&lua, &nefor).unwrap();
+    install_fs(&lua, &nefor, DataDir::new(data.path().to_path_buf())).unwrap();
+    lua.globals().set("nefor", nefor).unwrap();
     let lua_root = repo_root().join("lua");
-    host.exec_str(
-        "inspection-native-path.lua",
-        &format!(
+    lua.load(format!(
             "package.path = \"{0}/?.lua;{0}/?/init.lua\"; package.searchers = {{ package.searchers[2] }}; package.cpath = ''",
             lua_root.display(),
-        ),
-    )
+    ))
+    .exec()
     .expect("use file-only loader");
-    host.exec_str(
-        "inspection_native_artifact_test.lua",
-        include_str!("../../tests/lua/conversation-manager/inspection_native_artifact_test.lua"),
-    )
+    lua.load(include_str!(
+        "../../tests/lua/conversation-manager/inspection_native_artifact_test.lua"
+    ))
+    .set_name("inspection_native_artifact_test.lua")
+    .exec()
     .expect("native fs probe must change the indicator, not replayed provider text");
-}
-
-#[derive(Default)]
-struct RecordingOps(std::sync::Mutex<Vec<String>>);
-
-impl nefor_lua_executor::lua::bindings::EngineOps for RecordingOps {
-    fn send(
-        &self,
-        _target: nefor_lua_executor::lua::bindings::SendTarget,
-        payload: String,
-    ) -> Result<usize, nefor::bus::frame::AdmissionError> {
-        let payload = nefor::bus::frame::normalize_line(payload)?;
-        let mut rows = self.0.lock().unwrap();
-        rows.push(payload);
-        Ok(rows.len())
-    }
-
-    fn plugins(&self) -> Vec<nefor_lua_executor::newtypes::PluginName> {
-        Vec::new()
-    }
 }

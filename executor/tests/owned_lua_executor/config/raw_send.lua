@@ -30,10 +30,11 @@ local function sends()
     assert(legacy.n == 2 and legacy[1] == true and legacy[2] == nil)
     local indexed = table.pack(engine.try_send_indexed(payload .. '\n', 'peer', 'ignored'))
     assert(indexed.n == 2 and math.type(indexed[1]) == 'integer' and indexed[1] == 4 and indexed[2] == nil)
-    assert(engine.try_send_indexed(nul_row) == 5)
+    engine.send('', nil)
+    assert(engine.try_send_indexed(nul_row) == 6)
 end
 
--- A saved row first, then the calls from its dispatch append rows 2 to 5.
+-- A saved row first, then the calls from its dispatch append rows 2 to 6.
 assert(engine.publish({{ts = engine.now(), origin = 'step', payload = 'replay'}}) == 1)
 fixture_finish_on(nul_row)
 local sent = false

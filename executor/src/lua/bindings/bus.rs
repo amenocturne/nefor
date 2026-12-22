@@ -122,15 +122,6 @@ impl EventSubscriptions {
 pub type SharedSubscriptions = Arc<Mutex<EventSubscriptions>>;
 
 /// Install the bus subscription functions onto `nefor_tbl`.
-pub fn install_bus(
-    lua: &Lua,
-    nefor_tbl: &Table,
-    subscriptions: SharedSubscriptions,
-    log_len: impl Fn() -> mlua::Result<usize> + Send + Clone + 'static,
-) -> mlua::Result<()> {
-    install_bus_with_attachment(lua, nefor_tbl, subscriptions, move |_| log_len())
-}
-
 pub(crate) fn install_bus_with_attachment(
     lua: &Lua,
     nefor_tbl: &Table,
@@ -333,11 +324,28 @@ pub(crate) fn extract_body_kind(payload: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn extract_body_kind_returns_string() {
+        let p = r#"{"type":"event","from":"a","ts":"x","body":{"kind":"chat.input"}}"#;
+        assert_eq!(extract_body_kind(p), Some("chat.input".to_string()));
+    }
+
+    #[test]
+    fn extract_body_kind_missing_returns_none() {
+        let p = r#"{"type":"event","from":"a","ts":"x","body":{}}"#;
+        assert_eq!(extract_body_kind(p), None);
+    }
+
+    #[test]
+    fn extract_body_kind_garbage_returns_none() {
+        assert_eq!(extract_body_kind("not json"), None);
+    }
+
     fn setup() -> (Lua, SharedSubscriptions) {
         let lua = Lua::new();
         let subs: SharedSubscriptions = Arc::new(Mutex::new(EventSubscriptions::new()));
         let nefor = lua.create_table().unwrap();
-        install_bus(&lua, &nefor, Arc::clone(&subs), || Ok(0)).unwrap();
+        install_bus_with_attachment(&lua, &nefor, Arc::clone(&subs), |_| Ok(0)).unwrap();
         lua.globals().set("nefor", nefor).unwrap();
         (lua, subs)
     }

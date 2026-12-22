@@ -43,6 +43,11 @@ mod unix {
     }
 
     async fn cases() {
+        let case = Case::new();
+        let mut local = case.command("../../fixtures/local_surface.lua", false, &[]);
+        let status = timeout(TEST_LIMIT, local.status()).await.unwrap().unwrap();
+        assert_eq!(status.code(), Some(17));
+        println!("ok: subscriptions and deferred work survive a dispatch error");
         output().await;
         println!("ok: protocol-shaped Lua stdout and raw native output stayed byte-exact and outside the bus; Lua chose exit 17");
         process_observation().await;
@@ -452,7 +457,7 @@ mod unix {
         let case = Case::new();
         case.succeeds("raw_send.lua", "raw-send").await;
         let rows = case.rows();
-        assert_eq!(rows.len(), 5, "{rows:?}");
+        assert_eq!(rows.len(), 6, "{rows:?}");
         assert_eq!(rows[0].payload, "replay");
         assert_eq!(
             (rows[1].payload.as_str(), rows[1].target.as_deref()),
@@ -466,7 +471,9 @@ mod unix {
             (rows[3].payload.as_str(), rows[3].target.as_deref()),
             ("  {\"raw\": \"ø\"}  \0tail", Some("peer"))
         );
-        assert_eq!(rows[4].payload, "\0".repeat(3));
+        assert_eq!(rows[4].payload, "");
+        assert!(rows[4].target.is_none());
+        assert_eq!(rows[5].payload, "\0".repeat(3));
         assert!(rows.iter().all(|row| row.origin == "step"));
     }
 

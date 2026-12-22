@@ -8,6 +8,16 @@ local function queued(ok, err)
     assert(ok == true and err == nil)
 end
 local send, batch = nefor.engine.deliver, nefor.engine.deliver_batch
+local function rejected(message, call, ...)
+    local ok, err = pcall(call, ...)
+    assert(not ok and tostring(err):find(message, 1, true), tostring(err))
+end
+rejected('peer required', send)
+rejected('payload required', send, 'p')
+rejected('peer must be a string', send, 42, 'x')
+rejected('payload must be a string', send, 'p', {})
+rejected('nefor.engine.deliver', send, 'engine', 'x')
+rejected('index 2', batch, 'p', {'first', 2})
 -- Delivery names a running process; before the spawn there is none.
 refused(send, 'unavailable', 'delivery-peer', 'boot')
 nefor.plugins.spawn({name = 'delivery-peer', command = {fixture, 'owned-delivery-peer', dir}})
