@@ -20,7 +20,7 @@ local function observe(state)
       if run.run_name == 'terminal-witness' and run.completed_at_ms then
         -- Expand a disposable copy so the production panel builds widgets for
         -- every group, without changing focus/folds in the running frontend.
-        local folds = {}
+        local folds, unfolded_run = {}, {}
         local function expand(groups)
           for _, node in ipairs(groups) do
             folds[node.key] = true
@@ -28,7 +28,9 @@ local function observe(state)
           end
         end
         expand(row.nodes)
-        local probe = { runs = { [row.run_id] = run }, sidebar_folds = { [row.run_id] = folds } }
+        for key, value in pairs(run) do unfolded_run[key] = value end
+        unfolded_run.unfolded = folds
+        local probe = { runs = { [row.run_id] = unfolded_run } }
         local widgets = panel.panel(probe).child.child.child.children
         local nodes = {}
         for _, group in ipairs(panel.row_model(probe, tui.now_ms())) do

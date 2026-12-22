@@ -157,35 +157,18 @@ local function result_text(reply, ref)
   return "Loading model-facing tool result…"
 end
 
-local function section_keys(values)
-
-  local keys = {}
-  for key in pairs(values or {}) do
-    if key ~= "last" then keys[#keys + 1] = key end
-  end
-  if #keys == 0 and values and values.last ~= nil then keys[1] = "last" end
-  table.sort(keys)
-  return keys
+local function value_widget(key, value)
+  return tui.text { content = tostring(key) .. "\n" .. encode(value), style = STYLE.status, wrap = "word" }
 end
 
 local function section(title, values, render, visit)
-  local keys = section_keys(values)
+  local keys = {}
+  for key in pairs(values) do keys[#keys + 1] = key end
   if #keys == 0 then return nil end
-  if visit then
-    if render then for _, key in ipairs(keys) do render(key) end end
-    return nil
-  end
-  local children = { tui.text { content = title, style = STYLE.popup_user, wrap = "none" } }
-  for _, key in ipairs(keys) do
-    children[#children + 1] = (render and render(key)) or tui.text {
-      content = tostring(key) .. "\n" .. encode(values[key]), style = STYLE.status, wrap = "word",
-    }
-  end
-  return tui.column { gap = 1, children = children }
-end
-
-local function factory_kind(factory)
-  return tostring(factory or ""):gsub("^nefor%.factory%.", "")
+  table.sort(keys)
+  local children = { not visit and tui.text { content = title, style = STYLE.popup_user, wrap = "none" } or nil }
+  for _, key in ipairs(keys) do children[#children + 1] = render(key, values[key]) end
+  return not visit and tui.column { gap = 1, children = children } or nil
 end
 
 local RENDER_PROFILES = {
@@ -198,7 +181,7 @@ local RENDER_PROFILES = {
 
 local function render_profile(node)
   local profile = {}
-  for key, value in pairs(RENDER_PROFILES[factory_kind(node.factory)] or {}) do
+  for key, value in pairs(RENDER_PROFILES[preview_state.factory_kind(node)] or {}) do
     profile[key] = value
   end
   return profile
@@ -218,15 +201,14 @@ local function result_widget(state, ref, name)
   return tui.column { gap = 0, children = children }
 end
 
-local function arrival_renderer(state, run_id, arrival_id, visit)
-  return function(key)
-    local id = arrival_id(key)
-    local slots, refs = preview_state.result_slots(state, run_id, id)
-    if not refs then return nil end
+local function arrival_renderer(state, run_id, visit)
+  return function(key, arrival)
+    local slots, refs = preview_state.result_slots(state, run_id, arrival.arrival_id)
     if visit then
       for index in ipairs(slots or {}) do if refs[index] then visit(refs[index]) end end
       return nil
     end
+    if not refs then return value_widget(key, arrival.value) end
     local children = { tui.text { content = tostring(key), style = STYLE.status_dim } }
     for index, result in ipairs(slots) do
       local ref = refs[index]
@@ -253,20 +235,15 @@ function M.node(state, run_id, actor_id, options, visit)
   end
   local function add(widget) if widget then children[#children + 1] = widget end end
   if profile.source then
-    if not visit then add(fact_widget("Content", node.source_fact, state.expanded_details == true)) end
+    if not visit then add(fact_widget("Content", node.last_output, state.expanded_details == true)) end
   elseif not visit then
-    add(section("Params", node.params))
+    add(section("Params", node.params, value_widget))
   end
-  add(section("Input", node.inputs, arrival_renderer(state, run_id,
-    function(key) return (node.input_arrivals or {})[key] end, visit), visit))
-  if not profile.source then
-    add(section("Output", node.outputs, arrival_renderer(state, run_id, function(key)
-      local fact = (node.output_facts or {})[key]
-      return fact and fact.arrival_id
-    end, visit), visit))
-  end
+  local render_arrival = arrival_renderer(state, run_id, visit)
+  add(section("Input", node.inputs, render_arrival, visit))
+  if not profile.source then add(section("Output", node.outputs, render_arrival, visit)) end
   local items
-  if factory_kind(node.factory) == "run-tool" then
+  if preview_state.factory_kind(node) == "run-tool" then
     items = preview_state.latest_tool_batch(state, run_id, actor_id)
   else
     items = preview_state.merged(state, run_id, function(id) return id == actor_id end)
@@ -280,7 +257,7 @@ function M.node(state, run_id, actor_id, options, visit)
   if #activity > 0 then
     children[#children + 1] = tui.text { content = "Activity", style = STYLE.popup_user, wrap = "none" }
     for _, widget in ipairs(activity) do children[#children + 1] = widget end
-  elseif factory_kind(node.factory) == "run-tool" then
+  elseif preview_state.factory_kind(node) == "run-tool" then
     children[#children + 1] = tui.text { content = "No tools run", style = STYLE.status_dim, wrap = "none" }
   end
   return tui.column { gap = 1, children = children }
@@ -302,7 +279,7 @@ function M.activity(item, state, node, is_last, options, visit)
     local _, name = tool_parts(value.value)
     return result_widget(state, ref, name)
   end
-  local owner = item.item and (state.capability_owners or {})[item.item.capability_id]
+  local owner = item.item and preview_state.capability(state, item.item.capability_id)
   if owner and owner.tool_slot and (result or stream) then
     if stream then return nil end
     return tui.text { content = "Tool result disposition not established", style = STYLE.status_dim }

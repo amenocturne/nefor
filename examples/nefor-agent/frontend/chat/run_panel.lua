@@ -11,9 +11,7 @@ local CURSOR_ROW_STYLE = common.CURSOR_ROW_STYLE
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL = common.NIL_SENTINEL
 
-local M = { MAX_WIDTH = 36 }
-
-M.LINGER_MS = 2000
+local M = { MAX_WIDTH = 36, LINGER_MS = 2000 }
 
 local GLYPHS = {
   pending = "○",
@@ -57,15 +55,6 @@ local TERMINAL_STATUS = {
   done = true, error = true, skipped = true, killed = true, failed = true,
 }
 
--- Kill reasons (mag.actor_killed `reason`) that mean the RUN itself ended —
--- a control-plane teardown — as opposed to "modification", a mid-run kill
--- that leaves the run live. A teardown reason stamps the run terminal so its
--- linger→prune cycle starts; "run_complete" is excluded here because
--- mag.run_complete already owns that run's completion bookkeeping.
-local RUN_TEARDOWN_REASON = {
-  run_failed = true, killed = true, reaped = true,
-}
-
 local function fmt_elapsed_ms(ms)
   local seconds = math.max(0, math.floor((ms or 0) / 1000))
   local value, unit
@@ -98,7 +87,7 @@ end
 -- unreachable or accumulating an unbounded debug history.
 local function newest_expired_id(runs, now_ms)
   local newest_id, newest_at
-  for run_id, run in pairs(runs or {}) do
+  for run_id, run in pairs(runs) do
     if is_expired(run, now_ms) and (newest_at == nil
         or run.completed_at_ms > newest_at
         or (run.completed_at_ms == newest_at and run_id > newest_id)) then
@@ -114,7 +103,6 @@ function M.recent_completed(runs, now_ms)
 end
 
 function M.prune(runs, now_ms)
-  if runs == nil then return {} end
   local retained = newest_expired_id(runs, now_ms)
   local pruned = nil
   for run_id, run in pairs(runs) do
@@ -141,10 +129,9 @@ end
 -- false; the next reducer dispatch (or the view-side `is_expired`
 -- filter on the next paint) finalises the removal.
 function M.any_active(runs, now_ms)
-  if type(runs) ~= "table" then return false end
   for _, run in pairs(runs) do
     if run.principal == "lead" and run.completed_at_ms == nil then
-      for _, node in pairs(run.nodes or {}) do
+      for _, node in pairs(run.nodes) do
         if node.status == "working" then return true end
       end
     elseif not is_expired(run, now_ms or 0) then return true end
@@ -211,8 +198,8 @@ local function run_header_widget(row, now_ms, selected, active_turn_id)
   local run = row.run
   local style = selected and CURSOR_ROW_STYLE or STYLE.footer
   local extra = {}
-  if (run.rejected or 0) > 0 then extra[#extra + 1] = " ✗" .. run.rejected .. " rej" end
-  if (run.noops or 0) > 0 then extra[#extra + 1] = " ⊘" .. run.noops end
+  if run.rejected > 0 then extra[#extra + 1] = " ✗" .. run.rejected .. " rej" end
+  if run.noops > 0 then extra[#extra + 1] = " ⊘" .. run.noops end
   return tui.row { gap = 0, children = {
     text(run.principal == "lead" and (active_turn_id and "● " or "○ ") or "MAG ", style),
     run.principal == "lead" and not active_turn_id and not run.completed_at_ms
@@ -224,9 +211,9 @@ local function run_header_widget(row, now_ms, selected, active_turn_id)
   } }
 end
 
-local function actor_stale_text(node, stream, now_ms)
-  if node.status == "working" and stream ~= nil and stream.last_activity_ms ~= nil then
-    local silent = now_ms - stream.last_activity_ms
+local function actor_stale_text(node, now_ms)
+  if node.status == "working" then
+    local silent = now_ms - node.last_activity_ms
     if silent >= preview_state.STALE_MS then
       return "    ⚠ stale " .. fmt_elapsed_ms(silent)
     end
@@ -237,15 +224,14 @@ end
 -- ── sidebar row model (fold state / cursor navigation) ────────────────
 --
 -- The ordered list of navigable sidebar rows. Single source of truth
--- for BOTH rendering order and cursor navigation — update.lua indexes
+-- for BOTH rendering order and cursor navigation — controller.lua indexes
 -- into the same list to move the cursor and resolve Enter, so the
 -- highlighted row and the row acted on can never drift apart.
 --
 -- Per-node stored fold state, DEFAULT COLLAPSED: a node's logical children
--- render only while `state.sidebar_folds[run_id][path]` is set (Enter on the
--- node row toggles it — controller.lua). Children of a collapsed node are not
--- rows, so the cursor skips them by construction. Fold state survives re-renders, focus changes, and run
--- updates; it resets with run prune / a new session (update.lua).
+-- render only while the run's `unfolded[path]` is set (Enter on the node row
+-- toggles it — controller.lua). Children of a collapsed node are not rows, so
+-- the cursor skips them by construction.
 -- Runs render in creation order (started_at_ms, run_id tiebreak), not id
 -- order: the turn's main run stays first and ad-hoc eval runs append below
 -- instead of alphabetically reshuffling the panel on every one-off.
@@ -263,9 +249,7 @@ end
 
 function M.row_model(state, now_ms)
   local rows = {}
-  local runs = state.runs or {}
-  local streams = state.node_previews or {}
-  local folds = state.sidebar_folds or {}
+  local runs = state.runs
   -- Content coordinates inside the scrollable. Padding contributes the first
   -- row, then the two fixed title rows. Every navigable row owns its complete
   -- painted range; callers never reconstruct layout from cursor indices.
@@ -285,17 +269,14 @@ function M.row_model(state, now_ms)
       local nodes = build_nodes(run)
       append({ kind = "run_header", run_id = run_id, run = run, nodes = nodes,
         done = count_terminal(nodes), total = #nodes }, 1)
-      local run_streams = streams[run_id] or {}
-      local run_folds = folds[run_id] or {}
       local function append_logical_node(group, depth)
         local stale_text
         if #group.members == 1 then
-          local member = group.members[1]
-          stale_text = actor_stale_text(member.node, run_streams[member.id], now_ms)
+          stale_text = actor_stale_text(group.members[1].node, now_ms)
         end
         append({ kind = "logical_node", run_id = run_id, logical_node = group, depth = depth,
           stale_text = stale_text }, stale_text ~= nil and 2 or 1)
-        if run_folds[group.key] == true then
+        if run.unfolded[group.key] then
           for _, child in ipairs(group.children) do append_logical_node(child, depth + 1) end
         end
       end
@@ -407,299 +388,154 @@ function M.vertical_separator()
   }
 end
 
-local function apply(state, run_id, fn)
-  local prev_runs = state.runs or {}
-  local new_runs = {}
-  for k, v in pairs(prev_runs) do new_runs[k] = v end
-  new_runs[run_id] = fn(prev_runs[run_id])
-  return shallow_merge(state, { runs = new_runs })
-end
-
 -- ── MAG actor-kernel lifecycle ────────────────────────────────────────
 --
--- The kernel's `mag.*` event stream drives the run panel. Actors are
--- the panel's "nodes", with activity-honest states: spawned → pending,
--- ready → idle (constructed), busy → working (ticks its current
--- activation), idle → idle (between activations, no timer), killed →
--- killed (distinct), run-complete → the run finalises (still-live
--- actors flip to done). Every event carries its run_id; the reducer
--- keys panel state straight off it.
-
-function M.restore_terminal(state, rows, now_ms)
-  local runs = shallow_merge(state.runs or {}, {})
-  for _, row in ipairs(rows) do
-    if not runs[row.run_id] then
-      runs[row.run_id] = { run_id = row.run_id, run_name = row.run_name, principal = "subagent",
-        completed_at_ms = now_ms, started_at_ms = now_ms, status = row.status, nodes = {},
-        terminal_logical_nodes = row.nodes }
-    end
-  end
-  return shallow_merge(state, { runs = runs })
-end
-
-function M.mag_run_started(state, run_id, run_name, principal, now_ms)
-  if state.runs and state.runs[run_id] then return state end
-  return apply(state, run_id, function(_)
-    return {
-      run_id = run_id, run_name = run_name, principal = principal,
-      total_nodes = 0, started_at_ms = now_ms, nodes = {},
-      logical_nodes = {},
-      completed_at_ms = nil, status = nil, rejected = 0, noops = 0,
-      actor_seq = 0,
-    }
-  end)
-end
-
-function M.nodes_declared(state, run_id, declared)
-  if not (state.runs and state.runs[run_id]) or type(declared) ~= "table" then return state end
-  return apply(state, run_id, function(prev)
-    return shallow_merge(prev, {
-      logical_nodes = run_projection.merge_declared(prev.logical_nodes, declared),
-    })
-  end)
-end
-
-function M.actor_spawned(state, run_id, actor_id, factory, spec, now_ms)
-  if type(spec) == "number" and now_ms == nil then now_ms, spec = spec, nil end
-  if not (state.runs and state.runs[run_id]) then return state end
-  return apply(state, run_id, function(prev)
-    if prev.nodes and prev.nodes[actor_id] then return prev end
-    local nodes = {}
-    for k, v in pairs(prev.nodes or {}) do nodes[k] = v end
-    local seq = (prev.actor_seq or 0) + 1
-    nodes[actor_id] = {
-      reasoner = factory or "",
-      spec = spec or {},
-      status = "pending",
-      spawned_at_ms = now_ms,
-      finished_at_ms = nil,
-      -- First-appearance order for namespace grouping (stable across the
-      -- unordered `nodes` map).
-      seq = seq,
-    }
-    return shallow_merge(prev, { nodes = nodes, actor_seq = seq })
-  end)
-end
-
--- Shared body for the constructed-and-alive transitions: ready → "idle"
--- (constructed; the kernel's actor_busy follows immediately when work
--- starts), busy → "working" (stamps the current activation's start). An event without a prior spawn
--- observation (out-of-order tail) still surfaces as a node rather than
--- being dropped.
-local function mark_actor(state, run_id, actor_id, now_ms, status, extra)
-  if not (state.runs and state.runs[run_id]) then return state end
-  return apply(state, run_id, function(prev)
-    local nodes = {}
-    for k, v in pairs(prev.nodes or {}) do nodes[k] = v end
-    local node = nodes[actor_id] or { reasoner = "", spawned_at_ms = now_ms }
-    local actor_seq = prev.actor_seq or 0
-    local seq = node.seq
-    if seq == nil then
-      actor_seq = actor_seq + 1
-      seq = actor_seq
-    end
-    local patch = {
-      status = status,
-      seq = seq,
-    }
-    for k, v in pairs(extra or {}) do patch[k] = v end
-    nodes[actor_id] = shallow_merge(node, patch)
-    return shallow_merge(prev, { nodes = nodes, actor_seq = actor_seq,
-      group_activity = advance_group_activity(prev, nodes, now_ms) })
-  end)
-end
-
-function M.actor_ready(state, run_id, actor_id, now_ms)
-  return mark_actor(state, run_id, actor_id, now_ms, "idle")
-end
-
--- `mag.actor_busy` — an activation was delivered; the member ticks its
--- current activation from here while retaining prior active intervals.
-function M.actor_busy(state, run_id, actor_id, now_ms)
-  local run = state.runs and state.runs[run_id]
-  if not run then return state end
-  local node = (run.nodes or {})[actor_id] or {}
-  return mark_actor(state, run_id, actor_id, now_ms, "working", {
-    started_at_ms = node.started_at_ms or now_ms,
-    activation_started_at_ms = node.status == "working"
-      and node.activation_started_at_ms or now_ms,
-    settled_at_ms = NIL_SENTINEL,
-  })
-end
-
--- `mag.actor_idle` — the activation settled; back to quiet idle. Only a
--- working member flips (a killed/done straggler keeps its terminal state;
--- an unseen id has nothing to settle).
-function M.actor_idle(state, run_id, actor_id, now_ms)
-  if not (state.runs and state.runs[run_id]
-      and state.runs[run_id].nodes
-      and state.runs[run_id].nodes[actor_id]
-      and state.runs[run_id].nodes[actor_id].status == "working") then
-    return state
-  end
-  return mark_actor(state, run_id, actor_id, now_ms, "idle", {
-    settled_at_ms = now_ms,
-  })
-end
-
--- `reason` is the kernel's teardown taxonomy (mag-kernel observer.lua) and
--- drives BOTH the node label and the run's terminal bookkeeping:
---   * "run_complete" — the sweep after a SUCCESSFUL completion; the node
---     stays/goes done (✓), never killed, so a finished run doesn't repaint
---     red. mag.run_complete owns the run's completed_at_ms stamp.
---   * "run_failed" — a run-failure teardown; the node reads "failed" (⊗,
---     red) and the RUN is stamped terminal here so its linger→prune starts
---     even when no mag.run_failed reached the panel first.
---   * "killed" / "reaped" — an outright kill_run / session-sweep teardown;
---     the node reads "killed" (⊗) and the RUN is stamped terminal (kill_run
---     emits no run-level event, so this is the only prune trigger for it).
---   * "modification" (or absent) — a mid-run control-plane kill; the node
---     reads "killed" but the run stays LIVE (not stamped) — it continues.
--- An already-terminal node is never downgraded, so a stray or second
--- teardown of a settled run can't repaint done→killed.
-function M.actor_killed(state, run_id, actor_id, now_ms, reason)
-  if not (state.runs and state.runs[run_id]
-      and state.runs[run_id].nodes
-      and state.runs[run_id].nodes[actor_id]) then
-    return state
-  end
-  return apply(state, run_id, function(prev)
-    local nodes = {}
-    for k, v in pairs(prev.nodes or {}) do nodes[k] = v end
-    local node = nodes[actor_id]
-    if reason == "run_complete" then
-      -- mag.run_complete normally precedes the teardown and already flipped
-      -- live nodes to done; flip any straggler here and leave terminal
-      -- states (done/killed/failed/error) untouched.
-      if not TERMINAL_STATUS[node.status] then
-        nodes[actor_id] = shallow_merge(node, {
-          status = "done", finished_at_ms = now_ms,
-        })
-      end
-      return shallow_merge(prev, { nodes = nodes,
-        group_activity = advance_group_activity(prev, nodes, now_ms) })
-    end
-    local new_status = (reason == "run_failed") and "failed" or "killed"
-    if not TERMINAL_STATUS[node.status] then
-      nodes[actor_id] = shallow_merge(node, {
-        status = new_status, finished_at_ms = now_ms,
-      })
-    end
-    local patch = { nodes = nodes,
-      group_activity = advance_group_activity(prev, nodes, now_ms) }
-    if RUN_TEARDOWN_REASON[reason] then
-      patch.completed_at_ms = prev.completed_at_ms or now_ms
-      patch.status = prev.status or new_status
-    end
-    return shallow_merge(prev, patch)
-  end)
-end
-
-function M.modification_rejected(state, run_id)
-  if not (state.runs and state.runs[run_id]) then return state end
-  return apply(state, run_id, function(prev)
-    return shallow_merge(prev, { rejected = (prev.rejected or 0) + 1 })
-  end)
-end
-
-function M.modification_noop(state, run_id)
-  if not (state.runs and state.runs[run_id]) then return state end
-  return apply(state, run_id, function(prev)
-    return shallow_merge(prev, { noops = (prev.noops or 0) + 1 })
-  end)
-end
-
--- Terminal completion for a kernel run. There is no per-actor "done" event
--- in the stream, so every still-live actor flips to done here; a killed
--- actor keeps its terminal state. Stamps `completed_at_ms` so the linger +
--- prune path fades the run out.
-function M.mag_run_complete(state, run_id, status, now_ms)
-  if not (state.runs and state.runs[run_id]) then return state end
-  return apply(state, run_id, function(prev)
-    local nodes = {}
-    for k, v in pairs(prev.nodes or {}) do
-      if not TERMINAL_STATUS[v.status] then
-        nodes[k] = shallow_merge(v, {
-          status = "done", finished_at_ms = now_ms,
-          settled_at_ms = v.settled_at_ms
-            or ((v.status == "working" or v.status == "running") and now_ms or nil),
-        })
-      else
-        nodes[k] = v
-      end
-    end
-    return shallow_merge(prev, {
-      nodes = nodes, completed_at_ms = now_ms, status = status or "success",
-      group_activity = advance_group_activity(prev, nodes, now_ms),
-    })
-  end)
-end
-
--- Terminal FAILURE for a kernel run (mag.run_failed): the run ended on an
--- unhandled actor failure. Mirrors mag_run_complete's linger bookkeeping —
--- stamps `completed_at_ms` so the same linger→prune path fades the run out —
--- but flips still-live actors to "failed" (not "done"), so a failed run
--- reads red. The teardown's actor_killed(reason="run_failed") events land on
--- the now-terminal nodes afterwards and leave them (actor_killed's terminal
--- guard). Idempotent with that path: whichever arrives first stamps the run.
-function M.mag_run_failed(state, run_id, status, now_ms)
-  if not (state.runs and state.runs[run_id]) then return state end
-  return apply(state, run_id, function(prev)
-    local nodes = {}
-    for k, v in pairs(prev.nodes or {}) do
-      if not TERMINAL_STATUS[v.status] then
-        nodes[k] = shallow_merge(v, {
-          status = "failed", finished_at_ms = now_ms,
-          settled_at_ms = v.settled_at_ms
-            or ((v.status == "working" or v.status == "running") and now_ms or nil),
-        })
-      else
-        nodes[k] = v
-      end
-    end
-    return shallow_merge(prev, {
-      nodes = nodes, completed_at_ms = prev.completed_at_ms or now_ms,
-      status = status or "failed",
-      group_activity = advance_group_activity(prev, nodes, now_ms),
-    })
-  end)
-end
-
--- ── fold state (per-run, per-group; default collapsed) ────────────────
+-- `state.runs[run_id].nodes[actor_id]` is the one record of an actor. The
+-- `mag.*` lifecycle events below give it its status and times, and
+-- preview_state adds what the actor received, produced and called. The
+-- sidebar and the inspector both draw from it, so they cannot disagree.
 --
--- `state.sidebar_folds[run_id][group] = true` marks a group UNFOLDED —
--- absence is the collapsed default, so a fresh run renders collapsed and
--- pruning a run's entry restores the default for a reused run_id.
+-- An actor is pending when spawned, idle when ready and between activations,
+-- working during one, and then done, failed or killed. An end is final: the
+-- teardown that follows a finished run changes neither status nor times.
 
-function M.toggle_fold(state, run_id, group_name)
-  local prev = state.sidebar_folds or {}
-  local prev_run = prev[run_id] or {}
-  local next_run = {}
-  for k, v in pairs(prev_run) do next_run[k] = v end
-  next_run[group_name] = (not prev_run[group_name]) or nil
-  local next_folds = {}
-  for k, v in pairs(prev) do next_folds[k] = v end
-  next_folds[run_id] = next_run
-  return shallow_merge(state, { sidebar_folds = next_folds })
+local update_run = preview_state.update_run
+
+local function with_nodes(run, changed, now_ms)
+  local nodes = shallow_merge(run.nodes, changed)
+  return { nodes = nodes, group_activity = advance_group_activity(run, nodes, now_ms) }
 end
 
--- Drop fold entries for runs no longer live (the pruned run map), so fold
--- state follows the run lifecycle exactly like the capture buffers do
--- (preview_state.prune).
-function M.prune_folds(state, runs)
-  local folds = state.sidebar_folds
-  if type(folds) ~= "table" then return state end
-  local live = runs or {}
-  local stale = false
-  for run_id in pairs(folds) do
-    if live[run_id] == nil then stale = true break end
+local function update_node(state, msg, now_ms, change)
+  return update_run(state, msg.run_id, function(run)
+    local node = run.nodes[msg.id]
+    local patch = node and change(node)
+    if not patch then return nil end
+    patch.last_activity_ms = now_ms
+    return with_nodes(run, { [msg.id] = shallow_merge(node, patch) }, now_ms)
+  end)
+end
+
+local function ended(node, status, now_ms)
+  if TERMINAL_STATUS[node.status] then return node end
+  return shallow_merge(node, {
+    status = status, finished_at_ms = now_ms,
+    settled_at_ms = node.settled_at_ms or (node.status == "working" and now_ms or nil),
+  })
+end
+
+local function add_run(state, run)
+  if state.runs[run.run_id] then return state end
+  run = shallow_merge({ nodes = {}, logical_nodes = {}, unfolded = {}, arrivals = {}, firings = {},
+    capabilities = {}, activity_seq = 0, rejected = 0, noops = 0 }, run)
+  return shallow_merge(state, { runs = shallow_merge(state.runs, { [run.run_id] = run }) })
+end
+
+function M.run_started(state, msg, now_ms)
+  return add_run(state, { run_id = msg.run_id, run_name = msg.run_name, principal = msg.principal,
+    scope = msg.scope, started_at_ms = now_ms })
+end
+
+-- Runs of a reopened session, known only by how their nodes ended.
+function M.restore_terminal(state, rows, now_ms)
+  for _, row in ipairs(rows) do
+    state = add_run(state, { run_id = row.run_id, run_name = row.run_name, principal = "subagent",
+      started_at_ms = now_ms, completed_at_ms = now_ms, status = row.status, terminal_logical_nodes = row.nodes })
   end
-  if not stale then return state end
-  local kept = {}
-  for run_id, v in pairs(folds) do
-    if live[run_id] ~= nil then kept[run_id] = v end
-  end
-  return shallow_merge(state, { sidebar_folds = kept })
+  return state
+end
+
+function M.nodes_declared(state, msg)
+  return update_run(state, msg.run_id, function(run)
+    return { logical_nodes = run_projection.merge_declared(run.logical_nodes, msg.nodes) }
+  end)
+end
+
+function M.actor_spawned(state, msg, now_ms)
+  return update_run(state, msg.run_id, function(run)
+    local seq = 1 -- spawn order, for runs that declare no nodes
+    for _ in pairs(run.nodes) do seq = seq + 1 end
+    local node = run.nodes[msg.id] or shallow_merge(preview_state.spawned(msg), { seq = seq })
+    return { nodes = shallow_merge(run.nodes, { [msg.id] = shallow_merge(node, {
+      status = "pending", last_activity_ms = now_ms,
+    }) }) }
+  end)
+end
+
+function M.actor_ready(state, msg, now_ms)
+  return update_node(state, msg, now_ms, function() return { status = "idle" } end)
+end
+
+-- An activation starts. `started_at_ms` keeps the first one.
+function M.actor_busy(state, msg, now_ms)
+  return update_node(state, msg, now_ms, function(node)
+    return { status = "working", started_at_ms = node.started_at_ms or now_ms, settled_at_ms = NIL_SENTINEL,
+      activation_started_at_ms = node.status == "working" and node.activation_started_at_ms or now_ms }
+  end)
+end
+
+function M.actor_idle(state, msg, now_ms)
+  return update_node(state, msg, now_ms, function(node)
+    return node.status == "working" and { status = "idle", settled_at_ms = now_ms } or nil
+  end)
+end
+
+-- The kill reasons that end the whole run, and what its actors then show.
+-- "run_complete" follows mag.run_complete, which has ended the run already.
+-- Any other kill changes a run that goes on. An outright kill (killed,
+-- reaped) has no run-level event, so its first dead actor ends the run.
+local TEARDOWN_STATUS = { run_complete = "done", run_failed = "failed", killed = "killed", reaped = "killed" }
+
+function M.actor_killed(state, msg, now_ms)
+  local teardown = TEARDOWN_STATUS[msg.reason]
+  return update_run(state, msg.run_id, function(run)
+    local node = run.nodes[msg.id]
+    if not node then return nil end
+    local patch = with_nodes(run, { [msg.id] = ended(node, teardown or "killed", now_ms) }, now_ms)
+    if teardown and msg.reason ~= "run_complete" then
+      patch.completed_at_ms = run.completed_at_ms or now_ms
+      patch.status = run.status or teardown
+    end
+    return patch
+  end)
+end
+
+function M.modification_rejected(state, msg)
+  return update_run(state, msg.run_id, function(run) return { rejected = run.rejected + 1 } end)
+end
+
+function M.modification_noop(state, msg)
+  return update_run(state, msg.run_id, function(run) return { noops = run.noops + 1 } end)
+end
+
+-- No event ends the actors one by one, so the end of a run ends those still
+-- alive. `completed_at_ms` starts the linger that takes the run off the panel.
+local function run_ended(state, msg, now_ms, status, node_status, failure)
+  return update_run(state, msg.run_id, function(run)
+    local nodes = {}
+    for id, node in pairs(run.nodes) do nodes[id] = ended(node, node_status, now_ms) end
+    return shallow_merge(with_nodes(run, nodes, now_ms), {
+      completed_at_ms = run.completed_at_ms or now_ms, status = status, failure = failure,
+    })
+  end)
+end
+
+function M.run_complete(state, msg, now_ms)
+  return run_ended(state, msg, now_ms, "success", "done")
+end
+
+function M.run_failed(state, msg, now_ms)
+  return run_ended(state, msg, now_ms, "failed", "failed", {
+    value = msg.error, from = msg.from, at_ms = now_ms, provenance = msg.kind,
+  })
+end
+
+-- ── fold state (per run and node; default collapsed) ──────────────────
+
+function M.toggle_fold(state, run_id, key)
+  return update_run(state, run_id, function(run)
+    return { unfolded = shallow_merge(run.unfolded, { [key] = not run.unfolded[key] or NIL_SENTINEL }) }
+  end)
 end
 
 return M

@@ -12,19 +12,14 @@ local function run(phase, value)
 end
 
 local function sidebar_runs()
-  local nodes = {}
+  local panel = require("frontend.chat.run_panel")
+  local run_id = "sidebar-overflow-fixture"
+  local state = panel.run_started({ runs = {} }, { run_id = run_id, run_name = run_id, principal = "test" }, 0)
   for i = 1, 20 do
-    nodes[string.format("fixture-%02d.member", i)] = {
-      reasoner = "test-fixture", status = "pending", started_at_ms = 0, seq = i,
-    }
+    state = panel.actor_spawned(state,
+      { run_id = run_id, id = string.format("fixture-%02d.member", i), factory = "test-fixture" }, 0)
   end
-  return {
-    ["sidebar-overflow-fixture"] = {
-      run_id = "sidebar-overflow-fixture", run_name = "sidebar-overflow-fixture",
-      principal = "test", total_nodes = 20, started_at_ms = 0, nodes = nodes,
-      rejected = 0, noops = 0, actor_seq = 20,
-    },
-  }
+  return state.runs
 end
 
 local sidebar = os.getenv("NEFOR_TEST_SIDEBAR_OVERFLOW") == "1"

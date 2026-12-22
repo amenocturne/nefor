@@ -23,9 +23,9 @@ eq(context_usage.from_response({ total_tokens = 12, billing_components = {} }), 
   "operation billing totals are not responses")
 local controller = require("frontend.chat.controller")
 local handlers = controller.default_handlers()
-local state = { provider = "p", model = "same", conversation_id = "c",
+local state = { runs = {}, provider = "p", model = "same", conversation_id = "c",
   current_context_tokens = 80 }
-local raw = handlers["conversation.provider.context_usage"]({ provider = "p",
+local raw = controller.build()({ kind = "conversation.provider.context_usage", provider = "p",
   conversation_id = "c", latest_response_usage = measured(999) }, state)
 eq(raw.current_context_tokens, 80, "unrecorded observations cannot bypass canonical correlation")
 local active = handlers["conversation.active.changed"]({ kind = "conversation.active.changed", conversation_id = "c" }, state)
@@ -123,7 +123,7 @@ local session_total = { kind = "total" }
 local session = require("nefor.session_protocol")
 local function usage_state(msg)
   local ending = msg.kind == session.session_end.kind
-  return { session_id = ending and "old" or nil, session_producer_id = ending and "old-recorder" or nil, usage = {
+  return { session_id = ending and "old" or nil, session_producer_id = ending and "old-recorder" or nil, runs = {}, usage = {
     first = first_account, second = second_account, session = session_total,
   } }
 end

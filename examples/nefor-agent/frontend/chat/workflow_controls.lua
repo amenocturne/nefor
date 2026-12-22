@@ -84,7 +84,7 @@ function M.confirm_termination(state, request)
   if type(request) ~= "table" then return copy_table(state), {}, { restored_queue = false } end
 
   if request.scope == "one" then
-    local run = (state.runs or {})[request.run_id]
+    local run = state.runs[request.run_id]
     if not active(run) then return copy_table(state), {}, { restored_queue = false } end
     if run.principal == "lead" then
       if request.turn_id == nil or request.turn_id ~= state.active_turn_id then

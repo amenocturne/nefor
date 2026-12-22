@@ -70,8 +70,7 @@ function M.reconcile(previous, state, effects, msg)
   if not popup or popup.variant ~= "node_inspector" or state.replay_mode then return state end
   local change = live_change(msg, state)
   if not change and previous.popup == popup and previous.expanded_details == state.expanded_details
-      and previous.node_previews == state.node_previews and previous.mag_firings == state.mag_firings
-      and previous.mag_arrivals == state.mag_arrivals then return state end
+      and previous.runs == state.runs then return state end
 
   local current = popup.tool_results or {}
   local visible = {}

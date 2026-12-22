@@ -453,15 +453,8 @@ io.stderr = real_stderr
 
 -- Feed natural producer envelopes through the installed fold and reduce the
 -- private frames with the real TUI preview state (no fabricated correlation).
-package.preload['libs.tui'] = function()
-  return { util = { shallow_merge = function(left, right)
-    local out = {}
-    for key, value in pairs(left) do out[key] = value end
-    for key, value in pairs(right) do out[key] = value end
-    return out
-  end } }
-end
 local preview = require('frontend.chat.preview_state')
+local run_panel = require('frontend.chat.run_panel')
 local provider = require('nefor.provider_protocol')
 local tool = require('nefor.tool_protocol')
 local gate_invoke = tool.addressed('custom-gate', tool.invoke)
@@ -521,10 +514,17 @@ for _, pair in ipairs { { 'model', 'llm' }, { 'tools', 'run-tool' } } do
 end
 emits(graph.run_started { run_id = 'other', scope = 'r2', session_id = 'current', principal = 'lead' }, 'mag')
 emits(graph.actor_spawned { run_id = 'other', id = 'model', factory = 'llm' }, 'mag')
-local state = preview.spawn({}, 'run', 'model', 'llm', {}, 1)
-state = preview.spawn(state, 'run', 'tools', 'run-tool', {}, 1)
-state = preview.spawn(state, 'other', 'model', 'llm', {}, 1)
-local function reduce(body) state = preview.observe_capability(state, body, 2) end
+local state = { runs = {} }
+for _, spawn in ipairs { { 'run', 'model', 'llm' }, { 'run', 'tools', 'run-tool' }, { 'other', 'model', 'llm' } } do
+  state = run_panel.run_started(state, { run_id = spawn[1] }, 1)
+  state = run_panel.actor_spawned(state, { run_id = spawn[1], id = spawn[2], factory = spawn[3] }, 1)
+end
+local reducers = {
+  [provider.invoke_requested.kind] = preview.call_started, [gate_invoke.kind] = preview.call_started,
+  [provider.event.kind] = preview.provider_event,
+  [tool.stream.kind] = preview.tool_event, [tool.result.kind] = preview.tool_event,
+}
+local function reduce(body) state = reducers[body.kind](state, body, 2) end
 
 drops(delta {}, 'conversation-manager')
 drops(invoke_request, 'conversation-manager')
@@ -576,6 +576,7 @@ local call = emits(invoke, 'mag')
 exact(call, { kind = true, gate = true, id = true, name = true, args = true, invocation = true })
 exact(call.invocation.tool_slot, { firing_id = true, index = true })
 reduce(call)
+drops(invoke, 'mag')
 drops(result, 'basic-tools')
 drops(stream, 'basic-tools')
 drops(tool.addressed('custom-gate', tool.result)(result), 'custom-gate')

@@ -51,11 +51,6 @@ function M.initial_state(opening)
     input_value = "",
     sidebar_cursor = 1,
     runs = {},
-    sidebar_folds = {},
-    scope_to_run = {},
-    node_previews = {},
-    mag_arrivals = {},
-    capability_owners = {},
     stats = {},
     pending = false,
     auth = {},
@@ -163,15 +158,8 @@ end
 -- Pure-update prune for stale panel runs + expired toasts.
 local function prune_expired(state)
   local now = tui.now_ms()
-  local pruned = run_panel.prune(state.runs or {}, now)
-  if pruned ~= state.runs then
-    state = shallow_merge(state, { runs = pruned })
-    -- Captured agent streams and sidebar fold state follow the run
-    -- lifecycle: buffers, scope bindings, and fold entries for pruned
-    -- runs go with them.
-    state = preview_state.prune(state, pruned)
-    state = run_panel.prune_folds(state, pruned)
-  end
+  local pruned = run_panel.prune(state.runs, now)
+  if pruned ~= state.runs then state = shallow_merge(state, { runs = pruned }) end
   local toasts = state.toasts
   if toasts ~= nil and #toasts > 0 then
     local kept = {}
@@ -234,12 +222,7 @@ local function reset_for_frontend_replacement(state)
     pending_model_selection = NIL_SENTINEL,
     input_value = "",
     runs = {},
-    sidebar_folds = {},
     sidebar_viewport = NIL_SENTINEL,
-    node_previews = {},
-    mag_arrivals = {}, mag_firings = {},
-    capability_owners = {},
-    scope_to_run = {},
     popup = NIL_SENTINEL,
     popup_queue = NIL_SENTINEL,
     completion = NIL_SENTINEL,
@@ -567,9 +550,6 @@ local function handle_session_end(msg, state, account_ids)
     pending_rewind = NIL_SENTINEL,
     rewind_notice = NIL_SENTINEL,
     runs = {},
-    node_previews = {}, mag_arrivals = {}, mag_firings = {}, capability_owners = {},
-    scope_to_run = {},
-    sidebar_folds = {},
     conversation_id = NIL_SENTINEL,
     conversation_projection = conversation_projection.new(),
     instruction_notice_ids = {},
@@ -608,7 +588,6 @@ local function handle_session_start(msg, state, account_ids)
     resume_opening = resuming and { request_id = msg.request_id, resume_id = msg.resume_id } or NIL_SENTINEL,
     replay_mode = msg.from_resume and true or NIL_SENTINEL,
     runs = {},
-    node_previews = {}, mag_arrivals = {}, mag_firings = {}, capability_owners = {}, scope_to_run = {},
     conversation_id = NIL_SENTINEL,
     conversation_projection = conversation_projection.new(),
     instruction_notice_ids = {},
@@ -706,9 +685,8 @@ local function handle_instruction_notice(msg, state)
   if invocation.principal ~= "lead" then
     return state, {}
   end
-  if (state.scope_to_run or {})[invocation.run_scope] ~= invocation.run_id then
-    return state, {}
-  end
+  local run = state.runs[invocation.run_id]
+  if not run or run.scope ~= invocation.run_scope then return state, {} end
   local seen = state.instruction_notice_ids or {}
   if seen[notice_id] then return state, {} end
   local next_seen = {}
@@ -784,12 +762,6 @@ end
 local function handle_actor_failure(msg, state)
   return transcript.push_entry(state,
     Entry.error("Lua actor failed: " .. msg.actor, msg.message)), {}
-end
-
--- Provider observations become visible only after conversation-manager has
--- correlated and recorded them. Raw observations are not a second authority.
-local function handle_context_usage(_, state)
-  return state, {}
 end
 
 local function handle_usage_values(msg, state)
@@ -1147,136 +1119,31 @@ end
 -- every event carries its `run_id` — panel state keys straight off it,
 -- so overlapping runs render independently.
 
-local function finish_projection_update(state, next, msg)
-  if next ~= state and state.popup and state.popup.variant == "node_inspector"
-      and state.popup.run_id == msg.run_id
-      and (state.popup.actor_id == nil or state.popup.actor_id == msg.id
-        or state.popup.actor_id == msg.from) then
-    if state.popup.at_end == false then
-      next = shallow_merge(next, { popup = shallow_merge(state.popup, { unseen = true }) })
-    end
+-- Restored runs come from `present_cold_terminal_runs`, never from replayed events.
+local function on_run(change)
+  return function(msg, state)
+    if state.replay_mode then return state, {} end
+    return change(state, msg, tui.now_ms()), {}
   end
-  return next, {}
 end
 
-local function handle_mag_arrival(msg, state)
-  if state.replay_mode then return state, {} end
-  return finish_projection_update(state, preview_state.arrival(state, msg, tui.now_ms()), msg)
-end
-
-local function handle_mag_firing(msg, state)
-  if state.replay_mode then return state, {} end
-  return finish_projection_update(state, preview_state.firing(state, msg, tui.now_ms()), msg)
-end
-
-local function handle_mag_diagnostic(msg, state)
-  if state.replay_mode then return state, {} end
-  return finish_projection_update(state, preview_state.diagnostic(state, msg, tui.now_ms()), msg)
+-- As above, for what an actor received, produced or called: when the
+-- inspector is scrolled up, its footer says there is more to see.
+local function on_output(change)
+  return on_run(function(state, msg, now)
+    local next_state, popup = change(state, msg, now), state.popup
+    if popup and popup.variant == "node_inspector" and popup.at_end == false
+        and next_state.runs[popup.run_id] ~= state.runs[popup.run_id] then
+      return shallow_merge(next_state, { popup = shallow_merge(popup, { unseen = true }) })
+    end
+    return next_state
+  end)
 end
 
 local function handle_mag_run_started(msg, state)
-  local run_id = msg.run_id
-  if type(run_id) ~= "string" or run_id == "" then return state, {} end
   run_bindings.bind(msg, msg._event_source)
-  -- Scope bindings are safe replay state: lead instruction notices need the
-  -- same run/scope validation while rebuilding the transcript. Historical run
-  -- panels and agent streams remain intentionally unreconstructed.
-  state = preview_state.set_scope(state, msg.scope, run_id)
-  if state.replay_mode then return state, {} end
-  return run_panel.mag_run_started(state, run_id, msg.run_name, msg.principal, tui.now_ms()), {}
+  return on_run(run_panel.run_started)(msg, state)
 end
-
-local function handle_mag_actor_spawned(msg, state)
-  if state.replay_mode then return state, {} end
-  local run_id = msg.run_id
-  local id = msg.id
-  if type(run_id) ~= "string" or type(id) ~= "string" or id == "" then return state, {} end
-  local next = run_panel.actor_spawned(state, run_id, id, msg.factory, msg.spec, tui.now_ms())
-  return preview_state.spawn(next, run_id, id, msg.factory, msg.spec, tui.now_ms()), {}
-end
-
-local function handle_mag_nodes_declared(msg, state)
-  if state.replay_mode or type(msg.run_id) ~= "string" then return state, {} end
-  return run_panel.nodes_declared(state, msg.run_id, msg.nodes), {}
-end
-
-local function handle_mag_actor_ready(msg, state)
-  if state.replay_mode then return state, {} end
-  local run_id = msg.run_id
-  local id = msg.id
-  if type(run_id) ~= "string" or type(id) ~= "string" or id == "" then return state, {} end
-  local now = tui.now_ms()
-  return preview_state.lifecycle(run_panel.actor_ready(state, run_id, id, now), run_id, id, "idle", now), {}
-end
-
--- The kernel's per-actor activity window (mag.actor_busy / mag.actor_idle):
--- members tick only while actually working, so the panel shows the loop
--- cycling instead of every row mirroring the run's wall clock.
-local function handle_mag_actor_busy(msg, state)
-  if state.replay_mode then return state, {} end
-  local run_id = msg.run_id
-  local id = msg.id
-  if type(run_id) ~= "string" or type(id) ~= "string" or id == "" then return state, {} end
-  local now = tui.now_ms()
-  return preview_state.lifecycle(run_panel.actor_busy(state, run_id, id, now), run_id, id, "working", now), {}
-end
-
-local function handle_mag_actor_idle(msg, state)
-  if state.replay_mode then return state, {} end
-  local run_id = msg.run_id
-  local id = msg.id
-  if type(run_id) ~= "string" or type(id) ~= "string" or id == "" then return state, {} end
-  local now = tui.now_ms()
-  return preview_state.lifecycle(run_panel.actor_idle(state, run_id, id, now),
-    run_id, id, "idle", now, msg.completion), {}
-end
-
-local function handle_mag_actor_killed(msg, state)
-  if state.replay_mode then return state, {} end
-  local run_id = msg.run_id
-  local id = msg.id
-  if type(run_id) ~= "string" or type(id) ~= "string" or id == "" then return state, {} end
-  local now = tui.now_ms()
-  return preview_state.lifecycle(run_panel.actor_killed(state, run_id, id, now, msg.reason), run_id, id, msg.reason == "run_failed" and "failed" or "killed", now), {}
-end
-
-local function handle_mag_modification_rejected(msg, state)
-  if state.replay_mode then return state, {} end
-  local run_id = msg.run_id
-  if type(run_id) ~= "string" then return state, {} end
-  return run_panel.modification_rejected(state, run_id), {}
-end
-
-local function handle_mag_modification_noop(msg, state)
-  if state.replay_mode then return state, {} end
-  local run_id = msg.run_id
-  if type(run_id) ~= "string" then return state, {} end
-  return run_panel.modification_noop(state, run_id), {}
-end
-
-local function handle_mag_run_complete(msg, state)
-  if state.replay_mode then return state, {} end
-  local run_id = msg.run_id
-  if type(run_id) ~= "string" then return state, {} end
-  local now = tui.now_ms()
-  local next = preview_state.finish_run(run_panel.mag_run_complete(state, run_id, "success", now), run_id, "done", now)
-  return next, {}
-end
-
--- A run that ended on an unhandled failure. Same linger→prune bookkeeping as
--- run_complete (without it a failed run lingers in the sidebar forever), but
--- marks the run failed so its members read red.
-local function handle_mag_run_failed(msg, state)
-  if state.replay_mode then return state, {} end
-  local run_id = msg.run_id
-  if type(run_id) ~= "string" then return state, {} end
-  local now = tui.now_ms()
-  local projected = preview_state.run_failure(state, run_id, msg, now)
-  local next = preview_state.finish_run(run_panel.mag_run_failed(projected, run_id, "failed", now), run_id, "failed", now)
-  return next, {}
-end
-
--- The tool gate broadcasts `tool-gate.tool.invoke { id, from, name, args }`
 
 local function handle_mouse_selection(msg, state)
   local text = msg.text or ""
@@ -1873,7 +1740,7 @@ local function sidebar_termination_asked(msg, state, now)
   local rows = run_panel.row_model(state, now)
   local row = rows[run_panel.clamp_cursor(state.sidebar_cursor, #rows)]
   if row == nil then return state, {} end
-  local run = (state.runs or {})[row.run_id]
+  local run = state.runs[row.run_id]
   if not run or run.completed_at_ms ~= nil then return state, {} end
   local turn_id
   if run.principal == "lead" then
@@ -2003,7 +1870,6 @@ local default_handlers = {
   [conversation_protocol.projection_delta.kind] = handle_conversation_event,
   [conversation_protocol.snapshot.kind]       = handle_conversation_event,
   [conversation_protocol.rewind_rejected.kind] = handle_rewind_rejected,
-  [provider_protocol.context_usage.kind] = handle_context_usage,
   [account_usage.values.kind] = handle_usage_values,
   [tool_protocol.registered.kind]               = handle_tool_register,
   [chat_protocol.graph_result_appended.kind] = handle_graph_result_append,
@@ -2019,19 +1885,24 @@ local default_handlers = {
   [approval_protocol.permission_closed.kind] = handle_tool_permission_closed,
   [tool_protocol.mode_changed.kind]      = handle_gate_mode_changed,
   [graph_protocol.run_started.kind] = handle_mag_run_started,
-  [graph_protocol.nodes_declared.kind] = handle_mag_nodes_declared,
-  [graph_protocol.arrival.kind] = handle_mag_arrival,
-  [graph_protocol.firing.kind] = handle_mag_firing,
-  [graph_protocol.diagnostic.kind] = handle_mag_diagnostic,
-  [graph_protocol.actor_spawned.kind] = handle_mag_actor_spawned,
-  [graph_protocol.actor_ready.kind] = handle_mag_actor_ready,
-  [graph_protocol.actor_busy.kind] = handle_mag_actor_busy,
-  [graph_protocol.actor_idle.kind] = handle_mag_actor_idle,
-  [graph_protocol.actor_killed.kind] = handle_mag_actor_killed,
-  [graph_protocol.modification_rejected.kind] = handle_mag_modification_rejected,
-  [graph_protocol.modification_noop.kind] = handle_mag_modification_noop,
-  [graph_protocol.run_complete.kind] = handle_mag_run_complete,
-  [graph_protocol.run_failed.kind] = handle_mag_run_failed,
+  [graph_protocol.nodes_declared.kind] = on_run(run_panel.nodes_declared),
+  [graph_protocol.actor_spawned.kind] = on_run(run_panel.actor_spawned),
+  [graph_protocol.actor_ready.kind] = on_run(run_panel.actor_ready),
+  [graph_protocol.actor_busy.kind] = on_run(run_panel.actor_busy),
+  [graph_protocol.actor_idle.kind] = on_run(run_panel.actor_idle),
+  [graph_protocol.actor_killed.kind] = on_run(run_panel.actor_killed),
+  [graph_protocol.modification_rejected.kind] = on_run(run_panel.modification_rejected),
+  [graph_protocol.modification_noop.kind] = on_run(run_panel.modification_noop),
+  [graph_protocol.run_complete.kind] = on_run(run_panel.run_complete),
+  [graph_protocol.run_failed.kind] = on_run(run_panel.run_failed),
+  [graph_protocol.arrival.kind] = on_output(preview_state.arrival),
+  [graph_protocol.firing.kind] = on_output(preview_state.firing),
+  [graph_protocol.diagnostic.kind] = on_output(preview_state.diagnostic),
+  [provider_protocol.invoke_requested.kind] = on_output(preview_state.call_started),
+  [provider_protocol.event.kind] = on_output(preview_state.provider_event),
+  [tool_protocol.invoke.kind] = on_output(preview_state.call_started),
+  [tool_protocol.stream.kind] = on_output(preview_state.tool_event),
+  [tool_protocol.result.kind] = on_output(preview_state.tool_event),
   ["mouse.selection"]             = handle_mouse_selection,
 }
 
@@ -2248,26 +2119,10 @@ local function reduce(msg, state, handlers)
   if user_action and kind ~= "key.ctrl_c" then
     state = exit_controls.reset(state)
   end
-  local handler = handlers[kind]
-  local next_state, effects
-  if handler then
-    next_state, effects = handler(msg, state)
-  else
-    local observed = state
-    if not state.replay_mode then
-      observed = preview_state.observe_capability(state, msg, tui.now_ms())
-    end
-    if observed ~= state then
-      local invocation = msg.invocation
-      local correlation = type(invocation) == "table" and invocation.capability_id
-        or msg.request_id or msg.id
-      local owner = (observed.capability_owners or {})[correlation]
-      if owner then
-        next_state, effects = finish_projection_update(state, observed,
-          { run_id = owner.run_id, id = owner.actor_id })
-      else next_state, effects = observed, {} end
-    else next_state, effects = route_keys_and_popups(msg, state) end
-  end
+  -- A gate's tool calls arrive under its own name: `<gate>.tool.invoke`.
+  if tool_protocol.has_addressed_kind(kind, tool_protocol.invoke) then kind = tool_protocol.invoke.kind end
+  local handler = handlers[kind] or route_keys_and_popups
+  local next_state, effects = handler(msg, state)
   -- Model and geometry can change without a navigation key (actor events,
   -- folds, linger pruning). Keep the focused selection valid and visible.
   if next_state.focus == "sidebar" then

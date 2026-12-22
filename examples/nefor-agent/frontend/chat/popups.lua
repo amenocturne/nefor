@@ -459,6 +459,11 @@ function M.login_picker(state)
   })
 end
 
+-- A newer completed run can take the inspected one off the record.
+local function inspected_run(state, p)
+  return state.runs[p.run_id] or { run_id = p.run_id, nodes = {} }
+end
+
 local function run_ident_of(run, run_id)
   if run and type(run.run_name) == "string" and run.run_name ~= "" then return run.run_name end
   return tostring(run_id or "?"):sub(1, 8)
@@ -498,12 +503,11 @@ end
 
 local function node_inspector(state, p, now_ms, visit)
   if visit then return preview_view.node(state, p.run_id, p.actor_id, nil, visit) end
-  local run = (state.runs or {})[p.run_id]
-  local panel_node = run and run.nodes and run.nodes[p.actor_id]
+  local run = inspected_run(state, p)
   local node = preview_state.node(state, p.run_id, p.actor_id)
-  local status = (node and node.status) or (panel_node and panel_node.status) or "unavailable"
-  local factory = (node and node.factory) or (panel_node and panel_node.reasoner) or "?"
-  local elapsed = preview_state.active_elapsed_ms(node, now_ms)
+  local status = node and node.status or "unavailable"
+  local factory = node and node.factory or "?"
+  local elapsed
   local status_line = (run_panel.GLYPHS[status] or "·") .. " " .. status
   if elapsed then status_line = status_line .. " · " .. run_panel.fmt_elapsed_ms(elapsed) end
   local header = tui.column { gap = 0, children = {
@@ -518,7 +522,7 @@ local function node_inspector(state, p, now_ms, visit)
 end
 
 local function aggregate_inspector(state, p, now_ms, visit)
-  local run = (state.runs or {})[p.run_id]
+  local run = inspected_run(state, p)
   local predicate, label
   local selected = {}
   for _, actor_id in ipairs(p.actor_ids or {}) do selected[actor_id] = true end
@@ -542,7 +546,7 @@ local function aggregate_inspector(state, p, now_ms, visit)
     return nil
   end
   local member_parts = {}
-  for actor_id, node in pairs((state.node_previews or {})[p.run_id] or {}) do
+  for actor_id, node in pairs(inspected_run(state, p).nodes) do
     if not predicate or predicate(actor_id) then
       member_parts[#member_parts + 1] = actor_id .. "=" .. tostring(node.status or "pending")
     end
@@ -586,8 +590,8 @@ local function inspect(state, visit)
   local p, now_ms = state.popup, tui.now_ms()
   if p.completed_archive and state.expanded_details ~= true then
     local semantic, agent_groups = {}, {}
-    for actor_id, node in pairs((state.node_previews or {})[p.run_id] or {}) do
-      local kind = tostring(node.factory or ""):gsub("^nefor%.factory%.", "")
+    for actor_id, node in pairs(inspected_run(state, p).nodes) do
+      local kind = preview_state.factory_kind(node)
       if kind == "source" or kind == "process-exec" or kind == "shell-script" then
         semantic[#semantic + 1] = actor_id
       end
@@ -614,7 +618,7 @@ local function inspect(state, visit)
           preview_state.agent_result(state, p.run_id, group), false)
         if result then children[#children + 1] = result end
       end
-      local run = (state.runs or {})[p.run_id]
+      local run = inspected_run(state, p)
       local header = tui.column { gap = 0, children = {
         tui.text { content = "run " .. run_ident_of(run, p.run_id)
           .. " · completed preview", style = STYLE.footer },
@@ -625,7 +629,7 @@ local function inspect(state, visit)
     end
   end
   if p.completed_archive and state.expanded_details == true then
-    local run_nodes = (state.node_previews or {})[p.run_id] or {}
+    local run_nodes = inspected_run(state, p).nodes
     local ids = {}
     for actor_id in pairs(run_nodes) do ids[#ids + 1] = actor_id end
     table.sort(ids)
@@ -641,7 +645,7 @@ local function inspect(state, visit)
     end
     if #children == 0 then children[1] = tui.text {
       content = "No node details were captured.", style = STYLE.status_dim } end
-    local run = (state.runs or {})[p.run_id]
+    local run = inspected_run(state, p)
     local header = tui.column { gap = 0, children = {
       tui.text { content = "run " .. run_ident_of(run, p.run_id)
         .. " · completed node details", style = STYLE.footer },
@@ -664,7 +668,7 @@ function M.visit_inspector_results(state, visit)
 end
 
 -- Map popup variant → inner scrollable key. Used by the scroll-key
--- router in update.lua so PgUp/PgDn route to the active popup's
+-- router in controller.lua so PgUp/PgDn route to the active popup's
 -- scrollable rather than the transcript.
 function M.scroll_key(variant)
   if variant == "help"            then return "popup_help" end

@@ -214,7 +214,7 @@ local first, second = state.entries[3], state.entries[4]
 assert(first.kind == 'agents_md' and first.notice_id == 'saved-first' and first.text == 'Recorded first text')
 assert(first.path == '/missing/AGENTS.md' and first.dir == '/missing')
 assert(second.kind == 'agents_md' and second.notice_id == 'saved-second' and second.text == 'Recorded second text')
-assert(next(state.runs) == nil and next(state.scope_to_run) == nil, 'historical runs must not register live')
+assert(next(state.runs) == nil, 'historical runs must not register live')
 local unmodified = state
 local function reject(patch, source)
   local changed = {}
@@ -276,7 +276,7 @@ local groups = require('nefor.mag_run_projection').build_nodes(restored)
 assert(#groups == 1 and groups[1].name == 'group' and groups[1].status == 'done')
 assert(groups[1].children[1].name == 'produce' and groups[1].children[1].status == 'done')
 assert(groups[1].display_count == 1 and groups[1].children[1].display_count == 256)
-assert(next(state.scope_to_run) == nil and next(state.node_previews) == nil)
+assert(not restored.scope and next(restored.arrivals) == nil, 'a restored run has nothing to inspect')
 unmodified = state
 reject({ runs = { overflow[1] } }) -- valid but duplicate receipt
 apply(completion.body, completion.from)
@@ -287,7 +287,7 @@ assert(#state.entries == 4)
 -- A new live producer can reuse an old scope without inheriting or poisoning
 -- the bindings. The restored IDs still participate in transcript deduplication.
 apply(run('live-run'), 'mag')
-assert(state.runs['live-run'] and state.scope_to_run['reused-scope'] == 'live-run')
+assert(state.runs['live-run'].scope == 'reused-scope')
 apply(notice('saved-first', 'live-run', 'duplicate restored ID'), 'engine')
 assert(#state.entries == 4)
 apply(notice('live', 'live-run', 'New live text'), 'engine')

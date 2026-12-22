@@ -104,5 +104,5 @@ fn semantic_projection_oracle_contract() {
 
 #[test]
 fn mag_runtime_projection_surface_contract() {
-    run_chat(false, &["mag_runtime_projection_test.lua"]);
+    run_chat(true, &["mag_runtime_projection_test.lua"]);
 }
