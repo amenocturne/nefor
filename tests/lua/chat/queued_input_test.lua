@@ -10,13 +10,13 @@ end
 local initial = { entries = {}, input_value = "", in_flight = nil }
 local direct = queued_input.submit(initial, "first", false, "submit-first")
 eq(#direct.entries, 1)
-eq(direct.pending_submission_ids[1], "submit-first")
-eq(direct.pending_user_echo_id, direct.entries[1].local_id)
+eq(direct.sent_submission_ids[1], "submit-first")
+eq(direct.sent_entry_id, direct.entries[1].local_id)
 
 local observed_cli = queued_input.observe_external_submit(initial, "from cli", "submit-cli")
 eq(#observed_cli.entries, 1, "bus submit becomes visible before durable projection")
 eq(observed_cli.entries[1].text, "from cli")
-eq(observed_cli.pending_submission_ids[1], "submit-cli")
+eq(observed_cli.sent_submission_ids[1], "submit-cli")
 local observed_interactive = queued_input.observe_external_submit(
   direct, "first", "submit-first")
 eq(#observed_interactive.entries, 1, "interactive optimistic entry is not duplicated")
@@ -28,8 +28,8 @@ eq(queued_input.is_queued_entry({ queued_entry_id = "queued-owner" },
 
 local interleaved = {
   entries = { direct.entries[1], { role = "system", text = "result" } },
-  pending_submission_ids = direct.pending_submission_ids,
-  pending_user_echo_id = direct.pending_user_echo_id,
+  sent_submission_ids = direct.sent_submission_ids,
+  sent_entry_id = direct.sent_entry_id,
 }
 local unrelated, unrelated_match = queued_input.reconcile_echo(
   interleaved, { "submit-other" }, "other-message", "other-turn")
@@ -39,12 +39,12 @@ local reconciled, matched = queued_input.reconcile_echo(
   interleaved, { "submit-first" }, "message-first", "turn-first")
 eq(matched, true)
 eq(#reconciled.entries, 2, "identity ownership survives non-tail interleaving")
-eq(reconciled.pending_submission_ids, nil)
+eq(reconciled.sent_submission_ids, nil)
 eq(reconciled.entries[2].message_id, "message-first",
   "canonical acknowledgement moves the owned row to the causal tail")
 
 local queued = queued_input.submit(
-  { entries = direct.entries, pending = true }, "queued", true, "submit-queued")
+  { entries = direct.entries, awaiting_answer = true }, "queued", true, "submit-queued")
 eq(#queued.entries, 2)
 local queued_id = queued.queued_entry_id
 eq(queued_id, queued.entries[2].local_id)
@@ -58,7 +58,7 @@ eq(accepted.entries[3].text, "queued", "promotion moves the row to the causal ta
 eq(accepted.entries[3].local_id, queued_id, "promotion preserves stable ownership")
 eq(accepted.in_flight, 2)
 eq(accepted.queued_entry_id, nil)
-eq(accepted.pending_user_echo_id, queued_id)
+eq(accepted.sent_entry_id, queued_id)
 
 local after_accept, echo_owned = queued_input.reconcile_echo(
   accepted, { "submit-queued" }, "message-queued", "turn-queued")
@@ -116,7 +116,7 @@ end
 
 -- A grouped row still holds distinct submissions, including multiline text.
 do
-  local state = queued_input.submit({ entries = {}, pending = true, turn_started_at = 0 },
+  local state = queued_input.submit({ entries = {}, awaiting_answer = true, turn_started_at = 0 },
     "in flight", false, "echo")
   state = queued_input.submit(state, "same\ntext", true, "first")
   state = queued_input.submit(state, "same\ntext", true, "second")
@@ -127,9 +127,9 @@ do
   eq(rejected.entries[2].submission_ids[1], "first")
   eq(rejected.entries[2].submission_ids[2], "third")
   eq(rejected.queued_entry_id, state.queued_entry_id)
-  eq(rejected.pending_user_echo_id, state.pending_user_echo_id)
-  eq(rejected.pending_submission_ids, state.pending_submission_ids)
-  eq(rejected.pending, true)
+  eq(rejected.sent_entry_id, state.sent_entry_id)
+  eq(rejected.sent_submission_ids, state.sent_submission_ids)
+  eq(rejected.awaiting_answer, true)
   eq(rejected.turn_started_at, 0)
   eq(#state.entries[2].submission_ids, 3, "rejection leaves the previous state unchanged")
   eq(select(1, queued_input.reject(rejected, "second")), rejected, "duplicate rejection is inert")

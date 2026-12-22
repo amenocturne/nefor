@@ -27,7 +27,7 @@ local CURSOR_ROW_STYLE = common.CURSOR_ROW_STYLE
 local M = {}
 
 local function thinking_widget(state)
-  if not state.pending then return nil end
+  if not state.awaiting_answer then return nil end
   if state.in_flight ~= nil then return nil end
   local elapsed_ms = state.turn_started_at and (tui.now_ms() - state.turn_started_at) or 0
   local duration = chat_format.humanize_duration_ms(elapsed_ms)
@@ -62,7 +62,7 @@ end
 
 local function transcript(state, statusline)
   local empty_view
-  if state.in_flight == nil and not state.pending then
+  if state.in_flight == nil and not state.awaiting_answer then
     empty_view = statusline.welcome_banner
   end
   return W.chat.view({

@@ -31,7 +31,7 @@ local no_queue, no_queue_decisions = controls.escape_timeout(armed, 1)
 eq(no_queue.escape_token, nil, "matching timeout clears token")
 eq(#no_queue_decisions, 0, "timeout without queue is a no-op")
 
-local queued = queued_input.submit(state({ pending = true }), "queued", true)
+local queued = queued_input.submit(state({ awaiting_answer = true }), "queued", true)
 queued.escape_token, queued.last_esc_ms = 4, 100
 queued.escape_count = 1
 local timed, timed_decisions = controls.escape_timeout(queued, 4)
@@ -57,7 +57,7 @@ eq(#stopped.entries, 2)
 eq(stopped.entries[2].text, "tail")
 eq(stopped.in_flight, 2, "tail ownership remains stable when a later queue is removed")
 eq(stopped.queued_entry_id, nil)
-eq(stopped.pending_user_echo_id, nil, "restoration clears durable echo ownership")
+eq(stopped.sent_entry_id, nil, "restoration clears durable echo ownership")
 
 local after_stale, after_stale_decisions = controls.escape_timeout(stopped, 7)
 eq(after_stale, stopped, "the first press's timeout cannot clear the triple-Esc window")
@@ -81,7 +81,7 @@ eq(one_lead_decisions[1].kind, "hard_stop_lead")
 eq(one_lead_decisions[1].turn_id, "turn-a")
 
 local next_turn = queued_input.submit(state({
-  runs = runs, active_turn_id = "turn-b", pending = true, input_value = "draft",
+  runs = runs, active_turn_id = "turn-b", awaiting_answer = true, input_value = "draft",
 }), "next", true)
 local stale_lead, stale_lead_decisions = controls.confirm_termination(next_turn, lead_request)
 eq(#stale_lead_decisions, 0, "an old confirmation cannot stop the next turn on the same host")

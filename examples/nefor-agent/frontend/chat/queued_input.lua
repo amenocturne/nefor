@@ -8,8 +8,8 @@
 --   sent while idle ──────────────────────> sent entry ── recorded ──> message
 --   sent while busy ──> queued entry ── taken ──┘
 --
--- The state holds the two by their `local_id`: `pending_user_echo_id` is the
--- sent entry, with the ids still to be recorded in `pending_submission_ids`,
+-- The state holds the two by their `local_id`: `sent_entry_id` is the
+-- sent entry, with the ids still to be recorded in `sent_submission_ids`,
 -- and `queued_entry_id` the queued one. Each entry keeps the id and the text of
 -- everything it stands for, so that any part can be taken or refused.
 
@@ -54,7 +54,7 @@ end
 
 local function show_sent(state, entry)
   return shallow_merge(append(state, entry), {
-    pending_submission_ids = entry.submission_ids, pending_user_echo_id = entry.local_id,
+    sent_submission_ids = entry.submission_ids, sent_entry_id = entry.local_id,
   })
 end
 
@@ -76,7 +76,7 @@ end
 
 -- A prompt that wasn't typed here, such as one from the command line.
 function M.observe_external_submit(state, text, submission_id)
-  for _, id in ipairs(state.pending_submission_ids or {}) do
+  for _, id in ipairs(state.sent_submission_ids or {}) do
     if id == submission_id then return state end
   end
   return show_sent(state, holding(Entry.user(text, submission_id), { submission_id }, { text }))
@@ -112,15 +112,15 @@ function M.reconcile_echo(state, submission_ids, message_id, turn_id)
   end
   local recorded = {}
   for _, id in ipairs(submission_ids) do recorded[id] = true end
-  for _, id in ipairs(state.pending_submission_ids or {}) do
+  for _, id in ipairs(state.sent_submission_ids or {}) do
     if not recorded[id] then return state, false end
   end
-  local index, sent = find(state, state.pending_user_echo_id)
+  local index, sent = find(state, state.sent_entry_id)
   if not index then return state, false end
   local message = Entry.bind_canonical(sent, message_id, turn_id)
   message.submission_texts = nil
   return shallow_merge(append(remove(state, index), message), {
-    pending_submission_ids = NIL_SENTINEL, pending_user_echo_id = NIL_SENTINEL,
+    sent_submission_ids = NIL_SENTINEL, sent_entry_id = NIL_SENTINEL,
   }), true
 end
 
@@ -145,12 +145,12 @@ function M.reject(state, submission_id)
     if #left == 0 then next_state = shallow_merge(next_state, { queued_entry_id = NIL_SENTINEL }) end
     return next_state, true
   end
-  next_state, left = without_submission(state, state.pending_user_echo_id, submission_id)
+  next_state, left = without_submission(state, state.sent_entry_id, submission_id)
   if not next_state then return state, false end
-  if #left > 0 then return shallow_merge(next_state, { pending_submission_ids = left }), true end
-  next_state = shallow_merge(next_state, { pending_submission_ids = NIL_SENTINEL, pending_user_echo_id = NIL_SENTINEL })
+  if #left > 0 then return shallow_merge(next_state, { sent_submission_ids = left }), true end
+  next_state = shallow_merge(next_state, { sent_submission_ids = NIL_SENTINEL, sent_entry_id = NIL_SENTINEL })
   if state.active_turn_id == nil and state.in_flight == nil then
-    next_state = shallow_merge(next_state, { pending = false, turn_started_at = NIL_SENTINEL })
+    next_state = shallow_merge(next_state, { awaiting_answer = false, turn_started_at = NIL_SENTINEL })
   end
   return next_state, true
 end
@@ -161,8 +161,8 @@ function M.restore(state)
   if not index then return shallow_merge(state, { queued_entry_id = NIL_SENTINEL }), false end
   return shallow_merge(remove(state, index), {
     queued_entry_id = NIL_SENTINEL,
-    pending_submission_ids = NIL_SENTINEL,
-    pending_user_echo_id = NIL_SENTINEL,
+    sent_submission_ids = NIL_SENTINEL,
+    sent_entry_id = NIL_SENTINEL,
     input_value = queued.text .. " " .. (state.input_value or ""),
   }), true
 end

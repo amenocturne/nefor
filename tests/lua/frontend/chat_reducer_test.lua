@@ -220,7 +220,7 @@ end
 local function double_ctrl_c_exits_consistently_across_chat_contexts()
   local contexts = {
     idle = function() end,
-    active = function(event) assert(event { kind = 'input.submit', value = 'working' }.pending) end,
+    active = function(event) assert(event { kind = 'input.submit', value = 'working' }.awaiting_answer) end,
     focused_input = function(event) assert(event { kind = 'input.change', value = 'draft' }.input_value == 'draft') end,
     popup = function(event) assert(event { kind = 'input.submit', value = '/help' }.popup.variant == 'help') end,
   }

@@ -2870,9 +2870,9 @@ for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
     submission_id = "next" }, state)
   local queued = state.entries[1]
   local function check_queued_input()
-    assert_eq(state.pending_user_echo_id, queued.local_id, "the queued submission still awaits its echo")
-    assert_eq(#state.pending_submission_ids, 1, "exactly one submission awaits its echo")
-    assert_eq(state.pending_submission_ids[1], "next", "the pending submission ID is unchanged")
+    assert_eq(state.sent_entry_id, queued.local_id, "the queued submission still awaits its echo")
+    assert_eq(#state.sent_submission_ids, 1, "exactly one submission awaits its echo")
+    assert_eq(state.sent_submission_ids[1], "next", "the pending submission ID is unchanged")
     assert_eq(state.entries[1].local_id, queued.local_id, "the queued input stays in place")
     assert_eq(state.entries[1].text, "another prompt", "the queued input text is unchanged")
   end
@@ -2880,7 +2880,7 @@ for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
   state = chat[notice.kind](notice, state)
   assert_eq(state.entries[2].kind, "error")
   assert_eq(state.entries[2].title, "Detached result undeliverable")
-  assert_true(state.pending and state.turn_started_at == 1,
+  assert_true(state.awaiting_answer and state.turn_started_at == 1,
     "the detached notice does not settle the active turn")
   check_queued_input()
 

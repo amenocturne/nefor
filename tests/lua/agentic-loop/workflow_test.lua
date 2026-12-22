@@ -1006,7 +1006,7 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
   if frontend == "cli" then
     submission = { kind = "chat.input.submit", text = "B", submission_id = "cli-only" }
   else
-    if frontend == "busy" then chat.pending, chat.turn_started_at = true, 0 end
+    if frontend == "busy" then chat.awaiting_answer, chat.turn_started_at = true, 0 end
     local effects
     chat, effects = update({ kind = "input.submit", value = "B" }, chat)
     submission = effects[1].body
@@ -1014,7 +1014,7 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
       assert_eq(chat.queued_entry_id, chat.entries[2].local_id)
       assert_eq(count_nodes(view(chat), "key", "queued-message"), 1)
     else
-      assert_eq(chat.pending_submission_ids[1], submission.submission_id)
+      assert_eq(chat.sent_submission_ids[1], submission.submission_id)
       assert_eq(count_nodes(view(chat), "content", "[thinking...]"), 1)
     end
   end
@@ -1049,12 +1049,12 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
   assert_eq(chat.entries[1], canonical, "canonical A is untouched")
   assert_eq(chat.queued_entry_id, nil, "B no longer owns a queued row")
   assert_eq(count_nodes(view(chat), "key", "queued-message"), 0)
-  assert_eq(chat.pending_submission_ids, nil)
-  assert_eq(chat.pending_user_echo_id, nil)
+  assert_eq(chat.sent_submission_ids, nil)
+  assert_eq(chat.sent_entry_id, nil)
   local error_text = "  Lead host has ended; open a new session"
   assert_eq(count_nodes(view(chat), "content", error_text), frontend == "cli" and 0 or 1)
   assert_eq(#chat.entries, frontend == "cli" and 1 or 2, "only the optimistic row is replaced by a rejection")
-  assert_eq(chat.pending == true, frontend == "busy", "queued rejection cannot settle unrelated pending UI")
+  assert_eq(chat.awaiting_answer == true, frontend == "busy", "queued rejection cannot settle unrelated pending UI")
   if frontend == "busy" then
     assert_eq(chat.turn_started_at, 0)
   else

@@ -2,7 +2,7 @@
 --
 -- An answer streams into the entry `state.in_flight` points at. The result of a
 -- workflow can come at any moment; while the lead is in the middle of something
--- it waits in `pending_graph_results`, so that it doesn't split a turn.
+-- it waits in `held_graph_results`, so that it doesn't split a turn.
 
 local Entry = require("frontend.chat.entry")
 local common = require("frontend.chat.common")
@@ -53,10 +53,10 @@ local function append_delta(state, message_id, turn_id, extend)
   local index, entry = answer_entry(state, message_id)
   if entry then
     state = M.replace_entry(state, index, extend(entry))
-    return shallow_merge(state, { in_flight = answering_index(state), pending = false })
+    return shallow_merge(state, { in_flight = answering_index(state), awaiting_answer = false })
   end
   state = M.push_entry(state, extend(Entry.bind_canonical(Entry.assistant_stream(), message_id, turn_id)))
-  return shallow_merge(state, { in_flight = #state.entries, pending = false })
+  return shallow_merge(state, { in_flight = #state.entries, awaiting_answer = false })
 end
 
 function M.append_assistant_delta(state, delta, message_id, turn_id)
@@ -80,7 +80,7 @@ function M.finalize_assistant(state, text, model, duration_ms, message_id, turn_
     entry = Entry.bind_canonical(Entry.assistant_stream(), message_id, turn_id)
     state = M.push_entry(state, Entry.finalize(entry, { text = text, model = model, duration_ms = duration_ms }))
   end
-  return shallow_merge(state, { pending = false, turn_started_at = NIL_SENTINEL })
+  return shallow_merge(state, { awaiting_answer = false, turn_started_at = NIL_SENTINEL })
 end
 
 -- Take back what streamed for a message that is no part of the transcript.
@@ -161,14 +161,14 @@ function M.close_lead_unit(state, keep_open_tools)
     entries[index] = entry
   end
   return shallow_merge(state, {
-    entries = entries, in_flight = NIL_SENTINEL, pending = false, turn_started_at = NIL_SENTINEL,
+    entries = entries, in_flight = NIL_SENTINEL, awaiting_answer = false, turn_started_at = NIL_SENTINEL,
   })
 end
 
 -- Whether the lead is in the middle of something. A tool call counts until the
 -- next message, which would mean its result never comes.
 local function is_busy(state)
-  if state.active_turn_id or state.pending or state.in_flight then return true end
+  if state.active_turn_id or state.awaiting_answer or state.in_flight then return true end
   local _, last = find_last(state, function(entry)
     return is_open_tool(entry) or entry.role == "assistant" or entry.role == "user"
   end)
@@ -177,15 +177,15 @@ end
 
 function M.append_graph_result(state, entry)
   if not is_busy(state) then return M.push_entry(state, entry) end
-  local waiting = { table.unpack(state.pending_graph_results or {}) }
+  local waiting = { table.unpack(state.held_graph_results or {}) }
   waiting[#waiting + 1] = entry
-  return shallow_merge(state, { pending_graph_results = waiting })
+  return shallow_merge(state, { held_graph_results = waiting })
 end
 
 function M.flush_graph_results(state)
-  if not state.pending_graph_results then return state end
-  for _, entry in ipairs(state.pending_graph_results) do state = M.push_entry(state, entry) end
-  return shallow_merge(state, { pending_graph_results = NIL_SENTINEL })
+  if not state.held_graph_results then return state end
+  for _, entry in ipairs(state.held_graph_results) do state = M.push_entry(state, entry) end
+  return shallow_merge(state, { held_graph_results = NIL_SENTINEL })
 end
 
 function M.flush_graph_results_if_stable(state)

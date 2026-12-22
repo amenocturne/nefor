@@ -136,10 +136,10 @@ assert(order == 'first prompt | partial answer | graph:actual | recorded interru
 local block = assert(blocks.actual)
 assert(block.output == nil and block.duration_ms == 25)
 assert(block.invocation_label == 'Saved invocation' and block.nodes[1].id == 'node-1')
-assert(not state.pending and not state.in_flight and not state.active_turn_id)
+assert(not state.awaiting_answer and not state.in_flight and not state.active_turn_id)
 state, order = restore('unfinished')
 assert(order == 'first prompt | partial answer | graph:actual', order)
-assert(not state.pending and not state.in_flight and not state.active_turn_id)
+assert(not state.awaiting_answer and not state.in_flight and not state.active_turn_id)
 state, order = restore('rewound')
 assert(order == 'graph:after-rewind | next prompt', order)
 assert(state.input_value == '', 'reopen must not invent or resubmit a draft')
@@ -169,7 +169,7 @@ assert(unsettled.output == nil and not unsettled.error, 'no invented tool outcom
 local live = receipt('after-reopen')
 live._event_source = 'engine'
 state = update(live, state)
-assert(state.entries[#state.entries].run_id == 'after-reopen' and not state.pending_graph_results,
+assert(state.entries[#state.entries].run_id == 'after-reopen' and not state.held_graph_results,
   'an unsettled restored tool must not buffer a new live result')
 for _, change in ipairs { { kind = 'turn_started', turn_id = 'fresh-turn' },
     { kind = 'turn_interrupted', turn_id = 'fresh-turn', terminal = { reason = 'new interruption' } } } do

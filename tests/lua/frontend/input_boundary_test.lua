@@ -32,7 +32,7 @@ local function fixture(opening)
   local function fresh(text)
     local effects, next_state = submit(text)
     assert(#effects == 1 and effects[1].body.kind == chat.submitted.kind and effects[1].body.text == text)
-    assert(persisted == 1 and next_state.pending and #next_state.entries > 0)
+    assert(persisted == 1 and next_state.awaiting_answer and #next_state.entries > 0)
   end
   return step, submit, deliver, fresh
 end
@@ -44,7 +44,7 @@ end
 if not arg[2] or arg[2] == 'early-text' then
   local _, submit, deliver, fresh = fixture()
   local effects, state = submit('early draft')
-  assert(#effects == 0 and not state.pending and #state.entries == 0 and persisted == 0, 'early submit crossed the reducer')
+  assert(#effects == 0 and not state.awaiting_answer and #state.entries == 0 and persisted == 0, 'early submit crossed the reducer')
   assert(state.input_value == 'early draft')
   start(deliver)
   fresh('first admitted')

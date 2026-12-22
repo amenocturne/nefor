@@ -150,13 +150,13 @@ end
 local function send(state, text)
   local submission_id = Entry.next_submission_id()
   local prompt = at_path.expand(text)
-  local busy = state.pending or state.in_flight ~= nil
+  local busy = state.awaiting_answer or state.in_flight ~= nil
   local next_state = taken(queued_input.submit(state, prompt, busy, submission_id), {
     prompt_history = remember(state.prompt_history or {}, text),
     history_cursor = NIL_SENTINEL,
   })
   if not busy then
-    next_state = shallow_merge(next_state, { pending = true, turn_started_at = tui.now_ms() })
+    next_state = shallow_merge(next_state, { awaiting_answer = true, turn_started_at = tui.now_ms() })
   end
   tui.scroll_into_view("transcript")
   return next_state, { publish(chat_protocol.submitted { text = prompt, submission_id = submission_id }) }
@@ -172,7 +172,7 @@ function M.build(slash, usage, saved_sessions)
     local list = state.completion
     local chosen = list and list.trigger == "/" and list.matches[list.cursor]
     if chosen then text = "/" .. chosen.name end
-    if text == "" or state.pending_rewind then return state, {} end
+    if text == "" or state.rewind_request then return state, {} end
 
     local name, args = slash.parse(text)
     if not name then return send(state, text) end

@@ -102,7 +102,7 @@ eq(adopted.pending_model_selection, nil, "an adopted selection is no longer pend
 
 -- Adoption happens on the ack, before any turn completes: nothing about the
 -- surface's turn state is consulted or required.
-eq(adopted.pending, nil, "adoption does not wait on turn completion")
+eq(adopted.awaiting_answer, nil, "adoption does not wait on turn completion")
 
 -- Unknown reasoning default and context window clear rather than inherit.
 local plain = selection.acknowledge(

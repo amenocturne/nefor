@@ -27,7 +27,7 @@ assert(not done.opening and done.completed_resume_id == "opening-1")
 -- A host that ended cannot produce a canonical echo for a subsequent submit.
 local submitted = reduce(chat.submitted { _event_source = "startup", text = "try again", submission_id = "after" },
   controller.initial_state())
-assert(submitted.pending and submitted.pending_submission_ids[1] == "after")
+assert(submitted.awaiting_answer and submitted.sent_submission_ids[1] == "after")
 local rejected_input = reduce(chat.error_appended { submission_id = "after", title = "Lead unavailable",
   message = "Lead host has ended; open a new session", retryable = false }, submitted)
-assert(not rejected_input.pending and rejected_input.entries[2].message == "Lead host has ended; open a new session")
+assert(not rejected_input.awaiting_answer and rejected_input.entries[2].message == "Lead host has ended; open a new session")

@@ -175,7 +175,7 @@ assert(state.conversation_projection.facts.conversations.lead.pending_edit.text 
 apply({kind = 'input.submit'})
 assert(input_count == 1, 'accepted done reopens input')
 assert(not state.opening)
-assert(state.input_value == '' and not state.pending and not state.pending_rewind)
+assert(state.input_value == '' and not state.awaiting_answer and not state.rewind_request)
 assert(state.conversation_id == 'lead' and #state.entries == 4)
 assert(state.entries[1].text == 'real prompt' and state.entries[2].text == 'real answer')
 local first, second = state.entries[3], state.entries[4]

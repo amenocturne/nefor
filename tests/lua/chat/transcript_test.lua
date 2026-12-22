@@ -11,7 +11,7 @@ end
 local initial = {
   entries = {},
   in_flight = nil,
-  pending = true,
+  awaiting_answer = true,
   turn_started_at = 900,
 }
 local ended = transcript.finalize_assistant(initial, "validated answer", "structured-model", 75)
@@ -40,18 +40,18 @@ local function graph(run_id)
   return { role = "graph", kind = "graph_result", run_id = run_id }
 end
 
-local streaming = transcript.append_assistant_delta({ entries = {}, pending = true }, "lead answer")
+local streaming = transcript.append_assistant_delta({ entries = {}, awaiting_answer = true }, "lead answer")
 streaming = transcript.append_graph_result(streaming, graph("first"))
 streaming = transcript.append_graph_result(streaming, graph("second"))
 eq(#streaming.entries, 1, "results stay buffered during a provider stream")
-eq(#streaming.pending_graph_results, 2, "multiple results retain completion order")
+eq(#streaming.held_graph_results, 2, "multiple results retain completion order")
 streaming = transcript.finalize_assistant(streaming, nil, "test-model", 10)
 streaming = transcript.flush_graph_results_if_stable(streaming)
 eq(#streaming.entries, 3)
 eq(streaming.entries[2].run_id, "first", "buffer flushes FIFO")
 eq(streaming.entries[3].run_id, "second", "buffer flushes FIFO")
 
-local open_tool = transcript.push_entry({ entries = {}, pending = false }, {
+local open_tool = transcript.push_entry({ entries = {}, awaiting_answer = false }, {
   role = "tool", kind = "tool_call", id = "tool-1", name = "mag", v = 1,
 })
 open_tool = transcript.append_graph_result(open_tool, graph("tool-result"))
@@ -61,7 +61,7 @@ open_tool = transcript.flush_graph_results_if_stable(open_tool)
 eq(open_tool.entries[2].run_id, "tool-result", "tool completion is a stable boundary")
 
 local between_provider_rounds = transcript.push_entry({
-  entries = {}, active_turn_id = "turn-1", pending = false,
+  entries = {}, active_turn_id = "turn-1", awaiting_answer = false,
 }, {
   role = "tool", kind = "tool_call", id = "fast-mag", name = "mag",
   output = "executing", v = 1,
@@ -80,19 +80,19 @@ between_provider_rounds = transcript.flush_graph_results_if_stable(between_provi
 eq(between_provider_rounds.entries[3].run_id, "fast-result",
   "the turn terminal boundary releases the result after prior provider output")
 
-local idle = transcript.append_graph_result({ entries = {}, pending = false }, graph("idle"))
+local idle = transcript.append_graph_result({ entries = {}, awaiting_answer = false }, graph("idle"))
 eq(idle.entries[1].run_id, "idle", "idle results append immediately")
-eq(idle.pending_graph_results, nil)
+eq(idle.held_graph_results, nil)
 
 local completed_round = transcript.finalize_assistant({
-  entries = {}, pending = true, turn_started_at = 900,
+  entries = {}, awaiting_answer = true, turn_started_at = 900,
 }, "final answer", "structured-model", 10)
 completed_round = transcript.append_graph_result(completed_round, graph("completed"))
 eq(completed_round.entries[1].text, "final answer")
 eq(completed_round.entries[2].run_id, "completed",
   "completed canonical answer is stable before later graph results")
 
-local cancelled = transcript.push_entry({ entries = {}, pending = true }, {
+local cancelled = transcript.push_entry({ entries = {}, awaiting_answer = true }, {
   role = "tool", kind = "tool_call", id = "cancelled-tool", name = "mag", v = 1,
 })
 cancelled = transcript.append_graph_result(cancelled, graph("cancelled"))
@@ -103,13 +103,13 @@ eq(cancelled.entries[1].error, true, "cancelled tool is visibly interrupted")
 eq(cancelled.entries[2].run_id, "cancelled", "cancellation preserves buffered results")
 
 local terminal = transcript.finalize_assistant({
-  entries = {}, pending = true, turn_started_at = 900,
+  entries = {}, awaiting_answer = true, turn_started_at = 900,
 }, "provider answer", "structured-model", 10)
 terminal = transcript.push_entry(terminal, {
   role = "assistant", kind = "text", text = "durable answer", v = 999,
 })
 terminal = transcript.close_lead_unit(terminal)
-eq(terminal.pending, false, "terminal close clears the thinking placeholder")
+eq(terminal.awaiting_answer, false, "terminal close clears the thinking placeholder")
 eq(terminal.entries[1].text, "provider answer", "terminal close retains streamed content")
 eq(terminal.entries[2].text, "durable answer", "terminal close retains durable content")
 local terminal_again = transcript.close_lead_unit(terminal)
@@ -118,7 +118,7 @@ eq(terminal_again.entries[1].text, "provider answer")
 eq(terminal_again.entries[2].text, "durable answer")
 
 local reasoning_only = transcript.append_reasoning_delta({
-  entries = {}, pending = true, turn_started_at = 900,
+  entries = {}, awaiting_answer = true, turn_started_at = 900,
 }, "partial reasoning")
 reasoning_only = transcript.finalize_assistant(reasoning_only, nil, "reasoning-model")
 reasoning_only = transcript.attach_latest_assistant_stats(reasoning_only, 7, nil)
@@ -135,7 +135,7 @@ eq(reasoning_again.entries[1], reasoning_only.entries[1],
   "duplicate abnormal close does not rewrite a settled reasoning entry")
 
 local partial_text = transcript.append_reasoning_delta({
-  entries = {}, pending = true, turn_started_at = 900,
+  entries = {}, awaiting_answer = true, turn_started_at = 900,
 }, "why")
 partial_text = transcript.append_assistant_delta(partial_text, "partial answer")
 partial_text = transcript.attach_latest_assistant_stats(partial_text, 3, 12)
@@ -153,7 +153,7 @@ eq(partial_text.entries[1].output_tokens, 3)
 -- releases the in-flight slot, so the next attempt streams into the position
 -- the retracted one occupied.
 local Entry = require("frontend.chat.entry")
-local discardable = { entries = {}, pending = true, turn_started_at = 900 }
+local discardable = { entries = {}, awaiting_answer = true, turn_started_at = 900 }
 discardable = transcript.push_entry(discardable,
   Entry.bind_canonical(Entry.assistant_stream(), "kept", "turn"))
 discardable = transcript.append_reasoning_delta(discardable, "provisional", "attempt-1", "turn")
@@ -167,7 +167,7 @@ eq(transcript.discard_message(discarded, "attempt-1").entries, discarded.entries
 eq(transcript.discard_message(discarded, "").entries, discarded.entries,
   "an empty message id retracts nothing")
 
-local shifted = { entries = {}, pending = true }
+local shifted = { entries = {}, awaiting_answer = true }
 shifted = transcript.push_entry(shifted,
   Entry.bind_canonical(Entry.assistant_stream(), "gone", "turn"))
 shifted = transcript.push_entry(shifted,
@@ -178,7 +178,7 @@ eq(reindexed.in_flight, 1, "removing an earlier entry keeps the in-flight index 
 
 -- Canonical identity, rather than equal content or the global live slot,
 -- distinguishes a rejected structured-output attempt from its correction.
-local corrected = { entries = {}, pending = true }
+local corrected = { entries = {}, awaiting_answer = true }
 corrected = transcript.append_assistant_delta(
   corrected, "same answer", "attempt-a", "turn-corrected")
 corrected = transcript.discard_message(corrected, "attempt-a")
@@ -193,7 +193,7 @@ eq(corrected.entries[1].streaming, false)
 
 -- Concurrent canonical lifecycles may interleave. Completing one must neither
 -- absorb nor clear another message's live reasoning entry.
-local overlapping = { entries = {}, pending = true }
+local overlapping = { entries = {}, awaiting_answer = true }
 overlapping = transcript.append_assistant_delta(
   overlapping, "lead response", "lead-message", "lead-turn")
 overlapping = transcript.append_reasoning_delta(

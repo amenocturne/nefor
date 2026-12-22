@@ -77,9 +77,9 @@ function M.initial_state(opening)
     model_selected_by_user = nil,
     pending_model_selection = nil,
 
-    -- The turn. `pending`: something was sent and nothing has come back yet.
+    -- The turn. `awaiting_answer`: something was sent, nothing has come back yet.
     -- `in_flight`: the place of the entry an answer is streaming into.
-    pending = false,
+    awaiting_answer = false,
     in_flight = nil,
     turn_started_at = nil,
     active_turn_id = nil,
@@ -104,7 +104,7 @@ function M.initial_state(opening)
     escape_token_seq = 0,
     escape_count = nil,
     exit_token_seq = 0,
-    pending_rewind = nil,
+    rewind_request = nil,
     rewind_notice = nil,
   }
 end
@@ -237,7 +237,7 @@ end
 -- A prompt given on the command line. What is typed goes through commands.lua.
 local function handle_chat_submit(msg, state)
   if msg.text == "" then return state, {} end
-  state = shallow_merge(state, { rewind_notice = NIL_SENTINEL, pending_rewind = NIL_SENTINEL, pending = true })
+  state = shallow_merge(state, { rewind_notice = NIL_SENTINEL, rewind_request = NIL_SENTINEL, awaiting_answer = true })
   return queued_input.observe_external_submit(state, msg.text, msg.submission_id), {}
 end
 
@@ -246,7 +246,7 @@ local function handle_error_append(msg, state)
   local entry = Entry.error(message_text(msg.title) or "Something went wrong",
     message_text(msg.message) or "The operation failed.", msg.retryable)
   if msg.non_terminal then return transcript.push_entry(state, entry), {} end
-  state = shallow_merge(state, { pending = false, turn_started_at = NIL_SENTINEL })
+  state = shallow_merge(state, { awaiting_answer = false, turn_started_at = NIL_SENTINEL })
   return transcript.flush_graph_results(transcript.push_entry(state, entry)), {}
 end
 
@@ -481,7 +481,7 @@ end
 local function unrecorded_entries(state)
   local kept = {}
   for _, entry in ipairs(state.entries) do
-    local sent = entry.local_id and (entry.local_id == state.pending_user_echo_id or entry.local_id == state.queued_entry_id)
+    local sent = entry.local_id and (entry.local_id == state.sent_entry_id or entry.local_id == state.queued_entry_id)
     if sent or (entry.kind == "compaction" and entry.status == "pending") then kept[#kept + 1] = entry end
   end
   return kept
@@ -519,7 +519,7 @@ function on_conversation.active_changed(state, action)
     active_turn_entry_start = NIL_SENTINEL,
     raw_selector = raw_selector.initial(),
     raw_tool_id = NIL_SENTINEL,
-    pending_rewind = NIL_SENTINEL,
+    rewind_request = NIL_SENTINEL,
     rewind_notice = NIL_SENTINEL,
   })
 end
@@ -546,14 +546,14 @@ end
 function on_conversation.rewind_restored(state, action)
   return shallow_merge(state, {
     input_value = action.pending_edit.text or "",
-    pending_rewind = NIL_SENTINEL,
+    rewind_request = NIL_SENTINEL,
     rewind_notice = "Rewound to before this prompt — edit and send to continue",
-    pending = false,
+    awaiting_answer = false,
     in_flight = NIL_SENTINEL,
     active_turn_id = NIL_SENTINEL,
     active_turn_entry_start = NIL_SENTINEL,
     queued_entry_id = NIL_SENTINEL,
-    pending_user_echo_id = NIL_SENTINEL,
+    sent_entry_id = NIL_SENTINEL,
   })
 end
 
@@ -562,7 +562,7 @@ function on_conversation.rewind_cleared(state)
   return shallow_merge(state, {
     input_value = "",
     rewind_notice = NIL_SENTINEL,
-    pending_rewind = NIL_SENTINEL,
+    rewind_request = NIL_SENTINEL,
   })
 end
 
@@ -576,11 +576,11 @@ function on_conversation.restore_open_boundary(state, action)
 end
 
 function on_conversation.turn_started(state, action)
-  if state.active_turn_id == action.turn_id then return shallow_merge(state, { pending = true }) end
+  if state.active_turn_id == action.turn_id then return shallow_merge(state, { awaiting_answer = true }) end
   return shallow_merge(state, {
     active_turn_id = action.turn_id,
     active_turn_entry_start = #state.entries + 1,
-    pending = true,
+    awaiting_answer = true,
     turn_discarded_assistant = NIL_SENTINEL,
   })
 end
@@ -765,9 +765,9 @@ local function handle_conversation_event(msg, state)
 end
 
 local function handle_rewind_rejected(msg, state)
-  if not state.pending_rewind or msg.request_id ~= state.pending_rewind.request_id then return state, {} end
+  if not state.rewind_request or msg.request_id ~= state.rewind_request.request_id then return state, {} end
   return shallow_merge(state, {
-    pending_rewind = NIL_SENTINEL,
+    rewind_request = NIL_SENTINEL,
     rewind_notice = NIL_SENTINEL,
     popup = {
       variant = "warning",
@@ -824,7 +824,7 @@ function M.show_replayed_rows(state, staged)
     conversation_projection = staged.conversation_projection,
     raw_selector = staged.raw_selector or raw_selector.initial(),
     current_context_tokens = staged.current_context_tokens or NIL_SENTINEL,
-    pending = false, in_flight = NIL_SENTINEL, active_turn_id = NIL_SENTINEL,
+    awaiting_answer = false, in_flight = NIL_SENTINEL, active_turn_id = NIL_SENTINEL,
     active_turn_entry_start = NIL_SENTINEL, turn_started_at = NIL_SENTINEL,
   })
 end
@@ -963,14 +963,14 @@ local function handle_escape(_msg, state)
   end
 
   -- The rewind was asked for and can't be taken back; wait for the answer.
-  if state.pending_rewind then return state, {} end
+  if state.rewind_request then return state, {} end
   if state.focus == "sidebar" then return shallow_merge(state, { focus = "prompt" }), {} end
   if state.completion then return shallow_merge(state, { completion = NIL_SENTINEL }), {} end
   if state.history_cursor then
     return shallow_merge(state, { input_value = "", history_cursor = NIL_SENTINEL }), {}
   end
 
-  local idle = not state.pending and not state.active_turn_id
+  local idle = not state.awaiting_answer and not state.active_turn_id
   if count == 1 and idle then
     local armed, effects = apply_control_decisions(workflow_controls.arm_rewind(state, now))
     local prompts = state.conversation_projection.user_prompts
@@ -1222,7 +1222,7 @@ local popup_keys = {
       last_esc_ms = NIL_SENTINEL,
       escape_token = NIL_SENTINEL,
       escape_count = NIL_SENTINEL,
-      pending_rewind = { request_id = request_id, conversation_id = state.conversation_id },
+      rewind_request = { request_id = request_id, conversation_id = state.conversation_id },
       rewind_notice = "Rewinding…",
     }), {
       publish(conversation_protocol.rewind_request {
