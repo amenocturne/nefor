@@ -524,15 +524,6 @@ function on_conversation.active_changed(state, action)
   })
 end
 
-function on_conversation.active_cleared(state)
-  return shallow_merge(state, {
-    conversation_id = NIL_SENTINEL,
-    current_context_tokens = NIL_SENTINEL,
-    active_turn_id = NIL_SENTINEL,
-    active_turn_entry_start = NIL_SENTINEL,
-  })
-end
-
 -- The actions that follow draw the whole conversation again.
 function on_conversation.snapshot_reset(state)
   return shallow_merge(close_and_flush_lead_unit(state), {
@@ -718,17 +709,6 @@ end
 function on_conversation.turn_failed(state, action)
   local terminal = action.terminal or {}
   return end_turn_with(state, action, failed_entry(terminal.error or terminal.message))
-end
-
-function on_conversation.conversation_failed(state, action)
-  return end_turn_with(state, action, failed_entry(action.message))
-end
-
-function on_conversation.conversation_interrupted(state)
-  return transcript.flush_graph_results(shallow_merge(transcript.close_lead_unit(state), {
-    active_turn_id = NIL_SENTINEL,
-    active_turn_entry_start = NIL_SENTINEL,
-  }))
 end
 
 function on_conversation.compaction_pending(state, action)

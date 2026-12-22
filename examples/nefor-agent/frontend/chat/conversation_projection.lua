@@ -42,7 +42,7 @@ local function initial(active_conversation_id, facts)
 end
 
 function M.new()
-  return initial(nil)
+  return initial()
 end
 
 local function action(actions, kind, fields)
@@ -300,19 +300,6 @@ on_change.context_compaction_pending = compaction_changed
 on_change.context_compaction_completed = compaction_changed
 on_change.context_compaction_failed = compaction_changed
 
-function on_change.conversation_interrupted(_state, actions)
-  action(actions, "conversation_interrupted")
-end
-
-function on_change.conversation_failed(_state, actions, change)
-  local terminal = change.terminal or {}
-  local message
-  for _, field in ipairs { "error", "message", "reason" } do
-    if not message and type(terminal[field]) == "string" then message = terminal[field] end
-  end
-  action(actions, "conversation_failed", { terminal = terminal, message = message })
-end
-
 -- === Facts and deltas ===
 
 -- Add a fact to the copy of its conversation. Keeps what the fact's delta will
@@ -374,7 +361,6 @@ function M.reduce(previous, body)
   end
   if body.kind == conversation_protocol.active_changed.kind then
     local id = body.conversation_id
-    if not id or id == "" then return initial(nil, previous.facts), { { kind = "active_cleared" } } end
     if previous.active_conversation_id == id then return previous, {} end
     return initial(id, previous.facts), { { kind = "active_changed", conversation_id = id } }
   end
