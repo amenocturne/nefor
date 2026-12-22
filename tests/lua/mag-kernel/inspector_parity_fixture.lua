@@ -17,7 +17,7 @@ return function(send, replies, run_id, conversation_id, calls_event, external, h
   end
   local function record_run(id, conv)
     dispatch("mag.run_started", { run_id = id, run_name = id, principal = "lead" })
-    for _, actor in ipairs({ "worker.llm", "worker.run-tool", "worker.tool-result" }) do
+    for _, actor in ipairs({ "worker.llm", "worker.run-tool", "worker.tool-result", "worker.inbox", "worker.answer-inbox" }) do
       dispatch("mag.actor_spawned", { run_id = id, id = actor, factory = actor:match("%.(.+)$") })
     end
     local refs = {}
@@ -55,6 +55,11 @@ return function(send, replies, run_id, conversation_id, calls_event, external, h
       dispatch("tool.result", { id = cap, result = external[i].output })
     end
     arrival("worker.run-tool", "handle", "generic-tool.ToolHandle", { value = handle }, { firing_id = "firing:1" })
+    -- An inbox passes the results on by reference, alone or beside an outcome.
+    local send_results = { constructor = "Send", value = { constructor = "Resume", value = { feedback = handle } } }
+    arrival("worker.inbox", "dispatch", "nefor.nudges.Dispatch", { value = send_results })
+    arrival("worker.answer-inbox", "decision", "nefor.nudges.Decision",
+      { value = { { constructor = "Pending", value = {} }, send_results } })
     firing("worker.tool-result", "firing:2", "handle")
     arrival("worker.tool-result", "prepared", "generic-provider.ProviderOut", prepared,
       prepared.control_metadata)
@@ -117,6 +122,11 @@ return function(send, replies, run_id, conversation_id, calls_event, external, h
   assert(not text_present(external[1].output) and not text_present(prepared.value.content[1].content, true))
   settle(visible)
   dispatch("key.q")
+  for _, inbox in ipairs({ "worker.inbox", "worker.answer-inbox" }) do
+    settle((open(run_id, inbox)))
+    assert(not text_present("raw-stream-sentinel"))
+    dispatch("key.q")
+  end
   assert(not next((open(run_id, "worker.llm"))), "collapsed agent preview does not display the tool input")
   dispatch("key.q")
   lookups = open(run_id)
