@@ -93,12 +93,12 @@ function M.new(publish)
     if not M.accepts(body.kind) then return end
     nodes = nodes or {}
     runs[run] = nodes
-    local state = nodes[node] or { receive = inbox(body.params), seen = {} }
-    nodes[node] = state
-    if state.seen[body.firing_id] then return end
-    state.seen[body.firing_id] = true
+    -- Receipt consumption is single-use and receive settles synchronously.
+    -- Only the queues and open turn have to survive between firings.
+    local receive = nodes[node] or inbox(body.params)
+    nodes[node] = receive
     local done = { kind = "graph.node.done", run_id = run, node_id = node, firing_id = body.firing_id }
-    local release, outcome, err = state.receive(body)
+    local release, outcome, err = receive(body)
     if err then
       if body.input.constructor == "Results" then
         require("runtime.mag-result-index").unused({ run_id = run, publish = publish }, body.input.value,
