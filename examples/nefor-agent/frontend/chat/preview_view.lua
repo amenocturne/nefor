@@ -227,7 +227,8 @@ function M.activity(item, state, node, is_last, options, refs)
       local ref = preview_state.tool_result_ref(state, call.run_id, call.tool_slot.firing_id,
         call.tool_slot.index, call.actor_id)
       if ref then return result_widget(state, ref, value.value.name, refs) end
-      return tui.text { content = "Tool result disposition not established", style = STYLE.status_dim }
+      return tui.text { content = "Called by the workflow itself, not by a model. The result went to the next node or the workflow's output.",
+        style = STYLE.status_dim, wrap = "word" }
     end
   end
   if stream and options.hide_tool_streams then return nil end
