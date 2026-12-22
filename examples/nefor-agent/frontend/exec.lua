@@ -2,6 +2,7 @@
 -- decides when to stop; only the lead knows when a submitted request settles.
 local chat = require("nefor.chat_protocol")
 local loop = require("nefor.agentic_loop_protocol")
+local actor = require("nefor.actor_protocol")
 local M = {}
 
 function M.new(opts)
@@ -57,7 +58,20 @@ function M.new(opts)
     end
   end
 
+  -- What the chat shows as an error and no turn will report: a turn's own
+  -- error arrives as its outcome, but nothing else tells a script why the
+  -- session cannot open or what went wrong beside its turns.
+  local function report_error(title, message)
+    send { type = "error", title = title, message = message }
+  end
+
   local function observe(body)
+    if body.kind == chat.error_appended.kind then
+      if body.non_terminal or phase == "opening" then report_error(body.title, body.message) end
+      return
+    elseif body.kind == actor.handler_failed.kind then
+      return report_error("Lua actor failed: " .. body.actor, body.message)
+    end
     if body.kind ~= loop.request_completed.kind or not pending[body.request_id]
         or body.session_id ~= session_id then return end
     pending[body.request_id] = nil

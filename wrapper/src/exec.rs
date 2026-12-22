@@ -151,11 +151,17 @@ fn output(opts: &Exec, line: &str, event: &Value) -> Result<()> {
                 writeln!(io::stdout(), "{answer}")?;
             }
             if let Some(path) = &opts.output_last_message {
-                std::fs::write(path, answer)?;
+                std::fs::write(path, answer).with_context(|| path.display().to_string())?;
             }
         } else if !opts.json {
-            eprintln!("nefor: {}", event["error"]);
+            match event["error"]["message"].as_str() {
+                Some(message) => eprintln!("nefor: {message}"),
+                None => eprintln!("nefor: {}", event["error"]),
+            }
         }
+    } else if event["type"] == "error" && !opts.json {
+        let field = |name: &str| event[name].as_str().unwrap_or_default().to_owned();
+        eprintln!("nefor: {}: {}", field("title"), field("message"));
     }
     Ok(())
 }
@@ -246,7 +252,7 @@ pub(crate) async fn run(
                 }
                 if let Err(err) = output(opts, &line, &event) {
                     if !output_failed {
-                        eprintln!("nefor: writing output: {err}");
+                        eprintln!("nefor: writing output: {err:#}");
                         output_failed = true;
                     }
                     if open {

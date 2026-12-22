@@ -54,6 +54,15 @@ successful turn as, for example:
 ```
 
 A non-successful completion carries an error. Treat request IDs as opaque.
+Trouble that belongs to no turn, such as a tool that could not be registered, is
+an event of its own; without `--json` it is a line on stderr:
+
+```json
+{"type":"error","title":"Tool advertisement rejected: extra","message":"Invalid display for broken: ..."}
+```
+
+A failure before the session opens, such as a bad option or a broken config, is
+reported on stderr and by the exit status only.
 A completion describes a turn, not whether the journal was flushed.
 
 After readiness and replay, the positional prompt goes first. Send further

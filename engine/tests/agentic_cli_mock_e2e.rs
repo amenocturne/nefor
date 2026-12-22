@@ -3090,6 +3090,53 @@ end
 }
 
 #[test]
+fn exec_reports_a_rejected_tool_advertisement_beside_the_answer() {
+    if deadline::supervise() {
+        return;
+    }
+    let dir = isolated_example("exec-error-");
+    add_fixture_layer(
+        &dir,
+        "rejected-advertisement",
+        r#"
+return function(phase, value)
+  if phase == "composition-start" then
+    nefor.bus.on_event("tool-gate.hello", function()
+      require("core.envelope").emit_as("extra", nil, { kind = "tool-gate.tools.advertise", source = "extra",
+        tools = { { name = "broken", description = "no display", input_schema = {} } } })
+    end)
+  end
+  return value
+end
+"#,
+    );
+    let plain = run(&dir, &["exec", "--one-shot", "hello"]);
+    let answer = success(&plain);
+    let stderr = String::from_utf8_lossy(&plain.stderr);
+    let reason = "Tool advertisement rejected: extra: Invalid display for broken";
+    assert!(stderr.contains(&format!("nefor: {reason}")), "{stderr}");
+    assert!(!answer.contains("rejected"), "stdout has only the answer");
+    assert!(
+        !stderr.contains("ERROR"),
+        "a good run reports no error of its own: {stderr}"
+    );
+
+    let json = run(&dir, &["exec", "--one-shot", "--json", "hello"]);
+    successful_turn(&json);
+    let reported = std::str::from_utf8(&json.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|event| event["type"] == "error")
+        .collect::<Vec<_>>();
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    assert_eq!(reported[0]["title"], "Tool advertisement rejected: extra");
+    assert!(reported[0]["message"]
+        .as_str()
+        .is_some_and(|message| message.starts_with("Invalid display for broken")));
+}
+
+#[test]
 fn uncertain_workflow_is_not_prompted_or_dispatched_in_auto() {
     if deadline::supervise() {
         return;

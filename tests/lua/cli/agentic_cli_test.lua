@@ -37,7 +37,10 @@ require("frontend.actor").install {
     return { send = function(frame) frames[#frames + 1] = frame; return true end }
   end,
   fold = function(f) deliver = f end,
-  display = { [loop.request_completed.kind] = function(body) return body end },
+  display = {
+    [loop.request_completed.kind] = function(body) return body end,
+    [chat.error_appended.kind] = function(body) return body end,
+  },
   publish = function(body) sent[#sent + 1] = body end,
   quit = function() flushes = flushes + 1 end,
 }
@@ -85,6 +88,26 @@ complete("a", "s")
 assert(#frames == count and flushes == 0)
 receive { type = "attach" }
 assert(frames[#frames].type == "projection" and frames[#frames].state.content == "final")
+local function reported()
+  local errors = {}
+  for _, frame in ipairs(frames) do
+    if frame.type == "error" then errors[#errors + 1] = frame.title .. ": " .. frame.message end
+  end
+  return errors
+end
+deliver(entry(chat.error_appended { title = "Turn failed", message = "its outcome says so" }))
+assert(#reported() == 0, "a turn reports its own error")
+deliver(entry(chat.error_appended { title = "Tool rejected", message = "no display", non_terminal = true }))
+assert(#reported() == 1 and reported()[1] == "Tool rejected: no display")
+do
+  local shown
+  local opening = require("frontend.exec").new { loop = {}, shutdown = {} }
+  opening.bind(function(frame) shown = frame end)
+  opening.observe(chat.error_appended { title = "Lead program failed to compile", message = "bad.mag" })
+  assert(shown.type == "error" and shown.message == "bad.mag", "no turn can report why the session won't open")
+  opening.observe(require("nefor.actor_protocol").handler_failed { actor = "sessions", message = "boom" })
+  assert(shown.title == "Lua actor failed: sessions" and shown.message == "boom")
+end
 control("f", "prompt", "again")
 receive { type = "shutdown" }
 assert(sent[#sent].kind == chat.interrupt_all.kind and flushes == 0)
