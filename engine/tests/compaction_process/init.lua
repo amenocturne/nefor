@@ -104,8 +104,10 @@ local mag = require("runtime.mag-transport")({
   settlement_ingress = settlements, private_tool_transport = private.file_reply { source = source.name },
 })
 actor.spawn(mag)
+local nudges = require("runtime.mag-nudges")
+actor.spawn(mag.stock_node_actor(nudges, nil, nudges.accepts))
 actor.spawn(require("runtime.mag-stock-turn")(mag.stock_node_actor, {
-  projection = require("libs.model-context").new(require("libs.model-context-policy")), catalog = require("runtime.mag-catalog")({ source }), settlement_ingress = settlements,
+  projection = require("libs.model-context").new(require("libs.model-context-policy")), catalog = require("runtime.mag-catalog")({ source }), settlement_ingress = settlements, listen_private = mag.listen_private,
 }))
 actor.spawn(require("runtime.mag-node")(require("runtime.mag-options")))
 if authored_cancel then return dofile(ROOT .. "/engine/tests/compaction_process/authored-cancel.lua") end
