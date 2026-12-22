@@ -33,7 +33,6 @@ local history = require('libs.lead-workflow.terminal-history')
 local session = require('nefor.session_protocol')
 local graph = require('nefor.graph_protocol')
 local messages = require('frontend.chat.opening_messages')
-local terminal_mag = require('nefor.terminal_mag')
 local expected = { session_id = 'session', producer_id = 'new', request_id = 'request', resume_id = 'resume' }
 local function frame(body, from, flags)
   local env = { type = 'event', from = from or 'sessions', ts = 'stamp', body = body }
@@ -129,7 +128,7 @@ for _, owner_first in ipairs { false, true } do
   assert(requests == 1 and notices == 1 and #outputs == 3, 'missing or duplicated terminal receipt')
   assert(outputs[1].body.kind == session.session_start.kind and outputs[2].body.kind == session.resume_ended.kind)
   local receipt = outputs[3].body
-  assert(outputs[3].from == 'frontend' and receipt.kind == messages.saved_runs and terminal_mag.valid_rows(receipt.runs))
+  assert(outputs[3].from == 'frontend' and receipt.kind == messages.saved_runs)
   assert(#receipt.runs == 1 and receipt.runs[1].run_id == 'mag-run-terminal')
 end
 

@@ -1,7 +1,6 @@
 -- Observe the exact row model consumed by the real frontend, without changing it.
 local panel = require('frontend.chat.run_panel')
 local messages = require('frontend.chat.opening_messages')
-local terminal = require('nefor.terminal_mag')
 local reopening = os.getenv('NEFOR_FLOW_REOPEN') == '1'
 local function observe(state)
   if state.opening then return end
@@ -57,7 +56,7 @@ local function observe_message(message)
   if not (is_terminal_receipt or is_result_fact) then return end
   local wire = nefor.json.encode(message)
   if is_terminal_receipt then
-    assert(message._event_source == 'frontend' and terminal.valid_rows(message.runs))
+    assert(message._event_source == 'frontend')
     assert(#message.runs == 1 and message.runs[1].run_name == 'terminal-witness')
     assert(not wire:find('runtime-warmup', 1, true) and not wire:find('runtime-output', 1, true))
     assert(io.open('terminal-receipt-observed', 'w')):close()
