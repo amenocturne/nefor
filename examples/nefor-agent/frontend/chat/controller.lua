@@ -676,7 +676,7 @@ function on_conversation.retry_started(state, action, restoring)
     -- The provider's own report of this retry may be on screen already.
     id = provenance.request_id or retry.id,
     turn_id = action.turn_id,
-    level = "warning",
+    level = "warn",
     text = retry_notice.text(retry.reason, provenance),
     ttl_ms = retry_notice.ttl_ms(provenance),
   }, state))

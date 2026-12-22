@@ -296,7 +296,7 @@ local function compactions(provider)
   -- and whoever shows it can drop it once the compaction settles.
   function compaction.retried(body)
     if not running[body.request_id] then return end
-    publish(chat_protocol.toast { id = body.request_id, level = "warning", ttl_ms = body.delay_ms + 1500,
+    publish(chat_protocol.toast { id = body.request_id, level = "warn", ttl_ms = body.delay_ms + 1500,
       text = ("Compaction retries in %d s: %s"):format(math.ceil(body.delay_ms / 1000), body.message) })
   end
 
