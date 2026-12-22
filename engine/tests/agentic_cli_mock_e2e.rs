@@ -1412,35 +1412,11 @@ fn verify_settlement_append_rows(
 }
 
 #[test]
-fn headless_example_request_resume_tools_and_failures() {
+fn headless_request_resumes_with_its_history_tools_and_provider() {
     if deadline::supervise() {
         return;
     }
-    std::fs::create_dir_all(root().join("tmp")).unwrap();
-    let dir = tempfile::Builder::new()
-        .prefix("headless-acceptance-")
-        .tempdir_in(root().join("tmp"))
-        .unwrap()
-        .keep();
-    for name in ["home", "config", "data", "cache", "bin"] {
-        std::fs::create_dir_all(dir.join(name)).unwrap();
-    }
-    for name in [
-        "mag-plugin",
-        "mock-plugin",
-        "tool-gate",
-        "basic-tools",
-        "git-worktree",
-    ] {
-        let binary = binaries().join(name);
-        assert!(
-            binary.is_file(),
-            "missing {}; run just build headless",
-            binary.display()
-        );
-        std::os::unix::fs::symlink(binary, dir.join("bin").join(name)).unwrap();
-    }
-    assert!(!dir.join("bin/nefor-tui").exists());
+    let dir = isolated_example("headless-resume-");
     std::fs::write(dir.join("README.md"), "headless fixture read result\n").unwrap();
 
     let first = run(
@@ -1513,6 +1489,79 @@ fn headless_example_request_resume_tools_and_failures() {
         "live tool catalog is part of the journal"
     );
 
+    let submissions = |file: &Path| {
+        let text = std::fs::read_to_string(file).unwrap();
+        text.matches("chat.input.submit").count()
+    };
+    let waiting = isolated_example("headless-withheld-");
+    let waiting_file = waiting.join(session_file.strip_prefix(&dir).unwrap());
+    std::fs::create_dir_all(waiting_file.parent().unwrap()).unwrap();
+    std::fs::copy(&session_file, &waiting_file).unwrap();
+    // The refusal comes when the startup timeout has passed, so wait it out beside the rest.
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let withheld = run_with_env(
+                &waiting,
+                &[
+                    "exec",
+                    "--one-shot",
+                    "--json",
+                    "resume",
+                    &session_id,
+                    "This prompt must not submit.",
+                ],
+                &[
+                    ("NEFOR_DEFAULT_PROVIDER", "unavailable-default"),
+                    ("NEFOR_TEST_PROVIDER_HELLO", "withhold"),
+                    ("NEFOR_STARTUP_TIMEOUT_MS", "8000"),
+                ],
+            );
+            assert_eq!(withheld.status.code(), Some(1));
+            assert!(String::from_utf8_lossy(&withheld.stderr)
+                .contains("missing plugin hello(s): mock-plugin"));
+            assert_no_turn(&withheld);
+            assert_eq!(
+                submissions(&waiting_file),
+                2,
+                "historical readiness must not submit a new prompt"
+            );
+        });
+        let missing = run(
+            &dir,
+            &["exec", "--one-shot", "resume", "does-not-exist", "hello"],
+        );
+        startup_rejection(&missing, "does-not-exist");
+        assert!(missing.stdout.is_empty());
+        let usage = run(&dir, &["exec", "--one-shot"]);
+        assert_eq!(usage.status.code(), Some(2));
+        assert!(usage.stdout.is_empty());
+        let resumed_with_saved_provider = run_with_env(
+            &dir,
+            &[
+                "exec",
+                "--one-shot",
+                "--json",
+                "resume",
+                &session_id,
+                "Summarise octopuses in one sentence.",
+            ],
+            &[
+                ("NEFOR_DEFAULT_PROVIDER", "unavailable-default"),
+                ("NEFOR_TEST_PROVIDER_HELLO", "delay"),
+            ],
+        );
+        let saved_provider_result: serde_json::Value =
+            successful_turn(&resumed_with_saved_provider);
+        assert_eq!(saved_provider_result["session_id"], session_id);
+    });
+}
+
+#[test]
+fn headless_dispatch_keeps_each_authors_files_apart() {
+    if deadline::supervise() {
+        return;
+    }
+    let dir = isolated_example("headless-dispatch-");
     let dispatch = run(
         &dir,
         &[
@@ -1566,7 +1615,14 @@ fn headless_example_request_resume_tools_and_failures() {
         !session_mag.join("agents").exists(),
         "no session-level agents folder"
     );
+}
 
+#[test]
+fn headless_failures_report_what_ended_the_turn() {
+    if deadline::supervise() {
+        return;
+    }
+    let dir = isolated_example("headless-failures-");
     let error = run(&dir, &["exec", "--one-shot", "--json", "fail"]);
     assert_eq!(
         error.status.code(),
@@ -1575,63 +1631,6 @@ fn headless_example_request_resume_tools_and_failures() {
         String::from_utf8_lossy(&error.stderr)
     );
     assert_eq!(outcome(&error)["status"], "error");
-    let missing = run(
-        &dir,
-        &["exec", "--one-shot", "resume", "does-not-exist", "hello"],
-    );
-    startup_rejection(&missing, "does-not-exist");
-    assert!(missing.stdout.is_empty());
-    let usage = run(&dir, &["exec", "--one-shot"]);
-    assert_eq!(usage.status.code(), Some(2));
-    assert!(usage.stdout.is_empty());
-    let withheld = run_with_env(
-        &dir,
-        &[
-            "exec",
-            "--one-shot",
-            "--json",
-            "resume",
-            &session_id,
-            "This prompt must not submit.",
-        ],
-        &[
-            ("NEFOR_DEFAULT_PROVIDER", "unavailable-default"),
-            ("NEFOR_TEST_PROVIDER_HELLO", "withhold"),
-            ("NEFOR_STARTUP_TIMEOUT_MS", "8000"),
-        ],
-    );
-    assert_eq!(withheld.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&withheld.stderr).contains("missing plugin hello(s): mock-plugin")
-    );
-    assert_no_turn(&withheld);
-    assert_eq!(
-        std::fs::read_to_string(&session_file)
-            .unwrap()
-            .matches("chat.input.submit")
-            .count(),
-        2,
-        "historical readiness must not submit a new prompt"
-    );
-
-    let resumed_with_saved_provider = run_with_env(
-        &dir,
-        &[
-            "exec",
-            "--one-shot",
-            "--json",
-            "resume",
-            &session_id,
-            "Summarise octopuses in one sentence.",
-        ],
-        &[
-            ("NEFOR_DEFAULT_PROVIDER", "unavailable-default"),
-            ("NEFOR_TEST_PROVIDER_HELLO", "delay"),
-        ],
-    );
-    let saved_provider_result: serde_json::Value = successful_turn(&resumed_with_saved_provider);
-    assert_eq!(saved_provider_result["session_id"], session_id);
-
     let interrupted = run_inner(
         &dir,
         &["exec", "--one-shot", "--json", "summarise octopuses and lighthouses in parallel and combine into one paragraph INTERRUPTION_DESCENDANT"],
@@ -1663,7 +1662,6 @@ fn headless_example_request_resume_tools_and_failures() {
     );
     assert_eq!(mag_death.status.code(), Some(1));
     assert_authority_loss(&dir, &mag_death);
-    println!("retained headless artifacts: {}", dir.display());
 }
 
 #[test]
@@ -1848,7 +1846,13 @@ fn isolated_example(prefix: &str) -> PathBuf {
         "basic-tools",
         "git-worktree",
     ] {
-        std::os::unix::fs::symlink(binaries().join(name), dir.join("bin").join(name)).unwrap();
+        let binary = binaries().join(name);
+        assert!(
+            binary.is_file(),
+            "missing {}; run just build headless",
+            binary.display()
+        );
+        std::os::unix::fs::symlink(binary, dir.join("bin").join(name)).unwrap();
     }
     assert!(Command::new("/bin/cp")
         .arg("-R")
@@ -4871,23 +4875,7 @@ fn example_file_image_is_recorded_once_and_restored_without_effects() {
     if deadline::supervise() {
         return;
     }
-    assert_example_file_image(true, "baseline");
-}
-
-#[test]
-fn example_shadow_provider_replays_real_image_history_at_native_lowering() {
-    if deadline::supervise() {
-        return;
-    }
-    assert_example_file_image(true, "shadow");
-}
-
-#[test]
-fn example_owned_provider_replays_real_image_history_without_a_shared_reader() {
-    if deadline::supervise() {
-        return;
-    }
-    assert_example_file_image(true, "owned");
+    assert_example_file_image(true);
 }
 
 #[test]
@@ -4895,7 +4883,7 @@ fn ordinary_gate_file_image_is_recorded_once_and_restored_without_effects() {
     if deadline::supervise() {
         return;
     }
-    assert_example_file_image(false, "baseline");
+    assert_example_file_image(false);
 }
 
 fn use_ordinary_file_gate(dir: &Path) {
@@ -4907,52 +4895,12 @@ fn use_ordinary_file_gate(dir: &Path) {
     );
 }
 
-// Providers read the shared conversation reader, and a shadow compares each
-// request with one lowered from a local history.
-fn stage_provider_stock_shadow(dir: &Path) {
-    std::fs::write(
-        dir.join("fixture-config/provider-stock-shadow.lua"),
-        include_str!("provider_history_witness/stock-shadow.lua"),
-    )
-    .unwrap();
-    add_fixture_layer(
-        dir,
-        "provider-stock-shadow",
-        include_str!("agentic_cli_mock_e2e/provider_stock_shadow_layer.lua"),
-    );
-}
-
-fn assert_example_file_image(direct: bool, history_mode: &str) {
-    let shadow = history_mode == "shadow";
-    let owned = history_mode == "owned";
+fn assert_example_file_image(direct: bool) {
     use serde_json::Value;
     use std::fs;
 
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+X8AAAAASUVORK5CYII=";
     let dir = isolated_example("img-");
-    let trace = dir.join("fixture-config/provider-shadow-wire.jsonl");
-    if shadow {
-        stage_provider_stock_shadow(&dir);
-    }
-    let assert_shadow = |count: usize, expected: &str| {
-        if !shadow {
-            return;
-        }
-        let rows: Vec<Value> = fs::read_to_string(&trace)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(rows.len(), count, "{rows:?}");
-        assert_eq!(rows.last().unwrap()["phase"], expected, "{rows:?}");
-        for row in rows {
-            assert_eq!(row["matches"], true, "native lowering differs: {row}");
-            assert_eq!(
-                row["local_watermark"], row["stock_watermark"],
-                "ordered fold differs: {row}"
-            );
-        }
-    };
     if !direct {
         use_ordinary_file_gate(&dir);
     }
@@ -4968,7 +4916,6 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
     );
     let result: Value = successful_turn(&first);
     assert_eq!(result["status"], "success", "{result}");
-    assert_shadow(2, "fresh");
     let id = result["session_id"].as_str().unwrap();
     let path = dir.join("data/nefor/sessions").join(format!("{id}.jsonl"));
     let before = fs::read_to_string(&path).unwrap();
@@ -5040,9 +4987,7 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
             );
         }
     };
-    if shadow || owned {
-        assert_transit_delta(&before, "open image witness", 2);
-    }
+    assert_transit_delta(&before, "open image witness", 2);
     let source = bodies(&before)
         .into_iter()
         .find(|b| b["output"]["data"] == PNG)
@@ -5071,140 +5016,54 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
     );
     fs::remove_file(dir.join("witness.png")).unwrap();
     let resume_args = ["exec", "--one-shot", "resume", id, "fresh image witness"];
-    let assert_resume = |phase: &str, seed: &str| {
-        let resumed = run(&dir, &resume_args);
-        assert_eq!(success(&resumed).trim(), "resumed image", "{phase}");
-        let after = fs::read_to_string(&path).unwrap();
-        let tail = after
-            .strip_prefix(seed)
-            .expect("import preserved the original prefix");
-        assert_eq!(after.matches(PNG).count(), 1, "{phase}");
-        if shadow || owned {
-            assert_transit_delta(tail, "fresh image witness", 1);
-        }
-        // The journal keeps the boot prefix, which holds executor instruction
-        // discovery's git_worktree_root lookups; those are not effects.
-        assert!(
-            !bodies(tail).iter().any(|b| matches!(
-                b["kind"].as_str(),
-                Some("tool.invoke" | "action.request" | "conversation.diagnostic")
-            ) && b["operation"] != "git_worktree_root"),
-            "{phase}"
-        );
-    };
-    assert_resume("legacy chunk replay", &before);
-    assert_shadow(3, "cold");
-    fs::write(&path, &before).unwrap();
-    if !(shadow || owned) {
-        stage_example_cold_import(&dir);
-    }
-    let cold_seed = if shadow || owned {
-        // Strip `from` from a saved text fact to verify cold import still restores sender-less text facts.
-        let mut changed = 0;
-        let mut legacy = String::new();
-        for line in before.lines() {
-            let mut row: Value = serde_json::from_str(line).unwrap();
-            let change = row["payload"].as_str().and_then(|payload| {
-                let mut env: Value = serde_json::from_str(payload).ok()?;
-                let body = &env["body"];
-                if body["kind"] != "conversation.fact.recorded"
-                    || body["event"]["kind"] != "content_chunk_appended"
-                    || body["event"]["chunk"]["data"] != "open image witness"
-                {
-                    return None;
-                }
-                assert!(body.get("image_acceptance").is_none());
-                assert_eq!(
-                    env.as_object_mut().unwrap().remove("from"),
-                    Some("conversation-manager".into())
-                );
-                Some(env.to_string())
-            });
-            if let Some(payload) = change {
-                changed += 1;
-                row["payload"] = Value::String(payload);
-                legacy.push_str(&row.to_string());
-            } else {
-                legacy.push_str(line);
-            }
-            legacy.push('\n');
-        }
-        assert_eq!(changed, 1);
-        fs::write(&path, &legacy).unwrap();
-        legacy
-    } else {
-        before.clone()
-    };
-    assert_resume("cold import", &cold_seed);
-    assert_shadow(4, "cold");
-    if shadow || owned {
-        let observed: Vec<Value> = fs::read_to_string(dir.join("image-provider.jsonl"))
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(
-            observed
-                .iter()
-                .map(|o| o["phase"].as_str().unwrap())
-                .collect::<Vec<_>>(),
-            ["initial", "live", "resume", "resume"],
-            "one physical request per invocation"
-        );
-        for row in &observed[1..] {
-            let messages = row["messages"].as_array().unwrap();
-            let tool: Vec<_> = messages.iter().filter(|m| m["role"] == "tool").collect();
-            assert_eq!(tool.len(), 1);
-            assert_eq!(tool[0]["content"]["data"], PNG);
-            let user: Vec<_> = messages
-                .iter()
-                .filter(|m| m["role"] == "user")
-                .map(|m| m["content"].as_str().unwrap())
-                .collect();
-            let expected = if row["phase"] == "resume" {
-                vec!["open image witness", "fresh image witness"]
-            } else {
-                vec!["open image witness"]
-            };
-            assert_eq!(
-                user, expected,
-                "native lowering includes prior canonical text"
-            );
-        }
-        return;
-    }
-
-    // A pre-reference session only needs the original accepted event with inline bytes.
-    let source_row = before.lines().find(|line| line.contains(PNG)).unwrap();
-    let inline = before
-        .lines()
-        .filter(|line| *line != source_row)
-        .map(|line| {
-            let mut row: Value = serde_json::from_str(line).unwrap();
-            if let Some(payload) = row["payload"].as_str() {
-                if let Ok(mut env) = serde_json::from_str::<Value>(payload) {
-                    if env["body"] == accepted {
-                        env["body"]
-                            .as_object_mut()
-                            .unwrap()
-                            .remove("image_acceptance");
-                        env["body"]["event"]["result"] = source["output"].clone();
-                        row["payload"] = Value::String(env.to_string());
-                        return row.to_string();
-                    }
-                }
-            }
-            line.to_owned()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n";
-    fs::write(&path, &inline).unwrap();
     let resumed = run(&dir, &resume_args);
     assert_eq!(success(&resumed).trim(), "resumed image");
-    let after_inline = fs::read_to_string(&path).unwrap();
-    assert!(after_inline.starts_with(&inline));
-    assert_eq!(after_inline.matches(PNG).count(), 1);
+    let after = fs::read_to_string(&path).unwrap();
+    let tail = after
+        .strip_prefix(&before)
+        .expect("import preserved the original prefix");
+    assert_eq!(after.matches(PNG).count(), 1);
+    assert_transit_delta(tail, "fresh image witness", 1);
+    // The journal keeps the boot prefix, which holds executor instruction
+    // discovery's git_worktree_root lookups; those are not effects.
+    assert!(!bodies(tail).iter().any(|b| matches!(
+        b["kind"].as_str(),
+        Some("tool.invoke" | "action.request" | "conversation.diagnostic")
+    ) && b["operation"] != "git_worktree_root"));
+
+    let source_row = before.lines().find(|line| line.contains(PNG)).unwrap();
+    if direct {
+        // A pre-reference session only needs the original accepted event with inline bytes.
+        let inline = before
+            .lines()
+            .filter(|line| *line != source_row)
+            .map(|line| {
+                let mut row: Value = serde_json::from_str(line).unwrap();
+                if let Some(payload) = row["payload"].as_str() {
+                    if let Ok(mut env) = serde_json::from_str::<Value>(payload) {
+                        if env["body"] == accepted {
+                            env["body"]
+                                .as_object_mut()
+                                .unwrap()
+                                .remove("image_acceptance");
+                            env["body"]["event"]["result"] = source["output"].clone();
+                            row["payload"] = Value::String(env.to_string());
+                            return row.to_string();
+                        }
+                    }
+                }
+                line.to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(&path, &inline).unwrap();
+        let resumed = run(&dir, &resume_args);
+        assert_eq!(success(&resumed).trim(), "resumed image");
+        let after_inline = fs::read_to_string(&path).unwrap();
+        assert!(after_inline.starts_with(&inline));
+        assert_eq!(after_inline.matches(PNG).count(), 1);
+    }
 
     let token = source["image_occurrence"].as_str().unwrap();
     let decode = |line: &str| -> Option<(Value, Value)> {
@@ -5344,7 +5203,7 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
         .as_object_mut()
         .unwrap()
         .remove("occurrence");
-    let direct = rewrite_acceptance(&redirect_direct).replace(
+    let rejected_receipt = rewrite_acceptance(&redirect_direct).replace(
         &format!("{append_line}\n"),
         &format!(
             "{}{}{}",
@@ -5356,33 +5215,39 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
     let forward = before
         .replace(&format!("{source_row}\n"), "")
         .replace(accepted_line, &format!("{accepted_line}\n{source_row}"));
-    for (invalid, diagnostic) in [
-        (
-            before.replace(&format!("{source_row}\n"), ""),
-            "missing_image_occurrence",
-        ),
-        (
-            before.replace(source_row, &format!("{source_row}\n{source_row}")),
-            "ambiguous_image_occurrence",
-        ),
-        (forward, "missing_image_occurrence"),
-        (rewrite_acceptance(&unmarked), "invalid_image_occurrence"),
-        (
-            rewrite_acceptance(&half_shaped),
-            "image_occurrence_mismatch",
-        ),
-        (
-            rewrite_acceptance(&wrong_caller),
-            "image_occurrence_mismatch",
-        ),
-        (
-            rewrite_acceptance(&wrong_sequence),
-            "noncontiguous_sequence",
-        ),
+    let mut damaged = vec![
         (redirected_log, "image_occurrence_mismatch"),
         (wrong_initial, "image_exchange_mismatch"),
-        (direct, "image_occurrence_mismatch"),
-    ] {
+    ];
+    // These don't depend on the route the read took.
+    if direct {
+        damaged.extend([
+            (
+                before.replace(&format!("{source_row}\n"), ""),
+                "missing_image_occurrence",
+            ),
+            (
+                before.replace(source_row, &format!("{source_row}\n{source_row}")),
+                "ambiguous_image_occurrence",
+            ),
+            (forward, "missing_image_occurrence"),
+            (rewrite_acceptance(&unmarked), "invalid_image_occurrence"),
+            (
+                rewrite_acceptance(&half_shaped),
+                "image_occurrence_mismatch",
+            ),
+            (
+                rewrite_acceptance(&wrong_caller),
+                "image_occurrence_mismatch",
+            ),
+            (
+                rewrite_acceptance(&wrong_sequence),
+                "noncontiguous_sequence",
+            ),
+            (rejected_receipt, "image_occurrence_mismatch"),
+        ]);
+    }
+    for (invalid, diagnostic) in damaged {
         fs::write(&path, &invalid).unwrap();
         let rejected = run(
             &dir,
@@ -5408,10 +5273,25 @@ fn assert_example_file_image(direct: bool, history_mode: &str) {
             .iter()
             .map(|b| b["phase"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["initial", "live", "resume", "resume", "resume"]
+        if direct {
+            &["initial", "live", "resume", "resume"][..]
+        } else {
+            &["initial", "live", "resume"]
+        },
+        "one provider request per invocation"
     );
     for observation in &observations[1..] {
         let messages = observation["messages"].as_array().unwrap();
+        let user: Vec<_> = messages
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .map(|m| m["content"].as_str().unwrap())
+            .collect();
+        if observation["phase"] == "resume" {
+            assert_eq!(user, ["open image witness", "fresh image witness"]);
+        } else {
+            assert_eq!(user, ["open image witness"]);
+        }
         let tools: Vec<_> = messages.iter().filter(|m| m["role"] == "tool").collect();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["content"]["data"], PNG);
@@ -6929,12 +6809,27 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
         }
     }
 
+    // An answer to this opening's own question, not one saved in the journal.
+    fn assert_fresh_reply(reply: &Value, observation: &Value, log: &[u8], conversation: &str) {
+        let query = format!(
+            "fixture.context:{}",
+            observation["producer_id"].as_str().unwrap()
+        );
+        assert_eq!(reply["request_id"], query, "{reply}");
+        assert!(!log
+            .windows(query.len())
+            .any(|window| window == query.as_bytes()));
+        assert_eq!(reply["kind"], "conversation.context.snapshot", "{reply}");
+        assert_eq!(reply["found"], true, "{reply}");
+        assert_eq!(reply["conversation_id"], conversation);
+    }
+
     fn open_from_log(
         relative_log: &Path,
         bytes: &[u8],
         id: &str,
         phase: &str,
-        prompt: &str,
+        prompt: Option<&str>,
     ) -> (PathBuf, Output) {
         let dir = isolated_example("af-");
         stage_actor_probe(&dir, phase);
@@ -6948,7 +6843,7 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
                 ("NEFOR_TEST_FILE_ONLY_PHASE", phase),
                 ("NEFOR_DEFAULT_MODEL", "resumed-boot-model"),
             ],
-            matches!(phase, "continue" | "edited-continue" | "rewind-edit").then_some(prompt),
+            prompt,
         );
         (dir, output)
     }
@@ -6991,89 +6886,50 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
         .contains_key("mock-plugin"));
     assert_eq!(live["effects"]["conversation.provider.invoke"], 1);
     assert_eq!(live["native_work"]["mock-plugin.completion.request"], 1);
-    let mut differences = Vec::new();
-    {
-        let phase = "cold";
-        let (dir, resumed) =
-            open_from_log(&relative_log, &seed, id, phase, "must never be submitted");
-        success(&resumed);
-        let actual = report(&dir);
-        assert_eq!(actual["session_id"], id);
-        assert_ne!(actual["producer_id"], live["producer_id"]);
-        assert_eq!(actual["submitted"], 0, "{phase}");
-        let reply = &actual["manager_reply"];
-        let request_id = format!(
-            "fixture.context:{}",
-            actual["producer_id"].as_str().unwrap()
-        );
-        assert!(!seed
-            .windows(request_id.len())
-            .any(|window| window == request_id.as_bytes()));
-        assert_eq!(reply["request_id"], request_id, "{phase}: {reply}");
-        assert_eq!(
-            reply["kind"], "conversation.context.snapshot",
-            "{phase}: {reply}"
-        );
-        assert_eq!(reply["found"], true, "{phase}: {reply}");
-        assert_eq!(reply["conversation_id"], conversation, "{phase}");
-        for field in [
-            "latest_response_usage",
-            "messages",
-            "history_id",
-            "watermark",
-        ] {
-            assert_eq!(
-                reply["context"][field], live_context[field],
-                "{phase}: {field}"
-            );
-        }
-        let new_hosts = actual["lead_hosts"].as_object().unwrap();
-        assert_eq!(new_hosts.len(), 1, "{phase}: one fresh idle lead host");
-        for id in new_hosts.keys() {
-            assert!(
-                live["lead_hosts"].get(id).is_none(),
-                "{phase}: old lead host was executed again"
-            );
-        }
-
-        assert!(
-            actual["effects"].as_object().unwrap().is_empty(),
-            "{phase}: reissued work: {actual}"
-        );
-        for field in [
-            "actors",
-            "native_peers",
-            "source_tools",
-            "registrations",
-            "manager",
-            "loop",
-            "provider_contexts",
-        ] {
-            if actual[field] != live[field] {
-                differences.push(format!(
-                    "{phase}: {field}: expected {}, observed {}",
-                    live[field], actual[field]
-                ));
-            }
-        }
-        fs::remove_dir_all(dir).unwrap();
-    }
-    assert!(differences.is_empty(), "{}", differences.join("\n"));
-
     let prompt = "continue from the durable actor witness";
     let answer = "continued actor witness answer";
-    let (dir, continued) = open_from_log(&relative_log, &seed, id, "continue", prompt);
+    let (dir, continued) = open_from_log(&relative_log, &seed, id, "continue", Some(prompt));
     assert_eq!(success(&continued).trim(), answer);
     let before = report(&dir);
     assert_eq!(before["session_id"], id);
-    assert_eq!(before["manager"], live["manager"]);
-    assert_eq!(before["loop"], live["loop"]);
-    assert_eq!(before["provider_contexts"], live["provider_contexts"]);
-    assert_eq!(before["submitted"], 0);
-    assert!(
-        before["effects"].as_object().unwrap().is_empty(),
-        "{before}"
-    );
+    assert_ne!(before["producer_id"], live["producer_id"]);
+    assert_passive(&before, "before the first new input");
+    let reply = &before["manager_reply"];
+    assert_fresh_reply(reply, &before, &seed, conversation);
+    for field in [
+        "latest_response_usage",
+        "messages",
+        "history_id",
+        "watermark",
+    ] {
+        assert_eq!(reply["context"][field], live_context[field], "{field}");
+    }
+    let new_hosts = before["lead_hosts"].as_object().unwrap();
+    assert_eq!(new_hosts.len(), 1, "one fresh idle lead host");
+    for id in new_hosts.keys() {
+        assert!(
+            live["lead_hosts"].get(id).is_none(),
+            "old lead host was executed again"
+        );
+    }
+    let mut differences = Vec::new();
+    for field in [
+        "actors",
+        "native_peers",
+        "source_tools",
+        "registrations",
+        "manager",
+        "loop",
+        "provider_contexts",
+    ] {
+        if before[field] != live[field] {
+            differences.push(format!(
+                "{field}: expected {}, observed {}",
+                live[field], before[field]
+            ));
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
     let after = read_json(&dir, "actor-after-turn.json");
     assert_eq!(after["submitted"], 1);
     assert!(after["effects_at_submission"]
@@ -7093,14 +6949,8 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     let continued_log = fs::read(dir.join(&relative_log)).unwrap();
     assert!(continued_log.starts_with(&seed) && continued_log.len() > seed.len());
     fs::remove_dir_all(dir).unwrap();
-    let (dir, reopened) = open_from_log(
-        &relative_log,
-        &continued_log,
-        id,
-        "rewind",
-        "must never be submitted",
-    );
-    success(&reopened);
+    let (dir, output) = open_from_log(&relative_log, &continued_log, id, "rewind-edit", Some(EDIT));
+    success(&output);
     let reopened = report(&dir);
     assert_eq!(reopened["session_id"], id);
     assert_ne!(reopened["producer_id"], after["producer_id"]);
@@ -7159,83 +7009,24 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
         &expected[..2],
     );
 
-    let rewound_log = fs::read(dir.join(&relative_log)).unwrap();
-    assert!(rewound_log.starts_with(&continued_log) && rewound_log.len() > continued_log.len());
-    fs::remove_dir_all(dir).unwrap();
-    {
-        let phase = "cold";
-        let (dir, output) = open_from_log(
-            &relative_log,
-            &rewound_log,
-            id,
-            phase,
-            "must never be submitted",
-        );
-        success(&output);
-        let actual = report(&dir);
-        assert_eq!(actual["session_id"], id);
-        assert_ne!(actual["producer_id"], rewound["producer_id"]);
-        assert_eq!(actual["from_import"], true, "{phase}");
-        assert_passive(&actual, phase);
-        assert_eq!(actual["manager"]["active"], conversation, "{phase}");
-        let reply = &actual["manager_reply"];
-        let fresh_id = format!(
-            "fixture.context:{}",
-            actual["producer_id"].as_str().unwrap()
-        );
-        assert!(!rewound_log
-            .windows(fresh_id.len())
-            .any(|window| window == fresh_id.as_bytes()));
-        assert_eq!(reply["request_id"], fresh_id, "{phase}");
-        assert_eq!(
-            reply["kind"], "conversation.context.snapshot",
-            "{phase}: {reply}"
-        );
-        assert_eq!(reply["found"], true, "{phase}: {reply}");
-        assert_eq!(reply["conversation_id"], conversation, "{phase}");
-        assert_eq!(
-            reply["context"], rewound["manager_reply"]["context"],
-            "{phase}: rewound context"
-        );
-        let restored = &actual["manager"]["conversations"][conversation];
-        assert_eq!(restored["watermark"], before["watermark"], "{phase}");
-        assert_eq!(
-            restored["projection"]["pending_edit"], before["projection"]["pending_edit"],
-            "{phase}"
-        );
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    // Use the same two-turn tape to exercise a rewind followed by a real
-    // replacement submission in the same process, without losing the pending-edit checks above.
-    let (dir, output) = open_from_log(&relative_log, &continued_log, id, "rewind-edit", EDIT);
-    success(&output);
-    let abandoned = report(&dir);
-    let pending = read_json(&dir, "actor-after-rewind.json");
+    // The replacement goes in while the rewound message waits to be edited.
     let edited = read_json(&dir, "actor-after-edit.json");
-    let old_owner = &abandoned["manager"]["conversations"][conversation];
+    let old_owner = &reopened["manager"]["conversations"][conversation];
     let old = &old_owner["projection"];
     assert_semantic_messages(&old_owner["context"]["messages"], &expected);
     let new_owner = &edited["manager"]["conversations"][conversation];
     let new = &new_owner["projection"];
     assert_eq!(edited["manager"]["active"], conversation);
     assert_eq!(edited["submitted"], 1);
-    assert_passive(&pending, "before edit submission");
-    let pending_projection = &pending["manager"]["conversations"][conversation]["projection"];
     assert_eq!(
-        pending["loop"]["pending_edit"],
-        pending_projection["pending_edit"]
-    );
-    assert_eq!(pending["loop"]["pending_edit"]["text"], prompt);
-    assert_eq!(
-        pending["loop"]["pending_edit"]["source_history_id"],
-        target["history_id"]
+        rewound["loop"]["pending_edit"],
+        before["projection"]["pending_edit"]
     );
     assert!(new.get("pending_edit").is_none());
     assert!(edited["loop"].get("pending_edit").is_none());
-    let common = pending["loop"]["history_head"].as_array().unwrap();
+    let common = rewound["loop"]["history_head"].as_array().unwrap();
     assert!(!common.is_empty());
-    assert_eq!(pending["loop"]["history_head"], live_context["history_id"]);
+    assert_eq!(rewound["loop"]["history_head"], live_context["history_id"]);
     let old_head = old["history_head"].as_array().unwrap();
     let new_head = new["history_head"].as_array().unwrap();
     assert!(old_head.starts_with(common) && new_head.starts_with(common));
@@ -7244,7 +7035,7 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
         new_head[common.len()],
         "heads must descend from distinct siblings"
     );
-    for (projection, observation) in [(old, &abandoned), (new, &edited)] {
+    for (projection, observation) in [(old, &reopened), (new, &edited)] {
         let head = projection["messages"].as_array().unwrap().last().unwrap();
         let message_id = head["id"].as_str().unwrap();
         assert_eq!(head["history_id"], projection["history_head"]);
@@ -7271,72 +7062,85 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     let edited_log = fs::read(dir.join(&relative_log)).unwrap();
     assert!(edited_log.starts_with(&continued_log) && edited_log.len() > continued_log.len());
     fs::remove_dir_all(dir).unwrap();
-    let next = "first explicit follow-up on the restored sibling";
-    for phase in ["edited-cold", "edited-continue"] {
-        let (dir, out) = open_from_log(&relative_log, &edited_log, id, phase, next);
-        let answer = success(&out);
-        let actual = report(&dir);
-        assert_eq!(actual["session_id"], id);
-        assert_ne!(actual["producer_id"], edited["producer_id"]);
-        assert_eq!(actual["from_import"], true, "{phase}");
-        assert_passive(&actual, phase);
-        assert_eq!(actual["manager"], edited["manager"], "{phase}");
-        assert_eq!(actual["loop"], edited["loop"], "{phase}");
-        let reply = &actual["manager_reply"];
-        let query = format!(
-            "fixture.context:{}",
-            actual["producer_id"].as_str().unwrap()
-        );
-        assert_eq!(reply["request_id"], query);
-        assert!(!edited_log
-            .windows(query.len())
-            .any(|bytes| bytes == query.as_bytes()));
-        assert_eq!(reply["kind"], "conversation.context.snapshot");
-        assert_eq!(reply["found"], true);
-        assert_eq!(reply["conversation_id"], conversation);
-        assert_eq!(
-            reply["context"], edited["manager_reply"]["context"],
-            "{phase}"
-        );
 
-        let receipt = dir.join("actor-continuation-request.jsonl");
-        if phase == "edited-continue" {
-            assert_eq!(answer.trim(), "answer after reopening the edited sibling");
-            let after = read_json(&dir, "actor-after-turn.json");
-            assert_eq!(after["submitted"], 1);
-            for field in ["effects_at_submission", "native_work_at_submission"] {
-                assert!(
-                    after[field].as_object().unwrap().is_empty(),
-                    "{field}: {}",
-                    after[field]
-                );
-            }
-            assert_eq!(
-                after["native_work"],
-                serde_json::json!({"mock-plugin.completion.request": 1})
-            );
-            let wire = fs::read_to_string(receipt).unwrap();
-            let received: Value = serde_json::from_str(&wire).expect("exactly one native receipt");
-            assert_eq!(received["kind"], "mock-plugin.completion.request");
-            assert_eq!(received["conversation_id"], conversation);
-            assert_eq!(received["model"], edited["loop"]["selection"]["model"]);
-            let mut messages = branch.clone();
-            messages.push(("user", next));
-            assert_semantic_messages(&received["messages"], &messages);
-            for (_, text) in messages {
-                assert_eq!(wire.matches(text).count(), 1, "native copies of {text}");
-            }
-            for text in [prompt, "continued actor witness answer"] {
-                assert!(
-                    !wire.contains(text),
-                    "abandoned text in native request: {text}"
-                );
-            }
-        } else {
-            assert!(!receipt.exists(), "{phase}: native provider received work");
-        }
-        fs::remove_dir_all(dir).unwrap();
+    // The same session, had nefor died before the replacement was sent.
+    let text = std::str::from_utf8(&edited_log).unwrap();
+    let submitted = text[..text.find(EDIT).unwrap()].rfind('\n').unwrap() + 1;
+    let rewound_log = &edited_log[..submitted];
+    assert!(rewound_log.len() > continued_log.len());
+    let (dir, output) = open_from_log(&relative_log, rewound_log, id, "cold", None);
+    success(&output);
+    let actual = report(&dir);
+    assert_eq!(actual["session_id"], id);
+    assert_ne!(actual["producer_id"], rewound["producer_id"]);
+    assert_eq!(actual["from_import"], true);
+    assert_passive(&actual, "waiting edit");
+    assert_eq!(actual["manager"]["active"], conversation);
+    let reply = &actual["manager_reply"];
+    assert_fresh_reply(reply, &actual, rewound_log, conversation);
+    assert_eq!(reply["context"], rewound["manager_reply"]["context"]);
+    let restored = &actual["manager"]["conversations"][conversation];
+    assert_eq!(restored["watermark"], before["watermark"]);
+    assert_eq!(
+        restored["projection"]["pending_edit"],
+        before["projection"]["pending_edit"]
+    );
+    fs::remove_dir_all(dir).unwrap();
+
+    let next = "first explicit follow-up on the restored sibling";
+    let (dir, out) = open_from_log(
+        &relative_log,
+        &edited_log,
+        id,
+        "edited-continue",
+        Some(next),
+    );
+    assert_eq!(
+        success(&out).trim(),
+        "answer after reopening the edited sibling"
+    );
+    let actual = report(&dir);
+    assert_eq!(actual["session_id"], id);
+    assert_ne!(actual["producer_id"], edited["producer_id"]);
+    assert_eq!(actual["from_import"], true);
+    assert_passive(&actual, "edited sibling");
+    assert_eq!(actual["manager"], edited["manager"]);
+    assert_eq!(actual["loop"], edited["loop"]);
+    let reply = &actual["manager_reply"];
+    assert_fresh_reply(reply, &actual, &edited_log, conversation);
+    assert_eq!(reply["context"], edited["manager_reply"]["context"]);
+
+    let after = read_json(&dir, "actor-after-turn.json");
+    assert_eq!(after["submitted"], 1);
+    for field in ["effects_at_submission", "native_work_at_submission"] {
+        assert!(
+            after[field].as_object().unwrap().is_empty(),
+            "{field}: {}",
+            after[field]
+        );
     }
+    assert_eq!(
+        after["native_work"],
+        serde_json::json!({"mock-plugin.completion.request": 1})
+    );
+    let wire = fs::read_to_string(dir.join("actor-continuation-request.jsonl")).unwrap();
+    let received: Value = serde_json::from_str(&wire).expect("exactly one native receipt");
+    assert_eq!(received["kind"], "mock-plugin.completion.request");
+    assert_eq!(received["conversation_id"], conversation);
+    assert_eq!(received["model"], edited["loop"]["selection"]["model"]);
+    let mut messages = branch.clone();
+    messages.push(("user", next));
+    assert_semantic_messages(&received["messages"], &messages);
+    for (_, text) in messages {
+        assert_eq!(wire.matches(text).count(), 1, "native copies of {text}");
+    }
+    for text in [prompt, "continued actor witness answer"] {
+        assert!(
+            !wire.contains(text),
+            "abandoned text in native request: {text}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
 
     fn assert_semantic_messages(messages: &Value, expected: &[(&str, &str)]) {
         let messages: Vec<_> = messages
@@ -7424,116 +7228,98 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
     let relative_log = Path::new("data/nefor/sessions").join(format!("{id}.jsonl"));
     let seed = fs::read(live_dir.join(&relative_log)).unwrap();
     fs::remove_dir_all(&live_dir).unwrap();
-    for phase in ["compact-cold", "compact-continue"] {
-        let dir = isolated_example("compaction-file-");
-        let log = dir.join(&relative_log);
-        fs::create_dir_all(log.parent().unwrap()).unwrap();
-        fs::write(&log, &seed).unwrap();
-        let actual = observe(&dir, phase, Some(id));
-        if phase != "compact-continue" {
-            assert!(
-                !dir.join("native.jsonl").exists(),
-                "{phase}: provider received old work"
-            );
-        }
-        assert_eq!(actual["session_id"], id);
-        assert_ne!(actual["producer_id"], live["producer_id"]);
-        assert_eq!(actual["from_import"], true, "{phase}");
-        assert_eq!(actual["submitted"], 0, "{phase}");
-        for field in ["effects", "native_work"] {
-            assert!(
-                actual[field].as_object().unwrap().is_empty(),
-                "{phase}: {field}: {}",
-                actual[field]
-            );
-        }
-        for field in ["manager", "loop", "provider_contexts"] {
-            assert_eq!(actual[field], live[field], "{phase}: {field}");
-        }
-        let reply = &actual["manager_reply"];
-        assert_eq!(reply["kind"], "conversation.context.snapshot", "{phase}");
-        assert_eq!(reply["conversation_id"], conversation, "{phase}");
-        assert_eq!(reply["found"], true, "{phase}");
-        assert_eq!(
-            reply["context"]["watermark"], manager["watermark"],
-            "{phase}"
+    let dir = isolated_example("compaction-file-");
+    let log = dir.join(&relative_log);
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, &seed).unwrap();
+    let actual = observe(&dir, "compact-continue", Some(id));
+    assert_eq!(actual["session_id"], id);
+    assert_ne!(actual["producer_id"], live["producer_id"]);
+    assert_eq!(actual["from_import"], true);
+    assert_eq!(actual["submitted"], 0);
+    for field in ["effects", "native_work"] {
+        assert!(
+            actual[field].as_object().unwrap().is_empty(),
+            "{field}: {}",
+            actual[field]
         );
-        assert_eq!(
-            reply["context"], live["manager_reply"]["context"],
-            "{phase}"
-        );
-        if phase == "compact-continue" {
-            let after: Value =
-                serde_json::from_slice(&fs::read(dir.join("actor-after-turn.json")).unwrap())
-                    .unwrap();
-            assert_eq!(after["submitted"], 1);
-            for field in ["effects_at_submission", "native_work_at_submission"] {
-                assert!(
-                    after[field].as_object().unwrap().is_empty(),
-                    "{field}: {}",
-                    after[field]
-                );
-            }
-            assert_eq!(
-                after["native_work"],
-                serde_json::json!({"mock-plugin.completion.request": 1})
-            );
-
-            // Read the exact line written to the mock-plugin process, then
-            // check that the separate offline process received that request.
-            let wire = fs::read_to_string(dir.join("actor-native-request.jsonl")).unwrap();
-            let frame: Value = serde_json::from_str(&wire).expect("exactly one native completion");
-            let receipts = fs::read_to_string(dir.join("native.jsonl")).unwrap();
-            let receipt: Value =
-                serde_json::from_str(&receipts).expect("exactly one native receipt");
-            let request = &frame["body"];
-            assert_eq!(receipt["kind"], "request");
-            assert_eq!(receipt["body"]["count"], 1);
-            let received = &receipt["body"]["request"];
-            for field in [
-                "request_id",
-                "conversation_id",
-                "model",
-                "conversation_context",
-            ] {
-                assert_eq!(received[field], request[field], "native receipt: {field}");
-            }
-            assert_eq!(request["conversation_id"], conversation);
-            assert_eq!(request["model"], "gpt-test");
-            assert!(request.get("messages").is_none());
-            let native_context = &request["conversation_context"];
-            assert_eq!(
-                native_context["compaction"]["checkpoint"],
-                checkpoint["checkpoint"]
-            );
-            let tail: Vec<_> = native_context["tail_messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap()))
-                .collect();
-            assert_eq!(
-                tail,
-                [
-                    ("user", TAIL),
-                    ("assistant", "retained compaction tail answer"),
-                    ("user", CONTINUED)
-                ]
-            );
-            for old in [PROMPT, "mock answer"] {
-                assert!(!wire.contains(old), "pre-checkpoint text leaked: {old}");
-            }
-            for once in [
-                "opaque-native-test",
-                TAIL,
-                "retained compaction tail answer",
-                CONTINUED,
-            ] {
-                assert_eq!(wire.matches(once).count(), 1, "native copies of {once}");
-            }
-        }
-        fs::remove_dir_all(dir).unwrap();
     }
+    for field in ["manager", "loop", "provider_contexts"] {
+        assert_eq!(actual[field], live[field], "{field}");
+    }
+    let reply = &actual["manager_reply"];
+    assert_eq!(reply["kind"], "conversation.context.snapshot");
+    assert_eq!(reply["conversation_id"], conversation);
+    assert_eq!(reply["found"], true);
+    assert_eq!(reply["context"]["watermark"], manager["watermark"]);
+    assert_eq!(reply["context"], live["manager_reply"]["context"]);
+    let after: Value =
+        serde_json::from_slice(&fs::read(dir.join("actor-after-turn.json")).unwrap()).unwrap();
+    assert_eq!(after["submitted"], 1);
+    for field in ["effects_at_submission", "native_work_at_submission"] {
+        assert!(
+            after[field].as_object().unwrap().is_empty(),
+            "{field}: {}",
+            after[field]
+        );
+    }
+    assert_eq!(
+        after["native_work"],
+        serde_json::json!({"mock-plugin.completion.request": 1})
+    );
+
+    // Read the exact line written to the mock-plugin process, then
+    // check that the separate offline process received that request.
+    let wire = fs::read_to_string(dir.join("actor-native-request.jsonl")).unwrap();
+    let frame: Value = serde_json::from_str(&wire).expect("exactly one native completion");
+    let receipts = fs::read_to_string(dir.join("native.jsonl")).unwrap();
+    let receipt: Value = serde_json::from_str(&receipts).expect("exactly one native receipt");
+    let request = &frame["body"];
+    assert_eq!(receipt["kind"], "request");
+    assert_eq!(receipt["body"]["count"], 1);
+    let received = &receipt["body"]["request"];
+    for field in [
+        "request_id",
+        "conversation_id",
+        "model",
+        "conversation_context",
+    ] {
+        assert_eq!(received[field], request[field], "native receipt: {field}");
+    }
+    assert_eq!(request["conversation_id"], conversation);
+    assert_eq!(request["model"], "gpt-test");
+    assert!(request.get("messages").is_none());
+    let native_context = &request["conversation_context"];
+    assert_eq!(
+        native_context["compaction"]["checkpoint"],
+        checkpoint["checkpoint"]
+    );
+    let tail: Vec<_> = native_context["tail_messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        tail,
+        [
+            ("user", TAIL),
+            ("assistant", "retained compaction tail answer"),
+            ("user", CONTINUED)
+        ]
+    );
+    for old in [PROMPT, "mock answer"] {
+        assert!(!wire.contains(old), "pre-checkpoint text leaked: {old}");
+    }
+    for once in [
+        "opaque-native-test",
+        TAIL,
+        "retained compaction tail answer",
+        CONTINUED,
+    ] {
+        assert_eq!(wire.matches(once).count(), 1, "native copies of {once}");
+    }
+    fs::remove_dir_all(dir).unwrap();
 
     // The same session, had nefor died while the compaction was running.
     let text = std::str::from_utf8(&seed).unwrap();

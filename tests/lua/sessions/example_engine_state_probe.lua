@@ -5,7 +5,6 @@ local compact = mode:match('^compact%-') ~= nil
 local compact_live = mode == 'compact-live'
 local continuing = mode == 'continue' or mode == 'compact-continue' or mode == 'edited-continue'
 local editing = mode == 'rewind-edit'
-local rewind = mode == 'rewind' or editing
 local edited = editing or mode:match('^edited%-') ~= nil
 local edit_id
 local edit_settled = false
@@ -183,17 +182,14 @@ local function signal(name)
 end
 
 finish_observation = function()
-  if rewind and rewind_sequence then
-    if editing and edit_settled then
-      inspect('actor-after-edit.json')
-    else
-      inspect('actor-after-rewind.json')
-      if editing then
-        signal('probe-prompt')
-        return
-      end
-    end
-    emit('fixture', 'sessions', sessions.flush_requested { request_id = 'fixture.rewind.flush' })
+  if rewind_sequence and not edit_settled then
+    inspect('actor-after-rewind.json')
+    signal('probe-prompt')
+    return
+  end
+  if edit_settled then
+    inspect('actor-after-edit.json')
+    emit('fixture', 'sessions', sessions.flush_requested { request_id = 'fixture.edit.flush' })
     return
   end
   inspect()
@@ -201,7 +197,7 @@ finish_observation = function()
     emit('fixture', 'sessions', sessions.flush_requested { request_id = 'fixture.compact.flush' })
     return
   end
-  if rewind then
+  if editing then
     local manager = actors['conversation-manager']._internals
     local active = assert(manager.active_conversation_id())
     local projection = assert(manager.reader():conversation(active))
@@ -244,14 +240,14 @@ nefor.bus.on_event('*', function(row)
     manager_reply = copy(b)
     nefor.engine.defer(finish_observation)
   end
-  if rewind and b.request_id == 'fixture.rewind' and decoded.decoded.from == 'conversation-manager' then
+  if editing and b.request_id == 'fixture.rewind' and decoded.decoded.from == 'conversation-manager' then
     if b.kind == conversation_protocol.rewind_rejected.kind then
       io.stderr:write(tostring('fixture rewind rejected: ' .. tostring(b.code)) .. "\n"); nefor.engine.exit(1)
     elseif b.kind == conversation_protocol.rewind_committed.kind then
       rewind_sequence = assert(b.sequence)
       nefor.engine.defer(function() query_context('fixture.rewound-context') end)
     end
-  elseif rewind and b.kind == sessions.flush_done.kind and b.request_id == 'fixture.rewind.flush'
+  elseif editing and b.kind == sessions.flush_done.kind and b.request_id == 'fixture.edit.flush'
       and decoded.decoded.from == 'sessions' and b.producer_id == actors.sessions.producer_id()
       and b.session_id == opening.session_id then
     assert(not b.error, nefor.json.encode(b)); signal('probe-stop')
