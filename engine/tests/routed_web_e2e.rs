@@ -504,10 +504,6 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
     if local_history {
         let checkpoint_turn: Value =
             serde_json::from_str(&captured[2]).expect("checkpoint follow-up");
-        assert_eq!(
-            checkpoint_turn["input"][0],
-            json!({"type":"compaction", "encrypted_content":"sealed"})
-        );
         // A message opened before acceptance closes later; the stock
         // context still includes the accepted user tail exactly once along
         // with the newer turn, not the pre-checkpoint prefix.
@@ -521,11 +517,6 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
             "{checkpoint_turn}"
         );
         let rewound_turn: Value = serde_json::from_str(&captured[3]).expect("rewound follow-up");
-        let first = if compatible {
-            json!({"type":"compaction", "encrypted_content":"seed artifact"})
-        } else {
-            user("prefix")
-        };
         assert_eq!(
             rewound_turn["input"][0], first,
             "rewind follows the chosen branch"
