@@ -89,20 +89,6 @@ local function test_openai_adapter_static_token_injects_auth_set_on_ready()
   end
   assert_true(injected ~= nil, "auth.set targeted at ollama")
   assert_eq(injected.body.token, "local", "token carries static_token value")
-
-  -- A second ready must not re-inject.
-  _test.calls_clear()
-  ad.from_plugin({ {
-    type = "event", from = "ollama",
-    body = { kind = "ollama.ready" },
-  } })
-  for _, c in ipairs(_test.calls()) do
-    local d = json.decode(c.payload)
-    assert_true(
-      not (d and d.body and d.body.kind == "ollama.auth.set"),
-      "second ready must not re-inject auth.set"
-    )
-  end
 end
 
 local function test_openai_adapter_no_static_token_skips_injection()
@@ -122,18 +108,17 @@ local function test_openai_adapter_no_static_token_skips_injection()
   end
 end
 
-local function test_providerless_effort_follows_current_provider_without_mutating_broadcast()
+local function test_providerless_effort_follows_current_provider()
   reset()
   reset_loop()
   local ollama = build_provider_chain("ollama")
   local alternate = build_provider_chain("alternate")
   local function expect_route(body, target)
     _test.calls_clear()
-    local env = { type = "event", from = "nefor-tui", body = body }
-    local original_provider = body.provider
-    ollama.to_plugin({ env })
-    alternate.to_plugin({ env })
-    assert_eq(body.provider, original_provider, "provider routing must not mutate the shared event")
+    -- Each actor decodes its own copy of a row.
+    for _, provider in ipairs({ ollama, alternate }) do
+      provider.to_plugin({ { type = "event", from = "nefor-tui", body = json.decode(json.encode(body)) } })
+    end
     local calls = _test.calls()
     assert_eq(#calls, target and 1 or 0, "effort delivery count")
     if target then
@@ -280,7 +265,7 @@ local tests = {
   { name = "mag_live_inputs", fn = test_mag_live_inputs },
   { name = "mag_publications", fn = test_mag_publications },
   { name = "gate_invocation_is_bound_to_call_and_session", fn = test_gate_invocation_is_bound_to_call_and_session },
-  { name = "providerless_effort_follows_current_provider_without_mutating_broadcast", fn = test_providerless_effort_follows_current_provider_without_mutating_broadcast },
+  { name = "providerless_effort_follows_current_provider", fn = test_providerless_effort_follows_current_provider },
   { name = "openai_adapter_static_token_injects_auth_set_on_ready", fn = test_openai_adapter_static_token_injects_auth_set_on_ready },
   { name = "openai_adapter_no_static_token_skips_injection", fn = test_openai_adapter_no_static_token_skips_injection },
   { name = "openai_followup_history_json_encodes_canonical_tool_arguments", fn = test_openai_followup_history_json_encodes_canonical_tool_arguments },

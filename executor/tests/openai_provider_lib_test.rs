@@ -31,7 +31,6 @@ fn lua_with_lib() -> Lua {
     lua.load(
         r#"
         provider = require("openai-provider")
-        provider._reset()
         "#,
     )
     .exec()
@@ -153,32 +152,6 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
 }
 
 #[test]
-fn outbound_preserves_request_scoped_stream_and_terminal_payloads() {
-    let lua = lua_with_lib();
-    lua.load(
-        r#"
-        local t = provider.translator("ollama")
-        for _, body in ipairs {
-          { event = "text_delta", text = "hi" },
-          { event = "reasoning_delta", text = "why" },
-          { event = "reasoning_end", text = "why", duration_ms = 25 },
-          { event = "usage", usage = { prompt_tokens = 20 }, completion_id = "upstream" },
-          { event = "tool_call", id = "call", name = "read", arguments = { path = "x" } },
-          { event = "completed", text = "hi", finish_reason = "stop", model = "qwen3" },
-          { event = "error", message = "boom", model = "qwen3" },
-        } do
-          body.kind, body.request_id = "ollama.completion.event", "req-1"
-          local result = t.outbound({ type = "event", from = "ollama", body = body })
-          assert(result ~= body)
-          for key, value in pairs(body) do assert(result[key] == value, key) end
-        end
-        "#,
-    )
-    .exec()
-    .expect("preserve direct completion fields");
-}
-
-#[test]
 fn outbound_tags_auth_status_with_provider() {
     let lua = lua_with_lib();
     let (kind, provider_name): (String, String) = lua
@@ -268,12 +241,11 @@ fn direct_request_and_cancel_share_a_private_request_id() {
         r#"
         local t = provider.translator("ollama")
         local request = t.complete({
-          request_id = "req-1", provider = "ollama", model = "qwen3", watermark = 4,
+          request_id = "req-1", model = "qwen3",
           request_additions = { seed = 7 },
         }, { messages = {{ role = "user", content = "hi", chunks = { "hi" } }} })
         assert(request.kind == "ollama.completion.request" and request.request_id == "req-1")
         assert(request.model == "qwen3" and request.request_additions.seed == 7)
-        assert(request.provider == nil and request.watermark == nil)
         assert(request.messages[1].role == "user" and request.messages[1].content == "hi")
         assert(request.messages[1].chunks == nil)
         local cancel = t.cancel_completion(request.request_id)
@@ -435,93 +407,6 @@ fn inbound_chat_model_set_returns_bare_body() {
 }
 
 #[test]
-fn inbound_self_from_drops() {
-    let lua = lua_with_lib();
-    let v: Value = lua
-        .load(
-            r#"
-            local t = provider.translator("ollama")
-            return t.inbound({
-                type = "event", from = "ollama",
-                body = { kind = "chat.model.set", provider = "ollama", model = "qwen3" },
-            })
-            "#,
-        )
-        .eval()
-        .expect("eval");
-    assert!(
-        matches!(v, Value::Nil),
-        "envelopes the lib itself published must not echo back"
-    );
-}
-
-#[test]
-fn static_token_injection_fires_once_on_ready() {
-    let lua = lua_with_lib();
-    let (first, second, peer, kind, token): (bool, bool, String, String, String) = lua
-        .load(
-            r#"
-            local t = provider.translator("ollama")
-            local first = t.maybe_inject_static_token(
-                { type = "event", from = "ollama", body = { kind = "ollama.ready" } },
-                { static_token = "ollama-local" }
-            )
-            local second = t.maybe_inject_static_token(
-                { type = "event", from = "ollama", body = { kind = "ollama.ready" } },
-                { static_token = "ollama-local" }
-            )
-            local row = _delivered_log[1]
-            return first, second, row.peer, row.body.kind, row.body.token
-            "#,
-        )
-        .eval()
-        .expect("eval");
-    assert!(first, "first ready must inject");
-    assert!(!second, "second ready must be a no-op (idempotent)");
-    assert_eq!(peer, "ollama");
-    assert_eq!(kind, "ollama.auth.set");
-    assert_eq!(token, "ollama-local");
-}
-
-#[test]
-fn static_token_no_op_when_token_absent() {
-    let lua = lua_with_lib();
-    let (fired, delivered): (bool, i64) = lua
-        .load(
-            r#"
-            local t = provider.translator("ollama")
-            local fired = t.maybe_inject_static_token(
-                { type = "event", from = "ollama", body = { kind = "ollama.ready" } },
-                {}
-            )
-            return fired, #_delivered_log
-            "#,
-        )
-        .eval()
-        .expect("eval");
-    assert!(!fired);
-    assert_eq!(delivered, 0);
-}
-
-#[test]
-fn static_token_no_op_when_kind_not_ready() {
-    let lua = lua_with_lib();
-    let fired: bool = lua
-        .load(
-            r#"
-            local t = provider.translator("ollama")
-            return t.maybe_inject_static_token(
-                { type = "event", from = "ollama", body = { kind = "ollama.hello" } },
-                { static_token = "x" }
-            )
-            "#,
-        )
-        .eval()
-        .expect("eval");
-    assert!(!fired);
-}
-
-#[test]
 fn chatgpt_native_usage_is_hidden_from_the_public_translator_output() {
     let lua = lua_with_lib();
     let outbound: Value = lua
@@ -544,12 +429,11 @@ fn universal_tool_calls_are_lowered_only_at_provider_boundary() {
     let (name, arguments): (String, String) = lua
         .load(
             r#"
-            local t = provider.translator("ollama")
-            local message = t.context_message({
+            local message = assert(provider.context_messages({{
                 role = "assistant",
                 content = "",
                 tool_calls = {{ id = "call-1", name = "read_file", arguments = { path = "x" } }},
-            })
+            }}))[1]
             return message.tool_calls[1]["function"].name,
                    message.tool_calls[1]["function"].arguments
             "#,
@@ -656,7 +540,7 @@ fn chatgpt_compaction_plan_restores_only_its_opaque_checkpoint() {
 #[test]
 fn chatgpt_compaction_plan_falls_back_to_full_context_for_foreign_checkpoint() {
     let lua = lua_with_lib();
-    let (restored, content, other_model, unidentified): (bool, String, bool, String) = lua
+    let (restored, content, other_model): (bool, String, bool) = lua
         .load(
             r#"
             local chatgpt = require("chatgpt-provider")
@@ -682,14 +566,8 @@ fn chatgpt_compaction_plan_falls_back_to_full_context_for_foreign_checkpoint() {
                 format = "chatgpt.responses.compaction.v1",
                 artifact = { items = {{ type = "compaction", encrypted_content = "sealed" }} },
             }) }))
-            -- A request that does not say which provider and model it is for
-            -- has no plan.
-            local missing, why = t.compact_context({
-                request = { request_id = "compact-1" }, context = context(nil),
-            })
-            assert(missing == nil)
             assert(other.messages[1].content == "full")
-            return plan.model_context_artifact ~= nil, plan.messages[1].content, other.model_context_artifact ~= nil, why
+            return plan.model_context_artifact ~= nil, plan.messages[1].content, other.model_context_artifact ~= nil
             "#,
         )
         .eval()
@@ -697,10 +575,6 @@ fn chatgpt_compaction_plan_falls_back_to_full_context_for_foreign_checkpoint() {
     assert!(!restored);
     assert_eq!(content, "full");
     assert!(!other_model);
-    assert_eq!(
-        unidentified,
-        "conversation compaction request identity is missing"
-    );
 }
 
 #[test]
@@ -727,17 +601,7 @@ fn retry_args_requires_explicit_policy_and_encodes_without_mutation() {
       assert(count == 8 and nefor.json.encode(policy) == before)
       -- Full closed-record validation belongs to the native parser.
       assert(#provider.retry_args({}) == 2)
-      local t = provider.translator("provider")
-      local retry = t.outbound({ type = "event", body = {
-        kind = "provider.completion.event", request_id = "req-1", event = "retry",
-        phase = "round", round = 1, max_rounds = 3, attempt = 2, max_attempts = 2,
-        next_round = 2, next_attempt = 1, total_attempts = 2, category = "rate_limit",
-        delay_ms = 7000, message = "round 1/3 attempt 2/2; next round in 7s",
-      } })
-      assert(retry.kind == "provider.completion.event" and retry.request_id == "req-1")
-      assert(retry.event == "retry" and retry.phase == "round" and retry.next_round == 2)
-      assert(retry.delay_ms == 7000 and retry.message == "round 1/3 attempt 2/2; next round in 7s")
-    "#).exec().expect("explicit retry policy and direct retry progress");
+    "#).exec().expect("explicit retry policy");
 }
 
 #[test]

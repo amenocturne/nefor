@@ -286,13 +286,15 @@ env-vs-auth-set bookkeeping is what makes logout safe. The plugin tracks `TokenS
 
 `require("openai-provider").translator("ollama")` creates the translator for `ollama.*`.
 The compositor delivers the results of `complete(request, context)` and
-`cancel_completion(request_id)` privately to the process. The adapter passes
-request-scoped completion events back to the compositor with their fields intact.
+`cancel_completion(request_id)` privately to the process, and reads its
+completion events itself. `complete` returns `nil, err` for a conversation the
+process can't be given.
 
 The adapter tags auth status and model responses with the provider name and
 forwards auth and selection commands only to the matching instance. A hello
-with a model supplies the initial model acknowledgement. Static token injection
-runs once on ready, without publishing the token on the bus.
+with a model supplies the initial model acknowledgement. The compositor hands
+over a static token when the process says it is ready, without publishing it on
+the bus.
 
 ## Output and invocation lifetime
 

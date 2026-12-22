@@ -30,9 +30,7 @@ local provider = assert(require('libs.compositors.provider').spawn_spec(meter, {
   conversations = require('libs.provider-history').new { import_opening = phase == 'cold' and opening.resume_id or nil },
   selected_provider = function() return meter end,
   translator = function()
-    return { kinds = { ready = 'ready' }, maybe_inject_static_token = function() end,
-      outbound = function(env) if env.body.kind == 'fixture.meter_ready' then return env.body end end,
-      publish = function(source, body) emit(source, nil, body) end,
+    return { kinds = { ready = 'ready' }, outbound = function(env) if env.body.kind == 'fixture.meter_ready' then return env.body end end,
       inbound = function() return nil end,
       deliver = function() error('history must not invoke the native peer') end }
   end,

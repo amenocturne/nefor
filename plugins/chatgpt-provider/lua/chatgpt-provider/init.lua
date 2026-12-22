@@ -1,11 +1,11 @@
-local tool_protocol = require("nefor.tool_protocol")
-local oa = require("openai-provider")
-local json_data = require("nefor.json_copy")
-local tool = require("libs.tool")
+-- Translation between the shared messages and a chatgpt-provider process. It
+-- speaks openai-provider's messages, and adds compaction, the web tools and
+-- the account's limits.
 
-local function copy(value)
-  return json_data.copy(value or {})
-end
+local tool_protocol = require("nefor.tool_protocol")
+local message_type = require("nefor.message_type").new
+local oa = require("openai-provider")
+local tool = require("libs.tool")
 
 local function field(label, source, path, kind, omit)
   return {
@@ -193,17 +193,10 @@ local WEB_COMMANDS = {
   web_screenshot = "screenshot",
 }
 
-local function nonempty(value)
-  return type(value) == "string" and value ~= ""
-end
-
 -- Lower schema-validated arguments into the provider's command shape.
 local function lower_operation(name, args)
   if name == "web_search" or name == "web_image_search" then
-    local command = { q = args.query }
-    if args.recency_days ~= nil then command.recency = args.recency_days end
-    if args.domains ~= nil then command.domains = copy(args.domains) end
-    return command
+    return { q = args.query, recency = args.recency_days, domains = args.domains }
   end
   if name == "web_open" then return { ref_id = args.url, lineno = args.line } end
   if name == "web_click" then return { ref_id = args.url, id = args.link } end
@@ -211,243 +204,140 @@ local function lower_operation(name, args)
   return { ref_id = args.url, pageno = args.page }
 end
 
+-- The IDs under which the provider groups one agent's web requests.
 local function stable_scope(invocation)
-  if type(invocation) ~= "table" then return nil end
   local scope = {}
   for _, key in ipairs({ "conversation_id", "root_conversation_id", "run_scope", "session_id" }) do
-    if nonempty(invocation[key]) then scope[key] = invocation[key] end
+    scope[key] = invocation[key]
   end
-  if next(scope) == nil then return nil end
-  return scope
+  return next(scope) and scope or nil
 end
 
-local function translator(name, options)
+local COMPACTION_FORMAT = "chatgpt.responses.compaction.v1"
+
+local function translator(name)
   local t = oa.translator(name)
-  local prefix = name .. "."
-  local prepare_kind = tool_protocol.addressed(name, tool_protocol.prepare).kind
-  local invoke_kind = tool_protocol.addressed(name, tool_protocol.invoke).kind
-  local cancel_kind = tool_protocol.addressed(name, tool_protocol.cancel).kind
-  local base_outbound = t.outbound
-  local base_inbound = t.inbound
-  options = options or {}
-  local trusted_tool_gate = options.tool_gate
+  local kinds, prefix = t.kinds, name .. "."
+  kinds.web_request = prefix .. "web.request"
+  kinds.web_cancel = prefix .. "web.cancel"
+  kinds.web_result = prefix .. "web.result"
+  kinds.compaction_request = prefix .. "compaction.request"
+  kinds.compaction_cancel = prefix .. "compaction.cancel"
+  kinds.compaction_result = prefix .. "compaction.result"
+  kinds.compaction_retry = prefix .. "compaction.retry"
 
-  t.kinds.stream_tool_call_delta = prefix .. "stream.tool_call_delta"
-  t.kinds.usage_requested = prefix .. "usage.requested"
-  t.kinds.usage_updated = prefix .. "usage.updated"
-  t.kinds.usage_error = prefix .. "usage.error"
-  t.kinds.web_request = prefix .. "web.request"
-  t.kinds.web_cancel = prefix .. "web.cancel"
-  t.kinds.web_result = prefix .. "web.result"
+  -- Only the model that made a checkpoint can read it.
+  local function usable(checkpoint, model)
+    return checkpoint.provider == name and checkpoint.model == model
+      and checkpoint.format == COMPACTION_FORMAT and #(checkpoint.artifact.items or {}) > 0
+  end
 
-  t.complete = function(request, context)
-    assert(type(request) == "table", "chatgpt-provider.complete: request required")
-    assert(type(request.request_id) == "string" and #request.request_id > 0,
-      "chatgpt-provider.complete: request_id required")
-    assert(type(context) == "table" and type(context.messages) == "table",
-      "chatgpt-provider.complete: conversation context required")
-    local body = copy(request)
-    body.provider = nil
-    body.watermark = nil
-    body.messages = nil
-    body.conversation_context = nil
+  -- What to send of a conversation: all its messages, or a checkpoint and the
+  -- messages after the ones it stands for.
+  local function model_input(context, model)
     local checkpoint = context.compaction and context.compaction.checkpoint
-    local messages = context.messages
-    local lowered = {}
-    if t.checkpoint_compatible(checkpoint, name, request.model, request.provider_options) then
-      -- Rust restores the opaque checkpoint and consumes only its tail. Never
-      -- serialize the full fallback history alongside that selected context.
-      body.conversation_context = {
-        compaction = { checkpoint = copy(checkpoint) },
-        tail_messages = lowered,
-      }
-      messages = context.tail_messages or {}
+    if checkpoint and usable(checkpoint, model) then return context.tail_messages, checkpoint end
+    return context.messages
+  end
+
+  function t.complete(request, context)
+    local source, checkpoint = model_input(context, request.model)
+    local messages, err = oa.context_messages(source)
+    if not messages then return nil, err end
+    local body = message_type(kinds.completion_request)(request)
+    if checkpoint then
+      body.conversation_context = { compaction = { checkpoint = checkpoint }, tail_messages = messages }
     else
-      body.messages = lowered
+      body.messages = messages
     end
-    for index, message in ipairs(messages) do lowered[index] = t.context_message(message) end
-    body.kind = t.kinds.completion_request
     return body
   end
 
-  t.cancel_completion = function(request_id)
-    assert(type(request_id) == "string" and #request_id > 0,
-      "chatgpt-provider.cancel: request_id required")
-    return { kind = t.kinds.completion_cancel, request_id = request_id }
+  t.compaction_capability = function() return { kind = "supported" } end
+
+  function t.compact_context(input)
+    local request = input.request
+    local source, checkpoint = model_input(input.context, request.model)
+    local messages, err = oa.context_messages(source)
+    if not messages then return nil, err end
+    return {
+      kind = kinds.compaction_request, request_id = request.request_id,
+      conversation_id = request.conversation_id, model = request.model, trigger = request.trigger,
+      provider_options = request.provider_options,
+      model_context_artifact = checkpoint and checkpoint.artifact, messages = messages,
+    }
   end
 
-  -- The routed web tools. A valid invocation's handler lowers it into the
-  -- private web request that `inbound` returns for delivery to the provider
-  -- process; invalid arguments settle from this source without reaching Rust.
-  local lowered = nil
+  -- The checkpoint a compaction ended with, or `nil, err`.
+  function t.compaction_checkpoint(body, request)
+    if body.error then return nil, body.error end
+    local checkpoint = { provider = name, model = body.model, format = COMPACTION_FORMAT,
+      artifact = body.model_context_artifact or {} }
+    if usable(checkpoint, request.model) then return checkpoint end
+    return nil, { code = "compaction_checkpoint_invalid", message = "Native checkpoint is incompatible or empty" }
+  end
+
+  function t.cancel_compaction(request_id)
+    return { kind = kinds.compaction_cancel, request_id = request_id }
+  end
+
+  -- The web tools. `handle` lowers a valid call into the web request that
+  -- `inbound` then returns for the process. Invalid arguments are answered by
+  -- the tool source and never get here.
+  local web_request
   local function handle(tool_name, args, call)
     local body = call.request
-    local invocation = type(body.invocation) == "table" and body.invocation or nil
-    local invocation_provider = invocation and invocation.provider or nil
-    if nonempty(invocation_provider) and invocation_provider ~= name then
-      call.err("routed web tools owned by `" .. name
-        .. "` cannot execute an invocation for provider `" .. invocation_provider .. "`")
-      return
+    local invocation = body.invocation or {}
+    if invocation.provider and invocation.provider ~= name then
+      return call.err("routed web tools owned by `" .. name
+        .. "` cannot execute an invocation for provider `" .. invocation.provider .. "`")
     end
-    lowered = {
-      kind = t.kinds.web_request,
+    web_request = {
+      kind = kinds.web_request,
       id = call.id,
       caller_id = body.caller_id,
       invoking_from = body.from,
       name = tool_name,
-      model = body.model or (invocation and invocation.model),
+      model = body.model or invocation.model,
       scope = stable_scope(invocation),
-      invocation = invocation and copy(invocation) or nil,
+      invocation = body.invocation,
       settings = { allowed_callers = { "direct" }, external_web_access = true },
       commands = { [WEB_COMMANDS[tool_name]] = { lower_operation(tool_name, args) } },
     }
   end
-  t.tool_source = tool.source {
-    name = name,
-    tools = definitions(handle),
-    emit = function(body) t.publish(name, body) end,
-  }
+  t.tool_source = tool.source { name = name, tools = definitions(handle) }
 
-  t.kinds.compaction_request = prefix .. "compaction.request"
-  t.kinds.compaction_cancel = prefix .. "compaction.cancel"
-  t.kinds.compaction_result = prefix .. "compaction.result"
-  t.kinds.compaction_retry = prefix .. "compaction.retry"
-  local compaction_format = "chatgpt.responses.compaction.v1"
-  t.compaction_capability = function(provider)
-    if provider ~= name then
-      return { kind = "unsupported", reason = "provider does not match adapter" }
-    end
-    return { kind = "supported" }
-  end
-  t.checkpoint_compatible = function(checkpoint, provider, model)
-    return type(checkpoint) == "table" and provider == name
-      and checkpoint.provider == provider and type(model) == "string" and model ~= ""
-      and checkpoint.model == model and checkpoint.format == compaction_format
-      and type(checkpoint.artifact) == "table" and type(checkpoint.artifact.items) == "table"
-      and #checkpoint.artifact.items > 0
-  end
+  local prepare_kind = tool_protocol.addressed(name, tool_protocol.prepare).kind
+  local invoke_kind = tool_protocol.addressed(name, tool_protocol.invoke).kind
+  local cancel_kind = tool_protocol.addressed(name, tool_protocol.cancel).kind
+  local base_inbound, base_outbound = t.inbound, t.outbound
 
-  t.compact_context = function(input)
-    local context, request = input.context, input.request
-    if type(context) ~= "table" or type(context.messages) ~= "table" then
-      return nil, "conversation context is missing complete messages"
-    end
-    if type(request) ~= "table" or not nonempty(request.request_id)
-        or request.provider ~= name or not nonempty(request.model) then
-      return nil, "conversation compaction request identity is missing"
-    end
-    local body = {
-      kind = t.kinds.compaction_request, request_id = request.request_id,
-      conversation_id = request.conversation_id, model = request.model, trigger = request.trigger,
-      provider_options = request.provider_options ~= nil and copy(request.provider_options) or nil,
-      messages = {},
-    }
-    local selected = context.compaction
-    local checkpoint = type(selected) == "table" and selected.checkpoint or nil
-    local messages = context.messages
-    if t.checkpoint_compatible(checkpoint, request.provider, request.model, request.provider_options) then
-      body.model_context_artifact = copy(checkpoint.artifact)
-      messages = context.tail_messages or {}
-    end
-    for index, message in ipairs(messages) do body.messages[index] = t.context_message(message) end
-    if #body.messages == 0 then nefor.json.mark_array(body.messages) end
-    return body
-  end
-
-  t.compaction_outcome = function(body, request)
-    if body.error ~= nil then return nil, body.error end
-    local outcome = { request_id = body.request_id, conversation_id = request.conversation_id }
-    local checkpoint = { provider = name, model = body.model, format = compaction_format,
-      artifact = copy(body.model_context_artifact) }
-    if t.checkpoint_compatible(checkpoint, request.provider, request.model, request.provider_options) then
-      outcome.kind = "completed"
-      outcome.checkpoint = checkpoint
-      outcome.compatibility = { provider = name, model = request.model, format = compaction_format }
-    else
-      return nil, { code = "compaction_checkpoint_invalid", message = "Native checkpoint is incompatible or empty" }
-    end
-    return outcome
-  end
-  t.cancel_compaction = function(request_id)
-    return { kind = t.kinds.compaction_cancel, request_id = request_id }
-  end
-
-  t.inbound = function(env)
-    local body = type(env) == "table" and env.body or nil
-    if type(body) == "table" then
-      if body.kind == t.kinds.completion_request or body.kind == "ProviderRequest" then return nil end
-      -- Web requests and cancels are lowered here from the gate's tool calls;
-      -- their native kinds are private to this actor, never accepted raw.
-      if body.kind == t.kinds.web_request or body.kind == t.kinds.web_cancel then return nil end
-      -- The gate asks what a web read means before deciding to run it; the
-      -- answer is published by the tool source, nothing reaches the provider.
-      if body.kind == prepare_kind then
-        if not nonempty(trusted_tool_gate) or env.from ~= trusted_tool_gate then return nil end
-        t.tool_source.prepare(body)
-        return nil
-      end
-      if body.kind == invoke_kind then
-        if not nonempty(trusted_tool_gate) or env.from ~= trusted_tool_gate then return nil end
-        lowered = nil
-        t.tool_source.invoke(body)
-        local request = lowered
-        lowered = nil
-        return request
-      end
-      if body.kind == cancel_kind and nonempty(body.id) then
-        if not nonempty(trusted_tool_gate) or env.from ~= trusted_tool_gate then return nil end
-        local call = t.tool_source.cancel(body)
-        local request = call and call.request
-        if not request or type(request.invocation) ~= "table" then return nil end
-        return {
-          kind = t.kinds.web_cancel,
-          id = body.id,
-          caller_id = request.caller_id,
-          invoking_from = request.from,
-          model = request.model or request.invocation.model,
-          invocation = copy(request.invocation),
-        }
-      end
+  function t.inbound(env)
+    local body = env.body
+    if body.kind == prepare_kind then
+      -- The tool source answers what the call means; nothing runs yet.
+      t.tool_source.prepare(body)
+      return nil
+    elseif body.kind == invoke_kind then
+      web_request = nil
+      t.tool_source.invoke(body)
+      return web_request
+    elseif body.kind == cancel_kind then
+      local call = t.tool_source.cancel(body)
+      local request = call and call.request
+      if not request or not request.invocation then return nil end
+      return { kind = kinds.web_cancel, id = body.id, caller_id = request.caller_id,
+        invoking_from = request.from, model = request.model or request.invocation.model,
+        invocation = request.invocation }
     end
     return base_inbound(env)
   end
 
-  t.outbound = function(env)
-    ---@type table<string, any>|nil
-    local body = type(env) == "table" and env.body or nil
-    local kind = type(body) == "table" and body.kind or nil
-    if type(kind) ~= "string" then return base_outbound(env) end
-
-    if kind == t.kinds.web_result then
-      if not nonempty(body.id) then return nil end
-      local result = {}
-      if body.error ~= nil then result.error = body.error end
-      if type(body.output) == "table" then
-        result.output = copy(body.output)
-      elseif body.error == nil then
-        result.error = "web result missing output"
-      end
-      if body.provider_state ~= nil then result.provider_state = copy(body.provider_state) end
-      t.tool_source.result(body.id, result)
-      return nil
-    end
-    if kind == t.kinds.stream_tool_call_delta then
-      if not nonempty(body.chat_id) then return nil end
-      return {
-        kind = t.kinds.completion_event,
-        event = "tool_call_delta",
-        request_id = body.chat_id,
-        tool_call_id = body.tool_call_id,
-        fragment = body.fragment,
-      }
-    end
-    if kind == t.kinds.completion_event then
-      if type(body.request_id) ~= "string" or #body.request_id == 0 then return nil end
-      return copy(body)
-    end
-    if kind == t.kinds.usage_updated or kind == t.kinds.usage_error then return nil end
-
-    return base_outbound(env)
+  function t.outbound(env)
+    local body = env.body
+    if body.kind ~= kinds.web_result then return base_outbound(env) end
+    t.tool_source.result(body.id, { output = body.output, provider_state = body.provider_state,
+      error = body.error or not body.output and "web result missing output" or nil })
   end
 
   return t

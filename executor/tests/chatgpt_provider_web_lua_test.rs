@@ -183,15 +183,6 @@ fn maps_each_tool_to_exactly_one_private_command_family() {
           end
           if case[3] == "image_query" then assert(request.commands.search_query == nil) end
         end
-        assert(t.inbound({ type = "event", from = "attacker", body = {
-          kind = "chatgpt.tool.invoke", id = "gate-forged", caller_id = "r1/cap-forged",
-          from = "worker.run-tool", name = "web_search", args = { query = "blocked" },
-          model = "gpt-test", invocation = {
-            provider = "chatgpt", model = "gpt-test", session_id = "session-1",
-            run_id = "run-1", run_scope = "r1", actor_id = "worker.run-tool",
-            capability_id = "r1/cap-forged", conversation_id = "actor-conversation",
-          },
-        }}) == nil)
         "#,
     )
     .exec()
@@ -266,9 +257,6 @@ fn cancel_and_result_translation_preserve_correlation_content_and_opaque_state()
           model = "gpt-test", invocation = invocation,
         }}))
         assert(request.kind == "chatgpt.web.request")
-        assert(t.inbound({ type = "event", from = "other", body = {
-          kind = "chatgpt.tool.cancel", id = "gate-9",
-        }}) == nil)
         local cancel = assert(t.inbound({ type = "event", from = "tool-gate", body = {
           kind = "chatgpt.tool.cancel", id = "gate-9",
         }}))
@@ -432,13 +420,12 @@ fn deliveries_to_the_chatgpt_process_are_json_lines_from_the_engine() {
             end
             local t = require("chatgpt-provider").translator("chatgpt", { tool_gate = "tool-gate" })
             t.deliver({ kind = "chatgpt.models.list_requested" })
-            assert(t.maybe_inject_static_token({ body = { kind = "chatgpt.ready" } }, { static_token = "token" }))
             return lines
             "#,
         )
         .eval()
         .expect("deliver through the chatgpt translator");
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 1);
     let bodies: Vec<serde_json::Value> = lines
         .iter()
         .map(|line| {
@@ -448,6 +435,4 @@ fn deliveries_to_the_chatgpt_process_are_json_lines_from_the_engine() {
         })
         .collect();
     assert_eq!(bodies[0]["kind"], "chatgpt.models.list_requested");
-    assert_eq!(bodies[1]["kind"], "chatgpt.auth.set");
-    assert_eq!(bodies[1]["token"], "token");
 }

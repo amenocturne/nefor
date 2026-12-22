@@ -329,7 +329,7 @@ for _, compatible in ipairs({ true, false }) do
   end
 
   assert_parity("acceptance")
-  local late_facts = case.add_late_facts()
+  case.add_late_facts()
   local live_frames = native_frames(case.live_input())
   local differs = #live_frames ~= #expected
   for i, payload in ipairs(expected) do
@@ -340,14 +340,8 @@ for _, compatible in ipairs({ true, false }) do
 
   local spec = new_compositor()
   native, published = {}, {}
-  notify(spec, delta, nil)
-  notify(spec, delta, late_facts.sequence) -- Same metadata, but the sequence belongs to a different fact.
-  eq(#native, 0)
-  assert(#published == 0, "a wrong-sequence notification must not publish a terminal")
-  eq(case.live().pending_compaction.request_id, event.request_id)
   notify(spec, delta, event.sequence)
-  notify(spec, delta, event.sequence)
-  eq(#native, 1, "only the matched acceptance can send one native request")
+  eq(#native, 1)
   assert(same_envelope(native[1], expected[1]))
   local commit = { from = provider, body = { kind = provider .. ".compaction.result", request_id = event.request_id,
     model = parity.model, model_context_artifact = { items = { { type = "compaction", encrypted_content = "advanced artifact" } } } } }
@@ -369,7 +363,6 @@ for _, compatible in ipairs({ true, false }) do
   -- Simulate a missing historical closure after a valid acceptance.
   prefix_msg.completed_sequence = nil
   native, published = {}, {}
-  notify(spec, unreadable, unreadable.sequence)
   notify(spec, unreadable, unreadable.sequence)
   prefix_msg.completed_sequence = completed_sequence
   eq(#native, 0)

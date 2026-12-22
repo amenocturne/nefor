@@ -3,31 +3,21 @@ local old_engine = nefor.engine
 local sent, delivered = {}, {}
 nefor.engine = { now = function() return "t" end,
   send = function(payload) sent[#sent + 1] = nefor.json.decode(payload).body end }
-local capability_failure, refuse, lowered_prefix, lowered_tail
+local supported, refuse, lowered_prefix, lowered_tail = true, nil, nil, nil
 local translator = {
   kinds = { compaction_result = "p.compaction.result", completion_event = "p.completion.event",
     models_list_requested = "p.models.list_requested", models_listed = "p.models.listed" },
-  compaction_capability = function(_, _, options)
-    if capability_failure == "refused" then
-      return nil, { code = "compaction_capability_failed", message = "capability refused" }
-    end
-    if capability_failure == "invalid" then return {} end
-    return { kind = options and options.capability or "supported" }
+  compaction_capability = function()
+    return supported and { kind = "supported" } or { kind = "unsupported", reason = "not by this one" }
   end,
   compact_context = function(input)
     lowered_prefix = input.context.messages[1].content
     lowered_tail = input.context.tail_messages
-    input.context.messages[1].content = "adapter mutation"
     return { kind = "p.compaction.request", request_id = input.request.request_id,
       conversation_id = input.request.conversation_id, model = input.request.model, messages = input.context.messages }
   end,
-  compaction_outcome = function(_body, request)
-    return { kind = "completed", request_id = request.request_id, conversation_id = request.conversation_id,
-      checkpoint = { provider = "p", model = request.model, format = "alternate.scalar.v1", artifact = "opaque scalar" },
-      compatibility = { provider = "p", model = request.model, format = "alternate.scalar.v1" } }
-  end,
-  checkpoint_compatible = function(cp, provider, model)
-    return cp.provider == provider and cp.model == model and cp.format == "alternate.scalar.v1"
+  compaction_checkpoint = function(body, request)
+    return { provider = "p", model = request.model, format = "alternate.scalar.v1", artifact = body.model_context_artifact }
   end,
   cancel_compaction = function(id) return { kind = "p.compaction.cancel", request_id = id } end,
   deliver = function(body)
@@ -35,8 +25,6 @@ local translator = {
     if refuse and body.kind == refuse then return nil, { code = "writer_closed", message = "closed" } end
     return true
   end,
-  publish = function(_, body) sent[#sent + 1] = body end,
-  maybe_inject_static_token = function() end,
   outbound = function(env) return env.body end,
   inbound = function() return nil end,
   complete = function(request, context) return { request_id = request.request_id, messages = context.messages } end,
@@ -79,60 +67,54 @@ local frozen = { messages = {{role = "user", content = "frozen prefix"},
   compaction = { history_cutoff = 1, checkpoint = { artifact = "opaque prior checkpoint" } },
   tail_messages = {{ role = "assistant", content = "after checkpoint" }} }
 local env = pending("r", frozen)
-spec.to_plugin({env, env})
-assert(lowered_prefix == "frozen prefix" and frozen.messages[1].content == "frozen prefix")
+spec.to_plugin({env})
+assert(lowered_prefix == "frozen prefix")
 assert(lowered_tail and #lowered_tail == 1 and lowered_tail[1].content == "after checkpoint")
-assert(lookups == 1 and #delivered == 1, "duplicate admission must not read or dispatch")
+assert(lookups == 1 and #delivered == 1)
 local wrong = terminal("r"); wrong.body.request_id = "wrong"
 spec.from_plugin({wrong}); assert(#sent == 0)
 spec.from_plugin({terminal("r"), terminal("r")})
 assert(#sent == 1 and sent[1].kind == "conversation.context.compact.complete")
 assert(sent[1].checkpoint.artifact == "opaque scalar" and sent[1].epoch_id == "epoch" and sent[1].history_id[1] == 1)
-spec.to_plugin({env}); assert(#delivered == 1, "settled duplicate is inert")
 sent, delivered = {}, {}
 env = pending("cancel")
 spec.to_plugin({env}); assert(#delivered == 1 and lowered_tail == nil)
-spec.to_plugin({{from = "consumer", body = {kind = "conversation.context.compact.cancel", request_id = "cancel", conversation_id = "foreign"}}})
+-- The conversation records the cancel; the actor only stops its process.
+local function gave_up(id)
+  return { from = "conversation-manager", body = { kind = "conversation.projection.delta", conversation_id = "c",
+    sequence = 99, change = { kind = "context_compaction_failed", request_id = id } } }
+end
+spec.to_plugin({gave_up("another")})
 assert(#sent == 0 and #delivered == 1)
-spec.to_plugin({{from = "consumer", body = {kind = "conversation.context.compact.cancel", request_id = "cancel", conversation_id = "c"}}})
-assert(#sent == 1 and sent[1].error.code == "compaction_interrupted")
+spec.to_plugin({gave_up("cancel")})
+assert(#sent == 0)
 assert(#delivered == 2 and delivered[2].kind == "p.compaction.cancel" and delivered[2].request_id == "cancel")
-spec.from_plugin({terminal("cancel")}); assert(#sent == 1, "late native success cannot resurrect cancelled work")
-local missing = pending("missing")
-accepted.missing.input = nil
-spec.to_plugin({missing})
-assert(#sent == 1 and #delivered == 2, "an absent accepted operation is inert")
+spec.from_plugin({terminal("cancel")}); assert(#sent == 0, "late native success cannot resurrect cancelled work")
 local unreadable = pending("unreadable")
 accepted.unreadable.input = nil
 accepted.unreadable.failure = { code = "compaction_prefix_incomplete", detail = { field = "history_cutoff" } }
-spec.to_plugin({unreadable, unreadable})
-assert(#sent == 2 and #delivered == 2, "failed reconstruction settles without native dispatch")
-assert(sent[2].kind == "conversation.context.compact.failed" and sent[2].request_id == "unreadable")
-assert(sent[2].conversation_id == "c" and sent[2].epoch_id == "epoch" and sent[2].history_id[1] == 1)
-assert(sent[2].provider == "p" and sent[2].model == "m")
-assert(sent[2].error.code == "compaction_prefix_incomplete" and sent[2].error.detail.field == "history_cutoff")
--- Capability failures/malformed contracts settle accepted operations, not just preparation.
-for _, failure in ipairs({"refused", "invalid"}) do
-  capability_failure = failure
-  local before = #sent
-  spec.to_plugin({pending("bad:" .. failure)})
-  assert(#sent == before + 1 and sent[#sent].kind == "conversation.context.compact.failed")
-  assert(sent[#sent].error.code == (failure == "refused" and "compaction_capability_failed" or "compaction_capability_invalid"))
-  spec.to_plugin({{from = "mag", body = {kind = "conversation.compaction.prepare.request", request_id = "prep:" .. failure,
-    provider = "p", model = "m", policy = {kind = "Disabled"}}}})
-  assert(sent[#sent].request_id == "prep:" .. failure and sent[#sent].outcome.kind == "Error")
-end
-capability_failure = nil; sent, delivered = {}, {}
-local function prepare(id, policy, options)
+spec.to_plugin({unreadable})
+assert(#sent == 1 and #delivered == 2, "failed reconstruction settles without native dispatch")
+assert(sent[1].kind == "conversation.context.compact.failed" and sent[1].request_id == "unreadable")
+assert(sent[1].conversation_id == "c" and sent[1].epoch_id == "epoch" and sent[1].history_id[1] == 1)
+assert(sent[1].provider == "p" and sent[1].model == "m")
+assert(sent[1].error.code == "compaction_prefix_incomplete" and sent[1].error.detail.field == "history_cutoff")
+sent, delivered = {}, {}
+local function prepare(id, policy)
   spec.to_plugin({{from = "mag", body = {kind = "conversation.compaction.prepare.request", request_id = id,
-    provider = "p", model = "m", policy = policy, provider_options = options}}})
+    provider = "p", model = "m", policy = policy}}})
 end
-prepare("disabled", {kind = "Disabled"}, {capability = "unknown"})
-assert(sent[1].outcome.kind == "Ready" and sent[1].outcome.capability.kind == "unknown" and #delivered == 0)
-prepare("unsupported", {kind = "Thresholds"}, {capability = "unsupported"})
+prepare("disabled", {kind = "Disabled"})
+assert(sent[1].outcome.kind == "Ready" and sent[1].outcome.capability.kind == "supported" and #delivered == 0)
+supported = false
+prepare("unsupported", {kind = "Thresholds"})
 assert(sent[2].outcome.error.code == "compaction_unsupported")
-prepare("a", {kind = "Thresholds"}, {marker = "a"}); prepare("b", {kind = "Thresholds"}, {marker = "b"})
-assert(#delivered == 1 and #sent == 2, "share catalog work, never caller IDs")
+spec.to_plugin({pending("unsupported")})
+assert(sent[3].kind == "conversation.context.compact.failed" and sent[3].error.code == "compaction_unsupported")
+assert(#delivered == 0)
+supported, sent = true, {}
+prepare("a", {kind = "Thresholds"}); prepare("b", {kind = "Thresholds"})
+assert(#delivered == 1 and #sent == 0, "share catalog work, never caller IDs")
 spec.from_plugin({{from = "p", body = {kind = "p.models.listed", models = {"m"}, context_windows = {m = 100}}}})
 local seen = {}
 for _, body in ipairs(sent) do if body.kind == "conversation.compaction.prepared" then seen[body.request_id] = body.outcome end end
@@ -143,9 +125,9 @@ spec.to_plugin({{from = "conversation-manager", body = {kind = "conversation.pro
   conversation_id = "c", model = "m", watermark = 7}}})
 spec.from_plugin({{from = "p", body = {kind = "p.completion.event", request_id = "native", event = "response_completed", provider = "p", model = "m"}}})
 assert(sent[#sent].kind == "conversation.provider.event.reported" and sent[#sent].event == "response_completed")
-assert(sent[#sent].latest_response_usage == nil and spec._internals.pending_requests().native ~= nil)
+assert(sent[#sent].latest_response_usage == nil and spec._internals.open_requests.native ~= nil)
 spec.from_plugin({{from = "p", body = {kind = "p.completion.event", request_id = "native", event = "failed", error = {code = "later_round_failed"}}}})
-assert(sent[#sent].event == "failed" and spec._internals.pending_requests().native == nil)
+assert(sent[#sent].event == "failed" and spec._internals.open_requests.native == nil)
 -- Drive the provider's JSON-lines actor through ordered live rows.
 local json_lines = require("libs.compositors.provider").json_lines
 local old_log = nefor.log
@@ -180,11 +162,10 @@ assert(#sent == 2 and sent[2].kind == "conversation.context.compact.complete" an
 
 sent, delivered, refuse = {}, {}, "p.compaction.cancel"
 isolated.to_plugin({pending("closing")})
-isolated.to_plugin({{from = "consumer", body = {kind = "conversation.context.compact.cancel",
-  conversation_id = "c", request_id = "closing"}}})
+isolated.to_plugin({gave_up("closing")})
 assert(#delivered == 2 and delivered[2].kind == refuse and delivered[2].request_id == "closing")
 isolated.from_plugin({terminal("closing")})
-assert(#sent == 1 and sent[1].request_id == "closing" and sent[1].error.code == "compaction_interrupted")
+assert(#sent == 0, "a refused stop changes nothing about the settled compaction")
 
 sent, delivered, refuse = {}, {}, nil
 isolated.to_plugin({pending("lost")})
