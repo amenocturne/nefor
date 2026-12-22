@@ -534,10 +534,12 @@ local function new(opts, test_hooks)
           sofar.failures[#sofar.failures + 1] = "- node `" .. node_name(node) .. "`: " .. tostring(result)
           return sofar
         end
-        local problem = approval.check_decision(result, why)
+        -- A node that could not be decided comes back as nil and the reason.
+        local undecided = result == nil and type(why) == "string" and why ~= ""
+        local problem = undecided and why or approval.check_decision(result, why)
         if problem then
           sofar.failures[#sofar.failures + 1] = "- node `" .. node_name(node)
-            .. "`: its decision is invalid: " .. problem
+            .. "`: " .. (undecided and "" or "its decision is invalid: ") .. problem
           return sofar
         end
         sofar.result = approval.combine(sofar.result, result)
