@@ -53,6 +53,22 @@ return function(phase, value)
     if os.getenv("NEFOR_FLOW_DROP_PROVIDER_SELECTION") == "1" then drop_provider_selection() end
     if cancel_hooks[id] then dofile(dir .. "/cancel-hook.lua") end
   elseif phase == "actor-start" then
+    if id == "F-workflows" then
+      -- An idle event from the previous turn can follow the next submission.
+      local waiting = false
+      nefor.bus.on_event("conversation.provider.event.reported", function(entry)
+        if entry.historical then return end
+        local body = nefor.json.decode(entry.payload).body
+        local text = body.event == "completed" and body.result and body.result.text
+        if type(text) == "string" and text:match("^Still running: .+") then waiting = true end
+      end)
+      nefor.bus.on_event("agentic_loop.idle", function(entry)
+        if entry.historical or not waiting then return end
+        waiting = false
+        local workspace = assert(os.getenv("NEFOR_FLOW_WORKSPACE"))
+        assert(io.open(workspace .. "/directory-probe/delayed-release", "w")):close()
+      end)
+    end
     if id == "F-busy-and-cancel/in-flight-tool" then
       local _, basic = find_actor(value, "basic-tools")
       dofile(dir .. "/cancel-hook.lua")(basic)

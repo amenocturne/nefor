@@ -64,8 +64,6 @@ local function respond(request)
           return answer(receipt.result, cmd.prefix, cmd.name == 'list' and 'Right' or nil)
         end
         if receipt.status == 'executing' and cmd.name == 'delayed' and type(receipt.run_id) == 'string' then
-          local release = assert(io.open(assert(os.getenv('NEFOR_FLOW_WORKSPACE')) .. '/directory-probe/delayed-release', 'w'))
-          assert(release:close())
           return mock.text('Still running: ' .. receipt.run_id)
         end
         break

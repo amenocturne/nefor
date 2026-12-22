@@ -4,15 +4,14 @@ The inline `pwd` and directory-listing cases run in both frontends. The listing
 uses the public `edge_into` to route the real `ls` result from the named
 `listing` output to the named `report` input as `Right`. The mock only formats
 the answer after receiving that result with a successful process exit.
-The slow case needs the TUI to observe the receipt and the separate answer
-after the lead is idle; the CLI prints one settled response per invocation.
+The delayed command waits for a release file. The TUI fixture creates it only
+after the provider completes `Still running:` and the lead emits `agentic_loop.idle`.
+The detached result must now wake the idle lead without another user prompt.
+The CLI prints one settled response per invocation, so only the TUI runs this case.
 
-The first response to each MAG submission allows 20 seconds for debug-build
-compilation and execution or receipt delivery. On a fresh data root the `pwd`
-response alone took 9.54 seconds. This budget does not change the product's
-3-second completion grace or the fixture's 5-second process delay: the fast
-cases still require completed results, the slow case still requires an
-executing receipt, and the wait for the separate result remains 10 seconds.
+The first response allows 20 seconds for compilation and execution or receipt
+delivery. The product’s three-second grace period is unchanged. The TUI waits
+up to 10 seconds for the separate answer.
 
 The TUI also keeps the session open to check three lifecycle cases:
 
