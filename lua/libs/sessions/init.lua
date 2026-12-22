@@ -247,18 +247,6 @@ local function new(options, test_hooks)
     state.should_prune_session = false
   end
 
-  local function file_size(fh)
-    local start, err = fh:seek()
-    if start == nil then return nil, err end
-    local total
-    total, err = fh:seek("end")
-    if total == nil then return nil, err end
-    local reset
-    reset, err = fh:seek("set", start)
-    if reset == nil then return nil, err end
-    return total
-  end
-
   local function valid_session_id(id)
     return type(id) == "string" and id ~= "" and id ~= "." and id ~= ".."
       and not id:find("/", 1, true) and not id:find("\\", 1, true)
@@ -300,8 +288,10 @@ local function new(options, test_hooks)
   end
 
   local function read_import(reader, target_session_id, verify_append)
-    local total, err = file_size(reader)
+    local total, err = reader:seek("end")
     if not total then return nil, "Failed to acquire session reader: " .. err end
+    local start, rewind_error = reader:seek("set", 0)
+    if not start then return nil, "Failed to acquire session reader: " .. rewind_error end
     local journal = verify_append and {}
     local rows, offset, index = {}, 0, 0
     local json_null = json.decode("null")
@@ -347,8 +337,8 @@ local function new(options, test_hooks)
     local snapshot, failure = read_import(reader, target_session_id, verify_append)
     local closed, close_error = close_file(reader, failure)
     if not closed then return nil, import_failure(close_error) end
-    local _, validation_error = validate_import(snapshot.rows)
-    if validation_error then return nil, import_failure(validation_error) end
+    local valid, validation_error = pcall(validate_import, snapshot.rows)
+    if not valid then return nil, import_failure(validation_error) end
     snapshot.path = acquired.path
     return snapshot
   end

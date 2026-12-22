@@ -125,15 +125,20 @@ assert(reopened == 'retry' and count == 1 and before == 2 and log[before + 1].pa
 
 log, batches = {}, 0
 local refused = assert(Sessions.new { root = scratch })
-journal('savedCheck', { first, second })
-local function reject_history(rows)
-  assert(#rows == 2)
-  return nil, 'invalid conversation at line 3'
-end
-assert(refused.check_import('savedCheck', reject_history):find('invalid conversation at line 3', 1, true))
-assert(not refused.init_import('savedCheck', 'select', 'opening', reject_history, error))
-assert(#log == 1 and decode(log[1].payload).body.message:find('invalid conversation at line 3', 1, true))
-assert(not refused.init_import('retry', 'select', 'opening', function() return true end, function()
+local validate = require('libs.conversation-manager.runtime').validate_import
+local fact = require('nefor.conversation_protocol').fact_recorded { event = {} }
+local payload = encode { from = 'conversation-manager', type = 'event', body = fact }
+journal('savedCheck', { first, { ts = 'saved-2', origin = 'step', payload = payload } })
+local reason = 'conversation fact rejected at line 3: invalid_event_id'
+local rejection = refused.check_import('savedCheck', validate)
+assert(rejection:find(reason, 1, true))
+assert(#log == 0 and not refused.current_id())
+assert(not refused.init_import('savedCheck', 'select', 'opening', validate, error))
+assert(#log == 1 and not refused.current_id())
+local failure = decode(log[1].payload).body
+assert(failure.kind == protocol.transition_failed.kind and failure.message == rejection)
+assert(failure.session_id == 'savedCheck' and failure.request_id == 'select' and failure.resume_id == 'opening')
+assert(not refused.init_import('retry', 'select', 'opening', validate, function()
   return nil, 'cannot prepare screen'
 end))
 assert(#log == 2 and decode(log[2].payload).body.message:find('cannot prepare screen', 1, true))
