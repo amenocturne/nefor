@@ -2,7 +2,7 @@ return function(case, session, roots, gate, backend, agentic_loop)
   local emit = require("core.envelope").emit_as
   local lost = case == "verdict-first" and gate or backend
   local run = "example-file-loss"
-  local popup, seen, holding, released = nil, 0, false, false
+  local popup, holding, released = nil, false, false
   local delivery = nefor.engine.deliver
   local function observe(peer, payload)
     if peer == backend then
@@ -58,15 +58,6 @@ return function(case, session, roots, gate, backend, agentic_loop)
     if env and trigger(env) then holding = true end
     if holding then mag_held[#mag_held + 1] = entry end
     return holding
-  end
-  dispatch = function(log)
-    for i = seen + 1, #log do
-      local env = event(log[i])
-      if env and not released then
-        if trigger(env) then holding = true end
-      end
-    end
-    seen = #log
   end
   local function approve()
     emit("file-loss-fixture", nil, { kind = "tool.permission_response", id = popup.id,

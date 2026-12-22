@@ -47,7 +47,7 @@ mod unix {
         let mut local = case.command("../../fixtures/local_surface.lua", false, &[]);
         let status = timeout(TEST_LIMIT, local.status()).await.unwrap().unwrap();
         assert_eq!(status.code(), Some(17));
-        println!("ok: subscriptions and deferred work survive a dispatch error");
+        println!("ok: subscriptions and deferred work survive a handler error");
         output().await;
         println!("ok: protocol-shaped Lua stdout and raw native output stayed byte-exact and outside the bus; Lua chose exit 17");
         process_observation().await;

@@ -21,7 +21,7 @@ Four sections:
 
 nefor has four practical layers:
 
-1. **Engine / bus** — least opinion. Runs commands, bridges stdio and keeps an ordered in-memory log. The executor hosts Lua and calls the dispatch hook.
+1. **Engine / bus** — least opinion. Runs commands, bridges stdio and keeps an ordered in-memory log. The executor hosts Lua and calls bus subscribers.
 2. **Plugins** — isolated capability processes. Providers, tools, interfaces, registries, and MAG run outside the engine and communicate through lines.
 3. **Lua composition and libraries** — bus-aware policy and wiring. The actors that own plugins, sessions, approval policy, provider/tool adaptation, actor spawning, UI reducers, and example defaults live here.
 4. **MAG programs/kernel** — graph execution used by the example agent lead workflow. MAG is a shipped capability, not the only place workflow logic exists.
@@ -61,7 +61,7 @@ Every piece of state that carries meaning — errors, kinds, reasons, codes, mod
 The engine binary has two relevant subsystems:
 
 - **Runner** — starts the exact command registered by Lua with direct `Command::new(binary).args(...)`, bridges stdio, and detects exit. It does not discover binaries or installation layouts, invoke a shell, set per-plugin cwd, or parse lines.
-- **Broker** — reports process output to the client, appends published strings and writes direct deliveries to process stdin. The executor reads the log and calls Lua dispatch.
+- **Broker** — reports process output to the client, appends published strings and writes direct deliveries to process stdin. The executor reads the log and calls Lua subscribers.
 
 Each plugin's owning Lua actor reads its lines, decides when it is ready, and decides what reaches the bus.
 

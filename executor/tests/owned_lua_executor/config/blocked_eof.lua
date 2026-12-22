@@ -6,4 +6,3 @@ local file = assert(io.open(dir .. '/executor-pid', 'w'))
 assert(file:write(parent.stdout))
 assert(file:close())
 nefor.engine.exec { '/bin/sh', '-c', [[: > "$1/entered"; read -r answer < "$1/gate"]], 'sh', dir }
-function dispatch() end

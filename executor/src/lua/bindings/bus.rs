@@ -209,7 +209,7 @@ pub(crate) fn install_bus_with_attachment(
 
 struct ResumedPredicate(Function);
 
-pub(crate) fn is_resumed(lua: &Lua, position: usize) -> mlua::Result<bool> {
+fn is_resumed(lua: &Lua, position: usize) -> mlua::Result<bool> {
     let predicate = lua
         .app_data_ref::<ResumedPredicate>()
         .map(|predicate| predicate.0.clone());

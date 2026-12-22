@@ -14,17 +14,13 @@ end
 assert(names() == 'a-second,z-first')
 assert(nefor.engine.publish({{ts = nefor.engine.now(), origin = 'step', payload = 'membership-start'}}) == 1)
 
-local cursor = 0
-function dispatch(log)
-    for i = cursor + 1, #log do
-        if log[i].payload == 'membership-start' then
-            assert(names() == 'a-second,z-first')
-            local ok, err = nefor.engine.deliver('z-first', 'finish')
-            assert(ok, err and err.message)
-        end
-        cursor = i
+fixture_subscribe(function(row)
+    if row.payload == 'membership-start' then
+        assert(names() == 'a-second,z-first')
+        local ok, err = nefor.engine.deliver('z-first', 'finish')
+        assert(ok, err and err.message)
     end
-end
+end)
 
 local expected_exit = 'z-first'
 function on_process_observation(observation)

@@ -15,8 +15,6 @@ globals:
   tui:
     property: full-write
   # Entry points the executor calls by name after loading a config.
-  dispatch:
-    property: full-write
   invoke_from_plugin:
     property: full-write
   invoke_from_plugin_batch:

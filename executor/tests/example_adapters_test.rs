@@ -200,7 +200,7 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
     test_tbl.set("calls_clear", clear_fn)?;
 
     // _test.bus_log() — return the synthesized bus log as an array of
-    // log-entry tables matching the shape the executor passes to dispatch:
+    // log-entry tables matching the shape bus subscribers receive:
     //   { ts, origin, target, payload }
     let s_log = std::sync::Arc::clone(&shared);
     let bus_log_fn = lua.create_function(move |lua, _: ()| {

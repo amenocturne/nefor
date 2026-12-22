@@ -34,12 +34,9 @@ local function sends()
     assert(engine.try_send_indexed(nul_row) == 6)
 end
 
--- A saved row first, then the calls from its dispatch append rows 2 to 6.
+-- A saved row first, then the calls from its subscriber append rows 2 to 6.
 assert(engine.publish({{ts = engine.now(), origin = 'step', payload = 'replay'}}) == 1)
 fixture_finish_on(nul_row)
-local sent = false
-function dispatch(log)
-    if sent or log[1].payload ~= 'replay' then return end
-    sent = true
-    sends()
-end
+fixture_subscribe(function(row)
+    if row.payload == 'replay' then sends() end
+end)

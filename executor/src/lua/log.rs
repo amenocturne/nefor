@@ -1,8 +1,6 @@
 //! Lua-table conversion for `event_log::LogEntry`.
 //!
-//! The step function in `init.lua` takes a single array of entries — the
-//! current log (everything routed through the broker this run). Each entry
-//! arrives in Lua as:
+//! Each subscription receives a fresh table:
 //!
 //! ```lua
 //! { ts = "<iso>", origin = "<name-or-step>", target = "<name>" | nil, payload = "<raw-line>" }
@@ -17,16 +15,7 @@ use mlua::{Lua, Table, Value};
 
 use crate::event_log::{LogEntry, Origin};
 
-/// Convert a single [`LogEntry`] to a Lua table with the canonical field
-/// layout described in the module doc.
-///
-/// A missing `target` comes through as Lua `nil` (not the string `"nil"`) so
-/// `e.target == nil` in Lua is the idiomatic broadcast check.
-pub fn log_entry_to_lua_table(lua: &Lua, e: &LogEntry) -> mlua::Result<Table> {
-    log_entry_to_lua_table_with(lua, e, lua.create_string(&e.payload)?)
-}
-
-/// Like [`log_entry_to_lua_table`], with the payload string already in Lua.
+/// Reuse the payload string across subscribers to the same entry.
 pub fn log_entry_to_lua_table_with(
     lua: &Lua,
     e: &LogEntry,
@@ -67,7 +56,8 @@ mod tests {
             target: Some(PluginName::new("nefor-tui").unwrap()),
             payload: "hello body".into(),
         };
-        let tbl = log_entry_to_lua_table(&l, &entry).expect("convert ok");
+        let tbl = log_entry_to_lua_table_with(&l, &entry, l.create_string(&entry.payload).unwrap())
+            .expect("convert ok");
         let ts_s: String = tbl.get("ts").unwrap();
         let origin: String = tbl.get("origin").unwrap();
         let target: String = tbl.get("target").unwrap();
@@ -87,7 +77,8 @@ mod tests {
             target: None,
             payload: "p".into(),
         };
-        let tbl = log_entry_to_lua_table(&l, &entry).expect("convert ok");
+        let tbl = log_entry_to_lua_table_with(&l, &entry, l.create_string(&entry.payload).unwrap())
+            .expect("convert ok");
         let origin: String = tbl.get("origin").unwrap();
         assert_eq!(origin, "step");
         let target_val: Value = tbl.get("target").unwrap();

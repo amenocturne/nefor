@@ -28,7 +28,6 @@ use super::{
         process::{self, RuntimeProcessRegistry},
         CooperativeTasks, SendTarget,
     },
-    log::log_entry_to_lua_table,
     vm::{
         install_nefor_surface, install_runtime_options, load_init_chunk, run_one_cooperative_task,
     },
@@ -221,15 +220,12 @@ fn run_owner(
     if lua.app_data_ref::<ExitRequested>().is_some() {
         return Ok(());
     }
-    // A config whose actors read the log through `nefor.bus` defines no dispatch.
-    let dispatch = lua.globals().get::<Option<Function>>("dispatch")?;
     let globals = lua.globals();
     let ingress = PluginHooks {
         batch: globals.get::<Function>("invoke_from_plugin_batch").ok(),
         single: globals.get::<Function>("invoke_from_plugin").ok(),
         observation: globals.get::<Function>("on_process_observation").ok(),
     };
-    let log = lua.create_table()?;
     let through = bus_tail(client.request(|request_id| BusCommand::ReadFrom {
         request_id,
         position: NonZeroUsize::MIN,
@@ -314,22 +310,12 @@ fn run_owner(
         if position.get() != rows.len() + 1 {
             return Err(mlua::Error::runtime("ordered executor log has a gap"));
         }
-        let view = log_entry_to_lua_table(&lua, &row)?;
-        if super::bindings::bus::is_resumed(&lua, position.get())? {
-            view.set("historical", true)?;
-        }
-        log.set(position.get(), view)?;
         rows.push(row);
         if matches!(lua.app_data_ref::<SubscriptionPhase>().as_deref(), Some(SubscriptionPhase::CatchingUp(through)) if rows.len() < *through)
         {
             continue;
         }
         lua.set_app_data(SubscriptionPhase::Live);
-        if let Some(dispatch) = &dispatch {
-            if let Err(error) = dispatch.call::<()>(log.clone()) {
-                tracing::error!(%error, "dispatch invocation failed");
-            }
-        }
         dispatch_subscriptions(&lua, &subscriptions, rows.len(), |range| {
             (&rows[range]).into()
         });

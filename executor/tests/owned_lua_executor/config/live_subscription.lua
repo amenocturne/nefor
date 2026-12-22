@@ -17,8 +17,7 @@ function invoke_from_plugin_batch(source, lines)
     in_lua = false
 end
 
-function dispatch(log)
-    local tail = log[#log]
+fixture_subscribe(function(tail)
     if tail.historical then
         -- Registering while the snapshot is delivered attaches at its end and
         -- catches up like any late subscriber (principle 21).
@@ -28,10 +27,11 @@ function dispatch(log)
                 mark('snapshot-observed')
             end
         end)) == 0)
+    elseif tail.payload == repeated then
+        -- A subscriber cannot change what late subscribers read.
+        tail.payload = 'mutated'
     elseif tail.payload == 'fence' then
         in_lua = true
-        -- The mutable Lua mirror is not the subscription source.
-        log[2].payload = 'mutated'
         assert(select('#', nefor.bus.on_event('fixture.*', function(row, before)
             assert(not in_lua and not row.historical and row.payload == repeated)
             first[#first + 1] = tostring(before)
@@ -66,4 +66,4 @@ function dispatch(log)
         assert(#first == 0 and #second == 0)
         in_lua = false
     end
-end
+end)

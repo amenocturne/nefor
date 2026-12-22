@@ -68,24 +68,17 @@ nefor.engine.deliver = function(peer, payload)
   return native_deliver(peer, payload)
 end
 
-
-local function inspect(log)
+nefor.bus.on_event('fixture.inspect_instructions', function()
   if not asked then return end
-  for _, row in ipairs(log) do
-    local decoded = not row.historical and event.decode(row)
-    if decoded and decoded.kind == 'fixture.inspect_instructions' then
-      local state = owned_instructions._state('lead:' .. sessions.current_id())
-      local out = assert(io.open(data .. '/observed.json', 'w'))
-      assert(out:write(nefor.json.encode({ session_id = sessions.current_id(), producer_id = sessions.producer_id(),
-        reminders = state.reminded_scopes, reads = state.read_files, native_calls = native_calls, notices = notices,
-        checkpoints = checkpoints })))
-      assert(out:close())
-      asked = false
-      nefor.engine.exit(0)
-      return
-    end
-  end
-end
+  local state = owned_instructions._state('lead:' .. sessions.current_id())
+  local out = assert(io.open(data .. '/observed.json', 'w'))
+  assert(out:write(nefor.json.encode({ session_id = sessions.current_id(), producer_id = sessions.producer_id(),
+    reminders = state.reminded_scopes, reads = state.read_files, native_calls = native_calls, notices = notices,
+    checkpoints = checkpoints })))
+  assert(out:close())
+  asked = false
+  nefor.engine.exit(0)
+end)
 
 local function advance()
   if asked or not opened or not ready then return end
@@ -111,9 +104,6 @@ local function advance()
   end
 end
 
-function dispatch(log)
-  inspect(log)
-end
 invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.spawn(sessions)
 actor.spawn(gate)

@@ -21,29 +21,25 @@ rejected('index 2', batch, 'p', {'first', 2})
 -- Delivery names a running process; before the spawn there is none.
 refused(send, 'unavailable', 'delivery-peer', 'boot')
 nefor.plugins.spawn({name = 'delivery-peer', command = {fixture, 'owned-delivery-peer', dir}})
-local cursor, active = 0, false
-function dispatch(log)
+local active = false
+fixture_subscribe(function(row, _, i)
     assert(not active)
-    for i = cursor + 1, #log do
-        local payload = log[i].payload
-        if payload == 'route' then
-            assert(i == 1)
-            active = true
-            refused(send, 'unavailable', 'missing', 'undelivered')
-            refused(batch, 'unavailable', 'missing', {'undelivered'})
-            refused(send, 'invalid_framing', 'delivery-peer', 'bad\nline')
-            refused(batch, 'invalid_framing', 'delivery-peer', {'not even the first', 'bad\nline'})
-            queued(send('delivery-peer', ' Ж\0raw \n'))
-            queued(batch('delivery-peer', {'first', 'second\n'}))
-            -- EOF follows the queued lines, so the peer reads exactly them.
-            nefor.engine.close_input('delivery-peer')
-            refused(send, 'unavailable', 'delivery-peer', 'after close')
-            assert(nefor.engine.try_send_indexed('delivery-done') == 2)
-            active = false
-        end
+    if row.payload == 'route' then
+        assert(i == 1)
+        active = true
+        refused(send, 'unavailable', 'missing', 'undelivered')
+        refused(batch, 'unavailable', 'missing', {'undelivered'})
+        refused(send, 'invalid_framing', 'delivery-peer', 'bad\nline')
+        refused(batch, 'invalid_framing', 'delivery-peer', {'not even the first', 'bad\nline'})
+        queued(send('delivery-peer', ' Ж\0raw \n'))
+        queued(batch('delivery-peer', {'first', 'second\n'}))
+        -- EOF follows the queued lines, so the peer reads exactly them.
+        nefor.engine.close_input('delivery-peer')
+        refused(send, 'unavailable', 'delivery-peer', 'after close')
+        assert(nefor.engine.try_send_indexed('delivery-done') == 2)
+        active = false
     end
-    cursor = #log
-end
+end)
 
 function invoke_from_plugin(source, line)
     assert(source == 'delivery-peer')

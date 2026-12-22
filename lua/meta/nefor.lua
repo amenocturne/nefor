@@ -139,8 +139,6 @@ tui = {}
 
 --- Entry points the executor looks up by name after the config has loaded.
 ---@type fun(...: any): any
-dispatch = nil
----@type fun(...: any): any
 invoke_from_plugin = nil
 ---@type fun(...: any): any
 invoke_from_plugin_batch = nil

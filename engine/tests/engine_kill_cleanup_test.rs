@@ -42,7 +42,6 @@ fn engine_sigkill_makes_children_clean_up_their_own_jobs_on_eof() {
         root.join("init.lua"),
         r#"
 local root = nefor.runtime.argv[1]
-function dispatch() end
 -- An executor-local job in its own group, with a background grandchild.
 nefor.process.spawn { cmd = "/bin/sh", args = { "-c", [[
   sleep 300 & echo $! > "$1/grandchild.tmp" && mv "$1/grandchild.tmp" "$1/grandchild"
@@ -113,7 +112,6 @@ fn engine_exits_with_its_executor_when_the_executor_dies_without_exit() {
         root.join("init.lua"),
         r#"
 local root = nefor.runtime.argv[1]
-function dispatch() end
 nefor.plugins.spawn { name = "peer", command = { "/bin/sh", "-c",
   [[echo $$ > "$1/peer.tmp" && mv "$1/peer.tmp" "$1/peer"; exec cat >/dev/null]], "peer", root } }
 -- Die once the peer runs, without nefor.engine.exit: no Exit can follow.

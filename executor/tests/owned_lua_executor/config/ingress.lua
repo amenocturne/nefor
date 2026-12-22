@@ -7,10 +7,10 @@ nefor.bus.set_resumed_predicate(function(position) return position == 1 end)
 local next_seq, historic, in_callback = 1, false, false
 -- Every batch reaches Lua in stdin order and none is empty; seq 3, written
 -- alone after `finish`, arrives as a one-element batch.
-function dispatch(log)
-    historic = log[1] and log[1].historical
+fixture_subscribe(function(row)
+    if row.historical then historic = true end
     assert(not in_callback, 'owner reentered Lua during synchronous admission')
-end
+end)
 
 nefor.plugins.spawn({name = 'ingress-peer', command = {fixture, 'owned-ingress-peer'}})
 function invoke_from_plugin_batch(source, lines)

@@ -5,8 +5,8 @@ nefor.plugins.spawn({name = 'blocked-peer', command = {fixture, 'owned-blocked-p
 local blocked, lines = false, {}
 assert(nefor.engine.publish({{ts = nefor.engine.now(), origin = 'step', payload = 'start'}}) == 1)
 
-function dispatch(log)
-    if log[#log].payload ~= 'start' then return end
+fixture_subscribe(function(row)
+    if row.payload ~= 'start' then return end
     blocked = true
     local result = nefor.engine.exec { '/bin/sh', '-c', [[
         : > "$1/entered"
@@ -20,7 +20,7 @@ function dispatch(log)
     assert(#lines == 0, 'a callback ran inside the blocked call')
     blocked = false
     assert(assert(io.open(dir .. '/released', 'w')):close())
-end
+end)
 
 function invoke_from_plugin_batch(source, batch)
     assert(source == 'blocked-peer' and not blocked)

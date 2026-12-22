@@ -106,22 +106,19 @@ local function snapshot(log)
 end
 
 -- A quit flush has its own ID, independent of opening and turn requests.
-local seen, quit = 0, nil
-function dispatch(log)
+local log, quit = {}, nil
+nefor.bus.on_fold(function(row)
   if captured then return end
-  for i = seen + 1, #log do
-    local ev = not log[i].historical and event.decode(log[i])
-    if ev and ev.kind == 'sessions.flush_request' and ev.decoded.from == 'example-agent' then
-      quit = assert(ev.body.request_id)
-    elseif quit and ev and ev.kind == 'sessions.flush_done' and ev.decoded.from == 'sessions'
-        and ev.body.request_id == quit and ev.body.session_id == sessions.current_id()
-        and ev.body.producer_id == value.producer_id and not ev.body.error then
-      captured = true
-      snapshot(log)
-      return
-    end
+  log[#log + 1] = row
+  local ev = not row.historical and event.decode(row)
+  if ev and ev.kind == 'sessions.flush_request' and ev.decoded.from == 'example-agent' then
+    quit = assert(ev.body.request_id)
+  elseif quit and ev and ev.kind == 'sessions.flush_done' and ev.decoded.from == 'sessions'
+      and ev.body.request_id == quit and ev.body.session_id == sessions.current_id()
+      and ev.body.producer_id == value.producer_id and not ev.body.error then
+    captured = true
+    snapshot(log)
   end
-  seen = #log
-end
+end)
 return value
 end

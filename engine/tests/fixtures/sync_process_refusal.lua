@@ -39,7 +39,6 @@ else
   exercise('compat-boot')
 end
 
-function dispatch() end
 nefor.plugins.spawn {
   name = 'ready-peer',
   command = { '/bin/sh', '-c', 'printf "{}\\n"; cat >/dev/null' },

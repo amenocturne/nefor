@@ -45,13 +45,16 @@ local function guard(name, hook)
     end
 end
 
+-- Subscriber failures normally only log; fixture assertions must fail the case.
+function _G.fixture_subscribe(handler)
+    nefor.bus.on_fold(guard('fixture subscriber', handler), true)
+end
+
 local ok, err = pcall(dofile, fixture_path)
 if not ok then
     fixture_fail('init: ' .. tostring(err))
-    function dispatch() end
     return
 end
-dispatch = guard('dispatch', dispatch or function() end)
 for _, hook in ipairs({ 'invoke_from_plugin', 'invoke_from_plugin_batch', 'on_process_observation' }) do
     _G[hook] = guard(hook, _G[hook])
 end

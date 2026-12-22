@@ -16,4 +16,3 @@ nefor.process.spawn({
     on_stdout = function(group) write('job-group', group) end,
     on_exit = function() write('job-exit-callback', '') end,
 })
-function dispatch() end

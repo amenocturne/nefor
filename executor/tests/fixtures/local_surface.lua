@@ -13,19 +13,18 @@ assert(not pcall(nefor.engine.exit, 'soon'))
 
 local ts = '2026-04-23T00:00:00.000Z'
 local phase = 'init'
-function dispatch(log)
-    local row = log[1]
-    assert(#log == 1 and row.ts == ts and row.target == 'peer')
+nefor.bus.on_fold(function(row, _, index)
+    assert(index == 1 and row.ts == ts and row.target == 'peer')
     assert(row.payload == 'start' and row.origin == 'step' and phase == 'init')
-    phase = 'dispatch'
+    phase = 'first'
     nefor.engine.defer(function()
         assert(phase == 'fold')
         nefor.engine.exit(17)
     end)
-    error('dispatch failure must not prevent subscription or deferred work')
-end
+    error('handler failure must not prevent subscription or deferred work')
+end, true)
 nefor.bus.on_fold(function(row)
-    assert(row.payload == 'start' and phase == 'dispatch')
+    assert(row.payload == 'start' and phase == 'first')
     phase = 'fold'
 end)
 assert(nefor.engine.publish({{ts = ts, origin = 'step', target = 'peer', payload = 'start'}}) == 1)

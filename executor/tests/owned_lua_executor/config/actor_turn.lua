@@ -14,10 +14,10 @@ local function emit(kind, token, position)
         type = 'event', from = 'turn-actor', body = { kind = kind, token = token },
     }) == position)
 end
-function dispatch()
-    enter('dispatch')
+fixture_subscribe(function()
+    enter('fold')
     active = nil
-end
+end)
 
 actor.spawn {
     name = 'turn-peer',

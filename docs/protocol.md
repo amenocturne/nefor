@@ -42,7 +42,7 @@ starts. The config registers the exact command. See
 
 The Lua executor exposes these `nefor.engine` bindings:
 
-- nefor.engine.send(payload, target?) publishes a Step entry to the engine's in-memory bus. Lua dispatch runs when the executor reads the new entry back.
+- nefor.engine.send(payload, target?) publishes a Step entry to the engine's in-memory bus. Lua subscribers run when the executor reads the new entry back.
 - `nefor.engine.try_send(payload, target?)` uses the same publication path and returns `true, nil` on success or `nil, { code, message }` on admission rejection. `code` is `invalid_framing`; `message` is the executor's diagnostic string. Invalid Lua arguments still raise.
 - `nefor.engine.try_send_indexed(payload, target?)` opts into an append receipt. It returns `index, nil` on success or the same `nil, { code, message }` on rejection. `index` is the one-based position the engine assigned when appending, including any published saved prefix and intervening rows. It identifies an occurrence only within this in-memory log, not a delivery, a saved journal position, or an application sequence.
 - `nefor.engine.check_frame(payload)` checks the same framing without publishing, delivering, or writing to the bus log. It returns the same success or error values as `try_send`; it does not reserve delivery capacity.
@@ -77,10 +77,9 @@ field and is independent of `before_attachment`. `nefor.bus.on_fold(handler)`
 visits resumed and live rows in order, even on late attachment. Fold handlers
 must not run effects for resumed rows.
 Pass `true` as the second argument to `on_fold` to receive
-`handler(entry, before_attachment, index)`, where `index` is the same
-one-based position as in `dispatch`'s log table. It is not a field of `entry`.
-Ordinary `on_event`/`on_entry` subscriptions exclude imported rows; the `dispatch` log view includes them, so configs
-which enable seeding must honor the provenance there too.
+`handler(entry, before_attachment, index)`, where `index` is the one-based log
+position. It is not a field of `entry`. Ordinary `on_event`/`on_entry`
+subscriptions exclude imported rows.
 
 Only `Publish` appends to the log. The executor serializes each `LogEntry` as a string, both for individual sends and for imported batches. It decodes the strings on read. Process output, faults, exits and direct deliveries are not log entries. Lua decides what to publish and which rows to persist in the session journal.
 

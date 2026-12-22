@@ -16,8 +16,8 @@ function invoke_from_plugin_batch(source, lines)
 end
 
 local started = false
-function dispatch(log)
-    if started or log[#log].payload ~= 'cascade-go' then return end
+fixture_subscribe(function(row)
+    if started or row.payload ~= 'cascade-go' then return end
     started = true
     nefor.bus.on_event('test.start', function() publish(1) end)
     local seen = {}
@@ -36,4 +36,4 @@ function dispatch(log)
         end
     end)
     assert(nefor.engine.try_send_indexed('{"body":{"kind":"test.start"}}'))
-end
+end)

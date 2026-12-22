@@ -65,7 +65,7 @@ impl Client {
             .send((BusCommand::Exit { code }, Some(flushed)))
             .map_err(|_| mlua::Error::runtime("exit not submitted: disconnected"))?;
         // Local write completion, not a reply from the engine. Init may
-        // return immediately after requesting exit, with no dispatch function.
+        // return immediately after requesting exit.
         written
             .blocking_recv()
             .map_err(|_| mlua::Error::runtime("exit not written: disconnected"))

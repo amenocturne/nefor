@@ -16,8 +16,8 @@ function invoke_from_plugin_batch(source, lines)
 end
 
 local started, fired, rows = false, false, 0
-function dispatch(log)
-    if started or log[#log].payload ~= 'flood-go' then return end
+fixture_subscribe(function(row)
+    if started or row.payload ~= 'flood-go' then return end
     started = true
     nefor.process.after(20, function()
         fired = true
@@ -35,4 +35,4 @@ function dispatch(log)
         end
     end)
     assert(nefor.engine.try_send_indexed('{"body":{"kind":"test.flood"}}'))
-end
+end)
