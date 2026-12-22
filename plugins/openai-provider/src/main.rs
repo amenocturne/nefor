@@ -19,12 +19,9 @@ use openai_provider::config::Config;
 use openai_provider::openai::{
     Message, ModelInfo, ReasoningContinuation, ToolCall, REASONING_CONTEXT_FORMAT,
 };
-use openai_provider::state::{
-    ChatId, ChatRestore, ChatStats, Chats, ChatsError, CompletionRuns, TurnToken,
-};
+use openai_provider::state::CompletionRuns;
 use openai_provider::stream::{
-    list_models, run_chat_stream_with_retry_progress_and_format,
-    run_chat_stream_with_retry_progress_and_format_and_additions, ReasoningEvent, RetryProgress,
+    list_models, run_chat_stream_with_retry_progress_and_format_and_additions, ReasoningEvent,
     StreamError, StreamOutcome,
 };
 use serde_json::{Map, Value};
@@ -89,9 +86,6 @@ async fn run() -> Result<(), LlmError> {
     );
 
     send_event(&out_tx, hello_body(&config)).await?;
-    // Combinators registration — declare our bare types and Into entries
-    // against generic-provider's canonical types. See `register_body` for
-    // the spec gap this exercises intentionally.
     send_event(&out_tx, register_body()).await?;
     send_event(&out_tx, ready_body(&config)).await?;
 
@@ -99,7 +93,6 @@ async fn run() -> Result<(), LlmError> {
     let initial_snap = auth.snapshot().await;
     send_event(&out_tx, auth_status_body(&config, &initial_snap)).await?;
 
-    let chats = Arc::new(Chats::with_default_model(config.model.clone()));
     let completions = Arc::new(CompletionRuns::new());
     let catalog = Arc::new(ToolCatalog::new());
 
@@ -107,19 +100,18 @@ async fn run() -> Result<(), LlmError> {
     let result = publisher::TASKS
         .scope(tasks.clone(), async {
             tokio::select! {
-                    result = tasks.monitor() => result,
-                    _ = out_tx.closed() => Err(TransportError::WriterClosed.into()),
-                    result = run_dispatch_loop(
-                &chats,
-                &completions,
-                &auth,
-                &catalog,
-                &config,
-                &client,
-                &out_tx,
-                &mut in_rx,
-            ) => result,
-                }
+                result = tasks.monitor() => result,
+                _ = out_tx.closed() => Err(TransportError::WriterClosed.into()),
+                result = run_dispatch_loop(
+                    &completions,
+                    &auth,
+                    &catalog,
+                    &config,
+                    &client,
+                    &out_tx,
+                    &mut in_rx,
+                ) => result,
+            }
         })
         .await;
     let cleanup = tasks.shutdown().await;
@@ -156,9 +148,7 @@ async fn run() -> Result<(), LlmError> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_dispatch_loop(
-    chats: &Arc<Chats>,
     completions: &Arc<CompletionRuns>,
     auth: &Arc<AuthStore>,
     catalog: &Arc<ToolCatalog>,
@@ -174,7 +164,6 @@ async fn run_dispatch_loop(
                 match maybe {
                     Some(Ok(incoming)) => {
                         dispatch_event_with_completions(
-                            chats,
                             completions,
                             auth,
                             catalog,
@@ -189,14 +178,12 @@ async fn run_dispatch_loop(
                     Some(Err(e)) => return Err(TransportError::from(e).into()),
                     None => {
                         tracing::info!("stdin closed; exiting");
-                        chats.interrupt_all().await;
                         return Ok(());
                     }
                 }
             }
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("ctrl-c; exiting");
-                chats.interrupt_all().await;
                 return Ok(());
             }
         }
@@ -205,7 +192,6 @@ async fn run_dispatch_loop(
 
 #[allow(clippy::too_many_arguments)]
 async fn dispatch_event_with_completions(
-    chats: &Arc<Chats>,
     completions: &Arc<CompletionRuns>,
     auth: &Arc<AuthStore>,
     catalog: &Arc<ToolCatalog>,
@@ -233,12 +219,10 @@ async fn dispatch_event_with_completions(
         return Ok(());
     }
 
-    dispatch_event(chats, auth, catalog, config, client, out_tx, from, body).await
+    dispatch_event(auth, catalog, config, client, out_tx, from, body).await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn dispatch_event(
-    chats: &Arc<Chats>,
     auth: &Arc<AuthStore>,
     catalog: &Arc<ToolCatalog>,
     config: &Config,
@@ -270,412 +254,6 @@ async fn dispatch_event(
         None => return Ok(()),
     };
     match suffix {
-        "chat.create" => {
-            let chat_id = match read_chat_id(body) {
-                Some(id) => id,
-                None => {
-                    send_event(
-                        out_tx,
-                        turn_error_body(config, "chat.create missing `chat_id`"),
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            };
-            let model = body
-                .get("model")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let system = body
-                .get("system")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            // `tools` accepts two shapes:
-            //   - bool      → on/off switch (existing semantics).
-            //                 false = omit tools array entirely.
-            //   - [string]  → per-chat name allowlist. The catalog stays
-            //                 process-wide; this filters which entries
-            //                 the chat sees in its per-turn `tools` array.
-            //                 Used by the lead orchestrator (limited to
-            //                 orchestration tools) and the agent reasoner
-            //                 (limited to per-role tool surface).
-            // The two are independent: an array implicitly means "tools
-            // on" (we don't accept the array AND tools_enabled=false on
-            // the same envelope; the array wins). Anything else is
-            // ignored — same as before.
-            let tools_field = body.get("tools");
-            let tools_enabled = tools_field.and_then(Value::as_bool);
-            let tool_allowlist: Option<Vec<String>> =
-                tools_field.and_then(Value::as_array).map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                });
-            let reasoning_effort = body
-                .get("reasoning_effort")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            tracing::info!(
-                target: "openai_provider::chat",
-                chat_id = %chat_id,
-                model = ?model,
-                tools_enabled = ?tools_enabled,
-                tool_allowlist_len = tool_allowlist.as_ref().map(Vec::len),
-                reasoning_effort = ?reasoning_effort,
-                system_len = system.as_ref().map(String::len),
-                "chat.create",
-            );
-            match chats
-                .create(
-                    chat_id.clone(),
-                    model,
-                    tools_enabled,
-                    tool_allowlist,
-                    reasoning_effort,
-                    system,
-                )
-                .await
-            {
-                Ok(()) => {
-                    send_event(out_tx, chat_created_body(config, &chat_id)).await?;
-                }
-                Err(e) => {
-                    send_event(out_tx, chat_error_body(config, &chat_id, &e)).await?;
-                }
-            }
-        }
-        "chat.restore" => {
-            let chat_id = match read_chat_id(body) {
-                Some(id) => id,
-                None => {
-                    send_event(
-                        out_tx,
-                        turn_error_body(config, "chat.restore missing `chat_id`"),
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            };
-            let model = body
-                .get("model")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let system = body
-                .get("system")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let tools_field = body.get("tools");
-            let tools_enabled = tools_field.and_then(Value::as_bool);
-            let tool_allowlist: Option<Vec<String>> =
-                tools_field.and_then(Value::as_array).map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                });
-            let reasoning_effort = body
-                .get("reasoning_effort")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let mut history = Vec::new();
-            let model = match model.or(chats.default_model().await) {
-                Some(model) => model,
-                None => {
-                    send_event(
-                        out_tx,
-                        chat_error_body(config, &chat_id, &ChatsError::NoModelConfigured),
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            };
-            if let Some(items) = body.get("history").and_then(Value::as_array) {
-                for item in items {
-                    let parsed = match parse_provider_message(
-                        Some(item),
-                        &config.provider_name,
-                        &config.base_url,
-                        Some(&model),
-                    ) {
-                        Ok(m) => m,
-                        Err(msg) => {
-                            send_event(out_tx, chat_error_body_msg(config, &chat_id, msg)).await?;
-                            return Ok(());
-                        }
-                    };
-                    history.push(parsed.message);
-                    for failure in &parsed.tool_call_failures {
-                        if let Some(id) = &failure.id {
-                            history.push(Message::tool_result(
-                                id.clone(),
-                                format!(
-                                    "Failed to parse tool call: {}. Raw: {}",
-                                    failure.error, failure.raw
-                                ),
-                            ));
-                        } else {
-                            tracing::warn!(
-                                error = %failure.error,
-                                raw = %failure.raw,
-                                "tool_call parse failed and no id to surface error to model",
-                            );
-                        }
-                    }
-                }
-            }
-            tracing::info!(
-                target: "openai_provider::chat",
-                chat_id = %chat_id,
-                model = ?model,
-                history_len = history.len(),
-                "chat.restore",
-            );
-            match chats
-                .restore(ChatRestore {
-                    id: chat_id.clone(),
-                    model: Some(model),
-                    tools_enabled,
-                    tool_allowlist,
-                    reasoning_effort,
-                    system,
-                    history,
-                })
-                .await
-            {
-                Ok(()) => {
-                    send_event(out_tx, chat_appended_body(config, &chat_id)).await?;
-                }
-                Err(e) => {
-                    send_event(out_tx, chat_error_body(config, &chat_id, &e)).await?;
-                }
-            }
-        }
-        "chat.append" => {
-            let chat_id = match read_chat_id(body) {
-                Some(id) => id,
-                None => {
-                    send_event(
-                        out_tx,
-                        turn_error_body(config, "chat.append missing `chat_id`"),
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            };
-            let active_model = match chats.model(&chat_id).await {
-                Ok(model) => model,
-                Err(error) => {
-                    send_event(out_tx, chat_error_body(config, &chat_id, &error)).await?;
-                    return Ok(());
-                }
-            };
-            let parsed = match parse_provider_message(
-                body.get("message"),
-                &config.provider_name,
-                &config.base_url,
-                Some(&active_model),
-            ) {
-                Ok(m) => m,
-                Err(msg) => {
-                    send_event(out_tx, chat_error_body_msg(config, &chat_id, msg)).await?;
-                    return Ok(());
-                }
-            };
-            tracing::info!(
-                target: "openai_provider::chat",
-                chat_id = %chat_id,
-                role = %parsed.message.role(),
-                content_len = parsed.message.content().map(str::len).unwrap_or(0),
-                content_preview = %parsed.message
-                    .content()
-                    .map(|s| s.chars().take(80).collect::<String>())
-                    .unwrap_or_default(),
-                "chat.append",
-            );
-            if let Err(e) = chats
-                .append_for_model(&chat_id, &active_model, parsed.message)
-                .await
-            {
-                send_event(out_tx, chat_error_body(config, &chat_id, &e)).await?;
-            } else {
-                // Surface tool-call parse failures as synthetic tool
-                // result messages so the model sees what went wrong and
-                // can self-correct on the next turn.
-                for failure in &parsed.tool_call_failures {
-                    if let Some(id) = &failure.id {
-                        let error_content = format!(
-                            "Failed to parse tool call: {}. Raw: {}",
-                            failure.error, failure.raw
-                        );
-                        let tool_msg = Message::tool_result(id.clone(), error_content);
-                        let _ = chats.append(&chat_id, tool_msg).await;
-                    } else {
-                        tracing::warn!(
-                            error = %failure.error,
-                            raw = %failure.raw,
-                            "tool_call parse failed and no id to surface error to model",
-                        );
-                    }
-                }
-                send_event(out_tx, chat_appended_body(config, &chat_id)).await?;
-            }
-        }
-        "chat.complete" => {
-            let chat_id = match read_chat_id(body) {
-                Some(id) => id,
-                None => {
-                    send_event(
-                        out_tx,
-                        turn_error_body(config, "chat.complete missing `chat_id`"),
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            };
-            // Per-firing schemas appended to the global ToolCatalog tools
-            // for this turn only. The agent reasoner uses this to inject
-            // its synthetic `finalize` terminator without polluting the
-            // catalog. Each entry must already be in the OpenAI tool
-            // wire shape: `{type:"function", function:{name,description,parameters}}`.
-            // Non-array / malformed payloads are silently dropped so a
-            // misshaped emit can't crash the dispatch.
-            let extra_tools: Vec<Value> = body
-                .get("extra_tools")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let response_format = body.get("output_schema").map(|schema| {
-                serde_json::json!({
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": "mag_output",
-                        "strict": true,
-                        "schema": schema,
-                    }
-                })
-            });
-            tracing::info!(
-                target: "openai_provider::chat",
-                chat_id = %chat_id,
-                extra_tools_count = extra_tools.len(),
-                "chat.complete",
-            );
-            start_completion_turn(
-                chats,
-                auth,
-                catalog,
-                config,
-                client,
-                out_tx,
-                chat_id,
-                extra_tools,
-                response_format,
-            )
-            .await?;
-        }
-        "chat.compact" => {
-            let chat_id = match read_chat_id(body) {
-                Some(id) => id,
-                None => {
-                    send_event(
-                        out_tx,
-                        turn_error_body(config, "chat.compact missing `chat_id`"),
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            };
-            send_event(
-                out_tx,
-                chat_error_body_msg(
-                    config,
-                    &chat_id,
-                    "native compaction is not supported by openai-provider".into(),
-                ),
-            )
-            .await?;
-        }
-        "chat.delete" => {
-            let chat_id = match read_chat_id(body) {
-                Some(id) => id,
-                None => {
-                    send_event(
-                        out_tx,
-                        turn_error_body(config, "chat.delete missing `chat_id`"),
-                    )
-                    .await?;
-                    return Ok(());
-                }
-            };
-            // Cancel any in-flight turn before drop so its background
-            // task notices and exits cleanly.
-            chats.interrupt(&chat_id).await;
-            match chats.delete(&chat_id).await {
-                Ok(()) => {
-                    send_event(out_tx, chat_deleted_body(config, &chat_id)).await?;
-                }
-                Err(e) => {
-                    send_event(out_tx, chat_error_body(config, &chat_id, &e)).await?;
-                }
-            }
-        }
-        // Hard cancel of an in-flight completion, keyed by the caller's
-        // request id (`chat_id` — one in-flight completion per chat).
-        // Aborts the streaming HTTP call and suppresses the terminal
-        // result. Idempotent: unknown or already-finished ids are a
-        // logged no-op, never an error. Pure capability-surface
-        // completion — this handler knows nothing about actors, runs, or
-        // graphs.
-        "chat.cancel" => match read_chat_id(body) {
-            Some(cid) => {
-                if !chats.cancel_turn(&cid).await {
-                    tracing::debug!(
-                        chat_id = %cid,
-                        "chat.cancel for unknown or finished request; no-op"
-                    );
-                }
-            }
-            None => {
-                tracing::debug!("chat.cancel without chat_id; no-op");
-            }
-        },
-
-        "interrupt" => {
-            // Per-chat when `chat_id` is present and known; fall back to
-            // global cancel-all when omitted (preserves the original
-            // chat-side cancel-all UX from `ef260cd`). Unknown chat_id
-            // is a logged no-op — neither fanout shape is correct.
-            //
-            // The agent reasoner emits `<provider>.interrupt { chat_id }`
-            // per cancelled sub-graph firing (see `ebea3b8`); pre-fix
-            // this handler treated every interrupt as global and the
-            // sub-graph cancel nuked the lead's chat too.
-            match read_chat_id(body) {
-                Some(chat_id) => {
-                    if chats.exists(&chat_id).await {
-                        chats.interrupt(&chat_id).await;
-                    } else {
-                        tracing::warn!(
-                            target: "openai_provider::interrupt",
-                            chat_id = %chat_id,
-                            "interrupt for unknown chat_id; ignoring",
-                        );
-                    }
-                }
-                None => {
-                    chats.interrupt_all().await;
-                }
-            }
-        }
-        "reset" => {
-            chats.reset_all().await;
-            tracing::info!("reset_all: every chat history cleared");
-        }
         "auth.set" => {
             let token = match body.get("token").and_then(Value::as_str) {
                 Some(t) if !t.is_empty() => t.to_owned(),
@@ -747,68 +325,13 @@ async fn dispatch_event(
         }
         "model.set" => {
             let model = match body.get("model").and_then(Value::as_str) {
-                Some(m) if !m.is_empty() => m.to_owned(),
+                Some(m) if !m.is_empty() => m,
                 _ => {
                     tracing::warn!("model.set without non-empty model; ignoring");
                     return Ok(());
                 }
             };
-            // Update the default-model seed so freshly-created chats
-            // pick it up. Also retarget the default chat so
-            // the next turn uses the new model — matching the v1
-            // singleton's "set_active_model" behaviour.
-            //
-            // If the request carries `chat_id`, retarget that chat too
-            // — the orchestrator passes its active conversation id so
-            // mid-session model switches actually flip the live chat
-            // (without this, /model only affects new chats and the
-            // active one keeps its original model).
-            chats.set_default_model(model.clone()).await;
-            let default_id = ChatId::default_for_prefix(&prefix);
-            if chats.exists(&default_id).await {
-                let _ = chats.set_chat_model(&default_id, model.clone()).await;
-            }
-            if let Some(active_id) = body
-                .get("chat_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(ChatId::new)
-            {
-                if active_id != default_id && chats.exists(&active_id).await {
-                    let _ = chats.set_chat_model(&active_id, model.clone()).await;
-                }
-            }
-            send_event(out_tx, model_set_ack_body(config, &model)).await?;
-        }
-        "reasoning.set" => {
-            let effort = match body
-                .get("effort")
-                .or_else(|| body.get("reasoning_effort"))
-                .and_then(Value::as_str)
-            {
-                Some(e) if !e.is_empty() => e.to_owned(),
-                _ => {
-                    tracing::warn!("reasoning.set without non-empty effort; ignoring");
-                    return Ok(());
-                }
-            };
-            let active_id = body
-                .get("chat_id")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(ChatId::new);
-            if let Some(chat_id) = &active_id {
-                if chats.exists(chat_id).await {
-                    let _ = chats
-                        .set_chat_reasoning_effort(chat_id, effort.clone())
-                        .await;
-                }
-            }
-            send_event(
-                out_tx,
-                reasoning_set_ack_body(config, &effort, active_id.as_ref()),
-            )
-            .await?;
+            send_event(out_tx, model_set_ack_body(config, model)).await?;
         }
         "logout_requested" => match auth.apply_logout().await {
             LogoutOutcome::Cleared => {
@@ -871,7 +394,10 @@ async fn dispatch_completion_request(
                     Ok(parsed) if parsed.tool_call_failures.is_empty() => {
                         messages.push(parsed.message)
                     }
-                    Ok(_) => {
+                    Ok(parsed) => {
+                        for failure in parsed.tool_call_failures {
+                            tracing::debug!(tool_call_id = ?failure.id, error = %failure.error, "invalid tool call in completion history");
+                        }
                         send_event(
                             out_tx,
                             completion_error_body(
@@ -1353,515 +879,6 @@ fn completion_error_body(config: &Config, request_id: &str, message: &str) -> Ma
     )
 }
 
-/// Start the caller-driven chat completion without executing its tool calls.
-#[allow(clippy::too_many_arguments)]
-async fn start_completion_turn(
-    chats: &Arc<Chats>,
-    auth: &Arc<AuthStore>,
-    catalog: &Arc<ToolCatalog>,
-    config: &Config,
-    client: &reqwest::Client,
-    out_tx: &mpsc::Sender<Line>,
-    chat_id: ChatId,
-    extra_tools: Vec<Value>,
-    response_format: Option<Value>,
-) -> Result<(), LlmError> {
-    let history = match chats.request_history_snapshot(&chat_id).await {
-        Ok(h) => h,
-        Err(e) => {
-            send_event(out_tx, chat_error_body(config, &chat_id, &e)).await?;
-            return Ok(());
-        }
-    };
-    if !request_history_has_model_input(&history) {
-        let message =
-            "openai-provider: chat.complete needs at least one non-empty user message or tool result";
-        send_event(
-            out_tx,
-            chat_error_body_msg(config, &chat_id, message.to_owned()),
-        )
-        .await?;
-        return Ok(());
-    }
-
-    let cancel = match chats.begin_turn(&chat_id).await {
-        Ok(t) => t,
-        Err(ChatsError::Busy(_)) => {
-            send_event(out_tx, turn_error_body(config, "busy")).await?;
-            return Ok(());
-        }
-        Err(e) => {
-            send_event(out_tx, chat_error_body(config, &chat_id, &e)).await?;
-            return Ok(());
-        }
-    };
-    spawn_turn(
-        chats.clone(),
-        auth.clone(),
-        catalog.clone(),
-        config.clone(),
-        client.clone(),
-        out_tx.clone(),
-        chat_id,
-        cancel,
-        extra_tools,
-        response_format,
-    );
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn spawn_turn(
-    chats: Arc<Chats>,
-    auth: Arc<AuthStore>,
-    catalog: Arc<ToolCatalog>,
-    config: Config,
-    client: reqwest::Client,
-    out_tx: mpsc::Sender<Line>,
-    chat_id: ChatId,
-    cancel: TurnToken,
-    extra_tools: Vec<Value>,
-    response_format: Option<Value>,
-) {
-    let stop = publisher::shutdown_token();
-    publisher::spawn(async move {
-        let wire = out_tx;
-        let (out_tx, rx) = Publisher::for_invocation(
-            CHANNEL_CAP,
-            &cancel.cancellation_token(),
-            &cancel.suppression_token(),
-        );
-        let work = async {
-            // The stream only needs the abort signal; the
-            // suppress flag stays with `cancel` for this task's own
-            // terminal-emission decisions.
-            let cancel_token = out_tx.cancellation_token();
-            let turn_id = uuid::Uuid::new_v4().to_string();
-            let active_model = match chats.model(&chat_id).await {
-                Ok(m) => m,
-                Err(e) => {
-                    tracing::warn!(chat_id = %chat_id, error = %e, "chat vanished before turn started");
-                    let _ = out_tx.send(chat_error_body(&config, &chat_id, &e)).await;
-                    return;
-                }
-            };
-            let started = std::time::Instant::now();
-            let mut total_prompt_tokens: u64 = 0;
-            let mut total_completion_tokens: u64 = 0;
-            let mut observed_usage = false;
-
-            let mut final_text = String::new();
-            let mut final_finish_reason: Option<String> = None;
-            let mut final_tool_calls: Vec<ToolCall> = Vec::new();
-            // Reasoning trace for `chat.complete.result`.
-            let mut final_reasoning = String::new();
-            let mut final_reasoning_continuation: Option<ReasoningContinuation> = None;
-            let mut final_error: Option<String> = None;
-            let mut interrupted = false;
-            let mut errored = false;
-
-            loop {
-                let history = match chats
-                    .request_history_snapshot_for_model(&chat_id, &active_model)
-                    .await
-                {
-                    Ok(h) => h,
-                    Err(e) => {
-                        tracing::warn!(chat_id = %chat_id, error = %e, "chat vanished mid-turn");
-                        errored = true;
-                        final_finish_reason = Some("error".to_string());
-                        let _ = out_tx.send(chat_error_body(&config, &chat_id, &e)).await;
-                        break;
-                    }
-                };
-                if tracing::enabled!(tracing::Level::INFO) {
-                    tracing::info!(
-                        target: "openai_provider::turn",
-                        chat_id = %chat_id,
-                        history_len = history.len(),
-                        roles = ?history.iter().map(|m| m.role()).collect::<Vec<_>>(),
-                        "history snapshot for turn iteration",
-                    );
-                }
-                // Per-model cache: a model the upstream previously rejected
-                // with the "does not support tools" signature stays disabled
-                // for the rest of this process — even on a fresh chat.
-                let model_tools_supported = chats.model_supports_tools(&active_model).await;
-                // Per-chat tool allowlist (sole mechanism for tool control):
-                //   None          → all tools (no filter)
-                //   Some(vec![])  → no tools (disabled)
-                //   Some(names)   → filtered to those tool names
-                let chat_tool_allowlist = chats.tool_allowlist(&chat_id).await.unwrap_or(None);
-                let tools_disabled = !model_tools_supported
-                    || matches!(&chat_tool_allowlist, Some(names) if names.is_empty());
-                let mut tools_array = if tools_disabled {
-                    Vec::new()
-                } else {
-                    catalog.to_openai_tools().await
-                };
-                // Per-firing extra_tools (e.g. agent reasoner's `finalize`
-                // synthetic terminator). Appended AFTER the catalog so a
-                // catalog entry of the same name still wins on iteration.
-                // Skipped when tools are disabled entirely.
-                if !tools_disabled && !extra_tools.is_empty() {
-                    tools_array.extend(extra_tools.iter().cloned());
-                }
-                // Apply the per-chat name filter. Entries not in the list
-                // are dropped; the caller that wanted `finalize` injected
-                // per firing must also include `finalize` in the chat's
-                // allowlist.
-                if let Some(names) = &chat_tool_allowlist {
-                    tools_array.retain(|t| {
-                        let name = t
-                            .get("function")
-                            .and_then(|f| f.get("name"))
-                            .and_then(Value::as_str);
-                        matches!(name, Some(n) if names.iter().any(|allowed| allowed == n))
-                    });
-                }
-                let tools_slice: Option<&[serde_json::Value]> = if tools_array.is_empty() {
-                    None
-                } else {
-                    Some(tools_array.as_slice())
-                };
-                let reasoning_effort = chats.reasoning_effort(&chat_id).await.unwrap_or(None);
-
-                let endpoint = config.chat_endpoint();
-                let id_for_delta = turn_id.clone();
-                let chat_id_for_delta = chat_id.clone();
-                let out_tx_for_delta = out_tx.clone();
-                let prefix_for_delta = config.event_prefix();
-                let id_for_reason = turn_id.clone();
-                let chat_id_for_reason = chat_id.clone();
-                let out_tx_for_reason = out_tx.clone();
-                let prefix_for_reason = config.event_prefix();
-                let id_for_retry = turn_id.clone();
-                let chat_id_for_retry = chat_id.clone();
-                let out_tx_for_retry = out_tx.clone();
-                let prefix_for_retry = config.event_prefix();
-                let token = auth.token().await;
-                // Stamp the reasoning duration from first reasoning chunk
-                // → ReasoningEvent::End. Captured in the closure so each
-                // firing in a tool loop gets its own timer (per-firing
-                // reasoning, never accumulated across firings).
-                let mut reasoning_started_at: Option<std::time::Instant> = None;
-                let result = run_chat_stream_with_retry_progress_and_format(
-                    &client,
-                    &config.retry_policy,
-                    &endpoint,
-                    token.as_deref(),
-                    &config.auth_header,
-                    &active_model,
-                    &history,
-                    tools_slice,
-                    reasoning_effort.as_deref(),
-                    response_format.as_ref(),
-                    cancel_token.clone(),
-                    |delta| {
-                        if response_format.is_some() {
-                            return;
-                        }
-                        let body = stream_delta_body(
-                            &prefix_for_delta,
-                            &id_for_delta,
-                            &chat_id_for_delta,
-                            delta,
-                        );
-                        let _ = out_tx_for_delta.try_send(body);
-                    },
-                    |ev| match ev {
-                        ReasoningEvent::Delta(text) => {
-                            if reasoning_started_at.is_none() {
-                                reasoning_started_at = Some(std::time::Instant::now());
-                            }
-                            let body = stream_reasoning_delta_body(
-                                &prefix_for_reason,
-                                &id_for_reason,
-                                &chat_id_for_reason,
-                                text,
-                            );
-                            let _ = out_tx_for_reason.try_send(body);
-                        }
-                        ReasoningEvent::End { text } => {
-                            let duration_ms = reasoning_started_at
-                                .map(|s| s.elapsed().as_millis() as u64)
-                                .unwrap_or(0);
-                            let body = stream_reasoning_end_body(
-                                &prefix_for_reason,
-                                &id_for_reason,
-                                &chat_id_for_reason,
-                                text,
-                                duration_ms,
-                            );
-                            let _ = out_tx_for_reason.try_send(body);
-                        }
-                    },
-                    |progress| {
-                        let body = retry_progress_body(
-                            &prefix_for_retry,
-                            &id_for_retry,
-                            &chat_id_for_retry,
-                            progress,
-                        );
-                        let _ = out_tx_for_retry.try_send(body);
-                    },
-                )
-                .await;
-                drop(history);
-
-                // Hard cancel arrived mid-stream: drop this turn entirely.
-                // The HTTP stream was already aborted when
-                // `run_chat_stream`'s select took the `cancelled()` branch;
-                // suppress every terminal emission by breaking out before
-                // any result is built or partial text is persisted. A
-                // graceful `interrupt` is NOT suppressed and falls through
-                // to the interrupted-result path below.
-                if cancel.is_suppressed() {
-                    break;
-                }
-
-                match result {
-                    Ok(outcome) => {
-                        if let Some(u) = outcome.usage {
-                            observed_usage = true;
-                            total_prompt_tokens = total_prompt_tokens
-                                .saturating_add(u.prompt_tokens.unwrap_or_default());
-                            total_completion_tokens = total_completion_tokens
-                                .saturating_add(u.completion_tokens.unwrap_or_default());
-                        }
-
-                        if outcome.interrupted {
-                            // A provider-native reasoning artifact is valid only for a
-                            // completed assistant response. Do not retain a partial
-                            // assistant without the continuation its provider requires.
-                            if !outcome.full_text.is_empty()
-                                && outcome.reasoning_continuation.is_none()
-                            {
-                                let _ = chats
-                                    .push_assistant(&chat_id, outcome.full_text.clone())
-                                    .await;
-                            }
-                            final_text = outcome.full_text;
-                            final_reasoning = outcome.reasoning_text;
-                            final_finish_reason = Some("interrupted".to_string());
-                            interrupted = true;
-                            break;
-                        }
-
-                        if !outcome.tool_calls.is_empty() {
-                            // Persist the raw assistant turn. Provider-bound serialization
-                            // normalizes malformed arguments without changing what tool
-                            // execution receives below.
-                            let assistant = if outcome.full_text.is_empty() {
-                                Message::assistant_tool_calls(outcome.tool_calls.clone())
-                            } else {
-                                Message::assistant_with_tool_calls(
-                                    outcome.full_text.clone(),
-                                    outcome.tool_calls.clone(),
-                                )
-                            }
-                            .with_reasoning(outcome.reasoning_continuation.clone());
-                            let _ = chats
-                                .append_for_model(&chat_id, &active_model, assistant)
-                                .await;
-
-                            // Return tool calls to the caller, which owns execution.
-                            final_text = outcome.full_text;
-                            final_reasoning = outcome.reasoning_text;
-                            final_reasoning_continuation = outcome.reasoning_continuation;
-                            final_finish_reason = outcome.finish_reason;
-                            final_tool_calls = outcome.tool_calls;
-                            break;
-                        }
-
-                        // No tool calls — the turn is done.
-                        if !outcome.full_text.is_empty() {
-                            let assistant = Message::assistant(outcome.full_text.clone())
-                                .with_reasoning(outcome.reasoning_continuation.clone());
-                            let _ = chats
-                                .append_for_model(&chat_id, &active_model, assistant)
-                                .await;
-                        }
-                        final_text = outcome.full_text;
-                        final_reasoning = outcome.reasoning_text;
-                        final_reasoning_continuation = outcome.reasoning_continuation;
-                        final_finish_reason = outcome.finish_reason;
-                        final_tool_calls = outcome.tool_calls;
-                        break;
-                    }
-                    Err(StreamError::ToolsUnsupported { body }) => {
-                        // Reactive fallback: the upstream rejected the request
-                        // because the active model lacks the `tools` capability
-                        // (e.g. ollama against `translategemma`). User's mental
-                        // model is "I sent a message, the model should reply" —
-                        // surfacing the raw 400 fails that. Mark the model as
-                        // tools-incapable for the rest of this process and the
-                        // turns skip the round-trip, then `continue` to retry
-                        // *this* iteration with no tools array. The retry can't
-                        // re-enter this arm because the next iteration's
-                        // `tools_array` is empty (chat flag flipped + model-
-                        // cache populated).
-                        tracing::info!(
-                            target: "openai_provider::tools",
-                            chat_id = %chat_id,
-                            model = %active_model,
-                            body = %body,
-                            "model rejected tools — falling back to chat-only mode for this model",
-                        );
-                        chats.mark_model_tools_unsupported(&active_model).await;
-                        let _ = chats.set_tool_allowlist(&chat_id, Some(vec![])).await;
-                        continue;
-                    }
-                    Err(e) => {
-                        let msg = match &e {
-                            StreamError::Exhausted { retry, .. } => retry.to_string(),
-                            StreamError::Unauthorized { body } => {
-                                format!("HTTP 401: {}", extract_error_message(body))
-                            }
-                            StreamError::Http { status, body } => {
-                                format!("HTTP {status}: {}", extract_error_message(body))
-                            }
-                            StreamError::Request(s) => format!("request failed: {s}"),
-                            StreamError::Body(s) => format!("stream read error: {s}"),
-                            // Handled above in its own arm — unreachable here,
-                            // listed for exhaustiveness.
-                            StreamError::ToolsUnsupported { body } => {
-                                format!("HTTP 400: {}", extract_error_message(body))
-                            }
-                            StreamError::Malformed(message) => {
-                                format!("malformed streamed response: {message}")
-                            }
-                            StreamError::Provider { message, .. } => {
-                                format!("provider stream error: {message}")
-                            }
-                            StreamError::Refusal(message) => {
-                                format!("provider refused the request: {message}")
-                            }
-                            StreamError::IncompleteToolCall { index, missing } => {
-                                format!(
-                                "incomplete streamed tool call at index {index}: missing {missing}"
-                            )
-                            }
-                        };
-                        tracing::warn!(error = %e, "turn failed");
-                        if matches!(e, StreamError::Unauthorized { .. }) {
-                            let snap = auth.mark_auth_error(HTTP_401_MESSAGE.to_owned()).await;
-                            let _ = out_tx.send(auth_status_body(&config, &snap)).await;
-                        }
-                        errored = true;
-                        final_finish_reason = Some("error".to_string());
-                        final_error = Some(msg.clone());
-                        let mut body = turn_error_body(&config, &msg);
-                        add_retry_exhaustion(&mut body, &e);
-                        let _ = out_tx.send(body).await;
-                        break;
-                    }
-                }
-            }
-
-            // Suppressed hard-cancel: release the slot and return without
-            // emitting stream.end / session.stats / turn.error /
-            // chat.complete.result. No result is delivered for a cancelled
-            // request — that is the honor side of the kernel's kill flush.
-            // Any partial stream.delta already put on the bus before the
-            // abort is unavoidable (it was emitted live), but no terminal
-            // completion lands.
-            if cancel.is_suppressed() {
-                return;
-            }
-
-            let elapsed_ms = started.elapsed().as_millis() as u64;
-            // Record the *aggregate* tokens for the turn. last_turn_*
-            // captures the union of every chat-completions call (initial
-            // + N follow-ups after tool calls); cumulative accumulates the
-            // same aggregate.
-            let _ = chats
-                .record_turn(
-                    &chat_id,
-                    Some(&active_model),
-                    if observed_usage {
-                        Some((total_prompt_tokens, total_completion_tokens))
-                    } else {
-                        None
-                    },
-                    elapsed_ms,
-                )
-                .await;
-
-            let visible_final_text = if response_format.is_some() {
-                ""
-            } else {
-                &final_text
-            };
-            let stream_end = stream_end_body(
-                &config,
-                &turn_id,
-                &chat_id,
-                visible_final_text,
-                &active_model,
-                elapsed_ms,
-                final_finish_reason.as_deref(),
-            );
-            let _ = out_tx.send(stream_end).await;
-            if let Ok(stats) = chats.stats_snapshot(&chat_id).await {
-                let _ = out_tx
-                    .send(session_stats_body(&config, &chat_id, &stats))
-                    .await;
-            }
-            if interrupted && !errored {
-                let _ = out_tx.send(turn_error_body(&config, "interrupted")).await;
-            }
-
-            if errored {
-                let message = final_error
-                    .as_deref()
-                    .unwrap_or("provider turn failed")
-                    .to_owned();
-                let body = chat_error_body_msg(&config, &chat_id, message);
-                let _ = out_tx.send(body).await;
-            } else {
-                let body = chat_complete_result_body(
-                    &config,
-                    &chat_id,
-                    &final_text,
-                    &final_tool_calls,
-                    final_finish_reason.as_deref(),
-                    observed_usage.then_some((total_prompt_tokens, total_completion_tokens)),
-                    &active_model,
-                    &final_reasoning,
-                    final_reasoning_continuation.as_ref(),
-                );
-                let _ = out_tx.send(body).await;
-            }
-        };
-        let result = out_tx.run(&wire, rx, &stop, work).await;
-        cancel.cancellation_token().cancel();
-        let terminal = if result.is_err()
-            && !cancel.is_suppressed()
-            && !stop.is_cancelled()
-            && matches!(result, Err(publisher::OutputFailure::Full))
-        {
-            let body = chat_error_body_msg(&config, &chat_id, ADMISSION_FAILURE.to_owned());
-            publisher::terminal(
-                &wire,
-                &stop,
-                &out_tx.abandonment_token(),
-                body,
-                "output_backpressure",
-            )
-            .await
-        } else {
-            Ok(())
-        };
-        chats.finish_turn(&chat_id, &cancel).await;
-        terminal?;
-        match result {
-            Err(publisher::OutputFailure::WriterClosed) => Err(TransportError::WriterClosed),
-            _ => Ok(()),
-        }
-    });
-}
-
 fn snippet(s: &str) -> String {
     if s.len() <= 200 {
         s.to_owned()
@@ -1877,59 +894,16 @@ fn valid_tool_call_arguments(call: &ToolCall) -> bool {
     )
 }
 
-/// Extract a human-friendly message from an HTTP error body. The
-/// OpenAI / Ollama / Groq / OpenRouter shape is
-/// `{"error":{"message":"…", "type":"…", …}}`; surface just the
-/// `message` field when present so the chat.message.append the user
-/// eventually sees reads as a sentence rather than a wall of JSON.
-/// Falls back to the truncated raw body.
-fn extract_error_message(body: &str) -> String {
-    if let Ok(v) = serde_json::from_str::<Value>(body) {
-        if let Some(msg) = v
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            return msg.to_owned();
-        }
-    }
-    snippet(body)
-}
-
-/// Read the `chat_id` field from a body. Returns `None` when missing or
-/// empty — the dispatcher then emits a generic error.
-fn read_chat_id(body: &Map<String, Value>) -> Option<ChatId> {
-    body.get("chat_id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(ChatId::new)
-}
-
-/// A tool call from the model that failed to parse into a [`ToolCall`].
-/// When `id` is present the caller can surface the error as a synthetic
-/// tool-result message so the model sees what went wrong.
 struct ToolCallParseFailure {
     id: Option<String>,
     error: String,
-    raw: Value,
 }
 
-/// Parse result that carries both the message and any tool-call entries
-/// that failed to deserialise. The caller is responsible for surfacing
-/// failures (push synthetic tool results for those with IDs, warn for
-/// the rest).
 struct ParsedMessage {
     message: Message,
     tool_call_failures: Vec<ToolCallParseFailure>,
 }
 
-/// Parse a `generic-provider`-shaped message object into our internal
-/// `Message`. The wire shape (per generic-provider's docstring) is
-/// `{ role, content, tool_calls?, tool_name? }`. We accept that shape
-/// and the openai-native variants too. Returns a string error message
-/// when the shape is wrong (used by `chat.append` to reply with a
-/// `chat.error`).
 fn provider_message_reasoning(
     message: &Map<String, Value>,
     provider: &str,
@@ -1966,11 +940,11 @@ fn parse_provider_message(
 ) -> Result<ParsedMessage, String> {
     let obj = value
         .and_then(Value::as_object)
-        .ok_or_else(|| "chat.append `message` must be an object".to_owned())?;
+        .ok_or_else(|| "completion.request `message` must be an object".to_owned())?;
     let role = obj
         .get("role")
         .and_then(Value::as_str)
-        .ok_or_else(|| "chat.append message missing `role`".to_owned())?;
+        .ok_or_else(|| "completion.request message missing `role`".to_owned())?;
     let content = obj.get("content").and_then(|v| match v {
         Value::Null => None,
         Value::String(s) => Some(s.clone()),
@@ -2004,7 +978,6 @@ fn parse_provider_message(
                                 tool_call_failures.push(ToolCallParseFailure {
                                     id: Some(tc.id.clone()),
                                     error: "function.arguments is not a JSON object".to_owned(),
-                                    raw: Value::String(tc.function.arguments.clone()),
                                 });
                             }
                         }
@@ -2013,7 +986,6 @@ fn parse_provider_message(
                             tool_call_failures.push(ToolCallParseFailure {
                                 id,
                                 error: e.to_string(),
-                                raw: v.clone(),
                             });
                         }
                     }
@@ -2086,160 +1058,6 @@ fn completion_request_has_model_input(history: &[Message]) -> bool {
         Message::Tool { .. } => true,
         Message::System { .. } | Message::Assistant { .. } => false,
     })
-}
-
-fn request_history_has_model_input(history: &[Message]) -> bool {
-    history.iter().any(|message| match message {
-        Message::User { content } => !content.trim().is_empty(),
-        Message::Tool { .. } => true,
-        Message::Assistant {
-            content,
-            tool_calls,
-            ..
-        } => {
-            content
-                .as_deref()
-                .is_some_and(|text| !text.trim().is_empty())
-                || !tool_calls.is_empty()
-        }
-        Message::System { .. } => false,
-    })
-}
-
-fn stream_delta_body(prefix: &str, id: &str, chat_id: &ChatId, text: &str) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{prefix}stream.delta")),
-    );
-    m.insert("id".into(), Value::String(id.to_owned()));
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m.insert("text".into(), Value::String(text.to_owned()));
-    m
-}
-
-/// `<prefix>.stream.reasoning_delta { id, chat_id, text }` — one event
-/// per chunk of `delta.reasoning` (Ollama's thinking trace for Qwen 3 /
-/// Gemma 3). Mirrors `stream_delta_body`'s field shape so the chat-side
-/// adapter can translate it the same way.
-fn stream_reasoning_delta_body(
-    prefix: &str,
-    id: &str,
-    chat_id: &ChatId,
-    text: &str,
-) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{prefix}stream.reasoning_delta")),
-    );
-    m.insert("id".into(), Value::String(id.to_owned()));
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m.insert("text".into(), Value::String(text.to_owned()));
-    m
-}
-
-/// `<prefix>.stream.reasoning_end { id, chat_id, text, duration_ms }`
-/// — one event per turn at the moment reasoning stops streaming
-/// (either content takes over, or `finish_reason` arrives without
-/// content). Carries the FULL accumulated reasoning text so the chat
-/// plugin can stamp the collapsed row without holding its own buffer.
-fn stream_reasoning_end_body(
-    prefix: &str,
-    id: &str,
-    chat_id: &ChatId,
-    text: &str,
-    duration_ms: u64,
-) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{prefix}stream.reasoning_end")),
-    );
-    m.insert("id".into(), Value::String(id.to_owned()));
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m.insert("text".into(), Value::String(text.to_owned()));
-    m.insert("duration_ms".into(), Value::Number(duration_ms.into()));
-    m
-}
-
-fn retry_progress_body(
-    prefix: &str,
-    id: &str,
-    chat_id: &ChatId,
-    progress: RetryProgress,
-) -> Map<String, Value> {
-    let mut fields = progress.fields();
-    fields.insert(
-        "kind".into(),
-        Value::String(format!("{prefix}stream.retry")),
-    );
-    fields.insert("id".into(), Value::String(id.to_owned()));
-    fields.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    fields
-}
-
-#[allow(clippy::too_many_arguments)]
-fn stream_end_body(
-    config: &Config,
-    id: &str,
-    chat_id: &ChatId,
-    text: &str,
-    model: &str,
-    duration_ms: u64,
-    finish_reason: Option<&str>,
-) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{}stream.end", config.event_prefix())),
-    );
-    m.insert("id".into(), Value::String(id.to_owned()));
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m.insert("text".into(), Value::String(text.to_owned()));
-    m.insert("model".into(), Value::String(model.to_owned()));
-    m.insert("duration_ms".into(), Value::Number(duration_ms.into()));
-    if let Some(r) = finish_reason {
-        m.insert("finish_reason".into(), Value::String(r.to_owned()));
-    }
-    m
-}
-
-fn session_stats_body(config: &Config, chat_id: &ChatId, stats: &ChatStats) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{}session.stats", config.event_prefix())),
-    );
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    if let Some(model) = &stats.model {
-        m.insert("model".into(), Value::String(model.clone()));
-    }
-    m.insert("turns".into(), Value::Number(stats.turns_completed.into()));
-    m.insert(
-        "cumulative_input_tokens".into(),
-        Value::Number(stats.cumulative_input_tokens.into()),
-    );
-    m.insert(
-        "cumulative_output_tokens".into(),
-        Value::Number(stats.cumulative_output_tokens.into()),
-    );
-    m.insert(
-        "last_turn_input_tokens".into(),
-        Value::Number(stats.last_turn_input_tokens.into()),
-    );
-    m.insert(
-        "last_turn_output_tokens".into(),
-        Value::Number(stats.last_turn_output_tokens.into()),
-    );
-    m.insert(
-        "last_turn_context_tokens".into(),
-        Value::Number(stats.last_turn_context_tokens.into()),
-    );
-    if let Some(d) = stats.last_turn_duration_ms {
-        m.insert("last_turn_duration_ms".into(), Value::Number(d.into()));
-    }
-    m
 }
 
 fn auth_status_body(config: &Config, snap: &AuthSnapshot) -> Map<String, Value> {
@@ -2316,23 +1134,6 @@ fn model_set_ack_body(config: &Config, model: &str) -> Map<String, Value> {
     m
 }
 
-fn reasoning_set_ack_body(
-    config: &Config,
-    effort: &str,
-    chat_id: Option<&ChatId>,
-) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{}reasoning.set_ack", config.event_prefix())),
-    );
-    m.insert("effort".into(), Value::String(effort.to_owned()));
-    if let Some(cid) = chat_id {
-        m.insert("chat_id".into(), Value::String(cid.to_string()));
-    }
-    m
-}
-
 fn add_retry_exhaustion(body: &mut Map<String, Value>, error: &StreamError) {
     if let StreamError::Exhausted { retry, .. } = error {
         if let Ok(value) = serde_json::to_value(retry) {
@@ -2351,63 +1152,6 @@ fn turn_error_body(config: &Config, message: &str) -> Map<String, Value> {
     m
 }
 
-fn chat_created_body(config: &Config, chat_id: &ChatId) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{}chat.created", config.event_prefix())),
-    );
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m
-}
-
-fn chat_appended_body(config: &Config, chat_id: &ChatId) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{}chat.appended", config.event_prefix())),
-    );
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m
-}
-
-fn chat_deleted_body(config: &Config, chat_id: &ChatId) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{}chat.deleted", config.event_prefix())),
-    );
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m
-}
-
-fn chat_error_body(config: &Config, chat_id: &ChatId, e: &ChatsError) -> Map<String, Value> {
-    chat_error_body_msg(config, chat_id, e.to_string())
-}
-
-fn chat_error_body_msg(config: &Config, chat_id: &ChatId, message: String) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{}chat.error", config.event_prefix())),
-    );
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m.insert("message".into(), Value::String(message));
-    m
-}
-
-/// Emit a `<prefix>.chat.complete.result` body.
-///
-/// `output` follows the `generic-provider.ProviderOut` shape:
-/// `{ text, tool_calls?, finish_reason?, usage?, reasoning? }`.
-///
-/// The optional `reasoning` field carries the model's full thinking
-/// trace for the final firing. It rides on `chat.complete.result`
-/// (control-plane only) so non-streaming consumers (sub-graph node
-/// outputs, replay tooling, audit logs) can see it without subscribing
-/// to per-chunk `stream.reasoning_delta` events. Provider-native continuation
-/// is carried separately in `provider_context` and never concatenated into
-/// this display field.
 fn reasoning_provider_context(
     config: &Config,
     model: &str,
@@ -2421,67 +1165,6 @@ fn reasoning_provider_context(
         "format": REASONING_CONTEXT_FORMAT,
         "artifact": reasoning.artifact(),
     }))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn chat_complete_result_body(
-    config: &Config,
-    chat_id: &ChatId,
-    text: &str,
-    tool_calls: &[ToolCall],
-    finish_reason: Option<&str>,
-    token_usage: Option<(u64, u64)>,
-    model: &str,
-    reasoning: &str,
-    reasoning_continuation: Option<&ReasoningContinuation>,
-) -> Map<String, Value> {
-    let mut output = Map::new();
-    output.insert("text".into(), Value::String(text.to_owned()));
-    if !reasoning.is_empty() {
-        output.insert("reasoning".into(), Value::String(reasoning.to_owned()));
-    }
-    if let Some(provider_context) =
-        reasoning_provider_context(config, model, reasoning_continuation)
-    {
-        output.insert("provider_context".into(), provider_context);
-    }
-    if !tool_calls.is_empty() {
-        let arr: Vec<Value> = tool_calls
-            .iter()
-            .map(|tc| {
-                let args = serde_json::from_str::<Value>(&tc.function.arguments)
-                    .unwrap_or_else(|_| Value::String(tc.function.arguments.clone()));
-                let mut entry = Map::new();
-                entry.insert("id".into(), Value::String(tc.id.clone()));
-                entry.insert("name".into(), Value::String(tc.function.name.clone()));
-                entry.insert("arguments".into(), args);
-                Value::Object(entry)
-            })
-            .collect();
-        output.insert("tool_calls".into(), Value::Array(arr));
-    }
-    if let Some(r) = finish_reason {
-        output.insert("finish_reason".into(), Value::String(r.to_owned()));
-    }
-    if let Some((prompt_tokens, completion_tokens)) = token_usage {
-        let mut usage = Map::new();
-        usage.insert("prompt_tokens".into(), Value::Number(prompt_tokens.into()));
-        usage.insert(
-            "completion_tokens".into(),
-            Value::Number(completion_tokens.into()),
-        );
-        usage.insert("model".into(), Value::String(model.to_owned()));
-        output.insert("usage".into(), Value::Object(usage));
-    }
-
-    let mut m = Map::new();
-    m.insert(
-        "kind".into(),
-        Value::String(format!("{}chat.complete.result", config.event_prefix())),
-    );
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m.insert("output".into(), Value::Object(output));
-    m
 }
 
 fn hello_body(config: &Config) -> Map<String, Value> {

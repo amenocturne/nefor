@@ -153,29 +153,29 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
 }
 
 #[test]
-fn outbound_drops_unread_legacy_chat_path_events() {
+fn outbound_preserves_request_scoped_stream_and_terminal_payloads() {
     let lua = lua_with_lib();
-    let dropped: bool = lua
-        .load(
-            r#"
-            local t = provider.translator("ollama")
-            for _, kind in ipairs {
-              "ollama.stream.delta", "ollama.stream.end", "ollama.stream.reasoning_delta",
-              "ollama.stream.reasoning_end", "ollama.session.stats", "ollama.turn.error",
-            } do
-              local b = t.outbound({ type = "event", from = "ollama",
-                body = { kind = kind, chat_id = "c1", text = "hi", message = "interrupted" } })
-              if b ~= nil then return false end
-            end
-            return true
-            "#,
-        )
-        .eval()
-        .expect("eval");
-    assert!(
-        dropped,
-        "no reader consumes legacy chat-path stream, stats or turn errors"
-    );
+    lua.load(
+        r#"
+        local t = provider.translator("ollama")
+        for _, body in ipairs {
+          { event = "text_delta", text = "hi" },
+          { event = "reasoning_delta", text = "why" },
+          { event = "reasoning_end", text = "why", duration_ms = 25 },
+          { event = "usage", usage = { prompt_tokens = 20 }, completion_id = "upstream" },
+          { event = "tool_call", id = "call", name = "read", arguments = { path = "x" } },
+          { event = "completed", text = "hi", finish_reason = "stop", model = "qwen3" },
+          { event = "error", message = "boom", model = "qwen3" },
+        } do
+          body.kind, body.request_id = "ollama.completion.event", "req-1"
+          local result = t.outbound({ type = "event", from = "ollama", body = body })
+          assert(result ~= body)
+          for key, value in pairs(body) do assert(result[key] == value, key) end
+        end
+        "#,
+    )
+    .exec()
+    .expect("preserve direct completion fields");
 }
 
 #[test]
@@ -262,47 +262,29 @@ fn outbound_ready_and_goodbye_drop() {
 }
 
 #[test]
-fn outbound_passes_through_chat_complete_result_kind_unchanged() {
-    // The lib doesn't touch chat.complete.result — the consumer does
-    // the agentic-loop coupling.
+fn direct_request_and_cancel_share_a_private_request_id() {
     let lua = lua_with_lib();
-    let kind: String = lua
-        .load(
-            r#"
-            local t = provider.translator("ollama")
-            local b = t.outbound({
-                type = "event", from = "ollama",
-                body = {
-                    kind = "ollama.chat.complete.result",
-                    chat_id = "c1",
-                    output = { text = "hi", finish_reason = "stop" },
-                },
-            })
-            return b.kind
-            "#,
-        )
-        .eval()
-        .expect("eval");
-    assert_eq!(kind, "ollama.chat.complete.result");
-}
-
-#[test]
-fn outbound_passes_through_chat_error_kind_unchanged() {
-    let lua = lua_with_lib();
-    let kind: String = lua
-        .load(
-            r#"
-            local t = provider.translator("ollama")
-            local b = t.outbound({
-                type = "event", from = "ollama",
-                body = { kind = "ollama.chat.error", chat_id = "c1", message = "boom" },
-            })
-            return b.kind
-            "#,
-        )
-        .eval()
-        .expect("eval");
-    assert_eq!(kind, "ollama.chat.error");
+    lua.load(
+        r#"
+        local t = provider.translator("ollama")
+        local request = t.complete({
+          request_id = "req-1", provider = "ollama", model = "qwen3", watermark = 4,
+          request_additions = { seed = 7 },
+        }, { messages = {{ role = "user", content = "hi", chunks = { "hi" } }} })
+        assert(request.kind == "ollama.completion.request" and request.request_id == "req-1")
+        assert(request.model == "qwen3" and request.request_additions.seed == 7)
+        assert(request.provider == nil and request.watermark == nil)
+        assert(request.messages[1].role == "user" and request.messages[1].content == "hi")
+        assert(request.messages[1].chunks == nil)
+        local cancel = t.cancel_completion(request.request_id)
+        assert(cancel.kind == "ollama.completion.cancel" and cancel.request_id == "req-1")
+        for _, body in ipairs { request, cancel } do
+          assert(t.inbound({ type = "event", from = "other", body = body }) == nil)
+        end
+        "#,
+    )
+    .exec()
+    .expect("lower private completion request and cancellation");
 }
 
 #[test]
@@ -388,25 +370,6 @@ fn inbound_drops_chat_interrupt_all() {
 }
 
 #[test]
-fn inbound_renames_chat_interrupt() {
-    let lua = lua_with_lib();
-    let kind: String = lua
-        .load(
-            r#"
-            local t = provider.translator("ollama")
-            local b = t.inbound({
-                type = "event", from = "tui",
-                body = { kind = "chat.interrupt", chat_id = "c1" },
-            })
-            return b.kind
-            "#,
-        )
-        .eval()
-        .expect("eval");
-    assert_eq!(kind, "ollama.interrupt");
-}
-
-#[test]
 fn inbound_chat_auth_set_filters_by_provider() {
     let lua = lua_with_lib();
     // For matching provider, returns the prefixed body.
@@ -480,7 +443,7 @@ fn inbound_self_from_drops() {
             local t = provider.translator("ollama")
             return t.inbound({
                 type = "event", from = "ollama",
-                body = { kind = "ollama.chat.create", chat_id = "c1" },
+                body = { kind = "chat.model.set", provider = "ollama", model = "qwen3" },
             })
             "#,
         )
@@ -763,14 +726,16 @@ fn retry_args_requires_explicit_policy_and_encodes_without_mutation() {
       -- Full closed-record validation belongs to the native parser.
       assert(#provider.retry_args({}) == 2)
       local t = provider.translator("provider")
-      local toast = t.outbound({ type = "event", body = { kind = "provider.stream.retry", id = "legacy",
+      local retry = t.outbound({ type = "event", body = {
+        kind = "provider.completion.event", request_id = "req-1", event = "retry",
         phase = "round", round = 1, max_rounds = 3, attempt = 2, max_attempts = 2,
         next_round = 2, next_attempt = 1, total_attempts = 2, category = "rate_limit",
         delay_ms = 7000, message = "round 1/3 attempt 2/2; next round in 7s",
       } })
-      assert(toast.kind == "chat.toast" and toast.id == "legacy")
-      assert(toast.ttl_ms == 8500 and toast.text == "round 1/3 attempt 2/2; next round in 7s")
-    "#).exec().expect("explicit retry policy and legacy progress translation");
+      assert(retry.kind == "provider.completion.event" and retry.request_id == "req-1")
+      assert(retry.event == "retry" and retry.phase == "round" and retry.next_round == 2)
+      assert(retry.delay_ms == 7000 and retry.message == "round 1/3 attempt 2/2; next round in 7s")
+    "#).exec().expect("explicit retry policy and direct retry progress");
 }
 
 #[test]

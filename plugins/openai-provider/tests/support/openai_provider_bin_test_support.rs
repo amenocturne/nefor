@@ -41,7 +41,3 @@
         }
         out
     }
-
-    fn fresh_chats(default_model: &str) -> Arc<Chats> {
-        Arc::new(Chats::with_default_model(Some(default_model.to_owned())))
-    }

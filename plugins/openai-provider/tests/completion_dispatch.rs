@@ -1200,3 +1200,196 @@ async fn native_eof_is_bounded_before_output_and_never_publishes_unfinished_tool
         child.kill().await.expect("stop fixture");
     }
 }
+
+async fn local_provider() -> (TcpListener, Child, ChildStdin, BufReader<ChildStdout>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (child, stdin, mut stdout) = spawn_provider(&format!("http://{addr}")).await;
+    timeout(Duration::from_secs(5), async {
+        while read_body(&mut stdout)
+            .await
+            .get("kind")
+            .and_then(Value::as_str)
+            != Some("fixture.auth.status")
+        {}
+    })
+    .await
+    .expect("provider startup");
+    (listener, child, stdin, stdout)
+}
+
+async fn accept_request(listener: &TcpListener) -> (tokio::net::TcpStream, Value) {
+    timeout(Duration::from_secs(5), async {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let request = read_request_json(&mut socket).await;
+        (socket, request)
+    })
+    .await
+    .expect("upstream request")
+}
+
+async fn expect_event(
+    stdout: &mut BufReader<ChildStdout>,
+    id: &str,
+    event: &str,
+) -> Map<String, Value> {
+    let body = timeout(Duration::from_secs(5), read_body(stdout))
+        .await
+        .expect("expected completion event");
+    assert_eq!(body["kind"], "fixture.completion.event", "{body:?}");
+    assert_eq!(body["request_id"], id, "{body:?}");
+    assert_eq!(body["event"], event, "{body:?}");
+    body
+}
+
+async fn expect_clean_exit(
+    mut child: Child,
+    stdin: ChildStdin,
+    mut stdout: BufReader<ChildStdout>,
+) {
+    drop(stdin);
+    let last = read_body(&mut stdout).await;
+    assert_eq!(
+        last["kind"], "fixture.goodbye",
+        "unexpected output: {last:?}"
+    );
+    assert!(timeout(Duration::from_secs(5), child.wait())
+        .await
+        .expect("exit timeout")
+        .expect("wait")
+        .success());
+}
+
+const SSE_HEADERS: &str =
+    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+const SSE_END: &str = concat!(
+    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":17,\"completion_tokens\":9,\"total_tokens\":26}}\n\n",
+    "data: [DONE]\n\n"
+);
+
+async fn send_delta(socket: &mut tokio::net::TcpStream, text: &str) {
+    let data = json!({"choices":[{"delta":{"content":text}}]});
+    socket
+        .write_all(format!("data: {data}\n\n").as_bytes())
+        .await
+        .expect("delta");
+}
+
+async fn expect_success(stdout: &mut BufReader<ChildStdout>, id: &str, text: &str) {
+    let usage = expect_event(stdout, id, "usage").await;
+    assert_eq!(usage["usage"]["prompt_tokens"], 17);
+    assert_eq!(usage["usage"]["completion_tokens"], 9);
+    let completed = expect_event(stdout, id, "completed").await;
+    assert_eq!(completed["text"], text);
+    assert_eq!(completed["finish_reason"], "stop");
+}
+
+#[tokio::test]
+async fn midstream_cancel_closes_only_the_target_socket_without_a_terminal_event() {
+    let (listener, child, mut stdin, mut stdout) = local_provider().await;
+    send_completion(&mut stdin, "target", json!({})).await;
+    let (mut target, _) = accept_request(&listener).await;
+    send_completion(&mut stdin, "sibling", json!({})).await;
+    let (mut sibling, _) = accept_request(&listener).await;
+    target.write_all(SSE_HEADERS.as_bytes()).await.unwrap();
+    sibling.write_all(SSE_HEADERS.as_bytes()).await.unwrap();
+
+    for (socket, id, text) in [
+        (&mut target, "target", "part"),
+        (&mut sibling, "sibling", "hel"),
+    ] {
+        send_delta(socket, text).await;
+        assert_eq!(
+            expect_event(&mut stdout, id, "text_delta").await["text"],
+            text
+        );
+    }
+    let cancel = |id: &str| {
+        json!({"kind":"fixture.completion.cancel", "request_id":id})
+            .as_object()
+            .unwrap()
+            .clone()
+    };
+    write_message(&mut stdin, "test-caller", cancel("unknown")).await;
+    send_delta(&mut target, "ial").await;
+    assert_eq!(
+        expect_event(&mut stdout, "target", "text_delta").await["text"],
+        "ial"
+    );
+    write_message(&mut stdin, "test-caller", cancel("target")).await;
+    let mut byte = [0; 1];
+    assert_eq!(
+        timeout(Duration::from_millis(600), target.read(&mut byte))
+            .await
+            .expect("cancel must close stalled stream")
+            .unwrap(),
+        0
+    );
+
+    send_delta(&mut sibling, "lo").await;
+    sibling.write_all(SSE_END.as_bytes()).await.unwrap();
+    drop(sibling);
+    assert_eq!(
+        expect_event(&mut stdout, "sibling", "text_delta").await["text"],
+        "lo"
+    );
+    expect_success(&mut stdout, "sibling", "hello").await;
+    expect_clean_exit(child, stdin, stdout).await;
+}
+
+#[tokio::test]
+async fn direct_tool_projection_and_extra_tools_are_request_local() {
+    let (listener, child, mut stdin, mut stdout) = local_provider().await;
+    let selected =
+        json!({"name":"read_file", "description":"Read", "parameters":{"type":"object"}});
+    let excluded =
+        json!({"name":"write_file", "description":"Write", "parameters":{"type":"object"}});
+    let extra = json!({"type":"function", "function":{"name":"finalize", "description":"Finish", "parameters":{"type":"object"}}});
+    for id in ["selected", "plain"] {
+        let mut body = json!({"kind":"fixture.completion.request", "request_id":id,
+            "messages":[{"role":"user", "content":id}], "tools":["read_file"]});
+        if id == "selected" {
+            body["tool_specs"] = json!([excluded, selected]);
+            body["extra_tools"] = json!([extra]);
+        }
+        write_message(&mut stdin, "test-caller", body.as_object().unwrap().clone()).await;
+        let (mut socket, request) = accept_request(&listener).await;
+        if id == "selected" {
+            assert_eq!(
+                request["tools"],
+                json!([{"type":"function", "function":selected}, extra])
+            );
+        } else {
+            assert!(request.get("tools").is_none(), "leaked tools: {request}");
+        }
+        socket.write_all(SSE_HEADERS.as_bytes()).await.unwrap();
+        send_delta(&mut socket, "answer").await;
+        socket.write_all(SSE_END.as_bytes()).await.unwrap();
+        drop(socket);
+        assert_eq!(
+            expect_event(&mut stdout, id, "text_delta").await["text"],
+            "answer"
+        );
+        expect_success(&mut stdout, id, "answer").await;
+    }
+    expect_clean_exit(child, stdin, stdout).await;
+}
+
+#[tokio::test]
+async fn direct_http_failure_emits_only_a_correlated_error() {
+    let (listener, child, mut stdin, mut stdout) = local_provider().await;
+    send_completion(&mut stdin, "invalid", json!({})).await;
+    let (mut socket, _) = accept_request(&listener).await;
+    let body = r#"{"error":{"message":"Input is a zero-length, empty document"}}"#;
+    let response = format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    socket.write_all(response.as_bytes()).await.unwrap();
+    drop(socket);
+    let error = expect_event(&mut stdout, "invalid", "error").await;
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("400") && message.contains("Input is a zero-length"),
+        "{message}"
+    );
+    expect_clean_exit(child, stdin, stdout).await;
+}

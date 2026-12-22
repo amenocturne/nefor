@@ -16,31 +16,23 @@ in `tool.register`; nothing else reads it.
 
 ## One binary, N instances
 
-A config can spawn the same executable any number of times under different plugin names. `openai-provider` is built around that: each spawn takes a `--name` CLI flag and uses that string as the **event-kind prefix** for everything it emits and consumes. So:
-
-- `--name ollama` -> emits `ollama.hello`, `ollama.stream.delta`, `ollama.stream.end`, `ollama.session.stats`, `ollama.turn.error`, `ollama.goodbye`; consumes chat-scoped `ollama.chat.*` events plus `ollama.interrupt` and `ollama.reset`.
-- `--name groq` -> same shape, but `groq.*`.
-- `--name openrouter` -> `openrouter.*`. Etc.
-
-Two providers run as two separate `openai-provider` processes. Each process owns its own chat map keyed by chat id, so multiple chats can stream concurrently within a process and prefixes keep separate provider instances from colliding on the bus.
+Each process uses its `--name` as the prefix for its own messages. For example,
+`--name ollama` consumes `ollama.completion.request` and `ollama.completion.cancel`
+and emits `ollama.completion.event`. A second process with `--name groq` uses `groq.*`.
 
 Configuration is via CLI flags (not env vars) because the engine's `nefor.plugins.spawn` API does not propagate per-instance env to children -- args ride the command line straight through. `--api-key` is the one exception: it falls back to the `OPENAI_PROVIDER_API_KEY` env var so secrets can stay out of `init.lua`.
 
-The Lua adapter (`lua/openai-provider/init.lua`) is a factory: `make("ollama")` returns the `from_plugin` / `to_plugin` pair for the `ollama.*` namespace, `make("groq")` for `groq.*`, and so on. Same module, parameterised at instantiation.
-
 ## What it does
 
-The current API is chat-scoped:
+Each `<prefix>.completion.request` carries a nonempty `request_id` and the
+messages for one streaming POST to `{base_url}/v1/chat/completions`. The
+provider merges optional `request_additions` into the upstream request and
+rejects collisions with canonical fields. Every completion event carries the
+same `request_id`, so concurrent requests can stream independently.
 
-1. `<prefix>.chat.create` creates an in-memory chat with a model.
-2. `<prefix>.chat.append` appends user/assistant/tool context to that chat.
-3. `<prefix>.chat.complete` POSTs `{base_url}/v1/chat/completions` with streaming enabled. Direct `<prefix>.completion.request` calls may include `request_additions`, an object merged into the top-level upstream request; collisions with canonical request fields are rejected. This richer passthrough belongs to direct completions only; chat-scoped aggregate usage remains the separate legacy summary described below.
-4. Successful completion responses must be SSE (`Content-Type: text/event-stream`); non-stream JSON fails explicitly rather than being mistaken for an empty stream. Connection failures, transient HTTP 429 responses, and every HTTP 5xx response share a bounded retry budget. A 429 body that reports exhausted quota, credits, balance, or a billing hard limit is terminal and is never replayed. An SSE transport failure after HTTP success may use the same budget only before text, reasoning, or tool-call state exists; after that boundary it fails without replay. SSE frames become `<prefix>.stream.delta` and `<prefix>.stream.end`; token accounting becomes `<prefix>.session.stats`. Direct completion usage preserves optional standard token fields, nests every unknown upstream usage member under `usage.extensions`, rejects malformed or duplicate usage payloads, and carries the upstream completion ID when one was supplied.
-5. `<prefix>.chat.delete` drops the in-memory chat.
+Successful completion responses must be SSE (`Content-Type: text/event-stream`); non-stream JSON fails explicitly rather than being mistaken for an empty stream. Connection failures, transient HTTP 429 responses, and every HTTP 5xx response share a bounded retry budget. A 429 body that reports exhausted quota, credits, balance, or a billing hard limit is terminal and is never replayed. An SSE transport failure after HTTP success may use the same budget only before text, reasoning, or tool-call state exists; after that boundary it fails without replay. Usage preserves optional standard token fields, nests every unknown upstream usage member under `usage.extensions`, rejects malformed or duplicate usage payloads, and carries the upstream completion ID when one was supplied.
 
 The provider consumes `tool.register` for model-facing schemas and returns the model’s tool calls to the caller. The caller executes the tools and supplies their results as messages in the next completion request.
-
-`<prefix>.interrupt` cancels an in-flight HTTP request via a `CancellationToken`. The legacy default-chat path maps `chat.interrupt` -> `<prefix>.interrupt`, so an ESC keypress in the chat surface aborts the active turn. `<prefix>.reset` clears legacy default-chat history.
 
 ## Native reasoning continuation
 
@@ -56,10 +48,7 @@ Completed arrays restored from history are not reinterpreted as streaming deltas
 ## What it doesn't do
 
 - **Vision / images** -- this provider does not construct multimodal OpenAI message content. Image media returned by tools is converted to an explicit "model does not support image input" error in the text-only flow.
-- **Persistence** -- chat history lives in process memory. Restarting the plugin starts fresh.
-- **Resume** -- there is no `<prefix>.resume` analogue. Restart = blank slate.
-
-`<prefix>.interrupt` and `<prefix>.reset` remain available for chat control. The provider does not accept a standalone prompt event.
+- **Persistence and resume** -- the caller reconstructs the conversation and sends the messages for each request.
 
 ## Configuration
 
@@ -69,9 +58,9 @@ Each native instance requires `--retry-policy <JSON>`; the other flags select it
 | ----------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--retry-policy <JSON>` | required                 | Explicit eight-field transport budget described below; no native defaults.                                                                                                                                                                                                                                                                                                                                    |
 | `--auth-header <NAME>`  | `Authorization`          | Custom authentication header; nonstandard headers send the key without a Bearer prefix.                                                                                                                                                                                                                                                                                                                       |
-| `--name <NAME>`         | `openai`                 | Per-instance identity. Used as the event-kind prefix (`<name>.hello`, `<name>.stream.delta`, ...).                                                                                                                                                                                                                                                                                                            |
+| `--name <NAME>`         | `openai`                 | Per-instance event-kind prefix, e.g. `ollama.completion.event`.                                                                                                                                                                                                                                                                                                                                               |
 | `--base-url <URL>`      | `http://localhost:11434` | OpenAI-compatible base. Trailing slash trimmed automatically; the plugin appends `/v1/chat/completions`.                                                                                                                                                                                                                                                                                                      |
-| `--model <MODEL>`       | --                       | Model id passed verbatim in the request body. Optional -- omitting it means `chat.create` without a model fails with `NoModelConfigured` until one is set via `/model`.                                                                                                                                                                                                                                       |
+| `--model <MODEL>`       | --                       | Default model when the completion request omits `model`.                                                                                                                                                                                                                                                                                                                                                      |
 | `--api-key <KEY>`       | --                       | Initial bearer token. Falls back to the `OPENAI_PROVIDER_API_KEY` env var (so secrets can stay out of `init.lua`). When set, plugin starts in `auth_state = connected`; when unset, `login_required` (chat will prompt the user to `/login`). For local providers like Ollama that don't actually need credentials, leave it unset and ignore the `login_required` status -- request still goes through fine. |
 
 Why CLI flags and not env vars: the engine's `nefor.plugins.spawn` API does not propagate per-instance env to children. CLI args ride the command line straight through. `--api-key` keeps an env-var fallback because real users want to set secrets through the shell, not by editing `init.lua`.
@@ -128,7 +117,7 @@ separate.
 
 Cancellation interrupts both waits, header acquisition, error/non-SSE body
 reads and SSE consumption. Header timeout applies anew to every send.
-`<prefix>.completion.event` with `event="retry"` and legacy `<prefix>.stream.retry` carry
+`<prefix>.completion.event` with `event="retry"` carries
 `phase`, `round`, `max_rounds`, `attempt`, `max_attempts`, `next_round`,
 `next_attempt`, `total_attempts`, `delay_ms`, `category`, optional `status`, and a
 safe `message` for the toast plus a separate `failure_message` for diagnostics.
@@ -238,21 +227,16 @@ Some servers ride multiple semantic fields on the same chunk. The parser preserv
 - `<prefix>.hello` `{ version, provider, model, base_url }` -- once after the `{"ready":true}` line.
 - `<prefix>.ready` -- once after hello.
 - `<prefix>.auth.status` `{ state, message? }` -- once immediately after `ready` (initial auth posture), then on every state transition (`auth.set` accepted, `login_requested` rejected, `logout_requested` handled, HTTP 401 mid-request). `state` is one of `"connected" | "login_required" | "error"`; `message` is present when `state == "error"`.
-- `<prefix>.stream.delta` `{ id, text }` -- per token chunk.
-- `<prefix>.stream.end` `{ id, text, model, duration_ms, finish_reason }` -- turn finalization. `text` is the accumulated assistant string.
-- `<prefix>.session.stats` `{ model, turns, cumulative_input_tokens, cumulative_output_tokens, last_turn_input_tokens, last_turn_output_tokens, last_turn_context_tokens, last_turn_duration_ms }` -- emitted after every `stream.end`. `last_turn_context_tokens` mirrors `last_turn_input_tokens` (no caching here).
-- `chat.tool.start` / `chat.tool.end` -- tool-call lifecycle while completing a turn.
-- `<prefix>.turn.error` `{ message }` -- on network failure, non-2xx response, or after an interrupt (with `message: "interrupted"`).
-- `<prefix>.models.list` / `<prefix>.model.changed` -- model inventory/status responses.
+- `<prefix>.completion.event` `{ request_id, event, ... }` -- `text_delta`, `reasoning_delta`, `reasoning_end`, `retry`, `usage`, `tool_call`, `completed` or `error`. `completed` includes the accumulated text, reasoning, finish reason, model and duration. `error` carries a message.
+- `<prefix>.models.listed` / `<prefix>.model.set_ack` -- model inventory and selection responses.
 - `<prefix>.goodbye` `{ reason }` -- on shutdown.
 
 ## Events consumed
 
-- `<prefix>.chat.create` / `.chat.append` / `.chat.complete` / `.chat.delete` -- current chat-scoped API.
+- `<prefix>.completion.request` `{ request_id, messages, model?, tool_specs?, request_additions?, ... }` -- start one streaming completion.
+- `<prefix>.completion.cancel` `{ request_id }` -- stop that request without a terminal event. Usage already available may still be reported.
 - `<prefix>.model.set`, `<prefix>.models.list_requested` -- model selection/listing.
 - `tool.register` -- maintain the model-facing tool catalog.
-- `<prefix>.interrupt` -- cancel the in-flight request. The turn finalizes with `finish_reason: "interrupted"` and a `turn.error { message: "interrupted" }`.
-- `<prefix>.reset` -- clear legacy conversation history (no events emitted).
 - `<prefix>.auth.set` `{ token }` -- adopt `token` as the bearer for subsequent requests; transition to `connected`; emit `<prefix>.auth.status`. The token's source is recorded as "auth.set" so `<prefix>.logout_requested` knows it can be cleared. Empty tokens are ignored (no state change, no status emitted).
 - `<prefix>.login_requested` -- openai-provider has **no built-in OAuth/device-code flow**. The plugin transitions to `error` and emits `<prefix>.auth.status { state: "error", message: "openai-provider has no built-in login flow -- wire up an auth plugin (e.g. anthropic-auth) and have it push <prefix>.auth.set events" }`. The error stays until something pushes a token via `<prefix>.auth.set`. This is intentional: the plugin tells the user exactly what's needed instead of pretending it can log in.
 - `<prefix>.logout_requested` -- behaviour depends on where the current token came from:
@@ -292,41 +276,34 @@ env-vs-auth-set bookkeeping is what makes logout safe. The plugin tracks `TokenS
 
 ## Adapter
 
-`lua/openai-provider/init.lua` is a **factory** that returns chat-contract transforms for a given provider name. The translation logic itself doesn't change between providers; only the prefix it matches against does.
+`require("openai-provider").translator("ollama")` creates the translator for `ollama.*`.
+The compositor delivers the results of `complete(request, context)` and
+`cancel_completion(request_id)` privately to the process. The adapter passes
+request-scoped completion events back to the compositor with their fields intact.
 
-```lua
-local mk = require("openai_provider_adapter").make
-local ollama = mk("ollama")          -- transforms scoped to ollama.*
-local groq   = mk("groq")            -- transforms scoped to groq.*
-```
-
-Each pair maps `<prefix>.auth.status` -> `chat.auth.status` (injecting `provider = name` so chat can group by provider) and drops the internal `<prefix>.hello` / `<prefix>.ready` / `<prefix>.goodbye` lifecycle events. It also drops the legacy chat-path `<prefix>.stream.delta`, `<prefix>.stream.end`, `<prefix>.stream.reasoning_*`, `<prefix>.session.stats` and `<prefix>.turn.error` events: model output, usage and failures reach the bus as request-scoped `<prefix>.completion.event`s, and nothing reads the old shapes. In the other direction it drops UI submissions and maps chat cancellation to `<prefix>.interrupt`, plus the auth-targeted events `chat.auth.set` -> `<prefix>.auth.set`, `chat.login_requested` -> `<prefix>.login_requested`, `chat.logout_requested` -> `<prefix>.logout_requested`. The auth-targeted events carry a `provider` field; the adapter forwards only when `provider == name` and drops otherwise, so the right plugin reacts when multiple providers are wired up. The `chat.interrupt` mapping is what makes the ESC interrupt path work end-to-end through the chat surface.
+The adapter tags auth status and model responses with the provider name and
+forwards auth and selection commands only to the matching instance. A hello
+with a model supplies the initial model acknowledgement. Static token injection
+runs once on ready, without publishing the token on the bus.
 
 ## Output and invocation lifetime
 
 Output lines have no size limit. Queuing a line does not guarantee stdout
 write, peer receipt, or request acceptance.
 
-Completion and chat turns own bounded progress publishers. Synchronous stream
+Each completion owns a bounded progress publisher. Synchronous stream
 callbacks hand off to a 256-item invocation-local queue; queue-full is a terminal
 invocation failure, not a silent dropped delta. The publisher preserves order
 and stops the invocation on rejected progress, tool calls, or completed output.
-It drops the active HTTP stream and releases only that request/turn’s registry generation. Earlier bus output and provider requests are not rolled back or replayed.
+It drops the active HTTP stream and releases only that request's registry entry. Earlier bus output and provider requests are not rolled back or replayed.
 
 With a live writer, a rejected invocation emits at most one small existing error:
-
-- Direct completion: `<prefix>.completion.event`, `event="error"`, with the
-  caller's exact `request_id`. There is no separate `completion.error` event or
-  replacement `id` correlation.
-- Chat completion: `<prefix>.chat.error` with the exact `chat_id`.
-
-These fallback events add `error_category="output_backpressure"` for callback
-queue-full, and a constant diagnostic:
-`provider output admission failed; earlier or external effects may have occurred`.
-They never include the rejected payload or truncate correlation identities.
-Hard-cancelled turns/requests retain no-terminal suppression. After successful
-fallback and local cleanup, the same chat/request identity may be used
-again. A late old task cannot clear a newer chat turn's busy slot.
+`<prefix>.completion.event` with `event="error"` and the caller's exact
+`request_id`. Callback queue overflow adds `error_category="output_backpressure"`
+and the diagnostic `provider output admission failed; earlier or external effects may have occurred`.
+The error never includes the rejected payload or truncates the request ID.
+Cancellation suppresses terminal output. After local cleanup the request ID
+may be used again; a late task cannot release a newer invocation's slot.
 
 If the writer is closed, the plugin stops instead of recursively falling back.
 Terminal stdin UTF-8/I/O faults and writer closure supervise, cancel, and join

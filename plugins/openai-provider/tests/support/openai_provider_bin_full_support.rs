@@ -34,7 +34,6 @@
         });
 
         let auth = Arc::new(AuthStore::from_env_key(Some("test-key".into())));
-        let chats = fresh_chats("test-model");
         let completions = Arc::new(CompletionRuns::new());
         let catalog = Arc::new(ToolCatalog::new());
         let mut config = cfg("ollama");
@@ -56,7 +55,6 @@
         }
 
         dispatch_event_with_completions(
-            &chats,
             &completions,
             &auth,
             &catalog,

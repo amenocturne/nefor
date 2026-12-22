@@ -4,7 +4,7 @@
 //! and drives the response, calling the supplied callbacks for each
 //! delta / finish / usage chunk. Cancellation is cooperative: the
 //! provided `CancellationToken` is observed between SSE frames so a
-//! `<prefix>.interrupt` aborts in-flight reads quickly.
+//! `<prefix>.completion.cancel` aborts in-flight reads quickly.
 //!
 //! The tool-call accumulator lives here too: as `ToolCallStart` /
 //! `ToolCallArgsDelta` events arrive across many chunks, we rebuild
@@ -35,7 +35,7 @@ use crate::config::RetryPolicy;
 ///
 /// `reasoning_text` accumulates `delta.reasoning` chunks (Ollama's
 /// thinking trace for Gemma 3 / Qwen 3). It is intentionally NOT
-/// concatenated into `full_text`: the stored assistant message must
+/// concatenated into `full_text`: the assistant message must
 /// stay clean (no reasoning) so it doesn't feed back into the next
 /// request's history. Callers that want to relay the trace use the
 /// dedicated reasoning callback or read this field at end-of-turn.
@@ -51,9 +51,7 @@ pub struct StreamOutcome {
     pub reasoning_continuation: Option<ReasoningContinuation>,
 }
 
-/// Errors that can come out of the HTTP/SSE pipeline. All of them lower
-/// to a single `<prefix>.turn.error` body for the caller; the variant is
-/// preserved here for tracing/diagnostics.
+/// Errors from the HTTP/SSE pipeline.
 #[derive(Debug, thiserror::Error)]
 pub enum StreamError {
     #[error("{retry}")]
@@ -137,10 +135,7 @@ fn response_signals_terminal_quota_denial(status: u16, body: &str) -> bool {
 ///   * the body stream ends (defensive — providers we've seen always
 ///     close with finish_reason, but don't rely on it).
 ///
-/// `End` carries the full accumulated reasoning text so the chat plugin
-/// can render the collapsed row without holding its own buffer; the
-/// dispatcher can also stamp it onto `chat.complete.result` for
-/// non-streaming consumers.
+/// `End` carries the full accumulated reasoning text.
 pub enum ReasoningEvent<'a> {
     Delta(&'a str),
     End { text: &'a str },
@@ -269,14 +264,9 @@ impl RetryProgress {
 
 /// Drive a single chat-completions streaming call.
 ///
-/// `on_delta` is invoked synchronously for every content chunk; the
-/// caller emits `<prefix>.stream.delta` from inside that callback.
-/// `on_reasoning` is invoked for every reasoning chunk and once with
-/// `End` when reasoning is done — the chat plugin uses these to live-
-/// stream the thinking trace then collapse it. Tool calls are
-/// accumulated silently and exposed via the returned
-/// `StreamOutcome.tool_calls` — they don't fire a callback because the
-/// dispatcher's tool-loop logic needs the assembled list, not deltas.
+/// `on_delta` receives each content chunk. `on_reasoning` receives each
+/// reasoning chunk followed by `End`. Tool calls are assembled across
+/// chunks and returned in `StreamOutcome.tool_calls`.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_chat_stream<F, R>(
     client: &reqwest::Client,

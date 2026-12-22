@@ -8,7 +8,7 @@
 //! `provider_name` is the per-instance identity. A config can spawn the same
 //! binary N times under different plugin names; each spawn passes a
 //! distinct `--name` so the emitted/consumed event kinds
-//! (`<name>.prompt`, `<name>.stream.delta`, …) don't collide on the bus.
+//! (`<name>.completion.request`, `<name>.completion.event`, …) don't collide on the bus.
 //!
 //! Why CLI flags and not env vars: the engine's `nefor.plugins.spawn`
 //! intentionally does not propagate per-instance env to child processes,
@@ -116,15 +116,15 @@ impl std::str::FromStr for RetryPolicy {
 #[derive(Debug, Clone, PartialEq, Parser)]
 #[command(
     name = "openai-provider",
-    about = "JSON-lines plugin: streams OpenAI-compatible chat completions back as chat-contract events.",
+    about = "JSON-lines plugin: streams OpenAI-compatible chat completions back as completion events.",
     long_about = "\
 JSON-lines plugin that talks to any OpenAI-compatible chat-completions \
 endpoint (Ollama, Groq, OpenRouter, OpenAI, vLLM, …), streaming text \
-deltas back as chat-contract events.
+deltas back as completion events.
 
 Spawn the same binary N times under different `--name` values to wire up \
 multiple providers from one binary. The name is used as the per-instance \
-event-kind prefix (`<name>.prompt`, `<name>.stream.delta`, …) so spawns \
+event-kind prefix (`<name>.completion.request`, `<name>.completion.event`, …) so spawns \
 don't collide on the bus.\
 "
 )]
@@ -135,7 +135,7 @@ pub struct Config {
 
     /// Per-instance identity used as the event-kind prefix. With
     /// `--name ollama` the plugin emits `ollama.hello`,
-    /// `ollama.stream.delta`, … and consumes `ollama.prompt`.
+    /// `ollama.completion.event`, … and consumes `ollama.completion.request`.
     #[arg(long = "name", default_value = "openai")]
     pub provider_name: String,
 
@@ -144,10 +144,7 @@ pub struct Config {
     #[arg(long = "base-url", default_value = "http://localhost:11434", value_parser = trim_trailing_slash)]
     pub base_url: String,
 
-    /// Default model id to ask for on each request. Optional: if unset,
-    /// each `chat.create` must carry its own `model` field, or the turn
-    /// errors with a clear message instead of dispatching against a
-    /// hard-coded fallback the user may not have pulled.
+    /// Default model ID when `completion.request` omits `model`.
     #[arg(long)]
     pub model: Option<String>,
 

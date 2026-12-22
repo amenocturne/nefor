@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "JSON-lines plugin that talks to any OpenAI-compatible chat-completions endpoint (Ollama, Groq, OpenRouter, OpenAI, vLLM, …), streaming text deltas back as chat-contract events. Spawn N times with different env per instance to wire up multiple providers from one binary."
+description = "JSON-lines plugin that talks to any OpenAI-compatible chat-completions endpoint (Ollama, Groq, OpenRouter, OpenAI, vLLM, …), streaming text deltas back as completion events. Spawn N times with different env per instance to wire up multiple providers from one binary."
 
 [lib]
 name = "openai_provider"

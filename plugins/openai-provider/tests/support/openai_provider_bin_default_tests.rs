@@ -122,88 +122,6 @@
     }
 
     #[test]
-    fn turn_error_body_has_message_and_prefix() {
-        let b = turn_error_body(&cfg("ollama"), "busy");
-        assert_eq!(b.get("kind").unwrap().as_str(), Some("ollama.turn.error"));
-        assert_eq!(b.get("message").unwrap().as_str(), Some("busy"));
-
-        let b2 = turn_error_body(&cfg("groq"), "boom");
-        assert_eq!(b2.get("kind").unwrap().as_str(), Some("groq.turn.error"));
-    }
-
-    #[test]
-    fn stream_delta_body_carries_text_id_chat_id_and_prefix() {
-        let cid = ChatId::new("c1");
-        let b = stream_delta_body("ollama.", "turn-1", &cid, "hi");
-        assert_eq!(b.get("kind").unwrap().as_str(), Some("ollama.stream.delta"));
-        assert_eq!(b.get("id").unwrap().as_str(), Some("turn-1"));
-        assert_eq!(b.get("chat_id").unwrap().as_str(), Some("c1"));
-        assert_eq!(b.get("text").unwrap().as_str(), Some("hi"));
-
-        let b2 = stream_delta_body("groq.", "turn-1", &cid, "hi");
-        assert_eq!(b2.get("kind").unwrap().as_str(), Some("groq.stream.delta"));
-    }
-
-    #[test]
-    fn stream_end_body_includes_chat_id_model_duration_finish_with_prefix() {
-        let cid = ChatId::new("c1");
-        let b = stream_end_body(
-            &cfg("ollama"),
-            "turn-2",
-            &cid,
-            "Hello.",
-            "qwen",
-            1200,
-            Some("stop"),
-        );
-        assert_eq!(b.get("kind").unwrap().as_str(), Some("ollama.stream.end"));
-        assert_eq!(b.get("chat_id").unwrap().as_str(), Some("c1"));
-        assert_eq!(b.get("text").unwrap().as_str(), Some("Hello."));
-        assert_eq!(b.get("model").unwrap().as_str(), Some("qwen"));
-        assert_eq!(b.get("duration_ms").unwrap().as_u64(), Some(1200));
-        assert_eq!(b.get("finish_reason").unwrap().as_str(), Some("stop"));
-    }
-
-    #[test]
-    fn stream_end_body_omits_finish_reason_when_absent() {
-        let cid = ChatId::new("c");
-        let b = stream_end_body(&cfg("ollama"), "turn-3", &cid, "", "qwen", 0, None);
-        assert!(!b.contains_key("finish_reason"));
-    }
-
-    #[test]
-    fn session_stats_body_shape_with_prefix_and_chat_id() {
-        let stats = ChatStats {
-            model: Some("qwen".into()),
-            turns_completed: 2,
-            cumulative_input_tokens: 100,
-            cumulative_output_tokens: 50,
-            last_turn_input_tokens: 60,
-            last_turn_output_tokens: 25,
-            last_turn_context_tokens: 60,
-            last_turn_duration_ms: Some(1234),
-        };
-        let cid = ChatId::new("c1");
-        let b = session_stats_body(&cfg("ollama"), &cid, &stats);
-        assert_eq!(
-            b.get("kind").unwrap().as_str(),
-            Some("ollama.session.stats")
-        );
-        assert_eq!(b.get("chat_id").unwrap().as_str(), Some("c1"));
-        assert_eq!(b.get("model").unwrap().as_str(), Some("qwen"));
-        assert_eq!(b.get("turns").unwrap().as_u64(), Some(2));
-        assert_eq!(
-            b.get("cumulative_input_tokens").unwrap().as_u64(),
-            Some(100)
-        );
-        assert_eq!(
-            b.get("last_turn_context_tokens").unwrap().as_u64(),
-            Some(60)
-        );
-        assert_eq!(b.get("last_turn_duration_ms").unwrap().as_u64(), Some(1234));
-    }
-
-    #[test]
     fn snippet_truncates_long_strings() {
         let long = "a".repeat(500);
         let s = snippet(&long);
@@ -271,7 +189,6 @@
     #[tokio::test]
     async fn auth_set_event_updates_token_and_emits_connected_status() {
         let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
@@ -281,7 +198,6 @@
             &[("token", Value::String("new-tok".into()))],
         );
         dispatch_event(
-            &chats,
             &auth,
             &catalog,
             &config,
@@ -306,14 +222,12 @@
     #[tokio::test]
     async fn login_requested_emits_error_status_for_openai_provider() {
         let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
         let body = make_event_body("ollama.login_requested", &[]);
         dispatch_event(
-            &chats,
             &auth,
             &catalog,
             &config,
@@ -335,14 +249,12 @@
     #[tokio::test]
     async fn logout_requested_with_env_token_emits_error_status_no_clear() {
         let (auth, tx, mut rx) = auth_test_rig(Some("envkey"));
-        let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
         let body = make_event_body("ollama.logout_requested", &[]);
         dispatch_event(
-            &chats,
             &auth,
             &catalog,
             &config,
@@ -371,14 +283,12 @@
     #[tokio::test]
     async fn logout_requested_after_auth_set_clears_token_emits_login_required() {
         let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
         // First, auth.set so the token source is AuthSet.
         dispatch_event(
-            &chats,
             &auth,
             &catalog,
             &config,
@@ -396,7 +306,6 @@
         let _ = drain(&mut rx).await;
 
         dispatch_event(
-            &chats,
             &auth,
             &catalog,
             &config,
@@ -432,9 +341,8 @@
     }
 
     #[tokio::test]
-    async fn model_set_updates_default_and_emits_ack() {
+    async fn model_set_emits_ack() {
         let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("initial-model");
         let catalog = Arc::new(ToolCatalog::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
@@ -444,7 +352,6 @@
             &[("model", Value::String("new-model".into()))],
         );
         dispatch_event(
-            &chats,
             &auth,
             &catalog,
             &config,
@@ -463,20 +370,17 @@
             Some("ollama.model.set_ack")
         );
         assert_eq!(emitted[0].get("model").unwrap().as_str(), Some("new-model"));
-        assert_eq!(chats.default_model().await.as_deref(), Some("new-model"));
     }
 
     #[tokio::test]
     async fn model_set_with_empty_model_is_ignored() {
         let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("seed");
         let catalog = Arc::new(ToolCatalog::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
         let body = make_event_body("ollama.model.set", &[("model", Value::String("".into()))]);
         dispatch_event(
-            &chats,
             &auth,
             &catalog,
             &config,
@@ -490,7 +394,6 @@
 
         let emitted = drain(&mut rx).await;
         assert!(emitted.is_empty());
-        assert_eq!(chats.default_model().await.as_deref(), Some("seed"));
     }
 
     #[test]
@@ -555,14 +458,12 @@
     #[tokio::test]
     async fn auth_set_with_empty_token_is_ignored() {
         let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
 
         let body = make_event_body("ollama.auth.set", &[("token", Value::String("".into()))]);
         dispatch_event(
-            &chats,
             &auth,
             &catalog,
             &config,
@@ -584,7 +485,6 @@
     #[tokio::test]
     async fn dispatch_tool_register_populates_catalog_for_sender() {
         let (auth, tx, _rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
         let config = cfg("ollama");
         let client = reqwest::Client::builder().build().expect("client");
@@ -601,7 +501,6 @@
             )],
         );
         dispatch_event(
-            &chats,
             &auth,
             &catalog,
             &config,
@@ -622,7 +521,7 @@
     #[test]
     fn history_serialization_normalizes_malformed_tool_arguments() {
         let raw = r#"{"path":"x""#;
-        let call = ToolCall {
+        let call = openai_provider::openai::ToolCall {
             id: "call-bad".into(),
             kind: "function".into(),
             function: openai_provider::openai::ToolCallFunction {
@@ -638,616 +537,48 @@
         assert_eq!(serde_json::from_str::<Value>(arguments).unwrap(), raw);
     }
 
-
-    #[tokio::test]
-    async fn chat_create_emits_chat_created_then_state_holds() {
+    async fn assert_completion_rejected(messages: Value, expected: &str) {
         let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
         let catalog = Arc::new(ToolCatalog::new());
         let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let body = make_event_body(
-            "ollama.chat.create",
-            &[
-                ("chat_id", Value::String("c-1".into())),
-                ("system", Value::String("durable instructions".into())),
-            ],
-        );
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "reasoner-graph",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let emitted = drain(&mut rx).await;
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(
-            emitted[0].get("kind").and_then(Value::as_str),
-            Some("ollama.chat.created")
-        );
-        assert_eq!(
-            emitted[0].get("chat_id").and_then(Value::as_str),
-            Some("c-1")
-        );
-        assert!(chats.exists(&ChatId::new("c-1")).await);
-        let request_history = chats
-            .request_history_snapshot(&ChatId::new("c-1"))
-            .await
-            .expect("request history");
-        assert_eq!(request_history.len(), 1);
-        assert_eq!(request_history[0].role(), "system");
-        assert_eq!(request_history[0].content(), Some("durable instructions"));
-    }
-
-    #[tokio::test]
-    async fn chat_create_duplicate_emits_chat_error() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        chats
-            .create(ChatId::new("c-1"), None, None, None, None, None)
-            .await
-            .expect("seed");
-
-        let body = make_event_body(
-            "ollama.chat.create",
-            &[("chat_id", Value::String("c-1".into()))],
-        );
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "reasoner-graph",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let emitted = drain(&mut rx).await;
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(
-            emitted[0].get("kind").and_then(Value::as_str),
-            Some("ollama.chat.error")
-        );
-        assert_eq!(
-            emitted[0].get("chat_id").and_then(Value::as_str),
-            Some("c-1")
-        );
-    }
-
-    #[tokio::test]
-    async fn chat_append_appends_message_to_chat_history() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        chats
-            .create(ChatId::new("c-1"), None, None, None, None, None)
-            .await
-            .expect("seed");
-
-        let msg = serde_json::json!({"role": "user", "content": "hello"});
-        let body = make_event_body(
-            "ollama.chat.append",
-            &[("chat_id", Value::String("c-1".into())), ("message", msg)],
-        );
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "reasoner-graph",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let emitted = drain(&mut rx).await;
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(
-            emitted[0].get("kind").and_then(Value::as_str),
-            Some("ollama.chat.appended")
-        );
-
-        let history = chats
-            .history_snapshot(&ChatId::new("c-1"))
-            .await
-            .expect("snap");
-        assert_eq!(history.len(), 1);
-        assert_eq!(history[0].role(), "user");
-        assert_eq!(history[0].content(), Some("hello"));
-    }
-
-    #[tokio::test]
-    async fn chat_append_preserves_empty_and_whitespace_tool_results() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-        let chat_id = ChatId::new("empty-tool-results");
-
-        chats
-            .create(chat_id.clone(), None, None, None, None, None)
-            .await
-            .expect("seed");
-        let messages = [
-            serde_json::json!({
-                "role": "assistant",
-                "tool_calls": [
-                    {
-                        "id": "call-empty",
-                        "type": "function",
-                        "function": {"name": "read_file", "arguments": "{\"path\":\"empty.txt\"}"}
-                    },
-                    {
-                        "id": "call-whitespace",
-                        "type": "function",
-                        "function": {"name": "read_file", "arguments": "{\"path\":\"whitespace.txt\"}"}
-                    }
-                ]
-            }),
-            serde_json::json!({
-                "role": "tool",
-                "tool_call_id": "call-empty",
-                "content": ""
-            }),
-            serde_json::json!({
-                "role": "tool",
-                "tool_call_id": "call-whitespace",
-                "content": " \n\t"
-            }),
-        ];
-
-        for message in messages {
-            let body = make_event_body(
-                "ollama.chat.append",
-                &[
-                    ("chat_id", Value::String(chat_id.to_string())),
-                    ("message", message),
-                ],
-            );
-            dispatch_event(
-                &chats,
-                &auth,
-                &catalog,
-                &config,
-                &client,
-                &tx,
-                "reasoner-graph",
-                &body,
-            )
-            .await
-            .expect("append");
-        }
-
-        let emitted = drain(&mut rx).await;
-        assert_eq!(emitted.len(), 3);
-        assert!(emitted.iter().all(|body| body["kind"] == "ollama.chat.appended"));
-        let history = chats
-            .request_history_snapshot(&chat_id)
-            .await
-            .expect("request history");
-        assert_eq!(history[1].content(), Some(""));
-        assert_eq!(history[2].content(), Some(" \n\t"));
-        assert_eq!(
-            serde_json::to_value(&history[1]).expect("serialize empty result"),
-            serde_json::json!({
-                "role": "tool",
-                "content": "",
-                "tool_call_id": "call-empty"
-            })
-        );
-        assert_eq!(
-            serde_json::to_value(&history[2]).expect("serialize whitespace result"),
-            serde_json::json!({
-                "role": "tool",
-                "content": " \n\t",
-                "tool_call_id": "call-whitespace"
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn chat_restore_preserves_whitespace_only_tool_result_for_requests() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-        let chat_id = ChatId::new("restored-whitespace-tool-result");
-        let restore = make_event_body(
-            "ollama.chat.restore",
-            &[
-                ("chat_id", Value::String(chat_id.to_string())),
-                (
-                    "history",
-                    serde_json::json!([
-                        {
-                            "role": "assistant",
-                            "tool_calls": [{
-                                "id": "call-1",
-                                "type": "function",
-                                "function": {"name": "read_file", "arguments": "{\"path\":\"whitespace.txt\"}"}
-                            }]
-                        },
-                        {"role": "tool", "tool_call_id": "call-1", "content": " \n\t"}
-                    ]),
-                ),
-            ],
-        );
-
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "reasoner-graph",
-            &restore,
-        )
-        .await
-        .expect("restore");
-
-        let emitted = drain(&mut rx).await;
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(emitted[0]["kind"], "ollama.chat.appended");
-        let history = chats
-            .request_history_snapshot(&chat_id)
-            .await
-            .expect("request history");
-        assert_eq!(history[1].content(), Some(" \n\t"));
-        assert!(request_history_has_model_input(&history));
-        assert_eq!(
-            serde_json::to_value(&history[1]).expect("serialize restored result"),
-            serde_json::json!({
-                "role": "tool",
-                "content": " \n\t",
-                "tool_call_id": "call-1"
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn chat_restore_uses_the_selected_default_for_reasoning_ownership() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("initial-model");
-        let catalog = Arc::new(ToolCatalog::new());
-        let mut config = cfg("ollama");
-        config.model = Some("initial-model".into());
         let client = reqwest::Client::new();
-        let sender = "reasoner-graph";
-        let switch = make_event_body(
-            "ollama.model.set",
-            &[("model", Value::String("selected-model".into()))],
+        let body = make_event_body(
+            "ollama.completion.request",
+            &[("request_id", Value::from("invalid")), ("messages", messages)],
         );
-        dispatch_event(
-            &chats, &auth, &catalog, &config, &client, &tx, sender, &switch,
-        )
-        .await
-        .expect("switch default model");
-        let assistant = |model: &str| serde_json::json!({
-            "role":"assistant", "content":model,
-            "provider_context":{
-                "provider":"ollama", "base_url":config.base_url,
-                "model":model, "format":REASONING_CONTEXT_FORMAT,
-                "artifact":{"reasoning_content":format!("{model} thought")}
-            }
-        });
-        let restore = make_event_body(
-            "ollama.chat.restore",
-            &[
-                ("chat_id", Value::String("restored".into())),
-                ("history", serde_json::json!([
-                    {"role":"user", "content":"prior input"},
-                    assistant("initial-model"), assistant("selected-model")
-                ])),
-            ],
-        );
-        dispatch_event(
-            &chats, &auth, &catalog, &config, &client, &tx, sender, &restore,
-        )
-        .await
-        .expect("restore");
+        let completions = Arc::new(CompletionRuns::new());
+        dispatch_completion_request(&completions, &auth, &catalog, &config, &client, &tx, &body)
+            .await
+            .expect("dispatch");
         let emitted = drain(&mut rx).await;
-        assert_eq!(
-            emitted.last().expect("restore reply")["kind"],
-            "ollama.chat.appended"
-        );
-        let chat_id = ChatId::new("restored");
-        assert_eq!(chats.model(&chat_id).await.expect("model"), "selected-model");
-        let history = chats.request_history_snapshot(&chat_id).await.expect("history");
-        assert!(
-            history[1].reasoning().is_none(),
-            "the startup model cannot lend its artifact"
-        );
-        assert_eq!(
-            history[2].reasoning(),
-            Some(&ReasoningContinuation::Content {
-                reasoning_content: "selected-model thought".into(),
-            })
-        );
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0]["kind"], "ollama.completion.event");
+        assert_eq!(emitted[0]["request_id"], "invalid");
+        assert_eq!(emitted[0]["event"], "error");
+        assert_eq!(emitted[0]["message"], expected);
     }
 
     #[tokio::test]
-    async fn chat_append_rejects_malformed_native_tool_arguments() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-        let chat_id = ChatId::new("append-malformed");
-        chats
-            .create(chat_id.clone(), None, None, None, None, None)
-            .await
-            .expect("seed");
+    async fn direct_completion_rejects_malformed_native_tool_arguments() {
         let raw = r#"{"path":"x""#;
-        let body = make_event_body(
-            "ollama.chat.append",
-            &[
-                ("chat_id", Value::String(chat_id.to_string())),
-                (
-                    "message",
-                    serde_json::json!({
-                        "role": "assistant",
-                        "tool_calls": [{
-                            "id": "call-bad", "type": "function",
-                            "function": {"name": "read_file", "arguments": raw}
-                        }]
-                    }),
-                ),
-            ],
-        );
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "reasoner-graph",
-            &body,
+        let messages = serde_json::json!([
+            {"role": "user", "content": "read x"},
+            {"role": "assistant", "content": "Reading x", "tool_calls": [{
+                "id": "call-bad", "type": "function",
+                "function": {"name": "read_file", "arguments": raw}
+            }]}
+        ]);
+        assert_completion_rejected(messages, "invalid tool call in completion history").await;
+    }
+
+    #[tokio::test]
+    async fn direct_completion_rejects_empty_history() {
+        assert_completion_rejected(
+            serde_json::json!([]),
+            "completion request needs at least one non-empty user message or tool result",
         )
-        .await
-        .expect("dispatch");
-        let emitted = drain(&mut rx).await;
-        assert_eq!(emitted[0]["kind"], "ollama.chat.error");
-
-        let history = chats.history_snapshot(&chat_id).await.expect("history");
-        assert!(history.is_empty(), "invalid assistant call is quarantined");
+        .await;
     }
-
-    #[tokio::test]
-    async fn chat_restore_rejects_malformed_native_tool_arguments() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-        let raw = r#"{"path":"x""#;
-        let body = make_event_body(
-            "ollama.chat.restore",
-            &[
-                ("chat_id", Value::String("restore-malformed".into())),
-                (
-                    "history",
-                    serde_json::json!([{
-                        "role": "assistant",
-                        "tool_calls": [{
-                            "id": "call-bad", "type": "function",
-                            "function": {"name": "read_file", "arguments": raw}
-                        }]
-                    }]),
-                ),
-            ],
-        );
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "reasoner-graph",
-            &body,
-        )
-        .await
-        .expect("dispatch");
-        let emitted = drain(&mut rx).await;
-        assert_eq!(emitted[0]["kind"], "ollama.chat.error");
-        assert!(
-            !chats.exists(&ChatId::new("restore-malformed")).await,
-            "invalid restored history cannot create a chat"
-        );
-    }
-
-    #[tokio::test]
-    async fn chat_complete_empty_history_emits_chat_error_to_unblock_reasoner() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        chats
-            .create(ChatId::new("c-1"), None, None, None, None, None)
-            .await
-            .expect("seed");
-
-        let body = make_event_body(
-            "ollama.chat.complete",
-            &[("chat_id", Value::String("c-1".into()))],
-        );
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "reasoner-graph",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let emitted = drain(&mut rx).await;
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(
-            emitted[0].get("kind").and_then(Value::as_str),
-            Some("ollama.chat.error")
-        );
-        assert_eq!(
-            emitted[0].get("chat_id").and_then(Value::as_str),
-            Some("c-1")
-        );
-        assert_eq!(
-            emitted[0].get("message").and_then(Value::as_str),
-            Some(
-                "openai-provider: chat.complete needs at least one non-empty user message or tool result"
-            )
-        );
-    }
-
-    #[tokio::test]
-    async fn chat_append_to_unknown_chat_emits_chat_error() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let msg = serde_json::json!({"role": "user", "content": "hello"});
-        let body = make_event_body(
-            "ollama.chat.append",
-            &[("chat_id", Value::String("ghost".into())), ("message", msg)],
-        );
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "reasoner-graph",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let emitted = drain(&mut rx).await;
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(
-            emitted[0].get("kind").and_then(Value::as_str),
-            Some("ollama.chat.error")
-        );
-    }
-
-    #[tokio::test]
-    async fn chat_delete_removes_chat_and_emits_deleted() {
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        chats
-            .create(ChatId::new("c-1"), None, None, None, None, None)
-            .await
-            .expect("seed");
-
-        let body = make_event_body(
-            "ollama.chat.delete",
-            &[("chat_id", Value::String("c-1".into()))],
-        );
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "reasoner-graph",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        let emitted = drain(&mut rx).await;
-        assert_eq!(emitted.len(), 1);
-        assert_eq!(
-            emitted[0].get("kind").and_then(Value::as_str),
-            Some("ollama.chat.deleted")
-        );
-        assert!(!chats.exists(&ChatId::new("c-1")).await);
-    }
-
-    #[tokio::test]
-    async fn retired_prompt_does_not_start_a_turn() {
-        let config = cfg("ollama");
-        let chats = fresh_chats("m");
-        let (auth, tx, mut rx) = auth_test_rig(None);
-        let catalog = Arc::new(ToolCatalog::new());
-        let client = reqwest::Client::new();
-        let caller = "caller";
-        let body = serde_json::json!({
-            "kind": "ollama.prompt", "text": "retired", "approval_policy": "Default"
-        });
-        dispatch_event(
-            &chats, &auth, &catalog, &config, &client, &tx, caller,
-            body.as_object().expect("prompt object"),
-        ).await.expect("ignore unknown event");
-        let default_chat = ChatId::default_for_prefix(&config.event_prefix());
-        assert!(matches!(chats.request_history_snapshot(&default_chat).await, Err(ChatsError::NotFound(_))));
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn two_concurrent_chats_have_independent_histories() {
-        let chats = fresh_chats("m");
-        chats
-            .create(ChatId::new("a"), None, None, None, None, None)
-            .await
-            .expect("a");
-        chats
-            .create(ChatId::new("b"), None, None, None, None, None)
-            .await
-            .expect("b");
-        chats
-            .push_user(&ChatId::new("a"), "alpha".into())
-            .await
-            .unwrap();
-        chats
-            .push_user(&ChatId::new("b"), "beta".into())
-            .await
-            .unwrap();
-        let ha = chats.history_snapshot(&ChatId::new("a")).await.unwrap();
-        let hb = chats.history_snapshot(&ChatId::new("b")).await.unwrap();
-        assert_eq!(ha.len(), 1);
-        assert_eq!(hb.len(), 1);
-        assert_eq!(ha[0].content(), Some("alpha"));
-        assert_eq!(hb[0].content(), Some("beta"));
-    }
-
 
     #[test]
     fn register_body_kind_is_combinators_register() {
@@ -1450,331 +781,6 @@
         assert!(parsed.tool_call_failures[0].id.is_none());
     }
 
-    #[test]
-    fn chat_complete_result_omits_unmeasured_usage() {
-        let body = chat_complete_result_body(
-            &cfg("ollama"),
-            &ChatId::new("no-usage"),
-            "Done.",
-            &[],
-            Some("stop"),
-            None,
-            "qwen",
-            "",
-            None,
-        );
-        let output = body["output"].as_object().expect("output");
-        assert!(output.get("usage").is_none());
-    }
-
-    #[test]
-    fn chat_complete_result_body_carries_completion_event_shaped_output() {
-        let cid = ChatId::new("c-1");
-        let calls = vec![ToolCall {
-            id: "call_1".into(),
-            kind: "function".into(),
-            function: openai_provider::openai::ToolCallFunction {
-                name: "read_file".into(),
-                arguments: "{\"path\":\"/x\"}".into(),
-            },
-        }];
-        let b = chat_complete_result_body(
-            &cfg("ollama"),
-            &cid,
-            "Done.",
-            &calls,
-            Some("tool_calls"),
-            Some((10, 5)),
-            "qwen",
-            "",
-            None,
-        );
-        assert_eq!(
-            b.get("kind").and_then(Value::as_str),
-            Some("ollama.chat.complete.result")
-        );
-        assert_eq!(b.get("chat_id").and_then(Value::as_str), Some("c-1"));
-        let out = b.get("output").and_then(Value::as_object).expect("output");
-        assert_eq!(out.get("text").and_then(Value::as_str), Some("Done."));
-        // Empty reasoning is dropped from the wire shape (back-compat).
-        assert!(out.get("reasoning").is_none());
-        assert_eq!(
-            out.get("finish_reason").and_then(Value::as_str),
-            Some("tool_calls")
-        );
-        let tcs = out
-            .get("tool_calls")
-            .and_then(Value::as_array)
-            .expect("tool_calls");
-        assert_eq!(tcs.len(), 1);
-        let entry = tcs[0].as_object().expect("entry");
-        assert_eq!(entry.get("id").and_then(Value::as_str), Some("call_1"));
-        assert_eq!(entry.get("name").and_then(Value::as_str), Some("read_file"));
-        let usage = out.get("usage").and_then(Value::as_object).expect("usage");
-        assert_eq!(usage.get("prompt_tokens").and_then(Value::as_u64), Some(10));
-        assert_eq!(
-            usage.get("completion_tokens").and_then(Value::as_u64),
-            Some(5)
-        );
-        assert_eq!(usage.get("model").and_then(Value::as_str), Some("qwen"));
-    }
-
-    /// Per-chat interrupt fix (companion to `ebea3b8`): `<prefix>.interrupt`
-    /// with a `chat_id` MUST cancel only that chat's in-flight turn.
-    /// Pre-fix the handler called `chats.interrupt_all()` regardless,
-    /// so the agent reasoner's per-firing fanout up-converted into a
-    /// global cancel that nuked the lead's chat too.
-    #[tokio::test]
-    async fn interrupt_with_chat_id_targets_only_that_chat() {
-        let (auth, tx, _rx) = auth_test_rig(Some("envkey"));
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let id_a = ChatId::new("chat-1");
-        let id_b = ChatId::new("chat-2");
-        chats
-            .create(id_a.clone(), None, None, None, None, None)
-            .await
-            .expect("a");
-        chats
-            .create(id_b.clone(), None, None, None, None, None)
-            .await
-            .expect("b");
-        let tok_a = chats.begin_turn(&id_a).await.expect("begin a");
-        let tok_b = chats.begin_turn(&id_b).await.expect("begin b");
-
-        let body = make_event_body(
-            "ollama.interrupt",
-            &[("chat_id", Value::String("chat-1".into()))],
-        );
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "reasoner-graph",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        assert!(
-            tok_a.is_cancelled(),
-            "chat-1 cancel token must fire for the targeted interrupt",
-        );
-        assert!(
-            !tok_b.is_cancelled(),
-            "chat-2 cancel token MUST NOT fire when interrupt targets chat-1; \
-             pre-fix this would be true (interrupt_all up-converted the fanout)",
-        );
-    }
-
-    /// Backwards-compat: bare `<prefix>.interrupt` (no chat_id) keeps
-    /// the original `ef260cd` shape — cancel every in-flight turn. The
-    /// chat-side `/cancel` path emits the bare envelope.
-    #[tokio::test]
-    async fn interrupt_without_chat_id_falls_back_to_interrupt_all() {
-        let (auth, tx, _rx) = auth_test_rig(Some("envkey"));
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let id_a = ChatId::new("chat-1");
-        let id_b = ChatId::new("chat-2");
-        chats
-            .create(id_a.clone(), None, None, None, None, None)
-            .await
-            .expect("a");
-        chats
-            .create(id_b.clone(), None, None, None, None, None)
-            .await
-            .expect("b");
-        let tok_a = chats.begin_turn(&id_a).await.expect("begin a");
-        let tok_b = chats.begin_turn(&id_b).await.expect("begin b");
-
-        let body = make_event_body("ollama.interrupt", &[]);
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "nefor-chat",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        assert!(tok_a.is_cancelled(), "bare interrupt cancels chat-1");
-        assert!(tok_b.is_cancelled(), "bare interrupt cancels chat-2");
-    }
-
-    /// Unknown chat_id is a no-op: neither `interrupt_all` (would punish
-    /// every live chat for a misrouted envelope) nor an error (the
-    /// firing might already have closed and de-registered).
-    #[tokio::test]
-    async fn interrupt_with_unknown_chat_id_is_noop() {
-        let (auth, tx, _rx) = auth_test_rig(Some("envkey"));
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let id_a = ChatId::new("chat-1");
-        let id_b = ChatId::new("chat-2");
-        chats
-            .create(id_a.clone(), None, None, None, None, None)
-            .await
-            .expect("a");
-        chats
-            .create(id_b.clone(), None, None, None, None, None)
-            .await
-            .expect("b");
-        let tok_a = chats.begin_turn(&id_a).await.expect("begin a");
-        let tok_b = chats.begin_turn(&id_b).await.expect("begin b");
-
-        let body = make_event_body(
-            "ollama.interrupt",
-            &[("chat_id", Value::String("chat-nonexistent".into()))],
-        );
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "reasoner-graph",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        assert!(
-            !tok_a.is_cancelled(),
-            "unknown chat_id MUST NOT cancel chat-1 (would imply interrupt_all fallback)",
-        );
-        assert!(
-            !tok_b.is_cancelled(),
-            "unknown chat_id MUST NOT cancel chat-2",
-        );
-    }
-
-    /// `<prefix>.chat.cancel { chat_id }` is the hard-cancel receive
-    /// side of the kernel's kill flush: it must cancel AND suppress the
-    /// named chat's in-flight turn, and leave every other chat alone.
-    #[tokio::test]
-    async fn chat_cancel_suppresses_only_named_chat() {
-        let (auth, tx, _rx) = auth_test_rig(Some("envkey"));
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let id_a = ChatId::new("chat-1");
-        let id_b = ChatId::new("chat-2");
-        chats
-            .create(id_a.clone(), None, None, None, None, None)
-            .await
-            .expect("a");
-        chats
-            .create(id_b.clone(), None, None, None, None, None)
-            .await
-            .expect("b");
-        let tok_a = chats.begin_turn(&id_a).await.expect("begin a");
-        let tok_b = chats.begin_turn(&id_b).await.expect("begin b");
-
-        let body = make_event_body(
-            "ollama.chat.cancel",
-            &[("chat_id", Value::String("chat-1".into()))],
-        );
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "mag",
-            &body,
-        )
-        .await
-        .expect("dispatch ok");
-
-        assert!(tok_a.is_cancelled(), "chat.cancel must abort chat-1");
-        assert!(
-            tok_a.is_suppressed(),
-            "chat.cancel must suppress chat-1's terminal result",
-        );
-        assert!(
-            !tok_b.is_cancelled() && !tok_b.is_suppressed(),
-            "chat.cancel for chat-1 must not touch chat-2",
-        );
-    }
-
-    /// Cancel for an unknown request id is a no-op — never an error,
-    /// never a fallback to cancel-all. The kill may race the turn's own
-    /// completion, so "unknown or already finished" is a normal case.
-    #[tokio::test]
-    async fn chat_cancel_with_unknown_or_missing_chat_id_is_noop() {
-        let (auth, tx, _rx) = auth_test_rig(Some("envkey"));
-        let chats = fresh_chats("m");
-        let catalog = Arc::new(ToolCatalog::new());
-        let config = cfg("ollama");
-        let client = reqwest::Client::builder().build().expect("client");
-
-        let id_a = ChatId::new("chat-1");
-        chats
-            .create(id_a.clone(), None, None, None, None, None)
-            .await
-            .expect("a");
-        let tok_a = chats.begin_turn(&id_a).await.expect("begin a");
-
-        // Unknown chat_id.
-        let body = make_event_body(
-            "ollama.chat.cancel",
-            &[("chat_id", Value::String("ghost".into()))],
-        );
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "mag",
-            &body,
-        )
-        .await
-        .expect("unknown chat_id dispatch ok");
-
-        // Missing chat_id entirely.
-        let body = make_event_body("ollama.chat.cancel", &[]);
-        dispatch_event(
-            &chats,
-            &auth,
-            &catalog,
-            &config,
-            &client,
-            &tx,
-            "mag",
-            &body,
-        )
-        .await
-        .expect("missing chat_id dispatch ok");
-
-        assert!(
-            !tok_a.is_cancelled() && !tok_a.is_suppressed(),
-            "no-op cancels must not touch the live chat",
-        );
-    }
-
     #[tokio::test]
     async fn publisher_overflow_drops_work_instead_of_reporting_success() {
         let (wire, mut output) = mpsc::channel(16);
@@ -1782,8 +788,8 @@
         let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let observed = completed.clone();
         let result = publisher.run(&wire, input, &CancellationToken::new(), async {
-            publisher.try_send(turn_error_body(&cfg("fixture"), "first")).expect("first handoff");
-            assert!(publisher.try_send(turn_error_body(&cfg("fixture"), "second")).is_err());
+            publisher.try_send(completion_error_body(&cfg("fixture"), "req", "first")).expect("first handoff");
+            assert!(publisher.try_send(completion_error_body(&cfg("fixture"), "req", "second")).is_err());
             std::future::pending::<()>().await;
             observed.store(true, std::sync::atomic::Ordering::SeqCst);
         }).await;
@@ -1812,7 +818,7 @@
     #[tokio::test]
     async fn hard_cancel_suppresses_a_fallback_waiting_for_writer_capacity() {
         let (wire, mut output) = mpsc::channel(1);
-        send_line(&wire, turn_error_body(&cfg("fixture"), "earlier")).await.expect("fill wire queue");
+        send_line(&wire, completion_error_body(&cfg("fixture"), "req", "earlier")).await.expect("fill wire queue");
         let abandoned = CancellationToken::new();
         let cancel = abandoned.clone();
         let task = tokio::spawn(async move {

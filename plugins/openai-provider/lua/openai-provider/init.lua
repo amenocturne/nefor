@@ -42,13 +42,9 @@ function M.translator(name)
     turn_error              = prefix .. "turn.error",
     chat_error              = prefix .. "chat.error",
     chat_complete_result    = prefix .. "chat.complete.result",
-    chat_compact            = prefix .. "chat.compact",
     chat_compaction_commit  = prefix .. "chat.compaction.commit",
     chat_compaction_restore = prefix .. "chat.compaction.restore",
-    chat_create             = prefix .. "chat.create",
     chat_append             = prefix .. "chat.append",
-    chat_restore            = prefix .. "chat.restore",
-    chat_cancel             = prefix .. "chat.cancel",
     completion_request      = prefix .. "completion.request",
     completion_cancel       = prefix .. "completion.cancel",
     completion_event        = prefix .. "completion.event",
@@ -57,7 +53,6 @@ function M.translator(name)
     goodbye                 = prefix .. "goodbye",
     login_requested         = prefix .. "login_requested",
     logout_requested        = prefix .. "logout_requested",
-    interrupt               = prefix .. "interrupt",
   }
 
   local injected_static = false
@@ -75,25 +70,9 @@ function M.translator(name)
     for k, v in pairs(env.body) do body[k] = v end
 
     local k = body.kind
-    if type(k) ~= "string" then return body end
-
-    if k == "completion.event" then
+    if k == kinds.completion_event then
       if type(body.request_id) ~= "string" or body.request_id == "" then return nil end
-      body.kind = kinds.completion_event
       return body
-    elseif k == kinds.stream_delta or k == kinds.stream_reasoning_delta
-        or k == kinds.stream_reasoning_end or k == kinds.stream_end
-        or k == kinds.session_stats or k == kinds.turn_error then
-      -- Model output, usage and errors come from completion events; forwarding
-      -- these stream notices as well would duplicate the public output.
-      return nil
-    elseif k == kinds.stream_retry then
-      return chat_protocol.toast {
-        id     = body.id,
-        text   = body.message or "retrying provider request",
-        level  = "warn",
-        ttl_ms = (body.delay_ms or 2000) + 1500,
-      }
     elseif k == kinds.auth_status then
       body.kind = chat_protocol.auth_status.kind
       body.provider = name
@@ -124,16 +103,8 @@ function M.translator(name)
         }
       end
       return nil
-    elseif k == kinds.ready or k == kinds.goodbye then
-      -- Control-plane envelopes; static-token injection runs through
-      -- maybe_inject_static_token, not the bus.
-      return nil
     end
-
-    -- chat.complete.result / chat.error / chat.create / chat.append and
-    -- other prefixed envelopes pass through unchanged: their kind stays
-    -- prefixed so callers can pattern-match without losing shape.
-    return body
+    return nil
   end
 
   -- bus -> binary. Returns body|nil; nil drops the delivery.
@@ -150,22 +121,9 @@ function M.translator(name)
     for k, v in pairs(env.body) do body[k] = v end
 
     local k = body.kind
-    if type(k) ~= "string" then return body end
-
-    -- Direct completion requests are private compositor-to-process traffic.
-    -- Never accept their native wire kinds from the public bus; the compositor
-    -- calls complete/cancel_completion and delivers the resulting body itself.
-    if k == kinds.completion_request or k == kinds.completion_cancel then return nil end
-
-    if k == kinds.chat_create and type(body.chat_id) == "string" then
-      return body
-    end
-
-    -- The compositor supplies model input; UI submissions are not provider requests.
-    if k == chat_protocol.submitted.kind or k == chat_protocol.interrupt_all.kind then
-      return nil
-    elseif k == chat_protocol.cancel_requested.kind then
-      body.kind = kinds.interrupt
+    -- The compositor delivers requests and cancellations privately via
+    -- complete and cancel_completion, never by forwarding bus traffic.
+    if k == "tool.register" or (kinds.usage_requested and k == kinds.usage_requested) then
       return body
     elseif k == chat_protocol.auth_set.kind then
       if body.provider ~= name then return nil end
@@ -181,8 +139,6 @@ function M.translator(name)
       return { kind = kinds.models_list_requested }
     elseif k == session_protocol.model_selected.kind then
       if body.provider ~= name then return nil end
-      -- Return the bare provider+model body; the caller threads any
-      -- active chat_id in before handing to deliver.
       return {
         kind  = kinds.model_set,
         model = body.model,
@@ -193,14 +149,8 @@ function M.translator(name)
         kind   = kinds.reasoning_set,
         effort = body.effort or body.reasoning_effort,
       }
-    elseif k == chat_protocol.compaction_requested.kind then
-      -- Universal compaction is routed from conversation-manager
-      -- projection deltas by the compositor.
-      return nil
     end
-
-    -- The provider process remains the final authority on accepted wire kinds.
-    return body
+    return nil
   end
 
   local function publish(from, body)
@@ -233,21 +183,6 @@ function M.translator(name)
     local ok, err = deliver({ kind = kinds.auth_set, token = token })
     injected_static = ok == true
     return ok, err
-  end
-
-  -- Provider-owned cancel helper. Cancellation is keyed by the
-  -- completion's chat_id — the caller-supplied request id: the binary
-  -- runs at most one in-flight completion per chat, so the chat_id IS
-  -- the request handle (no parallel id is invented). Owns the
-  -- `<prefix>.chat.cancel` envelope shape once so factories call
-  -- `cancel(request_id)` instead of hand-rolling the body. It is the
-  -- honor side of the runtime's cancel protocol: fire-and-forget,
-  -- idempotent on the binary side (an unknown or already-finished
-  -- request id is a logged no-op there).
-  local function cancel(request_id)
-    assert(type(request_id) == "string" and #request_id > 0,
-      "openai-provider.cancel: request_id (chat_id) required")
-    return { kind = kinds.chat_cancel, chat_id = request_id }
   end
 
   local function context_message(message)
@@ -335,7 +270,6 @@ function M.translator(name)
     deliver                    = deliver,
     complete                   = complete,
     cancel_completion          = cancel_completion,
-    cancel                     = cancel,
     compaction_capability      = function()
       return { kind = "unsupported", reason = "context compaction is not supported by " .. name }
     end,
