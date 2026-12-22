@@ -322,6 +322,7 @@ function M.receiver(publish, actor)
     if turn.awaiting_checkpoint or next(turn.pending) then return end
     if turn.phase == "closing" then
       node.turn = nil
+      index.turn_ended(node.id)
       if turn.fire then actor.finished(node, turn.fire, turn.result, turn) end
     elseif turn.phase == "answer" then
       turn.phase = "closing"

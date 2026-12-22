@@ -1,29 +1,37 @@
 -- A tool handle names its results by the id of their tool.result. Each model
 -- actor keeps the replies of its runs until a handle that names them arrives,
--- even when the graph sends the handle through an inbox first.
+-- even when the graph sends the handle through an inbox first. A model's
+-- finished turn waits for none, such as the late reply of an interrupted call.
 local M = {}
 
 function M.new()
-  local runs, waiting = {}, {}
+  local calls = {} -- by id, from the invocation on
   local index = {}
+
+  local function drop(field, value)
+    for id, call in pairs(calls) do
+      if call[field] == value then calls[id] = nil end
+    end
+  end
+
+  function index.turn_ended(conversation)
+    drop("conversation", conversation)
+  end
 
   function index.observe(body, models)
     local invocation = body.invocation
     if body.kind == "tool.result" then
-      local replies = runs[waiting[body.id]]
-      waiting[body.id] = nil
-      if replies then replies[body.id] = body end
+      local call = calls[body.id]
+      if call then call.reply = body end
     elseif invocation and body.id == invocation.capability_id and models[invocation.run_id] then
-      waiting[body.id] = invocation.run_id
-      runs[invocation.run_id] = runs[invocation.run_id] or {}
+      calls[body.id] = { run_id = invocation.run_id, conversation = invocation.conversation_id }
     elseif body.kind == "mag.run_complete" or body.kind == "mag.run_failed" then
-      runs[body.run_id] = nil
+      drop("run_id", body.run_id)
     end
   end
 
-  function index.take(run_id, handle, conversation)
+  function index.take(handle, conversation)
     if type(handle) ~= "table" or type(handle.results) ~= "table" then return nil, "expected a tool handle" end
-    local replies = runs[run_id] or {}
     local results, problem = nefor.json.mark_array({}), nil
     for i, ref in ipairs(handle.results) do
       local kind, value = ref.settlement.constructor, ref.settlement.value
@@ -33,8 +41,8 @@ function M.new()
       elseif kind == "Interrupted" or kind == "Unanswered" then
         result.error = value
       else
-        local reply = replies[value]
-        replies[value] = nil
+        local reply = (calls[value] or {}).reply
+        calls[value] = nil
         if not reply or (kind == "Failed") ~= (reply.error ~= nil) then
           problem = problem or "missing or mismatched tool result at index " .. i
         else

@@ -68,7 +68,7 @@ local function following(messages, nudges)
 end
 
 return function(node, handle, nudges)
-  local results, lookup_error = node.results.take(node.run_id, handle, node.id)
+  local results, lookup_error = node.results.take(handle, node.id)
   if not results then return nil, lookup_error end
   local calls = node.turn and node.turn.calls
   if not calls then return nil, "no outstanding tool batch" end

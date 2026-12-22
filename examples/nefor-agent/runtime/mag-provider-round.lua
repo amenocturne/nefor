@@ -72,7 +72,7 @@ function M.new(publish, deps)
       messages = { { role = "user", content = value } }
     elseif kind == "Feedback" then
       if not turn or turn.phase ~= "feedback" then
-        node.results.take(node.run_id, value, node.id)
+        node.results.take(value, node.id)
         unused(node, value, "feedback_without_waiting_turn")
         return reject("no outstanding tool batch")
       end

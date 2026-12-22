@@ -159,7 +159,7 @@ function M.new(publish, deps)
     local unused = require("runtime.mag-result-index").unused
     local turn = node.turn
     if not turn or turn.phase ~= "feedback" then
-      node.results.take(node.run_id, handle, node.id)
+      node.results.take(handle, node.id)
       unused(node, handle, "feedback_without_waiting_turn")
       return done(fire, "Finished", model.failure("no outstanding tool batch"))
     end
