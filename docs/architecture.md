@@ -54,11 +54,12 @@ Classification is not replayed or journaled.
 ## Lua bus payload decoding
 
 Bus consumers use `core.json_decode.owned(payload)` when they need an owned JSON
-value. The helper retains only the most recently decoded payload and copies its
-JSON-shaped tables for each caller, preserving array identity and nulls. Large
-immutable strings are shared instead of repeatedly parsed and allocated by
-adjacent consumers. A different payload replaces the cache; this is not a
-session-history cache. Consumers may mutate their returned tables without
+value. Like `nefor.json.decode`, it returns `nil` and an error for invalid JSON;
+JSON `null` is a value of its own. The helper retains only the most recently
+decoded payload and copies its JSON-shaped tables for each caller, preserving
+array identity and nulls. Large immutable strings are shared instead of
+repeatedly parsed and allocated by adjacent consumers. A different payload
+replaces the cache; this is not a session-history cache. Consumers may mutate their returned tables without
 changing another consumer's view. Raw bus entries, replay ordering, targeting,
 and persistence remain unchanged.
 
@@ -171,7 +172,7 @@ not. Nothing executes before the decision. Three owners take part:
   with that policy. A tool with no prepare step or nothing to add writes the
   one explicit value `tool.nothing`. A definition that leaves any of this out
   fails when the tool is defined (`libs.tool`), and a decision function that
-  returns no valid decision, or raises, ends the call with an error. Where a
+  returns no valid decision ends the call with an error. Where a
   configuration chooses what one of Nefor's tools means for a `Default`
   caller, it passes that choice where it builds the tool: `decide_write` to
   `basic_actor_spec`, `decide_create` and `decide_open` to
@@ -208,8 +209,8 @@ not. Nothing executes before the decision. Three owners take part:
   from it; `process.exec` writes its argument vector as the equivalent POSIX
   command with every element single-quoted (`nefor.shell`) and decides from
   the same function. A classifier that cannot be run, or that exits with any
-  other status, raises: the call ends with an error saying classification
-  failed, never with a policy answer. The validator's actor only forwards the
+  other status, gives no decision: the call ends with an error saying
+  classification failed, never with a policy answer. The validator's actor only forwards the
   gate's question to the chat surface.
 
 A workflow is the unit of approval. `mag-apply`'s `prepare` writes the file,
