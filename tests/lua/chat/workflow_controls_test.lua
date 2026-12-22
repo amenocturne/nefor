@@ -47,7 +47,7 @@ local double = queued_input.submit(state({
   escape_count = 1,
   last_esc_ms = 100,
 }), "queued", true)
-local stopped, stop_decisions, stop_meta = controls.escape(double, 650)
+local stopped, stop_decisions = controls.escape(double, 650)
 eq(stop_decisions[1].kind, "hard_stop_lead")
 eq(stop_decisions[2].kind, "schedule_escape_timeout")
 eq(stopped.escape_count, 2, "double Esc keeps the sequence armed for triple Esc")
@@ -58,7 +58,6 @@ eq(stopped.entries[2].text, "tail")
 eq(stopped.in_flight, 2, "tail ownership remains stable when a later queue is removed")
 eq(stopped.queued_entry_id, nil)
 eq(stopped.pending_user_echo_id, nil, "restoration clears durable echo ownership")
-eq(stop_meta.restored_queue, true)
 
 local after_stale, after_stale_decisions = controls.escape_timeout(stopped, 7)
 eq(after_stale, stopped, "the first press's timeout cannot clear the triple-Esc window")

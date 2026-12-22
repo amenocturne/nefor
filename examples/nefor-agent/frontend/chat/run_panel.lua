@@ -33,9 +33,6 @@ local GLYPHS = {
   working = "●",
   idle    = "·",
 }
--- Exported for the agent-view popup header (popups.lua) so the status
--- glyph vocabulary stays single-sourced.
-M.GLYPHS = GLYPHS
 
 local NODE_STYLE = {
   pending = STYLE.panel_pending,
@@ -141,13 +138,9 @@ end
 
 -- The sidebar and model-facing receipts deliberately share the same logical
 -- hierarchy, state reduction, and active-time semantics.
-M.group_of = run_projection.group_of
-M.path_key = run_projection.path_key
-M.member_label = run_projection.member_label
 local advance_group_activity = run_projection.advance_group_activity
 local build_nodes = run_projection.build_nodes
 local group_elapsed_ms = run_projection.group_elapsed_ms
-M.build_nodes = build_nodes
 
 local function text(content, style, wrap)
   return tui.text { content = content, style = style, wrap = wrap or "none" }

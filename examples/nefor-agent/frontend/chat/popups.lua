@@ -110,21 +110,6 @@ function M.terminate_workflow(state)
   })
 end
 
--- Filter the model picker's list against the typed query. Substring
--- match (case-insensitive) against "<provider> <model>". Stable sort
--- order preserved by walking the source list in order.
-function M.model_picker_filter(models, query)
-  if models == nil then return {} end
-  local q = (query or ""):lower()
-  if q == "" then return models end
-  local out = {}
-  for _, e in ipairs(models) do
-    local s = ((e.provider or "") .. " " .. (e.model or "")):lower()
-    if s:find(q, 1, true) ~= nil then out[#out + 1] = e end
-  end
-  return out
-end
-
 -- Build the model picker's selectable row model together with each row's
 -- painted range inside the popup scrollable. Padding contributes the first
 -- row, followed by the fixed search and divider rows; provider headers,
@@ -501,26 +486,6 @@ local function assignment_widget(state, run_id, group)
   } }
 end
 
-local function node_inspector(state, p, now_ms, visit)
-  if visit then return preview_view.node(state, p.run_id, p.actor_id, nil, visit) end
-  local run = inspected_run(state, p)
-  local node = preview_state.node(state, p.run_id, p.actor_id)
-  local status = node and node.status or "unavailable"
-  local factory = node and node.factory or "?"
-  local elapsed
-  local status_line = (run_panel.GLYPHS[status] or "·") .. " " .. status
-  if elapsed then status_line = status_line .. " · " .. run_panel.fmt_elapsed_ms(elapsed) end
-  local header = tui.column { gap = 0, children = {
-    tui.text { content = "run " .. run_ident_of(run, p.run_id) .. " · " .. factory, style = STYLE.footer, wrap = "none" },
-    tui.text { content = status_line, style = STYLE.status, wrap = "none" },
-    activity_widget(node and node.last_activity_ms, node and node.last_activity_kind,
-      status == "working", now_ms),
-    tui.text { content = string.rep("─", 48), style = STYLE.footer, wrap = "none" },
-  } }
-  return popup_shell("── node · " .. tostring(p.actor_id or "?") .. " ──",
-    header, preview_view.node(state, p.run_id, p.actor_id), p.unseen)
-end
-
 local function aggregate_inspector(state, p, now_ms, visit)
   local run = inspected_run(state, p)
   local predicate, label
@@ -540,7 +505,7 @@ local function aggregate_inspector(state, p, now_ms, visit)
   local is_agent = agent_group
     and preview_state.agent_assignment(state, p.run_id, agent_group) or false
   if single_node and not is_agent then
-    if visit then return preview_view.node(state, p.run_id, group_members[1], nil, visit) end
+    if visit then return preview_view.node(state, p.run_id, group_members[1], visit) end
   elseif visit then
     for _, item in ipairs(items) do preview_view.activity(item, state, nil, false, nil, visit) end
     return nil
@@ -602,7 +567,7 @@ local function inspect(state, visit)
     table.sort(agent_groups)
     if #semantic > 0 or #agent_groups > 0 then
       if visit then
-        for _, actor_id in ipairs(semantic) do preview_view.node(state, p.run_id, actor_id, nil, visit) end
+        for _, actor_id in ipairs(semantic) do preview_view.node(state, p.run_id, actor_id, visit) end
         return nil
       end
       local children = {}
@@ -634,7 +599,7 @@ local function inspect(state, visit)
     for actor_id in pairs(run_nodes) do ids[#ids + 1] = actor_id end
     table.sort(ids)
     if visit then
-      for _, actor_id in ipairs(ids) do preview_view.node(state, p.run_id, actor_id, nil, visit) end
+      for _, actor_id in ipairs(ids) do preview_view.node(state, p.run_id, actor_id, visit) end
       return nil
     end
     local children = {}
@@ -655,7 +620,6 @@ local function inspect(state, visit)
     return popup_shell("── run · " .. run_ident_of(run, p.run_id)
       .. " ──", header, tui.column { gap = 1, children = children }, p.unseen)
   end
-  if p.actor_id then return node_inspector(state, p, now_ms, visit) end
   return aggregate_inspector(state, p, now_ms, visit)
 end
 

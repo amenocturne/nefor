@@ -124,21 +124,9 @@ function M.set_text(entry, text)
   return new
 end
 
-function M.set_streaming(entry, streaming)
-  local new = copy(entry)
-  new.streaming = streaming
-  return new
-end
-
 function M.set_model(entry, model)
   local new = copy(entry)
   new.model = model
-  return new
-end
-
-function M.set_duration(entry, ms)
-  local new = copy(entry)
-  new.duration_ms = ms
   return new
 end
 
@@ -184,12 +172,6 @@ function M.set_tool_call(entry, name, input, input_table, display, raw_input, tu
   new.display = display
   new.raw_input = raw_input
   if turn_id ~= nil then new.turn_id = turn_id end
-  return new
-end
-
-function M.set_status(entry, status)
-  local new = copy(entry)
-  new.status = status
   return new
 end
 

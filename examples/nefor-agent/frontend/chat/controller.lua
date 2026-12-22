@@ -1023,8 +1023,6 @@ local function handle_auth_status(msg, state)
   if msg.supports_login ~= nil then
     supports[provider] = msg.supports_login and true or false
   end
-  local usage = {}
-  for k, v in pairs(state.usage or {}) do usage[k] = v end
   local new_popup = state.popup
   if state.popup and state.popup.variant == "model_picker"
      and state.popup.providers then
@@ -1052,7 +1050,6 @@ local function handle_auth_status(msg, state)
   local next_state = shallow_merge(state, {
     auth = auth,
     supports_login = supports,
-    usage = usage,
     popup = new_popup,
   })
   return select(1, model_selection.provider_unavailable(next_state, provider, status)), {}
@@ -1912,8 +1909,7 @@ local function route_keys_and_popups(msg, state)
   local kind = msg.kind or ""
 
   if state.popup and state.popup.variant == "terminate_workflow" then
-    if kind == "key.escape" or kind == "key.n" or kind == "key.N"
-        or kind == "key.q" or kind == "key.Q" then
+    if kind == "key.n" or kind == "key.N" or kind == "key.q" or kind == "key.Q" then
       return shallow_merge(state, { popup = NIL_SENTINEL }), {}
     end
     if kind == "key.enter" or kind == "key.y" or kind == "key.Y" then
@@ -1924,25 +1920,16 @@ local function route_keys_and_popups(msg, state)
     return state, {}
   end
 
-  -- Info / warning / error popups are dismiss-only and accept Esc,
-  -- Enter, or Q.
+  -- Info / warning / error popups are dismiss-only: Enter or Q here, Esc in
+  -- handle_escape.
   if state.popup
      and (state.popup.variant == "info"
        or state.popup.variant == "warning"
        or state.popup.variant == "error")
-     and (kind == "key.escape" or kind == "key.enter"
-       or kind == "key.q" or kind == "key.Q") then
+     and (kind == "key.enter" or kind == "key.q" or kind == "key.Q") then
     return shallow_merge(state, { popup = NIL_SENTINEL }), {}
   end
 
-  -- Node inspector interaction is limited to dismiss, scroll, and the shared
-  -- detail toggle. Keeping Ctrl+O aligned with lead chat makes
-  -- full reasoning/tool payloads deliberately accessible without making
-  -- debug-shaped output the default.
-  if state.popup and state.popup.variant == "node_inspector"
-      and kind == "key.ctrl_o" then
-    return handle_toggle_expand(msg, state)
-  end
   if state.popup and state.popup.variant == "node_inspector"
      and (kind == "key.q" or kind == "key.Q") then
     return shallow_merge(state, { popup = NIL_SENTINEL }), {}

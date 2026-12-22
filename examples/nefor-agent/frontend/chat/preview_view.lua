@@ -97,14 +97,12 @@ end
 local function reasoning_value(value, ctx)
   local text = tostring(value or "")
   local expanded = ctx.state.expanded_details == true
-  local working = ctx.node.status == "working" or ctx.node.status == "running"
+  local working = ctx.node.status == "working"
   local live = working and ctx.is_last
   if not expanded and not live then return "▸ reasoning" end
   return (live and "▼ thinking…" or "▼ reasoning") .. "\n  "
     .. text:gsub("\n", "\n  ")
 end
-
-M.format_value = encode
 
 local function semantic_name(semantic_type, semantic_type_id)
   if type(semantic_type) == "table" then
@@ -179,14 +177,6 @@ local RENDER_PROFILES = {
   ["shell-script"] = { terminal = true },
 }
 
-local function render_profile(node)
-  local profile = {}
-  for key, value in pairs(RENDER_PROFILES[preview_state.factory_kind(node)] or {}) do
-    profile[key] = value
-  end
-  return profile
-end
-
 local function result_widget(state, ref, name)
   local results = state.popup and state.popup.tool_results
   local key = preview_state.result_key(ref)
@@ -219,15 +209,13 @@ local function arrival_renderer(state, run_id, visit)
   end
 end
 
-function M.node(state, run_id, actor_id, options, visit)
-
+function M.node(state, run_id, actor_id, visit)
   local node = preview_state.node(state, run_id, actor_id)
   if not node then
     if not visit then return tui.text { content = "Node is no longer available.", style = STYLE.status_dim } end
     return nil
   end
-  local profile = render_profile(node)
-  for key, value in pairs(options or {}) do profile[key] = value end
+  local profile = RENDER_PROFILES[preview_state.factory_kind(node)] or {}
   local children = {}
   if not visit then
     children[1] = tui.text { content = tostring(node.factory or "actor") .. " · " .. tostring(node.status or "pending"),

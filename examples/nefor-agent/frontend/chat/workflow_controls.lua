@@ -30,18 +30,18 @@ local function arm_escape(state, now_ms, count)
 end
 
 function M.hard_stop_lead(state, turn_id)
-  local next_state, restored_queue = queued_input.restore(state)
+  local next_state = queued_input.restore(state)
   next_state = clear_escape(next_state)
-  return next_state, { { kind = "hard_stop_lead", turn_id = turn_id } }, { restored_queue = restored_queue }
+  return next_state, { { kind = "hard_stop_lead", turn_id = turn_id } }
 end
 
 function M.terminate_all(state)
-  local next_state, restored_queue = queued_input.restore(state)
+  local next_state = queued_input.restore(state)
   next_state = clear_escape(next_state)
   return next_state, {
     { kind = "hard_stop_lead" },
     { kind = "terminate_all_workflows" },
-  }, { restored_queue = restored_queue }
+  }
 end
 
 function M.escape(state, now_ms)
@@ -49,15 +49,15 @@ function M.escape(state, now_ms)
       and now_ms - state.last_esc_ms <= M.ESCAPE_DELAY_MS then
     if state.escape_count == 2 then return M.terminate_all(state) end
     if state.escape_count == 1 then
-      local next_state, decisions, metadata = M.hard_stop_lead(state)
+      local next_state, decisions = M.hard_stop_lead(state)
       local armed, timeout_decisions = arm_escape(next_state, now_ms, 2)
       decisions[#decisions + 1] = timeout_decisions[1]
-      return armed, decisions, metadata
+      return armed, decisions
     end
   end
 
   local next_state, decisions = arm_escape(state, now_ms, 1)
-  return next_state, decisions, { restored_queue = false }
+  return next_state, decisions
 end
 
 function M.arm_rewind(state, now_ms)
@@ -66,14 +66,14 @@ end
 
 function M.escape_timeout(state, token)
   if token ~= state.escape_token then
-    return state, {}, { restored_queue = false }
+    return state, {}
   end
 
   local next_state = clear_escape(state)
   if state.escape_count == 1 and state.queued_entry_id ~= nil then
-    return next_state, { { kind = "steer_queued" } }, { restored_queue = false }
+    return next_state, { { kind = "steer_queued" } }
   end
-  return next_state, {}, { restored_queue = false }
+  return next_state, {}
 end
 
 local function active(run)
@@ -81,23 +81,23 @@ local function active(run)
 end
 
 function M.confirm_termination(state, request)
-  if type(request) ~= "table" then return copy_table(state), {}, { restored_queue = false } end
+  if type(request) ~= "table" then return copy_table(state), {} end
 
   if request.scope == "one" then
     local run = state.runs[request.run_id]
-    if not active(run) then return copy_table(state), {}, { restored_queue = false } end
+    if not active(run) then return copy_table(state), {} end
     if run.principal == "lead" then
       if request.turn_id == nil or request.turn_id ~= state.active_turn_id then
-        return copy_table(state), {}, { restored_queue = false }
+        return copy_table(state), {}
       end
       return M.hard_stop_lead(state, request.turn_id)
     end
     return copy_table(state), {
       { kind = "terminate_workflow", run_id = request.run_id },
-    }, { restored_queue = false }
+    }
   end
 
-  if request.scope ~= "all" then return copy_table(state), {}, { restored_queue = false } end
+  if request.scope ~= "all" then return copy_table(state), {} end
 
   return M.terminate_all(state)
 end
