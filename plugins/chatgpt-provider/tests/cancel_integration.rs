@@ -166,16 +166,18 @@ async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
     let (request_tx, mut request_rx) = mpsc::channel::<String>(2);
 
     let server = tokio::spawn(async move {
-        // conn1: send only the response headers, then hold the byte
-        // stream open until the client aborts the connection (cancel
-        // drops the reqwest stream → EOF here).
         let (mut s1, _) = listener.accept().await.expect("accept 1");
         let request = read_request_json(&mut s1).await;
         let headers =
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
         s1.write_all(headers.as_bytes()).await.expect("headers");
         request_tx.send(request.to_string()).await.unwrap();
-        assert_eq!(s1.read(&mut [0]).await.expect("read c1"), 0, "expected EOF");
+        // Cancelling before the client consumes the headers can reset the socket.
+        match s1.read(&mut [0]).await {
+            Ok(0) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            other => panic!("expected the cancelled connection to close, got {other:?}"),
+        }
 
         // conn2: full streaming response with a delta + completion.
         let (mut s2, _) = listener.accept().await.expect("accept 2");
@@ -267,7 +269,10 @@ async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
     let assert_not_cancelled_terminal = |msg: &Line| {
         if msg["kind"] == kind("completion.event") && msg["request_id"] == "shared-id" {
             assert!(
-                !matches!(msg["event"].as_str(), Some("completed" | "error")),
+                !matches!(
+                    msg["event"].as_str(),
+                    Some("completed" | "error" | "failed")
+                ),
                 "unexpected terminal for shared-id: {msg:?}"
             );
         }
