@@ -3,8 +3,9 @@
 -- There are two kinds of account. A plan's limits belong to the provider: its
 -- process is asked for a reading, and also reports one when it learns of a
 -- change. A session's cost is counted here: the process reports what each
--- response cost, and each charge is published once, so a resumed session
--- counts the saved ones again and arrives at the same total.
+-- response cost, and each charge is published once, as is the moment the total
+-- can't be told any more. A resumed session reads both again and arrives at
+-- the same answer.
 --
 -- The config describes them in `usage`:
 --
@@ -112,6 +113,13 @@ function M.new(provider, usage, publish, deliver)
     readings[ledger.rule.usage_id] = { kind = "unknown", reason = reason }
   end
 
+  local function publish_unknown(ledger, request_id)
+    local rule = ledger.rule
+    publish_readings { rule.usage_id }
+    publish { kind = rule.event_kind, usage_id = rule.usage_id, request_id = request_id,
+      unknown = readings[rule.usage_id].reason }
+  end
+
   -- The one place a charge is counted, whether the process has just reported
   -- it or it was saved in an earlier run. A response is charged once, however
   -- often its usage is reported. Returns whether the charge is new.
@@ -166,13 +174,14 @@ function M.new(provider, usage, publish, deliver)
     for _, ledger in ipairs(ledgers) do
       local rule = ledger.rule
       if not ledger.unknown then
-        local before = readings[rule.usage_id]
         local amount, missing = price(rule, body)
         if missing then give_up(ledger, missing) end
         local new = amount and count(ledger, body.completion_id, amount)
-        if readings[rule.usage_id] ~= before then publish_readings { rule.usage_id } end
-        if new then
+        if ledger.unknown then
+          publish_unknown(ledger, body.request_id)
+        elseif new then
           request.charged[rule.usage_id] = true
+          publish_readings { rule.usage_id }
           publish { kind = rule.event_kind, usage_id = rule.usage_id, contribution_id = body.completion_id,
             request_id = body.request_id, cancelled = request.cancelled, amount = amount, currency = rule.currency }
         end
@@ -181,20 +190,21 @@ function M.new(provider, usage, publish, deliver)
   end
 
   -- A finished request that reported no cost leaves the total short.
-  function accounts.require_charge(request)
+  function accounts.require_charge(request, request_id)
     for _, ledger in ipairs(ledgers) do
       if not ledger.unknown and not request.charged[ledger.rule.usage_id] then
         give_up(ledger, "authoritative_usage_missing")
-        publish_readings { ledger.rule.usage_id }
+        publish_unknown(ledger, request_id)
       end
     end
   end
 
-  -- A charge saved in an earlier run. Nobody can have asked yet, so the total
-  -- isn't published for each one.
+  -- A charge saved in an earlier run, or the row saying that the total was
+  -- lost. Nobody can have asked yet, so the reading isn't published for each.
   function accounts.restore(body)
     local ledger = ledger_by_kind[body.kind]
     if not ledger or ledger.unknown then return end
+    if body.unknown then return give_up(ledger, body.unknown) end
     local amount = decimal(body.amount)
     if amount and body.currency == ledger.rule.currency then
       count(ledger, body.contribution_id, amount)

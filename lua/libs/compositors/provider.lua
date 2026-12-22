@@ -151,7 +151,7 @@ local function model_requests(provider)
     if request.cancelled then return end
 
     measure_context(request, body)
-    if body.event == "completed" then provider.accounts.require_charge(request) end
+    if body.event == "completed" then provider.accounts.require_charge(request, body.request_id) end
     report(body)
     if body.failure_message then
       nefor.log.warn("provider: failed attempt", { provider = name, request_id = body.request_id,

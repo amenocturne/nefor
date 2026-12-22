@@ -612,6 +612,7 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
 
         -- A late charge after cancellation still counts, but cannot account for B.
         local concurrent = provider.spawn_spec("meter", { "/bin/true" }, options())
+        _test.sent()
         _test.delivered()
         for _, id in ipairs({ "A", "B" }) do
           invoke(concurrent, id)
@@ -627,6 +628,21 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
         local total = concurrent._internals.accounts.reading("meter/a")
         assert(total.kind == "unknown" and total.reason == "authoritative_usage_missing",
           "B completed without usage; got " .. total.kind .. " " .. tostring(total.amount or total.reason))
+
+        -- The session file says so too, so a reopened session doesn't show the 0.25.
+        local lost = {}
+        charge(concurrent, "later", "charge-later", { cost_a = 1, cost_b = 1, byok_b = false })
+        local reopened = provider.spawn_spec("meter", { "/bin/true" }, options())
+        for _, row in ipairs(_test.sent()) do
+          if row.body.unknown then lost[row.body.usage_id] = row.body.request_id end
+          reopened.fold_before_egress { origin = "step", historical = true,
+            payload = nefor.json.encode { type = "event", from = row.from, body = row.body } }
+        end
+        for _, id in ipairs({ "meter/a", "meter/b" }) do
+          assert(lost[id] == "B")
+          local live, again = concurrent._internals.accounts.reading(id), reopened._internals.accounts.reading(id)
+          assert(live.kind == again.kind and live.reason == again.reason and live.amount == again.amount, id)
+        end
 
         -- Config errors are rejected while constructing the compositor.
         local invalid = options()
