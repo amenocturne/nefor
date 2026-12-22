@@ -4033,24 +4033,13 @@ fn verify_deferred_worker(overtake: bool) {
     });
     let config = dir.join("fixture-config");
     let provider = include_str!("agentic_cli_mock_e2e/deferred_worker_provider.lua");
-    if overtake {
-        std::fs::write(
-            config.join("test-fixture.lua"),
-            include_str!("agentic_cli_mock_e2e/deferred_worker_overtake.lua"),
-        )
-        .unwrap();
-        assert_eq!(provider.matches("sleep 4").count(), 1);
-        assert_eq!(provider.matches(", {delay_ms = 2500}").count(), 1);
-        std::fs::write(
-            config.join("mock-provider/acceptance.lua"),
-            provider
-                .replace("sleep 4", "true")
-                .replace(", {delay_ms = 2500}", ""),
-        )
-        .unwrap();
-    } else {
-        std::fs::write(config.join("mock-provider/acceptance.lua"), provider).unwrap();
-    }
+    let hook = include_str!("agentic_cli_mock_e2e/deferred_worker_overtake.lua");
+    std::fs::write(
+        config.join("test-fixture.lua"),
+        format!("return (function(...)\n{hook}\nend)({overtake})"),
+    )
+    .unwrap();
+    std::fs::write(config.join("mock-provider/acceptance.lua"), provider).unwrap();
     let output = run(
         &dir,
         &[
@@ -4063,7 +4052,6 @@ fn verify_deferred_worker(overtake: bool) {
         ],
     );
     let result: serde_json::Value = successful_turn(&output);
-    assert_eq!(result["status"], "success");
     let session = result["session_id"].as_str().unwrap();
     let persisted = std::fs::read_to_string(
         dir.join("data/nefor/sessions")
@@ -4118,7 +4106,7 @@ fn verify_deferred_worker(overtake: bool) {
     let nudge = nudges[0];
     assert_eq!(nudge["run_id"], owner["run_id"]);
     assert_eq!(nudge["role"], "user");
-    if overtake {
+    {
         let cap = relay["id"].as_str().unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.join("overtake-trace")).unwrap(),
@@ -4138,7 +4126,7 @@ fn verify_deferred_worker(overtake: bool) {
             .iter()
             .position(|row| row["kind"] == "mag.run_result" && row["run_id"] == *job)
             .unwrap();
-        let early_relay = bodies
+        let relay_position = bodies
             .iter()
             .position(|row| std::ptr::eq(row, relay))
             .unwrap();
@@ -4157,7 +4145,7 @@ fn verify_deferred_worker(overtake: bool) {
             receipts.is_empty(),
             "successful deferred input sends no reply"
         );
-        assert!(terminal < early_relay && early_relay < barrier);
+        assert!(terminal < relay_position && relay_position < barrier);
         let started: Vec<_> = bodies
             .iter()
             .enumerate()
@@ -4181,7 +4169,11 @@ fn verify_deferred_worker(overtake: bool) {
             .iter()
             .position(|row| std::ptr::eq(&row["event"], nudge))
             .unwrap();
-        assert!(barrier < started[0].0 && started[0].0 < consumed);
+        if overtake {
+            assert!(barrier < started[0].0 && started[0].0 < consumed);
+        } else {
+            assert!(started[0].0 < terminal && barrier < consumed);
+        }
     }
     assert!(bodies.iter().any(|row| {
         row["kind"] == "conversation.fact.recorded"

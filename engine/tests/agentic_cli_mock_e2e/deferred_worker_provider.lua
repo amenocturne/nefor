@@ -14,7 +14,7 @@ compile_graph(source("task", "Wait for the child") >>> worker)
 local raw = "child-start:" .. string.rep("⛰é🙂", 5000) .. ":child-end"
 local child = ([=[
 import nefor.{*>, ShellScriptParams, TextAnswer, Timeout, compile_graph, script, source}
-let wait = script("wait", ShellScriptParams {script: "sleep 4", cwd: ".", timeout: Timeout.Seconds(15)})
+let wait = script("wait", ShellScriptParams {script: "true", cwd: ".", timeout: Timeout.Seconds(15)})
 compile_graph(wait *> source("child-body", ("%s": TextAnswer)))
 ]=]):format(raw)
 local function respond(request)
@@ -25,8 +25,7 @@ local function respond(request)
       if message.name ~= "mag-apply" or not text:find("executing", 1, true) then
         return mock.error("Expected the child async acknowledgement: " .. text:sub(1, 350))
       end
-      -- Let the child terminal enter the worker inbox before publishing a candidate.
-      return mock.text("Unpublished candidate", {delay_ms = 2500})
+      return mock.text("Unpublished candidate")
     elseif text:find("[mag_run(", 1, true) then
       if not text:find("[output truncated: original ", 1, true)
           or not text:find("Full output: ", 1, true) or not text:find(":child-end", 1, true) then
