@@ -81,10 +81,6 @@ function M.new(lookup_conversation)
   local attempts, tokens, used_actions, accepted = {}, {}, {}, {}
   local fold = {}
 
-  function fold:reset()
-    attempts, tokens, used_actions, accepted = {}, {}, {}, {}
-  end
-
   -- Request/correlation IDs can restart with the process. The action token
   -- and append ID identify persisted occurrences, not the pending route IDs.
   function fold:observe(lane, body, from)

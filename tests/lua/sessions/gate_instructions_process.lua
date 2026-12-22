@@ -122,7 +122,10 @@ actor.spawn { name = 'instruction-witness', receive_msg = function(entry)
   elseif control == session_protocol.transition_failed.kind and body.request_id == wrong_request then
     assert_empty('wrong_failure')
   elseif (control == session_protocol.resume_ended.kind and replay.same_opening(opening, body))
-      or (phase == 'live' and control == session_protocol.session_start.kind) then
+      or (phase == 'live' and control == session_protocol.session_start.kind and not opened) then
+    -- The session is open, so another start or an end changes nothing.
+    emit('sessions', nil, session_protocol.session_start { session_id = 'another', producer_id = 'another' })
+    emit('sessions', nil, session_protocol.session_end { session_id = sessions.current_id(), producer_id = sessions.producer_id() })
     opened = true
     advance()
   elseif body.kind == 'chat.instruction.notice' then

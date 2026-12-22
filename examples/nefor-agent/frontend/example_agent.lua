@@ -101,7 +101,7 @@ function M.new(options)
   local function activate()
     phase = "active"
     if exec then exec.opened(current.session_id) end
-    if inspector then inspector.lifecycle(session.session_start.kind, current) end
+    if inspector then inspector.open(current) end
     for _, entry in ipairs(early) do show(entry) end
     early = {}
     if model.on_open and not exec then envelope.emit_as(SCREEN, nil, model.on_open) end

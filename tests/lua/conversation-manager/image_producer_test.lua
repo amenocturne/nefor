@@ -19,7 +19,7 @@ local function engine(prefix, resume_id, lead)
   local rows, emitted = {}, {}
   local service = require("libs.conversation-manager.service").new()
   local actor = runtime.build {
-    service = service, read_imported = resume_id ~= nil, resume_id = resume_id, now = function() return "t" end,
+    service = service, read_imported = resume_id ~= nil, now = function() return "t" end,
     emit = function(payload)
       emitted[#emitted + 1] = json.decode(payload).body
       rows[#rows + 1] = { origin = "step", payload = payload }

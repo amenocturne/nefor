@@ -17,7 +17,7 @@ local transport = factory.new {
   mint = function() serial = serial + 1; return "token" .. serial end,
 }
 -- The frontend's wrapper: requests go to the transport, replies come back
--- from it, session controls tell it which opening is live.
+-- from it, and the session's start opens it.
 local bridge = {
   from_plugin = function(envs)
     for _, e in ipairs(envs) do
@@ -33,7 +33,7 @@ local bridge = {
         local wire = transport.take_reply(e)
         if wire then nefor.engine.deliver("nefor-tui", wire) end
       elseif kind ~= protocol.inspector_request_pending.kind and e.from ~= "nefor-tui" then
-        if e.session_control then transport.lifecycle(e.session_control, e.body) end
+        if e.body.kind == sessions.session_start.kind then transport.open(e.body) end
         nefor.engine.deliver("nefor-tui", json.encode { type = e.type, from = e.from, ts = e.ts, body = e.body })
       end
     end
@@ -42,7 +42,7 @@ local bridge = {
 local ordinary = { session_id = "same-session", producer_id = "first-open" }
 local function control(msg, opening)
   bridge.to_plugin { { type = "event", from = "sessions", ts = "at", body = msg(opening),
-    original_broadcast_step = true, session_control = msg.kind } }
+    original_broadcast_step = true } }
 end
 local function env(payload)
   local e = json.decode(payload)
@@ -84,18 +84,6 @@ assert(#socket == 3 and socket[2].body.kind == protocol.projection_delta.kind
   and socket[3].body.kind == protocol.tool_result_reply.kind and socket[3].body.text == "private café tool text")
 assert(transport.pending_count() == 0)
 
-incoming, scope = request("old-opening", ordinary)
-pending = reply(incoming, scope, "old opening")
-local reopened = { session_id = "same-session", producer_id = "next-open" }
-control(sessions.session_end, ordinary)
-control(sessions.session_start, reopened)
-local sent, rows = #socket, #bus
-bridge.to_plugin { pending }
-transport.publish_reply(protocol.tool_result_reply { request_id = "old-opening", text = "stale" }, scope)
-assert(#socket == sent and #bus == rows and transport.pending_count() == 0)
-incoming, scope = request("fresh-opening", reopened)
-bridge.to_plugin { reply(incoming, scope, "current") }
-assert(socket[#socket].body.request_id == "fresh-opening" and transport.pending_count() == 0)
 for _, payload in ipairs(bus) do
   local body = json.decode(payload).body
   assert(body.kind == protocol.inspector_request_pending.kind or body.kind == protocol.inspector_reply_pending.kind)
@@ -104,7 +92,7 @@ nefor.engine = previous_engine
 
 nefor.engine = { now = function() return "at" end, send = queue, deliver = deliver,
   deliver_batch = function(peer, batch) for _, p in ipairs(batch) do deliver(peer, p) end return true end }
-incoming, scope = request("before-tui-loss", reopened)
+incoming, scope = request("before-tui-loss", ordinary)
 pending = reply(incoming, scope, "held reply")
 assert(transport.pending_count() == 1)
 transport.disconnect()

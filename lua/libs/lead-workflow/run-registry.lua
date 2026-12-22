@@ -317,23 +317,6 @@ function M:lose_authority(reason)
   return { runs = lost }
 end
 
-function M:end_session(session_id)
-  local run_ids = {}
-  for run_id, run in pairs(self.runs) do
-    if run.session_id == session_id then run_ids[#run_ids + 1] = run_id end
-  end
-  table.sort(run_ids)
-  local active = {}
-  for _, run_id in ipairs(run_ids) do
-    local run = self.runs[run_id]
-    if run.phase ~= "terminal" then
-      active[#active + 1] = run_id
-    end
-    self:expire(run)
-  end
-  return { active_run_ids = active }
-end
-
 function M:reset()
   self.runs = {}
   self.active_runs = {}

@@ -2056,50 +2056,6 @@ do
     "writer keeps the effort authored in the compiled artifact")
 end
 
-do
-  fresh()
-  local session_id, producer_id = sessions.current_id(), "fixture-producer"
-  local function control(kind, id, producer)
-    lw.receive_msg({ origin = "step", payload = json.encode({ type = "event", from = "sessions",
-      body = { kind = "sessions." .. kind, session_id = id, producer_id = producer } }) })
-  end
-  control("session_start", session_id, producer_id)
-  write_mag_file("firing-mag-write-end", "session-end.mag", READ_ONLY_MAG)
-  _test.calls_clear()
-  execute_mag("firing-mag-execute-end", "session-end.mag")
-  feed_loaded(read_only_modification())
-  local run_id = next(lw._internals.state.active_runs)
-  assert_true(type(run_id) == "string", "active_runs has an entry after fresh MAG apply")
-
-  lw._internals.set_graph_status_now(function() return 100 end)
-  invoke_tool("status-at-session-end", "mag-status", { run_id = run_id })
-  assert_true(next(lw._internals.state.graph_status_cooldowns) ~= nil,
-    "mag-status cooldown exists before session_end")
-  _test.calls_clear()
-
-  control("session_end", "unrelated", producer_id)
-  control("session_end", session_id, "unrelated")
-  assert_eq(#decode_calls(), 0, "unrelated ends do not publish teardown")
-  assert_true(lw._internals.state.active_runs[run_id] ~= nil, "unrelated ends preserve the run")
-  assert_true(next(lw._internals.state.graph_status_cooldowns) ~= nil, "unrelated ends preserve cooldowns")
-  control("session_end", session_id, producer_id)
-  local after_end = #decode_calls()
-  control("session_end", session_id, producer_id)
-  assert_eq(#decode_calls(), after_end, "matching end tears down once")
-  local calls = decode_calls()
-  local kill = find_call(calls, function(c)
-    return c.body.kind == "mag.kill_run" and c.body.run_id == run_id
-       and c.target == "mag"
-  end)
-  assert_true(kill ~= nil,
-    "session_end emits mag.kill_run for the active kernel run")
-
-  assert_eq(next(lw._internals.state.active_runs), nil,
-    "active_runs cleared after termination")
-  assert_eq(next(lw._internals.state.graph_status_cooldowns), nil,
-    "mag-status cooldown state is cleared at session_end")
-end
-
 -- TUI-requested workflow termination settles and renders every run without
 -- turning the user's stop decision into replacement lead work.
 do
@@ -2211,35 +2167,6 @@ do
     assert_true(pending ~= nil, "the load for " .. case[1] .. " is pending")
     assert_eq(pending.run_name, case[2], "fallback run name for " .. case[1])
   end
-end
-
--- Session teardown clears every pending file load. Compiler responses arriving
--- after the boundary cannot launch work into the ended or following session.
-do
-  fresh()
-  write_mag_file("file-session-write", "pending-session.mag", READ_ONLY_MAG)
-  _test.calls_clear()
-  execute_mag("file-session-execute", "pending-session.mag")
-  local load = latest_mag_load()
-  assert_true(load ~= nil and lw._internals.state.pending_mag_load[load.body.id] ~= nil,
-    "file execute compile is pending before session end")
-
-  lw._internals.terminate_active_graph()
-  assert_eq(next(lw._internals.state.pending_mag_load), nil,
-    "session end clears all pending file loads")
-  _test.calls_clear()
-  feed("mag", { kind = "mag.loaded", in_reply_to = load.body.id, hash = "sha256:session-late",
-    factory_contracts = factory_contracts(),
-    artifact = envelope_from_modification(read_only_modification()) })
-  feed("mag", { kind = "mag.error", in_reply_to = load.body.id,
-    message = "late session compiler failure" })
-  local calls = decode_calls()
-  assert_eq(find_call(calls, function(c) return c.body.kind == "mag.execute" end), nil,
-    "post-session loaded response cannot execute file work")
-  assert_eq(find_call(calls, function(c) return c.body.kind == "tool.result" end), nil,
-    "post-session loaded/error responses emit no source settlement")
-  assert_eq(next(lw._internals.state.active_runs), nil,
-    "post-session file responses register no active run")
 end
 
 -- Non-root run control is direct-dispatch authority, not graph ancestry. The
@@ -2608,14 +2535,6 @@ do
     return c.body.kind == "tool.result" and c.body.id == "termination-request"
   end)
   assert_eq(reply.body.output.status, "killed")
-
-  run_id = dispatch_background("background-session")
-  _test.calls_clear()
-  lw._internals.terminate_active_graph(sessions.current_id())
-  assert_eq(lw._internals.run_registry:get(run_id), nil)
-  _test.calls_clear()
-  feed("mag", { kind = "mag.run_result", run_id = run_id, status = "killed" })
-  assert_eq(#decode_calls(), 0, "late session terminal is ignored")
 end
 
 -- Who stopped a run decides whether the request that started it is interrupted.
@@ -4327,6 +4246,7 @@ do
   assert_eq(#fold.recent("other", 0), 0)
   assert_eq(recent(1)[1].run_id, "mag-run-first", "live terminals consume the same bound")
   assert_eq(#recent(2), 0)
+  event("sessions", "sessions.session_start", { session_id = "another", producer_id = "new" })
   event("sessions", "sessions.session_end", { session_id = "session", producer_id = "new" })
-  assert_eq(#recent(), 0, "session end clears historical visibility")
+  assert_eq(#recent(), 2, "the session is open; another start or an end changes nothing")
 end

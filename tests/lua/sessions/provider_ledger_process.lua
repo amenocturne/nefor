@@ -27,7 +27,7 @@ local provider = assert(require('libs.compositors.provider').spawn_spec(meter, {
     exec /bin/cat 3>&1 >/dev/null
   ]=],
 }, {
-  conversations = require('libs.provider-history').new { import_opening = phase == 'cold' and opening.resume_id or nil },
+  conversations = require('libs.provider-history').new(),
   selected_provider = function() return meter end,
   translator = function()
     return { kinds = { ready = 'ready' }, outbound = function(env) if env.body.kind == 'fixture.meter_ready' then return env.body end end,

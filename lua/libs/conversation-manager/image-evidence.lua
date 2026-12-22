@@ -40,17 +40,10 @@ end
 -- Returns the evidence lane of a row and, for a live row, its session control.
 function M.reader()
   local saved = M.saved_reader()
-  local live, active = lane(), nil
+  local live = lane()
   return function(entry, envelope)
-    if entry.historical then return saved and saved(entry, envelope) end
-    local body = envelope.body
-    local control = replay.bus_control(entry, envelope)
-    if control == session.session_start.kind then
-      saved, live, active = nil, lane(), body
-    elseif control == session.session_end.kind and replay.same_session(active, body) then
-      live, active = lane(), nil
-    end
-    return entry.target == nil and envelope.type == "event" and live or nil, control
+    if entry.historical then return saved(entry, envelope) end
+    return entry.target == nil and envelope.type == "event" and live or nil, replay.bus_control(entry, envelope)
   end
 end
 

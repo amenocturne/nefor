@@ -53,7 +53,7 @@ local provider = assert(compositor.spawn_spec(p.name, {
   translator = require('openai-provider').translator,
   selected_provider = function() return config.default_provider end,
   static_token = p.static_token,
-  conversations = require('libs.provider-history').new { import_opening = phase == 'cold' and opening.resume_id or nil },
+  conversations = require('libs.provider-history').new(),
   request_additions = p.request_additions,
   usage = p.usage,
 }))
@@ -80,7 +80,7 @@ end
 
 invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.spawn(sessions)
-actor.spawn(manager.build { read_imported = phase == 'cold', resume_id = opening.resume_id })
+actor.spawn(manager.build { read_imported = phase == 'cold' })
 actor.spawn(provider)
 actor.spawn { name = source, receive_msg = function(entry)
   local decoded = event.decode(entry)

@@ -411,7 +411,7 @@ for _, descriptor in ipairs(providers) do
     tool_gate = wire.sends_tools and TOOL_GATE or nil,
     static_token = p.static_token,
     selected_provider = selected_provider,
-    conversations = require("libs.provider-history").new { import_opening = import_opening and resume_id },
+    conversations = require("libs.provider-history").new(),
     project_skill_notice = project_skills,
     request_additions = p.request_additions,
     usage = p.usage,
@@ -474,7 +474,6 @@ include(require("runtime.mag-stock-turn")(mag.stock_node_actor, {
 -- conversation-manager: the conversation reader.
 local conversation_manager_actor = conversation_manager.build({
   read_imported = import_opening,
-  resume_id = resume_id,
   settlement_ingress = settlement_ingress,
   inspector_transport = inspector_transport,
 })

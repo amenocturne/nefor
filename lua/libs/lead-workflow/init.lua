@@ -14,16 +14,9 @@
 --   * `mag-status` — report active/recent graph run state.
 --
 --   * `mag-terminate` — cancel an active graph run by run_id.
---
--- ## Termination on session exit
---
--- Subscribes to `sessions.session_end`. If any lead-owned kernel runs are
--- active, emits one `mag.kill_run { run_id }` per run and archives each as
--- canceled.
 
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
-local session_protocol = require("nefor.session_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local utf8_prefix = require("nefor.utf8_prefix")
 local event = require("core.event")
@@ -37,7 +30,6 @@ local TerminalHistory = require("libs.lead-workflow.terminal-history")
 local creator_ceiling = require("libs.mag-workspace.creator-ceiling")
 local chat_emitter   = require("libs.chat-emitter")
 local envelope       = require("core.envelope")
-local replay = require("libs.sessions.replay")
 local result_text    = require("nefor.mag_result_text")
 local model_context  = require("libs.model-context")
 local tool_output_dump = require("libs.tool.output-dump")
@@ -1421,33 +1413,6 @@ local function new(opts, test_hooks)
     return #lost.runs
   end
 
-  local function terminate_active_graph(session_id)
-    invalidate_pending_mag_loads(nil)
-    for run_id in pairs(state.completion_grace_waiters) do
-      cancel_completion_grace(run_id)
-    end
-    for run_id, waiters in pairs(state.termination_waiters) do
-      take_termination_waiters(run_id)
-      for _, waiter in ipairs(waiters) do
-        emit_tool_result_err(waiter.firing_id,
-          "mag-terminate: session ended before canonical terminal confirmation")
-      end
-    end
-    state.graph_status_cooldowns = {}
-
-    session_id = session_id or current_session_id()
-    if type(session_id) ~= "string" or session_id == "" then return end
-    local ended = run_registry:end_session(session_id)
-    state.active_runs = run_registry.active_runs
-    state.completed_runs = run_registry.completed_runs
-    refresh_active_run_id()
-
-    for _, run_id in ipairs(ended.active_run_ids) do
-      emit_as(SOURCE_NAME, "mag", graph_protocol.kill_run { run_id = run_id })
-      nefor.log.info("lead-workflow: graph terminated on session-end", { run_id = run_id })
-    end
-  end
-
   -- tools.advertise on first <gate>.hello (best-effort; the actor still
   -- works without the gate being up — tests drive tool.invoke envelopes
   -- synthetically).
@@ -2202,7 +2167,6 @@ local function new(opts, test_hooks)
     end
   end
 
-  local active_session
   local function receive_msg(entry, before_attachment)
     if entry.historical and not TerminalHistory.folded[event.kind(entry)] then return end
     local decoded = json_decode.owned(entry.payload)
@@ -2213,18 +2177,6 @@ local function new(opts, test_hooks)
     local kind = body.kind
     -- Catch-up can supply readiness but must not reissue tool commands.
     if before_attachment and (kind == prepare_kind or kind == invoke_kind or kind == cancel_kind) then return end
-    local control = replay.bus_control(entry, decoded)
-    if control == session_protocol.session_start.kind then
-      active_session = body
-      return
-    elseif control == session_protocol.session_end.kind then
-      if replay.same_session(active_session, body) then
-        active_session = nil
-        terminate_active_graph(body.session_id)
-      end
-      return
-    end
-
     if kind == prepare_kind or kind == invoke_kind or kind == cancel_kind then
       if decoded.type ~= "event" or decoded.from ~= tool_gate or (entry.origin ~= "step" and entry.origin ~= tool_gate) then return end
     elseif kind == graph_protocol.loaded.kind or kind == graph_protocol.hello.kind
@@ -2434,7 +2386,6 @@ local function new(opts, test_hooks)
         -- through receive_msg; these helpers exist only when the test
         -- needs to skip the wire-decode boilerplate.
         handle_tool_invoke    = handle_tool_invoke,
-        terminate_active_graph = terminate_active_graph,
         register_active_run = register_active_run,
         summarize_run = summarize_run,
         graph_status = graph_status,

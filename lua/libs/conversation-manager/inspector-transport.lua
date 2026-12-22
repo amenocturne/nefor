@@ -2,7 +2,6 @@
 -- an outcome. The authenticated TUI bridge consumes the private reply exactly
 -- where its marker would otherwise have appeared in the egress stream.
 local protocol = require("nefor.conversation_protocol")
-local session = require("nefor.session_protocol")
 local replay = require("libs.sessions.replay")
 local M = {}
 
@@ -19,24 +18,14 @@ function M.new(opts)
     return opts.encode({ type = "event", from = from, ts = opts.now(), body = body })
   end
 
-  local function clear()
+  local function disconnect()
+    opening = nil
     pending, count, pending_bytes = {}, 0, 0
   end
 
-  local function disconnect()
-    opening = nil
-    clear()
-  end
-
-  local function lifecycle(kind, body)
-    if kind == session.session_start.kind then
-      opening = { session_id = body.session_id, producer_id = body.producer_id,
-        resume_id = body.resume_id, request_id = body.request_id }
-      clear()
-    elseif (kind == session.session_end.kind and replay.same_session(opening, body))
-        or (kind == session.transition_failed.kind and replay.retires_opening(opening, body)) then
-      disconnect()
-    end
+  local function open(body)
+    opening = { session_id = body.session_id, producer_id = body.producer_id,
+      resume_id = body.resume_id, request_id = body.request_id }
   end
 
   local function stage(phase, from, marker, value)
@@ -98,7 +87,7 @@ function M.new(opts)
   end
 
   return { publish_request = publish_request, take_request = take_request,
-    publish_reply = publish_reply, take_reply = take_reply, lifecycle = lifecycle, disconnect = disconnect,
+    publish_reply = publish_reply, take_reply = take_reply, open = open, disconnect = disconnect,
     pending_count = function() return count end }
 end
 

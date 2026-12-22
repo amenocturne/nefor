@@ -21,6 +21,7 @@ return function(phase, value)
     local lua_root
     for i, arg in ipairs(mock) do if arg == "--lua-root" then lua_root = mock[i + 1] end end
     local protocol = require("nefor.conversation_protocol")
+    local session_start = require("nefor.session_protocol").session_start.kind
     local event = require("core.event")
     local replay = require("libs.sessions.replay")
     local inspector = assert(_G.FIXTURE_INSPECTOR)
@@ -51,7 +52,7 @@ return function(phase, value)
           end
         elseif ev.kind ~= protocol.inspector_request_pending.kind then
           local control = replay.bus_control(entry, ev.decoded)
-          if control then inspector.lifecycle(control, ev.body) end
+          if control == session_start then inspector.open(ev.body) end
           peer.send { from = ev.decoded.from, body = ev.body }
         end
       end,

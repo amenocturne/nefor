@@ -26,7 +26,7 @@ local held_ack
 local service=require("libs.conversation-manager.service").new()
 local private = require("runtime.private-results").new()
 local settlements = private.settlement { item_limit = require("libs.model-context-policy").item_limit }
-local manager = {service=service, read_imported=resume_phase or nil, resume_id=resume_id, settlement_ingress=settlements}
+local manager = {service=service, read_imported=resume_phase or nil, settlement_ingress=settlements}
 if seeded_session then
 manager.emit = function(payload) seeded_session.observe(payload, nefor.engine.send) end
 elseif CASE ~= "tool-batch" and not authored_cancel and not admission_case and not compile_pressure and not CASE:match("^resume%-") then

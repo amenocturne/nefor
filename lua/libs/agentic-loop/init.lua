@@ -1643,29 +1643,6 @@ local function new(opts, test_hooks)
     fire_observers(state.tool_end_observers, body.id, output, err, turn_id)
   end
 
-  local function teardown_for_session_end()
-    media:reset()
-    if restoring_opening() then interrupt_opening_inputs() end
-    if state.lead_program.run_id then emit("mag", graph_protocol.kill_run { run_id = state.lead_program.run_id }) end
-    release_lead_program()
-    state.current_run_id = nil
-    state.current_turn   = nil
-    state.deferred_queue     = {}
-    state.pending_user_inputs = {}
-    state.pending_steer       = nil
-    state.delivered_runs = {}
-    state.delivery_paused = false
-    state.conversation:reset()
-    state.conversation_id = nil
-    state.pending_conversation_create = nil
-    state.pending_system_seed = nil
-    state.pending_compaction = nil
-    state.pending_context_request = nil
-    state.pending_model_selection = nil
-    emit_idle_state("session-ended")
-    nefor.log.info("agentic-loop: sessions.session_end → state cleared", {})
-  end
-
 
   -- Public API (consumed by cli/init.lua + chat surfaces).
   function M.submit(text, submit_opts)
@@ -1871,8 +1848,6 @@ local function new(opts, test_hooks)
     state.resume_id = opening.resume_id
   end
 
-  function M._teardown_for_session_end() return teardown_for_session_end() end
-
 
   -- Disposable read-only cache of conversation-manager's universal messages.
   function M.history() return conversation_history() end
@@ -1948,18 +1923,11 @@ local function new(opts, test_hooks)
       return
     end
 
-    if control == session_protocol.session_end.kind then
-      if not replay.same_session(active_session, body) then return end
-      active_session = nil
-      state.prepare_requested = false
-      state.ready_announced = false
-      teardown_for_session_end()
-      return
-    elseif control == session_protocol.session_start.kind then
+    if control == session_protocol.session_start.kind then
+      if active_session and not pending_opening then return end -- The session is open.
+      if startup_opening and not replay.same_opening(startup_opening, body) then return end
       active_session, startup_opening = body, nil
       pending_opening = body.resume_id and body
-      state.opening_failed = nil
-      state.context_error = nil
       state.resume_id = body.resume_id
       return
     elseif control == session_protocol.transition_failed.kind or control == session_protocol.resume_ended.kind then

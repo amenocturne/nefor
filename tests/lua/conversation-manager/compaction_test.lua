@@ -148,10 +148,14 @@ add("context_notice_appended",replacement)
 eq(context().policy_state.outstanding_notice.notice_id,"replacement")
 -- The live manager acknowledges each accepted command. Resume never restarts pending work.
 local runtime = require("libs.conversation-manager.runtime")
-local live_service = require("libs.conversation-manager.service").new()
+local live_service, actor
 local emitted = {}
-local actor = runtime.build({service=live_service,json=nefor.json,now=function() return "t" end,
-  emit=function(payload) emitted[#emitted+1]=nefor.json.decode(payload).body end})
+local function start_manager()
+  live_service = require("libs.conversation-manager.service").new()
+  actor = runtime.build({service=live_service,json=nefor.json,now=function() return "t" end,
+    emit=function(payload) emitted[#emitted+1]=nefor.json.decode(payload).body end})
+end
+start_manager()
 local function receive(body)
   actor.receive_msg({payload=nefor.json.encode({from="conversation-manager",body=body})})
 end
@@ -185,7 +189,7 @@ receive({kind="conversation.provider.invoke.request",conversation_id="live",requ
 eq(emitted[#emitted].code,"compaction_pending")
 local all={}
 for _, body in ipairs(emitted) do if body.kind=="conversation.fact.recorded" then all[#all+1]=body.event end end
-live_service:writer():reset(); emitted={}
+start_manager(); emitted={}
 for _, event in ipairs(all) do receive({kind="conversation.fact.recorded",event=event}) end
 for _, body in ipairs(emitted) do
   assert(body.kind~="conversation.provider.invoke")

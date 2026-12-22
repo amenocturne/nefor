@@ -52,8 +52,8 @@ local failed = control('transition_failed', opening)
 local acquisition = control('transition_failed', { operation = 'resume', before_activation = true,
   resume_id = 'resume', request_id = 'open', message = 'acquisition failed' })
 assert(runtime.validate_import(seed))
-local manager = runtime.build({ resume_id = 'resume', read_imported = true, emit = function() end })
-local owned = spec({ conversations = require('libs.provider-history').new { import_opening = 'resume' } })
+local manager = runtime.build({ read_imported = true, emit = function() end })
+local owned = spec({ conversations = require('libs.provider-history').new() })
 local shared = spec({ conversations = manager._internals.reader() })
 for _, entry in ipairs({ seed[1], seed[2], started, ended }) do
   manager.receive_msg(entry)
@@ -67,7 +67,7 @@ assert(#delivered == 2 and delivered[1].watermark == 2 and delivered[2].watermar
   'legacy prefix/retirement parity: ' .. json.encode({ delivered = delivered, events = sent }))
 assert(require('libs.conversation-manager.domain').equal(delivered[1], delivered[2]), 'senderless legacy row changed the lowered request')
 
-local pending = spec({ conversations = require('libs.provider-history').new { import_opening = 'resume' } })
+local pending = spec({ conversations = require('libs.provider-history').new() })
 for _, entry in ipairs({ seed[1], seed[2], started, acquisition }) do pending.fold_before_egress(entry) end
 invoke(pending, 'still-opening', 2)
 assert(#delivered == 3, 'a before-activation failure must not retire an active opening')
@@ -78,6 +78,7 @@ assert(sent[#sent].error.message:find('provider_history_opening_failed', 1, true
 
 local fresh = control('session_start')
 local create = row(fact('created', 1, { provenance = { session = 's', purpose = 'lead' } }), 'conversation-manager')
+pending = spec({ conversations = require('libs.provider-history').new() })
 pending.fold_before_egress(fresh)
 pending.fold_before_egress(create)
 local bad = fact('message_started', 2, { role = 'user', message_id = 'corrupt' })
@@ -86,10 +87,6 @@ pending.fold_before_egress(row(bad, 'conversation-manager'))
 invoke(pending, 'unresolved-receipt', 1)
 assert(#delivered == 3 and sent[#sent].error.code == 'provider_history_unavailable')
 assert(sent[#sent].error.message:find('missing_image_occurrence', 1, true))
-pending.fold_before_egress(fresh)
-pending.fold_before_egress(create)
-invoke(pending, 'fresh-after-fault', 1)
-assert(#delivered == 4 and delivered[4].watermark == 1, 'fresh start must clear the fold fault')
 
 -- A provider process that speaks JSON lines: its actor folds every broadcast
 -- row, saved ones included, passes only live rows on, and publishes what the
@@ -106,7 +103,7 @@ local lines_translator = {
 local process = compositor.json_lines(assert(compositor.spawn_spec('p', {'unused'}, {
   selected_provider = function() return 'p' end,
   translator = function() return lines_translator end,
-  conversations = require('libs.provider-history').new {},
+  conversations = require('libs.provider-history').new(),
 })), function(env) return env.body.request_id ~= 'withheld' end)
 assert(process.name == 'p' and process.read_imported and process.from_plugin_lines and not process.to_plugin)
 delivered, sent = {}, {}
@@ -124,6 +121,11 @@ process.receive_msg(invocation('elsewhere', false, 'other-provider'))
 process.receive_msg(invocation('withheld'))
 process.receive_msg(row({ kind = 'tool.result.pending', id = 'marker' }, 'basic-tools'))
 assert(#delivered == 0, 'saved, withheld, owner-only and other-addressed rows stay off the process')
+-- A second start and an end are nobody's to send once the session is open.
+process.receive_msg(control('session_start', { session_id = 'other' }))
+process.receive_msg(control('session_start', opening))
+process.receive_msg(control('session_end'))
+process.receive_msg(failed)
 process.receive_msg(invocation('live'))
 assert(#delivered == 1 and delivered[1].request_id == 'live' and delivered[1].watermark == 1,
   'the folded prefix reaches a live invocation: ' .. json.encode(delivered))

@@ -22,7 +22,6 @@ end
 function M.frame_control(from, body)
   if not session_body(from, body) then return end
   local kind = body.kind
-  if kind == protocol.session_end.kind then return kind end
   if not M.optional_id(body.request_id) then return end
   if kind == protocol.session_start.kind then
     if start_shape(body) then return kind end

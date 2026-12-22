@@ -34,7 +34,7 @@ local function batch()
 end
 
 function M.new(limit, dispatch_boundary)
-  local saved, staged = nil, nil
+  local saved, staged = batch(), nil
   local opening, active, adopted, accepted
   local saved_start
   local waiting
@@ -144,7 +144,7 @@ function M.new(limit, dispatch_boundary)
     if entry.historical then
       if active then return end
       if replay.original_producer(entry, env) then
-        if not saved_start or saved_start.session_id ~= b.session_id then saved = batch() end
+        if saved_start and saved_start.session_id ~= b.session_id then return end -- A file holds one session.
         saved_start = { session_id = b.session_id, producer_id = b.producer_id }
       elseif saved_start then
         fold(saved, saved_start.session_id, saved_start.producer_id, entry, env)
@@ -153,17 +153,13 @@ function M.new(limit, dispatch_boundary)
     end
     local control = replay.bus_control(entry, env)
     if control == session.session_start.kind then
-      if waiting and replay.same_opening(active, waiting.identity) then waiting = nil end
-      active, adopted, accepted = b, nil, nil
+      if active and not opening then return end -- The session is open.
+      active = b
       opening = b.from_resume and b or nil
       staged = opening and batch() or nil
       if opening and b.from_import == true and saved_start and saved_start.session_id == b.session_id then
         staged = saved
       end
-      saved, saved_start = nil, nil
-    elseif control == session.session_end.kind and replay.same_session(active, b) then
-      if waiting and replay.same_session(waiting.identity, b) then waiting = nil end
-      active, opening, staged, adopted, accepted = nil, nil, nil, nil, nil
     elseif control == session.transition_failed.kind and replay.aborts_opening(opening, b) then
       if waiting and replay.same_opening(waiting.identity, b) then waiting = nil end
       opening, staged = nil, nil

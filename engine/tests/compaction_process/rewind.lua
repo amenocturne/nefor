@@ -22,7 +22,7 @@ if resumed then
   assert(opened)
   nefor.bus.set_resumed_predicate(function(position) return position <= saved_count end)
 end
-actor.spawn(runtime.build { service = service, read_imported = resumed or nil, resume_id = resume_id })
+actor.spawn(runtime.build { service = service, read_imported = resumed or nil })
 actor.spawn(sessions)
 -- The mock only announces that the session may start; its lines are published as its own.
 actor.spawn(require("libs.json-lines-plugin").new {

@@ -114,18 +114,11 @@ eq(last_body().kind, "conversation.context.snapshot")
 eq(last_body().request_id, "targeted")
 eq(last_body().context.watermark, 2)
 
--- Session transition clears the projection.
-receive({ kind = "sessions.session_end", session_id = "session-1", producer_id = "fixture-producer" }, "sessions")
-eq(#reader:list(), 0)
-eq(reader:watermark("conversation-1"), nil, "session reset updates the existing reader")
-receive({ kind = "sessions.session_start", session_id = "session-2", producer_id = "fixture-producer" }, "sessions")
-eq(actor._internals.session_id(), "session-2")
-
 receive({
   kind = "conversation.fact.recorded",
   event = {
     event_id = "replayed-create", conversation_id = "replayed", kind = "created",
-    sequence = 1, provenance = { session = "session-2" },
+    sequence = 1, provenance = { session = "session-1" },
   },
 }, "recording-fixture")
 eq(actor._internals.get("replayed").last_sequence, 1, "recorded facts fold regardless of sender")
@@ -357,7 +350,7 @@ local active_changed = last_body()
 eq(active_changed.kind, "conversation.active.changed")
 eq(active_changed.conversation_id, "replayed")
 eq(actor._internals.active_conversation_id(), "replayed")
-eq(active_changed.session_id, "session-2", "active projection carries canonical session authority")
+eq(active_changed.session_id, "session-1", "active projection carries canonical session authority")
 eq(body_at(#emitted - 1).kind, "conversation.projection.delta")
 eq(body_at(#emitted - 2).kind, "conversation.fact.recorded", "active selection is replay-safe canonical state")
 
@@ -571,41 +564,31 @@ receive({
 eq(last_body().kind, "conversation.rewind.rejected")
 eq(last_body().code, "stale_rewind_target")
 
-receive({
-  kind = "conversation.provider.invoke.request",
-  request_id = "provider-3",
-  conversation_id = "replayed",
-  provider = "chatgpt",
-})
-receive({ kind = "sessions.session_end", session_id = "session-2", producer_id = "fixture-producer" }, "sessions")
-eq(actor._internals.active_invocations()["provider-3"], nil,
-  "session end releases every active provider correlation")
-
--- Only the live session's own markers reset the conversations.
+-- An engine runs one session. A start or an end after its own is a mistake of
+-- the config, and changes nothing.
 do
-  local manager = runtime.build { now = function() return "t" end, emit = function() end }
-  local function send(body, from) manager.receive_msg(envelope(body, from)) end
-  local function create(id)
-    send({ kind = "conversation.fact.append", fact = {
-      kind = "created", event_id = id, conversation_id = id, provenance = {},
-    } })
-    assert(manager._internals.get(id))
+  local last
+  local manager = runtime.build { now = function() return "t" end, emit = function(payload)
+    local body = json.decode(payload).body
+    if body.kind == "conversation.fact.recorded" then last = body end
+  end }
+  local function send(body) manager.receive_msg(envelope(body, "sessions")) end
+  local function append(id, kind, fields)
+    fields.kind, fields.event_id, fields.conversation_id = kind, id, "kept"
+    send({ kind = "conversation.fact.append", fact = fields })
   end
-  send({ kind = "sessions.session_start", session_id = "previous", producer_id = "fixture-producer" }, "sessions")
-  create("previous-conversation")
-  send({ kind = "sessions.session_start", session_id = "resumed", producer_id = "fixture-producer", from_resume = true, resume_id = "opening" }, "sessions")
-  eq(manager._internals.session_id(), "resumed", "session reset happens on start")
-  eq(manager._internals.get("previous-conversation"), nil)
-  create("current-conversation")
-  send({ kind = "sessions.session_start", session_id = "malformed", producer_id = "different-producer",
-    from_resume = true, resume_id = "not-this-opening", request_id = false }, "sessions")
-  eq(manager._internals.session_id(), "resumed", "malformed start cannot replace active session")
-  send({ kind = "sessions.session_end", session_id = "other", producer_id = "fixture-producer" }, "sessions")
-  send({ kind = "sessions.session_end", session_id = "resumed", producer_id = "other" }, "sessions")
-  send({ kind = "sessions.resume_done", session_id = "resumed", producer_id = "fixture-producer", resume_id = "opening" }, "sessions")
-  assert(manager._internals.get("current-conversation"), "unrelated markers preserve the active conversation")
-  send({ kind = "sessions.session_end", session_id = "resumed", producer_id = "fixture-producer" }, "sessions")
-  eq(manager._internals.get("current-conversation"), nil, "matching end clears the conversation")
+  local function start(id, resume_id)
+    send({ kind = "sessions.session_start", session_id = id, producer_id = "p" .. id,
+      from_resume = resume_id and true, resume_id = resume_id })
+  end
+  start("own")
+  append("created", "created", { provenance = {} })
+  start("other")
+  start("other", "saved")
+  send({ kind = "sessions.session_end", session_id = "own", producer_id = "pown" })
+  append("later", "message_started", { message_id = "m", role = "user" })
+  eq(last.session_id, "own")
+  eq(manager._internals.get("kept").last_sequence, 2)
 end
 
 -- A repeated proposal is acknowledged with the row first recorded, so a session
@@ -616,7 +599,7 @@ do
   } }
   local rows, repeated
   local function manager(opening)
-    local built = runtime.build { now = function() return "t" end, read_imported = opening ~= nil, resume_id = opening,
+    local built = runtime.build { now = function() return "t" end, read_imported = opening ~= nil,
       emit = function(payload)
         local body = json.decode(payload).body
         if body.kind == "conversation.fact.recorded" then
@@ -697,9 +680,10 @@ do
     assert(domain_equal(lead_full:history(), lead_compact:history()), event_id)
   end
 
-  -- A fresh conversation allows this fixture to exercise actual manager
-  -- publications without depending on the preceding conversation's state.
-  receive({ kind = "sessions.session_end", session_id = "session-2", producer_id = "fixture-producer" }, "sessions")
+  -- A fresh manager allows this fixture to exercise actual publications
+  -- without depending on the preceding conversation's state.
+  actor = runtime.build { now = function() return "t" end,
+    emit = function(payload) emitted[#emitted + 1] = payload end }
   receive({ kind = "sessions.session_start", session_id = "compact-tests", producer_id = "fixture-producer" }, "sessions")
   emitted = {}
   local creation = { event_id = "replayed-create", conversation_id = "replayed",
@@ -739,7 +723,7 @@ for _, opening in ipairs({ 'cold' }) do
   for _, actionable in ipairs({ false, true }) do
     local reply
     local restored = runtime.build {
-      read_imported = true, resume_id = opening,
+      read_imported = true,
       now = function() return "at" end, check_frame = function() return true end,
       emit = function(payload) reply = json.decode(payload).body end,
     }

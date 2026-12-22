@@ -62,17 +62,12 @@ local before = writer:stats()
 for _ = 1, 50 do reader:context("shared") end
 eq(writer:stats(), before, "reads retain no additional manager state")
 
-writer:reset()
-eq(reader:conversation("shared"), nil, "existing reader follows reset backing state")
-eq(reader:watermark("shared"), nil)
-eq(#reader:list(), 0)
-
 conversation, err = writer:append({
-  event_id = "after-reset",
+  event_id = "later",
   conversation_id = "new",
   kind = "created",
 })
 assert(conversation, err and err.code)
-eq(reader:watermark("new"), 1, "existing reader follows replacement state")
+eq(reader:watermark("new"), 1, "the reader follows the writer")
 
 print("conversation_manager_service_test: all assertions passed")

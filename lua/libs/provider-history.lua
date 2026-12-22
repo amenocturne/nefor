@@ -11,18 +11,11 @@ local replay = require('libs.sessions.replay')
 
 local M = {}
 
-function M.new(opts)
+function M.new()
   local store = reducer.new()
   local media = images.new(function(id) return store:peek(id) end)
   local classify = evidence.reader()
-  local imported_opening = opts and opts.import_opening
-  local active, pending_opening, fault
-
-  local function reset()
-    store = reducer.new()
-    media:reset()
-    fault = nil
-  end
+  local opened, pending_opening, fault
 
   local function rejected(err)
     if err and not fault then fault = err end
@@ -35,16 +28,9 @@ function M.new(opts)
     local body = env.body
     local historical = entry.historical
     local lane, control = classify(entry, env)
-    if entry.historical and not imported_opening then return end
     if control == sessions.session_start.kind and not historical then
-      if not imported_opening or body.resume_id ~= imported_opening then reset() end
-      imported_opening = nil
-      active, pending_opening = body, body.from_resume and body or nil
-      return
-    end
-    if control == sessions.session_end.kind and not historical and replay.same_session(active, body) then
-      imported_opening, active, pending_opening = nil, nil, nil
-      reset()
+      if opened and not pending_opening then return end -- The session is open.
+      opened, pending_opening = true, body.from_resume and body or nil
       return
     end
     if not historical and (control == sessions.resume_ended.kind or control == sessions.transition_failed.kind)
@@ -56,7 +42,7 @@ function M.new(opts)
       return
     end
     if not replay.broadcast_step(entry) or env.type ~= 'event' then return end
-    if not entry.historical and not active then return end
+    if not entry.historical and not opened then return end
 
     local _, observation_error = media:observe(lane, body, env.from)
     -- An invalid attempt is not an accepted fact. Failure to resolve an

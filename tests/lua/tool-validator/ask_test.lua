@@ -57,7 +57,6 @@ end
 do
   _test.calls_clear()
   feed(tv, { kind = "tool-gate.mode_changed", mode = "yolo" })
-  feed(tv, { kind = "sessions.session_end", session_id = "old" })
   feed(tv, { kind = "chat.tool.permission_request", tool = "shell.script" })
   feed(tv, { kind = "chat.tool.permission_request", id = "no-tool" })
   assert_eq(#decode_calls(), 0, "nothing is emitted for other events or malformed questions")

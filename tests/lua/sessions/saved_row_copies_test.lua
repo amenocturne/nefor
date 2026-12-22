@@ -43,8 +43,8 @@ local function open(saved)
   assert(manager.validate_import(rows))
   assert(cold_open.prepare(rows, control("sessions.session_start"),
     control("sessions.resume_done", { replayed = #rows }), json_null))
-  local history = require("libs.provider-history").new { import_opening = "r" }
-  local reader = manager.build { read_imported = true, resume_id = "r", emit = function() end }
+  local history = require("libs.provider-history").new()
+  local reader = manager.build { read_imported = true, emit = function() end }
   for _, row in ipairs(rows) do
     history.observe(row)
     reader.receive_msg(row)

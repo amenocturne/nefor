@@ -114,8 +114,7 @@ function M.build(options)
   local reader = service:reader()
   local session_id = nil
   local active_session
-  -- A seeded cold opening adopts the already-folded prefix.
-  local import_opening = options.read_imported and options.resume_id
+  local resuming -- The saved rows of the session are not all read yet.
   local active_conversation_id = nil
   local active_invocations = {}
 
@@ -143,14 +142,6 @@ function M.build(options)
       conversation_id = type(event) == "table" and event.conversation_id or nil,
       context = domain.copy(e.context),
     })
-  end
-
-  local function reset(next_session_id)
-    store:reset()
-    media:reset()
-    active_invocations = {}
-    session_id = next_session_id
-    active_conversation_id = nil
   end
 
   local function recorded_fact(event, duplicate, attempt)
@@ -656,40 +647,26 @@ function M.build(options)
     local body = decoded.body
 
     local lane, control = classify(entry, decoded)
-    local attempt, observation_error
-    if not entry.historical or import_opening then
-      attempt, observation_error = media:observe(lane, body, decoded.from)
-    end
+    local attempt, observation_error = media:observe(lane, body, decoded.from)
     if entry.historical then
       -- Imported controls and requests never enter any live handler. The
       -- original bus already contains the facts.
-      if import_opening and entry.target == nil
-          and (decoded.from == "conversation-manager" or not images.has_acceptance(body)) then
+      if entry.target == nil and (decoded.from == "conversation-manager" or not images.has_acceptance(body)) then
         if imported_fact(entry, body) then handle_recorded(body, lane, true) end
         if body.kind == conversation_protocol.fact_rejected.kind then media:reject(lane, body) end
       end
       return
     end
-    if control == session_protocol.session_end.kind then
-      if replay.same_session(active_session, body) then
-        active_session = nil
-        import_opening = nil
-        reset(nil)
-      end
-      return
-    end
     if control == session_protocol.session_start.kind then
-      if import_opening and body.resume_id == import_opening then
-        session_id = body.session_id
-      else
-        reset(body.session_id)
-      end
-      import_opening = nil
-      active_session = body
+      if active_session and not resuming then return end -- The session is open.
+      session_id, active_session, resuming = body.session_id, body, body.from_resume
       return
     end
     if control == session_protocol.resume_ended.kind then
-      if active_session and replay.retires_opening(active_session, body) then fail_abandoned_compactions() end
+      if resuming and replay.retires_opening(active_session, body) then
+        resuming = false
+        fail_abandoned_compactions()
+      end
       return
     end
     local fold = catch_up_handler(body.kind)

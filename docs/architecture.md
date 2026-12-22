@@ -703,8 +703,8 @@ with its hash, which `mag.execute` names. The compiled program is hundreds of
 kilobytes of the config's own source, so it stays off the log and out of the
 session file. Subsequent turns use the same run without rebuilding.
 Across sessions the same config project and store can hit. Pending-request
-cancellation and session rollover still discard late replies, regardless of build
-status. Neither cancellation nor session end evicts inert cache records.
+cancellation still discards late replies, regardless of build status, and does not
+evict inert cache records.
 
 MAG runs one blocking compiler job at a time. `mag.load` and `mag.build`
 share a five-request pending FIFO in dispatch order. Five slots cover a

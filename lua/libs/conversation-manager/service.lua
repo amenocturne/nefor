@@ -26,10 +26,6 @@ function M.new()
     return store:list_owned()
   end
 
-  function writer:reset()
-    store = manager.new()
-  end
-
   function writer:stats()
     return store:stats()
   end

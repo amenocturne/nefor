@@ -100,7 +100,7 @@ return function(continuation_request, batch)
       assert(message.content == without_metadata[i].content and message.tool_call_id == without_metadata[i].tool_call_id)
     end
 
-    local cold = runtime.build { read_imported = true, resume_id = "cold", now = function() return "cold" end,
+    local cold = runtime.build { read_imported = true, now = function() return "cold" end,
       emit = function() error("historical lookup or fact produced a live effect") end }
     for _, payload in ipairs(retained) do cold.receive_msg { origin = "conversation-manager", payload = payload, historical = true } end
     cold.receive_msg { origin = "chat", historical = true, payload = json.encode({ type = "event", from = "chat",

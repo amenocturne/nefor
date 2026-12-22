@@ -141,8 +141,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     nefor.set("bus", bus_tbl)?;
 
     // engine — captures send calls into `_engine_calls` so tests can
-    // assert the orchestrator emitted the right cancel/reset envelopes
-    // on session_end. plugins() returns a fixed list seeded by
+    // assert the orchestrator emitted the right envelopes. plugins() returns a fixed list seeded by
     // `_test.set_plugins(...)`.
     let engine_tbl = lua.create_table()?;
     let calls_tbl = lua.create_table()?;
