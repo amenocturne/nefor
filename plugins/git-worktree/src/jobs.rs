@@ -35,10 +35,6 @@ impl From<io::Error> for JobError {
     }
 }
 
-fn piped<T>(pipe: Option<T>) -> io::Result<T> {
-    pipe.ok_or_else(|| io::Error::other("spawned git did not provide its piped output"))
-}
-
 /// Run `command` to completion in its own process group, collecting its output.
 pub(crate) fn run(command: &mut Command) -> Result<Output, JobError> {
     command
@@ -56,16 +52,9 @@ pub(crate) fn run(command: &mut Command) -> Result<Output, JobError> {
         child
     };
     let group = child.id();
-    let (stdout_pipe, stderr_pipe) = (piped(child.stdout.take()), piped(child.stderr.take()));
-    let (mut stdout_pipe, mut stderr) = match (stdout_pipe, stderr_pipe) {
-        (Ok(stdout), Ok(stderr)) => (stdout, stderr),
-        (Err(error), _) | (_, Err(error)) => {
-            let _ = child.kill();
-            wait_without_reaping(group)?;
-            jobs().live.retain(|&live| live != group);
-            child.wait()?;
-            return Err(error.into());
-        }
+    let (Some(mut stdout_pipe), Some(mut stderr)) = (child.stdout.take(), child.stderr.take())
+    else {
+        unreachable!("spawned git has piped stdout and stderr");
     };
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
