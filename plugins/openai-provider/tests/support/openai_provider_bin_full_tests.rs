@@ -236,8 +236,7 @@
         assert_eq!(tool_presence, vec![true, false, false, true]);
     }
 
-    #[tokio::test]
-    async fn models_list_requested_emits_models_listed_event() {
+    async fn request_models(status: &'static str, body: &'static str) -> Map<String, Value> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -255,9 +254,8 @@
                 }
                 acc.push_str(&String::from_utf8_lossy(&buf[..n]));
             }
-            let body = r#"{"object":"list","data":[{"id":"qwen2.5-coder:7b"},{"id":"llama3:8b"}]}"#;
             let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
                 body
             );
@@ -284,15 +282,29 @@
         .await
         .expect("dispatch ok");
 
-        let _ = server.await;
+        server.await.expect("server");
 
         let emitted = drain(&mut rx).await;
         assert_eq!(emitted.len(), 1);
+        emitted.into_iter().next().expect("model list event")
+    }
+
+    #[tokio::test]
+    async fn models_list_failure_emits_prefixed_turn_error() {
+        let event = request_models("403 Forbidden", "denied").await;
+        assert_eq!(event["kind"], "ollama.turn.error");
+        assert_eq!(event["message"], "HTTP 403: denied");
+    }
+
+    #[tokio::test]
+    async fn models_list_requested_emits_models_listed_event() {
+        let body = r#"{"object":"list","data":[{"id":"qwen2.5-coder:7b"},{"id":"llama3:8b"}]}"#;
+        let event = request_models("200 OK", body).await;
         assert_eq!(
-            emitted[0].get("kind").unwrap().as_str(),
+            event.get("kind").unwrap().as_str(),
             Some("ollama.models.listed")
         );
-        let arr = emitted[0].get("models").unwrap().as_array().expect("array");
+        let arr = event.get("models").unwrap().as_array().expect("array");
         // Sorted alphabetically.
         assert_eq!(arr[0].as_str(), Some("llama3:8b"));
         assert_eq!(arr[1].as_str(), Some("qwen2.5-coder:7b"));

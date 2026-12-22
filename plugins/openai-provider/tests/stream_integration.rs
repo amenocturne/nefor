@@ -1528,6 +1528,7 @@ async fn cancellation_before_usage_does_not_fabricate_accounting() {
     .expect("cancelled stream outcome");
     server.abort();
     assert!(outcome.interrupted);
+    assert_eq!(outcome.full_text, "part");
     assert!(outcome.usage.is_none());
 }
 
