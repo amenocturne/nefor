@@ -67,9 +67,8 @@ function M.normalize(result, observed, tools)
     local args = fn.args
     if args == nil then args = fn.arguments end
     if type(args) == "string" then
-      local ok, decoded = pcall(nefor.json.decode, args)
-      if not ok then return nil, "invalid JSON arguments for " .. fn.name, true end
-      args = decoded
+      args = nefor.json.decode(args)
+      if args == nil then return nil, "invalid JSON arguments for " .. fn.name, true end
     end
     if type(args) ~= "table" or json.is_array(args) then
       return nil, "expected object arguments for " .. fn.name, true

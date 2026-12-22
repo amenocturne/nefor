@@ -179,8 +179,8 @@ fn large_output_preview_stays_json_encodable_when_cutting_multibyte_text() {
               .. "€"
               .. string.rep("tail", 9000)
             local summary, path, err = d.dump("chat-utf8", "call-utf8", payload, { tool = "search_text" })
-            local ok, encoded = pcall(nefor.json.encode, { kind = "tool.result", output = summary })
-            return { ok = ok, encoded = encoded, err = err, path = path }
+            local encoded = nefor.json.encode({ kind = "tool.result", output = summary })
+            return { ok = encoded ~= nil, encoded = encoded, err = err, path = path }
             "#,
         )
         .eval()

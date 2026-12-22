@@ -7,8 +7,7 @@ local max_replies, max_reply_bytes, reserve = 128, 4 * 1024 * 1024, 1024
 local max_queued, max_request_bytes = 1024, 8 * 1024 * 1024
 
 local function frame(from, body)
-  local ok, data = pcall(nefor.json.encode, { type = "event", from = from, ts = nefor.engine.now(), body = body })
-  if ok and type(data) == "string" then return data end
+  return (nefor.json.encode { type = "event", from = from, ts = nefor.engine.now(), body = body })
 end
 
 function M.new(owner, requester)

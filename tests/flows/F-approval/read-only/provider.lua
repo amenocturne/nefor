@@ -26,8 +26,7 @@ local function command(task, marker)
 end
 local function decode(text)
   if type(text) == 'table' then return text end
-  local ok, value = pcall(nefor.json.decode, text)
-  if ok then return value end
+  return (nefor.json.decode(text))
 end
 
 local function respond(request)

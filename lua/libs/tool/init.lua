@@ -703,8 +703,8 @@ function M.actor(opts)
     if entry.origin == "step" and entry.target ~= nil then return end
     local payload = entry.payload
     if type(payload) ~= "string" or payload == "" then return end
-    local ok, decoded = pcall(json_decode.owned, payload)
-    if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
+    local decoded = json_decode.owned(payload)
+    if type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     if entry.historical then return end
     local body = decoded.body
     if body.kind == gate .. ".hello" then

@@ -23,8 +23,7 @@ compile_topology((|graph| => add_edges(graph, [
 ]=]
 local function decoded(text)
   if type(text) == 'table' then return text end
-  local ok, value = pcall(nefor.json.decode, text)
-  if ok then return value end
+  return (nefor.json.decode(text))
 end
 local function answer(result, prefix, expected_constructor)
   local value = result and result.value

@@ -1070,8 +1070,8 @@ function M.spawn_spec(name, command, opts)
     if conversations.observe then conversations.observe(entry) end
     if not imported_accounting or not entry.historical or not replay.broadcast_step(entry)
         or next(contribution_rules_by_kind) == nil then return end
-    local ok, env = pcall(json_decode.owned, entry.payload or "")
-    local contribution = ok and type(env) == "table" and recorded_contribution(env, true)
+    local env = json_decode.owned(entry.payload or "")
+    local contribution = type(env) == "table" and recorded_contribution(env, true)
     if contribution then imported_accounting[#imported_accounting + 1] = contribution end
   end
 

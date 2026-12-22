@@ -6,12 +6,10 @@ local function copy_json_object(value, label)
   if type(value) ~= "table" then
     return nil, label .. " must be a JSON object when present"
   end
-  local encoded, decoded
-  local ok
-  ok, encoded = pcall(nefor.json.encode, value)
-  if not ok then return nil, label .. " must contain only JSON values" end
-  ok, decoded = pcall(nefor.json.decode, encoded)
-  if not ok or type(decoded) ~= "table" or json_data.is_array(decoded) then
+  local encoded = nefor.json.encode(value)
+  if not encoded then return nil, label .. " must contain only JSON values" end
+  local decoded = nefor.json.decode(encoded)
+  if type(decoded) ~= "table" or json_data.is_array(decoded) then
     return nil, label .. " must be a JSON object when present"
   end
   return decoded

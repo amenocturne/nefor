@@ -46,9 +46,9 @@ local before = parses
 decode(payloads[1]); decode(payloads[2]); decode(payloads[1])
 assert(parses == before + 3)
 for _, invalid in ipairs({ '{', '{"body":}', '[1,]', 'true trailing' }) do
-  local expected_ok = pcall(original, invalid)
   for _ = 1, 2 do
-    assert(pcall(decode, invalid) == expected_ok, "invalid JSON must still fail")
+    local value, err = decode(invalid)
+    assert(value == nil and type(err) == "string", "invalid JSON is an error value")
   end
 end
 json.decode = original

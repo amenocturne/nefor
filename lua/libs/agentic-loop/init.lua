@@ -1650,10 +1650,7 @@ local function new(opts, test_hooks)
     if not turn_id then return end
     calls[body.id] = nil
     local output = body.output
-    if type(output) == "table" then
-      local ok, encoded = pcall(json.encode, output)
-      output = ok and encoded or "(object)"
-    end
+    if type(output) == "table" then output = json.encode(output) or "(object)" end
     local err = tool_protocol.has_error(body)
     if err then output = tostring(body.error) end
     fire_observers(state.tool_end_observers, body.id, output, err, turn_id)
@@ -1918,8 +1915,8 @@ local function new(opts, test_hooks)
     -- Targeted Step entries are private to the addressed peer.
     if entry.origin == "step" and entry.target ~= nil then return end
 
-    local ok, decoded = pcall(json_decode.owned, entry.payload)
-    if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
+    local decoded = json_decode.owned(entry.payload)
+    if type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     local body = decoded.body
     local kind = body.kind
 

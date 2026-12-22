@@ -9,8 +9,8 @@ return function(session, roots, gate, backend, trace_native_writes)
   trace_native_writes(backend, witness)
   local started, probe = false, false
   nefor.bus.on_event('*', function(entry)
-    local ok, env = pcall(nefor.json.decode, entry.payload)
-    local b = ok and env.body
+    local env = nefor.json.decode(entry.payload)
+    local b = env and env.body
     if not b then return end
     if b.kind == 'tool.register' and not started then
       for _, tool in ipairs(b.tools) do

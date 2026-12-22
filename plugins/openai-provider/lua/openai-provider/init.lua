@@ -190,18 +190,16 @@ function M.translator(name)
           and type(call.name) == "string" then
         local arguments = call.arguments
         if type(arguments) == "string" then
-          local decoded_ok, decoded = pcall(json.decode, arguments)
-          if not decoded_ok then
+          arguments = json.decode(arguments)
+          if arguments == nil then
             error("openai-provider: canonical tool arguments are malformed JSON")
           end
-          arguments = decoded
         end
         if type(arguments) ~= "table" or json_data.is_array(arguments) then
           error("openai-provider: canonical tool arguments must be a JSON object")
         end
-        local encoded_ok, encoded = pcall(json.encode, arguments)
-        if not encoded_ok then error("openai-provider: tool arguments are not JSON-encodable") end
-        arguments = encoded
+        arguments = json.encode(arguments)
+        if not arguments then error("openai-provider: tool arguments are not JSON-encodable") end
         calls[#calls + 1] = {
           id = call.id,
           type = "function",

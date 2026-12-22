@@ -42,8 +42,7 @@ M.declaration = {
 }
 
 local function json_encode(value)
-  local ok, encoded = pcall(nefor.json.encode, value)
-  return ok and encoded or "<unencodable>"
+  return nefor.json.encode(value) or "<unencodable>"
 end
 
 local DIAGNOSTIC_LIMIT = 512

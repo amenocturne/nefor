@@ -1785,7 +1785,6 @@ fn shipped_mock_keeps_submission_receipts_within_activation() {
     if deadline::supervise() {
         return;
     }
-    use mlua::LuaSerdeExt;
     let lua = mlua::Lua::new();
     let nefor = lua.create_table().unwrap();
     nefor.set("name", "mock-plugin").unwrap();
@@ -1798,27 +1797,7 @@ fn shipped_mock_keeps_submission_receipts_within_activation() {
             )
             .unwrap();
     }
-    let json = lua.create_table().unwrap();
-    json.set(
-        "decode",
-        lua.create_function(|lua, text: String| {
-            let value: serde_json::Value =
-                serde_json::from_str(&text).map_err(mlua::Error::external)?;
-            lua.to_value(&value)
-        })
-        .unwrap(),
-    )
-    .unwrap();
-    json.set(
-        "encode",
-        lua.create_function(|lua, value: mlua::Value| {
-            let value: serde_json::Value = lua.from_value(value)?;
-            serde_json::to_string(&value).map_err(mlua::Error::external)
-        })
-        .unwrap(),
-    )
-    .unwrap();
-    nefor.set("json", json).unwrap();
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).unwrap();
     lua.globals().set("nefor", nefor).unwrap();
     let source =
         std::fs::read_to_string(root().join("examples/nefor-agent/mock-provider/init.lua"))
@@ -1884,8 +1863,8 @@ fn isolated_example(prefix: &str) -> PathBuf {
 return function(phase, value)
   if phase ~= "session-opening" then return value end
 nefor.bus.on_event("*", function(entry)
-  local ok, env = pcall(nefor.json.decode, entry.payload or "")
-  local body = ok and type(env) == "table" and env.body
+  local env = nefor.json.decode(entry.payload or "")
+  local body = type(env) == "table" and env.body
   if type(body) ~= "table" then return end
   if body.kind == "sessions.transition_failed" or body.kind == "sessions.resume_done"
       or body.kind == "sessions.flush_request" or body.kind == "sessions.flush_done"
@@ -1943,10 +1922,10 @@ fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
     end)
     local deliver = nefor.engine.deliver
     nefor.engine.deliver = function(target, payload, ...)
-      local ok, decoded = pcall(nefor.json.decode, payload)
+      local decoded = nefor.json.decode(payload)
       -- basic-tools takes its own request lines; the trace names a native read
       -- `basic-tools.capability.invoke`.
-      if ok and target == "basic-tools" and decoded.operation == "read_file" then
+      if target == "basic-tools" and decoded.operation == "read_file" then
         local f = assert(io.open("read-wire.jsonl", "a"))
         f:write(nefor.json.encode({target=target, kind="basic-tools.capability.invoke", id=decoded.id}), "\n"); f:close()
       end
@@ -2830,8 +2809,8 @@ do
   end
 
   nefor.bus.on_event("*", function(entry)
-    local ok, env = pcall(nefor.json.decode, entry.payload)
-    if not ok or type(env) ~= "table" or type(env.body) ~= "table" then return end
+    local env = nefor.json.decode(entry.payload)
+    if type(env) ~= "table" or type(env.body) ~= "table" then return end
     local kind = tostring(env.body.kind)
     if kind == "sessions.transition_failed" or kind == "sessions.session_start"
         or kind == "sessions.session_end" or kind == "sessions.resume_done"

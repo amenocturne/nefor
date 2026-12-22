@@ -27,8 +27,8 @@ nefor.typed_json = {
   validate = function(schema, text)
     validations = validations + 1
     if real_validate then return real_validate(schema, text) end
-    local ok, value = pcall(nefor.json.decode, text)
-    if not ok then return { ok = false, error = { code = "invalid_json", message = tostring(value) } } end
+    local value, err = nefor.json.decode(text)
+    if err then return { ok = false, error = { code = "invalid_json", message = err } } end
     if schema.root.kind == "list" then return { ok = true, value = value } end
     if type(value.content) ~= "string" then return { ok = false, violations = {
       { path = "$.content", code = "missing_field", expected = "string", actual = "missing", message = "required content" } } } end
@@ -235,8 +235,8 @@ for _, mixed in ipairs({
   for i = first, #facts do
     local f = facts[i]
     if f.kind == "tool_result_recorded" then
-      local ok, result = pcall(nefor.json.decode, f.result)
-      if ok and result.submission then rejected = result end
+      local result = nefor.json.decode(f.result)
+      if result and result.submission then rejected = result end
     elseif f.kind == "message_started" and f.role == "tool" then
       ids[#ids + 1] = f.tool_call_id
     end

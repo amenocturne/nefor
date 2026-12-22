@@ -29,8 +29,8 @@ function M.new(opts)
   end
 
   local function observe(entry)
-    local ok, env = pcall(decode, entry.payload or '')
-    if not ok or type(env) ~= 'table' or type(env.body) ~= 'table' then return end
+    local env = decode(entry.payload or '')
+    if type(env) ~= 'table' or type(env.body) ~= 'table' then return end
     local body = env.body
     local historical = entry.historical
     local lane, control = classify(entry, env)

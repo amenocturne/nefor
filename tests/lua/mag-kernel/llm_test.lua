@@ -32,8 +32,8 @@ local function assert_true(cond, msg)
 end
 
 local function assert_json_safe(value, label)
-  local ok, encoded = pcall(nefor.json.encode, value)
-  if not ok then error((label or "value") .. " is not JSON-safe: " .. tostring(encoded), 2) end
+  local encoded, err = nefor.json.encode(value)
+  if not encoded then error((label or "value") .. " is not JSON-safe: " .. err, 2) end
   assert_true(type(encoded) == "string", "JSON conversion returns text")
 end
 

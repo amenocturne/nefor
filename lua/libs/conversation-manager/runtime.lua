@@ -53,8 +53,8 @@ end
 
 local function decode_event(entry)
   if type(entry.payload) ~= "string" or entry.payload == "" then return end
-  local ok, decoded = pcall(json_decode.owned, entry.payload)
-  if ok and type(decoded) == "table" and type(decoded.body) == "table" then return decoded end
+  local decoded = json_decode.owned(entry.payload)
+  if type(decoded) == "table" and type(decoded.body) == "table" then return decoded end
 end
 
 local function imported_fact(entry, body, json_null)
@@ -71,8 +71,8 @@ function M.validate_import(rows)
   local saved_lane = evidence.saved_reader(json_null)
   for index, entry in ipairs(rows) do
     if type(entry.payload) == "string" and entry.payload ~= "" then
-      local ok, decoded = pcall(json_decode.owned, entry.payload)
-      local body = ok and type(decoded) == "table" and decoded.body
+      local decoded = json_decode.owned(entry.payload)
+      local body = type(decoded) == "table" and decoded.body
       if (entry.target == nil or entry.target == json_null) and type(body) == "table" then
         local lane = saved_lane(entry, decoded)
         local _, err = media:observe(lane, body, decoded.from)

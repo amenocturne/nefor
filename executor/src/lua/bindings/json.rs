@@ -6,12 +6,12 @@
 //! serde_json through mlua's `serialize` feature.
 //!
 //! Surface:
-//! - `nefor.json.encode(value) -> string`
-//! - `nefor.json.decode(string) -> value`
+//! - `nefor.json.encode(value) -> string | nil, err`
+//! - `nefor.json.decode(string) -> value | nil, err`
 //!
-//! Both raise a Lua error on failure (invalid JSON, unsupported value)
-//! rather than returning `(nil, err)` — callers wrap with `pcall` where
-//! they need a typed protocol fault.
+//! Invalid JSON and a value JSON cannot hold are errors to check, not raised.
+//! JSON `null` decodes to a sentinel, so `nil` always means an error. The
+//! MAG kernel and the mock plugin install the same contract in their VMs.
 
 use mlua::{Lua, LuaSerdeExt, Table, Value};
 
@@ -20,17 +20,20 @@ pub fn install_json(lua: &Lua, nefor_tbl: &Table) -> mlua::Result<()> {
     let json = lua.create_table()?;
 
     let encode_fn = lua.create_function(|lua, value: Value| {
-        let v: serde_json::Value = lua.from_value(value)?;
-        serde_json::to_string(&v)
-            .map_err(|e| mlua::Error::runtime(format!("nefor.json.encode: {e}")))
+        Ok(lua
+            .from_value::<serde_json::Value>(value)
+            .map_err(|e| e.to_string())
+            .and_then(|v| serde_json::to_string(&v).map_err(|e| e.to_string())))
     })?;
     json.set("encode", encode_fn)?;
 
-    let decode_fn = lua.create_function(|lua, s: String| {
-        let v: serde_json::Value = serde_json::from_str(&s)
-            .map_err(|e| mlua::Error::runtime(format!("nefor.json.decode: {e}")))?;
-        lua.to_value(&v)
-    })?;
+    let decode_fn =
+        lua.create_function(|lua, text: mlua::String| {
+            match serde_json::from_slice::<serde_json::Value>(&text.as_bytes()) {
+                Ok(v) => lua.to_value(&v).map(Ok),
+                Err(e) => Ok(Err(e.to_string())),
+            }
+        })?;
     json.set("decode", decode_fn)?;
 
     // serde_json arrays carry mlua's private array metatable, including
@@ -143,13 +146,25 @@ mod tests {
     }
 
     #[test]
-    fn decode_invalid_json_errors() {
-        let lua = setup();
-        let err = lua
-            .load(r#"nefor.json.decode("{not valid")"#)
+    fn failures_are_returned_beside_nil_and_null_is_a_value() {
+        setup()
+            .load(
+                r##"
+                local json = nefor.json
+                for _, text in ipairs({ "{not valid", "", '"\255"' }) do
+                  local value, err = json.decode(text)
+                  assert(value == nil and type(err) == "string")
+                end
+                for _, value in ipairs({ print, { "\255" } }) do
+                  local text, err = json.encode(value)
+                  assert(text == nil and type(err) == "string")
+                end
+                assert(json.decode("null") ~= nil and json.decode("false") == false)
+                assert(select("#", json.encode({})) == 1 and select("#", json.decode("[]")) == 1)
+                "##,
+            )
             .exec()
-            .expect_err("invalid JSON should error");
-        assert!(err.to_string().contains("nefor.json.decode"));
+            .unwrap();
     }
 
     #[test]

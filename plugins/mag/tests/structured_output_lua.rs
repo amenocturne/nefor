@@ -9,36 +9,7 @@ fn lua_root() -> PathBuf {
 fn harness() -> Lua {
     let lua = Lua::new();
     let nefor = lua.create_table().unwrap();
-    let json = lua.create_table().unwrap();
-    json.set(
-        "encode",
-        lua.create_function(|lua, value: Value| {
-            let value: serde_json::Value = lua.from_value(value)?;
-            serde_json::to_string(&value).map_err(mlua::Error::external)
-        })
-        .unwrap(),
-    )
-    .unwrap();
-    json.set(
-        "decode",
-        lua.create_function(|lua, source: String| {
-            let value: serde_json::Value =
-                serde_json::from_str(&source).map_err(mlua::Error::external)?;
-            lua.to_value(&value)
-        })
-        .unwrap(),
-    )
-    .unwrap();
-    json.set(
-        "mark_array",
-        lua.create_function(|lua, table: Table| {
-            table.set_metatable(Some(lua.array_metatable()));
-            Ok(table)
-        })
-        .unwrap(),
-    )
-    .unwrap();
-    nefor.set("json", json).unwrap();
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).unwrap();
 
     let typed = lua.create_table().unwrap();
     typed

@@ -99,33 +99,9 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     })?;
     nefor.set("opaque_id", opaque_id)?;
 
-    let json = lua.create_table()?;
-    let encode = lua.create_function(|lua, value: Value| {
-        let v: serde_json::Value = lua.from_value(value)?;
-        serde_json::to_string(&v).map_err(|e| mlua::Error::runtime(format!("json.encode: {e}")))
-    })?;
-    json.set("encode", encode)?;
-    let decode = lua.create_function(|lua, s: String| {
-        let v: serde_json::Value = serde_json::from_str(&s)
-            .map_err(|e| mlua::Error::runtime(format!("json.decode: {e}")))?;
-        lua.to_value(&v)
-    })?;
-    json.set("decode", decode)?;
+    nefor_lua_executor::lua::bindings::install_json(lua, &nefor)?;
     let is_null = lua.create_function(|_, value: Value| Ok(value.is_null()))?;
-    json.set("is_null", is_null)?;
-    let array_metatable = lua.array_metatable();
-    let is_array = lua.create_function(move |_, value: Value| {
-        Ok(matches!(value, Value::Table(ref table)
-            if table.metatable().is_some_and(|mt| mt.to_pointer() == array_metatable.to_pointer())))
-    })?;
-    json.set("is_array", is_array)?;
-    let array_metatable = lua.array_metatable();
-    let mark_array = lua.create_function(move |_, table: mlua::Table| {
-        table.set_metatable(Some(array_metatable.clone()));
-        Ok(table)
-    })?;
-    json.set("mark_array", mark_array)?;
-    nefor.set("json", json)?;
+    nefor.get::<mlua::Table>("json")?.set("is_null", is_null)?;
 
     let semantic_type = lua.create_table()?;
     let id = lua.create_function(|lua, descriptor: Value| {

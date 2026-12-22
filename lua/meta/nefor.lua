@@ -72,8 +72,8 @@
 ---@field sync_file fun(...: any): any
 
 ---@class nefor.json
----@field encode fun(value: any): string
----@field decode fun(text: string): any
+---@field encode fun(value: any): string?, string? the text, or nil and why the value is not JSON
+---@field decode fun(text: string): any, string? the value, or nil and an error; JSON null is not nil
 ---@field is_array fun(value: any): boolean
 ---@field mark_array fun(table: table): table
 ---@field null any

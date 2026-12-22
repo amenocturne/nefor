@@ -27,8 +27,8 @@ return function(case, session, roots, gate, backend, agentic_loop)
     end
   end
   local function event(entry)
-    local ok, env = pcall(nefor.json.decode, entry.payload)
-    if ok and type(env) == "table" and type(env.body) == "table" then return env end
+    local env = nefor.json.decode(entry.payload)
+    if type(env) == "table" and type(env.body) == "table" then return env end
   end
   local function trigger(env)
     local b = env.body

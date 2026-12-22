@@ -4,27 +4,7 @@ use std::path::PathBuf;
 fn harness() -> Lua {
     let lua = Lua::new();
     let nefor = lua.create_table().unwrap();
-    let json = lua.create_table().unwrap();
-    json.set(
-        "decode",
-        lua.create_function(|lua, source: String| {
-            let value: serde_json::Value =
-                serde_json::from_str(&source).map_err(mlua::Error::external)?;
-            lua.to_value(&value)
-        })
-        .unwrap(),
-    )
-    .unwrap();
-    json.set(
-        "mark_array",
-        lua.create_function(|lua, entries: Table| {
-            entries.set_metatable(Some(lua.array_metatable()));
-            Ok(entries)
-        })
-        .unwrap(),
-    )
-    .unwrap();
-    nefor.set("json", json).unwrap();
+    nefor_lua_executor::lua::bindings::install_json(&lua, &nefor).unwrap();
     lua.globals().set("nefor", nefor).unwrap();
     let package: Table = lua.globals().get("package").unwrap();
     let current: String = package.get("path").unwrap();
@@ -46,32 +26,13 @@ fn harness() -> Lua {
 #[test]
 fn zero_tool_model_turn_returns_provider_error_for_unexpected_call() {
     let lua = harness();
-    let json: Table = lua
-        .globals()
+    lua.globals()
         .get::<Table>("nefor")
         .unwrap()
-        .get("json")
+        .get::<Table>("json")
+        .unwrap()
+        .set("null", lua.null())
         .unwrap();
-    json.set(
-        "encode",
-        lua.create_function(|lua, value: mlua::Value| {
-            let value: serde_json::Value = lua.from_value(value)?;
-            serde_json::to_string(&value).map_err(mlua::Error::external)
-        })
-        .unwrap(),
-    )
-    .unwrap();
-    json.set("null", lua.null()).unwrap();
-    json.set(
-        "is_array",
-        lua.create_function(|lua, value: Table| {
-            Ok(value
-                .metatable()
-                .is_some_and(|meta| meta == lua.array_metatable()))
-        })
-        .unwrap(),
-    )
-    .unwrap();
     let build: mlua::Function = lua
         .load(include_str!("support/stock_turn.lua"))
         .eval()

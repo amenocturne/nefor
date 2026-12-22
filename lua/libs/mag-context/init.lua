@@ -181,14 +181,6 @@ local function render_public_modules(modules)
   return table.concat(lines, "\n")
 end
 
-local function decode_json(source)
-  if not (nefor and nefor.json and type(nefor.json.decode) == "function"
-      and type(nefor.json.is_array) == "function") then
-    error("mag-context: toolsets require the engine JSON binding", 4)
-  end
-  return pcall(nefor.json.decode, source)
-end
-
 -- The manifest is the configuration's toolsets file that its MAG bindings
 -- already read: `{ "<key>": { "policy": "<approval policy>", "tools":
 -- ["<tool>", ...] }, ... }`. A toolset is its tools together with its
@@ -201,9 +193,9 @@ local function toolsets(opts)
   local label = "mag-context toolsets"
   if type(opts) ~= "table" then error(label .. " must be a table", 3) end
   local path = nonempty(opts.manifest, label .. ".manifest")
-  local ok, manifest = decode_json(read_file(path))
-  if not ok then
-    error("mag-context: toolsets manifest " .. path .. " is not valid JSON: " .. tostring(manifest), 3)
+  local manifest, invalid = nefor.json.decode(read_file(path))
+  if invalid then
+    error("mag-context: toolsets manifest " .. path .. " is not valid JSON: " .. invalid, 3)
   end
   if type(manifest) ~= "table" or nefor.json.is_array(manifest) then
     error("mag-context: toolsets manifest " .. path .. " must be a JSON object", 3)

@@ -86,8 +86,8 @@ local send_to_loop = raw_send_to_loop
 local function decode_calls()
   local out = {}
   for _, c in ipairs(_test.calls()) do
-    local ok, decoded = pcall(json.decode, c.payload)
-    if ok and type(decoded) == "table" and type(decoded.body) == "table" then
+    local decoded = json.decode(c.payload)
+    if type(decoded) == "table" and type(decoded.body) == "table" then
       out[#out + 1] = { body = decoded.body, target = c.target }
     end
   end
@@ -206,8 +206,8 @@ do
   _test.calls_clear()
   _test.fire_bus("sessions.session_end", { session_id = session_id, producer_id = "fixture-producer" })
   for _, c in ipairs(_test.calls()) do
-    local ok, decoded = pcall(json.decode, c.payload)
-    if ok and type(decoded) == "table" and type(decoded.body) == "table" then
+    local decoded = json.decode(c.payload)
+    if type(decoded) == "table" and type(decoded.body) == "table" then
       assert(decoded.body.kind ~= "tool-gate.set_mode",
         "session_end must not change the running gate mode")
     end

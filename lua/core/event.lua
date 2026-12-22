@@ -16,9 +16,9 @@ function M.decode(entry)
     return nil, "entry.payload is not a non-empty string"
   end
 
-  local ok, decoded = pcall(json_decode.owned, payload)
-  if not ok then
-    return nil, "entry.payload is not valid JSON: " .. tostring(decoded)
+  local decoded, err = json_decode.owned(payload)
+  if decoded == nil then
+    return nil, "entry.payload is not valid JSON: " .. err
   end
   if type(decoded) ~= "table" then
     return nil, "decoded payload is not a table"

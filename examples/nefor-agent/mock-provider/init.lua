@@ -194,10 +194,7 @@ end
 local function typed_result(last, value)
   if last and last.role == "tool" and last.name == "write_output" then
     local receipt = last.content
-    if type(receipt) == "string" then
-      local ok, decoded = pcall(nefor.json.decode, receipt)
-      receipt = ok and decoded or nil
-    end
+    if type(receipt) == "string" then receipt = nefor.json.decode(receipt) end
     if type(receipt) == "table" and type(receipt.validation) == "table"
         and receipt.validation.status == "valid" then
       return mock.tool_call("submit_output", {})
@@ -252,8 +249,8 @@ local function after_tool(tool, user)
   end
   if tool.name == "mag-apply" then
     if process then
-      local ok, receipt = pcall(nefor.json.decode, output)
-      if ok and type(receipt) == "table" then
+      local receipt = nefor.json.decode(output)
+      if type(receipt) == "table" then
         if receipt.status == "completed" then return process_answer(receipt.result, process) end
         if receipt.status == "executing" then return mock.text("Waiting for the process workflow result.") end
       end
@@ -300,8 +297,8 @@ local function respond(request)
     local result = user:match("\n%-%-%- output %-%-%-\n(.*)")
     if result then
       result = result:match("^(.-)\n\n%-%-%- workflow %-%-%-") or result
-      local ok, decoded = pcall(nefor.json.decode, result)
-      if ok then return process_answer(decoded, process_run) end
+      local decoded = nefor.json.decode(result)
+      if decoded ~= nil then return process_answer(decoded, process_run) end
     end
     return mock.text("Process workflow did not return a usable result.")
   end

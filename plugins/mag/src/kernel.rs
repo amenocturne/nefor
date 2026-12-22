@@ -327,16 +327,18 @@ fn install_json(lua: &Lua, nefor_tbl: &Table) -> Result<(), MagError> {
     let json = lua.create_table()?;
 
     let encode = lua.create_function(|lua, value: Value| {
-        let v: JsonValue = lua.from_value(value)?;
-        serde_json::to_string(&v)
-            .map_err(|e| mlua::Error::runtime(format!("nefor.json.encode: {e}")))
+        Ok(lua
+            .from_value::<JsonValue>(value)
+            .map_err(|e| e.to_string())
+            .and_then(|v| serde_json::to_string(&v).map_err(|e| e.to_string())))
     })?;
     json.set("encode", encode)?;
 
-    let decode = lua.create_function(|lua, s: String| {
-        let v: JsonValue = serde_json::from_str(&s)
-            .map_err(|e| mlua::Error::runtime(format!("nefor.json.decode: {e}")))?;
-        lua.to_value(&v)
+    let decode = lua.create_function(|lua, text: mlua::String| {
+        match serde_json::from_slice::<JsonValue>(&text.as_bytes()) {
+            Ok(v) => lua.to_value(&v).map(Ok),
+            Err(e) => Ok(Err(e.to_string())),
+        }
     })?;
     json.set("decode", decode)?;
     json.set(

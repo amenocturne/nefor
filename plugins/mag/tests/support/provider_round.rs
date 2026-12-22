@@ -115,23 +115,6 @@ fn config() -> impl Fn(Value) -> Vec<Value> {
         .get("json")
         .unwrap();
     json.set("null", lua.null()).unwrap();
-    json.set(
-        "mark_array",
-        lua.create_function(|lua, t: Table| {
-            t.set_metatable(Some(lua.array_metatable()));
-            Ok(t)
-        })
-        .unwrap(),
-    )
-    .unwrap();
-    json.set(
-        "is_array",
-        lua.create_function(|lua, t: Table| {
-            Ok(t.metatable().is_some_and(|mt| mt == lua.array_metatable()))
-        })
-        .unwrap(),
-    )
-    .unwrap();
     canonical_conversation::install(&lua);
     let handle: mlua::Function = lua.globals().get("canonical_test_handle").unwrap();
     let pump: mlua::Function = lua

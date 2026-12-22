@@ -2,7 +2,7 @@ local root = assert(arg[1])
 package.path = root .. '/examples/nefor-agent/?.lua;' .. package.path
 local json = {
   encode = function(frame)
-    if frame.invalid then error('encoding failed', 0) end
+    if frame.invalid then return nil, 'encoding failed' end
     return frame.event or frame.next_session.resume
   end,
   decode = function(line) return line == 'accepted' and { accepted = true } or { input = line } end,

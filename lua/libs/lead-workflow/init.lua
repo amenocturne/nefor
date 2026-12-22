@@ -763,9 +763,7 @@ local function new(opts, test_hooks)
     if type(result.text) == "string" and #result.text > 0 then
       return result.text
     end
-    local ok, encoded = pcall(json.encode, result)
-    if ok and type(encoded) == "string" then return encoded end
-    return nil
+    return (json.encode(result))
   end
 
   -- Relay a kernel run's completion to the model as a fresh orchestrator turn
@@ -2256,8 +2254,8 @@ local function new(opts, test_hooks)
 
   local active_session
   local function receive_msg(entry, before_attachment)
-    local ok, decoded = pcall(json_decode.owned, entry.payload)
-    if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
+    local decoded = json_decode.owned(entry.payload)
+    if type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     terminal_history.observe(entry, decoded)
     if entry.historical or (entry.origin == "step" and entry.target ~= nil) then return end
     local body = decoded.body

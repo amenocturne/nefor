@@ -20,8 +20,8 @@ local function universal_arguments(arguments)
   if type(arguments) ~= "string" then return copy(arguments) end
   if type(nefor) == "table" and type(nefor.json) == "table"
       and type(nefor.json.decode) == "function" then
-    local ok, decoded = pcall(nefor.json.decode, arguments)
-    if ok then return copy(decoded) end
+    local decoded = nefor.json.decode(arguments)
+    if decoded ~= nil then return copy(decoded) end
   end
   return arguments
 end

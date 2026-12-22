@@ -32,8 +32,8 @@ return function(phase, actors)
   local inbound = provider.from_plugin_lines
   provider.from_plugin_lines = function(lines)
     for _, line in ipairs(lines) do
-      local ok, b = pcall(nefor.json.decode, line)
-      if ok and type(b) == "table" and (b.kind == "mock-plugin.probe"
+      local b = nefor.json.decode(line)
+      if type(b) == "table" and (b.kind == "mock-plugin.probe"
           or (b.kind == "mock-plugin.completion.event" and b.result and b.result.text == "late")) then
         publish { kind = "test.native", request_id = b.request_id, operation = b.operation or b.event,
           request = b.request, result = b.result }

@@ -166,8 +166,8 @@ local function test_openai_followup_history_json_encodes_canonical_tool_argument
   })
 
   local arguments = request.messages[2].tool_calls[1]["function"].arguments
-  local ok, decoded = pcall(json.decode, arguments)
-  assert_true(ok, "provider-bound assistant tool_call.arguments must always be valid JSON")
+  local decoded = json.decode(arguments)
+  assert_true(decoded ~= nil, "provider-bound assistant tool_call.arguments must always be valid JSON")
   assert_eq(decoded.intent, "inspect config",
     "canonical JSON-object arguments survive provider lowering")
   assert_eq(request.messages[3].content, "mag-apply: file must be non-empty",

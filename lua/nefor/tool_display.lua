@@ -280,8 +280,7 @@ end
 
 local function json_text(value)
   if type(value) ~= "table" then return tostring(value) end
-  local ok, encoded = pcall(nefor.json.encode, value)
-  return ok and encoded or fallback_structured_text(value)
+  return nefor.json.encode(value) or fallback_structured_text(value)
 end
 
 local function bounded_text(value, lines, bytes)

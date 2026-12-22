@@ -69,10 +69,10 @@ local function argument_diagnostic(arguments)
   end
   if type(arguments) == "string" then
     if arguments == "" then return "function.arguments was empty" end
-    local ok, decoded = pcall(nefor.json.decode, arguments)
-    if not ok then
+    local decoded, err = nefor.json.decode(arguments)
+    if decoded == nil then
       local diagnostic = type(nefor.json.parse) == "function" and nefor.json.parse(arguments).error or nil
-      return "function.arguments was malformed JSON: " .. bounded(decoded), nil, diagnostic
+      return "function.arguments was malformed JSON: " .. bounded(err), nil, diagnostic
     end
     if type(decoded) == "table" and not json_data.is_array(decoded) then return nil, decoded end
     if type(decoded) == "table" then return "arguments decoded to a JSON array" end
@@ -156,8 +156,8 @@ local function encode_args(args)
   if type(args) == "string" then return args end
   if type(nefor) == "table" and type(nefor.json) == "table"
       and type(nefor.json.encode) == "function" then
-    local ok, encoded = pcall(nefor.json.encode, args or {})
-    if ok and type(encoded) == "string" then return encoded end
+    local encoded = nefor.json.encode(args or {})
+    if encoded then return encoded end
   end
   return args
 end

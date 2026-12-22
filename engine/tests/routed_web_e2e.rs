@@ -132,8 +132,8 @@ end
 actor.spawn({{
   name = "mag",
   receive_msg = function(entry)
-    local ok, envelope = pcall(nefor.json.decode, entry.payload)
-    local body = ok and type(envelope) == "table" and envelope.body or nil
+    local envelope = nefor.json.decode(entry.payload)
+    local body = type(envelope) == "table" and envelope.body or nil
     if type(body) ~= "table" then return end
     local trace = assert(io.open("{trace_path}", "a"))
     trace:write(tostring(entry.origin), " ", tostring(body.kind), " ", tostring(body.state), " ", tostring(body.message), "\n")

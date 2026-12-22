@@ -14,8 +14,8 @@ local function install(mag, gate, provider, overtake)
   end
 
   local function decode(text)
-    local ok, value = pcall(nefor.json.decode, text)
-    if ok and type(value) == "table" then return value end
+    local value = nefor.json.decode(text)
+    if type(value) == "table" then return value end
   end
 
   -- Holding log rows and inserting a ping gives the fixture its own delivery order.

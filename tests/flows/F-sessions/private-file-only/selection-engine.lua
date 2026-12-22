@@ -4,8 +4,8 @@ local emit = require('core.envelope').emit
 local restored, split_reasoning, redelivered = nil, nil, false
 return function(entry)
   if entry.origin == 'step' and not entry.target then
-    local ok, env = pcall(nefor.json.decode, entry.payload)
-    local body = ok and type(env) == 'table' and env.body
+    local env = nefor.json.decode(entry.payload)
+    local body = type(env) == 'table' and env.body
     if type(body) == 'table' then
       if env.from == 'engine' and body.kind == 'chat.model.set_ack'
           and body.selection_origin == 'session_history' and not restored then

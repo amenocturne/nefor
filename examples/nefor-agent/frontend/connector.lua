@@ -5,7 +5,7 @@ local M = {}
 function M.open(channel, receive, failed, lost)
   local accept_handoff
   local enqueue = nefor.process.connect_unix_lines(channel, function(line)
-    local frame = json.decode(line)
+    local frame = assert(json.decode(line))
     if frame.accepted then
       local accepted = accept_handoff
       accept_handoff = nil
@@ -15,8 +15,8 @@ function M.open(channel, receive, failed, lost)
     end
   end, function(reason) (lost or failed)("TUI connection closed: " .. reason) end)
   local function send(frame)
-    local encoded, payload = pcall(json.encode, frame)
-    if not encoded then return nil, "Cannot encode TUI frame: " .. tostring(payload) end
+    local payload, err = json.encode(frame)
+    if not payload then return nil, "Cannot encode TUI frame: " .. err end
     local accepted, failure = enqueue(payload .. "\n")
     if not accepted then return nil, "Cannot send to the TUI connector: " .. tostring(failure) end
     return true

@@ -84,8 +84,8 @@ local function textual(value)
   if type(value) == "string" then return value end
   if type(nefor) == "table" and type(nefor.json) == "table"
       and type(nefor.json.encode) == "function" then
-    local ok, encoded = pcall(nefor.json.encode, value)
-    if ok and type(encoded) == "string" then return encoded end
+    local encoded = nefor.json.encode(value)
+    if encoded then return encoded end
   end
   return tostring(value or "")
 end

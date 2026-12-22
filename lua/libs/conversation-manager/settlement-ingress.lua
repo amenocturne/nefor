@@ -51,9 +51,9 @@ function M.new(opts)
     if count >= 256 then reject(fact, "tool_settlement_ingress_full"); return true end
     -- Bound retained metadata as well as result text. This encoding stays
     -- private, is not staged, and includes the actual escaped byte size.
-    local encoded, bytes = pcall(opts.encode, fact)
+    local encoded = opts.encode(fact)
     if not encoded then reject(fact, "tool_settlement_preparation_failed"); return true end
-    bytes = #bytes
+    local bytes = #encoded
     if pending_bytes + bytes > max_pending_bytes then
       reject(fact, "tool_settlement_ingress_full"); return true
     end

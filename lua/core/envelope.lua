@@ -49,21 +49,21 @@ end
 -- declared types, so Lua-resident type registrations have to set the
 -- field to the canonical-plugin name, not the engine.
 local function emit_as(from, target, body, checked)
-  local ok, payload = pcall(json.encode, {
+  local payload, encode_err = json.encode {
     type = "event",
     from = from,
     ts   = nefor.engine.now(),
     body = body,
-  })
-  if not ok then
+  }
+  if not payload then
     -- Checked callers own invocation cleanup and a small semantic fallback.
-    if checked then return nil, payload, "encoding" end
+    if checked then return nil, encode_err, "encoding" end
     local kind = (type(body) == "table" and tostring(body.kind)) or "(unknown)"
     nefor.log.error("agentic_workflow: json.encode failed — payload not emitted", {
       kind  = kind,
-      error = tostring(payload),
+      error = encode_err,
     })
-    local popup_ok, popup_payload = pcall(json.encode, {
+    local popup = json.encode {
       type = "event",
       from = "engine",
       ts   = nefor.engine.now(),
@@ -72,10 +72,10 @@ local function emit_as(from, target, body, checked)
         text  = "internal error: failed to encode bus event (kind="
                 .. kind .. "); see engine log",
       },
-    })
-    if popup_ok and nefor.engine and nefor.engine.send then
+    }
+    if popup and nefor.engine and nefor.engine.send then
       for _, peer in ipairs(nefor.engine.plugins()) do
-        pcall(nefor.engine.send, popup_payload, peer)
+        pcall(nefor.engine.send, popup, peer)
       end
     end
     return

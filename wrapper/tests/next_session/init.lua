@@ -91,9 +91,9 @@ local function request_next(session_id)
   local accepted = false
   local path = os.getenv("FIXTURE_CHANNEL") or channel
   local enqueue = nefor.process.connect_unix_lines(path, function(line)
-    local ok, ack = pcall(json.decode, line)
-    if ok and type(ack) == "table" and ack.input and ack.accepted == nil then return end
-    if accepted or not ok or type(ack) ~= "table" or ack.accepted ~= true then
+    local ack = json.decode(line)
+    if type(ack) == "table" and ack.input and ack.accepted == nil then return end
+    if accepted or type(ack) ~= "table" or ack.accepted ~= true then
       return fail("invalid or repeated wrapper ACK: " .. line)
     end
     accepted = true

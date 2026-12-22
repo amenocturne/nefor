@@ -19,8 +19,8 @@ end
 local function decode_calls()
   local out = {}
   for _, c in ipairs(_test.calls()) do
-    local ok, decoded = pcall(json.decode, c.payload)
-    if ok and type(decoded) == "table" and type(decoded.body) == "table" then
+    local decoded = json.decode(c.payload)
+    if type(decoded) == "table" and type(decoded.body) == "table" then
       out[#out + 1] = decoded.body
     end
   end

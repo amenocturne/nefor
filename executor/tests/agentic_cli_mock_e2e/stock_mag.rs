@@ -35,8 +35,8 @@ mock.serve { respond = function(request)
     -- A run that outlasts the tool's synchronous window answers with an
     -- acknowledgment and delivers its result later; wait for it so a slow
     -- machine takes the same path as a fast one.
-    local ok, receipt = pcall(nefor.json.decode, text)
-    if ok and type(receipt) == "table" and receipt.status == "executing" then
+    local receipt = nefor.json.decode(text)
+    if type(receipt) == "table" and receipt.status == "executing" then
       return mock.tool_call("mag-await", {run_id=receipt.run_id})
     end
   end

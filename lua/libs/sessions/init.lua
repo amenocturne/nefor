@@ -121,12 +121,11 @@ local function new(options, test_hooks)
     local fh, err = nefor.fs.open_append(path)
     if not fh then return nil, err end
     if not has_content then
-      local encoded, header_line = pcall(json.encode, {
+      local header_line = json.encode {
         _session   = true,
         session_id = session_id,
         started_at = nefor.engine.now(),
-      })
-      if not encoded then return close_file(fh, tostring(header_line)) end
+      }
       local ok, failure = fh:write(header_line .. "\n")
       if ok then ok, failure = fh:flush() end
       if not ok then return close_file(fh, failure) end
@@ -203,13 +202,12 @@ local function new(options, test_hooks)
   end
 
   local function append_row(fh, entry)
-    local ok, line = pcall(json.encode, {
+    local line = json.encode {
       ts      = entry.ts,
       origin  = entry.origin,
       target  = entry.target,
       payload = entry.payload,
-    })
-    if not ok then return nil, tostring(line) end
+    }
     return fh:write(line .. "\n")
   end
 
@@ -304,8 +302,8 @@ local function new(options, test_hooks)
       if line:sub(-1) ~= "\n" then return nil, "unterminated session JSONL line " .. index end
       if journal then journal[index] = line end
       offset = offset + #line
-      local decoded, row = pcall(json.decode, line)
-      if not decoded then return nil, "invalid JSON at session line " .. index end
+      local row = json.decode(line)
+      if row == nil then return nil, "invalid JSON at session line " .. index end
       if index == 1 then
         if type(row) ~= "table" or row._session ~= true or row.session_id ~= target_session_id then
           return nil, "invalid session header at line 1"
@@ -372,10 +370,6 @@ local function new(options, test_hooks)
     local done = control_envelope(session_protocol.resume_ended {
       session_id = target_session_id, request_id = request_id, replayed = #snapshot.rows, resume_id = resume_id,
     })
-    local encoded, import_start = pcall(json.encode, opening)
-    if not encoded then return reject(import_failure(tostring(import_start))) end
-    local done_encoded, import_done = pcall(json.encode, done)
-    if not done_encoded then return reject(import_failure(tostring(import_done))) end
     if prepare_import then
       local _, failure = prepare_import(snapshot.rows, opening, done, snapshot.json_null)
       if failure then return reject(import_failure(failure)) end
@@ -411,8 +405,8 @@ local function new(options, test_hooks)
         local written, write_error = write_rows(fh, prefix)
         if not written then persistence_failed(write_error) end
       end
-      nefor.engine.send(import_start)
-      nefor.engine.send(import_done)
+      nefor.engine.send(json.encode(opening))
+      nefor.engine.send(json.encode(done))
     end
     if defer_activation then
       -- Keep the writer and opening facts inactive until the composition

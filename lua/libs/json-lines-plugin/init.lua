@@ -38,8 +38,8 @@ function M.new(opts)
     local unanswered
     for _, line in ipairs(lines) do
       if line:find("%S") then
-        local ok, value = pcall(nefor.json.decode, line)
-        if not ok or type(value) ~= "table" then
+        local value = nefor.json.decode(line)
+        if type(value) ~= "table" then
           nefor.log.warn("json-lines-plugin: dropping a line that is not a JSON object",
             { plugin = name, line = line:sub(1, 200) })
         else
@@ -67,8 +67,8 @@ function M.new(opts)
 
   -- Success means queued, not read by the process.
   local function send(value)
-    local encoded, line = pcall(nefor.json.encode, value)
-    if not encoded then return nil, { code = "encoding_failed", message = tostring(line) } end
+    local line, err = nefor.json.encode(value)
+    if not line then return nil, { code = "encoding_failed", message = err } end
     return nefor.engine.deliver(name, line)
   end
 

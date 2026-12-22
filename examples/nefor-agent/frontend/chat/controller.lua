@@ -928,8 +928,7 @@ end
 local function display_value(value)
   if type(value) == "string" then return value end
   if value == nil then return "" end
-  local ok, encoded = pcall(nefor.json.encode, value)
-  return ok and encoded or tostring(value)
+  return nefor.json.encode(value) or tostring(value)
 end
 
 -- Canonical failures carry structured errors ({code, message, detail}).

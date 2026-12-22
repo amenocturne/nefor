@@ -1355,6 +1355,7 @@ dependencies = [
  "mag",
  "mlua",
  "nefor-cargo-test-harness",
+ "nefor-lua-executor",
  "serde",
  "serde_json",
  "sha2",

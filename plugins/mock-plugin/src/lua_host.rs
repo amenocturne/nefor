@@ -208,17 +208,20 @@ impl LuaHost {
         json.set(
             "encode",
             lua.create_function(|_, value: Value| {
-                let value = lua_value_to_json(value)?;
-                serde_json::to_string(&value)
-                    .map_err(|error| mlua::Error::runtime(format!("nefor.json.encode: {error}")))
+                Ok(lua_value_to_json(value)
+                    .map_err(|error| error.to_string())
+                    .and_then(|value| {
+                        serde_json::to_string(&value).map_err(|error| error.to_string())
+                    }))
             })?,
         )?;
         json.set(
             "decode",
             lua.create_function(|lua, source: String| {
-                let value: JsonValue = serde_json::from_str(&source)
-                    .map_err(|error| mlua::Error::runtime(format!("nefor.json.decode: {error}")))?;
-                json_value_to_lua(lua, &value)
+                match serde_json::from_str::<JsonValue>(&source) {
+                    Ok(value) => json_value_to_lua(lua, &value).map(Ok),
+                    Err(error) => Ok(Err(error.to_string())),
+                }
             })?,
         )?;
         nefor.set("json", json)?;

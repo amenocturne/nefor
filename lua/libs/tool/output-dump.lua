@@ -56,11 +56,7 @@ end
 local function stringify(output)
   if type(output) == "string" then return output, nil end
   if output == nil then return "", nil end
-  local ok, encoded = pcall(json.encode, output)
-  if not ok then
-    return nil, "json.encode: " .. tostring(encoded)
-  end
-  return encoded, nil
+  return json.encode(output)
 end
 
 ---@param value any
@@ -78,8 +74,7 @@ local function image_media_output(output)
   if is_image_media_table(output) then return output end
   if type(output) ~= "string" then return nil end
 
-  local ok, decoded = pcall(json.decode, output)
-  if not ok then return nil end
+  local decoded = json.decode(output)
   if is_image_media_table(decoded) then return decoded end
   return nil
 end
@@ -209,9 +204,8 @@ end
 ---@param meta_path string
 ---@param meta table
 local function write_meta(meta_path, meta)
-  local ok, encoded = pcall(json.encode, meta)
-  if not ok then return end
-  pcall(function() write_file(meta_path, encoded) end)
+  local encoded = json.encode(meta)
+  if encoded then write_file(meta_path, encoded) end
 end
 
 -- Write the full output to disk and return summary + path. On disk

@@ -12,8 +12,7 @@ function M.new(opts)
   local source = assert(opts.source)
 
   local function admit(value)
-    local ok, wire = pcall(opts.encode, value)
-    if ok and type(wire) == "string" then return wire end
+    return (opts.encode(value))
   end
 
   -- A marker is a bus row; a reply is a line for MAG, from the file source.

@@ -98,8 +98,8 @@ end
 local function decode_calls()
   local out = {}
   for _, c in ipairs(_test.calls()) do
-    local ok, decoded = pcall(json.decode, c.payload)
-    if ok and type(decoded) == "table" and type(decoded.body) == "table" then
+    local decoded = json.decode(c.payload)
+    if type(decoded) == "table" and type(decoded.body) == "table" then
       out[#out + 1] = { body = decoded.body, target = c.target, from = decoded.from }
     end
   end
@@ -3189,7 +3189,7 @@ do
   local encode = json.encode
   json.encode = function(value)
     if value.body and value.body.kind == "tool.result" and value.body.output then
-      error("encoding rejected by test boundary")
+      return nil, "encoding rejected by test boundary"
     end
     return encode(value)
   end

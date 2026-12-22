@@ -385,8 +385,8 @@ fn resume_emits_lifecycle_markers_in_order() {
         _trace = {}
         local json = nefor.json
         nefor.engine.send = function(payload, _target)
-            local ok, decoded = pcall(json.decode, payload)
-            if ok and type(decoded) == "table"
+            local decoded = json.decode(payload)
+            if type(decoded) == "table"
                and type(decoded.body) == "table"
                and type(decoded.body.kind) == "string" then
                 _trace[#_trace + 1] = "emit:" .. decoded.body.kind
@@ -580,8 +580,8 @@ fn init_with_resume_id_cold_starts_without_session_end() {
         local original_send = nefor.engine.send
         local json = nefor.json
         nefor.engine.send = function(payload, target)
-            local ok, decoded = pcall(json.decode, payload)
-            if ok and decoded and decoded.body and decoded.body.kind then
+            local decoded = json.decode(payload)
+            if decoded and decoded.body and decoded.body.kind then
                 table.insert(_seen, decoded.body.kind)
             end
             return original_send(payload, target)

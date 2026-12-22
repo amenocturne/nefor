@@ -3,9 +3,7 @@ local M = {}
 local function structured_text(data, json)
   if type(data) ~= "table" or data.value == nil then return nil end
   if type(json) ~= "table" or type(json.encode) ~= "function" then return nil end
-  local ok, encoded = pcall(json.encode, data.value)
-  if not ok or type(encoded) ~= "string" then return nil end
-  return encoded
+  return (json.encode(data.value))
 end
 
 -- This is the single interpretation boundary for human-authored prompts.

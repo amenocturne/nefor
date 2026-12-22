@@ -38,14 +38,14 @@ mock.serve {pace_ms = 0, respond = function(request)
   end
   if last.role == 'tool' and (last.name == 'mag-apply' or last.name == 'mag-await') then
     local text = type(last.content) == 'string' and last.content or nefor.json.encode(last.content)
-    local ok, receipt = pcall(nefor.json.decode, text)
+    local receipt = nefor.json.decode(text)
     -- A run that outlasts the tool's synchronous window answers with an
     -- acknowledgment and delivers its result later; wait for it so a slow
     -- machine takes the same path as a fast one.
-    if last.name == 'mag-apply' and ok and type(receipt) == 'table' and receipt.status == 'executing' then
+    if last.name == 'mag-apply' and type(receipt) == 'table' and receipt.status == 'executing' then
       return mock.tool_call('mag-await', {run_id = receipt.run_id})
     end
-    if ok and type(receipt) == 'table' and receipt.status == 'completed' then
+    if type(receipt) == 'table' and receipt.status == 'completed' then
       local result = receipt.result and receipt.result.value
       if result and result.termination.constructor == 'ProcessExited' and result.termination.value.code == 0 then
         return mock.text('Workflow wrote: ' .. result.stdout)
