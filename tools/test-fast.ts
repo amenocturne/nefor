@@ -1,21 +1,23 @@
+// One selection for the whole workspace: run package by package, Cargo resolves
+// features again for each one and rebuilds what they share.
+const tests = [
+  "capability_tools_lua_test",
+  "capability_tools_test",
+  "control_socket",
+  "conversation_manager_test",
+  "eof",
+  "example_tool_gate_test",
+  "frontend_lua_test",
+  "lines",
+  "message_type_test",
+  "read_only_tools_test",
+  "tool_constructor_test",
+];
 for (const command of [
-  "cargo test -p nefor --lib",
-  "cargo test -p nefor-lua-executor --lib",
-  "cargo test -p nefor-wrapper",
-  "cargo test -p nefor-lua-executor --test conversation_manager_test",
-  "cargo test -p nefor-lua-executor --test message_type_test",
-  "cargo test -p nefor-lua-executor --test example_tool_gate_test",
-  "cargo test -p nefor-lua-executor --test read_only_tools_test",
-  "cargo test -p nefor-lua-executor --test tool_constructor_test",
-  "cargo test -p nefor-lua-executor --test frontend_lua_test",
-  // The file-approval fixture launches these sibling binaries beside nefor.
-  "cargo build --bins -p nefor -p nefor-wrapper -p nefor-lua-executor -p mag-plugin -p mock-plugin -p basic-tools-plugin -p tool-gate-plugin",
-  "cargo test -p nefor-lua-executor --test capability_tools_lua_test",
-  "cargo test -p nefor --test capability_tools_test",
-  "cargo test -p tool-gate-plugin",
-  "cargo test -p git-worktree-plugin",
-  "cargo test -p nefor-tui --lib terminal_pump_tests",
+  // Some of the tests launch these binaries. The default lane builds the same set.
+  ["cargo", "build", "--workspace", "--locked", "--lib", "--bins", "--tests"],
+  ["cargo", "test", "--workspace", "--locked", "--lib", "--bins", ...tests.flatMap(name => ["--test", name])],
 ]) {
-  const child = Bun.spawnSync(command.split(" "), { stdio: ["inherit", "inherit", "inherit"] });
+  const child = Bun.spawnSync(command, { stdio: ["inherit", "inherit", "inherit"] });
   if (!child.success) process.exit(child.exitCode || 1);
 }

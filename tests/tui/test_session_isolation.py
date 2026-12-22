@@ -359,8 +359,8 @@ exec "$UV_PYTHON" "$@"
         rows = [json.loads(leaf) for leaf in leaves]
         assert all((s, g) == (sid, group) for s, g, _, _ in rows), rows
         calls = [(name, args) for _, _, name, args in rows]
-        assert len(calls) == 22, calls
-        assert calls.count(('cargo', ['test', '-p', 'nefor-lua-executor', '--test', 'capability_tools_lua_test'])) == 1, calls
+        assert len(calls) == 9, calls
+        assert calls.count(('cargo', ['build', '--workspace', '--locked', '--lib', '--bins', '--tests'])) == 1, calls
         assert calls.count(('cargo', ['fmt', '--all', '--check'])) == 1, calls
         assert calls.count(('cargo', ['clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings'])) == 1, calls
         assert calls.count(('check-test-lanes.sh', [])) == 1, calls
