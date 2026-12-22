@@ -11,10 +11,6 @@ local function frame(from, body)
   if ok and type(data) == "string" then return data end
 end
 
-local function append(payload)
-  return pcall(nefor.engine.send, payload, nil)
-end
-
 function M.new(owner, requester)
   local requests, receipts, counts = {}, {}, { queued = 0, requests = 0, replies = 0, bytes = 0 }
   local binding = {}
@@ -54,7 +50,7 @@ function M.new(owner, requester)
     end
     requests[slot.id] = slot
     counts.queued, counts.requests = counts.queued + 1, counts.requests + #payload
-    if append(payload) then return true end
+    if nefor.engine.try_send(payload) then return true end
     remove(slot)
     return false
   end
@@ -80,7 +76,7 @@ function M.new(owner, requester)
     if marker and payload and replace(slot, payload) then
       slot.token, slot.marker = token, marker
       receipts[token] = slot
-      if append(marker) then return true end
+      if nefor.engine.try_send(marker) then return true end
       receipts[token], slot.token, slot.marker = nil, nil, nil
       replace(slot, nil)
     end

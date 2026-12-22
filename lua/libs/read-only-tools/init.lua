@@ -35,14 +35,6 @@ end
 local required_string = require("core.settings").required_string
 local SOURCE_NAME = "read-only-tools"
 
-local function emit_result(body)
-  local admitted = envelope.checked_emit_as(SOURCE_NAME, nil, body)
-  if admitted then return end
-  local fallback, err = envelope.checked_emit_as(SOURCE_NAME, nil, tool_protocol.result { id = body.id,
-    error = "read-only-tools: response could not be published", error_code = "output_rejected" })
-  if not fallback then error({ kind = "tool_output_unavailable", error = err }, 0) end
-end
-
 local function discover_instruction_files(instructions, cwd, args, call)
   instructions.discover_deferred(args.path or ".", {
     cwd = cwd,
@@ -211,10 +203,20 @@ local function build(opts)
     tools[#tools + 1] = definition
   end
 
-  local spec = tool.actor {
-    source = tool.source { name = SOURCE_NAME, tools = tools, emit = emit_result },
-    gate = gate,
-  }
+  local source
+  local function publish(body)
+    local admitted, err = envelope.checked_emit_as(SOURCE_NAME, nil, body)
+    if admitted then return end
+    if body.kind == tool_protocol.prepared.kind or body.kind == tool_protocol.stream.kind
+        or (body.kind == tool_protocol.result.kind and body.error_code ~= "output_rejected") then
+      return source.result(body.id, {
+        error = "read-only-tools: response could not be published", error_code = "output_rejected",
+      })
+    end
+    nefor.log.error("read-only-tools: publication refused", { id = body.id, kind = body.kind, error = tostring(err) })
+  end
+  source = tool.source { name = SOURCE_NAME, tools = tools, emit = publish }
+  local spec = tool.actor { source = source, gate = gate }
   if git then
     local receive_tool = spec.receive_msg
     spec.receive_msg = function(entry, before_attachment)

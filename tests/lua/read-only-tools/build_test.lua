@@ -154,19 +154,19 @@ for _, already_settled in ipairs({ false, true }) do
     if nefor.json.decode(payload).body.kind == "tool.result" then terminals = terminals + 1 end
     return send(payload)
   end
-  local throwing = rot.build { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", extra_tools = { tool.define {
+  local failing = rot.build { gate = "tool-gate", skills_dir = (NEFOR_CONFIG_DIR or ".") .. "/skills", extra_tools = { tool.define {
     permission = "ReadOnly",
     approval = { ReadOnly = { decide = "safe", describe = tool.nothing }, Default = { decide = "safe", describe = tool.nothing } }, prepare = tool.nothing,
-    name = "custom", description = "Throwing custom tool",
+    name = "custom", description = "Failing custom tool",
     parameters = { type = "object" }, display = custom_display("custom"),
     execute = function(_, emit)
       if already_settled then emit.ok("completed") end
-      error("expected external invocation failure")
+      emit.err("expected external invocation failure")
     end,
   } } }
-  local result = invoke(throwing, "custom", {})
-  assert_true(terminals == 1, "throwing invocation settles exactly once")
-  assert_true(already_settled and result.output == "completed" or not already_settled and result.error ~= nil)
+  local result = invoke(failing, "custom", {})
+  assert_true(terminals == 1, "failed invocation settles exactly once")
+  assert_true(already_settled and result.output == "completed" or not already_settled and result.error == "expected external invocation failure")
   nefor.engine.send = send
 end
 

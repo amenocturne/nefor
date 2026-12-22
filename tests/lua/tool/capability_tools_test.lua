@@ -491,13 +491,14 @@ end
 
 -- Ordered writes use distinct ids for the source assessment and MAG execution.
 do
+  local decision = "unsure"
   local ordered_actions = require("libs.actions.actor").new { name = "ordered-actions", on_loss = error }
   local ordered = assert(tools.basic_actor_spec {
     gate = "tool-gate", binary = "/bin/basic-tools", actions = ordered_actions,
     max_read_bytes = 1024, on_capability_lost = function(_, message) error(message) end,
     prepared_writes = { cwd = "/fixture", decide = function(resolved)
       eq(resolved, "/fixture/ordered.txt", "Default decides on the prepared destination")
-      return "unsure", "fixture review"
+      return decision, "fixture review"
     end },
   })
   local function ingress(line)
@@ -597,6 +598,17 @@ do
   emitted = #sent
   ingress { id = "mismatched", output = "stale" }
   eq(#sent, emitted, "a result without execution is inert")
+
+  decision = "invalid"
+  prepare("bad-decision", "Default")
+  prepared("bad-decision")
+  assert(last_sent("tool.result", "bad-decision").error:find("decision is invalid", 1, true))
+  eq(last_sent("tool.prepared", "bad-decision"), nil, "invalid decision cannot authorize a write")
+  native("discard", "bad-decision", "failed decision releases the prepared handle")
+  local after_discard = #delivered
+  allow("bad-decision")
+  execute("bad-decision", 4, true)
+  eq(#delivered, after_discard, "late allow cannot dispatch the failed assessment")
 end
 
 local send = nefor.engine.send
@@ -727,10 +739,11 @@ end
 do
   local binding = require("libs.actions.private-replies").new("actions", "private-reader")
   local raw_frames, fail_send = {}, false
-  local saved_send = nefor.engine.send
-  nefor.engine.send = function(payload)
-    if fail_send then error("simulated append rejection") end
+  local saved_send = nefor.engine.try_send
+  nefor.engine.try_send = function(payload)
+    if fail_send then return nil, "simulated append rejection" end
     raw_frames[#raw_frames + 1] = { origin = "step", payload = payload }
+    return true
   end
   local function private_request(id, subscribed)
     return binding.request(action.request { id = id, executor = "actions", operation = "read_file",
@@ -775,7 +788,7 @@ do
   eq(binding.take(m2, json.decode(m2.payload).body.token).error_code, "output_rejected")
   eq(binding.take(marker, body.token).output, first.output)
   eq(binding.take(marker, body.token), nil, "marker is one-shot")
-  nefor.engine.send = saved_send
+  nefor.engine.try_send = saved_send
 end
 
 
@@ -854,8 +867,8 @@ end
 do
   local module = require("libs.compositors.private-tool-replies")
   local frames, invokes = {}, {}
-  local saved_send, saved_deliver = nefor.engine.send, nefor.engine.deliver
-  nefor.engine.send = function(payload) frames[#frames + 1] = { origin = "step", payload = payload } end
+  local saved_send, saved_deliver = nefor.engine.try_send, nefor.engine.deliver
+  nefor.engine.try_send = function(payload) frames[#frames + 1] = { origin = "step", payload = payload }; return true end
   nefor.engine.deliver = function(target, payload)
     eq(target, "basic-tools")
     invokes[#invokes + 1] = json.decode(payload)
@@ -900,7 +913,7 @@ do
   eq(invokes[3].id, "write-assess", "discard addresses the pending write")
   eq(#frames, frames_before, "no post-loss result or marker")
   eq(loss_count, 0, "already known MAG loss does not manufacture another loss")
-  nefor.engine.send, nefor.engine.deliver = saved_send, saved_deliver
+  nefor.engine.try_send, nefor.engine.deliver = saved_send, saved_deliver
 end
 
 -- A private read reply that cannot reach MAG detaches MAG and hands the
@@ -1018,36 +1031,28 @@ do
   eq(sent[published + 2].body.kind, "tool-gate.mode_changed", "the gate's lines are published under its name")
 end
 
--- A failed pre-dispatch observation still invokes and settles the action once.
+-- The action waits for scope observation, whether it completes now or later.
 do
-  local warn, warned = nefor.log.warn, 0
   local deferred
-  nefor.log.warn = function(message, fields)
-    eq(message, "Actions: before_dispatch failed")
-    assert(fields.error:find("fixture: action hook raised", 1, true))
-    warned = warned + 1
-  end
   local hook_actor = require("libs.actions.actor").new {
     name = "actions", on_loss = error,
     before_dispatch = function(env, proceed)
-      if env.body.id == "called-before-raise" then proceed() end
       deferred = proceed
-      error("fixture: action hook raised")
+      if env.body.id == "immediate" then proceed() end
     end,
   }
   local backend = lines_backend(hook_actor, "basic-tools")
-  for _, id in ipairs({ "raised", "called-before-raise" }) do
+  for _, id in ipairs({ "immediate", "held" }) do
     local start = #delivered
     hook_actor.receive_msg(raw("mag", action.request { id = id, executor = "actions",
       operation = "read_file", args = { path = "scratch.txt" } }))
+    eq(#delivered, start + (id == "immediate" and 1 or 0), "dispatch follows scope observation")
     deferred()
     eq(#delivered, start + 1, "action invokes exactly once even if the hook retained proceed")
     eq(delivered[#delivered].target, "basic-tools")
     backend.result(native_id(), { output = "fixture content" })
     eq(assert(last_sent("action.result", id)).output, "fixture content", "action still settles")
   end
-  eq(warned, 2, "both hook failures are logged")
-  nefor.log.warn = warn
 end
 
 -- Plugin lines fail one at a time: a line whose handling raises is skipped,

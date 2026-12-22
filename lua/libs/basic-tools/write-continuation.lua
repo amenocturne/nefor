@@ -116,12 +116,8 @@ function M.new(name, options, send_line)
         return true
       end
       entry.phase, entry.handle = 'prepared', output.handle
-      local ok, decision, reason = pcall(entry.decide, output.resolved)
-      if ok then entry.call.decided(decision, reason)
-      else
-        entry.call.err('Could not judge prepared write destination')
-        discard(entry)
-      end
+      entry.call.decided(entry.decide(output.resolved))
+      if entry.call.settled() then discard(entry) end
       return true
     end
     local call = executing[line.id]

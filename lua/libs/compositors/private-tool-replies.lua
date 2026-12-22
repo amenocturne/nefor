@@ -62,8 +62,7 @@ function M.new(opts)
       wire = slot.fallback
     end
     slot.wire = wire
-    local sent, admitted = pcall(opts.try_send, slot.marker)
-    if sent and admitted then return true end
+    if opts.try_send(slot.marker) then return true end
     release(slot)
     return false
   end
