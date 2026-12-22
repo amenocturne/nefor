@@ -117,7 +117,7 @@ fn workspace_manifest_initialization_uses_native_no_clobber() {
     lua.load(
         r#"
         local path, err = store.ensure_project(ws)
-        assert(path == nil and err == "failed to initialize project manifest: " .. ws .. "/mag.toml")
+        assert(path == nil and err:find("failed to initialize project manifest: " .. ws .. "/mag.toml: ", 1, true) == 1)
         "#,
     )
     .exec()

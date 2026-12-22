@@ -45,33 +45,7 @@ function M.compile_request(id, project_root, entry, module_roots, project_build)
   }
 end
 
-local sh_quote = require("nefor.shell").quote
-
-local function mkdir_p(path)
-  if nefor and nefor.fs and type(nefor.fs.mkdir_p) == "function" then
-    local ok = pcall(nefor.fs.mkdir_p, path)
-    if ok then return true end
-  end
-  local ok = os.execute("mkdir -p " .. sh_quote(path) .. " >/dev/null 2>&1")
-  return ok == true or ok == 0
-end
-
-local function exists(path)
-  if nefor and nefor.fs and type(nefor.fs.exists) == "function" then
-    return nefor.fs.exists(path)
-  end
-  local handle = io.open(path, "r")
-  if handle then handle:close(); return true end
-  return false
-end
-
-local function is_symlink(path)
-  if nefor and nefor.fs and type(nefor.fs.is_symlink) == "function" then
-    return nefor.fs.is_symlink(path) == true
-  end
-  local result = os.execute("test -L " .. sh_quote(path) .. " >/dev/null 2>&1")
-  return result == true or result == 0
-end
+local fs = nefor.fs
 
 -- The directories between a session's MAG folder and a workspace are created
 -- by this library from run and node names. One of them being a symlink would
@@ -81,11 +55,11 @@ local function workspace_symlink(root, workspace)
   if type(root) == "string" and workspace:sub(1, #root + 1) == root .. "/" then
     session, rest = workspace:sub(#root + 2):match("^([^/]+)/(.+)$")
   end
-  if not session then return is_symlink(workspace) end
+  if not session then return fs.is_symlink(workspace) end
   local current = root .. "/" .. session
   for part in rest:gmatch("[^/]+") do
     current = current .. "/" .. part
-    if is_symlink(current) then return true end
+    if fs.is_symlink(current) then return true end
   end
   return false
 end
@@ -139,15 +113,9 @@ local function resolve_file(root, workspace, file)
   local current = workspace
   for _, part in ipairs(parts) do
     current = current .. "/" .. part
-    if is_symlink(current) then return nil, "symlink paths are not allowed: " .. file end
+    if fs.is_symlink(current) then return nil, "symlink paths are not allowed: " .. file end
   end
   return current
-end
-
-local function ensure_parent(path)
-  local parent = path:match("(.+)/[^/]+$")
-  if parent and not mkdir_p(parent) then return nil, "cannot create parent directory" end
-  return true
 end
 
 local function read_text(path)
@@ -160,8 +128,8 @@ local function read_text(path)
 end
 
 local function write_text(path, content)
-  local ok, err = ensure_parent(path)
-  if not ok then return nil, err end
+  local parent = fs.mkdir_p(path:match("(.+)/[^/]+$"))
+  if not parent.ok then return nil, "cannot create parent directory: " .. parent.error end
   local handle, open_error = io.open(path, "w")
   if not handle then return nil, open_error end
   local wrote, write_error = handle:write(content)
@@ -182,27 +150,19 @@ local function ensure_project(root, ws)
     return nil, "workspace must be an absolute path"
   end
   if workspace_symlink(root, ws) then return nil, "workspace is a symlink" end
-  if not mkdir_p(ws) then
-    return nil, "failed to create workspace: " .. ws
-  end
+  local made = fs.mkdir_p(ws)
+  if not made.ok then return nil, "failed to create workspace: " .. ws .. ": " .. made.error end
 
   -- noclobber also protects an authored manifest created concurrently. Existing
   -- content (even invalid TOML) belongs to the author, not initialization.
   local manifest = ws .. "/mag.toml"
-  local fs = nefor and nefor.fs
-  local ok
-  if fs and type(fs.exists) == "function" and type(fs.create_file) == "function" then
-    ok = fs.exists(manifest) or fs.create_file(manifest, "version = 1\n").ok
-  else
-    local quoted = sh_quote(manifest)
-    local status = os.execute("test -e " .. quoted
-      .. " || (set -C; printf 'version = 1\\n' > " .. quoted .. ")")
-    ok = status == true or status == 0
+  if not fs.exists(manifest) then
+    local created = fs.create_file(manifest, "version = 1\n")
+    if not created.ok then
+      return nil, "failed to initialize project manifest: " .. manifest .. ": " .. created.error
+    end
   end
-  if not ok then
-    return nil, "failed to initialize project manifest: " .. manifest
-  end
-  return ws, nil
+  return ws
 end
 
 local function write_file(root, workspace, file, new_string, old_string)
@@ -210,7 +170,7 @@ local function write_file(root, workspace, file, new_string, old_string)
   if not path then return nil, path_error end
   if type(new_string) ~= "string" then return nil, "new_string must be a string" end
   if old_string == nil then
-    local existed = exists(path)
+    local existed = fs.exists(path)
     local project, project_error = ensure_project(root, workspace)
     if not project then return nil, project_error end
     local ok, error = write_text(path, new_string)
@@ -242,7 +202,7 @@ end
 local function require_file(root, workspace, file)
   local path, path_error = resolve_file(root, workspace, file)
   if not path then return nil, path_error end
-  if not exists(path) then return nil, "source unavailable: " .. file end
+  if not fs.exists(path) then return nil, "source unavailable: " .. file end
   return path
 end
 
