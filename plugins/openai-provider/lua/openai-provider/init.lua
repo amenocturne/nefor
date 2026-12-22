@@ -17,8 +17,6 @@ end
 -- The Chat Completions form of a call, whose arguments are a JSON text. Nil
 -- when they are not an object.
 local function native_call(call)
-  -- An interrupted message can hold a call that never got its ID.
-  if not (call.id and call.name) then return call end
   local arguments = call.arguments
   if type(arguments) == "string" then
     local ok, decoded = pcall(json.decode, arguments)
@@ -42,7 +40,7 @@ local function context_message(message)
       local native = native_call(call)
       if not native then
         return nil, { code = "invalid_tool_arguments",
-          message = "The arguments recorded for tool call `" .. call.id .. "` are not a JSON object" }
+          message = "The arguments recorded for tool call `" .. tostring(call.id) .. "` are not a JSON object" }
       end
       out.tool_calls[index] = native
     end

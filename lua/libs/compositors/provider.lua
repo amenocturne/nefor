@@ -73,8 +73,11 @@ local FINAL_EVENTS = { completed = true, failed = true, error = true }
 -- Model requests, from the invocation to the process's last event about it.
 local function model_requests(provider)
   local name, translator = provider.name, provider.translator
-  -- { conversation_id, model, charged, cancelled } by request ID. A cancelled
-  -- request stays, because its charge can still arrive.
+  -- By request ID: `conversation_id` and `model`; `charged`, the accounts it
+  -- has a charge on; `counted`, its token counts until it completes; and
+  -- `cancelled`. A cancelled request stays, because its charge can still
+  -- arrive. openai-provider doesn't say when it is done with one, so those stay
+  -- for the session.
   local open = {}
   -- The gate's tools by name: some add text to their description for the
   -- approval policy of the agent that asks.
@@ -180,8 +183,8 @@ end
 local function compactions(provider)
   local name, translator, publish = provider.name, provider.translator, provider.publish
   local running = {} -- the compaction request by its ID
-  local context_windows -- by model; nil until the process has listed its models
-  local waiting = {} -- prepare requests that need `context_windows`
+  local context_windows -- by model, from the model list; nil until it arrives
+  local waiting = {} -- prepare requests that wait for the model list
   local compaction = {}
 
   local function unsupported()
@@ -205,11 +208,11 @@ local function compactions(provider)
   function compaction.list_failed(failure)
     answer_waiting(function(request)
       prepared(request, { kind = "Error",
-        error = error_value.normalize(failure, "compaction_catalog_failed", "Catalog preparation failed") })
+        error = error_value.normalize(failure, "model_list_failed", "The provider could not list its models") })
     end)
   end
 
-  local function wait_for_models(request)
+  local function wait_for_list(request)
     waiting[#waiting + 1] = request
     if #waiting > 1 then return end
     local ok, refused = translator.deliver { kind = translator.kinds.models_list_requested }
@@ -221,9 +224,9 @@ local function compactions(provider)
   function compaction.prepare(request)
     local policy, failure = request.policy, nil
     local window = context_windows and context_windows[request.model]
-    if policy and policy ~= nefor.json.null and policy.kind ~= "Disabled" then
+    if policy and policy.kind ~= "Disabled" then
       failure = unsupported()
-      if not failure and not context_windows then return wait_for_models(request) end
+      if not failure and not context_windows then return wait_for_list(request) end
       if not failure and not window then
         failure = { code = "compaction_capacity_missing",
           message = "Regular context window is unavailable for selected model" }
@@ -233,7 +236,7 @@ local function compactions(provider)
       or { kind = "Ready", regular_window = window, capability = translator.compaction_capability() })
   end
 
-  function compaction.models_listed(body)
+  function compaction.listed(body)
     context_windows = body.context_windows or {}
     answer_waiting(compaction.prepare)
   end
@@ -297,8 +300,8 @@ local function compactions(provider)
   end
 
   function compaction.process_lost()
-    compaction.list_failed { code = "compaction_catalog_failed",
-      message = "Provider transport lost during catalog preparation" }
+    compaction.list_failed { code = "model_list_failed",
+      message = "The provider stopped before it listed its models" }
     for _, request in pairs(running) do
       fail(request, { code = "provider_delivery_failed", outcome = "unknown",
         message = "Provider compaction delivery failed; prior effects are unknown" })
@@ -368,8 +371,9 @@ function M.spawn_spec(name, command, opts)
     selecting = nil
   end
 
-  -- What the process writes, by kind. A handler that returns true leaves the
-  -- message to be announced on the bus as well.
+  -- What this actor does with a message from its process, by kind. After a
+  -- handler that returns true, and for any other kind, the translator says what
+  -- the bus should hear of it, which can be nothing.
   local from_process = {}
   local function on(kind, handle)
     if kind then from_process[kind] = handle end
@@ -379,13 +383,15 @@ function M.spawn_spec(name, command, opts)
   on(kinds.compaction_result, compaction.finished)
   on(kinds.compaction_retry, compaction.retried)
   on(kinds.models_listed, function(body)
-    compaction.models_listed(body)
+    compaction.listed(body)
     return true
   end)
   on(kinds.ready, function()
     if opts.static_token then send { kind = kinds.auth_set, token = opts.static_token } end
   end)
   on(kinds.hello, function(body)
+    -- Startup waits for the hello itself. The translator adds the model the
+    -- process started with.
     publish(body)
     return true
   end)
