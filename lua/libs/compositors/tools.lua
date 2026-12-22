@@ -255,7 +255,7 @@ function M.gate_spec(gate_name, command, opts)
       invocation = nil
     end
     local emitter = chat_emitter.instruction(invocation, function(body) return envelope.checked_emit(nil, body) end)
-    if not emitter.valid() and type(env.body) == "table" and env.body.kind == translator.kinds.tool_invoke then
+    if not emitter.valid() and translator.is_outbound_tool_invoke(env) then
       nefor.log.warn("tool-gate: instruction notice suppressed for invalid scope", {
         tool = env.body.name, reason = emitter.validation_error(),
       })

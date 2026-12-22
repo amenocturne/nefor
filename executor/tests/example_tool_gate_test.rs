@@ -674,6 +674,31 @@ fn gate_reports_invalid_advertised_display_and_forwards_valid_variant() {
 }
 
 #[test]
+fn gate_warns_when_an_invocation_has_no_valid_scope_for_instruction_notices() {
+    let lua = Lua::new();
+    install_stub_nefor_with_send_and_deliver_recorders(&lua).expect("stub");
+    set_package_path(&lua).expect("set package.path");
+    lua.load(
+        r#"
+        local warnings = {}
+        nefor.log.warn = function(message, fields) warnings[#warnings + 1] = { message, fields } end
+        local gate = assert(require("libs.compositors.tools").gate_spec("tool-gate", { "fake" }, { instruction_cwd = "." }))
+        to_gate(gate, {
+          { type = "event", from = "mag", body = { kind = "tool-gate.tool.invoke", id = "run/cap-1",
+            from = "lead.run-tool", name = "read_file", args = { path = "a.txt" } } },
+          { type = "event", from = "mag", body = { kind = "tool.result", id = "run/cap-1", output = "text" } },
+        })
+        assert(#warnings == 1, "only the invocation is reported")
+        assert(warnings[1][1] == "tool-gate: instruction notice suppressed for invalid scope")
+        assert(warnings[1][2].tool == "read_file" and warnings[1][2].reason == "missing invocation provenance")
+        assert(#_deliver_trace == 2, "the gate still decides the call")
+        "#,
+    )
+    .exec()
+    .expect("report an invocation without provenance");
+}
+
+#[test]
 fn tool_gate_wrapper_emits_instruction_reminder_on_outbound_folder_touching_invoke() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // The wrapper records private context metadata from tools.advertise,
