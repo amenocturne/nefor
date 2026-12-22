@@ -1,38 +1,10 @@
 -- Prepare each result before the provider boundary records the merged batch.
 
-local kinds = require("kinds")
 local json_data = require("nefor.json_copy")
-local node_approval = require("node-approval")
 local model_context = require("libs.model-context")
-local result_observation = require("result-observation")
 local has_error = require("nefor.tool_protocol").has_error
 
 local M = {}
-
-M.declaration = {
-  name = "tool-result",
-  -- Passes tool results back to the model.
-  approval = node_approval.inert("tool result"),
-  semantic = {
-    input={kind="named",name="nefor.wire.ToolHandle",arguments={}},
-    output={kind="named",name="nefor.contracts.ProviderInput",arguments={}},
-    inputs={{wire="generic-tool.ToolHandle",type={kind="named",name="nefor.wire.ToolHandle",arguments={}}}},
-    outputs={{wire="generic-provider.ProviderOut",type={kind="named",name="nefor.contracts.ProviderInput",arguments={}}}},
-  },
-
-  params = {},
-  template = { relocations = {} },
-
-  inputs = {
-    handle = "generic-tool.ToolHandle",
-  },
-
-  outputs = {
-    "generic-provider.ProviderOut",
-  },
-
-  signals = {},
-}
 
 function M.prepare(r)
   local message = {
@@ -89,42 +61,6 @@ function M.is_prepared(message)
   end
   return has_error(message) or type(message.content) == "string"
     or model_context.is_image_media(message.content) or model_context.is_image_reference(message.content)
-end
-
--- construct(id, params, emit, deps) -> instance
-function M.construct(id, _, emit, deps)
-  local function sign(message)
-    message.from = id
-    return message
-  end
-
-  local instance = { id = id }
-  function instance.deliver(activation)
-    local input = activation.messages[1]
-    local message = input.message
-    local arrival = input.arrival
-    local metadata = arrival and arrival.control_metadata
-    -- Prepare the live value, not the durable model view. The provider merges
-    -- the batch and records the canonical settlement at its context boundary.
-    local prepared = nefor.json.mark_array({})
-    local results, err = deps.take_results(message.value)
-    if not results then return { status = "failed", failure = kinds.Failed, value = { error = err } } end
-    for i, result in ipairs(results) do prepared[i] = M.prepare(result) end
-    local firing_id = activation.firing_id
-    emit(sign({ kind = "generic-provider.ProviderOut",
-      control_metadata = firing_id and { tool_result_input_firing_id = firing_id,
-        tool_result_refs = metadata and metadata.tool_result_refs } or nil,
-      value = { content = prepared } }),
-      result_observation.batch("content", results),
-      arrival and arrival.discard_tool_batch)
-    return { status = "ok" }
-  end
-
-  -- Readiness confirmation (actor-model.md, Lifecycle): construction happens at
-  -- the first activation, so this emit coincides with beginning work.
-  emit(sign({ kind = kinds.ready }))
-
-  return instance
 end
 
 return M

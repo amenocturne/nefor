@@ -452,8 +452,7 @@ local nudges = require("runtime.mag-nudges")
 include(mag.stock_node_actor(nudges, nil, nudges.accepts))
 include(node_actor(require("runtime.mag-options")))
 include(node_actor(require("runtime.mag-actions"), actions.name))
-local projection = require("libs.model-context").new(model_context)
-include(node_actor(require("runtime.mag-model"), projection))
+include(node_actor(require("runtime.mag-model")))
 
 -- Check the toolsets against the tools the sources actually define before
 -- anything starts. A provider whose translator declares tools adds its own.
@@ -467,9 +466,9 @@ if membership_err then return stop_startup(membership_err) end
 -- Each round offers only the tools named by its graph, with the schemas
 -- their sources advertise. The graph still sends calls through the gate.
 local round_catalog = require("runtime.mag-catalog")(sources)
-include(require("runtime.mag-provider-round")(node_actor, round_catalog, projection, mag.listen_private))
+include(require("runtime.mag-provider-round")(node_actor, round_catalog, mag.listen_private))
 include(require("runtime.mag-stock-turn")(mag.stock_node_actor, {
-  projection = projection, catalog = round_catalog, settlement_ingress = settlement_ingress, listen_private = mag.listen_private,
+  catalog = round_catalog, settlement_ingress = settlement_ingress, listen_private = mag.listen_private,
 }))
 
 -- conversation-manager: the conversation reader.

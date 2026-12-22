@@ -441,6 +441,7 @@ function M:bus_response(response)
   self:collect(entry.requester, entry.firing_id, function()
     return instance.deliver({
       kind = "reply",
+      id = response.id,
       ref = entry.ref,
       result = response.result,
       output_path = response.output_path,

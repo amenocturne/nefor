@@ -208,11 +208,9 @@ That entry carries `conversation_id` and `tool_call_id` for the existing
 identifies a call, not a durable result: the conversation reply determines
 whether text is available. Standalone calls have no conversation reference;
 provider-native and request-local settlements do not become executor slots.
-The `tool-result` adapter marks the prepared `ProviderOut` with
-`control_metadata.tool_result_input_firing_id`. Its firing links back to the
-incoming handle, and the prepared turn preserves slot order. An inspector
-uses that same reference for both raw handles and prepared turns; neither
-arrival contains the final allocated text used for display.
+An inbox passes the handle on inside its own decision, so an inspector finds
+the same slots there. No arrival contains the final allocated text used for
+display.
 - `mag.diagnostic { run_id, from, diagnostic }` carries serializable domain
   diagnostics such as validation failures or process exit facts. Diagnostics
   describe what happened; they do not prescribe a view.
@@ -321,25 +319,21 @@ reads exactly this — no alias fallbacks, no shape sniffing.
 | ----------------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `nefor.tools.ToolCalls`       | graph → standalone tools      | `value = { calls = { { id, name, args }, … } }` |
 | `generic-tool.ToolCalls`      | provider actor → run-tool                | `value = { calls = { { id, name, args }, … }, request_local_tools = { name, … } }` |
-| `generic-tool.ToolHandle`     | run-tool → tool-result        | `value = { executor, firing_id, results = { { id, name, origin, settlement }, … } }` (index-ordered to the calls)                |
+| `generic-tool.ToolHandle`     | run-tool → inbox or model     | `value = { executor, firing_id, results = { { id, name, origin, settlement }, … } }` (index-ordered to the calls)                |
 | `generic-provider.TextAnswer` | llm → result boundary         | `result` (raw provider result); `text?`, `text_answer?` (lifted when result is a table)                                           |
 
 The llm factory is the provider boundary: it normalizes the provider's native
 tool-call shape (`name`/`arguments`, or a nested `function`) into the pinned
 typed `ToolCalls` value once. Neither wire accepts already-settled calls. The
-provider instance retains intrinsic settlements in private slots. The tool-result
-actor emits one prepared live batch in ProviderOut's value, not a copy of the
-raw ToolHandle. It retains image content and, for oversized text, only the
-usable ends, original byte count and persisted path. A ToolHandle refers to
-the replies instead of holding them. Where one leaves the run as its result,
-or enters an agent as its typed task, each reference also gets its reply's
-`output` or `error`, because that reader hasn't followed the calls. A prepared
-batch's additional arrival observation carries only ordered
-call identities, status and any per-call output path: a prepared batch is not
-a canonical conversation settlement, and session resume does not restore live
-MAG node inputs. The provider merges these
-with its private settlements in model order before applying the whole-batch
-context budget. The tools actor requires an explicit list of tool names; an
+provider instance retains intrinsic settlements in private slots. A ToolHandle
+refers to its replies instead of holding them: `settlement` is `Returned` or
+`Failed` with the id of the call's `tool.result`, or `Interrupted` or
+`Unanswered` with the error of a call that has none. The model that made the
+calls looks the replies up and merges them with its private settlements in
+model order before applying the whole-batch context budget. Where a handle
+leaves the run as its result, or enters an agent as its typed task, each
+reference also gets its reply's `output` or `error`, because that reader
+hasn't followed the calls. The tools actor requires an explicit list of tool names; an
 empty list grants no tools. A non-object argument settles its slot with an
 error without calling the gate.
 
@@ -547,8 +541,7 @@ diagnostic for a standalone `tools` batch with no consumer (including the
 terminal result and dynamic operations), received slots of an incomplete batch
 irreversibly dropped on kill, or a returned batch explicitly rejected by its
 sole model continuation before any canonical append. The rejection follows the
-executor's original firing and ordered slots, including through the stock
-`tool-result` adapter; it does not look up slots by the rejecting model's call IDs.
+executor's original firing and ordered slots, not the rejecting model's call IDs.
 Fanout and transforms that can change the batch do not carry this disposal authority.
 
 The diagnostic records the firing ID, reason and ordered slots. Each slot

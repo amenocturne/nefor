@@ -1,5 +1,5 @@
--- A model or inbox firing can carry a whole batch of private tool results. Put only
--- a receipt on the log. The recipient takes the body once, at that row,
+-- A model or inbox firing can carry a whole prompt, answer or list. Put only a
+-- receipt on the log. The recipient takes the body once, at that row,
 -- not synchronously in the sender's callback (which would overtake controls).
 local envelope = require("core.envelope")
 local conversation = require("nefor.conversation_protocol")

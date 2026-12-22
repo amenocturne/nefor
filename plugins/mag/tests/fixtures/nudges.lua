@@ -47,7 +47,7 @@ local workflow = {before="[child] ", text="workflow", after="", output_path={pre
 local answer = {constructor="Ok", value="done"}
 local null = nefor.json.decode("null")
 local function ref(id)
-  return {id=id, name="read_file", origin={constructor="Standalone", value=null}, settlement={constructor="Returned", value=null}}
+  return {id=id, name="read_file", origin={constructor="Standalone", value=null}, settlement={constructor="Returned", value=id}}
 end
 local batch = {executor="tools", firing_id="tools:1", results={ref("one"), ref("two")}}
 local messages = {{role="user", content="B"}, {role="user", content="B continued"}}
@@ -117,7 +117,7 @@ local stock = require("runtime.mag-stock-turn")(function(actor, deps)
       diagnostic = body.diagnostic
     end
   end, deps)
-end, { projection = require("libs.model-context").new(require("libs.model-context-policy")), catalog = {} })
+end, { catalog = {} })
 stock {kind="mag.model_turn", run_id="run", node_id="model", firing_id="feedback",
   context={scope="test"}, input={constructor="Right", value=interrupted.value.value}}
 assert(diagnostic.kind == "unused_tool_results" and diagnostic.reason == "feedback_without_waiting_turn")

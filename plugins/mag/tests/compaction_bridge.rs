@@ -179,7 +179,7 @@ artifacts.compile((|g| => graph.add_edges(g, edges)) : fn(graph.Graph) -> graph.
                 local rows = {}
                 local receive = stock(function(factory, deps)
                   return factory.new(function(body) rows[#rows + 1] = body end, deps)
-                end, { projection = require("libs.model-context").new(require("libs.model-context-policy")), catalog = {} })
+                end, { catalog = {} })
                 receive(fire)
                 local writes = #rows
                 assert(writes > 0)

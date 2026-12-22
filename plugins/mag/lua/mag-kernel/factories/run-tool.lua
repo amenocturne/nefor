@@ -108,7 +108,7 @@ function M.construct(id, params, emit, deps)
 
   local instance = { id = id }
 
-  local function emit_results(results, control_metadata, interrupted, call_refs, discard_tool_batch, external_model)
+  local function emit_results(results, control_metadata, interrupted, call_refs, discard_tool_batch, awaited)
     local refs = nefor.json.mark_array({})
     for i, result in ipairs(results) do
       local kind = tool_protocol.has_error(result) and "Failed" or "Returned"
@@ -118,11 +118,11 @@ function M.construct(id, params, emit, deps)
       local origin = ref and { constructor = "Conversation", value = ref.conversation_id }
         or { constructor = "Standalone", value = nefor.json.decode("null") }
       refs[i] = { origin = origin, id = result.id, name = result.name, settlement = { constructor = kind,
-        value = (interrupted[i] or result.unanswered) and result.error or nefor.json.decode("null") } }
+        value = (interrupted[i] or result.unanswered) and result.error or result.reply_id } }
     end
     local handle = { executor = id, firing_id = control_metadata.firing_id, results = refs }
     if deps.remember_results and #results > 0 then
-      deps.remember_results(handle, results, discard_tool_batch, external_model)
+      deps.remember_results(handle, results, discard_tool_batch, awaited)
     end
     emit(sign({ kind = "generic-tool.ToolHandle", value = handle, control_metadata = control_metadata }),
       nil, discard_tool_batch)
@@ -175,10 +175,7 @@ function M.construct(id, params, emit, deps)
       discard("standalone_without_consumer")
     end
     local metadata = batch.control_metadata
-    if batch.standalone and batch.interruption then
-      metadata.interruption = batch.interruption
-    end
-    emit_results(results, metadata, batch.interrupted, batch.call_refs, discard, batch.model)
+    emit_results(results, metadata, batch.interrupted, batch.call_refs, discard, batch.awaited)
     -- Deferred completion resolves: async success so the kernel emits mag.Unit
     -- along dependency edges. The reply delivery returns nil.
     emit(sign({ kind = batch.cancel_group and batch.interruption and "mag.idle" or kinds.complete }))
@@ -196,6 +193,7 @@ function M.construct(id, params, emit, deps)
     batch.received = batch.received + 1
     batch.results[ref.index] = {
       id = ref.call_id,
+      reply_id = activation.id,
       name = ref.name,
       output = activation.result,
       output_path = activation.output_path,
@@ -257,8 +255,9 @@ function M.construct(id, params, emit, deps)
 
     batch_seq = batch_seq + 1
     local bid = batch_seq
+    local external = context and deps.model_active and deps.model_active(input.from) and input.from
     batches[bid] = { expected = #calls, received = 0, results = {}, interrupted = {}, call_refs = by_index,
-      model = context and deps.model_active and deps.model_active(input.from) and input.from,
+      model = external, awaited = context and not external,
       standalone = input_tag == PENDING_CALLS, control_metadata = control_metadata,
       cancel_group = metadata and metadata.cancel_group }
 

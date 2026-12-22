@@ -163,12 +163,10 @@ function M.tool_result_ref(state, run_id, firing_id, index, actor_id)
   end
 end
 
--- The tool-result adapter keeps the handle's slot order in its prepared turn.
--- Follow its input firing rather than guessing by a provider-local call ID.
+-- The slots of a tool batch, wherever its handle travels.
 function M.result_slots(state, run_id, arrival_id)
   local run = state.runs[run_id]
   local arrival = run.arrivals[arrival_id]
-  local metadata = arrival and arrival.control_metadata
   if not arrival or type(arrival.value) ~= "table" then return nil end
   local payload = type(arrival.value.value) == "table" and arrival.value.value or arrival.value
   local firing_id, slots, executor
@@ -179,14 +177,6 @@ function M.result_slots(state, run_id, arrival_id)
     firing_id, slots, executor = payload.firing_id, payload.results, payload.executor
   elseif arrival.wire == "generic-tool.ToolHandle" then
     firing_id, slots, executor = payload.firing_id, payload.results, payload.executor
-  elseif arrival.wire == "generic-provider.ProviderOut" and metadata and metadata.tool_result_input_firing_id then
-    for _, input in ipairs(run.firings[metadata.tool_result_input_firing_id] or {}) do
-      local handle = run.arrivals[input.arrival_id]
-      if handle and handle.wire == "generic-tool.ToolHandle" and type(handle.control_metadata) == "table" then
-        firing_id, slots, executor = handle.control_metadata.firing_id, payload.content, handle.from
-        break
-      end
-    end
   end
   if not firing_id or type(slots) ~= "table" then return nil end
   local refs = {}
@@ -314,7 +304,7 @@ local function assignment_from_system(system)
   return assignment
 end
 
--- Logical standard-library agents expand into entry/llm/run-tool/tool-result
+-- Logical standard-library agents expand into entry/llm/inbox/run-tool
 -- actors. Return their original delegated task without treating arbitrary MAG
 -- nodes as agents.
 function M.agent_assignment(state, run_id, group)

@@ -33,7 +33,7 @@
 --
 -- No signal handlers: the shift is synchronous over an already-arrived message;
 -- the node holds no in-flight external work to abort or flush (actor-model.md,
--- Signals: explicit handlers only where meaningful — cf. factories/tool-result.lua).
+-- Signals: explicit handlers only where meaningful).
 
 local kinds = require("kinds")
 local node_approval = require("node-approval")

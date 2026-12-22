@@ -17,7 +17,7 @@ return function(settlements, specs, translator, canonical_test_handle)
     end,
   })
   local actor = require("runtime.mag-stock-turn")(relay.stock_node_actor, {
-    projection = require("libs.model-context").new(require("libs.model-context-policy")), catalog = require("runtime.mag-catalog")(sources), settlement_ingress = settlements,
+    catalog = require("runtime.mag-catalog")(sources), settlement_ingress = settlements,
   })
   local queue
   local function enqueue(payload, target)

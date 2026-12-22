@@ -90,22 +90,6 @@ fn output(body: &Map<String, Value>) -> Result<Output, &str> {
     }
 }
 
-// The inbox accepts the draft from this very firing. Its mag.firing row
-// already names the input arrival. Keep the product and constructors intact
-// so Project and Unpack can carry the observation alongside the live draft.
-fn draft_decision(message: &Value, firing: &str) -> Option<super::Observation> {
-    let decision = message.get("value")?;
-    let outcome = decision.get(0)?;
-    if outcome["constructor"] != "Answer" || outcome["value"]["constructor"] != "Ok" {
-        return None;
-    }
-    let answer = json!({"constructor":"Ok", "value":{"firing_id":firing}});
-    Some(super::Observation::of(
-        message.get("kind").cloned(),
-        Some(json!([{"constructor":"Answer", "value":answer}, decision.get(1)?])),
-    ))
-}
-
 impl<H: WorkHost> Run<'_, H> {
     fn external(&self, id: &str) -> bool {
         self.inventory().get(id).is_some_and(|record| {
@@ -157,16 +141,6 @@ impl<H: WorkHost> Run<'_, H> {
         let result = output(body).map_err(str::to_owned).and_then(|output| {
             let wire = output.message.get("kind").and_then(Value::as_str);
             let mut fields = routing.factory_output_fields(id, wire, &output.message)?;
-            if let Some(actor) = routing.inventory.get(id).filter(|a| {
-                a.factory == "nefor.factory.nudges" && wire == Some("nefor.nudges.Decision")
-            }) {
-                fields.observation = actor
-                    .type_arguments
-                    .get(0)
-                    .and_then(|ty| super::super::semantic::constructor(ty, "Ok").ok())
-                    .filter(|ok| ok.payload["name"] == "nefor.dynamic.Draft")
-                    .and_then(|_| draft_decision(&output.message, firing));
-            }
             let answers = routing.host.external_reply(
                 id,
                 firing,
@@ -204,29 +178,6 @@ mod tests {
     use crate::graph::work::RunMeta;
     use std::cell::RefCell;
     use std::rc::Rc;
-
-    #[test]
-    fn dynamic_decision_journals_the_firing_and_routes_the_live_draft() {
-        let draft = json!({"collection":{"items":["first","second"]}});
-        let held = json!({"constructor":"Held","value":null});
-        let payload = json!({"kind":"nefor.nudges.Decision", "value":[
-            {"constructor":"Answer","value":{"constructor":"Ok","value":draft}}, held
-        ]});
-        let arrival = TypedArrival::factory(ArrivalFields {
-            observation: draft_decision(&payload, "firing:7"),
-            payload,
-            ..ArrivalFields::default()
-        });
-        let row = RunEvent::arrival(&arrival).to_json();
-        assert_eq!(row["kind"], "mag.arrival");
-        assert_eq!(
-            row["value"],
-            json!({"kind":"nefor.nudges.Decision", "value":[
-                {"constructor":"Answer","value":{"constructor":"Ok","value":{"firing_id":"firing:7"}}}, held
-            ]})
-        );
-        assert_eq!(arrival.payload["value"][0]["value"]["value"], draft);
-    }
 
     #[test]
     fn context_and_ordered_metadata_are_separate_from_semantic_input() {

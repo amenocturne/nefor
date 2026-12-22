@@ -3049,59 +3049,6 @@
       }
     },
     {
-      "identity": "nefor.factory.tool-result",
-      "implementation": "tool-result",
-      "params": {},
-      "signals": [],
-      "template": {
-        "relocations": {}
-      },
-      "type_scheme": {
-        "input_tags": [
-          "generic-tool.ToolHandle"
-        ],
-        "inputs": {
-          "handle": "generic-tool.ToolHandle"
-        },
-        "outputs": [
-          "generic-provider.ProviderOut"
-        ],
-        "semantic": {
-          "input": {
-            "arguments": {},
-            "kind": "named",
-            "name": "nefor.wire.ToolHandle"
-          },
-          "inputs": [
-            {
-              "type": {
-                "arguments": {},
-                "kind": "named",
-                "name": "nefor.wire.ToolHandle"
-              },
-              "wire": "generic-tool.ToolHandle"
-            }
-          ],
-          "output": {
-            "arguments": {},
-            "kind": "named",
-            "name": "nefor.contracts.ProviderInput"
-          },
-          "outputs": [
-            {
-              "type": {
-                "arguments": {},
-                "kind": "named",
-                "name": "nefor.contracts.ProviderInput"
-              },
-              "wire": "generic-provider.ProviderOut"
-            }
-          ]
-        },
-        "variables": []
-      }
-    },
-    {
       "identity": "nefor.factory.workflow-results",
       "implementation": "workflow-results",
       "params": {},
@@ -3574,18 +3521,6 @@
         "kind": "noop"
       },
       "noun": "model",
-      "permission": {
-        "kind": "noop"
-      }
-    },
-    "nefor.factory.tool-result": {
-      "cancel": {
-        "kind": "noop"
-      },
-      "judge": {
-        "kind": "noop"
-      },
-      "noun": "tool result",
       "permission": {
         "kind": "noop"
       }

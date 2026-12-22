@@ -1216,7 +1216,7 @@ function M.construct(id, params, emit, options)
         state:fail(detail)
         return { status = "pending" }
       end
-      -- Only the embedded tool-result adapter supplies prepared entries.
+      -- Only the embedded text loop, which tests run, gets prepared entries.
       local handle = input and input.value
       local external
       if type(handle) == "table" then

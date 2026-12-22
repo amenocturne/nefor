@@ -1,7 +1,6 @@
 -- Common boundary ordering with injected canonical/read and adapter facets.
 local boundary = require("factories.provider-boundary")
 local run_tool = require("factories.run-tool")
-local tool_result = require("factories.tool-result")
 local Async = dofile(package.searchpath("kinds", package.path):match("^(.*)/") .. "/../../../../tests/lua/mag-kernel/async_compaction_fixture.lua")
 local thresholds = { soft_percent = 60, step_percent = 10, hard_percent = 90 }
 local function eq(a, b) assert(a == b, tostring(a) .. " ~= " .. tostring(b)) end
@@ -31,7 +30,7 @@ local function continue_batch(t)
     end
   end
   local input
-  local adapter = assert(tool_result.construct("adapt", {}, function(m)
+  local adapter = assert(require("tool-result").construct("adapt", {}, function(m)
     if m.kind == "generic-provider.ProviderOut" then input = m end
   end, store))
   adapter.deliver({ messages = { { message = last(tools, "generic-tool.ToolHandle") } } })

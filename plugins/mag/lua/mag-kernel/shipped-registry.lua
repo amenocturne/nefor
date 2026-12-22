@@ -18,7 +18,6 @@ seed(structured_output)
 seed(structured_output.full_turn)
 seed(structured_output.prompt_only)
 seed(require("factories.run-tool"))
-seed(require("factories.tool-result"))
 seed(require("factories.adapter"))
 
 return registry

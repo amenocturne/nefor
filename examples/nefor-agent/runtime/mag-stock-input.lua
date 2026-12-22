@@ -5,6 +5,7 @@ local approval = require("nefor.tool_approval")
 local compaction = require("nefor.compaction_policy")
 local conversation = require("nefor.conversation_protocol")
 local json = require("nefor.json_copy")
+local model_context = require("libs.model-context")
 local M = {}
 
 local function identifier(value)
@@ -80,7 +81,7 @@ function M.resolve(fire)
     compaction_policy = compact, system = params.system }
 end
 
-local function followup(nudges, projection)
+local function followup(nudges)
   local entries, slots, messages = {}, {}, {}
   for i, nudge in ipairs(nudges) do
     local value = nudge.value
@@ -94,7 +95,7 @@ local function followup(nudges, projection)
     end
   end
   if #entries > 0 then
-    local projected = projection.project_tool_contents_with_budgets(entries)
+    local projected = model_context.project_tool_contents_with_budgets(entries)
     for index, slot in ipairs(slots) do
       local value = nudges[slot].value
       messages[slot] = { role = "user", content = value.before .. projected[index] .. value.after,
@@ -104,7 +105,7 @@ local function followup(nudges, projection)
   return messages
 end
 
-function M.messages(fire, projection)
+function M.messages(fire)
   local input = fire.input
   local value = input.value
   if fire.params.live_report and input.constructor ~= "Begin" and input.constructor ~= "Steer" then
@@ -123,7 +124,7 @@ function M.messages(fire, projection)
     return { { role = "user", content = value } }
   elseif input.constructor == "Followup" then
     if #value == 0 then return nil, "empty model followup" end
-    return followup(value, projection)
+    return followup(value)
   elseif input.constructor == "Messages" then
     return value.messages
   elseif input.constructor == "Projected" then

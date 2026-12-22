@@ -119,7 +119,7 @@ local function continuation_request(results, label, history, following)
     calls[i] = { id = result.id, name = result.name, arguments = { path = result.id } }
   end
   instance.deliver({ kind = "reply", ref = invocations[1], result = { tool_calls = calls } })
-  local adapter = tool_result.construct("parity.tool-result", {}, function(message, observed)
+  local adapter = require("tool-result").construct("parity.tool-result", {}, function(message, observed)
     if message.kind == "generic-provider.ProviderOut" then
       observation = observed
       prepared = json.decode(json.encode(message))
@@ -133,7 +133,7 @@ local function continuation_request(results, label, history, following)
   local handle = { executor = "worker.run-tool", firing_id = "firing:1", results = json.mark_array({}) }
   for i, result in ipairs(external) do
     handle.results[i] = { id = result.id, name = result.name, origin = { constructor = "Conversation", value = conversation_id },
-      settlement = { constructor = result.error and "Failed" or "Returned", value = json.decode("null") } }
+      settlement = { constructor = result.error and "Failed" or "Returned", value = result.id } }
   end
   store.remember_results(handle, json.mark_array(external))
   if following then

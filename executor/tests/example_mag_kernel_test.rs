@@ -205,6 +205,7 @@ fn set_package_path(lua: &Lua) -> mlua::Result<()> {
         package.path = table.concat({{
           "{kernel_dir}/?.lua",
           "{kernel_dir}/?/init.lua",
+          "{kernel_dir}/../../tests/lua/?.lua",
           "{example_root}/?.lua",
           "{lua_root}/?.lua",
           "{lua_root}/?/init.lua",

@@ -6,7 +6,7 @@ local catalog = { echo = { owner = "fixture", name = "echo", description = "Echo
 local published = {}
 local receive = round(function(node, specs)
   return node.new(function(body) published[#published + 1] = body end, specs)
-end, catalog, require("libs.model-context").new(require("libs.model-context-policy")))
+end, catalog)
 local cases = {}
 
 local function fire(id, constructor, value)
@@ -196,7 +196,7 @@ end
 local function stock()
   receive = require("runtime.mag-stock-turn")(function(node, deps)
     return node.new(function(body) published[#published + 1] = body end, deps)
-  end, { projection = require("libs.model-context").new(require("libs.model-context-policy")), catalog = catalog })
+  end, { catalog = catalog })
 end
 
 local absent = { present = false, value = "" }
@@ -374,7 +374,7 @@ function cases.stock_cancel_mixed_batch()
   receive { kind = "graph.node.cancel", run_id = "run", node_id = "model", reason = "interrupt" }
   local origin = { constructor = "Conversation", value = request.conversation_id }
   put("Results", { executor = "tools", firing_id = "batch", results = {
-    { id = "A", name = "echo", origin = origin, settlement = { constructor = "Returned", value = nefor.json.decode("null") } },
+    { id = "A", name = "echo", origin = origin, settlement = { constructor = "Returned", value = "A" } },
     { id = "B", name = "echo", origin = origin, settlement = { constructor = "Interrupted", value = "interrupt" } },
   } })
   receive { kind = "mag.run_interrupted", run_id = "run" }

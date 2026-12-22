@@ -55,7 +55,7 @@ impl WorkBridge {
         package.set("path", format!("{}/?.lua;{path}", dir.display()))?;
         let registry: Table = self.entry.get("registry")?;
         let register: Function = registry.get("register")?;
-        for module in ["stub", "collection-probe"] {
+        for module in ["stub", "collection-probe", "tool-result"] {
             let factory: Table = self
                 .lua
                 .load(format!("return require('{module}')"))

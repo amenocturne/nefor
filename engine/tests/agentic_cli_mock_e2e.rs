@@ -5313,6 +5313,19 @@ const IMAGE_WITNESS_BYTES: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x0
 const IMAGE_WITNESS_PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a+X8AAAAASUVORK5CYII=";
 
+fn assert_linked_image_slot(terminal: &serde_json::Value, image: &serde_json::Value) {
+    let [slot] = terminal["result"]["value"]["results"]
+        .as_array()
+        .unwrap()
+        .as_slice()
+    else {
+        panic!("expected one image slot: {terminal}");
+    };
+    assert_eq!(slot["id"], "linked-image-call");
+    assert_eq!(slot["name"], "read_image");
+    assert_eq!(slot["output"], *image);
+}
+
 fn stage_image_terminal() -> PathBuf {
     use serde_json::json;
     use std::fs;
@@ -5929,11 +5942,7 @@ fn saved_image_producers_stay_distinct_on_third_engine_bus() {
         });
         assert_eq!(terminal["status"], "completed");
         let reference = json!({"type":"media", "filename":"witness.png", "media_type":"image/png", "occurrence":source["image_occurrence"]});
-        let slots = terminal["result"]["value"]["results"].as_array().unwrap();
-        assert_eq!(slots.len(), 1);
-        assert_eq!(slots[0]["id"], "linked-image-call");
-        assert_eq!(slots[0]["name"], "read_image");
-        assert_eq!(slots[0]["output"], reference);
+        assert_linked_image_slot(&terminal, &reference);
         let refs = terminal
             .as_object_mut()
             .unwrap()
@@ -6198,8 +6207,7 @@ fn assert_linked_image_readback(dir: &Path, id: &str, before_cold: &str, transcr
                 raw["result"]["semantic_type"]["name"],
                 "nefor.wire.ToolHandle"
             );
-            let slot = json!({"id":"linked-image-call", "name":"read_image", "output":reference});
-            assert_eq!(raw["result"]["value"]["results"], json!([slot]), "{label}");
+            assert_linked_image_slot(raw, &reference);
             assert_eq!(readback["index"], terminal + 1, "{label}");
             assert_eq!(readback["action"], media, "{label}: {readback}");
             assert_eq!(readback["after"], media, "{label}: {readback}");

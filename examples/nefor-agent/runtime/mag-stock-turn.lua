@@ -164,7 +164,7 @@ function M.new(publish, deps)
       return done(fire, "Finished", model.failure("no outstanding tool batch"))
     end
     turn.fire = fire
-    local messages, err = tools.prepare(node, handle, round.following, deps.projection)
+    local messages, err = tools.prepare(node, handle, round.following)
     if not messages then
       -- Invalid graph feedback fails the firing, not the provider. No part
       -- of the batch belongs in the conversation, including synthetic errors.
@@ -211,7 +211,7 @@ function M.new(publish, deps)
       if kind == "StopTurn" then metadata = interrupt(node, value.reason, value.turn_id)
       elseif kind == "Cancel" then metadata = interrupt(node, value)
       elseif node.turn and node.turn.turn_id == value.turn_id then
-        if #value.messages > 0 then steer(node.turn, input.messages(fire, deps.projection)) end
+        if #value.messages > 0 then steer(node.turn, input.messages(fire)) end
       end
       return done(fire, "ControlAck", nefor.json.decode("null"), metadata)
     end
@@ -224,7 +224,7 @@ function M.new(publish, deps)
     elseif settings.conversation_id ~= node.id then
       return reject("model conversation changed between visits")
     end
-    local messages, problem = input.messages(fire, deps.projection)
+    local messages, problem = input.messages(fire)
     if not messages or #messages == 0 then return reject(problem or "expected a prompt") end
     local surface, failure = tools.surface(settings, fire, deps)
     if not surface then return reject(failure) end

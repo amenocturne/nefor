@@ -14,6 +14,7 @@
 local Registry    = require("registry")
 local run_tool    = require("factories.run-tool")
 local tool_result = require("factories.tool-result")
+local adapter_node = require("tool-result")
 local adapter     = require("factories.adapter")
 local llm         = require("factories.llm")
 local Async = dofile(package.searchpath("kinds", package.path):match("^(.*)/") .. "/../../../../tests/lua/mag-kernel/async_compaction_fixture.lua")
@@ -88,7 +89,7 @@ end
 
 do
   local reg = Registry.new()
-  for _, mod in ipairs({ run_tool, tool_result }) do
+  for _, mod in ipairs({ run_tool, adapter_node }) do
     local decl, err = reg:register({ declaration = mod.declaration, construct = mod.construct })
     assert_true(decl ~= nil and err == nil,
       "factory " .. tostring(mod.declaration.name) .. " registers cleanly: " .. tostring(err))
@@ -101,7 +102,7 @@ do
   assert_eq(rt.signals[1], "kill", "run-tool declares the kill signal")
 
   -- tool-result: ToolHandle in, ProviderInput out.
-  local tr = tool_result.declaration
+  local tr = adapter_node.declaration
   assert_eq(tr.inputs.handle, "generic-tool.ToolHandle", "tool-result input is ToolHandle")
   assert_eq(tr.outputs[1], "generic-provider.ProviderOut", "tool-result output is ProviderInput")
   assert_eq(#tr.signals, 0, "tool-result declares no signals (synchronous)")
@@ -322,7 +323,7 @@ end
 do
   local msgs, emit = capture()
   local store = require("work-run").result_store()
-  local inst = tool_result.construct("tr", {}, emit, store)
+  local inst = adapter_node.construct("tr", {}, emit, store)
   local ready = find_kind(msgs, "mag.ready")
   assert_true(ready ~= nil and ready.from == "tr", "tool-result emits an id-signed ready")
 
@@ -541,7 +542,7 @@ do
 
   local result_msgs, result_emit = capture()
   store.remember_results(handle.value, raw)
-  local result = tool_result.construct("tr", {}, result_emit, store)
+  local result = adapter_node.construct("tr", {}, result_emit, store)
   result.deliver(single("run-tool", "generic-tool.ToolHandle", {
     value = handle.value,
   }))

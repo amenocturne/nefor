@@ -134,7 +134,7 @@ actor.spawn(basic)
 local nudges = require("runtime.mag-nudges")
 actor.spawn(mag.stock_node_actor(nudges, nil, nudges.accepts))
 actor.spawn(require("runtime.mag-stock-turn")(mag.stock_node_actor, {
-  projection = require("libs.model-context").new(require("libs.model-context-policy")), catalog = require("runtime.mag-catalog")({ advertised }), settlement_ingress = settlements, listen_private = mag.listen_private,
+  catalog = require("runtime.mag-catalog")({ advertised }), settlement_ingress = settlements, listen_private = mag.listen_private,
 }))
 
 local popup, ready, registered, started, killed, drained = nil, false, false, false, false, false

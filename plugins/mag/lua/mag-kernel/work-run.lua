@@ -34,11 +34,11 @@ function M.result_store()
     return batch.results, nil, batch.discard
   end
 
-  -- A model outside the process takes its results from the bus, so nothing
-  -- here consumes the batch. Its handle can still be the run's result, and
-  -- that is always the executor's latest.
-  local function remember_results(handle, results, discard, external_model)
-    if external_model then
+  -- A model in this process takes the batch it is waiting for. Nobody takes any
+  -- other: its handle matters here only if it is the run's result or goes to
+  -- an agent as its task, and that happens before the next batch.
+  local function remember_results(handle, results, discard, awaited)
+    if not awaited then
       if latest[handle.executor] then batches[latest[handle.executor]] = nil end
       latest[handle.executor] = handle.firing_id
     end

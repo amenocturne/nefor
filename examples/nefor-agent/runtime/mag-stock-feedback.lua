@@ -1,11 +1,12 @@
 -- Prepare the live ToolHandle without writing any facts. The turn recorder
 -- settles the whole validated batch once, before the next provider request.
 local model = require("runtime.mag-model-turn")
+local context = require("libs.model-context")
 local facts = require("libs.conversation-facts")
 local causes = require("nefor.conversation_protocol").input_cause
 local json = require("nefor.json_copy")
 
-local function prepare(result, context)
+local function prepare(result)
   if type(result) ~= "table" or json.is_array(result)
       or not model.identifier(result.id) or not model.identifier(result.name) then
     return nil, "must be an object with a tool call id and name"
@@ -39,7 +40,7 @@ end
 
 -- Tool bodies and workflow completions share the continuation budget. Person
 -- messages and the framing around the workflow body don't consume it.
-local function following(messages, nudges, context)
+local function following(messages, nudges)
   local slots, entries = {}, {}
   for j, message in ipairs(messages) do entries[j] = facts.tool_context_entry(message) end
   for i, nudge in ipairs(nudges) do
@@ -66,7 +67,7 @@ local function following(messages, nudges, context)
   return messages
 end
 
-return function(node, handle, nudges, context)
+return function(node, handle, nudges)
   local results, lookup_error = node.results.take(node.run_id, handle, node.id)
   if not results then return nil, lookup_error end
   local calls = node.turn and node.turn.calls
@@ -81,12 +82,12 @@ return function(node, handle, nudges, context)
   if #results > #calls then return nil, "Tool result batch has more results than pending calls" end
   local messages = {}
   for i, call in ipairs(calls) do
-    local message, err = prepare(results[i], context)
+    local message, err = prepare(results[i])
     if not message then return nil, ("Tool result batch entry %d %s"):format(i, err) end
     if message.tool_call_id ~= call.id or message.name ~= call.name then
       return nil, ("Tool result batch entry %d does not match the pending call"):format(i)
     end
     messages[i] = message
   end
-  return following(messages, nudges, context)
+  return following(messages, nudges)
 end

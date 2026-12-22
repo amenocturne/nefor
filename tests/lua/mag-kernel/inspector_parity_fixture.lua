@@ -17,7 +17,7 @@ return function(send, replies, run_id, conversation_id, calls_event, external, h
   end
   local function record_run(id, conv)
     dispatch("mag.run_started", { run_id = id, run_name = id, principal = "lead" })
-    for _, actor in ipairs({ "worker.llm", "worker.run-tool", "worker.tool-result", "worker.inbox", "worker.answer-inbox" }) do
+    for _, actor in ipairs({ "worker.llm", "worker.run-tool", "worker.inbox", "worker.answer-inbox" }) do
       dispatch("mag.actor_spawned", { run_id = id, id = actor, factory = actor:match("%.(.+)$") })
     end
     local refs = {}
@@ -60,10 +60,7 @@ return function(send, replies, run_id, conversation_id, calls_event, external, h
     arrival("worker.inbox", "dispatch", "nefor.nudges.Dispatch", { value = send_results })
     arrival("worker.answer-inbox", "decision", "nefor.nudges.Decision",
       { value = { { constructor = "Pending", value = {} }, send_results } })
-    firing("worker.tool-result", "firing:2", "handle")
-    arrival("worker.tool-result", "prepared", "generic-provider.ProviderOut", prepared,
-      prepared.control_metadata)
-    firing("worker.llm", "firing:3", "prepared")
+    firing("worker.llm", "firing:2", "dispatch")
   end
   record_run(run_id .. ":other", "other-conversation")
   record_run(run_id, conversation_id)
@@ -117,10 +114,6 @@ return function(send, replies, run_id, conversation_id, calls_event, external, h
   end
   settle(lookups, true)
   assert(text_present("Full tool output unavailable"))
-  dispatch("key.q")
-  local visible = open(run_id, "worker.tool-result")
-  assert(not text_present(external[1].output) and not text_present(prepared.value.content[1].content, true))
-  settle(visible)
   dispatch("key.q")
   for _, inbox in ipairs({ "worker.inbox", "worker.answer-inbox" }) do
     settle((open(run_id, inbox)))

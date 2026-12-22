@@ -4,11 +4,12 @@
 --   prompt -> recorded user message -> provider -> recorded turn end -> result
 local conversation = require("nefor.conversation_protocol")
 local approval = require("nefor.tool_approval")
+local model_context = require("libs.model-context")
 local model = require("runtime.mag-model-turn")
 local optional = model.optional
 local M = { name = "mag-model" }
 
-local function followup(nudges, projection)
+local function followup(nudges)
   local entries, slots, messages = {}, {}, {}
   for i, nudge in ipairs(nudges) do
     local value = nudge.value
@@ -20,7 +21,7 @@ local function followup(nudges, projection)
     end
   end
   if #entries > 0 then
-    local projected = projection.project_tool_contents_with_budgets(entries)
+    local projected = model_context.project_tool_contents_with_budgets(entries)
     for index, slot in ipairs(slots) do
       local value = nudges[slot].value
       messages[slot] = { role = "user", content = value.before .. projected[index] .. value.after,
@@ -30,7 +31,7 @@ local function followup(nudges, projection)
   return messages
 end
 
-local function prompt(input, projection)
+local function prompt(input)
   local value = input.value
   if input.constructor == "Left" then
     return { { role = "user", content = value } }
@@ -39,7 +40,7 @@ local function prompt(input, projection)
   elseif input.constructor == "Projected" then
     return { { role = "user", content = value.content } }
   elseif input.constructor == "Followup" then
-    return followup(value, projection)
+    return followup(value)
   elseif input.constructor == "Begin" then
     local messages = {}
     for i, message in ipairs(value.messages) do
@@ -51,7 +52,7 @@ local function prompt(input, projection)
   end
 end
 
-function M.new(publish, projection)
+function M.new(publish)
   local actor = { name = M.name, kind = "graph.node.model_prompt" }
 
   local function done(fire, result)
@@ -66,7 +67,7 @@ function M.new(publish, projection)
       if slot.result then
         done(fire, slot.result)
       else
-        local messages, selection = prompt(fire.input, projection)
+        local messages, selection = prompt(fire.input)
         local policy, err = approval.from_mag(fire.params.tool_approval_policy)
         if messages and #messages > 0 and policy then
           model.input(node, fire, selection or fire.params, policy, messages)

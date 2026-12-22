@@ -9,8 +9,7 @@
 //! the request's opaque `request_id`; no provider-owned conversation state is
 //! reconstructed or parsed.
 //!
-//! The graph: TWO agents (`a1.*`, `a2.*`) composed in one modification, each a
-//! full provider loop (`llm → run-tool → tool-result → llm`),
+//! The graph: TWO agents (`a1.llm`, `a2.llm`) composed in one modification,
 //! with `a1.llm` declared as the structural result boundary. Each agent is seeded with a
 //! `generic-provider.ProviderOut`, so both fire their `llm` turn straight off
 //! the initial messages with no `adapter` factory needed (the shipped kernel registers
@@ -21,8 +20,8 @@
 //!   1. Two stdlib agents in one graph.
 //!   2. Load → initial modification → constellation registers, actors
 //!      construct + ready at their first firing.
-//!   3. Both agents run their provider loops against the deterministic
-//!      provider; every surviving-agent node emits its typed outputs.
+//!   3. Both agents run against the deterministic provider; the surviving
+//!      agent emits its typed output.
 //!   4. One agent (`a2`) is killed mid-flight: its in-flight provider request
 //!      aborts (the `<provider>.completion.cancel` envelope observably reaches
 //!      the wire), its late terminal event is voided (no output), and the
@@ -163,9 +162,8 @@ fn body_kind(body: &Map<String, Value>) -> Option<&str> {
     body.get("kind").and_then(Value::as_str)
 }
 
-/// Build the two-agent modification. Each agent `aN` is a full provider loop:
-/// `aN.llm → aN.run-tool → aN.tool-result → aN.llm`. `a1.llm` is the declared
-/// result on `nefor.agent.Result`. Both `llm`s are seeded with a
+/// Build the two-agent modification: `a1.llm` and `a2.llm`. `a1.llm` is the
+/// declared result on `nefor.agent.Result`. Both `llm`s are seeded with a
 /// `generic-provider.ProviderOut` so they fire off the initial messages.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ResultShape {
@@ -211,32 +209,6 @@ fn two_agent_program(shape: ResultShape) -> Value {
                     ),
                 ],
             ),
-            "nefor.wire.ToolHandle" => record(
-                name,
-                vec![
-                    ("executor", primitive("String")),
-                    ("firing_id", primitive("String")),
-                    (
-                        "results",
-                        json!({"kind":"list","item":named("nefor.wire.ToolReference")}),
-                    ),
-                ],
-            ),
-            "nefor.wire.ToolReference" => record(
-                name,
-                vec![
-                    ("id", primitive("String")),
-                    ("name", primitive("String")),
-                    ("origin", named("nefor.wire.Origin")),
-                    ("settlement", named("nefor.wire.Settlement")),
-                ],
-            ),
-            "nefor.wire.Origin" => {
-                json!({"kind":"adt","name":name,"arguments":[],"constructors":[{"name":"Conversation","payload":primitive("String")},{"name":"Standalone","payload":primitive("Unit")}]})
-            }
-            "nefor.wire.Settlement" => {
-                json!({"kind":"adt","name":name,"arguments":[],"constructors":[{"name":"Failed","payload":primitive("Unit")},{"name":"Interrupted","payload":primitive("String")},{"name":"Returned","payload":primitive("Unit")},{"name":"Unanswered","payload":primitive("String")}]})
-            }
             "nefor.contracts.TextAnswer" => {
                 json!({"kind":"named","name":name,"arguments":[],"body":primitive("String")})
             }
@@ -313,9 +285,8 @@ fn two_agent_program(shape: ResultShape) -> Value {
             "through": []
         })
     }
-    fn agent(prefix: &str) -> (Vec<Value>, Vec<Value>) {
+    fn agent(prefix: &str) -> Value {
         let provider_input = named("nefor.contracts.ProviderInput");
-        let tool_calls = named("nefor.wire.ToolCalls");
         let text_answer = named("nefor.contracts.TextAnswer");
         let agent_error = named("nefor.contracts.AgentError");
         let result = json!({
@@ -326,57 +297,24 @@ fn two_agent_program(shape: ResultShape) -> Value {
                 {"name":"Ok","payload":text_answer}
             ]
         });
-        let tool_handle = named("nefor.wire.ToolHandle");
         let llm = format!("{prefix}.llm");
-        let run_tool = format!("{prefix}.run-tool");
-        let tool_result = format!("{prefix}.tool-result");
-        let actors = vec![
-            json!({
-                "id": llm,
-                "factory": "llm",
-                "type_arguments": [result.clone()],
-                "input": port(&llm, "generic-provider.ProviderOut", &provider_input),
-                "outputs":[port(&llm, "generic-tool.ToolCalls", &tool_calls), port(&llm, "nefor.agent.Result", &result)],
-                "params": {"$mag": "packed-value", "value": {
-                    "model": "opus", "provider": PROVIDER, "system": "work",
-                    "compaction_policy": {"constructor": "Disabled"},
-                    "tool_approval_policy": {"constructor": "Default"},
-                    "output_type": "text-answer", "error_type": "agent-error",
-                    "provider_error_type": "provider-error"
-                }}
-            }),
-            json!({
-                "id": run_tool,
-                "factory": "run-tool",
-                "type_arguments": [],
-                "input": port(&run_tool, "generic-tool.ToolCalls", &tool_calls),
-                "outputs":[port(&run_tool, "generic-tool.ToolHandle", &tool_handle)],
-                "params": {"$mag": "packed-value", "value": {
-                    "model":"opus", "provider":PROVIDER, "model_profile":{"present":false,"value":""},
-                    "conversation_peer":llm, "tools":[], "tool_approval_policy":{"constructor":"Default"}
-                }}
-            }),
-            json!({
-                "id": tool_result,
-                "factory": "tool-result",
-                "type_arguments": [],
-                "input": port(&tool_result, "generic-tool.ToolHandle", &tool_handle),
-                "outputs":[port(&tool_result, "generic-provider.ProviderOut", &provider_input)],
-                "params": {"$mag": "packed-value", "value": {}}
-            }),
-        ];
-        let routes = vec![
-            json!({"id":format!("{prefix}.llm-to-run-tool"),"from":port(&llm,"generic-tool.ToolCalls",&tool_calls),"to":port(&run_tool,"generic-tool.ToolCalls",&tool_calls),"transforms":[]}),
-            json!({"id":format!("{prefix}.run-tool-to-tool-result"),"from":port(&run_tool,"generic-tool.ToolHandle",&tool_handle),"to":port(&tool_result,"generic-tool.ToolHandle",&tool_handle),"transforms":[]}),
-            json!({"id":format!("{prefix}.tool-result-to-llm"),"from":port(&tool_result,"generic-provider.ProviderOut",&provider_input),"to":port(&llm,"generic-provider.ProviderOut",&provider_input),"transforms":[]}),
-        ];
-        (actors, routes)
+        json!({
+            "id": llm,
+            "factory": "llm",
+            "type_arguments": [result.clone()],
+            "input": port(&llm, "generic-provider.ProviderOut", &provider_input),
+            "outputs":[port(&llm, "generic-tool.ToolCalls", &named("nefor.wire.ToolCalls")), port(&llm, "nefor.agent.Result", &result)],
+            "params": {"$mag": "packed-value", "value": {
+                "model": "opus", "provider": PROVIDER, "system": "work",
+                "compaction_policy": {"constructor": "Disabled"},
+                "tool_approval_policy": {"constructor": "Default"},
+                "output_type": "text-answer", "error_type": "agent-error",
+                "provider_error_type": "provider-error"
+            }}
+        })
     }
 
-    let (mut actors, mut routes) = agent("a1");
-    let (a2_actors, a2_routes) = agent("a2");
-    actors.extend(a2_actors);
-    routes.extend(a2_routes);
+    let actors = [agent("a1"), agent("a2")];
     let provider_input = named("nefor.contracts.ProviderInput");
     let result = json!({
         "kind":"adt", "name":"core.types.Result", "arguments":[named("nefor.contracts.AgentError"), named("nefor.contracts.TextAnswer")],
@@ -440,18 +378,14 @@ fn two_agent_program(shape: ResultShape) -> Value {
             "initial": {
                 "types": types,
                 "actors": actors,
-                "routes": routes,
+                "routes": [],
                 "messages": [
                     { "to": port("a1.llm", "generic-provider.ProviderOut", &provider_input), "transforms": [], "semantic_type":provider_input, "semantic_type_id":type_id(&named("nefor.contracts.ProviderInput")), "content": { "$mag": "packed-value", "value": { "kind": "generic-provider.ProviderOut", "messages": [{ "role": "user", "content": "go-a1" }], "semantic_value":{"content":{"messages":[{"role":"user","content":"go-a1"}]}} } } },
                     { "to": port("a2.llm", "generic-provider.ProviderOut", &named("nefor.contracts.ProviderInput")), "transforms": [], "semantic_type":named("nefor.contracts.ProviderInput"), "semantic_type_id":type_id(&named("nefor.contracts.ProviderInput")), "content": { "$mag": "packed-value", "value": { "kind": "generic-provider.ProviderOut", "messages": [{ "role": "user", "content": "go-a2" }], "semantic_value":{"content":{"messages":[{"role":"user","content":"go-a2"}]}} } } }
                 ],
                 "nodes": [
                     {"path":["a1.llm"],"members":["a1.llm"]},
-                    {"path":["a1.run-tool"],"members":["a1.run-tool"]},
-                    {"path":["a1.tool-result"],"members":["a1.tool-result"]},
-                    {"path":["a2.llm"],"members":["a2.llm"]},
-                    {"path":["a2.run-tool"],"members":["a2.run-tool"]},
-                    {"path":["a2.tool-result"],"members":["a2.tool-result"]}
+                    {"path":["a2.llm"],"members":["a2.llm"]}
                 ],
                 "kills": [],
                 "result": {"from": result_boundary}
@@ -731,7 +665,6 @@ async fn assert_survivor(shape: ResultShape) {
 
     // Deterministic event loop. Every action is a reply to an observed event;
     // nothing is timed.
-    let mut saw_tool_arrival = false;
     let mut terminal_arrivals = std::collections::BTreeMap::new();
     let mut completion = None;
     let mut seen: Vec<String> = Vec::new();
@@ -798,16 +731,6 @@ async fn assert_survivor(shape: ResultShape) {
                     "custom execute is explicitly ineligible for instruction notices"
                 );
             }
-            "mag.arrival" if body["from"] == "a1.tool-result" => {
-                assert_eq!(body["wire"], "generic-provider.ProviderOut");
-                assert_eq!(body["value"]["kind"], "tool_result_status");
-                let slots = body["value"]["value"]["content"].as_array().unwrap();
-                assert_eq!(slots.len(), 1);
-                assert_eq!(slots[0]["name"], "echo");
-                assert_eq!(slots[0]["status"], "ok");
-                assert!(!body["value"].to_string().contains("echo-ran"));
-                saw_tool_arrival = true;
-            }
             "mag.actor_ready" => {
                 if let Some(id) = body.get("id").and_then(Value::as_str) {
                     ready_ids.push(id.to_owned());
@@ -826,39 +749,6 @@ async fn assert_survivor(shape: ResultShape) {
                      invoke must be bridged (provider → completion.request, tool → {GATE}.tool.invoke)",
                     body.get("name")
                 );
-            }
-            // a1's tool call (from a1.run-tool), rewritten onto the gate's
-            // contract with the payload unwrapped and the kernel correlation id
-            // as the outer id. Answer like the gate does: a broadcast
-            // `tool.result` keyed by that id.
-            k if k == format!("{GATE}.tool.invoke") => {
-                let name = body.get("name").and_then(Value::as_str).unwrap_or("");
-                assert_eq!(name, "echo", "unexpected gated tool invoke: {name}");
-                let req_id = body
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .expect("gate invoke carries the kernel correlation id")
-                    .to_owned();
-                assert_eq!(
-                    body.get("invocation")
-                        .and_then(|invocation| invocation.get("principal"))
-                        .and_then(Value::as_str),
-                    Some("untrusted"),
-                    "direct execute capabilities cannot mint lead/subagent notices"
-                );
-                // The double-wrapped kernel payload was unwrapped: `args` is the
-                // tool's own args, not `{ name, args, allowlist, approval_policy }`.
-                let args = body.get("args").and_then(Value::as_object).expect("args");
-                assert_eq!(
-                    args.get("text").and_then(Value::as_str),
-                    Some("hi"),
-                    "gate invoke carries the unwrapped tool args; got {args:?}"
-                );
-                assert!(
-                    !args.contains_key("args"),
-                    "gate invoke args must be unwrapped, not the kernel's double-wrap"
-                );
-                send_event(&mut stdin, tool_result(&req_id, json!("echo-ran"))).await;
             }
             // Provider requests carry their complete history. The fixture derives
             // the logical turn from that observed history, while treating the
@@ -909,28 +799,6 @@ async fn assert_survivor(shape: ResultShape) {
                             &mut stdin,
                             completion_event(
                                 &request_id,
-                                "tool_call",
-                                json!({ "id": "c1", "name": "echo", "arguments": { "text": "hi" } })
-                                    .as_object()
-                                    .expect("tool call fields")
-                                    .clone(),
-                            ),
-                        )
-                        .await;
-                        send_event(
-                            &mut stdin,
-                            completed(
-                                &request_id,
-                                json!({ "text": "", "finish_reason": "tool_calls" }),
-                            ),
-                        )
-                        .await;
-                    }
-                    ("a1.llm", 2) => {
-                        send_event(
-                            &mut stdin,
-                            completion_event(
-                                &request_id,
                                 "text_delta",
                                 json!({ "text": "final-" })
                                     .as_object()
@@ -966,7 +834,7 @@ async fn assert_survivor(shape: ResultShape) {
                                         "types": {},
                                         "actors": [], "routes": [],
                                         "messages": [],
-                                        "kills": ["a2.llm", "a2.run-tool", "a2.tool-result"],
+                                        "kills": ["a2.llm"],
                                         "nodes": []
                                     }
                                 }),
@@ -1050,13 +918,8 @@ async fn assert_survivor(shape: ResultShape) {
         "provider retry diagnostics stay out of assistant transcript content"
     );
 
-    assert!(
-        saw_tool_arrival,
-        "tool continuation publishes a persistable arrival"
-    );
-
     // The provider request remained open after the non-terminal diagnostic:
-    // its following tool call and completion drove the agent to a final result.
+    // its following delta and completion drove the agent to a final result.
     // ── SIX STEPS #1: two agents in one graph. ──────────────────────────────
     assert!(
         ready_ids.iter().any(|id| id == "a1.llm") && ready_ids.iter().any(|id| id == "a2.llm"),
@@ -1080,15 +943,8 @@ async fn assert_survivor(shape: ResultShape) {
         );
     }
 
-    // ── SIX STEPS #3: the survivor's nodes emitted their outputs (llm
-    //    ToolCalls/Result, run-tool ToolHandle, tool-result ProviderInput). ──
+    // ── SIX STEPS #3: the survivor emitted its typed output. ────────────────
     let model = &node_outputs["a1.llm"];
-    assert!(
-        model.len() >= 2,
-        "ordinary built-in LLM emitted more than once"
-    );
-    assert!(node_outputs.contains_key("a1.run-tool"));
-    assert!(node_outputs.contains_key("a1.tool-result"));
 
     // ── SIX STEPS #4: a2 killed mid-flight; cancellation correlated by the
     //    exact request_id; late terminal error voided (no a2 node output). ───
@@ -1108,12 +964,10 @@ async fn assert_survivor(shape: ResultShape) {
         a2_void_sent,
         "a2's late provider reply was delivered to be voided"
     );
-    for node in ["a2.llm", "a2.run-tool", "a2.tool-result"] {
-        assert!(
-            !node_outputs.contains_key(node),
-            "killed agent produced no output: {node}"
-        );
-    }
+    assert!(
+        !node_outputs.contains_key("a2.llm"),
+        "killed agent produced no output"
+    );
 
     // ── SIX STEPS #5: the result boundary received the survivor's result. ──
     assert_eq!(
@@ -1749,7 +1603,7 @@ async fn run_authored_tools(
                         };
                         assert_eq!(
                             slots[i],
-                            json!({"id":id,"name":tool,"origin":{"constructor":"Standalone","value":null},"settlement":{"constructor":state,"value":null},field:reply})
+                            json!({"id":id,"name":tool,"origin":{"constructor":"Standalone","value":null},"settlement":{"constructor":state,"value":ids[&(i as u64 + 1)]},field:reply})
                         );
                     }
                     return;
@@ -2248,7 +2102,7 @@ fn prompt_actor() -> impl Fn(&Map<String, Value>) -> Vec<Map<String, Value>> {
         local rows = {}
         local receive = require("runtime.mag-model").new(function(body)
             rows[#rows + 1] = body
-        end, require("libs.model-context").new(require("libs.model-context-policy")))
+        end)
         return function(body)
             receive(body)
             for _, row in ipairs(rows) do
