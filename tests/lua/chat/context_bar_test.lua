@@ -140,7 +140,7 @@ end
 assert(#cells(row) <= 80, "representative sidebar chat width fits within 80 columns")
 assert(text(footer.view({ model = "gpt-5.4", max_tokens = 272000 })):find("?", 1, true), "footer shows unknown with known capacity")
 local state = { provider = "fixture", model = "fixture-model", gate_mode = "safe",
-  auth = { fixture = "connected" } }
+  providers = { fixture = { status = "connected" } } }
 assert(text(footer.view(state)):match("^SAFE │ fixture%-model"), "direct footer does not wait for lifecycle")
 eq(private.view(state).content, "Opening session…", "provider auth does not substitute for controller readiness")
 state.session_producer_id = "test-producer"
@@ -150,10 +150,10 @@ state.resume_opening = nil
 state.pending_session_transition = {}
 eq(private.view(state).content, "Opening session…", "handoff masks the retiring session footer")
 state.pending_session_transition = nil
-state.auth = { other = "connected" }
+state.providers = { other = { status = "connected" } }
 eq(private.view(state).content, "Waiting for provider status…", "only active-provider auth counts")
-state.auth.fixture = "disconnected"
+state.providers.fixture = { status = "disconnected" }
 eq(private.view(state).content, "Provider not connected", "disconnected provider does not look ready")
-state.auth.fixture = "connected"
+state.providers.fixture = { status = "connected" }
 eq(text(private.view(state)), text(footer.view(state)), "ready private footer uses the unchanged renderer")
 print("context_bar_test: all assertions passed")

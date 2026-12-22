@@ -14,45 +14,37 @@ local function assert_true(value, message)
   if not value then error("assertion failed: " .. (message or "expected truthy"), 2) end
 end
 
-local providers = { chatgpt = "connected", openrouter = "connected", ollama = "login_required" }
-local catalog = {}
-catalog = selection.absorb_catalog(catalog, "chatgpt", { "gpt-5", "shared-model" })
-catalog = selection.absorb_catalog(catalog, "openrouter",
-  { "anthropic/claude-sonnet-4.5", "shared-model" })
+local known = { providers = {} }
+for name, status in pairs({ chatgpt = "connected", openrouter = "connected", ollama = "login_required" }) do
+  known = selection.update_provider(known, name, { status = status })
+end
+known = selection.listed(known, { provider = "chatgpt", models = { "gpt-5", "shared-model" } })
+known = selection.listed(known, { provider = "openrouter",
+  models = { "shared-model", "anthropic/claude-sonnet-4.5" },
+  context_windows = { ["anthropic/claude-sonnet-4.5"] = 200000 },
+  model_capabilities = { ["anthropic/claude-sonnet-4.5"] = { reasoning = { default = "medium" } } } })
+local providers = known.providers
+eq(providers.openrouter.models[1], "anthropic/claude-sonnet-4.5", "a listing is kept sorted")
 
-local lookups = {
-  reasoning_default = function(provider, model)
-    if provider == "openrouter" and model == "anthropic/claude-sonnet-4.5" then
-      return "medium"
-    end
-    return nil
-  end,
-  context_window = function(_, model)
-    if model == "anthropic/claude-sonnet-4.5" then return 200000 end
-    return nil
-  end,
-}
-
-
-eq(selection.resolve("", providers, catalog).kind, "browse",
+eq(selection.resolve("", providers).kind, "browse",
   "/model with no arguments browses catalogs")
-eq(selection.resolve("   ", providers, catalog).kind, "browse",
+eq(selection.resolve("   ", providers).kind, "browse",
   "whitespace-only arguments still browse")
 
-local qualified = selection.resolve("openrouter anthropic/claude-sonnet-4.5", providers, catalog)
+local qualified = selection.resolve("openrouter anthropic/claude-sonnet-4.5", providers)
 eq(qualified.kind, "select", "a qualified pair selects directly")
 eq(qualified.provider, "openrouter", "qualified provider is the leading token")
 eq(qualified.model, "anthropic/claude-sonnet-4.5", "a model id keeps its slashes")
 
-local unlisted = selection.resolve("chatgpt gpt-6-preview", providers, catalog)
+local unlisted = selection.resolve("chatgpt gpt-6-preview", providers)
 eq(unlisted.kind, "select", "an explicit pair does not require catalog membership")
 eq(unlisted.model, "gpt-6-preview", "explicit qualification is the user's own authority")
 
-local bare = selection.resolve("anthropic/claude-sonnet-4.5", providers, catalog)
+local bare = selection.resolve("anthropic/claude-sonnet-4.5", providers)
 eq(bare.kind, "select", "a bare model unique across catalogs resolves")
 eq(bare.provider, "openrouter", "bare resolution names the only catalog offering it")
 
-local ambiguous = selection.resolve("shared-model", providers, catalog)
+local ambiguous = selection.resolve("shared-model", providers)
 eq(ambiguous.kind, "ambiguous", "a bare model in two catalogs is rejected as ambiguous")
 eq(#ambiguous.providers, 2, "ambiguity names every candidate provider")
 local guidance = selection.ambiguous_message(ambiguous)
@@ -61,13 +53,14 @@ assert_true(guidance:find("/model chatgpt shared-model", 1, true) ~= nil,
 assert_true(guidance:find("/model openrouter shared-model", 1, true) ~= nil,
   "ambiguity guidance offers every runnable qualified command")
 
-local unresolved = selection.resolve("no-such-model", providers, catalog)
+local unresolved = selection.resolve("no-such-model", providers)
 eq(unresolved.kind, "unresolved", "an unknown bare model is not guessed onto a provider")
 assert_true(selection.unresolved_message(unresolved):find("/model <provider> no-such-model", 1, true) ~= nil,
   "unresolved guidance names the qualified form")
 
 
 local base = {
+  providers = providers,
   provider = "chatgpt", model = "gpt-5",
   reasoning_effort = "high", max_tokens = 400000, max_context_tokens = 800000,
   current_context_tokens = 1234,
@@ -84,18 +77,18 @@ eq(requested.pending_model_selection.model, "anthropic/claude-sonnet-4.5",
 
 -- A stale ack: right provider, superseded model.
 local stale = selection.acknowledge(requested,
-  { provider = "openrouter", model = "some-older-model" }, lookups)
+  { provider = "openrouter", model = "some-older-model" })
 eq(stale.model, "gpt-5", "an ack for another model does not move the surface")
 eq(stale.pending_model_selection.model, "anthropic/claude-sonnet-4.5",
   "a stale ack leaves the pending selection outstanding")
 
 -- An ack from an unrelated provider is equally stale.
 local foreign = selection.acknowledge(requested,
-  { provider = "ollama", model = "anthropic/claude-sonnet-4.5" }, lookups)
+  { provider = "ollama", model = "anthropic/claude-sonnet-4.5" })
 eq(foreign.provider, "chatgpt", "an ack from a provider that owns no pending pair is ignored")
 
 local adopted = selection.acknowledge(requested,
-  { provider = "openrouter", model = "anthropic/claude-sonnet-4.5" }, lookups)
+  { provider = "openrouter", model = "anthropic/claude-sonnet-4.5" })
 eq(adopted.provider, "openrouter", "the acknowledged provider becomes active")
 eq(adopted.model, "anthropic/claude-sonnet-4.5", "the acknowledged model becomes active")
 eq(adopted.reasoning_effort, "medium", "the new pair's reasoning default replaces the old effort")
@@ -110,7 +103,7 @@ eq(adopted.pending, nil, "adoption does not wait on turn completion")
 -- Unknown reasoning default and context window clear rather than inherit.
 local plain = selection.acknowledge(
   select(1, selection.request(base, "openrouter", "some-model")),
-  { provider = "openrouter", model = "some-model" }, lookups)
+  { provider = "openrouter", model = "some-model" })
 eq(plain.reasoning_effort, nil, "an unknown pair does not inherit the previous effort")
 eq(plain.max_tokens, nil, "an unknown pair does not inherit the previous context window")
 
@@ -143,65 +136,66 @@ eq(select(1, selection.provider_unavailable(requested, "chatgpt", "error"))
   "an unrelated provider's status does not touch the pending selection")
 
 
-local hello = selection.acknowledge(base, { provider = "chatgpt", model = "gpt-5-mini" }, lookups)
+local hello = selection.acknowledge(base, { provider = "chatgpt", model = "gpt-5-mini" })
 eq(hello.model, "gpt-5-mini", "an unsolicited ack from the active provider still applies")
-local intruder = selection.acknowledge(base, { provider = "openrouter", model = "x" }, lookups)
+local intruder = selection.acknowledge(base, { provider = "openrouter", model = "x" })
 eq(intruder.model, "gpt-5",
   "an unsolicited ack from a non-active provider cannot take the surface over")
 
 local opening = { session_id = "resumed", completed_resume_id = "resume-1" }
 for k, v in pairs(base) do opening[k] = v end
 local restored = selection.acknowledge(opening, { provider = "openrouter", model = "saved-model",
-  reasoning_effort = "medium", selection_origin = "session_history", session_id = "resumed", resume_id = "resume-1", _event_source = "engine" }, lookups)
+  reasoning_effort = "medium", selection_origin = "session_history", session_id = "resumed", resume_id = "resume-1", _event_source = "engine" })
 eq(restored.provider, "openrouter", "canonical resume can restore a non-default provider")
 eq(restored.model, "saved-model")
 eq(restored.reasoning_effort, "medium")
-eq(selection.acknowledge(restored, { provider = "openrouter", model = "boot-model", selection_origin = "provider_boot" }, lookups).model,
+eq(selection.acknowledge(restored, { provider = "openrouter", model = "boot-model", selection_origin = "provider_boot" }).model,
   "saved-model", "late provider hello is not a new selection")
 eq(selection.acknowledge(opening, { provider = "openrouter", model = "not-saved", selection_origin = "session_history",
-  session_id = "resumed", resume_id = "resume-1", _event_source = "openrouter" }, lookups).model, "gpt-5", "providers cannot impersonate history")
+  session_id = "resumed", resume_id = "resume-1", _event_source = "openrouter" }).model, "gpt-5", "providers cannot impersonate history")
 eq(selection.acknowledge(opening, { provider = "openrouter", model = "not-saved", selection_origin = "session_history",
-  session_id = "different", resume_id = "resume-1", _event_source = "engine" }, lookups).model, "gpt-5", "old session selection is inert")
+  session_id = "different", resume_id = "resume-1", _event_source = "engine" }).model, "gpt-5", "old session selection is inert")
 local choose = select(1, selection.request(restored, "openrouter", "new-model"))
-eq(selection.acknowledge(choose, { provider = "openrouter", model = "new-model", selection_origin = "provider_boot" }, lookups).model,
+eq(selection.acknowledge(choose, { provider = "openrouter", model = "new-model", selection_origin = "provider_boot" }).model,
   "saved-model", "hello cannot acknowledge a pending user pick")
-eq(selection.acknowledge(choose, { provider = "openrouter", model = "new-model" }, lookups).model,
+eq(selection.acknowledge(choose, { provider = "openrouter", model = "new-model" }).model,
   "new-model", "a real matching acknowledgment still applies")
 
 local history_ack = { provider = "openrouter", model = "saved-model", reasoning_effort = "high", selection_origin = "session_history",
   session_id = "resumed", resume_id = "resume-1", _event_source = "engine" }
 local boot_ack = { provider = "openrouter", model = "boot-model", selection_origin = "provider_boot" }
 local user_ack = { provider = "openrouter", model = "new-model" }
-eq(selection.acknowledge(choose, history_ack, lookups), choose, "history cannot settle a pending pick")
-local accepted = selection.acknowledge(choose, user_ack, lookups)
-eq(selection.acknowledge(accepted, history_ack, lookups), accepted, "stale same-session history cannot undo an accepted pick")
-eq(selection.acknowledge(accepted, { provider = "openrouter", model = "old-model" }, lookups), accepted,
+eq(selection.acknowledge(choose, history_ack), choose, "history cannot settle a pending pick")
+local accepted = selection.acknowledge(choose, user_ack)
+eq(selection.acknowledge(accepted, history_ack), accepted, "stale same-session history cannot undo an accepted pick")
+eq(selection.acknowledge(accepted, { provider = "openrouter", model = "old-model" }), accepted,
   "an unsolicited old choice cannot undo an accepted pick")
 local failed = selection.reject(choose, user_ack)
 eq(failed.model, "saved-model", "a failed pick leaves the restored pair active")
 local rejected_first = selection.reject(selection.request(opening, "openrouter", "new-model"), user_ack)
-eq(selection.acknowledge(rejected_first, history_ack, lookups).model, "saved-model",
+eq(selection.acknowledge(rejected_first, history_ack).model, "saved-model",
   "failure before any accepted pick does not preempt history")
 local retry = select(1, selection.request(accepted, "openrouter", "another-model"))
 local failed_retry = selection.reject(retry, { provider = "openrouter", model = "another-model" })
-eq(selection.acknowledge(failed_retry, history_ack, lookups), failed_retry,
+eq(selection.acknowledge(failed_retry, history_ack), failed_retry,
   "failure does not release an earlier accepted choice")
 local picked_without_history = selection.acknowledge(selection.request(opening, "openrouter", "new-model"),
-  user_ack, lookups)
-eq(selection.acknowledge(picked_without_history, boot_ack, lookups), picked_without_history,
+  user_ack)
+eq(selection.acknowledge(picked_without_history, boot_ack), picked_without_history,
   "a confirmed pick is protected from boot even without an earlier restore")
 
 -- Run the real lifecycle handlers, reopening the same session rather than
 -- using a different session ID to bypass the stale-history check.
-local handlers = require("frontend.chat.controller").default_handlers()
+local controller = require("frontend.chat.controller")
+local handlers = controller.default_handlers()
 local protocol = require("nefor.session_protocol")
 local start = { session_id = "resumed", producer_id = "recorder-1", resume_id = "resume-1", from_resume = true }
-local active_opening = handlers[protocol.session_start.kind](start, {})
+local active_opening = handlers[protocol.session_start.kind](start, controller.initial_state())
 local function completed(opening_env, state)
   return handlers[protocol.resume_ended.kind](opening_env, state)
 end
 active_opening = completed(start, active_opening)
-local still_open = selection.acknowledge(selection.request(active_opening, "openrouter", "new-model"), user_ack, lookups)
+local still_open = selection.acknowledge(selection.request(active_opening, "openrouter", "new-model"), user_ack)
 local next_opening = { session_id = "resumed", producer_id = "recorder-2", resume_id = "resume-2", from_resume = true }
 eq(handlers[protocol.session_start.kind](next_opening, still_open), still_open,
   "a start rejected by lifecycle does not release the explicit choice")
@@ -243,12 +237,11 @@ eq(absent.reasoning_effort, nil, "history clears same-pair boot effort even with
 local listed = model_catalog(catalog_event("low", 100000), same_pair_boot)
 local restored_with_catalog = model_ack(next_ack, listed)
 eq(restored_with_catalog.reasoning_effort, nil, "loaded catalog cannot fill absent recorded effort")
-restored_with_catalog.popup = { variant = "model_picker", awaiting = { openrouter = true } }
+restored_with_catalog.popup = { variant = "model_picker", query = "", cursor = 1, awaiting = { openrouter = true } }
 local refreshed = model_catalog(catalog_event("high", 200000), restored_with_catalog)
 eq(refreshed.reasoning_effort, nil, "catalog refresh cannot fill absent recorded effort")
 eq(refreshed.max_tokens, 200000, "restored tuple still receives context capacity")
-eq(refreshed.model_catalog.openrouter[1], "new-model", "catalog still lists available models")
-eq(refreshed.popup.providers[1].models[2], "saved-model", "picker still shows the catalog")
+eq(refreshed.providers.openrouter.models[1], "new-model", "catalog still lists available models")
 eq(refreshed.popup.awaiting.openrouter, nil, "catalog still settles picker loading")
 local changed_effort = reasoning_ack({ provider = "openrouter", effort = "low" }, refreshed)
 eq(model_catalog(catalog_event("high", 200000), changed_effort).reasoning_effort, "low",
@@ -266,6 +259,25 @@ eq(model_ack({ provider = "openrouter", model = "saved-model", reasoning_effort 
   "a fresh opening can accept a provider boot default")
 
 
+-- The picker scrolls to a row where it is painted. Filter past a provider with
+-- no match, so its placeholder and the gap below it move the rows down.
+do
+  tui = { text = function(spec) return spec end }
+  local picking = {}
+  for key, value in pairs(requested) do picking[key] = value end
+  picking.popup = { variant = "model_picker", query = "SONNET", cursor = 1, awaiting = {} }
+  local lines, rows = require("frontend.chat.popups").model_picker_lines(picking)
+  eq(#rows, 1, "filtering keeps the matching model only")
+  eq(rows[1].provider, "openrouter")
+  eq(lines[rows[1].visual_start].content, "◌ anthropic/claude-sonnet-4.5",
+    "a row's position is its painted line, marked while the pick is pending")
+  eq(lines[4].content, "  (no matches)", "a provider without a match says so")
+  picking.popup.awaiting = { openrouter = true }
+  local waiting, none = require("frontend.chat.popups").model_picker_lines(picking)
+  eq(#none, 0, "a provider asked again lists nothing until it answers")
+  eq(waiting[#waiting].content, "  (loading…)")
+end
+
 local active = selection.active(requested)
 eq(active.provider, "chatgpt", "overlays read the same active provider as the statusline")
 eq(active.pending_model, "anthropic/claude-sonnet-4.5",
@@ -273,7 +285,7 @@ eq(active.pending_model, "anthropic/claude-sonnet-4.5",
 eq(selection.active(adopted).pending_model, nil,
   "no pair is pending once the selection is adopted")
 
-local same = selection.acknowledge(base, { provider = "chatgpt", model = "gpt-5" }, lookups)
+local same = selection.acknowledge(base, { provider = "chatgpt", model = "gpt-5" })
 eq(same.current_context_tokens, 1234, "same pair acknowledgement retains successful measurement")
 eq(plain.max_context_tokens, nil, "unknown pair cannot inherit maximum capacity")
 print("model_selection_test: all assertions passed")

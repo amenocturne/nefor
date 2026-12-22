@@ -1,6 +1,7 @@
 -- Model selection mechanism: one primitive for every way the surface picks a
 -- provider/model pair (the `/model` picker, a qualified `/model <provider>
--- <model>`, or a bare `/model <model>` resolved against the loaded catalogs).
+-- <model>`, or a bare `/model <model>` resolved against the loaded catalogs),
+-- and the providers it picks from.
 --
 -- A selection is a request, not a fact. The surface records the requested pair
 -- and the state it would roll back to, emits `chat.model.set`, and only adopts
@@ -15,6 +16,7 @@
 
 local session_protocol = require("nefor.session_protocol")
 local common = require("frontend.chat.common")
+local context_usage = require("nefor.context_usage")
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL = common.NIL_SENTINEL
 
@@ -29,58 +31,91 @@ local function trim(value)
 end
 
 
--- Providers report their model lists through `chat.models.listed`. The catalog
--- is kept whether or not a picker is open so a bare `/model <model>` can decide
--- uniqueness without a round trip.
-function M.absorb_catalog(catalog, provider, models)
-  if not nonempty(provider) then return catalog or {} end
-  local next_catalog = {}
-  for name, list in pairs(catalog or {}) do next_catalog[name] = list end
+-- === Providers ===
+--
+-- `state.providers[name]` is all the screen knows about a provider: its login
+-- `status`, whether it `supports_login`, and what its last model listing said
+-- (`models`, `context_windows`, `max_context_windows`, `reasoning_defaults`).
+
+function M.update_provider(state, name, patch)
+  local record = shallow_merge(state.providers[name], patch)
+  return shallow_merge(state, { providers = shallow_merge(state.providers, { [name] = record }) })
+end
+
+function M.provider_names(providers)
   local names = {}
-  if type(models) == "table" then
-    for _, model in ipairs(models) do
-      if nonempty(tostring(model)) then names[#names + 1] = tostring(model) end
-    end
-  end
+  for name in pairs(providers) do names[#names + 1] = name end
   table.sort(names)
-  next_catalog[provider] = names
-  return next_catalog
+  return names
 end
 
-local function providers_offering(catalog, model)
-  local owners = {}
-  for provider, models in pairs(catalog or {}) do
-    for _, candidate in ipairs(models or {}) do
-      if candidate == model then
-        owners[#owners + 1] = provider
-        break
-      end
-    end
+local function valid_windows(windows)
+  local out = {}
+  for model, size in pairs(windows or {}) do
+    if context_usage.integer(size) and size > 0 then out[model] = size end
   end
-  table.sort(owners)
-  return owners
+  return out
 end
 
+-- The context window, the largest one offered and the default reasoning effort
+-- of a model, each nil while unknown.
+local function limits(state, provider, model)
+  local record = state.providers[provider]
+  if not record or not record.models or not model then return nil end
+  local window, maximum = record.context_windows[model], record.max_context_windows[model]
+  if window and maximum and maximum < window then maximum = nil end
+  return window, maximum, record.reasoning_defaults[model]
+end
 
--- `providers` is the set of registered provider names (the surface's auth map);
--- `catalog` is provider → model list. Returns one of:
+-- A listing is complete, so it replaces the provider's previous one.
+function M.listed(state, msg)
+  local models, defaults = {}, {}
+  for index, model in ipairs(msg.models or {}) do models[index] = model end
+  table.sort(models)
+  for model, capabilities in pairs(msg.model_capabilities or {}) do
+    defaults[model] = capabilities.reasoning and capabilities.reasoning.default
+  end
+  state = M.update_provider(state, msg.provider, {
+    models = models,
+    context_windows = valid_windows(msg.context_windows),
+    max_context_windows = valid_windows(msg.max_context_windows),
+    reasoning_defaults = defaults,
+  })
+  if msg.provider ~= state.provider then return state end
+  local window, maximum, effort = limits(state, state.provider, state.model)
+  return shallow_merge(state, {
+    max_tokens = window or NIL_SENTINEL,
+    max_context_tokens = maximum or NIL_SENTINEL,
+    -- A restored selection's nil is not an uninitialized default.
+    reasoning_effort = not state.model_from_history and not state.reasoning_effort and effort or nil,
+  })
+end
+
+-- What `/model <args>` asks for. Returns one of:
 --   { kind = "browse" }                            — open the picker
 --   { kind = "select", provider, model }           — an unambiguous pair
 --   { kind = "ambiguous", model, providers }       — several catalogs offer it
 --   { kind = "unresolved", model, searched }       — no catalog offers it
-function M.resolve(args, providers, catalog)
+function M.resolve(args, providers)
   local text = trim(args)
   if text == "" then return { kind = "browse" } end
 
   local head, rest = text:match("^(%S+)%s+(.+)$")
-  if head ~= nil and (providers or {})[head] ~= nil then
+  if head ~= nil and providers[head] ~= nil then
     -- Qualified selection is the user's own authority: a model id may contain
     -- slashes or any other punctuation, and need not appear in a loaded
     -- catalog (a catalog can be stale, partial, or never requested).
     return { kind = "select", provider = head, model = trim(rest) }
   end
 
-  local owners = providers_offering(catalog, text)
+  local owners, searched = {}, {}
+  for _, name in ipairs(M.provider_names(providers)) do
+    local models = providers[name].models
+    if models then searched[#searched + 1] = name end
+    for _, model in ipairs(models or {}) do
+      if model == text then owners[#owners + 1] = name end
+    end
+  end
   if #owners == 1 then
     return { kind = "select", provider = owners[1], model = text }
   end
@@ -88,9 +123,6 @@ function M.resolve(args, providers, catalog)
     return { kind = "ambiguous", model = text, providers = owners }
   end
 
-  local searched = {}
-  for provider in pairs(catalog or {}) do searched[#searched + 1] = provider end
-  table.sort(searched)
   return { kind = "unresolved", model = text, searched = searched }
 end
 
@@ -149,33 +181,33 @@ end
 -- One atomic adoption: provider, model, the pair's reasoning default and the
 -- pair's context window all move together, and a pair change clears the
 -- previous pair's measured context usage.
-local function adopt(state, provider, model, effort, lookups)
+local function adopt(state, provider, model, effort)
   local pair_changed = provider ~= state.provider or model ~= state.model
-  local max_tokens = lookups.context_window(provider, model)
+  local max_tokens, max_context_tokens = limits(state, provider, model)
   if max_tokens == nil and not pair_changed then max_tokens = state.max_tokens end
   local patch = {
     provider = provider,
     model = model,
     reasoning_effort = optional(effort),
     max_tokens = optional(max_tokens),
-    max_context_tokens = optional(lookups.max_context_window and lookups.max_context_window(provider, model)),
+    max_context_tokens = optional(max_context_tokens),
     pending_model_selection = NIL_SENTINEL,
   }
   if pair_changed then patch.current_context_tokens = NIL_SENTINEL end
   return shallow_merge(state, patch)
 end
 
-local function adopt_with_defaults(state, provider, model, effort, lookups)
-  effort = effort or lookups.reasoning_default(provider, model)
+local function adopt_with_defaults(state, provider, model, effort)
+  effort = effort or select(3, limits(state, provider, model))
   if effort == nil and provider == state.provider and model == state.model then
     effort = state.reasoning_effort
   end
-  return adopt(state, provider, model, effort, lookups)
+  return adopt(state, provider, model, effort)
 end
 
 -- History and boot are initialization sources. Only an acknowledgement of
 -- the pending pair makes an explicit choice authoritative for this opening.
-function M.acknowledge(state, msg, lookups)
+function M.acknowledge(state, msg)
   local pending = state.pending_model_selection
   local ack_provider = nonempty(msg.provider) and msg.provider or nil
   local ack_model = nonempty(msg.model) and msg.model or nil
@@ -187,7 +219,7 @@ function M.acknowledge(state, msg, lookups)
         or not ack_provider or not ack_model or state.model_selected_by_user
         or type(pending) == "table" then return state end
     -- The recorded tuple includes the absence of effort.
-    return shallow_merge(adopt(state, ack_provider, ack_model, effort, lookups), { model_from_history = true })
+    return shallow_merge(adopt(state, ack_provider, ack_model, effort), { model_from_history = true })
   end
   -- A provider hello remains useful for a fresh surface. It cannot settle an
   -- explicit selection or overwrite a restored or explicitly selected pair.
@@ -199,7 +231,7 @@ function M.acknowledge(state, msg, lookups)
     if ack_provider ~= nil and ack_provider ~= pending.provider then return state end
     if ack_model ~= nil and ack_model ~= pending.model then return state end
     if ack_provider == nil and ack_model == nil then return state end
-    return shallow_merge(adopt_with_defaults(state, pending.provider, pending.model, effort, lookups),
+    return shallow_merge(adopt_with_defaults(state, pending.provider, pending.model, effort),
       { model_selected_by_user = true })
   end
 
@@ -208,7 +240,7 @@ function M.acknowledge(state, msg, lookups)
     return state
   end
   return adopt_with_defaults(state, ack_provider or state.provider, ack_model or state.model,
-    effort, lookups)
+    effort)
 end
 
 -- A provider rejected the pending pair. Restore exactly what the request

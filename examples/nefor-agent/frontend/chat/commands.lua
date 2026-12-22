@@ -83,7 +83,7 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
       popup = {
         variant = "info",
         title = "usage",
-        body = usage_view.popup(ids, usage, state.auth, os.time, os.date),
+        body = usage_view.popup(ids, usage, state.providers, os.time, os.date),
         usage_ids = ids,
       },
     }), {
@@ -120,8 +120,7 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
   end
   if cmd == "login" or cmd == "logout" then
     if args and #args > 0 then
-      local supports = (state.supports_login or {})[args]
-      if not supports then
+      if not (state.providers[args] or {}).supports_login then
         return shallow_merge(state, {
           input_value = "", completion = NIL_SENTINEL,
           popup = {
@@ -137,20 +136,13 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
         { kind = "send_to", target = "engine", body = body },
       }
     end
-    local supports = state.supports_login or {}
     local providers = {}
-    for n, st in pairs(state.auth or {}) do
-      if supports[n] then
-        if cmd == "logout" then
-          if st == "connected" then
-            providers[#providers + 1] = { name = n, state = st }
-          end
-        else
-          providers[#providers + 1] = { name = n, state = st }
-        end
+    for _, name in ipairs(model_selection.provider_names(state.providers)) do
+      local provider = state.providers[name]
+      if provider.supports_login and (cmd == "login" or provider.status == "connected") then
+        providers[#providers + 1] = { name = name, state = provider.status }
       end
     end
-    table.sort(providers, function(a, b) return a.name < b.name end)
     return shallow_merge(state, {
       input_value = "", completion = NIL_SENTINEL,
       popup = {
@@ -163,7 +155,7 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
   end
   if cmd == "model" then
     local cleared = shallow_merge(state, { input_value = "", completion = NIL_SENTINEL })
-    local resolution = model_selection.resolve(args, state.auth or {}, state.model_catalog)
+    local resolution = model_selection.resolve(args, state.providers)
     if resolution.kind == "select" then
       return model_selection.request(cleared, resolution.provider, resolution.model)
     end
@@ -179,29 +171,17 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
           body = model_selection.unresolved_message(resolution) },
       }), {}
     end
-    local providers = {}
-    for n, st in pairs(state.auth or {}) do
-      providers[#providers + 1] = { name = n, state = st, models = {} }
-    end
-    table.sort(providers, function(a, b) return a.name < b.name end)
-    local awaiting = {}
-    for _, prov in ipairs(providers) do awaiting[prov.name] = true end
-    local effects = {}
-    for _, prov in ipairs(providers) do
+    -- Ask every provider again; the picker waits for each before listing it.
+    local awaiting, effects = {}, {}
+    for _, name in ipairs(model_selection.provider_names(state.providers)) do
+      awaiting[name] = true
       effects[#effects + 1] = {
         kind = "send_to", target = "engine",
-        body = chat_protocol.model_list_requested { provider = prov.name },
+        body = chat_protocol.model_list_requested { provider = name },
       }
     end
-    return shallow_merge(state, {
-      input_value = "", completion = NIL_SENTINEL,
-      popup = {
-        variant   = "model_picker",
-        providers = providers,
-        query     = "",
-        cursor    = 1,
-        awaiting  = awaiting,
-      },
+    return shallow_merge(cleared, {
+      popup = { variant = "model_picker", query = "", cursor = 1, awaiting = awaiting },
     }), effects
   end
   if cmd == "think" or cmd == "effort" then

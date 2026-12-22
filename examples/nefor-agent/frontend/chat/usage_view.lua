@@ -118,7 +118,7 @@ function M.popup(ids, usage, providers, read_clock, local_date)
     local value = usage[usage_id]
     if value and value.kind ~= "unknown" then
       known[#known + 1] = { usage_id = usage_id, usage = value }
-    elseif value or not (providers or {})[usage_id:match("^[^/]+")] then
+    elseif value or not providers[usage_id:match("^[^/]+")] then
       unavailable[#unavailable + 1] = usage_id
     else
       waiting = true

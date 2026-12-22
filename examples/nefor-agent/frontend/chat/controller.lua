@@ -53,7 +53,7 @@ function M.initial_state(opening)
     runs = {},
     stats = {},
     pending = false,
-    auth = {},
+    providers = {},
     usage = {},
     raw_selector = raw_selector.initial(),
     tool_displays = {},
@@ -101,20 +101,6 @@ local function enqueue_permission_popup(state, popup)
     return shallow_merge(state, { popup_queue = queue })
   end
   return shallow_merge(state, { popup = popup })
-end
-
--- Per-model context window sizes reported by the provider's model list.
--- Populated by chat.models.listed events; keyed by provider/model pair.
-local model_context_windows = {}
-local model_max_context_windows = {}
-local model_reasoning_defaults = {}
-
-local function model_key(provider, model)
-  if type(provider) ~= "string" or provider == ""
-      or type(model) ~= "string" or model == "" then
-    return nil
-  end
-  return provider .. "\0" .. model
 end
 
 -- The prompt widget's `handle()` consumes a fixed set of kinds when a
@@ -774,7 +760,7 @@ local function handle_usage_values(msg, state)
   local popup = state.popup
   if popup and popup.usage_ids then
     popup = shallow_merge(popup, {
-      body = usage_view.popup(popup.usage_ids, usage, state.auth, os.time, os.date) })
+      body = usage_view.popup(popup.usage_ids, usage, state.providers, os.time, os.date) })
   end
   return shallow_merge(state, { usage = usage, popup = popup }), {}
 end
@@ -877,25 +863,9 @@ local function handle_toast(msg, state)
   return shallow_merge(state, { toasts = toasts }), {}
 end
 
-local selection_lookups = {
-  reasoning_default = function(provider, model)
-    local k = model_key(provider, model)
-    return k ~= nil and model_reasoning_defaults[k] or nil
-  end,
-  context_window = function(provider, model)
-    return model_context_windows[model_key(provider, model)]
-  end,
-  max_context_window = function(provider, model)
-    local key = model_key(provider, model)
-    local maximum, regular = model_max_context_windows[key], model_context_windows[key]
-    if maximum and regular and maximum < regular then return nil end
-    return maximum
-  end,
-}
-
 local function handle_model_set_ack(msg, state)
   if state.replay_mode then return state, {} end
-  return model_selection.acknowledge(state, msg, selection_lookups), {}
+  return model_selection.acknowledge(state, msg), {}
 end
 
 local function handle_model_set_failed(msg, state)
@@ -922,137 +892,24 @@ local function handle_reasoning_set_ack(msg, state)
 end
 
 local function handle_models_listed(msg, state)
-  local active_ctx, active_max = nil, nil
-  for _, item in ipairs({ { "context_windows", model_context_windows },
-      { "max_context_windows", model_max_context_windows } }) do
-    if type(msg.provider) == "string" then
-      local prefix = msg.provider .. "\0"
-      for key in pairs(item[2]) do
-        if key:sub(1, #prefix) == prefix then item[2][key] = nil end
-      end
-    end
-    for model_id, ctx_size in pairs(msg[item[1]] or {}) do
-      local key = model_key(msg.provider, model_id)
-      if key and context_usage.integer(ctx_size) and ctx_size > 0 then item[2][key] = ctx_size end
-    end
-  end
-  if msg.provider == state.provider then
-    local key = model_key(state.provider, state.model)
-    active_ctx = model_context_windows[key]
-    active_max = model_max_context_windows[key]
-    if active_max and active_ctx and active_max < active_ctx then active_max = nil end
-  end
-  local active_effort = nil
-  if type(msg.model_capabilities) == "table" then
-    local provider = msg.provider or ""
-    for model_id, caps in pairs(msg.model_capabilities) do
-      local reasoning = type(caps) == "table" and caps.reasoning or nil
-      local default = type(reasoning) == "table" and reasoning.default or nil
-      local k = model_key(provider, model_id)
-      if k ~= nil and type(default) == "string" and #default > 0 then
-        model_reasoning_defaults[k] = default
-        if provider == state.provider and model_id == state.model then
-          active_effort = default
-        end
-      end
-    end
-  end
-  -- The catalog is surface state, not picker state: a bare `/model <model>`
-  -- decides uniqueness from it whether or not a picker was ever opened.
-  local next_state = shallow_merge(state, {
-    model_catalog = model_selection.absorb_catalog(
-      state.model_catalog, msg.provider, msg.models),
-  })
-  if msg.provider == state.provider then
-    next_state = shallow_merge(next_state, {
-      max_tokens       = active_ctx or NIL_SENTINEL,
-      max_context_tokens = active_max or NIL_SENTINEL,
-      -- A restored selection's nil is not an uninitialized default.
-      reasoning_effort = not state.model_from_history and not state.reasoning_effort and active_effort or nil,
+  local next_state, popup = model_selection.listed(state, msg), state.popup
+  if popup and popup.variant == "model_picker" then
+    next_state.popup = shallow_merge(popup, {
+      awaiting = shallow_merge(popup.awaiting, { [msg.provider] = NIL_SENTINEL }),
     })
   end
-  -- Update the open model_picker popup if one is up; otherwise drop.
-  if not (next_state.popup and next_state.popup.variant == "model_picker") then
-    return next_state, {}
-  end
-  local provider = msg.provider or ""
-  local list = msg.models or {}
-  local models = {}
-  if type(list) == "table" then
-    for _, m in ipairs(list) do models[#models + 1] = tostring(m) end
-  end
-  table.sort(models)
-  local new_providers = {}
-  local found = false
-  for _, prov in ipairs(next_state.popup.providers or {}) do
-    if prov.name == provider then
-      new_providers[#new_providers + 1] = shallow_merge(prov, { models = models })
-      found = true
-    else
-      new_providers[#new_providers + 1] = prov
-    end
-  end
-  if not found then
-    new_providers[#new_providers + 1] = {
-      name = provider, state = state.auth and state.auth[provider] or "unknown",
-      models = models,
-    }
-    table.sort(new_providers, function(a, b) return a.name < b.name end)
-  end
-  local prev_awaiting = next_state.popup.awaiting or {}
-  local new_awaiting = {}
-  for k, v in pairs(prev_awaiting) do new_awaiting[k] = v end
-  new_awaiting[provider] = nil
-  return shallow_merge(next_state, {
-    popup = shallow_merge(next_state.popup, {
-      providers = new_providers,
-      awaiting  = new_awaiting,
-    }),
-  }), {}
+  return next_state, {}
 end
 
 local function handle_auth_status(msg, state)
-  local provider = msg.provider or ""
+  if not msg.provider then return state, {} end
   local status = msg.status or msg.state or "unknown"
-  if provider == "" then return state, {} end
-  local auth = {}
-  for k, v in pairs(state.auth or {}) do auth[k] = v end
-  auth[provider] = status
-  local supports = {}
-  for k, v in pairs(state.supports_login or {}) do supports[k] = v end
-  if msg.supports_login ~= nil then
-    supports[provider] = msg.supports_login and true or false
-  end
-  local new_popup = state.popup
-  if state.popup and state.popup.variant == "model_picker"
-     and state.popup.providers then
-    local found_section = false
-    local new_providers = {}
-    for _, prov in ipairs(state.popup.providers) do
-      if prov.name == provider then
-        found_section = true
-        new_providers[#new_providers + 1] = shallow_merge(prov, { state = status })
-      else
-        new_providers[#new_providers + 1] = prov
-      end
-    end
-    if not found_section then
-      new_providers[#new_providers + 1] = {
-        name = provider, state = status, models = {},
-      }
-      table.sort(new_providers, function(a, b) return a.name < b.name end)
-    end
-    new_popup = shallow_merge(state.popup, { providers = new_providers })
-  end
-  -- A pending selection can only ever be acknowledged by the provider that
-  -- owns it. If that provider stops being reachable the request is dead; roll
-  -- back rather than leave the surface waiting on an ack that cannot arrive.
-  local next_state = shallow_merge(state, {
-    auth = auth,
-    supports_login = supports,
-    popup = new_popup,
+  local next_state = model_selection.update_provider(state, msg.provider, {
+    status = status, supports_login = msg.supports_login,
   })
-  return select(1, model_selection.provider_unavailable(next_state, provider, status)), {}
+  -- Only its own provider can acknowledge a pending selection. Once that is out
+  -- of reach, roll the selection back instead of waiting for good.
+  return (model_selection.provider_unavailable(next_state, msg.provider, status)), {}
 end
 
 local function handle_tool_popup_request(msg, state)

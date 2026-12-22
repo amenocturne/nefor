@@ -23,7 +23,7 @@ eq(context_usage.from_response({ total_tokens = 12, billing_components = {} }), 
   "operation billing totals are not responses")
 local controller = require("frontend.chat.controller")
 local handlers = controller.default_handlers()
-local state = { runs = {}, provider = "p", model = "same", conversation_id = "c",
+local state = { runs = {}, providers = {}, provider = "p", model = "same", conversation_id = "c",
   current_context_tokens = 80 }
 local raw = controller.build()({ kind = "conversation.provider.context_usage", provider = "p",
   conversation_id = "c", latest_response_usage = measured(999) }, state)
@@ -80,7 +80,7 @@ local function delta(current, change)
 end
 local racing = handlers["conversation.active.changed"]({
   kind = "conversation.active.changed", conversation_id = "c",
-}, { provider = "p", model = "same", conversation_id = "c",
+}, { providers = {}, provider = "p", model = "same", conversation_id = "c",
   entries = {}, current_context_tokens = 80 })
 racing = delta(racing, { kind = "turn_started", turn_id = "late-turn" })
 racing = delta(racing, { kind = "message_started", message = {

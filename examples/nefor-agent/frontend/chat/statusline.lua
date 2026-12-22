@@ -115,7 +115,7 @@ function M.build(usage_config, private, welcome_lines)
     if not state.session_producer_id or state.resume_opening or state.pending_session_transition then
       label = "Opening session…"
     elseif state.provider then
-      local status = (state.auth or {})[state.provider]
+      local status = (state.providers[state.provider] or {}).status
       if not status then label = "Waiting for provider status…"
       elseif status ~= "connected" then label = "Provider not connected" end
     end

@@ -185,27 +185,29 @@ function M.model_picker_lines(state)
 
   line("search: " .. popup.query, STYLE.status)
   line(string.rep("─", 40), STYLE.footer)
-  if #popup.providers == 0 then line("No providers registered.", STYLE.status_dim, "word") end
-  for index, provider in ipairs(popup.providers) do
+  local names = model_selection.provider_names(state.providers)
+  if #names == 0 then line("No providers registered.", STYLE.status_dim, "word") end
+  for index, name in ipairs(names) do
     if index > 1 then line("", STYLE.status) end
-    local connected = provider.state == "connected"
-    line(provider.name .. "  " .. (MODEL_TAG[provider.state] or "[" .. tostring(provider.state) .. "]"),
+    local provider, waiting = state.providers[name], popup.awaiting[name]
+    local connected = provider.status == "connected"
+    line(name .. "  " .. (MODEL_TAG[provider.status] or "[" .. (provider.status or "unknown") .. "]"),
       connected and STYLE.status_ok or STYLE.status_danger)
     local before = #rows
-    for _, model in ipairs(provider.models) do
+    for _, model in ipairs(not waiting and provider.models or {}) do
       if model:lower():find(query, 1, true) then
         -- The same pair the statusline shows, and one still to be acknowledged.
         local marker = "  "
-        if provider.name == active.pending_provider and model == active.pending_model then marker = "◌ "
-        elseif provider.name == active.provider and model == active.model then marker = "● " end
+        if name == active.pending_provider and model == active.pending_model then marker = "◌ "
+        elseif name == active.provider and model == active.model then marker = "● " end
         line(marker .. model, STYLE.status)
-        rows[#rows + 1] = { provider = provider.name, model = model, visual_start = #lines, visual_end = #lines + 1 }
+        rows[#rows + 1] = { provider = name, model = model, visual_start = #lines, visual_end = #lines + 1 }
       end
     end
     if #rows == before then
-      line(provider.state == "login_in_progress" and "  (completing login…)"
+      line(provider.status == "login_in_progress" and "  (completing login…)"
         or not connected and "  (log in to load models)"
-        or popup.awaiting[provider.name] and "  (loading…)"
+        or waiting and "  (loading…)"
         or query ~= "" and "  (no matches)"
         or "  (no models)", STYLE.status_dim)
     end

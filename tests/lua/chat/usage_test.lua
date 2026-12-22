@@ -74,7 +74,7 @@ local submit = require("frontend.chat.commands").build(
 local answer = controller.default_handlers()[account_usage.values.kind]
 local function values(id, value) return account_usage.values { values = { { usage_id = id, usage = value } } } end
 
-local state = { auth = { plan = "connected", cost = "connected" }, entries = {},
+local state = { providers = { plan = { status = "connected" }, cost = { status = "connected" } }, entries = {},
   usage = { ["plan/limits"] = { kind = "unknown" } } }
 local shown, effects = submit({ kind = "input.submit", value = "/usage" }, state)
 assert(#effects == 1 and effects[1].body.kind == account_usage.query.kind)
