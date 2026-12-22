@@ -340,6 +340,61 @@ function cases.stock_cancel()
   assert(terminal("A", 17, "Cancelled").reason == "interrupt")
 end
 
+function cases.stock_cancel_mixed_batch()
+  stock()
+  local dispatch
+  local inbox = require("runtime.mag-nudges").new(function(done)
+    dispatch = done.output.value[2].value
+  end)
+  local function put(tag, value)
+    inbox { kind = "graph.node.nudges", run_id = "run", node_id = "inbox", firing_id = tag,
+      params = {}, input = { constructor = tag, value = value } }
+  end
+  put("Prompt", "hello")
+  prompt("first", nil, { constructor = "Left", value = dispatch.value }, { constructor = "Disabled" })
+  receipts()
+  local request = only(provider.invoke_requested.kind)
+  complete(request, { finish_reason = "tool_calls", tool_calls = {
+    { id = "A", name = "echo", arguments = {} }, { id = "B", name = "echo", arguments = {} },
+  } })
+  receipts()
+  local calls = terminal("first", nil, "ToolCalls").calls
+  local exchanges = {}
+  for _, body in ipairs(published) do
+    local fact = body.fact
+    if fact and fact.kind == "tool_call_completed" then exchanges[fact.call.tool_call_id] = fact.exchange_id end
+  end
+  published, cursor = {}, 0
+  for i, call in ipairs(calls) do
+    receive { kind = "gate.tool.invoke", id = call.id, name = call.name, invocation = {
+      capability_id = call.id, run_id = "run", actor_id = "tools", model_actor_id = "model",
+      conversation_id = request.conversation_id, tool_slot = { firing_id = "batch", index = i } } }
+  end
+  receive { kind = "tool.result", id = "A", output = "completed A" }
+  receive { kind = "graph.node.cancel", run_id = "run", node_id = "model", reason = "interrupt" }
+  local origin = { constructor = "Conversation", value = request.conversation_id }
+  put("Results", { executor = "tools", firing_id = "batch", results = {
+    { id = "A", name = "echo", origin = origin, settlement = { constructor = "Returned", value = nefor.json.decode("null") } },
+    { id = "B", name = "echo", origin = origin, settlement = { constructor = "Interrupted", value = "interrupt" } },
+  } })
+  receive { kind = "mag.run_interrupted", run_id = "run" }
+  assert(dispatch.constructor == "Resume")
+  prompt("feedback", nil, { constructor = "Right", value = dispatch.value }, { constructor = "Disabled" })
+  receipts()
+  local settled = {}
+  for _, body in ipairs(published) do
+    assert(body.kind ~= provider.invoke_requested.kind)
+    local fact = body.fact
+    if fact and (fact.kind == "tool_result_recorded" or fact.kind == "tool_error_recorded") then
+      settled[#settled + 1] = fact
+    end
+  end
+  assert(#settled == 2)
+  assert(settled[1].exchange_id == exchanges.A and settled[1].result == "completed A")
+  assert(settled[2].exchange_id == exchanges.B and settled[2].error == "interrupt")
+  assert(terminal("feedback", nil, "Cancelled").reason == "interrupt")
+end
+
 function cases.stop_queued()
   stock()
   prompt("A", 21)

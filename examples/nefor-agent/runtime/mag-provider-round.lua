@@ -34,6 +34,12 @@ function M.new(publish, deps)
   local catalog = deps.catalog
   local actor = { name = M.name, kind = "mag.provider_round", normalize = normalize }
 
+  -- Standalone tools have no conversation peer. Only an open round can
+  -- use their handle; the graph chooses which round receives Feedback.
+  function actor.accepts_standalone(node)
+    return node.turn and node.turn.phase == "feedback"
+  end
+
   local function done(fire, constructor, value)
     publish { kind = "graph.node.done", run_id = fire.run_id, node_id = fire.node_id,
       firing_id = fire.firing_id, output = { wire = "round.Output", value = { constructor = constructor, value = value } } }

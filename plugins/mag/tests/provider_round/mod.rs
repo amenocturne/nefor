@@ -71,6 +71,11 @@ fn explicit_cancellation_preserves_live_occurrence_and_reason() {
 }
 
 #[test]
+fn graceful_interrupt_preserves_completed_tool_before_inbox_resume() {
+    check("stock_cancel_mixed_batch");
+}
+
+#[test]
 fn options_after_a_queued_begin_apply_to_its_first_round() {
     check("queued_begin_options");
 }

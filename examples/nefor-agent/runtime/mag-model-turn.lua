@@ -299,7 +299,7 @@ local function response(node, body, actor)
 end
 
 function M.receiver(publish, actor)
-  local index = require("runtime.mag-result-index").new()
+  local index = require("runtime.mag-result-index").new(actor.accepts_standalone)
   local runs, conversations, sequence = {}, {}, 0
 
   if actor.listen_private then actor.listen_private(function(reply) index.observe(reply, runs) end) end
