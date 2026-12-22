@@ -91,17 +91,6 @@ pub struct Snapshot {
     pub selection_anchor: Option<usize>,
 }
 
-/// Result of an editing operation. The engine relays `new_value` back
-/// to Lua via the configured `on_change` msg kind.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct EditOutcome {
-    /// New value, if it changed. `None` = pure cursor / selection /
-    /// scroll move, no `on_change` to fire.
-    pub new_value: Option<String>,
-    /// `true` if Enter was pressed without Shift.
-    pub submitted: bool,
-}
-
 impl TextInputState {
     /// Replacements move the caret to the end; the old selection no longer maps.
     pub fn replace_value(&mut self, value: &str) {
@@ -605,16 +594,12 @@ pub fn byte_offset_for_visual(
 
 // ── Editing operations ────────────────────────────────────────────────────
 //
-// All ops act on the latest controlled-component value held in
-// `state.last_value`. Each op pushes an undo snapshot before mutating
-// (when the mutation actually changes the value), and returns an
-// [`EditOutcome`] so the input router can decide whether to fire
-// `on_change` / `on_submit`.
+// Only content changes return a new value for the change callback.
 
 impl TextInputState {
     /// Insert a single char at the cursor. Replaces the active selection
     /// if any.
-    pub fn insert_char(&mut self, ch: char) -> EditOutcome {
+    pub fn insert_char(&mut self, ch: char) -> Option<String> {
         let mut buf = [0u8; 4];
         let s = ch.encode_utf8(&mut buf);
         self.insert_str(s)
@@ -622,9 +607,9 @@ impl TextInputState {
 
     /// Insert a UTF-8 string at the cursor (or in place of the active
     /// selection).
-    pub fn insert_str(&mut self, s: &str) -> EditOutcome {
+    pub fn insert_str(&mut self, s: &str) -> Option<String> {
         if s.is_empty() {
-            return EditOutcome::default();
+            return None;
         }
         self.push_undo();
         let mut value = self.last_value.clone();
@@ -636,19 +621,16 @@ impl TextInputState {
         self.cursor = lo + s.len();
         self.selection_anchor = None;
         self.last_value = value.clone();
-        EditOutcome {
-            new_value: Some(value),
-            submitted: false,
-        }
+        Some(value)
     }
 
     /// Backspace: delete selection if any, else the char before cursor.
-    pub fn backspace(&mut self) -> EditOutcome {
+    pub fn backspace(&mut self) -> Option<String> {
         if self.selection_range().is_some() {
             return self.delete_selection();
         }
         if self.cursor == 0 {
-            return EditOutcome::default();
+            return None;
         }
         self.push_undo();
         let prev = prev_char_boundary(&self.last_value, self.cursor);
@@ -656,40 +638,32 @@ impl TextInputState {
         value.replace_range(prev..self.cursor, "");
         self.cursor = prev;
         self.last_value = value.clone();
-        EditOutcome {
-            new_value: Some(value),
-            submitted: false,
-        }
+        Some(value)
     }
 
     /// Delete: drop selection if any, else the char after cursor.
-    pub fn delete_forward(&mut self) -> EditOutcome {
+    pub fn delete_forward(&mut self) -> Option<String> {
         if self.selection_range().is_some() {
             return self.delete_selection();
         }
         if self.cursor >= self.last_value.len() {
-            return EditOutcome::default();
+            return None;
         }
         self.push_undo();
         let next = next_char_boundary(&self.last_value, self.cursor);
         let mut value = self.last_value.clone();
         value.replace_range(self.cursor..next, "");
         self.last_value = value.clone();
-        EditOutcome {
-            new_value: Some(value),
-            submitted: false,
-        }
+        Some(value)
     }
 
     /// Replace the selection with the empty string. No-op when there is
     /// no selection.
-    pub fn delete_selection(&mut self) -> EditOutcome {
-        let Some((lo, hi)) = self.selection_range() else {
-            return EditOutcome::default();
-        };
+    pub fn delete_selection(&mut self) -> Option<String> {
+        let (lo, hi) = self.selection_range()?;
         if lo == hi {
             self.selection_anchor = None;
-            return EditOutcome::default();
+            return None;
         }
         self.push_undo();
         let mut value = self.last_value.clone();
@@ -697,62 +671,59 @@ impl TextInputState {
         self.cursor = lo;
         self.selection_anchor = None;
         self.last_value = value.clone();
-        EditOutcome {
-            new_value: Some(value),
-            submitted: false,
-        }
+        Some(value)
     }
 
     /// Move cursor one char left. With `extend_selection`, anchors the
     /// selection on first call and grows it.
-    pub fn move_left(&mut self, extend_selection: bool) -> EditOutcome {
+    pub fn move_left(&mut self, extend_selection: bool) -> Option<String> {
         self.update_selection_anchor(extend_selection);
         self.cursor = prev_char_boundary(&self.last_value, self.cursor);
         if !extend_selection {
             self.selection_anchor = None;
         }
-        EditOutcome::default()
+        None
     }
 
-    pub fn move_right(&mut self, extend_selection: bool) -> EditOutcome {
+    pub fn move_right(&mut self, extend_selection: bool) -> Option<String> {
         self.update_selection_anchor(extend_selection);
         self.cursor = next_char_boundary(&self.last_value, self.cursor);
         if !extend_selection {
             self.selection_anchor = None;
         }
-        EditOutcome::default()
+        None
     }
 
-    pub fn move_to_line_start(&mut self, extend_selection: bool) -> EditOutcome {
+    pub fn move_to_line_start(&mut self, extend_selection: bool) -> Option<String> {
         self.update_selection_anchor(extend_selection);
         self.cursor = line_start(&self.last_value, self.cursor);
         if !extend_selection {
             self.selection_anchor = None;
         }
-        EditOutcome::default()
+        None
     }
 
-    pub fn move_to_line_end(&mut self, extend_selection: bool) -> EditOutcome {
+    pub fn move_to_line_end(&mut self, extend_selection: bool) -> Option<String> {
         self.update_selection_anchor(extend_selection);
         self.cursor = line_end(&self.last_value, self.cursor);
         if !extend_selection {
             self.selection_anchor = None;
         }
-        EditOutcome::default()
+        None
     }
 
     /// Move cursor to the previous visual row, preserving column when
     /// possible. No-op on the first row. Uses soft-wrap layout when the
     /// viewport width is known (multi-line input post-layout); else
     /// falls back to hard-newline rows.
-    pub fn move_up(&mut self, extend_selection: bool) -> EditOutcome {
+    pub fn move_up(&mut self, extend_selection: bool) -> Option<String> {
         self.update_selection_anchor(extend_selection);
         if self.viewport_width > 0 {
             let value = self.last_value.clone();
             let rows = wrap_value(&value, self.viewport_width);
             let (visual_row, col) = cursor_in_wrap_for(&value, &rows, self.cursor);
             if visual_row == 0 {
-                return EditOutcome::default();
+                return None;
             }
             self.cursor = byte_offset_for_visual(&value, &rows, visual_row - 1, col);
         } else {
@@ -760,7 +731,7 @@ impl TextInputState {
             // gracefully — cursor sits at start of value, no-op).
             let cur_line_start = line_start(&self.last_value, self.cursor);
             if cur_line_start == 0 {
-                return EditOutcome::default();
+                return None;
             }
             let col = self.cursor - cur_line_start;
             let prev_line_end = cur_line_start - 1;
@@ -772,24 +743,24 @@ impl TextInputState {
         if !extend_selection {
             self.selection_anchor = None;
         }
-        EditOutcome::default()
+        None
     }
 
-    pub fn move_down(&mut self, extend_selection: bool) -> EditOutcome {
+    pub fn move_down(&mut self, extend_selection: bool) -> Option<String> {
         self.update_selection_anchor(extend_selection);
         if self.viewport_width > 0 {
             let value = self.last_value.clone();
             let rows = wrap_value(&value, self.viewport_width);
             let (visual_row, col) = cursor_in_wrap_for(&value, &rows, self.cursor);
             if visual_row + 1 >= rows.len() {
-                return EditOutcome::default();
+                return None;
             }
             self.cursor = byte_offset_for_visual(&value, &rows, visual_row + 1, col);
         } else {
             let cur_line_start = line_start(&self.last_value, self.cursor);
             let cur_line_end = line_end(&self.last_value, self.cursor);
             if cur_line_end == self.last_value.len() {
-                return EditOutcome::default();
+                return None;
             }
             let col = self.cursor - cur_line_start;
             let next_line_start = cur_line_end + 1;
@@ -801,24 +772,24 @@ impl TextInputState {
         if !extend_selection {
             self.selection_anchor = None;
         }
-        EditOutcome::default()
+        None
     }
 
-    pub fn select_all(&mut self) -> EditOutcome {
+    pub fn select_all(&mut self) -> Option<String> {
         if self.last_value.is_empty() {
-            return EditOutcome::default();
+            return None;
         }
         self.selection_anchor = Some(0);
         self.cursor = self.last_value.len();
-        EditOutcome::default()
+        None
     }
 
     /// Ctrl+U: delete from cursor to start of current logical line.
     /// No-op when cursor already at line start.
-    pub fn delete_to_line_start(&mut self) -> EditOutcome {
+    pub fn delete_to_line_start(&mut self) -> Option<String> {
         let start = line_start(&self.last_value, self.cursor);
         if start == self.cursor {
-            return EditOutcome::default();
+            return None;
         }
         self.push_undo();
         let mut value = self.last_value.clone();
@@ -826,38 +797,32 @@ impl TextInputState {
         self.cursor = start;
         self.selection_anchor = None;
         self.last_value = value.clone();
-        EditOutcome {
-            new_value: Some(value),
-            submitted: false,
-        }
+        Some(value)
     }
 
     /// Ctrl+K: delete from cursor to end of current logical line. The
     /// trailing `\n` (if any) survives so the line break stays intact.
     /// No-op when cursor already at line end.
-    pub fn delete_to_line_end(&mut self) -> EditOutcome {
+    pub fn delete_to_line_end(&mut self) -> Option<String> {
         let end = line_end(&self.last_value, self.cursor);
         if end == self.cursor {
-            return EditOutcome::default();
+            return None;
         }
         self.push_undo();
         let mut value = self.last_value.clone();
         value.replace_range(self.cursor..end, "");
         self.selection_anchor = None;
         self.last_value = value.clone();
-        EditOutcome {
-            new_value: Some(value),
-            submitted: false,
-        }
+        Some(value)
     }
 
     /// Ctrl+W / Alt+Backspace: delete word backward — skip whitespace
     /// then alphanumeric+underscore run before the cursor. Mirrors
     /// readline semantics.
-    pub fn delete_word_backward(&mut self) -> EditOutcome {
+    pub fn delete_word_backward(&mut self) -> Option<String> {
         let target = word_boundary_left(&self.last_value, self.cursor);
         if target == self.cursor {
-            return EditOutcome::default();
+            return None;
         }
         self.push_undo();
         let mut value = self.last_value.clone();
@@ -865,82 +830,66 @@ impl TextInputState {
         self.cursor = target;
         self.selection_anchor = None;
         self.last_value = value.clone();
-        EditOutcome {
-            new_value: Some(value),
-            submitted: false,
-        }
+        Some(value)
     }
 
     /// Alt+Delete: delete word forward — skip whitespace then word run
     /// after the cursor.
-    pub fn delete_word_forward(&mut self) -> EditOutcome {
+    pub fn delete_word_forward(&mut self) -> Option<String> {
         let target = word_boundary_right(&self.last_value, self.cursor);
         if target == self.cursor {
-            return EditOutcome::default();
+            return None;
         }
         self.push_undo();
         let mut value = self.last_value.clone();
         value.replace_range(self.cursor..target, "");
         self.selection_anchor = None;
         self.last_value = value.clone();
-        EditOutcome {
-            new_value: Some(value),
-            submitted: false,
-        }
+        Some(value)
     }
 
     /// Alt+Left: move cursor one word backward. Selection-extend-aware.
-    pub fn move_word_left(&mut self, extend_selection: bool) -> EditOutcome {
+    pub fn move_word_left(&mut self, extend_selection: bool) -> Option<String> {
         self.update_selection_anchor(extend_selection);
         self.cursor = word_boundary_left(&self.last_value, self.cursor);
         if !extend_selection {
             self.selection_anchor = None;
         }
-        EditOutcome::default()
+        None
     }
 
     /// Alt+Right: move cursor one word forward.
-    pub fn move_word_right(&mut self, extend_selection: bool) -> EditOutcome {
+    pub fn move_word_right(&mut self, extend_selection: bool) -> Option<String> {
         self.update_selection_anchor(extend_selection);
         self.cursor = word_boundary_right(&self.last_value, self.cursor);
         if !extend_selection {
             self.selection_anchor = None;
         }
-        EditOutcome::default()
+        None
     }
 
     /// Pop the most recent undo snapshot and apply it, pushing the
     /// current state onto the redo stack.
-    pub fn undo(&mut self) -> EditOutcome {
-        let Some(snap) = self.undo.pop_back() else {
-            return EditOutcome::default();
-        };
+    pub fn undo(&mut self) -> Option<String> {
+        let snap = self.undo.pop_back()?;
         let cur = self.snapshot();
         if self.redo.len() == HISTORY_CAP {
             self.redo.pop_front();
         }
         self.redo.push_back(cur);
         self.restore(snap);
-        EditOutcome {
-            new_value: Some(self.last_value.clone()),
-            submitted: false,
-        }
+        Some(self.last_value.clone())
     }
 
-    pub fn redo(&mut self) -> EditOutcome {
-        let Some(snap) = self.redo.pop_back() else {
-            return EditOutcome::default();
-        };
+    pub fn redo(&mut self) -> Option<String> {
+        let snap = self.redo.pop_back()?;
         let cur = self.snapshot();
         if self.undo.len() == HISTORY_CAP {
             self.undo.pop_front();
         }
         self.undo.push_back(cur);
         self.restore(snap);
-        EditOutcome {
-            new_value: Some(self.last_value.clone()),
-            submitted: false,
-        }
+        Some(self.last_value.clone())
     }
 
     /// Begin or commit an IME composition. The composition string is
@@ -961,12 +910,10 @@ impl TextInputState {
         }
     }
 
-    pub fn commit_ime(&mut self) -> EditOutcome {
-        let Some(c) = self.composing.take() else {
-            return EditOutcome::default();
-        };
+    pub fn commit_ime(&mut self) -> Option<String> {
+        let c = self.composing.take()?;
         if c.text.is_empty() {
-            return EditOutcome::default();
+            return None;
         }
         // Restore cursor to anchor before splicing so the inserted text
         // lands at the original composition start.
@@ -1154,10 +1101,9 @@ mod tests {
     fn insert_char_appends_at_cursor() {
         let mut s = st("hello", 5);
         let out = s.insert_char('!');
-        assert_eq!(out.new_value.as_deref(), Some("hello!"));
+        assert_eq!(out.as_deref(), Some("hello!"));
         assert_eq!(s.last_value, "hello!");
         assert_eq!(s.cursor, 6);
-        assert!(!out.submitted);
     }
 
     #[test]
@@ -1165,7 +1111,7 @@ mod tests {
         let mut s = st("hello", 1);
         s.selection_anchor = Some(4);
         let out = s.insert_str("XX");
-        assert_eq!(out.new_value.as_deref(), Some("hXXo"));
+        assert_eq!(out.as_deref(), Some("hXXo"));
         assert_eq!(s.cursor, 3);
         assert!(s.selection_anchor.is_none());
     }
@@ -1174,7 +1120,7 @@ mod tests {
     fn backspace_removes_previous_char() {
         let mut s = st("hello", 5);
         let out = s.backspace();
-        assert_eq!(out.new_value.as_deref(), Some("hell"));
+        assert_eq!(out.as_deref(), Some("hell"));
         assert_eq!(s.cursor, 4);
     }
 
@@ -1182,7 +1128,7 @@ mod tests {
     fn backspace_at_start_is_noop() {
         let mut s = st("hello", 0);
         let out = s.backspace();
-        assert!(out.new_value.is_none());
+        assert!(out.is_none());
         assert_eq!(s.last_value, "hello");
     }
 
@@ -1191,7 +1137,7 @@ mod tests {
         let mut s = st("hello", 4);
         s.selection_anchor = Some(1);
         let out = s.backspace();
-        assert_eq!(out.new_value.as_deref(), Some("ho"));
+        assert_eq!(out.as_deref(), Some("ho"));
         assert_eq!(s.cursor, 1);
     }
 
@@ -1199,7 +1145,7 @@ mod tests {
     fn delete_forward_removes_next_char() {
         let mut s = st("hello", 0);
         let out = s.delete_forward();
-        assert_eq!(out.new_value.as_deref(), Some("ello"));
+        assert_eq!(out.as_deref(), Some("ello"));
         assert_eq!(s.cursor, 0);
     }
 
@@ -1207,7 +1153,7 @@ mod tests {
     fn delete_forward_at_end_is_noop() {
         let mut s = st("hello", 5);
         let out = s.delete_forward();
-        assert!(out.new_value.is_none());
+        assert!(out.is_none());
     }
 
     #[test]
@@ -1262,14 +1208,14 @@ mod tests {
         let outcome = s.delete_to_line_start();
         assert_eq!(s.last_value, "world");
         assert_eq!(s.cursor, 0);
-        assert_eq!(outcome.new_value.as_deref(), Some("world"));
+        assert_eq!(outcome.as_deref(), Some("world"));
     }
 
     #[test]
     fn delete_to_line_start_at_start_is_noop() {
         let mut s = st("hello", 0);
         let outcome = s.delete_to_line_start();
-        assert!(outcome.new_value.is_none());
+        assert!(outcome.is_none());
         assert_eq!(s.last_value, "hello");
     }
 
@@ -1279,7 +1225,7 @@ mod tests {
         let outcome = s.delete_to_line_end();
         assert_eq!(s.last_value, "hello");
         assert_eq!(s.cursor, 5);
-        assert_eq!(outcome.new_value.as_deref(), Some("hello"));
+        assert_eq!(outcome.as_deref(), Some("hello"));
     }
 
     #[test]
@@ -1309,7 +1255,7 @@ mod tests {
     fn delete_word_backward_at_zero_is_noop() {
         let mut s = st("abc", 0);
         let outcome = s.delete_word_backward();
-        assert!(outcome.new_value.is_none());
+        assert!(outcome.is_none());
         assert_eq!(s.last_value, "abc");
     }
 
@@ -1379,7 +1325,7 @@ mod tests {
         let mut s = st("hello", 5);
         s.insert_char('!');
         let out = s.undo();
-        assert_eq!(out.new_value.as_deref(), Some("hello"));
+        assert_eq!(out.as_deref(), Some("hello"));
         assert_eq!(s.last_value, "hello");
         assert_eq!(s.cursor, 5);
     }
@@ -1390,7 +1336,7 @@ mod tests {
         s.insert_char('!');
         s.undo();
         let out = s.redo();
-        assert_eq!(out.new_value.as_deref(), Some("hello!"));
+        assert_eq!(out.as_deref(), Some("hello!"));
         assert_eq!(s.last_value, "hello!");
         assert_eq!(s.cursor, 6);
     }
@@ -1409,7 +1355,7 @@ mod tests {
         let mut s = st("ab", 1);
         s.begin_ime("XYZ");
         let out = s.commit_ime();
-        assert_eq!(out.new_value.as_deref(), Some("aXYZb"));
+        assert_eq!(out.as_deref(), Some("aXYZb"));
         assert!(s.composing.is_none());
         assert_eq!(s.cursor, 4);
     }
@@ -1434,7 +1380,7 @@ mod tests {
     fn insert_str_handles_multibyte() {
         let mut s = st("aé", 3);
         let out = s.insert_char('ö');
-        assert_eq!(out.new_value.as_deref(), Some("aéö"));
+        assert_eq!(out.as_deref(), Some("aéö"));
         assert_eq!(s.cursor, 5, "byte cursor advances by 2 for ö");
     }
 

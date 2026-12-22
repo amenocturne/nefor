@@ -24,33 +24,23 @@ use crate::desc::WidgetDescription;
 use crate::input::KeyMessage;
 use crate::instance::{InstanceKind, InstanceState, WidgetInstance};
 use crate::text_input::{
-    allows_newline_insert, cursor_in_wrap_for, line_end, wrap_value, EditOutcome, TextInputState,
+    allows_newline_insert, cursor_in_wrap_for, line_end, wrap_value, TextInputState,
 };
 
-/// Outcome the engine acts on for a single key press.
+/// Unhandled keys bubble to Lua; unhandled paste is discarded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteDecision {
-    /// Bubble the key to Lua as `{ kind = "key.<name>", mods = [...] }`.
-    BubbleToLua,
-    /// Route to the focused text_input. The router has already mutated
-    /// the instance's state; the engine should then dispatch any
-    /// resulting `on_change` / `on_submit` callback messages to Lua.
-    HandledByTextInput {
-        /// User key on the focused text_input (always set — input router
-        /// only marks an input as focused when its key is present).
+    Bubble,
+    Handled,
+    Changed {
         target_key: String,
-        /// Stable msg-kind from the description's `on_change`, if any.
         on_change: Option<String>,
-        /// Stable msg-kind from the description's `on_submit`, if any
-        /// (only set when Enter was pressed without Shift).
-        on_submit: Option<String>,
-        /// The current value the input now holds (post-mutation).
         value: String,
-        /// `true` if `on_change` should fire (value changed).
-        value_changed: bool,
-        /// `true` if `on_submit` should fire (Enter w/o Shift on a
-        /// focused input).
-        submitted: bool,
+    },
+    Submitted {
+        target_key: String,
+        on_submit: Option<String>,
+        value: String,
     },
 }
 
@@ -230,24 +220,11 @@ pub fn arrow_should_bubble(state: &TextInputState, key_name: &str, max_lines: u1
     }
 }
 
-/// Apply an editing key to `state`, given the description's bookkeeping.
-/// Returns the `EditOutcome` so the caller can fire `on_change`/`on_submit`.
-///
-/// Clears `state.manual_scroll` up front: any editing key (cursor move
-/// or content mutation) is a "user wants to see the cursor again" signal,
-/// so the auto-pin re-engages on the next layout pass. Mirrors the
-/// scrollable container's `was_at_end` flip on user gesture — a one-bit
-/// latch that the auto-pin checks before stealing the viewport.
-pub fn apply_editing_key(
-    state: &mut TextInputState,
-    key: &KeyMessage,
-    max_lines: u16,
-) -> EditOutcome {
+/// Returns the new value for content changes.
+fn apply_editing_key(state: &mut TextInputState, key: &KeyMessage) -> Option<String> {
     let has_shift = key.mods.contains(&"shift");
     let has_ctrl = key.mods.contains(&"ctrl");
     let has_alt = key.mods.contains(&"alt");
-    state.manual_scroll = false;
-
     match key.name.as_str() {
         "backspace" if has_alt => state.delete_word_backward(),
         "backspace" => state.backspace(),
@@ -261,17 +238,7 @@ pub fn apply_editing_key(
         "down" => state.move_down(has_shift),
         "home" => state.move_to_line_start(has_shift),
         "end" => state.move_to_line_end(has_shift),
-        "enter" => {
-            if has_shift && allows_newline_insert(max_lines) {
-                state.insert_char('\n')
-            } else {
-                // Submit: do NOT modify the value.
-                EditOutcome {
-                    new_value: None,
-                    submitted: true,
-                }
-            }
-        }
+        "enter" => state.insert_char('\n'),
         "a" if has_ctrl => state.move_to_line_start(false),
         "e" if has_ctrl => state.move_to_line_end(false),
         "u" if has_ctrl => state.delete_to_line_start(),
@@ -281,7 +248,7 @@ pub fn apply_editing_key(
             // Text paste arrives as crossterm Event::Paste and image
             // paste is intercepted by the binary before routing here.
             // If neither happened, Ctrl+V remains a harmless no-op.
-            EditOutcome::default()
+            None
         }
         "z" if has_ctrl => state.undo(),
         "y" if has_ctrl => state.redo(),
@@ -294,32 +261,9 @@ pub fn apply_editing_key(
                     return state.insert_char(c);
                 }
             }
-            EditOutcome::default()
+            None
         }
     }
-}
-
-/// Outcome for a bracketed-paste event. Mirrors `RouteDecision` but
-/// carries no `submitted` slot — paste never submits, even when the
-/// pasted text contains an Enter (the terminal converts the LF inside
-/// bracketed-paste to the same `\n` that Shift+Enter would insert).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PasteDecision {
-    /// No focused text_input — drop the paste. Bubbling raw bytes to
-    /// Lua would let arbitrary terminal chrome inject content into the
-    /// composition; the explicit decision is to ignore paste outside
-    /// editable surfaces (matches a focused `<input>` losing focus in
-    /// a browser — the paste goes nowhere).
-    Drop,
-    /// Routed into the focused text_input. The router has already
-    /// inserted the text in one buffer mutation; the engine should
-    /// fire `on_change` once with the post-insert value.
-    HandledByTextInput {
-        target_key: String,
-        on_change: Option<String>,
-        value: String,
-        value_changed: bool,
-    },
 }
 
 /// Top-level paste entry: insert `text` at the cursor of the focused
@@ -335,12 +279,12 @@ pub enum PasteDecision {
 /// 200 separate `Event::Key(Char)` events, each driving its own
 /// dispatch + reconcile + render — the user sees the text materialise
 /// character-by-character with visible lag (issue #36).
-pub fn route_paste(root: &mut WidgetInstance, text: &str) -> PasteDecision {
+pub fn route_paste(root: &mut WidgetInstance, text: &str) -> RouteDecision {
     let Some(path) = find_focused_path(root) else {
-        return PasteDecision::Drop;
+        return RouteDecision::Bubble;
     };
     let Some(inst) = instance_at_path(root, &path) else {
-        return PasteDecision::Drop;
+        return RouteDecision::Bubble;
     };
     let (target_key, on_change, max_lines) = match &inst.last_desc {
         WidgetDescription::TextInput {
@@ -349,7 +293,7 @@ pub fn route_paste(root: &mut WidgetInstance, text: &str) -> PasteDecision {
             max_lines,
             ..
         } => (k.clone(), on_change.clone(), *max_lines),
-        _ => return PasteDecision::Drop,
+        _ => return RouteDecision::Bubble,
     };
     // Single-line inputs flatten embedded newlines to spaces; multi-
     // line inputs accept newlines verbatim (same shape Shift+Enter
@@ -372,18 +316,15 @@ pub fn route_paste(root: &mut WidgetInstance, text: &str) -> PasteDecision {
             s.manual_scroll = false;
             s.insert_str(&normalised)
         }
-        _ => return PasteDecision::Drop,
+        _ => return RouteDecision::Bubble,
     };
-    let value_changed = outcome.new_value.is_some();
-    let value = outcome.new_value.unwrap_or_else(|| match &inst.state {
-        InstanceState::TextInput(s) => s.last_value.clone(),
-        _ => String::new(),
-    });
-    PasteDecision::HandledByTextInput {
-        target_key,
-        on_change,
-        value,
-        value_changed,
+    match outcome {
+        Some(value) => RouteDecision::Changed {
+            target_key,
+            on_change,
+            value,
+        },
+        None => RouteDecision::Handled,
     }
 }
 
@@ -392,62 +333,50 @@ pub fn route_paste(root: &mut WidgetInstance, text: &str) -> PasteDecision {
 /// place when absorbing.
 pub fn route_key(root: &mut WidgetInstance, key: &KeyMessage) -> RouteDecision {
     let Some(path) = find_focused_path(root) else {
-        return RouteDecision::BubbleToLua;
+        return RouteDecision::Bubble;
     };
     let Some(inst) = instance_at_path(root, &path) else {
-        return RouteDecision::BubbleToLua;
+        return RouteDecision::Bubble;
     };
-    let (target_key, on_change, on_submit, max_lines, clear_on_submit) = match &inst.last_desc {
-        WidgetDescription::TextInput {
-            key: Some(k),
-            on_change,
-            on_submit,
-            max_lines,
-            clear_on_submit,
-            ..
-        } => (
-            k.clone(),
-            on_change.clone(),
-            on_submit.clone(),
-            *max_lines,
-            *clear_on_submit,
-        ),
-        _ => return RouteDecision::BubbleToLua,
-    };
-
-    if !is_editing_key(key, max_lines) {
-        return RouteDecision::BubbleToLua;
-    }
-
-    // Up/Down at the edge of the input's content bubble to Lua so the
-    // chat surface can map them to scroll gestures (Mac keyboards lack
-    // PgUp/PgDn).
-    if matches!(key.name.as_str(), "up" | "down") {
-        if let InstanceState::TextInput(s) = &inst.state {
-            if arrow_should_bubble(s, key.name.as_str(), max_lines) {
-                return RouteDecision::BubbleToLua;
-            }
-        }
-    }
-
-    let InstanceState::TextInput(state) = &mut inst.state else {
-        return RouteDecision::BubbleToLua;
-    };
-    let outcome = apply_editing_key(state, key, max_lines);
-    let value_changed = outcome.new_value.is_some();
-    let value = outcome
-        .new_value
-        .unwrap_or_else(|| state.last_value.clone());
-    if outcome.submitted && clear_on_submit {
-        state.clear_after_submit();
-    }
-    RouteDecision::HandledByTextInput {
-        target_key,
+    let WidgetDescription::TextInput {
+        key: Some(target_key),
         on_change,
         on_submit,
-        value,
-        value_changed,
-        submitted: outcome.submitted,
+        max_lines,
+        clear_on_submit,
+        ..
+    } = &inst.last_desc
+    else {
+        return RouteDecision::Bubble;
+    };
+    let InstanceState::TextInput(state) = &mut inst.state else {
+        return RouteDecision::Bubble;
+    };
+    if !is_editing_key(key, *max_lines)
+        || (matches!(key.name.as_str(), "up" | "down")
+            && arrow_should_bubble(state, &key.name, *max_lines))
+    {
+        return RouteDecision::Bubble;
+    }
+    state.manual_scroll = false;
+    if key.name == "enter" && !key.mods.contains(&"shift") {
+        let value = state.last_value.clone();
+        if *clear_on_submit {
+            state.clear_after_submit();
+        }
+        return RouteDecision::Submitted {
+            target_key: target_key.clone(),
+            on_submit: on_submit.clone(),
+            value,
+        };
+    }
+    match apply_editing_key(state, key) {
+        Some(value) => RouteDecision::Changed {
+            target_key: target_key.clone(),
+            on_change: on_change.clone(),
+            value,
+        },
+        None => RouteDecision::Handled,
     }
 }
 
@@ -475,7 +404,6 @@ mod tests {
             min_lines: 1,
             max_lines: 1,
             placeholder: None,
-            cursor_blink: false,
             style: None,
             selectable: false,
         }
@@ -545,7 +473,7 @@ mod tests {
         let decision = route_key(root, &key("c", vec!["ctrl"]));
         assert_eq!(
             decision,
-            RouteDecision::BubbleToLua,
+            RouteDecision::Bubble,
             "Ctrl+C must bubble even when a text_input is focused"
         );
     }
@@ -565,21 +493,16 @@ mod tests {
         // value installs). 'a' therefore appends to the end.
         let decision = route_key(root, &key("a", vec![]));
         match decision {
-            RouteDecision::HandledByTextInput {
+            RouteDecision::Changed {
                 target_key,
                 value,
-                value_changed,
-                submitted,
                 on_change,
-                ..
             } => {
                 assert_eq!(target_key, "input");
                 assert_eq!(value, "hia");
-                assert!(value_changed);
-                assert!(!submitted);
                 assert_eq!(on_change.as_deref(), Some("input.changed"));
             }
-            other => panic!("expected HandledByTextInput, got {other:?}"),
+            other => panic!("unexpected decision, got {other:?}"),
         }
     }
 
@@ -588,7 +511,7 @@ mod tests {
         let mut r = build(ti("input", false, "hi"));
         let root = r.root.as_mut().unwrap();
         let decision = route_key(root, &key("a", vec![]));
-        assert_eq!(decision, RouteDecision::BubbleToLua);
+        assert_eq!(decision, RouteDecision::Bubble);
     }
 
     #[test]
@@ -602,12 +525,12 @@ mod tests {
         // kill-to-end, delete-word-back) — covered separately below.
         for k in ["b", "s", "g"] {
             let decision = route_key(root, &key(k, vec!["ctrl"]));
-            assert_eq!(decision, RouteDecision::BubbleToLua, "ctrl+{k}");
+            assert_eq!(decision, RouteDecision::Bubble, "ctrl+{k}");
         }
         let escape = route_key(root, &key("escape", vec![]));
-        assert_eq!(escape, RouteDecision::BubbleToLua);
+        assert_eq!(escape, RouteDecision::Bubble);
         let tab = route_key(root, &key("tab", vec![]));
-        assert_eq!(tab, RouteDecision::BubbleToLua);
+        assert_eq!(tab, RouteDecision::Bubble);
     }
 
     #[test]
@@ -648,7 +571,6 @@ mod tests {
             min_lines: 1,
             max_lines: 1,
             placeholder: None,
-            cursor_blink: false,
             style: None,
             selectable: false,
         };
@@ -675,7 +597,6 @@ mod tests {
             min_lines: 1,
             max_lines: 1,
             placeholder: None,
-            cursor_blink: false,
             style: None,
             selectable: false,
         };
@@ -683,15 +604,10 @@ mod tests {
         let root = r.root.as_mut().unwrap();
         let decision = route_key(root, &key("backspace", vec!["alt"]));
         match decision {
-            RouteDecision::HandledByTextInput {
-                value,
-                value_changed,
-                ..
-            } => {
+            RouteDecision::Changed { value, .. } => {
                 assert_eq!(value, "foo ");
-                assert!(value_changed);
             }
-            other => panic!("expected HandledByTextInput, got {other:?}"),
+            other => panic!("unexpected decision, got {other:?}"),
         }
     }
 
@@ -701,19 +617,13 @@ mod tests {
         let root = r.root.as_mut().unwrap();
         let decision = route_key(root, &key("enter", vec![]));
         match decision {
-            RouteDecision::HandledByTextInput {
-                value,
-                value_changed,
-                submitted,
-                on_submit,
-                ..
+            RouteDecision::Submitted {
+                value, on_submit, ..
             } => {
-                assert!(submitted);
-                assert!(!value_changed);
                 assert_eq!(value, "hello");
                 assert_eq!(on_submit.as_deref(), Some("input.submit"));
             }
-            other => panic!("expected HandledByTextInput, got {other:?}"),
+            other => panic!("unexpected decision, got {other:?}"),
         }
     }
 
@@ -729,7 +639,6 @@ mod tests {
             min_lines: 1,
             max_lines: 4,
             placeholder: None,
-            cursor_blink: false,
             style: None,
             selectable: false,
         };
@@ -739,15 +648,10 @@ mod tests {
         let _ = route_key(root, &key("end", vec![])); // jump to end
         let decision = route_key(root, &key("enter", vec!["shift"]));
         match decision {
-            RouteDecision::HandledByTextInput {
-                value,
-                value_changed,
-                ..
-            } => {
+            RouteDecision::Changed { value, .. } => {
                 assert_eq!(value, "hi\n");
-                assert!(value_changed);
             }
-            other => panic!("expected HandledByTextInput, got {other:?}"),
+            other => panic!("unexpected decision, got {other:?}"),
         }
     }
 
@@ -761,10 +665,10 @@ mod tests {
         let root = r.root.as_mut().unwrap();
         let decision = route_key(root, &key("x", vec![]));
         match decision {
-            RouteDecision::HandledByTextInput { target_key, .. } => {
+            RouteDecision::Changed { target_key, .. } => {
                 assert_eq!(target_key, "first");
             }
-            other => panic!("expected HandledByTextInput, got {other:?}"),
+            other => panic!("unexpected decision, got {other:?}"),
         }
     }
 
@@ -774,7 +678,7 @@ mod tests {
         let root = r.root.as_mut().unwrap();
         let decision = route_key(root, &key("y", vec![]));
         match decision {
-            RouteDecision::HandledByTextInput {
+            RouteDecision::Changed {
                 target_key, value, ..
             } => {
                 assert_eq!(target_key, "b");
@@ -783,7 +687,7 @@ mod tests {
                 // appends after "X".
                 assert_eq!(value, "Xy");
             }
-            other => panic!("expected HandledByTextInput, got {other:?}"),
+            other => panic!("unexpected decision, got {other:?}"),
         }
         let unfocused = &r.root.as_ref().unwrap().children[0];
         match &unfocused.state {
@@ -865,7 +769,6 @@ mod tests {
             min_lines: 1,
             max_lines: 4,
             placeholder: None,
-            cursor_blink: false,
             style: None,
             selectable: false,
         };
@@ -878,7 +781,7 @@ mod tests {
         let decision = route_key(root, &key("up", vec![]));
         assert_eq!(
             decision,
-            RouteDecision::BubbleToLua,
+            RouteDecision::Bubble,
             "Up at first visual row must bubble to Lua"
         );
     }
@@ -895,7 +798,6 @@ mod tests {
             min_lines: 1,
             max_lines: 4,
             placeholder: None,
-            cursor_blink: false,
             style: None,
             selectable: false,
         };
@@ -906,7 +808,7 @@ mod tests {
         let _ = route_key(root, &key("down", vec![]));
         let decision = route_key(root, &key("up", vec![]));
         match decision {
-            RouteDecision::HandledByTextInput { .. } => {}
+            RouteDecision::Handled => {}
             other => panic!("Up on second row should be absorbed, got {other:?}"),
         }
     }
@@ -917,14 +819,8 @@ mod tests {
         // they can drive transcript scrolling.
         let mut r = build(ti("input", true, "hello"));
         let root = r.root.as_mut().unwrap();
-        assert_eq!(
-            route_key(root, &key("up", vec![])),
-            RouteDecision::BubbleToLua
-        );
-        assert_eq!(
-            route_key(root, &key("down", vec![])),
-            RouteDecision::BubbleToLua
-        );
+        assert_eq!(route_key(root, &key("up", vec![])), RouteDecision::Bubble);
+        assert_eq!(route_key(root, &key("down", vec![])), RouteDecision::Bubble);
     }
 
     // ── bracketed-paste routing (issue #36) ─────────────────────────
@@ -940,7 +836,6 @@ mod tests {
             min_lines: 1,
             max_lines,
             placeholder: None,
-            cursor_blink: false,
             style: None,
             selectable: false,
         }
@@ -958,19 +853,17 @@ mod tests {
         let payload: String = "x".repeat(200);
         let decision = route_paste(root, &payload);
         match decision {
-            PasteDecision::HandledByTextInput {
+            RouteDecision::Changed {
                 target_key,
                 value,
-                value_changed,
                 on_change,
             } => {
                 assert_eq!(target_key, "input");
-                assert!(value_changed);
                 assert_eq!(value.len(), 200);
                 assert_eq!(value, payload);
                 assert_eq!(on_change.as_deref(), Some("input.changed"));
             }
-            other => panic!("expected HandledByTextInput, got {other:?}"),
+            other => panic!("unexpected decision, got {other:?}"),
         }
     }
 
@@ -982,11 +875,11 @@ mod tests {
         let root = r.root.as_mut().unwrap();
         let payload = "line1\nline2\nline3\nline4\nline5";
         match route_paste(root, payload) {
-            PasteDecision::HandledByTextInput { value, .. } => {
+            RouteDecision::Changed { value, .. } => {
                 assert_eq!(value, payload);
                 assert_eq!(value.matches('\n').count(), 4);
             }
-            other => panic!("expected HandledByTextInput, got {other:?}"),
+            other => panic!("unexpected decision, got {other:?}"),
         }
     }
 
@@ -999,10 +892,10 @@ mod tests {
         let root = r.root.as_mut().unwrap();
         let payload = "alpha\nbeta\rgamma";
         match route_paste(root, payload) {
-            PasteDecision::HandledByTextInput { value, .. } => {
+            RouteDecision::Changed { value, .. } => {
                 assert_eq!(value, "alpha beta gamma");
             }
-            other => panic!("expected HandledByTextInput, got {other:?}"),
+            other => panic!("unexpected decision, got {other:?}"),
         }
     }
 
@@ -1014,10 +907,10 @@ mod tests {
         let root = r.root.as_mut().unwrap();
         let payload = "a\r\nb\r\nc";
         match route_paste(root, payload) {
-            PasteDecision::HandledByTextInput { value, .. } => {
+            RouteDecision::Changed { value, .. } => {
                 assert_eq!(value, "a\nb\nc");
             }
-            other => panic!("expected HandledByTextInput, got {other:?}"),
+            other => panic!("unexpected decision, got {other:?}"),
         }
     }
 
@@ -1026,7 +919,7 @@ mod tests {
         let mut r = build(ti_multiline("input", false, "", 6));
         let root = r.root.as_mut().unwrap();
         let decision = route_paste(root, "anything");
-        assert_eq!(decision, PasteDecision::Drop);
+        assert_eq!(decision, RouteDecision::Bubble);
     }
 
     #[test]
@@ -1038,10 +931,10 @@ mod tests {
         let mut r = build(ti_multiline("input", true, "prefix-", 6));
         let root = r.root.as_mut().unwrap();
         match route_paste(root, "PASTE") {
-            PasteDecision::HandledByTextInput { value, .. } => {
+            RouteDecision::Changed { value, .. } => {
                 assert_eq!(value, "prefix-PASTE");
             }
-            other => panic!("expected HandledByTextInput, got {other:?}"),
+            other => panic!("unexpected decision, got {other:?}"),
         }
     }
 }

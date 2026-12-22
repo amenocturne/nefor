@@ -72,7 +72,7 @@ fn text(content: &str, key: &str) -> Value {
 
 fn input(value: &str) -> Value {
     json!({"kind":"text_input","key":"editor","value":value,"focused":true,
-       "min_lines":1,"max_lines":3,"cursor_blink":false,"selectable":false,
+       "min_lines":1,"max_lines":3,"selectable":false,
        "on_change":"draft.edited","on_submit":"draft.accepted"})
 }
 

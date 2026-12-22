@@ -196,10 +196,6 @@ pub enum WidgetDescription {
         /// Optional placeholder text painted when `value` is empty.
         /// `None` = no placeholder (and no opinion about fade colour).
         placeholder: Option<String>,
-        /// Engine-level cursor blink hint. Phase 4 does not implement a
-        /// blinker (no internal clock); the field is parsed and stored
-        /// for forward compatibility with the animation primitive.
-        cursor_blink: bool,
         /// Style record. `None` = neutral terminal fg/bg, no attrs.
         style: Option<TextInputStyle>,
         /// Opt-in for drag-to-select. When `true`, dragging across the

@@ -1340,8 +1340,7 @@ fn paint_text_input(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer
 
     // Cursor: only paint a visible cursor when focused. The painter draws
     // a reverse-video cell at the cursor position. This is the engine's
-    // default; users can theme via `style.cursor`. Phase 4 ignores
-    // cursor_blink (no internal clock).
+    // default; users can theme via `style.cursor`.
     if focused {
         paint_cursor(rect, out, st, value, &style);
     }

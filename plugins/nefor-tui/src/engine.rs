@@ -12,9 +12,7 @@ use crate::desc::WidgetDescription;
 use crate::error::TuiError;
 use crate::input::KeyMessage;
 use crate::input_protocol::{Input, MouseInput, ScrollPosition, WidgetInput};
-use crate::input_router::{
-    find_focused_path, route_key, route_paste, PasteDecision, RouteDecision,
-};
+use crate::input_router::{find_focused_path, route_key, route_paste, RouteDecision};
 use crate::instance::{InstanceKind, InstanceState, WidgetInstance};
 use crate::mouse::{
     find_focused_multiline_text_input_path, find_scrollable_path, find_selectable_path, hit_test,
@@ -209,41 +207,16 @@ impl Engine {
 
     pub fn handle_key(&mut self, key: KeyMessage) {
         self.pending_link = None;
-        if let Some(root) = self.reconciler.root.as_mut() {
-            if let RouteDecision::HandledByTextInput {
-                target_key,
-                on_change,
-                on_submit,
-                value,
-                value_changed,
-                submitted,
-            } = route_key(root, &key)
-            {
-                if value_changed {
-                    self.inputs.push(
-                        WidgetInput::Change {
-                            target_key: target_key.clone().into(),
-                            action: on_change,
-                            value: value.clone(),
-                        }
-                        .into(),
-                    );
-                }
-                if submitted {
-                    self.inputs.push(
-                        WidgetInput::Submit {
-                            target_key: target_key.into(),
-                            action: on_submit,
-                            value,
-                        }
-                        .into(),
-                    );
-                }
-                self.needs_render = true;
-                return;
-            }
+        let decision = self
+            .reconciler
+            .root
+            .as_mut()
+            .map_or(RouteDecision::Bubble, |root| route_key(root, &key));
+        if decision == RouteDecision::Bubble {
+            self.inputs.push(Input::Key(key));
+        } else {
+            self.handle_edit(decision);
         }
-        self.inputs.push(Input::Key(key));
     }
 
     pub fn handle_paste(&mut self, text: &str) {
@@ -251,26 +224,41 @@ impl Engine {
             return;
         }
         if let Some(root) = self.reconciler.root.as_mut() {
-            if let PasteDecision::HandledByTextInput {
+            let decision = route_paste(root, text);
+            self.handle_edit(decision);
+        }
+    }
+
+    fn handle_edit(&mut self, decision: RouteDecision) {
+        match decision {
+            RouteDecision::Bubble => return,
+            RouteDecision::Handled => {}
+            RouteDecision::Changed {
                 target_key,
                 on_change,
                 value,
-                value_changed,
-            } = route_paste(root, text)
-            {
-                if value_changed {
-                    self.inputs.push(
-                        WidgetInput::Change {
-                            target_key: target_key.into(),
-                            action: on_change,
-                            value,
-                        }
-                        .into(),
-                    );
+            } => self.inputs.push(
+                WidgetInput::Change {
+                    target_key: target_key.into(),
+                    action: on_change,
+                    value,
                 }
-                self.needs_render = true;
-            }
+                .into(),
+            ),
+            RouteDecision::Submitted {
+                target_key,
+                on_submit,
+                value,
+            } => self.inputs.push(
+                WidgetInput::Submit {
+                    target_key: target_key.into(),
+                    action: on_submit,
+                    value,
+                }
+                .into(),
+            ),
         }
+        self.needs_render = true;
     }
 
     pub fn set_value(
@@ -280,9 +268,8 @@ impl Engine {
         expected: Option<&str>,
     ) -> Result<(), TuiError> {
         let target = self.reconciler.root.as_mut().and_then(|root| {
-            let mut path = None;
-            walk_widget_by_key(root, key, &mut Vec::new(), &mut path);
-            mouse_instance_at_path(root, &path?)
+            let path = find_widget_by_key(root, key)?;
+            mouse_instance_at_path(root, &path)
         });
         let Some(InstanceState::TextInput(state)) = target.map(|widget| &mut widget.state) else {
             return Err(TuiError::InvalidDesc(format!(
@@ -1188,68 +1175,38 @@ fn screen_to_content(
 }
 
 fn find_scrollable_by_key(root: &WidgetInstance, key: &str) -> Option<Vec<usize>> {
-    let mut path: Vec<usize> = Vec::new();
-    let mut found: Option<Vec<usize>> = None;
-    walk_scrollable_by_key(root, key, &mut path, &mut found);
-    found
+    find_path(root, &|inst| {
+        matches!(inst.kind(), InstanceKind::Scrollable) && inst.last_desc.user_key() == Some(key)
+    })
 }
 
-fn walk_scrollable_by_key(
-    inst: &WidgetInstance,
-    key: &str,
-    path: &mut Vec<usize>,
-    out: &mut Option<Vec<usize>>,
-) {
-    if matches!(inst.kind(), InstanceKind::Scrollable) {
-        if let Some(k) = inst.last_desc.user_key() {
-            if k == key {
-                *out = Some(path.clone());
-                return;
-            }
-        }
-    }
-    for (i, child) in inst.children.iter().enumerate() {
-        if out.is_some() {
-            return;
-        }
-        path.push(i);
-        walk_scrollable_by_key(child, key, path, out);
-        path.pop();
-    }
-}
-
-/// Walk the tree for any widget instance whose `user_key` matches
-/// `key` and return the path. Used by the selection mechanism to look
-/// up the captured selectable widget regardless of its kind (the
-/// initial v1 only captured Scrollables; non-scrollable selectables —
-/// sidebar columns, prompt text_inputs — share the same lookup).
 fn find_widget_by_key(root: &WidgetInstance, key: &str) -> Option<Vec<usize>> {
-    let mut path: Vec<usize> = Vec::new();
-    let mut found: Option<Vec<usize>> = None;
-    walk_widget_by_key(root, key, &mut path, &mut found);
-    found
+    find_path(root, &|inst| inst.last_desc.user_key() == Some(key))
 }
 
-fn walk_widget_by_key(
-    inst: &WidgetInstance,
-    key: &str,
-    path: &mut Vec<usize>,
-    out: &mut Option<Vec<usize>>,
-) {
-    if let Some(k) = inst.last_desc.user_key() {
-        if k == key {
-            *out = Some(path.clone());
-            return;
+fn find_path(
+    root: &WidgetInstance,
+    matches: &impl Fn(&WidgetInstance) -> bool,
+) -> Option<Vec<usize>> {
+    fn walk(
+        inst: &WidgetInstance,
+        matches: &impl Fn(&WidgetInstance) -> bool,
+        path: &mut Vec<usize>,
+    ) -> bool {
+        if matches(inst) {
+            return true;
         }
-    }
-    for (i, child) in inst.children.iter().enumerate() {
-        if out.is_some() {
-            return;
+        for (i, child) in inst.children.iter().enumerate() {
+            path.push(i);
+            if walk(child, matches, path) {
+                return true;
+            }
+            path.pop();
         }
-        path.push(i);
-        walk_widget_by_key(child, key, path, out);
-        path.pop();
+        false
     }
+    let mut path = Vec::new();
+    walk(root, matches, &mut path).then_some(path)
 }
 
 type WheelScroll = (
@@ -1308,4 +1265,74 @@ fn any_active_animation(inst: &WidgetInstance, now_ms: u64) -> bool {
     inst.children
         .iter()
         .any(|c| any_active_animation(c, now_ms))
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    use crate::view_protocol::{AppendError, DisplayFrame, WidgetKey};
+
+    fn update(engine: &mut Engine, line: &str) -> Result<(), TuiError> {
+        let DisplayFrame::View(update) = serde_json::from_str(line).unwrap() else {
+            panic!("expected view update")
+        };
+        engine.update_view(update)
+    }
+
+    #[test]
+    fn json_lines_append_to_the_displayed_markdown_in_order() {
+        let mut engine = Engine::new(30, 5);
+        let lines = [
+            r#"{"kind":"view","root":{"kind":"column","children":[{"kind":"markdown","source":"**ca","wrap":"word","key":"stream"}],"gap":0,"selectable":false}}"#,
+            r#"{"kind":"append","key":"stream","text":"fé**"}"#,
+            r#"{"kind":"append","key":"stream","text":"\n\nnext"}"#,
+        ];
+        update(&mut engine, lines[0]).unwrap();
+        engine.render_if_dirty().unwrap();
+        let root = engine.reconciler.root.as_ref().unwrap();
+        assert_eq!(root.children.len(), 1);
+        let mounted = root.children.as_ptr();
+        for line in &lines[1..] {
+            update(&mut engine, line).unwrap();
+            assert_eq!(
+                engine.reconciler.root.as_ref().unwrap().children.as_ptr(),
+                mounted
+            );
+            engine.render_if_dirty().unwrap();
+        }
+        let frame = engine.snapshot();
+        let rendered: Vec<_> = frame
+            .lines()
+            .map(str::trim_end)
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(rendered, ["café", "next"]);
+    }
+
+    #[test]
+    fn rejected_append_leaves_the_view_unchanged() {
+        let mut engine = Engine::new(30, 5);
+        let append = r#"{"kind":"append","key":"stream","text":" more"}"#;
+        let key = WidgetKey("stream".into());
+        assert!(
+            matches!(update(&mut engine,append),Err(TuiError::Append(AppendError::MissingTarget(k))) if k == key)
+        );
+        update(&mut engine,r#"{"kind":"view","root":{"kind":"stack","children":[{"kind":"text","key":"stream","content":"first","wrap":"word"},{"kind":"text","key":"stream","content":"first","wrap":"word"}]}}"#).unwrap();
+        let leaves = |engine: &Engine| {
+            engine
+                .reconciler
+                .root
+                .as_ref()
+                .unwrap()
+                .children
+                .iter()
+                .map(|child| child.last_desc.clone())
+                .collect::<Vec<_>>()
+        };
+        let original = leaves(&engine);
+        assert!(
+            matches!(update(&mut engine,append),Err(TuiError::Append(AppendError::AmbiguousTarget(k))) if k == key)
+        );
+        assert_eq!(leaves(&engine), original);
+    }
 }
