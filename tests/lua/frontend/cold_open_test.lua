@@ -10,15 +10,7 @@ nefor = { json = {
 } }
 tui = { now_ms = function() return 0 end }
 package.preload['libs.tui'] = function()
-  local nil_sentinel = {}
-  return { widget = {}, util = { NIL = nil_sentinel, shallow_merge = function(base, patch)
-    local out = {}
-    for key, value in pairs(base) do out[key] = value end
-    for key, value in pairs(patch) do
-      if value == nil_sentinel then out[key] = nil else out[key] = value end
-    end
-    return out
-  end } }
+  return { widget = {}, util = require('libs.tui.util') }
 end
 
 local cold_open = require('frontend.cold_open')
@@ -240,7 +232,7 @@ do
     return function(line)
       assert(line:sub(-1) == string.char(10))
       local frame = nefor.json.decode(line:sub(1, -2))
-      assert(frame.kind == 'view' or frame.kind == 'append')
+      assert(frame.kind == 'view' or frame.kind == 'append', frame.message)
       displayed[#displayed + 1] = frame
       return true
     end
