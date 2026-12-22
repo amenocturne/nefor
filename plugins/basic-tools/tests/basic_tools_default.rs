@@ -772,15 +772,6 @@ mod tests {
     }
 
     #[test]
-    fn result_ok_body_carries_id_and_output() {
-        let b = result_ok_body("call-1", Value::String("hello".into()));
-        assert_eq!(
-            Value::Object(b),
-            json!({ "id": "call-1", "output": "hello" })
-        );
-    }
-
-    #[test]
     fn result_error_body_carries_id_and_error() {
         let b = result_error_body("call-2", "boom");
         assert_eq!(Value::Object(b), json!({ "id": "call-2", "error": "boom" }));

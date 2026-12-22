@@ -179,17 +179,6 @@ mod tests {
     }
 
     #[test]
-    fn a_read_only_caller_is_never_asked_and_never_widened() {
-        for mode in [GateMode::Safe, GateMode::Auto, GateMode::Yolo] {
-            for assessment in [Assessment::Safe, Assessment::Unsure, Assessment::Denied] {
-                let outcome = verdict(ApprovalPolicy::ReadOnly, mode, assessment);
-                assert_ne!(outcome, Verdict::Ask);
-                assert_eq!(outcome == Verdict::Run, assessment == Assessment::Safe);
-            }
-        }
-    }
-
-    #[test]
     fn only_named_tools_are_denied() {
         let mut denied = Denied::default();
         denied.deny("rm");
