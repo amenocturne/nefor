@@ -7472,6 +7472,41 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
         }
         fs::remove_dir_all(dir).unwrap();
     }
+
+    // The same session, had nefor died while the compaction was running.
+    let text = std::str::from_utf8(&seed).unwrap();
+    let requested = text.find("context_compaction_requested").unwrap();
+    let killed = &text[..requested + text[requested..].find('\n').unwrap() + 1];
+    assert!(!killed.contains("context_compaction_completed"));
+    let dir = isolated_example("compaction-file-");
+    let log = dir.join(&relative_log);
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, killed).unwrap();
+    observe(&dir, "compact-continue", Some(id));
+    let reopened = fs::read_to_string(&log).unwrap();
+    let facts: Vec<Value> = reopened
+        .strip_prefix(killed)
+        .expect("reopening preserves the saved prefix")
+        .lines()
+        .filter_map(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            let body =
+                serde_json::from_str::<Value>(row["payload"].as_str()?).unwrap()["body"].take();
+            (body["kind"] == "conversation.fact.recorded").then(|| body["event"].clone())
+        })
+        .collect();
+    assert_eq!(facts[0]["kind"], "context_compaction_failed", "{facts:?}");
+    assert_eq!(facts[0]["request_id"], checkpoint["request_id"]);
+    assert_eq!(facts[0]["error"]["code"], "compaction_interrupted");
+    assert!(facts[1..].iter().all(|fact| !fact["kind"]
+        .as_str()
+        .unwrap()
+        .starts_with("context_compaction")));
+    let wire = fs::read_to_string(dir.join("actor-native-request.jsonl")).unwrap();
+    for once in [PROMPT, CONTINUED] {
+        assert_eq!(wire.matches(once).count(), 1, "full history with {once}");
+    }
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

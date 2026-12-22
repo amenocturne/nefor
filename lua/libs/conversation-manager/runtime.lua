@@ -341,6 +341,27 @@ function M.build(options)
       conversation_id = body.conversation_id, code = failure.code, context = domain.copy(failure.context) })
   end
 
+  local function fail_compaction(conversation_id, op, failure)
+    return append_fact({ kind = "context_compaction_failed",
+      event_id = "compaction:" .. op.request_id .. ":failed",
+      conversation_id = conversation_id, request_id = op.request_id,
+      epoch_id = op.epoch_id, history_id = domain.copy(op.history_id),
+      provider = op.provider, model = op.model, error = failure,
+    })
+  end
+
+  -- The process that ran it is gone, so a compaction still pending when a saved
+  -- session has been read can never finish, and would block every later turn.
+  local function fail_abandoned_compactions()
+    for _, conversation in ipairs(store:list_owned()) do
+      local op = domain.pending_compaction(conversation)
+      if op then
+        fail_compaction(conversation.id, op, { code = "compaction_interrupted",
+          message = "Nefor stopped before this compaction finished. The full conversation is kept." })
+      end
+    end
+  end
+
   local function handle_compaction_terminal(body, kind)
     if not nonempty(body.request_id) or not nonempty(body.conversation_id) then
       send(conversation_protocol.query_rejected { request_id = body.request_id, code = "invalid_compaction_terminal" })
@@ -365,14 +386,8 @@ function M.build(options)
       if op and op.status == "pending" and body.epoch_id == op.epoch_id
           and domain.equal(body.history_id, op.history_id)
           and body.provider == op.provider and body.model == op.model then
-        append_fact({ kind = "context_compaction_failed",
-          event_id = "compaction:" .. body.request_id .. ":failed",
-          conversation_id = body.conversation_id, request_id = body.request_id,
-          epoch_id = op.epoch_id, history_id = domain.copy(op.history_id),
-          provider = op.provider, model = op.model,
-          error = { code = "compaction_commit_rejected", message = failure.code,
-            context = domain.copy(failure.context) },
-        })
+        fail_compaction(body.conversation_id, op, { code = "compaction_commit_rejected",
+          message = failure.code, context = domain.copy(failure.context) })
       end
     end
   end
@@ -426,12 +441,8 @@ function M.build(options)
         conversation_id = body.conversation_id, code = "compaction_request_not_pending" })
       return
     end
-    local after, duplicate, event = append_fact({
-      kind = "context_compaction_failed", event_id = "compaction:" .. body.request_id .. ":failed",
-      conversation_id = body.conversation_id, request_id = body.request_id,
-      epoch_id = op.epoch_id, history_id = domain.copy(op.history_id), provider = op.provider, model = op.model,
-      error = { code = "compaction_interrupted", message = body.reason or "Compaction interrupted" },
-    })
+    local after, duplicate, event = fail_compaction(body.conversation_id, op,
+      { code = "compaction_interrupted", message = body.reason or "Compaction interrupted" })
     if not after then
       send(conversation_protocol.context_compact_rejected { request_id = body.request_id,
         conversation_id = body.conversation_id, code = "compaction_rejected" })
@@ -673,6 +684,10 @@ function M.build(options)
       end
       import_opening = nil
       active_session = body
+      return
+    end
+    if control == session_protocol.resume_ended.kind then
+      if active_session and replay.retires_opening(active_session, body) then fail_abandoned_compactions() end
       return
     end
     local fold = catch_up_handler(body.kind)

@@ -470,19 +470,3 @@ assert(output(actual, 'picture') == '[Image result: image/png]')
 assert(type(output(expected, 'sibling')) == 'string')
 assert(output(actual, 'sibling') == output(expected, 'sibling'))
 print('cold_open: resolved and metadata-only continuation images render alike without reading image data')
-
--- A reopened engine cannot finish a compaction its predecessor started: a
--- restored pending entry without a terminal fact is not shown as in progress.
-do
-  local controller = require('frontend.chat.controller')
-  local Entry = require('frontend.chat.entry')
-  local stale = Entry.compaction({ request_id = 'stale', status = 'pending', trigger = 'manual' })
-  local done_entry = Entry.compaction({ request_id = 'done', status = 'complete' })
-  local staged = { entries = { done_entry, stale }, conversation_projection = display.new() }
-  local shown = controller.present_cold_transcript({ entries = {} }, staged)
-  assert(shown.entries[1] == done_entry and shown.entries[2].status == 'interrupted'
-    and shown.entries[2].request_id == 'stale')
-  shown = controller.present_cold_conversation({ entries = { stale } }, display.new())
-  assert(shown.entries[1].status == 'interrupted')
-end
-print('cold_open: restored pending compaction without a terminal is shown as interrupted')

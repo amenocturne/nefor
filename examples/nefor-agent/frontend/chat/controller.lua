@@ -578,31 +578,12 @@ local function handle_transition_failed(msg, state)
   return transcript.push_entry(next_state, Entry.error("Session switch failed", msg.message, true)), {}
 end
 
--- A reopened session cannot finish a compaction its old engine started, so a
--- restored pending entry without a terminal fact is shown as interrupted.
-local function interrupt_restored_compactions(state)
-  local entries, changed = {}, false
-  for i, entry in ipairs(state.entries or {}) do
-    if type(entry) == "table" and entry.kind == "compaction" and entry.status == "pending" then
-      local copy = {}
-      for k, v in pairs(entry) do copy[k] = v end
-      copy.status = "interrupted"
-      entries[i] = Entry.compaction(copy)
-      changed = true
-    else
-      entries[i] = entry
-    end
-  end
-  if not changed then return state end
-  return shallow_merge(state, { entries = entries })
-end
-
 local function handle_resume_done(msg, state)
   if not matches_opening(msg, state) then return state, {} end
   -- The loop publishes restored generation after the recorder finishes replay.
   local patch = clear_opening()
   patch.completed_resume_id = msg.resume_id
-  return shallow_merge(interrupt_restored_compactions(state), patch), {}
+  return shallow_merge(state, patch), {}
 end
 
 
@@ -1290,7 +1271,9 @@ local function apply_conversation_action(state, item, ordered_cold)
     })
   end
   if item.kind == "compaction_failed" then
-    return replace_pending_compaction(state, item.compaction, "failed")
+    local failure = item.compaction and item.compaction.error
+    local interrupted = type(failure) == "table" and failure.code == "compaction_interrupted"
+    return replace_pending_compaction(state, item.compaction, interrupted and "interrupted" or "failed")
   end
   return state
 end
@@ -1359,8 +1342,7 @@ function M.present_cold_terminal_runs(state, rows)
 end
 
 function M.present_cold_conversation(state, projection_state)
-  return interrupt_restored_compactions(
-    present_conversation(state, projection_state, conversation_projection.present_cold(projection_state)))
+  return present_conversation(state, projection_state, conversation_projection.present_cold(projection_state))
 end
 
 function M.fold_cold_transcript(state, msg)
@@ -1381,7 +1363,7 @@ function M.present_cold_transcript(state, staged)
     if entry.kind == "tool_call" and entry.output == nil then entry = Entry.mark_historical_unsettled(entry) end
     entries[i] = entry.streaming and Entry.finalize(entry) or entry
   end
-  return interrupt_restored_compactions(shallow_merge(state, {
+  return shallow_merge(state, {
     entries = entries,
     conversation_id = staged.conversation_id or NIL_SENTINEL,
     conversation_projection = staged.conversation_projection,
@@ -1389,7 +1371,7 @@ function M.present_cold_transcript(state, staged)
     current_context_tokens = staged.current_context_tokens or NIL_SENTINEL,
     pending = false, in_flight = NIL_SENTINEL, active_turn_id = NIL_SENTINEL,
     active_turn_entry_start = NIL_SENTINEL, turn_started_at = NIL_SENTINEL,
-  }))
+  })
 end
 
 local function handle_conversation_event(msg, state)

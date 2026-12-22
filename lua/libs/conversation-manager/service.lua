@@ -22,6 +22,10 @@ function M.new()
     return store:peek(conversation_id)
   end
 
+  function writer:list_owned()
+    return store:list_owned()
+  end
+
   function writer:reset()
     store = manager.new()
   end
