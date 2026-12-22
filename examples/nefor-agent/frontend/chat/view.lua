@@ -73,6 +73,11 @@ local function transcript(state, statusline)
     render_entry = function(e, i)
       return entries_mod.render(e, i, state.expanded_details, false, state.raw_tool_id)
     end,
+    -- A change to an entry puts a new entry in the list, so each is drawn once.
+    entry_look   = function(e)
+      return (state.expanded_details and "expanded" or "collapsed")
+        .. (e.id ~= nil and e.id == state.raw_tool_id and " raw" or "")
+    end,
     append       = thinking_widget(state),
     empty_view   = empty_view,
   })

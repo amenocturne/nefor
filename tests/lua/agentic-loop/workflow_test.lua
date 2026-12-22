@@ -1121,7 +1121,7 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
     measure = function() return 1 end,
     scroll_into_view = function() end,
   }
-  for _, name in ipairs({ "animation", "column", "constrained", "expanded", "fill", "padding",
+  for _, name in ipairs({ "animation", "column", "constrained", "expanded", "fill", "frozen", "padding",
       "row", "scrollable", "stack", "text", "text_input" }) do
     tui[name] = function(opts) return opts end
   end

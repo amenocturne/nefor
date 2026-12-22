@@ -70,4 +70,29 @@ assert(children[1].children[1].source == entries[1])
 assert(children[total].children[1].key == "message-" .. total)
 assert(children[total + 1].children[1].content == "working…")
 
+local frozen = tui.frozen(tui.text { content = "settled" })
+local first = encode(tui.column { children = { frozen } }).children[1]
+assert(first.kind == "text" and first.content == "settled")
+assert(encode(tui.column { children = { frozen } }).children[1] == first, "a frozen part is encoded once")
+
+local drawn, look = {}, "collapsed"
+local list = { { text = "one" }, { text = "two" } }
+local function draw()
+  return encode(W.chat.view {
+    entries = function() return list end,
+    entry_look = function() return look end,
+    render_entry = function(entry)
+      drawn[#drawn + 1] = entry.text
+      return tui.text { content = entry.text .. " " .. look }
+    end,
+  }).child.child.children
+end
+local before = draw()
+list = { list[1], { text = "two more" } }
+local after = draw()
+assert(table.concat(drawn, ",") == "one,two,two more", "only the new entry is drawn")
+assert(after[1] == before[1] and after[2].children[1].content == "two more collapsed")
+look = "expanded"
+assert(draw()[1].children[1].content == "one expanded")
+
 print("TUI primitive encoding and full transcript: ok")

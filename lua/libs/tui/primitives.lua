@@ -105,6 +105,7 @@ local function enum(value)
 end
 
 local function encode(root)
+  if root._tui_encoded then return root._tui_encoded end
   local kind = root._tui_kind
   local props = assert(defaults[kind], "expected a tui primitive")
   local node = { kind = kind, key = root.key }
@@ -173,5 +174,11 @@ local function encode(root)
 end
 
 M.encode = encode
+
+-- Encode a part of the view that will be shown again. Using the returned value
+-- in later views costs nothing, however large the part is.
+function M.frozen(root)
+  return { _tui_encoded = encode(root) }
+end
 
 return M
