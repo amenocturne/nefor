@@ -181,15 +181,24 @@ impl Engine {
         self.needs_render = true;
     }
 
-    /// `true` if any mounted animation has not yet completed. The main
-    /// loop should keep ticking the renderer at frame rate while this
-    /// returns `true` and stay idle otherwise.
-    pub fn has_active_animations(&self) -> bool {
-        let now = self.now_ms();
-        match self.reconciler.root.as_ref() {
-            Some(root) => any_active_animation(root, now),
-            None => false,
-        }
+    /// Redraw if time has moved a mounted animation to another frame.
+    pub fn advance_animations(&mut self) {
+        self.needs_render |= self.any_animation(&|drawn, sample| drawn != Some(sample.frame_index));
+    }
+
+    fn any_animation(&self, test: &AnimationTest) -> bool {
+        let root = self.reconciler.root.as_ref();
+        root.is_some_and(|root| any_animation(root, self.now_ms(), test))
+    }
+
+    /// Whether the main loop has to wake up on its own: an animation or a
+    /// drag past an edge is running, or a change waits for its frame.
+    pub fn wants_tick(&self) -> bool {
+        self.needs_render
+            || self.has_drag_auto_scroll_latch()
+            || self.any_animation(&|drawn, sample| {
+                !sample.completed || drawn != Some(sample.frame_index)
+            })
     }
 
     pub fn update_view(&mut self, update: ViewUpdate) -> Result<(), TuiError> {
@@ -980,13 +989,6 @@ impl Engine {
         ))
     }
 
-    /// Force a render on the next call to `render_if_dirty`. Used by
-    /// the main loop's animation tick to redraw at frame rate without
-    /// any state change.
-    pub fn mark_animation_tick(&mut self) {
-        self.needs_render = true;
-    }
-
     /// Plain-text snapshot of the most recently rendered frame.
     ///
     /// Each row's cells concatenated, rows joined by `\n`. Empty cells
@@ -1230,26 +1232,25 @@ fn wheel_delta(evt: &MouseMessage) -> Option<i32> {
     }
 }
 
-/// Walk the instance tree looking for at least one mounted animation
-/// that has not yet completed. Used by [`Engine::has_active_animations`].
-fn any_active_animation(inst: &WidgetInstance, now_ms: u64) -> bool {
-    if matches!(inst.kind(), InstanceKind::Animation) {
-        if let WidgetDescription::Animation {
+type AnimationTest = dyn Fn(Option<usize>, crate::animation::AnimationSample) -> bool;
+
+/// Whether `test` holds for a mounted animation, given the frame it drew last
+/// and the one `now_ms` asks for.
+fn any_animation(inst: &WidgetInstance, now_ms: u64, test: &AnimationTest) -> bool {
+    if let (
+        WidgetDescription::Animation {
             frames,
             duration_ms,
             iterations,
             direction,
             ..
-        } = &inst.last_desc
-        {
-            if frames.is_empty() || *duration_ms == 0 {
-                return false;
-            }
-            let mount = match &inst.state {
-                InstanceState::Animation(s) => s.mount_time_ms.unwrap_or(now_ms),
-                _ => return false,
-            };
-            let s = animation_sample(
+        },
+        InstanceState::Animation(state),
+    ) = (&inst.last_desc, &inst.state)
+    {
+        if !frames.is_empty() && *duration_ms > 0 {
+            let mount = state.mount_time_ms.unwrap_or(now_ms);
+            let sample = animation_sample(
                 frames.len(),
                 *duration_ms,
                 *iterations,
@@ -1257,14 +1258,10 @@ fn any_active_animation(inst: &WidgetInstance, now_ms: u64) -> bool {
                 mount,
                 now_ms,
             );
-            if !s.completed {
-                return true;
-            }
+            return test(state.drawn_frame, sample);
         }
     }
-    inst.children
-        .iter()
-        .any(|c| any_active_animation(c, now_ms))
+    inst.children.iter().any(|c| any_animation(c, now_ms, test))
 }
 
 #[cfg(test)]

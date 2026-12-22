@@ -19,7 +19,7 @@
 
 use unicode_width::UnicodeWidthChar;
 
-use crate::animation::{sample as animation_sample, AnimationState};
+use crate::animation::sample as animation_sample;
 use crate::desc::{
     Alignment, Anchor, AnimationFrame, Dimension, FlexFit, ScrollableStyle, Span, Style,
     TextInputStyle, WidgetDescription, WrapMode,
@@ -383,8 +383,8 @@ fn sampled_animation_chars(inst: &mut WidgetInstance) -> Vec<StyledChar> {
             now
         }
     };
-    let _ = AnimationState::default; // keep AnimationState import warning-free
     let s = animation_sample(frames.len(), duration_ms, iterations, direction, mount, now);
+    state.drawn_frame = Some(s.frame_index);
     match &frames[s.frame_index] {
         AnimationFrame::Text(t) => styled_chars_from_str(t, Style::default()),
         AnimationFrame::Spans(spans) => styled_chars_from_spans(spans),

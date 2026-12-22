@@ -22,14 +22,6 @@ local CURSOR_ROW_STYLE = common.CURSOR_ROW_STYLE
 
 local M = {}
 
--- Pre-first-delta placeholder is `[thinking... Ns]`, static (no
--- spinner) but with per-second elapsed counter. We piggyback on
--- tui.animation for its frame-rate side effect — it keeps the render
--- loop alive at ~1Hz so the counter advances even without inbound
--- events — but render zero-width frames, so visually there's no
--- spinner.
-local THINKING_TICK_FRAMES = { "", "" }
-
 local function thinking_widget(state)
   if not state.pending then return nil end
   if state.in_flight ~= nil then return nil end
@@ -38,16 +30,7 @@ local function thinking_widget(state)
   local body = elapsed_ms >= 1000
     and string.format("[thinking... %s]", duration)
     or  "[thinking...]"
-  return tui.row {
-    gap = 0,
-    children = {
-      tui.animation {
-        frames      = THINKING_TICK_FRAMES,
-        duration_ms = 1000,
-      },
-      tui.text { content = body, style = STYLE.system, wrap = "none" },
-    },
-  }
+  return tui.text { content = body, style = STYLE.system, wrap = "none" }
 end
 
 local function transcript_entries(state)
@@ -93,29 +76,6 @@ local function transcript(state, statusline)
     append       = thinking_widget(state),
     empty_view   = empty_view,
   })
-end
-
--- Keep the engine's render loop alive at ~1Hz while any per-second
--- elapsed counter is on screen — tui.now_ms() only re-evaluates on a
--- render, and the engine renders only on state changes / animation
--- ticks. Without this, the run panel's "Ns" stalls between events.
--- Mount only when something needs to refresh.
-local KEEPALIVE_FRAMES = { "", "" }
-
-local function render_keepalive(state)
-  -- Toast inclusion is load-bearing: without it the engine renders
-  -- only on state changes, so the toast appears once and never
-  -- re-renders to run its slide-out / disappearance. duration_ms = 100
-  -- keeps the toast slide smooth (~60fps engine tick when active);
-  -- Run-panel elapsed counters only need 1Hz but the extra ticks are free.
-  local has_toast = state.toasts and #state.toasts > 0
-  if not (state.pending or run_panel.any_active(state.runs, tui.now_ms()) or has_toast) then
-    return nil
-  end
-  return tui.animation {
-    frames      = KEEPALIVE_FRAMES,
-    duration_ms = 100,
-  }
 end
 
 local function render(state, statusline, slash)
@@ -206,7 +166,7 @@ local function render(state, statusline, slash)
 
   -- Left column = chat surface. Top → bottom: 1-row top gap /
   -- transcript / input (carries its own autocomplete) / statusline /
-  -- 1-row bottom gap / keepalive. Statusline lives BELOW the input —
+  -- 1-row bottom gap. Statusline lives BELOW the input —
   -- pushing it above the input visibly inverts the screen weight,
   -- making the input feel like a status row rather than the primary
   -- focus surface. The bottom gap lifts the statusline off the very
@@ -225,7 +185,6 @@ local function render(state, statusline, slash)
       } or nil,
       statusline.view(state),
       blank_row(),
-      render_keepalive(state),
     },
   }
 

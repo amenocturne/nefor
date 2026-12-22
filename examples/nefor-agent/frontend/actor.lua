@@ -73,13 +73,16 @@ function M.install(options)
   end
 
   local function finish(effects, is_input)
+    -- Asked before drawing: a run that leaves the panel in between is then
+    -- already missing from this view, and no tick has to remove it.
+    local ticks = spec.needs_tick and spec.needs_tick(model)
     local ok = render()
     if ok and diagnostic and (is_input or diagnostic == "view") then
       diagnostic = nil
       send { kind = "frontend_error" }
     end
     run(effects)
-    if not closing and not tick_pending and spec.needs_tick and spec.needs_tick(model) then
+    if not closing and not tick_pending and ticks then
       tick_pending = true
       nefor.process.after(1000, function()
         tick_pending = false

@@ -1,5 +1,6 @@
 -- Run the example chat reducer and view inside the config, not the terminal.
 local chat = require("frontend.chat.init")
+local run_panel = require("frontend.chat.run_panel")
 local primitives = require("libs.tui.primitives")
 
 local M = {}
@@ -52,8 +53,10 @@ function M.new(cfg, opening, saved_sessions)
     initial_state = spec.initial_state,
     on_open = spec.on_open,
     view = function(state) return primitives.encode(with_bindings(api, spec.view, state)) end,
+    -- Whether something on screen changes with the clock alone.
     needs_tick = function(state)
-      return state.pending or state.popup ~= nil or next(state.runs) ~= nil or #(state.toasts or {}) ~= 0
+      return state.pending or state.active_turn_id ~= nil or state.popup ~= nil
+        or run_panel.any_active(state.runs, now_ms()) or #(state.toasts or {}) ~= 0
     end,
     update = function(state, message, is_input)
       local link

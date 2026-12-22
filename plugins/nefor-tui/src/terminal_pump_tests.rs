@@ -360,6 +360,27 @@ fn selection_keeps_its_anchor_outside_the_viewport_during_drag_autoscroll() {
 }
 
 #[test]
+fn time_alone_redraws_only_for_the_next_animation_frame() {
+    let mut t = Terminal::new();
+    t.view(text("still", "label"));
+    assert!(t.engine.wants_tick());
+    t.paint();
+    assert!(!t.engine.wants_tick());
+
+    t.view(
+        json!({"kind":"animation","key":"spinner","frames":[{"text":"A"},{"text":"B"}],
+        "duration_ms":120_000,"iterations":null,"direction":"forward"}),
+    );
+    t.paint();
+    assert!(t.engine.wants_tick());
+    t.engine.advance_animations();
+    assert!(t.engine.render_if_dirty().is_none());
+    t.engine.advance_time(Duration::from_secs(60));
+    t.paint();
+    assert!(t.engine.snapshot().starts_with('B'));
+}
+
+#[test]
 fn animation_samples_elapsed_time_and_holds_its_final_frame() {
     use std::time::Duration;
 
@@ -371,14 +392,14 @@ fn animation_samples_elapsed_time_and_holds_its_final_frame() {
     t.paint();
     assert!(t.engine.snapshot().starts_with('A'));
     for (advance, frame) in [(15, 'B'), (10, 'C'), (10, 'D'), (10, 'A')] {
-        assert!(t.engine.has_active_animations());
+        assert!(t.engine.wants_tick());
         t.engine.advance_time(Duration::from_secs(advance));
         t.paint();
         assert!(t.engine.snapshot().starts_with(frame));
     }
     t.engine.advance_time(Duration::from_secs(40));
     t.paint();
-    assert!(!t.engine.has_active_animations());
+    assert!(!t.engine.wants_tick());
     assert!(t.engine.snapshot().starts_with('D'));
 }
 

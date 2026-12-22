@@ -31,6 +31,9 @@ pub struct AnimationState {
     /// Engine-clock millisecond value at first observation. `None` until
     /// the first sample call seeds it.
     pub mount_time_ms: Option<u64>,
+    /// Frame drawn last. Time passing is worth a redraw only when it asks
+    /// for another one.
+    pub drawn_frame: Option<usize>,
 }
 
 /// Result of sampling one animation instance at the current `now_ms`.

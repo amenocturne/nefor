@@ -3,7 +3,10 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, EventStream};
 use futures::StreamExt;
-use tokio::{sync::mpsc, time::interval};
+use tokio::{
+    sync::mpsc,
+    time::{interval, MissedTickBehavior},
+};
 
 use crate::clipboard_image::{is_clipboard_image_paste_key, save_system_clipboard_image};
 use crate::engine::Engine;
@@ -26,6 +29,7 @@ pub async fn run(
     let mut engine = Engine::new(width, height);
     let mut events = EventStream::new();
     let mut tick = interval(Duration::from_millis(16));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut last_render = Instant::now();
     send_input(&mut engine, &out)?;
     loop {
@@ -48,10 +52,8 @@ pub async fn run(
                 let Some(event) = event else { break };
                 pump_terminal_events(&mut engine, &mut tty, &mut last_render, [event])?;
             }
-            _ = tick.tick() => {
-                if engine.has_active_animations() {
-                    engine.mark_animation_tick();
-                }
+            _ = tick.tick(), if engine.wants_tick() => {
+                engine.advance_animations();
                 if engine.has_drag_auto_scroll_latch() {
                     engine.drive_drag_auto_scroll_tick();
                 }

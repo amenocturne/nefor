@@ -273,6 +273,22 @@ do
   assert(state.completion.trigger == '/')
 end
 
+if not arg[2] or arg[2] == 'clock' then
+  local spec = require('frontend.model').new { local_options = {} }
+  local state = {}
+  for key, value in pairs(spec.initial_state) do state[key] = value end
+  nefor.engine.now = function() return '2026-01-01T00:00:10.000Z' end
+  local now = os.time { year = 2026, month = 1, day = 1, hour = 0, min = 0, sec = 10, isdst = false } * 1000
+  assert(not spec.needs_tick(state), 'an idle screen shows no clock')
+  local run = { run_id = 'worker', principal = 'subagent', started_at_ms = now - 9000, nodes = {} }
+  state.runs = { worker = run }
+  assert(spec.needs_tick(state), 'a running workflow shows its age')
+  run.completed_at_ms = now - 1000
+  assert(spec.needs_tick(state), 'a finished run has to leave the panel')
+  run.completed_at_ms = now - 5000
+  assert(not spec.needs_tick(state))
+end
+
 if not arg[2] or arg[2] == 'resume-progress' then
   local second = 0
   nefor.engine.now = function() return ('2026-01-01T00:00:%02d.000Z'):format(second) end
