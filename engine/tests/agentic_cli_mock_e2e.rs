@@ -3425,188 +3425,193 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
     if deadline::supervise() {
         return;
     }
-    for mode in ["auto", "yolo"] {
-        let dir = isolated_example("approval-policy-");
-        std::fs::copy(
-            root().join("engine/tests/agentic_cli_mock_e2e/approval_policy_provider.lua"),
-            dir.join("fixture-config/mock-provider/acceptance.lua"),
-        )
-        .unwrap();
-        let output = run(
-            &dir,
-            &[
-                "exec",
-                "--one-shot",
-                "--json",
-                "--permission-mode",
-                mode,
-                "APPROVAL_POLICY_PROBE",
-            ],
-        );
-        let result: serde_json::Value = successful_turn(&output);
-        assert_eq!(result["status"], "success", "{mode}: {result}");
-        assert!(
-            !dir.join("approval-marker.txt").exists(),
-            "{mode}: the writing command never ran"
-        );
+    thread::scope(|scope| {
+        for mode in ["auto", "yolo"] {
+            scope.spawn(move || check_read_only_agents_workflows(mode));
+        }
+    });
+}
 
-        let session = result["session_id"].as_str().unwrap();
-        let persisted = std::fs::read_to_string(
-            dir.join("data/nefor/sessions")
-                .join(format!("{session}.jsonl")),
-        )
-        .unwrap();
-        let events = persisted
-            .lines()
-            .filter_map(|line| {
-                let row: serde_json::Value = serde_json::from_str(line).ok()?;
-                serde_json::from_str::<serde_json::Value>(row["payload"].as_str()?).ok()
+fn check_read_only_agents_workflows(mode: &str) {
+    let dir = isolated_example("approval-policy-");
+    std::fs::copy(
+        root().join("engine/tests/agentic_cli_mock_e2e/approval_policy_provider.lua"),
+        dir.join("fixture-config/mock-provider/acceptance.lua"),
+    )
+    .unwrap();
+    let output = run(
+        &dir,
+        &[
+            "exec",
+            "--one-shot",
+            "--json",
+            "--permission-mode",
+            mode,
+            "APPROVAL_POLICY_PROBE",
+        ],
+    );
+    let result: serde_json::Value = successful_turn(&output);
+    assert_eq!(result["status"], "success", "{mode}: {result}");
+    assert!(
+        !dir.join("approval-marker.txt").exists(),
+        "{mode}: the writing command never ran"
+    );
+
+    let session = result["session_id"].as_str().unwrap();
+    let persisted = std::fs::read_to_string(
+        dir.join("data/nefor/sessions")
+            .join(format!("{session}.jsonl")),
+    )
+    .unwrap();
+    let events = persisted
+        .lines()
+        .filter_map(|line| {
+            let row: serde_json::Value = serde_json::from_str(line).ok()?;
+            serde_json::from_str::<serde_json::Value>(row["payload"].as_str()?).ok()
+        })
+        .collect::<Vec<_>>();
+    let bodies = events
+        .iter()
+        .map(|event| &event["body"])
+        .collect::<Vec<_>>();
+    let applies = bodies
+        .iter()
+        .filter(|body| body["kind"] == "tool-gate.tool.invoke" && body["name"] == "mag-apply")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        applies.len(),
+        4,
+        "{mode}: the lead applies once, the worker three times"
+    );
+
+    assert_eq!(applies[0]["approval_policy"], "Default", "{mode}");
+    assert_eq!(applies[0]["args"]["file"], "outer.mag", "{mode}");
+    assert_eq!(applies[1]["approval_policy"], "ReadOnly", "{mode}");
+    assert_eq!(applies[2]["approval_policy"], "ReadOnly", "{mode}");
+
+    let result_of = |call: &serde_json::Value| {
+        bodies
+            .iter()
+            .find(|body| body["kind"] == "tool.result" && body["id"] == call["id"])
+            .unwrap_or_else(|| panic!("{mode}: no result for {}", call["id"]))
+    };
+    assert!(
+        result_of(applies[0])["error"].is_null(),
+        "{mode}: {}",
+        result_of(applies[0])
+    );
+    assert!(
+        result_of(applies[1])["error"].is_null(),
+        "{mode}: the read-only workflow is approved: {}",
+        result_of(applies[1])
+    );
+    assert_eq!(
+        result_of(applies[2])["error"],
+        concat!(
+            "tool `mag-apply` was not run: your approval policy is ReadOnly and the workflow ",
+            "declares 1 node not shown to be allowed under the ReadOnly approval policy:\n",
+            "- node `leave-a-mark` (shell script) `touch approval-marker.txt`: ",
+            "not shown to be read-only"
+        ),
+        "{mode}: the model is told why its workflow was not run"
+    );
+
+    assert_eq!(applies[3]["args"]["file"], "wider.mag", "{mode}");
+    assert_eq!(applies[3]["approval_policy"], "ReadOnly", "{mode}");
+    assert_eq!(
+        result_of(applies[3])["error"],
+        concat!(
+            "mag-apply: the workflow does not satisfy its creator's approval ceiling:\n",
+            "- node `worker.tools`: the agent's approval policy is wider than its creator's ",
+            "(requires Default)"
+        ),
+        "{mode}: the wider policy is a structural error, not a gate denial"
+    );
+
+    // The gate uses its own ID for the source's preparation and verdict.
+    let prepared_for = |call: &serde_json::Value| {
+        let prepare = bodies
+            .iter()
+            .find(|body| {
+                body["kind"] == "lead-workflow.tool.prepare" && body["caller_id"] == call["id"]
             })
-            .collect::<Vec<_>>();
-        let bodies = events
+            .unwrap_or_else(|| panic!("{mode}: no prepare request for {}", call["id"]));
+        let gate_id = prepare["id"]
+            .as_str()
+            .expect("prepare request has a gate ID");
+        bodies
             .iter()
-            .map(|event| &event["body"])
-            .collect::<Vec<_>>();
-        let applies = bodies
+            .any(|body| body["kind"] == "tool.prepared" && body["id"] == gate_id)
+    };
+    assert!(
+        prepared_for(applies[2]),
+        "{mode}: the writing workflow received a gate verdict"
+    );
+    assert!(
+        !prepared_for(applies[3]),
+        "{mode}: the structurally rejected workflow must not emit tool.prepared"
+    );
+    assert!(
+        !bodies
             .iter()
-            .filter(|body| body["kind"] == "tool-gate.tool.invoke" && body["name"] == "mag-apply")
-            .collect::<Vec<_>>();
-        assert_eq!(
-            applies.len(),
-            4,
-            "{mode}: the lead applies once, the worker three times"
-        );
+            .any(|body| body["kind"] == "mag.execute" && body["invocation_label"] == "wider.mag"),
+        "{mode}: the wider agent ran"
+    );
 
-        assert_eq!(applies[0]["approval_policy"], "Default", "{mode}");
-        assert_eq!(applies[0]["args"]["file"], "outer.mag", "{mode}");
-        assert_eq!(applies[1]["approval_policy"], "ReadOnly", "{mode}");
-        assert_eq!(applies[2]["approval_policy"], "ReadOnly", "{mode}");
-
-        let result_of = |call: &serde_json::Value| {
-            bodies
-                .iter()
-                .find(|body| body["kind"] == "tool.result" && body["id"] == call["id"])
-                .unwrap_or_else(|| panic!("{mode}: no result for {}", call["id"]))
-        };
-        assert!(
-            result_of(applies[0])["error"].is_null(),
-            "{mode}: {}",
-            result_of(applies[0])
-        );
-        assert!(
-            result_of(applies[1])["error"].is_null(),
-            "{mode}: the read-only workflow is approved: {}",
-            result_of(applies[1])
-        );
-        assert_eq!(
-            result_of(applies[2])["error"],
-            concat!(
-                "tool `mag-apply` was not run: your approval policy is ReadOnly and the workflow ",
-                "declares 1 node not shown to be allowed under the ReadOnly approval policy:\n",
-                "- node `leave-a-mark` (shell script) `touch approval-marker.txt`: ",
-                "not shown to be read-only"
-            ),
-            "{mode}: the model is told why its workflow was not run"
-        );
-
-        assert_eq!(applies[3]["args"]["file"], "wider.mag", "{mode}");
-        assert_eq!(applies[3]["approval_policy"], "ReadOnly", "{mode}");
-        assert_eq!(
-            result_of(applies[3])["error"],
-            concat!(
-                "mag-apply: the workflow does not satisfy its creator's approval ceiling:\n",
-                "- node `worker.tools`: the agent's approval policy is wider than its creator's ",
-                "(requires Default)"
-            ),
-            "{mode}: the wider policy is a structural error, not a gate denial"
-        );
-
-        // The gate uses its own ID for the source's preparation and verdict.
-        let prepared_for = |call: &serde_json::Value| {
-            let prepare = bodies
-                .iter()
-                .find(|body| {
-                    body["kind"] == "lead-workflow.tool.prepare" && body["caller_id"] == call["id"]
-                })
-                .unwrap_or_else(|| panic!("{mode}: no prepare request for {}", call["id"]));
-            let gate_id = prepare["id"]
-                .as_str()
-                .expect("prepare request has a gate ID");
-            bodies
-                .iter()
-                .any(|body| body["kind"] == "tool.prepared" && body["id"] == gate_id)
-        };
-        assert!(
-            prepared_for(applies[2]),
-            "{mode}: the writing workflow received a gate verdict"
-        );
-        assert!(
-            !prepared_for(applies[3]),
-            "{mode}: the structurally rejected workflow must not emit tool.prepared"
-        );
-        assert!(
-            !bodies.iter().any(
-                |body| body["kind"] == "mag.execute" && body["invocation_label"] == "wider.mag"
-            ),
-            "{mode}: the wider agent ran"
-        );
-
-        let trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
-        let trace: Vec<serde_json::Value> = trace
+    let trace = std::fs::read_to_string(dir.join("boundary-trace.jsonl")).unwrap();
+    let trace: Vec<serde_json::Value> = trace
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let commands = trace
+        .iter()
+        .map(|row| &row["body"])
+        // The executor composition resolves instruction scope through Actions.
+        .filter(|body| body["kind"] == "action.request" && body["operation"] != "git_worktree_root")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        commands.len(),
+        1,
+        "{mode}: exactly one command ran: {commands:?}"
+    );
+    assert_eq!(commands[0]["operation"], "shell.script", "{mode}");
+    assert_eq!(
+        commands[0]["args"]["script"], "printf 'read-only-ran'",
+        "{mode}"
+    );
+    assert!(commands[0]["workflow_node"].is_null(), "{mode}");
+    assert!(commands[0]["approval_policy"].is_null(), "{mode}");
+    assert!(
+        trace.iter().any(|row| row["from"] == "actions"
+            && row["body"]["kind"] == "action.result"
+            && row["body"]["id"] == commands[0]["id"]
+            && row["body"]["output"]["stdout"] == "read-only-ran"),
+        "{mode}: the read-only command produced its output"
+    );
+    assert!(
+        !bodies
+            .iter()
+            .any(|body| body["kind"] == "basic-tools.tool.prepare"),
+        "{mode}: a node of an approved workflow is not decided again"
+    );
+    assert!(
+        !bodies.iter().any(|body| {
+            body["kind"] == "chat.tool.permission_request"
+                || body["kind"] == "chat.tool.popup_request"
+        }),
+        "{mode}: a ReadOnly agent is never asked about"
+    );
+    let descriptions = std::fs::read_to_string(dir.join("approval-descriptions.txt")).unwrap();
+    let described = |who: &str| {
+        descriptions
             .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        let commands = trace
-            .iter()
-            .map(|row| &row["body"])
-            // The executor composition resolves instruction scope through Actions.
-            .filter(|body| {
-                body["kind"] == "action.request" && body["operation"] != "git_worktree_root"
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            commands.len(),
-            1,
-            "{mode}: exactly one command ran: {commands:?}"
-        );
-        assert_eq!(commands[0]["operation"], "shell.script", "{mode}");
-        assert_eq!(
-            commands[0]["args"]["script"], "printf 'read-only-ran'",
-            "{mode}"
-        );
-        assert!(commands[0]["workflow_node"].is_null(), "{mode}");
-        assert!(commands[0]["approval_policy"].is_null(), "{mode}");
-        assert!(
-            trace.iter().any(|row| row["from"] == "actions"
-                && row["body"]["kind"] == "action.result"
-                && row["body"]["id"] == commands[0]["id"]
-                && row["body"]["output"]["stdout"] == "read-only-ran"),
-            "{mode}: the read-only command produced its output"
-        );
-        assert!(
-            !bodies
-                .iter()
-                .any(|body| body["kind"] == "basic-tools.tool.prepare"),
-            "{mode}: a node of an approved workflow is not decided again"
-        );
-        assert!(
-            !bodies.iter().any(|body| {
-                body["kind"] == "chat.tool.permission_request"
-                    || body["kind"] == "chat.tool.popup_request"
-            }),
-            "{mode}: a ReadOnly agent is never asked about"
-        );
-        let descriptions = std::fs::read_to_string(dir.join("approval-descriptions.txt")).unwrap();
-        let described = |who: &str| {
-            descriptions
-                .lines()
-                .find_map(|line| line.strip_prefix(&format!("{who}=")))
-                .unwrap_or_else(|| panic!("{mode}: no description noted for {who}: {descriptions}"))
-                .to_owned()
-        };
-        assert_eq!(described("lead"), "REGISTERED", "{mode}");
-        let worker_description = described("worker");
-        assert!(
+            .find_map(|line| line.strip_prefix(&format!("{who}=")))
+            .unwrap_or_else(|| panic!("{mode}: no description noted for {who}: {descriptions}"))
+            .to_owned()
+    };
+    assert_eq!(described("lead"), "REGISTERED", "{mode}");
+    let worker_description = described("worker");
+    assert!(
             worker_description.starts_with("Runs MAG code.")
                 && worker_description.ends_with(
                     "Your approval policy is ReadOnly: shell/script and process nodes whose commands \
@@ -3616,52 +3621,51 @@ fn a_read_only_agents_workflows_are_decided_by_its_policy_in_every_mode() {
             "{mode}: {worker_description}"
         );
 
-        let started = bodies
+    let started = bodies
+        .iter()
+        .copied()
+        .filter(|body| body["kind"] == "mag.run_started")
+        .collect::<Vec<_>>();
+    assert_eq!(started.len(), 3, "{mode}: {started:?}");
+    let started_run = |name: &str| {
+        started
             .iter()
             .copied()
-            .filter(|body| body["kind"] == "mag.run_started")
-            .collect::<Vec<_>>();
-        assert_eq!(started.len(), 3, "{mode}: {started:?}");
-        let started_run = |name: &str| {
-            started
-                .iter()
-                .copied()
-                .find(|body| body["run_name"] == name)
-                .unwrap_or_else(|| panic!("{mode}: no persisted start for {name}: {started:?}"))
-        };
-        let [lead, outer, reads] = ["lead", "outer", "reads"].map(started_run);
-        let [lead_id, outer_id, reads_id] = [lead, outer, reads].map(|body| {
-            body["run_id"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .unwrap_or_else(|| panic!("{mode}: missing run ID: {body}"))
-        });
-        assert!(
-            lead_id != outer_id && outer_id != reads_id && lead_id != reads_id,
-            "{mode}: the three starts must have distinct IDs: {started:?}"
-        );
-        assert!(lead.get("parent_run_id").is_none(), "{mode}: {lead}");
-        assert_eq!(outer["parent_run_id"], lead_id, "{mode}: {outer}");
-        assert_eq!(reads["parent_run_id"], outer_id, "{mode}: {reads}");
+            .find(|body| body["run_name"] == name)
+            .unwrap_or_else(|| panic!("{mode}: no persisted start for {name}: {started:?}"))
+    };
+    let [lead, outer, reads] = ["lead", "outer", "reads"].map(started_run);
+    let [lead_id, outer_id, reads_id] = [lead, outer, reads].map(|body| {
+        body["run_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| panic!("{mode}: missing run ID: {body}"))
+    });
+    assert!(
+        lead_id != outer_id && outer_id != reads_id && lead_id != reads_id,
+        "{mode}: the three starts must have distinct IDs: {started:?}"
+    );
+    assert!(lead.get("parent_run_id").is_none(), "{mode}: {lead}");
+    assert_eq!(outer["parent_run_id"], lead_id, "{mode}: {outer}");
+    assert_eq!(reads["parent_run_id"], outer_id, "{mode}: {reads}");
 
-        let mag_dir = dir.join("data/nefor/sessions").join(session).join("mag");
-        let outer_run = bodies
-            .iter()
-            .find(|body| body["kind"] == "mag.execute" && body["invocation_label"] == "outer.mag")
-            .and_then(|body| body["run_id"].as_str())
-            .unwrap_or_else(|| panic!("{mode}: the outer run was executed"));
-        let worker_dir = mag_dir.join("runs").join(outer_run).join("worker");
-        assert!(
-            worker_dir.join("writes.mag").is_file(),
-            "{mode}: the refused workflow's source stays in the worker's workspace"
-        );
-        assert!(worker_dir.join("reads.mag").is_file(), "{mode}");
-        assert!(mag_dir.join("lead/outer.mag").is_file(), "{mode}");
-        assert!(
-            !mag_dir.join("lead/writes.mag").exists() && !mag_dir.join("writes.mag").exists(),
-            "{mode}: a node's source is not written into the lead's or the session's folder"
-        );
-    }
+    let mag_dir = dir.join("data/nefor/sessions").join(session).join("mag");
+    let outer_run = bodies
+        .iter()
+        .find(|body| body["kind"] == "mag.execute" && body["invocation_label"] == "outer.mag")
+        .and_then(|body| body["run_id"].as_str())
+        .unwrap_or_else(|| panic!("{mode}: the outer run was executed"));
+    let worker_dir = mag_dir.join("runs").join(outer_run).join("worker");
+    assert!(
+        worker_dir.join("writes.mag").is_file(),
+        "{mode}: the refused workflow's source stays in the worker's workspace"
+    );
+    assert!(worker_dir.join("reads.mag").is_file(), "{mode}");
+    assert!(mag_dir.join("lead/outer.mag").is_file(), "{mode}");
+    assert!(
+        !mag_dir.join("lead/writes.mag").exists() && !mag_dir.join("writes.mag").exists(),
+        "{mode}: a node's source is not written into the lead's or the session's folder"
+    );
 }
 
 #[test]
@@ -6528,13 +6532,13 @@ fn example_containment_uses_actual_cwd_and_never_replays_native_writes() {
             assert!(!feedback.contains(handle));
             assert!(!body.contains(handle));
         }
+        // A replay doesn't look at the mode; reopen the session that wrote in both places.
+        if mode != "yolo" {
+            continue;
+        }
         fs::write(dir.join("inside.txt"), b"after live run").unwrap();
         fs::write(&outside_file, b"after live run").unwrap();
-        if alias {
-            stage_write_policy_fixture(&dir, "alias");
-        } else {
-            fs::remove_file(config.join("test-fixture.lua")).unwrap();
-        }
+        fs::remove_file(config.join("test-fixture.lua")).unwrap();
         let id = path.file_stem().unwrap();
         let output = run_with_env(
             &dir,
