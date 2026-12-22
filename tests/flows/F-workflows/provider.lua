@@ -2,7 +2,7 @@ local mock = require('libs.mock-provider')
 local commands = {
   ['what is my cwd'] = {name = 'pwd', argv = {'pwd'}, prefix = 'Working directory: '},
   ['list files'] = {name = 'list', argv = {'ls', '-1'}, prefix = 'Files in cwd: '},
-  ['run delayed workflow'] = {name = 'delayed', argv = {'sh', '-c', 'sleep 5; cat flow-directory-probe.txt'}, prefix = 'Detached result: '},
+  ['run delayed workflow'] = {name = 'delayed', argv = {'sh', '-c', 'until test -f delayed-release; do sleep 0.05; done; cat flow-directory-probe.txt'}, prefix = 'Detached result: '},
 }
 local program = [=[
 import nefor.{ProcessExecParams, Timeout, compile_graph, exec}
@@ -64,6 +64,8 @@ local function respond(request)
           return answer(receipt.result, cmd.prefix, cmd.name == 'list' and 'Right' or nil)
         end
         if receipt.status == 'executing' and cmd.name == 'delayed' and type(receipt.run_id) == 'string' then
+          local release = assert(io.open(assert(os.getenv('NEFOR_FLOW_WORKSPACE')) .. '/directory-probe/delayed-release', 'w'))
+          assert(release:close())
           return mock.text('Still running: ' .. receipt.run_id)
         end
         break
