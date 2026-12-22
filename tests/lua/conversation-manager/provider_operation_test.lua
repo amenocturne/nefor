@@ -120,6 +120,10 @@ assert(sent[2].kind == "conversation.context.compact.failed" and sent[2].request
 assert(sent[2].conversation_id == "c" and sent[2].epoch_id == "epoch" and sent[2].history_id[1] == 1)
 assert(sent[2].provider == "p" and sent[2].model == "m")
 assert(sent[2].error.code == "compaction_prefix_incomplete" and sent[2].error.detail.field == "history_cutoff")
+spec.from_plugin({{from = "p", body = {kind = "p.turn.error", chat_id = "temporary:cancel", message = "interrupted"}}})
+assert(#sent == 2, "an interrupted turn is not a delete failure")
+spec.from_plugin({{from = "p", body = {kind = "p.chat.error", chat_id = "temporary:cancel", message = "delete failed"}}})
+assert(#sent == 3 and sent[3].kind == "conversation.context.compact.cleanup_failed" and sent[3].resource_id == "temporary:cancel")
 -- Capability failures/malformed contracts settle accepted operations, not just preparation.
 for _, failure in ipairs({"refused", "invalid"}) do
   capability_failure = failure
@@ -226,6 +230,14 @@ for _, step in ipairs({"create", "restore", "append", "compact", "cancel"}) do
     assert(#sent == (step == "cancel" and 2 or 1), "delete receipt is private")
   end
 end
+
+sent, delivered, refuse = {}, {}, "p.chat.cancel"
+local closing = new_spec()
+closing.to_plugin({pending("closing")})
+closing.to_plugin({{from = "consumer", body = {kind = "conversation.context.compact.cancel",
+  conversation_id = "c", request_id = "closing"}}})
+closing.on_process_observation { kind = "exit", peer = "p", outcome = { kind = "clean_exit" } }
+assert(#sent == 2 and sent[2].error.code == "writer_closed", "loss must not repeat the refused cleanup")
 
 sent, delivered, refuse = {}, {}, nil
 isolated.to_plugin({pending("lost")})

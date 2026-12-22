@@ -601,6 +601,8 @@ function M.spawn_spec(name, command, opts)
   end
   local function cleanup_failed(pending, failure)
     cleanup_resources[pending.plan.chat_id] = nil
+    if pending.cleanup_reported then return end
+    pending.cleanup_reported = true
     emit_synthetic(name, conversation_protocol.context_compact_cleanup_failed {
       request_id = pending.request.request_id, conversation_id = pending.request.conversation_id,
       resource_id = pending.plan.chat_id,
@@ -632,7 +634,6 @@ function M.spawn_spec(name, command, opts)
     local delete_error = deliver_steps(translator.cleanup_compaction(plan, id))
     if delete_error or cancel_error then cleanup_failed(pending, delete_error or cancel_error) end
     if not delete_error then
-      pending.cancelled = cancel
       cleanup_resources[plan.chat_id] = pending
     end
   end
@@ -841,12 +842,11 @@ function M.spawn_spec(name, command, opts)
           if body.kind == name .. ".chat.deleted" then
             cleanup_resources[body.chat_id] = nil
             goto continue
-          elseif body.kind == kinds.chat_error or body.kind == kinds.turn_error then
-            -- A cancelled compactor may still emit its interrupted terminal
-            -- while delete is in flight. That is not a cleanup rejection.
-            if not cleanup_resources[body.chat_id].cancelled then
-              cleanup_failed(cleanup_resources[body.chat_id], body.error or body.message)
-            end
+          elseif body.kind == kinds.chat_error then
+            cleanup_failed(cleanup_resources[body.chat_id], body.error or body.message)
+            goto continue
+          elseif body.kind == kinds.turn_error then
+            -- The interrupted turn can finish while delete is in flight.
             goto continue
           end
         end
