@@ -228,12 +228,11 @@ eq(last_result("u5").error, "unknown tool `read`; no tools are available", "empt
 eq(tool.unknown_tool_message("bash", {}), "unknown tool `bash`; no tools are available",
   "nothing available")
 
--- A raising execute settles exactly once.
-local raising = tool.source { name = "raising", tools = { tool.define(spec({
-  execute = function() error("boom", 0) end,
+local failing = tool.source { name = "failing", tools = { tool.define(spec({
+  execute = function(_, call) call.err("file unavailable") end,
 })) } }
-raising.invoke({ id = "7", name = "echo", args = { text = "x" } })
-eq(last_result("7").error, "echo: execute raised: boom", "a raising execute settles with an error")
+failing.invoke({ id = "7", name = "echo", args = { text = "x" } })
+eq(last_result("7").error, "file unavailable", "execute reports a failure on its call")
 
 -- Deferred settlement, result metadata, streaming, and cancellation.
 local deferred_call
@@ -304,8 +303,8 @@ do
   eq(registered.write.description, "Writes.", "the registered spec is not changed")
   eq(#tool.request_tool_specs(names, registered, nil, "Default"), 0, "nothing is appended for a policy without text")
   for _, policy in ipairs({ "Rules", false }) do
-    local ok, err = pcall(tool.request_tool_specs, names, registered, nil, policy or nil)
-    eq(ok, false, "a request that names no approval policy is an error")
+    local rejected_specs, err = tool.request_tool_specs(names, registered, nil, policy or nil)
+    eq(rejected_specs, nil, "a request that names no approval policy is an error")
     assert(tostring(err):find("the request names no approval policy", 1, true), tostring(err))
   end
   eq(#tool.request_tool_specs({ "read" }, registered, nil, "ReadOnly"), 0,
@@ -458,7 +457,7 @@ do
     tool.define(spec({ approval = both(function(_, call) held = call; return tool.deferred end) })),
     tool.define(spec({ name = "refuse", prepare = function(_, call) call.err("refuse: no such file") end,
       approval = both(function() error("decide must not run after prepare failed") end) })),
-    tool.define(spec({ name = "raise", approval = both(function() error("the classifier is unavailable", 0) end) })),
+    tool.define(spec({ name = "offline", approval = both(function() return nil, "the classifier is unavailable" end) })),
     tool.define(spec({ name = "wrong", approval = both(function() return "approve" end) })),
     tool.define(spec({ name = "silent", approval = both(function() end) })),
     tool.define(spec({ name = "unexplained", approval = both(function() return "denied" end) })),
@@ -478,8 +477,8 @@ do
   eq(last_result("d2").error, "refuse: no such file", "prepare may end the call with an error")
   eq(last_prepared("d2"), nil, "and then nothing is decided")
   -- Failing to decide is an error for the call, never a decision.
-  prepare("d3", "raise")
-  eq(last_result("d3").error, "raise: this call could not be decided: the classifier is unavailable",
+  prepare("d3", "offline")
+  eq(last_result("d3").error, "offline: this call could not be decided: the classifier is unavailable",
     "a decision that fails ends the call with why")
   prepare("d4", "wrong")
   eq(last_result("d4").error,
@@ -498,13 +497,12 @@ do
   assert(last_result("d5").error:find("a call can only succeed from execute", 1, true),
     "a tool cannot succeed before execute: " .. tostring(last_result("d5").error))
 
-  -- The same definitions answer the workflow runner, which raises instead.
   local decide = tool.decision { slow }
-  eq(pcall(decide, "silent", "Default", {}), false, "an undecidable capability raises")
-  local ok, err = pcall(decide, "nowhere", "Default", {})
-  eq(ok, false, "a capability no tool defines raises")
-  eq(tostring(err), "no tool `nowhere` defines what this capability means", "and is named")
-  eq(pcall(decide, "echo", "Rules", {}), false, "an unknown policy raises")
+  eq(decide("silent", "Default", {}), nil, "an undecidable capability has no verdict")
+  local verdict, err = decide("nowhere", "Default", {})
+  eq(verdict, nil, "an unknown capability has no verdict")
+  eq(err, "no tool `nowhere` defines what this capability means", "and is named")
+  eq(decide("echo", "Rules", {}), nil, "an unknown policy has no verdict")
 end
 
 -- An invoke that was never prepared (a workflow node's request) runs execute.

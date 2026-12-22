@@ -33,7 +33,8 @@ eq(approval.min("Default", "ReadOnly"), "ReadOnly", "min picks the narrower poli
 eq(approval.min("ReadOnly", "Default"), "ReadOnly", "min is symmetric")
 eq(approval.rank("ReadOnly") < approval.rank("Default"), true, "rank follows the order")
 eq(approval.is_policy("Rules"), false, "only declared policies are policies")
-eq(pcall(approval.compare, "Yolo", "Default"), false, "comparing an unknown policy raises")
+eq(approval.compare("Yolo", "Default"), nil, "an unknown policy has no order")
+eq(approval.wider("Yolo", "Default"), true, "an unknown policy exceeds the ceiling")
 
 eq(approval.from_mag({ constructor = "ReadOnly" }), "ReadOnly", "a lowered MAG value names its policy")
 local missing, message = approval.from_mag({ rules = {} })
@@ -48,6 +49,6 @@ for _, case in ipairs({
 }) do
   eq(approval.combine(case[1], case[2]), case[3], "combine " .. case[1] .. " with " .. case[2])
 end
-eq(pcall(approval.combine, "safe", "maybe"), false, "combining an unknown result raises")
+eq(approval.combine("safe", "maybe"), "denied", "an unknown result cannot permit a call")
 eq(approval.is_result("unsure"), true, "unsure is a result")
 eq(approval.is_result("approve"), false, "approve is not a result")

@@ -34,17 +34,24 @@ function M.rank(policy) return RANK[policy] end
 function M.compare(left, right)
   local a, b = RANK[left], RANK[right]
   if a == nil or b == nil then
-    error("approval.compare: unknown approval policy `" .. tostring(a == nil and left or right) .. "`", 2)
+    return nil, "approval.compare: unknown approval policy `" .. tostring(a == nil and left or right) .. "`"
   end
   if a < b then return -1 end
   if a > b then return 1 end
   return 0
 end
 
-function M.wider(left, right) return M.compare(left, right) > 0 end
+-- A ceiling check must refuse an unknown policy.
+function M.wider(left, right)
+  local order, problem = M.compare(left, right)
+  if not order then return true, problem end
+  return order > 0
+end
 
 function M.min(left, right)
-  if M.compare(left, right) <= 0 then return left end
+  local order, problem = M.compare(left, right)
+  if not order then return nil, problem end
+  if order <= 0 then return left end
   return right
 end
 
@@ -74,7 +81,7 @@ function M.is_result(value) return SEVERITY[value] ~= nil end
 function M.combine(left, right)
   local a, b = SEVERITY[left], SEVERITY[right]
   if a == nil or b == nil then
-    error("approval.combine: unknown result `" .. tostring(a == nil and left or right) .. "`", 2)
+    return M.denied, "approval.combine: unknown result `" .. tostring(a == nil and left or right) .. "`"
   end
   if a >= b then return left end
   return right

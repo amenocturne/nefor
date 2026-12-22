@@ -195,7 +195,6 @@ local function validate_policy(policy, where)
 end
 
 function M.generic(name)
-  if not nonempty(name) then error("tool_display.generic: name must be non-empty", 2) end
   return {
     compact = { label = name },
     expanded = {

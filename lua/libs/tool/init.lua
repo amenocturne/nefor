@@ -69,9 +69,8 @@
 --   * `decide` is the result for every call, `"safe"` or `{ "unsure", reason }`
 --     or `{ "denied", reason }`, or a function `(args, call) -> result, reason`
 --     for a tool whose calls differ. `unsure` and `denied` always carry a
---     reason. A function that returns no result, or an unknown one, or
---     raises, ends the call with an error: failing to decide is never a
---     decision. A decision that needs to wait returns `tool.deferred` and
+--     reason. Return nil and a problem when a call cannot be decided.
+--     A decision that needs to wait returns `tool.deferred` and
 --     later calls `call.decided(result, reason)`.
 --   * `describe` is text appended to the tool's description for an agent
 --     with that policy, or `tool.nothing`.
@@ -268,18 +267,19 @@ function M.define(spec)
   }
 
   -- What one call means for a caller with `policy`: `safe`, `unsure` or
-  -- `denied` and a reason, or `tool.deferred`. Raises when the policy is not
-  -- one, or when the tool's function does not produce a valid decision.
+  -- `denied` and a reason, or `tool.deferred`. Returns nil and a problem for an
+  -- unknown policy or invalid decision.
   function definition.decide(policy, args, call)
     local decide = decisions[policy]
     if decide == nil then
-      error("no approval policy `" .. tostring(policy) .. "`; the caller must state one of "
-        .. table.concat(approval.POLICIES, ", "), 0)
+      return nil, "no approval policy `" .. tostring(policy) .. "`; the caller must state one of "
+        .. table.concat(approval.POLICIES, ", ")
     end
     local result, reason = decide(args, call)
-    if result == M.deferred then return result end
+    if result == M.deferred and call then return result end
+    if result == nil and type(reason) == "string" and reason ~= "" then return nil, reason end
     local problem = approval.check_decision(result, reason)
-    if problem then error("its " .. policy .. " decision is invalid: " .. problem, 0) end
+    if problem then return nil, "its " .. policy .. " decision is invalid: " .. problem end
     return result, reason
   end
 
@@ -289,9 +289,6 @@ function M.define(spec)
   function definition.spec(request)
     local text = description
     if type(text) == "function" then text = text(request) end
-    if type(text) ~= "string" then
-      error("tool `" .. name .. "`: description function must return a string", 2)
-    end
     return {
       name = name,
       workflow_only = workflow_only,
@@ -316,9 +313,6 @@ function M.define(spec)
     local problem = nil
     if validate and type(args) == "table" and not json_data.is_array(args) then
       problem = validate(args)
-      if problem ~= nil and (type(problem) ~= "string" or problem == "") then
-        error("tool `" .. name .. "`: validate must return nil or a problem string", 0)
-      end
     end
     if problem == nil then problem = schema.validate(parameters, args) end
     if problem == nil then return nil end
@@ -441,7 +435,7 @@ function M.source(opts)
     function call.ok(output, fields)
       if pending[id] ~= call then return end
       if call.phase ~= "execute" then
-        error("tool `" .. definition.name .. "`: a call can only succeed from execute", 2)
+        return call.err(definition.name .. ": a call can only succeed from execute")
       end
       local result = copy_fields(fields, {})
       result.output = output
@@ -516,22 +510,6 @@ function M.source(opts)
     return definition, true, args
   end
 
-  -- Run one tool function for `call`. A raised error ends the call.
-  local function run(definition, call, label, fn, ...)
-    local ok, first, second = pcall(fn, ...)
-    if ok then return true, first, second end
-    if opts.propagate_errors then error(first, 0) end
-    if type(first) == "table" and first.kind == "tool_output_unavailable" then error(first, 0) end
-    if pending[call.id] == call then
-      call.err(definition.name .. ": " .. label .. " raised: " .. tostring(first))
-    else
-      nefor.log.error("tool.source: " .. label .. " raised after settling", {
-        source = name, tool = definition.name, error = tostring(first),
-      })
-    end
-    return false
-  end
-
   -- Handle a `<name>.tool.prepare` body: run the tool's `prepare`, then its
   -- decision function under the caller's approval policy, and answer
   -- `tool.prepared { id, decision?, reason? }`. Nothing here executes the
@@ -543,20 +521,16 @@ function M.source(opts)
     call.phase = "prepare"
     pending[call.id] = call
     if definition.prepare ~= M.nothing then
-      if not run(definition, call, "prepare", definition.prepare, args, call) then return true end
+      definition.prepare(args, call)
       if pending[call.id] ~= call then return true end
     end
-    -- Failing to decide is never a decision: it ends the call with an error.
-    local ok, result, reason = pcall(definition.decide, call.policy, args, call)
-    if not ok then
-      if opts.propagate_errors and type(result) == "table" then error(result, 0) end
-      if pending[call.id] == call then
-        call.err(definition.name .. ": this call could not be decided: " .. tostring(result))
-      end
-      return true
+    local result, reason = definition.decide(call.policy, args, call)
+    if call.phase ~= "prepare" then return true end
+    if result == nil then
+      call.err(definition.name .. ": this call could not be decided: " .. reason)
+    elseif result ~= M.deferred then
+      call.decided(result, reason)
     end
-    if pending[call.id] ~= call or call.phase ~= "prepare" then return true end
-    if result ~= M.deferred then call.decided(result, reason) end
     return true
   end
 
@@ -579,7 +553,7 @@ function M.source(opts)
       pending[call.id] = call
     end
     call.phase = "execute"
-    run(definition, call, "execute", definition.execute, args, call)
+    definition.execute(args, call)
     return true
   end
 
@@ -593,12 +567,7 @@ function M.source(opts)
     local definition = by_name[call.name]
     -- `cancel` stops running work; a call that never reached execute has none.
     if definition and definition.cancel and call.phase == "execute" then
-      local ok, raised = pcall(definition.cancel, call)
-      if not ok then
-        nefor.log.error("tool.source: cancel raised", {
-          source = name, tool = call.name, error = tostring(raised),
-        })
-      end
+      definition.cancel(call)
     end
     return call
   end
@@ -624,12 +593,12 @@ end
 -- registered one with that text appended to its description; a provider
 -- prefers a request definition over its catalog entry of the same name and
 -- owner. A tool with nothing to add is left alone. A request for an agent
--- must name its policy: anything else raises. This is the only place
+-- must name its policy or gets nil and a problem. This is the only place
 -- per-policy text is appended.
 function M.request_tool_specs(names, registered, tool_specs, policy)
   if not approval.is_policy(policy) then
-    error("tool.request_tool_specs: the request names no approval policy (got `"
-      .. tostring(policy) .. "`)", 2)
+    return nil, "tool.request_tool_specs: the request names no approval policy (got `"
+      .. tostring(policy) .. "`)"
   end
   local specs = {}
   local defined = {}
@@ -705,9 +674,7 @@ end
 
 -- What a call of a named tool means under an approval policy, read from the
 -- tools of `sources`: `decide(tool_name, policy, args) -> result, reason`.
--- It raises for a tool none of the sources define and for a call the tool
--- cannot decide. The workflow runner decides a workflow's capability nodes
--- with it, so a node and a tool call share one definition of each capability.
+-- An unknown tool or invalid decision returns nil and a problem.
 function M.decision(sources)
   if type(sources) ~= "table" then error("tool.decision: sources must be a list", 2) end
   return function(tool_name, policy, args)
@@ -715,7 +682,7 @@ function M.decision(sources)
       local definition = source.get(tool_name)
       if definition ~= nil then return definition.decide(policy, args) end
     end
-    error("no tool `" .. tostring(tool_name) .. "` defines what this capability means", 0)
+    return nil, "no tool `" .. tostring(tool_name) .. "` defines what this capability means"
   end
 end
 
