@@ -11,7 +11,7 @@ local terminal_chat = require('frontend.terminal_chat')
 local sessions = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local conversation = require('nefor.conversation_protocol')
-local warning = require('frontend.chat.exit_controls').WARNING_TEXT
+local warning = require('frontend.chat.quit').WARNING_TEXT
 
 local function surface(opening)
   local spec = terminal_chat.new({ local_options = {} }, opening)

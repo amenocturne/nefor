@@ -18,7 +18,7 @@ local queued_input = require("frontend.chat.queued_input")
 local run_panel   = require("frontend.chat.run_panel")
 local popups      = require("frontend.chat.popups")
 local controller  = require("frontend.chat.controller")
-local exit_controls = require("frontend.chat.exit_controls")
+local quit = require("frontend.chat.quit")
 
 local STYLE   = common.STYLE
 local compact = common.compact
@@ -83,7 +83,7 @@ end
 
 local function render(state, statusline, slash)
   if state.opening and state.opening.operation == "resume" then
-    local warning = exit_controls.warning_text(state, tui.now_ms())
+    local warning = quit.warning_text(state, tui.now_ms())
     local progress = "[loading session…]" .. (warning and "  " .. warning or "")
     return tui.text { content = progress, style = STYLE.system, wrap = "none" }
   end

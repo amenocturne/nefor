@@ -1,4 +1,4 @@
-local controls = require("frontend.chat.workflow_controls")
+local controls = require("frontend.chat.escape")
 local queued_input = require("frontend.chat.queued_input")
 
 local function eq(actual, expected, message)
@@ -116,4 +116,4 @@ eq(unconditional_all[1].kind, "hard_stop_lead",
 eq(unconditional_all[2].kind, "terminate_all_workflows",
   "terminate-all asks the workflow owner even without visible sidebar rows")
 
-print("workflow_controls_test: all assertions passed")
+print("escape_test: all assertions passed")

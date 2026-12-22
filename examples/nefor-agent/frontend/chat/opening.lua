@@ -20,7 +20,7 @@ local new_state = require("frontend.chat.state").new
 local projection = require("frontend.chat.conversation_projection")
 local controller = require("frontend.chat.controller")
 local conversation = require("frontend.chat.conversation")
-local exit_controls = require("frontend.chat.exit_controls")
+local quit = require("frontend.chat.quit")
 local messages = require("frontend.chat.opening_messages")
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL = common.NIL_SENTINEL
@@ -80,7 +80,7 @@ function M.wrap(update, slash)
     if opening and opening.operation == "resume" then
       -- The screen shows only that it is loading.
       if kind == "key.ctrl_c" then return ctrl_c(message, state) end
-      return exit_controls.reset(state), {}
+      return quit.reset(state), {}
     end
     if kind == "input.changed" then return nil end
     if opening then return state, {} end

@@ -80,7 +80,7 @@ function M.new(fields)
     popup_queue = {},            -- permission questions behind the one shown
     toasts = {},
 
-    -- === Repeated keys (workflow_controls.lua, exit_controls.lua) ===
+    -- === Repeated keys (escape.lua, quit.lua) ===
     last_esc_ms = nil,
     escape_count = nil,
     escape_token = nil,          -- names the timer that ends the wait for another Esc

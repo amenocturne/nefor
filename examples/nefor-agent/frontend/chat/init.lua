@@ -13,7 +13,7 @@
 --                    inspector_state.lua, inspector_view.lua, inspector_results.lua
 --                                                 the inspector
 --   popups           popups.lua, session_picker.lua, model_selection.lua
---   keys that stop   exit_controls.lua, workflow_controls.lua
+--   keys that stop   quit.lua, escape.lua
 --   the status line  statusline.lua, context_bar.lua, usage_view.lua
 --   opening          opening.lua, opening_messages.lua
 

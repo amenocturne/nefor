@@ -1,4 +1,4 @@
-local controls = require("frontend.chat.exit_controls")
+local controls = require("frontend.chat.quit")
 
 local function eq(actual, expected, message)
   if actual ~= expected then
@@ -54,4 +54,4 @@ local late, late_decision = controls.press(armed, 701)
 eq(late_decision.kind, "schedule_exit_timeout")
 eq(late.exit_token, 2, "a press after the deadline starts a fresh sequence")
 
-print("exit_controls_test: all assertions passed")
+print("quit_test: all assertions passed")

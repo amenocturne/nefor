@@ -38,8 +38,8 @@ local popups       = require("frontend.chat.popups")
 local usage_view   = require("frontend.chat.usage_view")
 local Entry        = require("frontend.chat.entry")
 local tool_display = require("nefor.tool_display")
-local workflow_controls = require("frontend.chat.workflow_controls")
-local exit_controls = require("frontend.chat.exit_controls")
+local escape = require("frontend.chat.escape")
+local quitting = require("frontend.chat.quit")
 local queued_input = require("frontend.chat.queued_input")
 local model_selection = require("frontend.chat.model_selection")
 local opening_messages = require("frontend.chat.opening_messages")
@@ -338,7 +338,7 @@ local function quit(state)
 end
 
 local function handle_ctrl_c(_msg, state)
-  local next_state, decision = exit_controls.press(state, tui.now_ms())
+  local next_state, decision = quitting.press(state, tui.now_ms())
   if decision.kind == "exit" then return quit(next_state) end
   return next_state, { {
     kind = "dispatch_after", delay_ms = decision.delay_ms,
@@ -347,7 +347,7 @@ local function handle_ctrl_c(_msg, state)
 end
 
 local function handle_exit_timeout(msg, state)
-  return exit_controls.timeout(state, msg.token), {}
+  return quitting.timeout(state, msg.token), {}
 end
 
 local function handle_toggle_sidebar(_msg, state)
@@ -400,7 +400,7 @@ local function handle_mouse_selection(msg, state)
   return toasts.add(state, { text = ("copied %d chars"):format(#msg.text), level = "info", ttl_ms = 4000 }), {}
 end
 
--- Turn what workflow_controls decided into messages and timers.
+-- Turn what escape decided into messages and timers.
 local function apply_control_decisions(state, decisions)
   local effects = {}
   local function add(effect) effects[#effects + 1] = effect end
@@ -424,22 +424,22 @@ local function apply_control_decisions(state, decisions)
 end
 
 local function handle_escape_timeout(msg, state)
-  return apply_control_decisions(workflow_controls.escape_timeout(state, msg.token))
+  return apply_control_decisions(escape.escape_timeout(state, msg.token))
 end
 
 -- What /stop does.
 function M.stop_turn(state)
   if not state.active_turn_id then return state, {} end
-  return apply_control_decisions(workflow_controls.hard_stop_lead(state, state.active_turn_id))
+  return apply_control_decisions(escape.hard_stop_lead(state, state.active_turn_id))
 end
 
 -- Esc closes or leaves one thing at a time, in this order: the popup and the
 -- notices, the sidebar, the completion list, a recalled prompt. With none of
 -- them it counts: a second Esc soon after goes back to an earlier prompt when
--- the lead is idle, and stops the lead when it works (workflow_controls.lua).
+-- the lead is idle, and stops the lead when it works (escape.lua).
 local function handle_escape(_msg, state)
   local now = tui.now_ms()
-  local popup, count = state.popup, workflow_controls.escape_count(state, now)
+  local popup, count = state.popup, escape.escape_count(state, now)
   if popup and (popup.variant == "info" or popup.variant == "warning" or popup.variant == "error") then
     return close_popup(state), {}
   elseif popup and popup.variant == "tool_permission" then
@@ -447,7 +447,7 @@ local function handle_escape(_msg, state)
   elseif popup and popup.variant == "rewind_picker" then
     -- The second Esc opened this. A third one means to stop everything.
     if count == 2 then
-      local stopped, effects = apply_control_decisions(workflow_controls.escape(state, now))
+      local stopped, effects = apply_control_decisions(escape.escape(state, now))
       return close_popup(stopped), effects
     end
     return shallow_merge(state, {
@@ -467,7 +467,7 @@ local function handle_escape(_msg, state)
 
   local idle = not state.awaiting_answer and not state.active_turn_id
   if count == 1 and idle then
-    local armed, effects = apply_control_decisions(workflow_controls.arm_rewind(state, now))
+    local armed, effects = apply_control_decisions(escape.arm_rewind(state, now))
     local prompts = state.conversation_projection.user_prompts
     return shallow_merge(armed, { popup = {
       variant = "rewind_picker",
@@ -476,7 +476,7 @@ local function handle_escape(_msg, state)
       expected_head = state.conversation_projection.history_head,
     } }), effects
   end
-  return apply_control_decisions(workflow_controls.escape(state, now))
+  return apply_control_decisions(escape.escape(state, now))
 end
 
 local keys = {
@@ -693,7 +693,7 @@ local popup_keys = {
     if kind == "key.n" or kind == "key.N" or kind == "key.q" or kind == "key.Q" then
       return close_popup(state), {}
     elseif kind == "key.enter" or kind == "key.y" or kind == "key.Y" then
-      return apply_control_decisions(workflow_controls.confirm_termination(close_popup(state), state.popup))
+      return apply_control_decisions(escape.confirm_termination(close_popup(state), state.popup))
     end
     return state, {}
   end,
@@ -892,7 +892,7 @@ local function reduce(msg, state, handlers)
   end
   -- Anything the person does between two Ctrl+C means they don't want to quit.
   local by_person = kind:sub(1, 4) == "key." or kind:sub(1, 6) == "input." or kind:sub(1, 6) == "mouse."
-  if by_person and kind ~= "key.ctrl_c" then state = exit_controls.reset(state) end
+  if by_person and kind ~= "key.ctrl_c" then state = quitting.reset(state) end
   -- A gate's tool calls arrive under its own name: `<gate>.tool.invoke`.
   if tool_protocol.has_addressed_kind(kind, tool_protocol.invoke) then kind = tool_protocol.invoke.kind end
 

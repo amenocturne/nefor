@@ -37,13 +37,13 @@ fn model_selection_correlation_laws() {
 }
 
 #[test]
-fn workflow_controls_transition_laws() {
-    run_chat(false, &["workflow_controls_test.lua"]);
+fn escape_transition_laws() {
+    run_chat(false, &["escape_test.lua"]);
 }
 
 #[test]
-fn exit_controls_transition_laws() {
-    run_chat(false, &["exit_controls_test.lua"]);
+fn quit_transition_laws() {
+    run_chat(false, &["quit_test.lua"]);
 }
 
 #[test]
