@@ -254,5 +254,8 @@ if __name__ == "__main__":
         cases = (sys.argv[1],)
     elif len(sys.argv) != 1:
         raise SystemExit(f"Expected one of {', '.join(cases)} or no arguments")
+    # Take macOS's check of a newly linked binary out of the cases' own waits.
+    if (DEBUG / "nefor").is_file():
+        subprocess.run([DEBUG / "nefor", "--version"], stdout=subprocess.DEVNULL)
     for case in cases:
         run_case(case)

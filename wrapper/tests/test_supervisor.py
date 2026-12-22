@@ -221,7 +221,11 @@ if __name__ == '__main__':
         with tempfile.TemporaryDirectory(dir='tmp') as tmp:
             root = Path(tmp).resolve()
             for name, script in STUBS.items():
-                (root / name).write_text(f'#!/bin/sh\n{script}\n')
+                (root / name).write_text(f'#!/bin/sh\n[ "$1" = --warm ] && exit\n{script}\n')
                 (root / name).chmod(0o755)
+                # macOS checks a new executable on its first start, for seconds on a busy
+                # machine. Take that out of the cases' own waits.
+                subprocess.run([root / name, '--warm'], check=True)
+            subprocess.run([binary, '--version'], check=True, stdout=subprocess.DEVNULL)
             for case in ('int', 'term', 'missing-flush', 'early', 'attached', 'switch', 'failed', 'signal', 'eof', 'pending'):
                 run_case(binary, root / case, case)
