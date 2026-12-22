@@ -685,8 +685,11 @@ root of its compilations. A workspace's first write
 creates the workspace and only a missing minimal `version = 1` manifest, never
 replacing authored content (even an invalid manifest). Files and deltas need no
 per-entry manifest edits; generated
-`eval/eval-N.mag` names remain distinct compile identities. The lead retains its
-loaded artifact once per session; subsequent turns execute it without rebuilding.
+`eval/eval-N.mag` names remain distinct compile identities. The lead's
+program is loaded once per session with `keep: true`: MAG holds it and answers
+with its hash, which `mag.execute` names. The compiled program is hundreds of
+kilobytes of the config's own source, so it stays off the log and out of the
+session file. Subsequent turns use the same run without rebuilding.
 Across sessions the same config project and store can hit. Pending-request
 cancellation and session rollover still discard late replies, regardless of build
 status. Neither cancellation nor session end evicts inert cache records.

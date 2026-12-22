@@ -97,8 +97,13 @@ preparation reads exactly `project_root/mag.toml` and constructs roots in order:
 project, manifest roots, request roots (duplicates retained). Missing or invalid
 manifests fail normally. No parent discovery or source staging occurs.
 
-`mag.loaded` retains its normal `artifact`, `hash`, `factories`, and
-`factory_contracts` fields. Build replies additionally contain:
+With `"keep": true`, on either request, MAG holds the compiled program for as
+long as the process runs and `mag.loaded` carries its `hash` without the
+artifact or the registry; `mag.execute` then takes `"kept": "<hash>"` in place
+of `artifact`. Only a program can be kept.
+
+Otherwise `mag.loaded` carries `artifact`, `hash`, `factories`, and
+`factory_contracts`. Build replies additionally contain:
 
 ```json
 {
