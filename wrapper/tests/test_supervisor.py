@@ -1,11 +1,10 @@
-from process_helpers import terminal
+from process_helpers import link_binary, terminal
 import json
 import termios
 import errno
 import os
 import select
 import shlex
-import shutil
 import signal
 import socket
 import subprocess
@@ -18,6 +17,13 @@ from pathlib import Path
 WAIT = 5
 DIAGNOSTIC = b'engine diagnostic: \xff\n'
 HANDOFF = b'{"next_session":{"resume":"saved","request_id":"switch"}}\n'
+
+
+STUBS = {
+    'nefor-engine': shlex.join(['exec', sys.executable, __file__, 'nefor-engine']) + ' "$@"',
+    # The wrapper passes the resolved executable name down the private argv.
+    'nefor-lua-executor': 'exit 0',
+}
 
 
 def wait_file(path):
@@ -117,15 +123,9 @@ def run_case(binary, root, case):
     log.write_bytes(b'old diagnostic\n')
     (config / 'init.lua').touch()
     (data / 'case').write_text(case)
-    shutil.copy2(binary, root / 'nefor')
-    for name in ('nefor-engine',):
-        stub = root / name
-        stub.write_text('#!/bin/sh\nexec ' + shlex.join([sys.executable, __file__, name]) + ' "$@"\n')
-        stub.chmod(0o755)
-    # The wrapper passes the resolved executable name down the private argv.
-    executor = root / 'nefor-lua-executor'
-    executor.write_text('#!/bin/sh\nexit 0\n')
-    executor.chmod(0o755)
+    link_binary(binary, root / 'nefor')
+    for name in STUBS:
+        link_binary(root.parent / name, root / name)
     env = {key: os.environ[key] for key in ('PATH', 'TMPDIR') if key in os.environ}
     fd = os.open(config / 'init.lua', os.O_RDONLY)
     high_fd = os.dup2(fd, 63, inheritable=True)
@@ -220,5 +220,8 @@ if __name__ == '__main__':
         Path('tmp').mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir='tmp') as tmp:
             root = Path(tmp).resolve()
+            for name, script in STUBS.items():
+                (root / name).write_text(f'#!/bin/sh\n{script}\n')
+                (root / name).chmod(0o755)
             for case in ('int', 'term', 'missing-flush', 'early', 'attached', 'switch', 'failed', 'signal', 'eof', 'pending'):
                 run_case(binary, root / case, case)

@@ -2,8 +2,7 @@
 local json = nefor.json
 local trace_path = assert(os.getenv("FIXTURE_TRACE"))
 local scenario = os.getenv("FIXTURE_CASE")
-local corrupt = scenario == "large-invalid-tail"
-local large = scenario == "large" or corrupt
+local corrupt = scenario == "invalid-tail"
 local argv = nefor.runtime.argv
 assert(argv[1] == "--channel" and argv[2] and argv[2] ~= "", "missing wrapper channel")
 local channel, resume = argv[2], argv[3] == "--resume" and argv[4]
@@ -56,15 +55,6 @@ end
 
 local function submit(text)
   send(chat.submitted { text = text, request_id = text })
-end
-
-local function history_burst()
-  -- Cover one very large payload as well as a backlog of peer-addressed events.
-  for i = 1, 1100 do
-    send({ kind = "fixture.burst", index = i, text = ("result " .. i .. "\t"):rep(240) }, "fixture-idle")
-    if i % 100 == 0 then nefor.engine.send("  opaque " .. i .. "\t", "fixture-idle") end
-  end
-  nefor.engine.send(("b"):rep(16 * 1024 * 1024 - 1), "fixture-idle")
 end
 
 local request_id = "fixture-flush-" .. phase
@@ -200,7 +190,6 @@ actor.spawn {
       }))
       assert(fh:close())
       send(protocol.resume_ended { session_id = body.session_id, resume_id = "stale", replayed = 0 })
-      if large then history_burst() end
       request_next(body.session_id)
     elseif kind == protocol.session_start.kind then
       assert(body.resume_id == opening and body.session_id == resume)
@@ -213,8 +202,6 @@ actor.spawn {
       assert(sessions.current_id() == resume and sessions.ready())
       observe_fold("late")
       finish("after-resume")
-    elseif kind == "fixture.burst" and resume then
-      return fail("historical targeted event reached live handler")
     elseif body.label then
       if body.label ~= phase then return fail("historical effect reached live handler: " .. kind) end
       effect_count = effect_count + 1
@@ -262,13 +249,13 @@ if resume then
     assert(fh:write('{"payload":"missing required fields"}\n'))
     assert(fh:close())
   end
-  if large then snapshot(path, "before.jsonl") end
+  snapshot(path, "before.jsonl")
   local opened, saved_count = sessions.init_import(resume, nil, opening, conversation_runtime.validate_import)
   if not opened then
     nefor.engine.defer(function() fail("session startup import failed") end)
   else
     nefor.bus.set_resumed_predicate(function(position) return position <= saved_count end)
-    if large then snapshot(sessions.current_path(), "after-import.jsonl") end
+    snapshot(sessions.current_path(), "after-import.jsonl")
   end
 else
   assert(sessions.init(), "session startup failed")

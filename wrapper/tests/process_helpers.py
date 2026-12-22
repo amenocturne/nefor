@@ -1,3 +1,17 @@
+def link_binary(source, target):
+    """macOS checks every new executable file on its first run; a link is not a new file."""
+    import errno
+    import os
+    import shutil
+
+    try:
+        os.link(source, target)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        shutil.copy2(source, target)
+
+
 def terminal():
     import fcntl
     import os

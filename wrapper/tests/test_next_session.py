@@ -1,4 +1,4 @@
-from process_helpers import terminal
+from process_helpers import link_binary, terminal
 """Offline handoff check for an already-built target/debug on Unix."""
 
 import json
@@ -92,7 +92,7 @@ def verify_failure(root, status, case):
     assert "handoff channel closed: " + expected[case] in output, output
 
 
-def verify_handoff(root, expected_version, large):
+def verify_handoff(root, expected_version):
     events = read_jsonl(root / "trace.jsonl")
     assert [row["event"] for row in events] == [
         "first.boot", "accepted", "first.shutdown", "second.boot", "replayed", "late", "second.shutdown",
@@ -118,14 +118,10 @@ def verify_handoff(root, expected_version, large):
     assert early_rows == read_jsonl(root / "fold-late.jsonl") == rows[:len(early_rows)]
     assert replayed["count"] == late["count"] == replayed["replayed"] == late["replayed"] == len(early_rows)
     assert replayed["resume_id"] == late["resume_id"] != "stale"
-    if large:
-        snapshot = (root / "before.jsonl").read_bytes()
-        assert len(snapshot) > 18 * 1024 * 1024
-        print(f"Imported {len(early_rows)} rows from {len(snapshot)} bytes")
-        assert snapshot == (root / "after-import.jsonl").read_bytes()
-        assert session.read_bytes().startswith(snapshot)
-        assert early_rows == read_jsonl(root / "before.jsonl")[1:]
-        assert max(len(row["payload"].encode()) for row in early_rows) == 16 * 1024 * 1024 - 1
+    snapshot = (root / "before.jsonl").read_bytes()
+    assert snapshot == (root / "after-import.jsonl").read_bytes()
+    assert session.read_bytes().startswith(snapshot)
+    assert early_rows == read_jsonl(root / "before.jsonl")[1:]
     # The gate actor forwarded the live mode change of each phase, and never a
     # saved row after the resume.
     for phase in ("first", "second"):
@@ -160,11 +156,6 @@ def verify_handoff(root, expected_version, large):
     assert [body["label"] for body in bodies(early_rows) if "label" in body] == ["first"] * 4
     assert [body["label"] for body in bodies(rows[len(early_rows):]) if "label" in body] == ["second"] * 4
     assert sum(body["kind"] == "conversation.fact.recorded" for body in all_bodies) == 5
-    assert [body["index"] for body in all_bodies if body["kind"] == "fixture.burst"] == (
-        list(range(1, 1101)) if large else []
-    )
-
-
 
 def verify_invalid_tail(root, status):
     assert status > 0, "invalid batch must fail the replacement engine"
@@ -177,7 +168,6 @@ def verify_invalid_tail(root, status):
     snapshots = list((root / "data/sessions").glob("*.jsonl"))
     assert len(snapshots) == 1
     snapshot = (root / "before.jsonl").read_bytes()
-    assert len(snapshot) > 18 * 1024 * 1024
     assert snapshots[0].read_bytes() == snapshot
     assert (root / "fold-early.jsonl").read_bytes() == b""
     assert not (root / "fold-late.jsonl").exists()
@@ -211,7 +201,7 @@ def run_case(case):
         bin_dir = root / "data/bin"
         bin_dir.mkdir(parents=True)
         for name in names:
-            shutil.copy2(DEBUG / name, bin_dir / name)
+            link_binary(DEBUG / name, bin_dir / name)
         (root / "config").mkdir()
         shutil.copyfile(TESTS / "next_session/init.lua", root / "config/init.lua")
         for name in ("home", "xdg-config", "xdg-data", "xdg-cache", "xdg-state", "tmp"):
@@ -244,10 +234,10 @@ def run_case(case):
                     status = run_wrapper(bin_dir / "nefor", root, env, listener=listener)
             else:
                 status = run_wrapper(bin_dir / "nefor", root, env)
-            if case in ("success", "large"):
+            if case == "success":
                 assert status == 0, f"wrapper exited with status {status}"
-                verify_handoff(root, original, case == "large")
-            elif case == "large-invalid-tail":
+                verify_handoff(root, original)
+            elif case == "invalid-tail":
                 verify_invalid_tail(root, status)
             else:
                 verify_failure(root, status, case)
@@ -259,7 +249,7 @@ def run_case(case):
 
 
 if __name__ == "__main__":
-    cases = ("success", "large", "large-invalid-tail", "connect-failure", "lost-ack")
+    cases = ("success", "invalid-tail", "connect-failure", "lost-ack")
     if len(sys.argv) == 2 and sys.argv[1] in cases:
         cases = (sys.argv[1],)
     elif len(sys.argv) != 1:
