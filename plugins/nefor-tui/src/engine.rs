@@ -1291,13 +1291,15 @@ mod view_tests {
         engine.render_if_dirty().unwrap();
         let root = engine.reconciler.root.as_ref().unwrap();
         assert_eq!(root.children.len(), 1);
-        let mounted = root.children.as_ptr();
         for line in &lines[1..] {
+            // A fresh instance has no previous paint, even in the same child slot.
+            let painted = engine.reconciler.root.as_ref().unwrap().children[0]
+                .layout
+                .painted_rect
+                .unwrap();
             update(&mut engine, line).unwrap();
-            assert_eq!(
-                engine.reconciler.root.as_ref().unwrap().children.as_ptr(),
-                mounted
-            );
+            let child = &engine.reconciler.root.as_ref().unwrap().children[0];
+            assert_eq!(child.layout.painted_rect, Some(painted));
             engine.render_if_dirty().unwrap();
         }
         let frame = engine.snapshot();
