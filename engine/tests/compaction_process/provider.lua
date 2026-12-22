@@ -37,7 +37,6 @@ count=count+1
     for i = 1, 1600 do
       answer[i] = string.format("%04d:", i) .. string.rep("x", 256) .. "\n"
       event(id, "text_delta", {text=answer[i]})
-      if i % 8 == 0 then nefor.sleep(10) end
     end
     event(id, "completed", {result={text=table.concat(answer),finish_reason="stop"}})
     return
