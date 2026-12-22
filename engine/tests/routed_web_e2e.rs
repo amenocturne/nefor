@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -176,7 +176,29 @@ actor.spawn({{
     fs::write(directory.join("init.lua"), source).expect("write test config");
 }
 
+// macOS checks a new executable on its first start, for seconds on a busy machine.
+// Take that out of the runs' own waits.
+fn start_each_binary_once() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        for name in [
+            "nefor",
+            "nefor-engine",
+            "nefor-lua-executor",
+            "tool-gate",
+            "chatgpt-provider",
+        ] {
+            Command::new(binaries().join(name))
+                .arg("--version")
+                .stdin(Stdio::null())
+                .output()
+                .unwrap_or_else(|error| panic!("start {name}: {error}"));
+        }
+    });
+}
+
 fn run_engine(config: &Path, data: &Path, home: &Path, engine: &Path, trace: &Path) -> Output {
+    start_each_binary_once();
     let mut command = Command::new(engine);
     command
         .env_clear()
@@ -203,14 +225,15 @@ fn run_engine(config: &Path, data: &Path, home: &Path, engine: &Path, trace: &Pa
     match rx.recv_timeout(Duration::from_secs(15)) {
         Ok(output) => output.expect("wait for engine"),
         Err(_) => {
+            // `nefor` stops its engine on SIGTERM; a SIGKILL would leave the engine running.
             let _ = Command::new("/bin/kill")
                 .env_clear()
-                .args(["-KILL", "--", &format!("-{pid}")])
+                .args(["-TERM", &pid.to_string()])
                 .status();
             let output = rx
                 .recv_timeout(Duration::from_secs(2))
-                .expect("collect killed engine output")
-                .expect("wait for killed engine");
+                .expect("collect stopped engine output")
+                .expect("wait for stopped engine");
             panic!(
                 "routed web engine E2E timed out\nstdout:\n{}\nstderr:\n{}\ntrace:\n{}",
                 String::from_utf8_lossy(&output.stdout),
@@ -253,16 +276,11 @@ fn advertisement_gate_lua_dispatcher_client_and_outer_result_run_cross_process()
     let address = server.server_addr().to_ip().expect("server address");
     let endpoint = format!("http://{address}");
     let (request_tx, request_rx) = mpsc::channel();
+    let (done, stop) = mpsc::channel::<()>();
     let server_thread = thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(12);
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(
-                !remaining.is_zero(),
-                "mock endpoint did not receive /alpha/search"
-            );
+        while matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty)) {
             let Some(mut request) = server
-                .recv_timeout(remaining.min(Duration::from_millis(500)))
+                .recv_timeout(Duration::from_millis(100))
                 .expect("receive mock request")
             else {
                 continue;
@@ -328,6 +346,7 @@ fn advertisement_gate_lua_dispatcher_client_and_outer_result_run_cross_process()
         &provider,
     );
     let output = run_engine(&config, &data, &home, &engine, &trace_path);
+    drop(done);
     server_thread.join().expect("mock endpoint thread");
     assert!(
         output.status.success(),
@@ -409,15 +428,18 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
 
     let server = tiny_http::Server::http("127.0.0.1:0").expect("bind mock endpoint");
     let address = server.server_addr().to_ip().expect("server address");
+    let (done, stop) = mpsc::channel::<()>();
     let server_thread = thread::spawn(move || {
         let mut captured = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(12);
         let expected = if local_history { 4 } else { 2 };
-        while captured.len() < expected {
-            let mut request = server
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        while captured.len() < expected && matches!(stop.try_recv(), Err(mpsc::TryRecvError::Empty))
+        {
+            let Some(mut request) = server
+                .recv_timeout(Duration::from_millis(100))
                 .expect("receive fixture request")
-                .expect("expected acceptance baseline and reconstructed compaction");
+            else {
+                continue;
+            };
             let (body, content_type) = if request.url().starts_with("/models?") {
                 (r#"{"models":[]}"#, "application/json")
             } else if request.url() == "/usage" {
@@ -475,6 +497,7 @@ fn assert_native_compaction_parity(compatible: bool, local_history: bool) {
         ),
     ).expect("write isolated composition");
     let output = run_engine(config, config, &home, &engine, &config.join("trace.log"));
+    drop(done);
     assert!(
         output.status.success(),
         "compaction engine failed (compatible={compatible}):\n{}\n{}",
