@@ -1,24 +1,24 @@
+-- What a tool call says in one line or a few: a label, the argument that matters
+-- most, and the result. Each tool describes this itself (nefor.tool_display); a
+-- tool that doesn't gets its name and all its arguments.
+
 local display = require("nefor.tool_display")
 
 local M = {}
 
-local function delayed_mag_delivery(entry, args)
-  if type(entry.display) ~= "table" or entry.display.lifecycle ~= "delayed" then return nil end
-  local is_detached_dispatch = entry.name == "mag-apply"
-    and type(args) == "table" and args.run_id == nil
-  if not is_detached_dispatch or entry.output == nil then return nil end
-  if entry.completion_delivery == "sync" or entry.completion_delivery == "async" then
-    return entry.completion_delivery
-  end
-  return nil
+-- Starting a workflow answers in one of two ways: with its result ("sync"), or
+-- that it started, the result coming later ("async").
+local function delivery_of(entry)
+  local starts_workflow = entry.name == "mag-apply" and type(entry.arguments) == "table" and entry.arguments.run_id == nil
+  local delayed = entry.display and entry.display.lifecycle == "delayed"
+  return starts_workflow and delayed and entry.output ~= nil and entry.completion_delivery or nil
 end
 
 function M.projection(entry)
-  local args = entry.arguments
-  local contract = entry.display or display.generic(entry.name)
-  local projected, err = display.project(contract, args, entry.output, entry.error)
-  if not projected then error("tool display invariant: " .. tostring(err)) end
-  local delivery = delayed_mag_delivery(entry, args)
+  local projected, err = display.project(entry.display or display.generic(entry.name),
+    entry.arguments, entry.output, entry.error)
+  if not projected then error("tool display: " .. tostring(err)) end
+  local delivery = delivery_of(entry)
   if delivery then projected.label = projected.label .. " [" .. delivery .. "]" end
   return projected
 end
@@ -26,11 +26,9 @@ end
 function M.title(entry)
   local projection = M.projection(entry)
   local title = projection.label
-  if projection.primary and projection.primary ~= "" then
-    title = title .. " · " .. projection.primary
-  end
-  if entry.output == nil and not entry.error then title = title .. " …" end
-  return title
+  if (projection.primary or "") ~= "" then title = title .. " · " .. projection.primary end
+  local running = entry.output == nil and not entry.error
+  return running and title .. " …" or title
 end
 
 return M

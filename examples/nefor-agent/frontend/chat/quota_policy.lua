@@ -1,8 +1,6 @@
--- Explicit provider-quota policy for chat presentation.
---
--- Completion token usage is deliberately outside this policy: it continues to
--- feed context occupancy and operation statistics even when quota surfaces are
--- absent.
+-- Whether the chat shows what accounts have used: `usage.quota = "none"` in
+-- chat/init.lua takes /usage and the status line's part away. How full the
+-- model's context is stays either way.
 
 local M = {}
 

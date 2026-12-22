@@ -9,20 +9,12 @@ M.shallow_merge   = util.shallow_merge
 M.NIL_SENTINEL    = util.NIL
 M.bordered_box    = util.bordered_box
 
--- Drop nil holes from an array so reducer-built children lists stay
--- dense. Lua's table constructor with conditionally-nil entries leaves
--- gaps that break `ipairs`; the renderer relies on contiguous indices.
+-- `{ a, b and c or nil, d }` has a gap when the middle one is nil, and `ipairs`
+-- stops there. This closes such gaps in a list of widgets.
 function M.compact(list)
-  local out = {}
-  if list == nil then return out end
-  local maxn = 0
-  for k, _ in pairs(list) do
-    if type(k) == "number" and k > maxn then maxn = k end
-  end
-  for i = 1, maxn do
-    local v = list[i]
-    if v ~= nil then out[#out + 1] = v end
-  end
+  local last, out = 0, {}
+  for index in pairs(list) do last = math.max(last, index) end
+  for index = 1, last do out[#out + 1] = list[index] end
   return out
 end
 
@@ -38,9 +30,7 @@ M.C = {
   status_ok       = "#87D787",
   md_heading      = "#FFB86C",
   md_code_fg      = "#C0C0C0",
-  -- Code-block bg: a clearly-grey rectangle that stays readable
-  -- against `md_code_fg` on every terminal profile (~7:1 contrast).
-  -- Darker values muddy out on warm-colour profiles.
+  -- Light enough to be seen as a rectangle on warm terminal profiles too.
   md_code_inline_bg = "#3a3a3a",
   md_code_block_bg  = "#3a3a3a",
   footer          = "#707070",
@@ -52,11 +42,9 @@ local C = M.C
 M.STYLE = {
   user_chrome     = { fg = C.user, bold = true },
   user_chrome_queued = { fg = C.status_dim, bold = false },
-  -- Input-field border. Same blue as user blocks so the input reads as
-  -- a peer to user message blocks rather than a separate widget kind.
+  -- The same blue as a sent prompt: the input is the next one.
   input_border          = { fg = C.user, bold = true },
   input_border_unfocused= { fg = C.status_dim },
-  body_default    = nil,
   system          = { fg = C.system, italic = true },
   compaction_separator = { fg = C.user, bold = true },
   status          = { fg = C.system },
@@ -64,8 +52,6 @@ M.STYLE = {
   status_warn     = { fg = C.status_warn },
   status_danger   = { fg = C.status_danger, bold = true },
   status_ok       = { fg = C.status_ok },
-  status_info     = { fg = C.user },
-  status_bar_fill = { fg = C.user },
   footer          = { fg = C.footer },
   reasoning       = { fg = C.system, italic = true },
   tool_name       = { fg = C.md_heading, bold = true },
@@ -76,17 +62,13 @@ M.STYLE = {
   popup_warn      = { fg = C.status_warn, bold = true },
   popup_danger    = { fg = C.status_danger, bold = true },
   popup_info      = { fg = C.user, bold = true },
-  toast           = { fg = C.user },
   panel_separator   = { fg = C.footer },
   panel_pending     = { fg = C.status_dim },
   panel_running     = { fg = C.status_warn },
   panel_done        = { fg = C.status_ok },
   panel_error       = { fg = C.status_danger, bold = true },
-  panel_skipped     = { fg = C.status_dim, italic = true },
-  -- Stale-activity alarm (running actor with no stream events past the
-  -- staleness threshold). Same weight as panel_error — a possibly-stuck
-  -- agent must be impossible to miss — but named separately because it
-  -- marks suspicion, not a terminal state.
+  -- An agent that has been silent for long. As loud as an error, though it may
+  -- still be working.
   panel_stale       = { fg = C.status_danger, bold = true },
 }
 
@@ -95,11 +77,8 @@ M.MARKDOWN_THEME = {
   italic        = { italic = true },
   code          = { fg = C.md_code_fg, bg = C.md_code_inline_bg },
   code_block    = { fg = C.md_code_fg, bg = C.md_code_block_bg },
-  -- Heading hierarchy: filled-to-hollow circle glyphs encode depth
-  -- (Emacs org-bullets-style) and a rotating color palette gives each
-  -- level a distinct hue. Bold for top three, italic decay for h4-h6
-  -- so visual weight tracks importance even though terminals can't
-  -- shrink fonts.
+  -- A terminal has one font size, so a heading's level shows in its bullet,
+  -- its color and its weight.
   h1 = { prefix = "●", fg = "#ff66cc", bold = true, underline = true },
   h2 = { prefix = "◉", fg = "#66ddff", bold = true },
   h3 = { prefix = "◎", fg = "#88aaff", bold = true },
@@ -107,8 +86,6 @@ M.MARKDOWN_THEME = {
   h5 = { prefix = "◌", fg = "#ddcc66", italic = true },
   h6 = { prefix = "·", fg = "#dd9966", italic = true },
   link          = { fg = C.user, underline = true },
-  -- Blockquote: the `▎ ` rail glyph + dim cyan italic clearly reads
-  -- as "this is a quote" without competing visually with regular prose.
   blockquote    = { fg = "#7faaaa", italic = true },
   list_marker   = { fg = C.user },
   strikethrough = { strikethrough = true },

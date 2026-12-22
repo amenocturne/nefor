@@ -1,11 +1,7 @@
+-- Values as text: tables, times, token counts.
 local M = {}
 
--- Pretty-print a Lua table as 2-space-indented JSON-ish text. Used by
--- the tool expanded view to render structured `input` payloads.
--- Strings are quoted, numbers and booleans render verbatim, nested
--- tables nest one indent level. Arrays vs objects are distinguished
--- by whether the table has a numeric `[1]` key (the JSON-decoded
--- shape is reliable).
+-- A value the way JSON writes it, two spaces per level, keys in order.
 function M.pretty_json(value, indent)
   indent = indent or 0
   local pad   = string.rep("  ", indent)
@@ -49,6 +45,7 @@ function M.pretty_json(value, indent)
   return "{\n" .. table.concat(parts, ",\n") .. "\n" .. pad .. "}"
 end
 
+-- The two largest units: `850ms`, `42s`, `3m12s`, `2h5m`.
 function M.humanize_duration_ms(ms)
   if ms == nil then return nil end
   ms = math.max(0, math.floor(ms))
@@ -75,6 +72,7 @@ function M.humanize_duration_ms(ms)
   return table.concat(parts)
 end
 
+-- Every unit down to seconds: `42s`, `07m 12s`, `01h 00m 05s`.
 function M.format_wall_clock_duration_ms(ms)
   if ms == nil then return nil end
   local total_seconds = math.max(0, math.floor(ms / 1000))
@@ -100,11 +98,8 @@ function M.humanize_tokens(n)
   return string.format("%.1fM", n / 1000000)
 end
 
--- Pad every line of `text` with trailing spaces to the longest line's
--- width so a styled bg renders as a rectangle instead of ragging out
--- to per-line content widths. Callers render with `wrap = "none"`
--- when this matters; padding only fixes natural-line raggedness, not
--- post-wrap raggedness.
+-- Make every line as long as the longest, so that a background color fills a
+-- rectangle.
 function M.pad_block(text)
   if type(text) ~= "string" or #text == 0 then return text end
   local lines = {}
@@ -126,11 +121,8 @@ function M.pad_block(text)
   return table.concat(lines, "\n")
 end
 
--- Pretty-print an args table from a `chat.tool.popup_request` event
--- so the popup body shows a human-legible summary of the call.
--- Stringy values render verbatim; nested tables get a compact `{...}`
--- placeholder rather than a recursive dump (most tools take flat args,
--- and a long nested blob would blow up the popup anyway).
+-- A tool's arguments for the permission question, one per line. Nested tables
+-- are left out; most tools have none, and they would fill the popup.
 function M.format_args(args)
   if args == nil then return "" end
   if type(args) ~= "table" then return tostring(args) end

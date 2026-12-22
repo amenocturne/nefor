@@ -1,18 +1,14 @@
--- Model selection mechanism: one primitive for every way the surface picks a
--- provider/model pair (the `/model` picker, a qualified `/model <provider>
--- <model>`, or a bare `/model <model>` resolved against the loaded catalogs),
--- and the providers it picks from.
+-- Choosing a model, and the providers to choose from.
 --
--- A selection is a request, not a fact. The surface records the requested pair
--- and the state it would roll back to, emits `chat.model.set`, and only adopts
--- the pair when the owning provider acknowledges it. Acknowledgements are
--- correlated against that pending pair, so an ack for some other pair — a
--- provider hello, a replayed session, a slow answer to a superseded request —
--- cannot move the surface onto a model the user did not select.
+-- /model, with or without a name, and its picker all ask the same way. Asking is
+-- not choosing: the provider has to accept. Until then the state keeps what was
+-- asked for, and what to go back to if the provider refuses.
 --
--- Provider/model/reasoning-default/context-window move together in a single
--- patch: no intermediate state shows the new model against the previous
--- model's reasoning effort or context window.
+--   request ──> chat.model.set ──> provider ──> acknowledge: adopt it
+--                                          └──> reject: go back
+--
+-- A provider also names a model when it starts, and the lead loop when it opens
+-- a saved session. Neither may replace what the person chose.
 
 local session_protocol = require("nefor.session_protocol")
 local common = require("frontend.chat.common")

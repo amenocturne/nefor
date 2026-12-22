@@ -1,4 +1,11 @@
--- Keep lookup replies only in the inspector that requested them.
+-- The tool results the open inspector shows. A run's records say which result a
+-- model read, not its text, so the text is asked for when it comes into view:
+--
+--   the inspector shows a result ──> tool_result_request ──> conversation-manager
+--   the text, or why there is none <── tool_result_reply <──┘
+--
+-- The popup keeps the answers (`popup.tool_results`), so they go away with it.
+-- A change in that conversation can make an answer wrong; it is then asked again.
 local protocol = require("nefor.conversation_protocol")
 local preview_state = require("frontend.chat.preview_state")
 local popups = require("frontend.chat.popups")
@@ -22,20 +29,19 @@ local function request_result(ref, effects, timeout_ms)
   return { status = "pending", request = request }
 end
 
-local function live_change(msg, state)
-  if msg.kind ~= protocol.projection_delta.kind
-      or (msg.session_id ~= nil and state.session_id ~= nil and msg.session_id ~= state.session_id)
-      or type(msg.change) ~= "table" then return nil end
-  local kind = msg.change.kind
-  if kind == "conversation_created" or kind == "rewind_committed" or kind == "message_started"
-      or kind == "message_completed" or kind == "message_interrupted" or kind == "tool_exchange_started"
-      or kind == "tool_call_completed" or kind == "tool_result_recorded" or kind == "tool_error_recorded" then
-    return msg.change
-  end
+local CAN_CHANGE_RESULTS = {
+  conversation_created = true, rewind_committed = true, message_started = true, message_completed = true,
+  message_interrupted = true, tool_exchange_started = true, tool_call_completed = true,
+  tool_result_recorded = true, tool_error_recorded = true,
+}
+
+local function change_in(msg)
+  if msg.kind ~= protocol.projection_delta.kind then return nil end
+  return CAN_CHANGE_RESULTS[msg.change.kind] and msg.change or nil
 end
 
--- Use deltas as invalidation hints, not as an alternate source of text.
--- These include MAG conversations even when lead chat has not selected them.
+-- Whether a change of its conversation can make this answer wrong, or a missing
+-- one available.
 local function affected(change, ref, cached)
   local kind = change.kind
   local in_flight = cached.request ~= nil
@@ -66,10 +72,12 @@ local function affected(change, ref, cached)
   return false
 end
 
+-- After every message: ask for the results that came into view, forget those that
+-- left it, and ask again for those `msg` changed. Adds the questions to `effects`.
 function M.reconcile(previous, state, effects, msg)
   local popup = state.popup
   if not popup or popup.variant ~= "node_inspector" then return state end
-  local change = live_change(msg, state)
+  local change = change_in(msg)
   if not change and previous.popup == popup and previous.expanded_details == state.expanded_details
       and previous.runs == state.runs then return state end
 
@@ -104,6 +112,7 @@ function M.reconcile(previous, state, effects, msg)
   return merge(state, { popup = merge(popup, { tool_results = visible }) })
 end
 
+-- An answer or a timeout, if the inspector still waits for it.
 local function settle(msg, state, outcome)
   local popup = state.popup
   if not popup or popup.variant ~= "node_inspector" then return state, {} end
@@ -122,16 +131,9 @@ local function settle(msg, state, outcome)
 end
 
 function M.reply(msg, state)
-  local outcome
-  if type(msg.error) == "table" and type(msg.error.code) == "string" then
-    outcome = { status = "error", code = msg.error.code }
-  elseif type(msg.text) == "string" then
-    outcome = { status = "ready", text = msg.text,
-      full_tool_output_unavailable = msg.full_tool_output_unavailable == true or nil }
-  else
-    outcome = { status = "error", code = "invalid_tool_result_reply" }
-  end
-  return settle(msg, state, outcome)
+  if msg.error then return settle(msg, state, { status = "error", code = msg.error.code }) end
+  return settle(msg, state, { status = "ready", text = msg.text,
+    full_tool_output_unavailable = msg.full_tool_output_unavailable })
 end
 
 function M.timeout(msg, state)

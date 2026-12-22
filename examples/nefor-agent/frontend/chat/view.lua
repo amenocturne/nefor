@@ -1,8 +1,12 @@
--- Full chat-surface layout. Composes transcript, input, statusline,
--- run-panel sidebar, popups, and toast into a single `tui.stack`. This file
--- is the only place that knows about the overall geometry — every
--- sub-renderer hands back a single node and the layout decides where
--- it goes.
+-- The whole screen, drawn from the state after every message:
+--
+--   transcript                 │ sidebar
+--   what waits for the lead    │ (run_panel.lua)
+--   completion list and input  │
+--   status line                │
+--
+-- with a popup (popups.lua) and a notice over it. Only this file knows where
+-- things go; the others return one widget each.
 
 local tui_lib = require("libs.tui")
 local W       = tui_lib.widget
@@ -57,10 +61,6 @@ local function queued_message(state)
 end
 
 local function transcript(state, statusline)
-  -- Welcome banner shows on a fresh surface only; the chat widget's
-  -- `empty_view` slot accepts a fn returning the banner tree, which
-  -- it stacks over an empty scrollable so the scrollable keeps
-  -- resolving.
   local empty_view
   if state.in_flight == nil and not state.pending then
     empty_view = statusline.welcome_banner
@@ -87,28 +87,15 @@ local function render(state, statusline, slash)
     local progress = "[loading session…]" .. (warning and "  " .. warning or "")
     return tui.text { content = progress, style = STYLE.system, wrap = "none" }
   end
-  -- The input drops focus while a popup owns the keyboard: pickers and
-  -- questions read single keys the input would otherwise swallow.
+  -- While the input has the focus the terminal keeps what is typed to it. A
+  -- popup and the sidebar need those keys, so they take the focus away.
   local popup_owns_keys = state.popup and state.popup.variant ~= "help"
-  -- Pane focus (Tab/Shift-Tab) gates the prompt the same way popups
-  -- do: while the sidebar holds key focus the input drops `focused`,
-  -- so the Rust router bubbles every key to the reducer's sidebar
-  -- navigation instead of swallowing it into the text field.
   local switching = state.opening ~= nil
   local input_focused = not switching and not popup_owns_keys
     and state.focus ~= "sidebar"
   local input_border_style = input_focused and STYLE.input_border or STYLE.input_border_unfocused
   if state.rewind_notice ~= nil then input_border_style = STYLE.popup_user end
-  -- The prompt widget owns trigger detection + popup rendering + Tab
-  -- routing for both slash and @-path completion. Chat.lua declares
-  -- the completion sources via slash.completions() and reads the
-  -- selected match back from state.completion on submit (Enter
-  -- promotes the highlighted slash match to its command text).
-  -- When the sidebar owns keys the prompt is dimmed and inactive; its
-  -- placeholder states the way back so the greyed state self-explains
-  -- instead of reading as broken. Shows only while the draft is empty
-  -- (a preserved draft stays visible), which is exactly the confusing
-  -- case.
+  -- An empty grey input looks broken, so it says how to get back to it.
   local prompt_placeholder
   if not input_focused and state.focus == "sidebar" then
     prompt_placeholder = "— Tab to return"
@@ -130,16 +117,14 @@ local function render(state, statusline, slash)
     min_lines       = 1,
     max_lines       = 6,
     selectable      = true,
-    completions     = slash.completions(),
     completions_view = {
       cursor_style = CURSOR_ROW_STYLE,
       empty_style  = STYLE.status_dim,
     },
   })
 
-  -- One-row blank spacer reused at the top of the chat column and the
-  -- bottom (above the statusline). The sidebar gets no spacer: its
-  -- vertical separator runs full window height edge-to-edge.
+  -- An empty line above and below the chat. The sidebar has none, so its edge
+  -- runs the full height of the window.
   local function blank_row()
     return tui.constrained {
       max_height = 1,
@@ -147,13 +132,6 @@ local function render(state, statusline, slash)
     }
   end
 
-  -- Left column = chat surface. Top → bottom: 1-row top gap /
-  -- transcript / input (carries its own autocomplete) / statusline /
-  -- 1-row bottom gap. Statusline lives BELOW the input —
-  -- pushing it above the input visibly inverts the screen weight,
-  -- making the input feel like a status row rather than the primary
-  -- focus surface. The bottom gap lifts the statusline off the very
-  -- last row so it doesn't sit flush against the terminal frame.
   local left_column = tui.column {
     gap = 0,
     children = compact {
@@ -171,10 +149,6 @@ local function render(state, statusline, slash)
     },
   }
 
-  -- Outer row: left column (chat) | separator | sidebar. No outer
-  -- padding — the sidebar's vertical separator reaches the full
-  -- window height (top and bottom edges flush), and per-element
-  -- spacing is handled inside left_column and run_panel.panel.
   local main_row = tui.row {
     gap = 0,
     children = compact {
@@ -188,9 +162,6 @@ local function render(state, statusline, slash)
     children = compact {
       main_row,
       popups.view(state, function() return controller.key_help() .. "\n\n" .. slash.help() end),
-      -- Toast renders last so it sits above input, statusline, and
-      -- every popup — non-blocking notifications must never be
-      -- occluded by chrome below them.
       W.toast.view({ toasts = state.toasts }),
     },
   }

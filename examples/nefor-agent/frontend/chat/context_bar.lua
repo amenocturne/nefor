@@ -1,4 +1,10 @@
--- Example agent opinion: token regions are backgrounds, not block-glyph progress.
+-- How full the model's context is, as a bar for the status line:
+--
+--   108k · 12%    272k   │     740k      │872k
+--
+-- Each part ends at the limit written in it: blue up to the model's usual
+-- window, yellow while a larger one is available, red near its end. The used
+-- part is painted brighter, under the labels.
 local common = require("frontend.chat.common")
 local chat_format = require("frontend.chat.chat_format")
 local M = {}

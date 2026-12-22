@@ -39,20 +39,15 @@ local function fmt_elapsed_ms(ms)
 end
 M.fmt_elapsed_ms = fmt_elapsed_ms
 
--- A completed run lingers in the panel for `LINGER_MS` after its
--- `completed_at_ms` so the user can see the final state. Past that
--- window the run is dropped — visually by the view (this helper),
--- structurally by `prune` on the next reducer dispatch.
+-- A finished run stays in the panel for `LINGER_MS`, so that the person sees how
+-- it ended.
 local function is_expired(run, now_ms)
   return run.completed_at_ms ~= nil
      and (now_ms - run.completed_at_ms) > M.LINGER_MS
 end
 
--- Completed runs leave the active row model after the linger window, but the
--- newest expired run remains structurally retained as a bounded inspection
--- target. A newer completion replaces it; session reset clears the run map.
--- This keeps the main panel quiet without making the just-finished preview
--- unreachable or accumulating an unbounded debug history.
+-- The last run that left the panel. Its records are kept, so that it can still
+-- be inspected, until another run takes its place.
 function M.recent_completed(runs, now_ms)
   local newest
   for _, run in pairs(runs) do
@@ -85,8 +80,7 @@ function M.any_active(runs, now_ms)
   return false
 end
 
--- The sidebar and model-facing receipts deliberately share the same logical
--- hierarchy, state reduction, and active-time semantics.
+-- What the model is told about a workflow uses the same tree and times.
 local advance_group_activity = run_projection.advance_group_activity
 local build_nodes = run_projection.build_nodes
 local group_elapsed_ms = run_projection.group_elapsed_ms
@@ -151,20 +145,13 @@ local function stale_text(node, now_ms)
   end
 end
 
--- ── sidebar row model (fold state / cursor navigation) ────────────────
+-- === Rows ===
 --
--- The ordered list of navigable sidebar rows. Single source of truth
--- for BOTH rendering order and cursor navigation — controller.lua indexes
--- into the same list to move the cursor and resolve Enter, so the
--- highlighted row and the row acted on can never drift apart.
---
--- Per-node stored fold state, DEFAULT COLLAPSED: a node's logical children
--- render only while the run's `unfolded[path]` is set (Enter on the node row
--- toggles it — controller.lua). Children of a collapsed node are not rows, so
--- the cursor skips them by construction.
--- Runs render in creation order (started_at_ms, run_id tiebreak), not id
--- order: the turn's main run stays first and ad-hoc eval runs append below
--- instead of alphabetically reshuffling the panel on every one-off.
+-- One list of rows for both drawing and moving the cursor, so that the row under
+-- the cursor is always the one a key acts on. The rows inside a node are there
+-- only while it is unfolded (`run.unfolded`), which it isn't at first.
+
+-- The lead's run stays first, and later ones go below it.
 local function runs_in_creation_order(runs)
   local out = {}
   for run_id in pairs(runs) do out[#out + 1] = run_id end
@@ -179,9 +166,8 @@ end
 function M.row_model(state, now_ms)
   local rows = {}
   local runs = state.runs
-  -- Content coordinates inside the scrollable. Padding contributes the first
-  -- row, then the two fixed title rows. Every navigable row owns its complete
-  -- painted range; callers never reconstruct layout from cursor indices.
+  -- A row knows the screen lines it is drawn on, for scrolling to it. The first
+  -- three are the padding and the title.
   local visual_y = 3
   local first_run = true
   local function append(row, height)
@@ -276,7 +262,7 @@ function M.vertical_separator()
   }
 end
 
--- ── MAG actor-kernel lifecycle ────────────────────────────────────────
+-- === Events of a run ===
 --
 -- `state.runs[run_id].nodes[actor_id]` is the one record of an actor. The
 -- `mag.*` lifecycle events below give it its status and times, and
@@ -417,8 +403,6 @@ function M.run_failed(state, msg, now_ms)
     value = msg.error, from = msg.from, at_ms = now_ms, provenance = msg.kind,
   })
 end
-
--- ── fold state (per run and node; default collapsed) ──────────────────
 
 function M.toggle_fold(state, run_id, key)
   return update_run(state, run_id, function(run)

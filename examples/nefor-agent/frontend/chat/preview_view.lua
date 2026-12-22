@@ -1,5 +1,6 @@
--- TUI-owned rendering of the TUI's local projection of generic MAG facts.
--- No factory or producer supplies presentation instructions.
+-- How the inspector draws one actor of a workflow and one thing it did, from the
+-- records preview_state.lua keeps. A node type can have a profile that says what
+-- to leave out; anything else is shown as plain data.
 local tool_display = require("nefor.tool_display")
 local utf8_prefix = require("nefor.utf8_prefix")
 local common = require("frontend.chat.common")
@@ -8,6 +9,7 @@ local STYLE = common.STYLE
 
 local M = {}
 
+-- Any value as text, to read rather than to parse.
 local function encode(value, depth, seen)
   if type(value) == "string" then return value end
   if type(value) ~= "table" then return tostring(value == nil and "—" or value) end
@@ -29,15 +31,10 @@ local function encode(value, depth, seen)
   return "{\n" .. indent .. table.concat(parts, ",\n" .. indent)
     .. "\n" .. string.rep("  ", depth) .. "}"
 end
+
 local function value_size(value)
   if value == nil then return 0 end
-  if type(value) == "string" then return #value end
-  if type(nefor) == "table" and type(nefor.json) == "table"
-      and type(nefor.json.encode) == "function" then
-    local encoded = nefor.json.encode(value)
-    if encoded then return #encoded end
-  end
-  return #encode(value)
+  return #(type(value) == "string" and value or nefor.json.encode(value) or encode(value))
 end
 
 local function size_text(bytes)
@@ -85,18 +82,21 @@ local function semantic_name(semantic_type, semantic_type_id)
   return semantic_type_id
 end
 
-local function readable_value(value, _semantic_type)
-  if type(value) == "table" and type(value.prompt) == "string" then return value.prompt end
-  if type(value) == "table" and type(value.content) == "string" then return value.content end
-  if type(value) == "table" and type(value.text) == "string" then return value.text end
+-- Values that carry text for a person are shown as that text.
+local function readable_value(value)
+  for _, field in ipairs { "prompt", "content", "text" } do
+    if type(value) == "table" and type(value[field]) == "string" then return value[field] end
+  end
   return encode(value)
 end
 
+-- Something an actor was given or produced, with where it came from when
+-- `expanded`.
 local function fact_widget(title, fact, expanded)
   if type(fact) ~= "table" then return nil end
   local children = {
     tui.text { content = title, style = STYLE.popup_user, wrap = "none" },
-    tui.text { content = readable_value(fact.value, fact.semantic_type), style = STYLE.status, wrap = "word" },
+    tui.text { content = readable_value(fact.value), style = STYLE.status, wrap = "word" },
   }
   if expanded then
     local details = {}
@@ -143,6 +143,9 @@ local function section(title, values, render)
   return tui.column { gap = 1, children = children }
 end
 
+-- What differs from the plain drawing, by node type: `source` shows only what the
+-- node holds, `terminal` shows output as a terminal would, `force_details` shows
+-- calls in full, `hide_tool_streams` leaves their output out.
 local RENDER_PROFILES = {
   source = { source = true },
   llm = { hide_tool_streams = true },
@@ -181,6 +184,7 @@ local function arrival_renderer(state, run_id, refs)
   end
 end
 
+-- All about one actor: what it was made with, received, produced and did.
 function M.node(state, run_id, actor_id, refs)
   local node = preview_state.node(state, run_id, actor_id)
   local kind = preview_state.factory_kind(node)
