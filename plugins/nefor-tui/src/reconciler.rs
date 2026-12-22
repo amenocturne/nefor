@@ -127,7 +127,7 @@ fn update_instance(
     let new_children = take_children(&mut new_desc);
     inst.children = reconcile_children(inst.children, new_children, summary);
     if inst.last_desc != new_desc {
-        inst.layout.cached_constraints = None;
+        inst.layout.leaf_sizes = [None; 2];
         inst.last_desc = new_desc;
     }
     inst

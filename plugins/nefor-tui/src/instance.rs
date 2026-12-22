@@ -6,7 +6,7 @@
 
 use crate::animation::AnimationState;
 use crate::desc::WidgetDescription;
-use crate::layout::{Rect, Size};
+use crate::layout::{Constraints, Rect, Size};
 use crate::scrollable::ScrollableState;
 use crate::text_input::TextInputState;
 
@@ -103,11 +103,10 @@ pub struct LayoutResult {
     /// painted. Populated by `layout::paint` so the mouse hit-test can
     /// resolve a screen coord to the deepest enclosing instance.
     pub painted_rect: Option<Rect>,
-    /// Constraints from the most recent successful layout. When the next
-    /// frame supplies identical constraints and the description hasn't
-    /// changed, `size` is still valid and the layout pass can skip
-    /// re-measuring children.
-    pub cached_constraints: Option<super::layout::Constraints>,
+    /// Sizes an unchanged leaf had under its last two constraints. Two,
+    /// because a scrollable measures its content with and without the
+    /// scrollbar column on every frame.
+    pub leaf_sizes: [Option<(Constraints, Size)>; 2],
 }
 
 impl LayoutResult {

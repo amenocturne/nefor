@@ -101,19 +101,14 @@ impl Rect {
 /// metadata in `inst.layout`, so the paint pass can position children
 /// without re-measuring.
 pub fn layout(inst: &mut WidgetInstance, c: Constraints) -> Size {
-    if inst.layout.cached_constraints == Some(c) {
-        let cacheable = matches!(
-            inst.kind(),
-            InstanceKind::Text
-                | InstanceKind::Spans
-                | InstanceKind::Markdown
-                | InstanceKind::Animation
-                | InstanceKind::Spacer
-                | InstanceKind::Fill
-        );
-        if cacheable {
-            return inst.layout.size;
-        }
+    let is_text = matches!(
+        inst.kind(),
+        InstanceKind::Text | InstanceKind::Spans | InstanceKind::Markdown
+    );
+    let mut known = inst.layout.leaf_sizes.into_iter().flatten();
+    if let Some((_, size)) = known.find(|(known, _)| *known == c) {
+        inst.layout.size = size;
+        return size;
     }
     let size = match inst.kind() {
         InstanceKind::Kept => c.constrain(Size::default()),
@@ -134,7 +129,9 @@ pub fn layout(inst: &mut WidgetInstance, c: Constraints) -> Size {
         InstanceKind::TextInput => layout_text_input(inst, c),
         InstanceKind::Scrollable => layout_scrollable(inst, c),
     };
-    inst.layout.cached_constraints = Some(c);
+    if is_text {
+        inst.layout.leaf_sizes = [Some((c, size)), inst.layout.leaf_sizes[0]];
+    }
     inst.layout.size = size;
     size
 }
@@ -145,9 +142,11 @@ pub fn layout(inst: &mut WidgetInstance, c: Constraints) -> Size {
 /// mouse hit-test (and any other post-paint walk) can map a screen
 /// coord to the deepest enclosing instance.
 pub fn paint(inst: &mut WidgetInstance, rect: Rect, out: &mut FrameBuffer) {
-    if rect.width == 0 || rect.height == 0 {
-        // Clipped: clear any prior rect so the hit-test doesn't see
-        // stale geometry from a previous frame.
+    let window = out.row_offset..out.row_offset + out.lines.len();
+    let (top, bottom) = (rect.row as usize, rect.row as usize + rect.height as usize);
+    if rect.width == 0 || rect.height == 0 || bottom <= window.start || top >= window.end {
+        // Clipped or scrolled away: clear any prior rect so the hit-test
+        // doesn't see stale geometry from a previous frame.
         inst.layout.painted_rect = None;
         return;
     }

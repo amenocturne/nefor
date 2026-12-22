@@ -133,6 +133,6 @@ pub(crate) fn append_to_instances(
     }
     let (content, layout) = target.ok_or(AppendError::MissingTarget(key))?;
     content.push_str(text);
-    layout.cached_constraints = None;
+    layout.leaf_sizes = [None; 2];
     Ok(())
 }
