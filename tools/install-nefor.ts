@@ -26,15 +26,6 @@ function stagingDirectory(prefix: string) {
 }
 
 function replaceRuntime() {
-  for (const name of [
-    "openai-provider", "tool-gate", "basic-tools", "git-worktree", "reasoner-graph",
-    "nefor-tui", "mock-plugin", "generic-provider", "generic-tool", "nefor-combinators",
-    "chatgpt-provider", "mag-plugin",
-  ]) {
-    if (!existsSync(`${bin}/${name}`)) continue;
-    rmSync(`${bin}/${name}`);
-    console.log(`  removed stale ${bin}/${name} (old install layout)`);
-  }
   mkdirSync(bin, { recursive: true });
   mkdirSync(privateBin, { recursive: true });
   rmSync(runtime, { recursive: true, force: true });
