@@ -4,8 +4,12 @@ _help:
     @"{{just_executable()}}" --list check
 
 # Run pre-commit checks and fast tests.
-default: engine-boundary
-    "{{just_executable()}}" fmt::check lint::rust lint::lua test::docs test::fast check::test-lanes test::tty-isolation
+default: static
+    "{{just_executable()}}" test::docs test::fast check::test-lanes test::tty-isolation
+
+# The part of `default` that `just test default` doesn't also run.
+static: engine-boundary
+    "{{just_executable()}}" fmt::check lint::rust lint::lua
 
 # Keep Lua and config loading out of the engine.
 engine-boundary:
