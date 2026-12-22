@@ -9,7 +9,7 @@
 local nefor_commit = nil -- installed nefor commit
 local nefor_layout = "distribution" -- installed executable layout
 local nefor_repo = "https://github.com/amenocturne/nefor.git"
-local mag_commit = "297e8dcb8f9ae0e77ea080480adacbef08d5f2c7"
+local mag_commit = "a4fdd84a4ace8f062856b43771a4b25add426a6c"
 local da_version = "0.3.0"
 local checksums = {
   ["Darwin/arm64"] = { "aarch64-apple-darwin", "04fd66aba05497c954e729b8e48c5eaf87d6319292bbf75cc3b4f7967078e053" },
