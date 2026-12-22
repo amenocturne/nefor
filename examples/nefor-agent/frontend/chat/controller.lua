@@ -32,7 +32,6 @@ local workflow_controls = require("frontend.chat.workflow_controls")
 local exit_controls = require("frontend.chat.exit_controls")
 local queued_input = require("frontend.chat.queued_input")
 local model_selection = require("frontend.chat.model_selection")
-local mag_run_bindings = require("libs.mag-run-bindings")
 local raw_selector = require("frontend.chat.raw_selector")
 local error_value  = require("nefor.error")
 
@@ -41,30 +40,66 @@ local NIL_SENTINEL  = common.NIL_SENTINEL
 local format_args   = chat_format.format_args
 
 local M = {}
-local run_bindings = mag_run_bindings.new()
 local transition_sequence = 0
 
-function M.initial_state(opening)
+-- What the screen holds about one session, before anything has happened in it.
+-- Opening a session starts from these values, and so does closing one. Fields
+-- that only exist once something happened are cleared.
+local function fresh_session()
   return {
-    entries = {},
+    runs = {},
+    providers = {},
+    conversation_id = NIL_SENTINEL,
     conversation_projection = conversation_projection.new(),
+    instruction_notice_ids = {},
+    completed_resume_id = NIL_SENTINEL,
+    model_from_history = NIL_SENTINEL,
+    model_selected_by_user = NIL_SENTINEL,
+    pending_model_selection = NIL_SENTINEL,
+  }
+end
+
+-- What belongs to the turn in progress and to whatever is open over the
+-- transcript. It ends with the session; the transcript itself stays readable.
+local function idle_screen()
+  return {
+    pending = false,
+    in_flight = NIL_SENTINEL,
+    turn_started_at = NIL_SENTINEL,
+    last_turn_duration_ms = NIL_SENTINEL,
+    active_turn_id = NIL_SENTINEL,
+    active_turn_entry_start = NIL_SENTINEL,
+    stats = {},
+    current_context_tokens = NIL_SENTINEL,
+    popup = NIL_SENTINEL,
+    popup_queue = NIL_SENTINEL,
+    completion = NIL_SENTINEL,
+    raw_tool_id = NIL_SENTINEL,
+    raw_selector = raw_selector.initial(),
+    last_esc_ms = NIL_SENTINEL,
+    escape_token = NIL_SENTINEL,
+    escape_count = NIL_SENTINEL,
+    pending_rewind = NIL_SENTINEL,
+    rewind_notice = NIL_SENTINEL,
+  }
+end
+
+function M.initial_state(opening)
+  return shallow_merge(shallow_merge(fresh_session(), idle_screen()), {
+    entries = {},
     input_value = "",
     sidebar_cursor = 1,
-    runs = {},
-    stats = {},
-    pending = false,
-    providers = {},
     usage = {},
-    raw_selector = raw_selector.initial(),
     tool_displays = {},
     escape_token_seq = 0,
     exit_token_seq = 0,
     toasts = {},
     pending_session_transition = opening,
-  }
+  })
 end
 
-local function clear_session_usage(state, account_ids)
+-- Account usage outlives a session; everything else counted per session does not.
+local function kept_usage(state, account_ids)
   local kept = {}
   for usage_id, value in pairs(state.usage or {}) do
     if account_ids[usage_id] then kept[usage_id] = value end
@@ -76,8 +111,6 @@ local function next_transition_id()
   transition_sequence = transition_sequence + 1
   return "chat-transition-" .. tostring(transition_sequence)
 end
-
-
 
 local function pop_next_popup(state_tbl)
   local queue = state_tbl.popup_queue
@@ -164,13 +197,6 @@ local function close_and_flush_lead_unit(state)
   return transcript.flush_graph_results(transcript.close_lead_unit(state))
 end
 
-local function flush_before_transcript_replace(state)
-  -- The old session owns these results. Materialize them before replacing the
-  -- visible transcript so they can neither be discarded as pending state nor
-  -- appear as if they belonged to the selected session's replay.
-  return transcript.flush_graph_results(state)
-end
-
 local function begin_session_transition(state, operation, session_id)
   -- Do not replace the correlation slot before sessions accepts or rejects it.
   if not state.session_switch_supported or state.pending_session_transition ~= nil then return state, {} end
@@ -191,47 +217,19 @@ local function request_session_resume(state, session_id)
   return begin_session_transition(state, "resume", session_id)
 end
 
-local function reset_for_frontend_replacement(state)
-  state = flush_before_transcript_replace(state)
-  if state.resume_loading == nil then tui.scroll_to("transcript", 0) end
-  run_bindings = mag_run_bindings.new()
-  return shallow_merge(state, {
+-- An accepted opening replaces the screen: the transcript and the draft go too.
+local function replace_screen(state)
+  tui.scroll_to("transcript", 0)
+  return shallow_merge(shallow_merge(state, idle_screen()), {
     entries = {},
-    in_flight = NIL_SENTINEL,
-    pending_graph_results = NIL_SENTINEL,
-    conversation_id = NIL_SENTINEL,
-    conversation_projection = conversation_projection.new(),
-    instruction_notice_ids = {},
-    completed_resume_id = NIL_SENTINEL,
-    model_from_history = NIL_SENTINEL,
-    model_selected_by_user = NIL_SENTINEL,
-    pending_model_selection = NIL_SENTINEL,
     input_value = "",
-    runs = {},
-    sidebar_viewport = NIL_SENTINEL,
-    popup = NIL_SENTINEL,
-    popup_queue = NIL_SENTINEL,
-    completion = NIL_SENTINEL,
-    stats = {},
-    current_context_tokens = NIL_SENTINEL,
-    pending = false,
-    turn_started_at = NIL_SENTINEL,
-    last_turn_duration_ms = NIL_SENTINEL,
-    active_turn_id = NIL_SENTINEL,
-    active_turn_entry_start = NIL_SENTINEL,
+    history_cursor = NIL_SENTINEL,
+    pending_graph_results = NIL_SENTINEL,
     pending_submission_ids = NIL_SENTINEL,
     pending_user_echo_id = NIL_SENTINEL,
     queued_entry_id = NIL_SENTINEL,
-    raw_tool_id = NIL_SENTINEL,
-    raw_selector = raw_selector.initial(),
-    resume_loading = NIL_SENTINEL,
-    replay_mode = NIL_SENTINEL,
-    last_esc_ms = NIL_SENTINEL,
-    escape_token = NIL_SENTINEL,
-    escape_count = NIL_SENTINEL,
-    history_cursor = NIL_SENTINEL,
-    pending_rewind = NIL_SENTINEL,
-    rewind_notice = NIL_SENTINEL,
+    sidebar_viewport = NIL_SENTINEL,
+    pending_session_transition = NIL_SENTINEL,
   })
 end
 
@@ -510,39 +508,11 @@ end
 
 local function handle_session_end(msg, state, account_ids)
   if not matches_active_session(msg, state) then return state, {} end
-  state = shallow_merge(state, clear_opening())
-  run_bindings = mag_run_bindings.new()
-  state = close_and_flush_lead_unit(state)
-  return shallow_merge(state, {
+  state = close_and_flush_lead_unit(shallow_merge(state, clear_opening()))
+  return shallow_merge(shallow_merge(shallow_merge(state, idle_screen()), fresh_session()), {
     session_producer_id = NIL_SENTINEL,
-    in_flight = NIL_SENTINEL,
-    pending = false,
-    turn_started_at = NIL_SENTINEL,
-    last_turn_duration_ms = NIL_SENTINEL,
-    active_turn_id = NIL_SENTINEL,
-    active_turn_entry_start = NIL_SENTINEL,
-    stats = {},
-    current_context_tokens = NIL_SENTINEL,
-    usage = clear_session_usage(state, account_ids),
-    raw_tool_id = NIL_SENTINEL,
-    raw_selector = raw_selector.initial(),
-    popup = NIL_SENTINEL,
-    popup_queue = NIL_SENTINEL,
     toasts = {},
-    completion = NIL_SENTINEL,
-    last_esc_ms = NIL_SENTINEL,
-    escape_token = NIL_SENTINEL,
-    escape_count = NIL_SENTINEL,
-    pending_rewind = NIL_SENTINEL,
-    rewind_notice = NIL_SENTINEL,
-    runs = {},
-    conversation_id = NIL_SENTINEL,
-    conversation_projection = conversation_projection.new(),
-    instruction_notice_ids = {},
-    completed_resume_id = NIL_SENTINEL,
-    model_from_history = NIL_SENTINEL,
-    model_selected_by_user = NIL_SENTINEL,
-    pending_model_selection = NIL_SENTINEL,
+    usage = kept_usage(state, account_ids),
   }), {}
 end
 
@@ -558,13 +528,12 @@ local function handle_session_start(msg, state, account_ids)
     if pending_transition.operation == "resume" then
       if not resuming or msg.session_id ~= pending_transition.session_id then return state, {} end
     elseif pending_transition.operation ~= "new" or not fresh then return state, {} end
-    state = reset_for_frontend_replacement(shallow_merge(state, { pending_session_transition = NIL_SENTINEL }))
+    state = replace_screen(state)
   elseif state.session_producer_id ~= nil
       or (msg.request_id ~= nil and not (state.session_id == nil and resuming)) then
     return state, {}
   end
-  run_bindings = mag_run_bindings.new()
-  return shallow_merge(state, {
+  return shallow_merge(shallow_merge(state, fresh_session()), {
     session_id = msg.session_id,
     -- A resume shows a loading indicator until its resume_done arrives.
     resume_loading = msg.from_resume and {
@@ -573,15 +542,7 @@ local function handle_session_start(msg, state, account_ids)
     session_producer_id = msg.producer_id,
     resume_opening = resuming and { request_id = msg.request_id, resume_id = msg.resume_id } or NIL_SENTINEL,
     replay_mode = msg.from_resume and true or NIL_SENTINEL,
-    runs = {},
-    conversation_id = NIL_SENTINEL,
-    conversation_projection = conversation_projection.new(),
-    instruction_notice_ids = {},
-    completed_resume_id = NIL_SENTINEL,
-    model_from_history = NIL_SENTINEL,
-    model_selected_by_user = NIL_SENTINEL,
-    pending_model_selection = NIL_SENTINEL,
-    usage = clear_session_usage(state, account_ids),
+    usage = kept_usage(state, account_ids),
   }), {}
 end
 
@@ -644,43 +605,18 @@ local function handle_resume_done(msg, state)
 end
 
 
+-- The transcript shows the instruction files the lead read, each once. What its
+-- subagents read stays out of it.
 local function handle_instruction_notice(msg, state)
-  local invocation = msg.invocation
-  local notice_id = msg.notice_id
-  local valid_provenance = type(invocation) == "table"
-      and type(invocation.session_id) == "string" and invocation.session_id ~= ""
-      and type(invocation.run_id) == "string" and invocation.run_id ~= ""
-      and type(invocation.run_scope) == "string" and invocation.run_scope ~= ""
-      and type(invocation.actor_id) == "string" and invocation.actor_id ~= ""
-      and type(invocation.capability_id) == "string" and invocation.capability_id ~= ""
-      and invocation.capability_id:sub(1, #invocation.run_scope + 1)
-        == invocation.run_scope .. "/"
-  if msg._event_source ~= "engine"
-      or not valid_provenance
-      or not run_bindings.validate(invocation, state.session_id)
-      or type(notice_id) ~= "string" or notice_id == ""
-      or type(msg.path) ~= "string" or msg.path == ""
-      or type(msg.text) ~= "string" or msg.text == "" then
-    return state, {}
-  end
-  if invocation.principal == "subagent" then
-    -- Instruction notices remain visible in the lead transcript only; actor
-    -- details are projected locally from generic MAG and provider traffic.
-    return state, {}
-  end
-  if invocation.principal ~= "lead" then
-    return state, {}
-  end
+  local invocation, seen = msg.invocation, state.instruction_notice_ids
   local run = state.runs[invocation.run_id]
-  if not run or run.scope ~= invocation.run_scope then return state, {} end
-  local seen = state.instruction_notice_ids or {}
-  if seen[notice_id] then return state, {} end
-  local next_seen = {}
-  for id, value in pairs(seen) do next_seen[id] = value end
-  next_seen[notice_id] = true
-  local next_state = shallow_merge(state, { instruction_notice_ids = next_seen })
+  if invocation.principal ~= "lead" or not run or run.scope ~= invocation.run_scope
+      or seen[msg.notice_id] then return state, {} end
+  local next_state = shallow_merge(state, {
+    instruction_notice_ids = shallow_merge(seen, { [msg.notice_id] = true }),
+  })
   return transcript.push_entry(next_state,
-    Entry.agents_md(msg.path, msg.dir or msg.path, msg.text, notice_id)), {}
+    Entry.agents_md(msg.path, msg.dir or msg.path, msg.text, msg.notice_id)), {}
 end
 
 local function handle_chat_submit(msg, state)
@@ -992,11 +928,6 @@ local function on_output(change)
     end
     return next_state
   end)
-end
-
-local function handle_mag_run_started(msg, state)
-  run_bindings.bind(msg, msg._event_source)
-  return on_run(run_panel.run_started)(msg, state)
 end
 
 local function handle_mouse_selection(msg, state)
@@ -1731,7 +1662,7 @@ local default_handlers = {
   [approval_protocol.permission_requested.kind] = handle_tool_popup_request,
   [approval_protocol.permission_closed.kind] = handle_tool_permission_closed,
   [tool_protocol.mode_changed.kind]      = handle_gate_mode_changed,
-  [graph_protocol.run_started.kind] = handle_mag_run_started,
+  [graph_protocol.run_started.kind] = on_run(run_panel.run_started),
   [graph_protocol.nodes_declared.kind] = on_run(run_panel.nodes_declared),
   [graph_protocol.actor_spawned.kind] = on_run(run_panel.actor_spawned),
   [graph_protocol.actor_ready.kind] = on_run(run_panel.actor_ready),

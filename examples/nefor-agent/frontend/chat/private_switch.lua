@@ -213,7 +213,6 @@ function M.wrap(update, slash)
     if control == session.session_start.kind and next_state.session_producer_id ~= state.session_producer_id then
       failed, rejected_startup, terminal_opening = nil, nil, nil
       next_state = copy(next_state)
-      next_state.providers = {}
       if request and request.operation == "new" and not next_state.pending_session_transition then
         -- Accepting /new already cleared the old prompt. Keep edits made
         -- since then as a local draft, with the same value in the terminal
