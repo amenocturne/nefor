@@ -31,7 +31,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use mlua::{AnyUserData, Function, Lua, RegistryKey, Table, Value};
+use mlua::{Function, Lua, RegistryKey, Table, Value};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use tokio::sync::mpsc;
 
@@ -227,22 +227,15 @@ impl LuaHost {
 
     fn install_state_getter(&self, nefor: &Table) -> Result<(), MockError> {
         let lua = &self.inner.lua;
-        let handle = StateHandle {
-            state: Arc::clone(&self.inner.state),
-        };
-        let ud = lua.create_any_userdata(handle)?;
-        nefor.set("__state_cell", ud)?;
-
+        let state = Arc::clone(&self.inner.state);
         let meta = lua.create_table()?;
-        let index_fn = lua.create_function(move |lua, (tbl, key): (Table, Value)| {
+        let index_fn = lua.create_function(move |lua, (_table, key): (Table, Value)| {
             let key_str = match &key {
                 Value::String(s) => s.to_str().ok().map(|c| c.to_string()),
                 _ => None,
             };
             if key_str.as_deref() == Some("state") {
-                let ud: AnyUserData = tbl.raw_get("__state_cell")?;
-                let handle = ud.borrow::<StateHandle>()?;
-                let s = handle.read();
+                let s = read_state(&state);
                 return Ok(Value::String(lua.create_string(s.as_str())?));
             }
             Ok(Value::Nil)
@@ -560,20 +553,6 @@ fn json_value_to_lua(lua: &Lua, v: &JsonValue) -> mlua::Result<Value> {
         JsonValue::Object(map) => Ok(Value::Table(json_object_to_lua_table(lua, map)?)),
     }
 }
-
-/// Wraps an `Arc<Mutex<PluginState>>` so the Lua `__index` metamethod can
-/// fetch it through a user-data handle. Methodless by design.
-struct StateHandle {
-    state: Arc<Mutex<PluginState>>,
-}
-
-impl StateHandle {
-    fn read(&self) -> PluginState {
-        *lock(&self.state)
-    }
-}
-
-impl mlua::UserData for StateHandle {}
 
 #[cfg(test)]
 mod tests {
