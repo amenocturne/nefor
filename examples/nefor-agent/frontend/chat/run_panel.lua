@@ -325,8 +325,8 @@ function M.run_started(state, msg, now_ms)
 end
 
 -- Runs of a reopened session, known only by how their nodes ended.
-function M.restore_terminal(state, rows, now_ms)
-  for _, row in ipairs(rows) do
+function M.restore_terminal(state, msg, now_ms)
+  for _, row in ipairs(msg.runs) do
     state = add_run(state, { run_id = row.run_id, run_name = row.run_name, principal = "subagent",
       started_at_ms = now_ms, completed_at_ms = now_ms, status = row.status, terminal_logical_nodes = row.nodes })
   end

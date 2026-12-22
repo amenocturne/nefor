@@ -40,7 +40,7 @@ nefor = {
 local example = require('frontend.example_agent')
 local sessions = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
-local outcomes = require('frontend.chat.switch_contract')
+local messages = require('frontend.chat.opening_messages')
 local graph = require('nefor.graph_protocol')
 local conversation = require('nefor.conversation_protocol')
 local approval = require('nefor.approval_protocol')
@@ -58,7 +58,7 @@ local function install(expected, replacement, current_id)
       update = function(state, message, is_input)
         if is_input then
           if message.kind == 'fixture.switch' then
-            return state, { { kind = 'emit', body = { next_session = message.request } } }
+            return state, { { kind = 'switch_session', request = message.request } }
           end
           local body = message.effect
           if body then return state, { { kind = 'send_to', body = body } } end
@@ -66,7 +66,7 @@ local function install(expected, replacement, current_id)
           local body = {}
           for key, value in pairs(message) do if key ~= '_event_source' then body[key] = value end end
           outputs[#outputs + 1] = { from = message._event_source, body = body }
-          if body.kind == sessions.resume_ended.kind or body.kind == outcomes.startup_rejected then state = true end
+          if body.kind == sessions.resume_ended.kind or body.kind == messages.session_rejected then state = true end
         end
         return state, {}
       end,
@@ -217,8 +217,8 @@ input { input = conversation.fact_recorded {} }
 input { input = { kind = 'chat.unrecognized' } }
 assert(#bus == 0)
 input { next_session = { resume = 'bad', request_id = 'bad-request' } }
-assert(#outputs == 7 and outputs[7].from == 'frontend' and outputs[7].body.kind == outcomes.preflight_rejected and outputs[7].body.request_id == 'bad-request'
-  and outputs[7].body.session_id == 'bad' and outputs[7].body.operation == 'resume' and #bus == 0 and #shutdowns == 0)
+assert(#outputs == 7 and outputs[7].from == 'frontend' and outputs[7].body.kind == messages.switch_refused
+  and outputs[7].body.message == 'invalid import' and #bus == 0 and #shutdowns == 0)
 local_effect(chat.submitted { text = 'still active' })
 assert(bus[1].envelope.from == 'nefor-tui' and bus[1].target == nil)
 input { next_session = { resume = 'next', request_id = 'next-request' } }
@@ -329,7 +329,7 @@ end
 
 -- Only an original correlated recorder rejection plus private pipe input permits recovery.
 install(expected, false, false)
-local recovery = { resume = 'saved', request_id = 'retry', recover = expected }
+local recovery = { resume = 'saved', request_id = 'retry' }
 input { next_session = recovery }
 activation_failure({request_id = 'different'})
 activation_failure({producer_id = 'different'})
@@ -343,20 +343,16 @@ input { next_session = recovery }
 assert(#outputs == 0 and #preflights == 0 and #shutdowns == 0)
 activation_failure()
 activation_failure()
-assert(#outputs == 1 and outputs[1].body.kind == outcomes.startup_rejected and not on_timeout)
+assert(#outputs == 1 and outputs[1].body.kind == messages.session_rejected and not on_timeout)
 local_effect(chat.submitted { text = 'blocked after failure' })
 event(recovery, 'nefor-tui')
-input { next_session = { resume = 'saved', request_id = 'retry' } }
-input { next_session = { resume = 'saved', request_id = expected.request_id, recover = expected } }
-input { next_session = { resume = 'saved', request_id = 'retry', recover = { request_id = expected.request_id } } }
 assert(#outputs == 1 and #bus == 0 and #preflights == 0 and #shutdowns == 0)
-input { next_session = { resume = 'bad', request_id = 'bad-retry', recover = expected } }
-assert(outputs[2].body.kind == outcomes.preflight_rejected and #preflights == 1 and #shutdowns == 0)
+input { next_session = { resume = 'bad', request_id = 'bad-retry' } }
+assert(outputs[2].body.kind == messages.switch_refused and #preflights == 1 and #shutdowns == 0)
 input { next_session = recovery }
 input { next_session = recovery }
 assert(#outputs == 3 and #preflights == 2 and #shutdowns == 0 and #bus == 0)
-assert(outputs[3].next_session.permission_mode == nil and outputs[3].next_session.request_id == 'retry'
-  and outputs[3].next_session.recover == nil)
+assert(outputs[3].next_session.request_id == 'retry')
 input { accepted = true }
 input { accepted = true }
 assert(#shutdowns == 1 and shutdowns[1].code == 0 and #bus == 0, 'unopened recovery must not request flush')
@@ -364,8 +360,8 @@ assert(#shutdowns == 1 and shutdowns[1].code == 0 and #bus == 0, 'unopened recov
 install(expected, true, false)
 for _, wrong in ipairs {
   {producer_id = 'old'}, {session_id = 'wrong'}, {request_id = 'stale'}, {resume_id = 'stale'},
-  {operation = 'new'}, {before_activation = false}, {message = ''}, {_restore = {}},
-  {kind = outcomes.replacement_failed},
+  {operation = 'new'}, {before_activation = false}, {message = ''},
+  {kind = messages.replacement_failed},
 } do
   activation_failure(wrong)
 end
@@ -378,11 +374,9 @@ activation_failure()
 activation_failure()
 local_effect(chat.submitted { text = 'blocked after failure' })
 local_effect(chat.surface_ready {})
-input { next_session = { resume = 'newer', request_id = 'r' } }
 assert(#outputs == 1 and #bus == 0 and #shutdowns == 0 and #stderr == 0 and not on_timeout)
-assert(outputs[1].from == 'frontend' and outputs[1].body.kind == outcomes.startup_rejected
-  and outputs[1].body.operation == 'resume' and outputs[1].body.attempt.request_id == 'switch'
-  and outputs[1].body.attempt.session_id == 'current' and outputs[1].body.attempt.resume_id == 'resume')
+assert(outputs[1].from == 'frontend' and outputs[1].body.kind == messages.session_rejected
+  and outputs[1].body.message == 'cannot acquire saved session')
 input { next_session = recovery }
 assert(outputs[2].next_session.request_id == 'retry')
 input { accepted = true }
@@ -406,7 +400,7 @@ assert(#outputs == 0 and #shutdowns == 0 and not on_timeout,
   'non-original content was admitted as an abort')
 -- The genuine abort retires the opening.
 event(abort, 'sessions')
-assert(#outputs == 1 and outputs[1].body.kind == outcomes.replacement_failed and #shutdowns == 0)
+assert(#outputs == 1 and outputs[1].body.kind == messages.replacement_failed and #shutdowns == 0)
 event(abort, 'sessions')
 assert(#outputs == 1 and #shutdowns == 0, 'a duplicate abort must be inert')
 on_timeout()
@@ -418,9 +412,9 @@ local fresh = sessions.transition_failed { operation = 'new', producer_id = 'rec
 event(sessions.transition_failed { operation = 'new', producer_id = 'recorder', request_id = 'fresh', session_id = 'invented', message = 'no' }, 'sessions')
 assert(#outputs == 0)
 event(fresh, 'sessions')
-assert(#outputs == 1 and outputs[1].body.kind == outcomes.startup_rejected
-  and outputs[1].body.operation == 'new' and outputs[1].body.attempt.session_id == nil)
-input { next_session = { request_id = 'new-retry', recover = outputs[1].body.attempt } }
+assert(#outputs == 1 and outputs[1].body.kind == messages.session_rejected
+  and outputs[1].body.message == 'creation failed')
+input { next_session = { request_id = 'new-retry' } }
 assert(outputs[2].next_session.request_id == 'new-retry')
 input { accepted = true }
 assert(#shutdowns == 1 and shutdowns[1].code == 0 and #bus == 0)
@@ -439,7 +433,7 @@ install(expected, true, false)
 activation_failure({ resume_id = 'unexpected' })
 assert(#outputs == 0)
 activation_failure()
-assert(#outputs == 1 and outputs[1].body.attempt.resume_id == nil)
+assert(#outputs == 1)
 input { frontend_quit = true }
 assert(#shutdowns == 1 and shutdowns[1].code == 0)
 expected = original_expected

@@ -62,7 +62,7 @@ function M.new(cfg, opening, saved_sessions)
         local kind = message.kind
         if type(kind) ~= "string" then return state, {} end
         if kind == "mouse.release" and not (message.selected_text and message.selected_text ~= "")
-            and type(message.link) == "string" and not state.pending_session_transition then
+            and type(message.link) == "string" and not state.opening then
           link = message.link
         end
         message = translate(message)
@@ -70,7 +70,7 @@ function M.new(cfg, opening, saved_sessions)
       end
       queued = {}
       local next_state, effects = with_bindings(api, spec.update, state, message)
-      if not next_state.pending_session_transition and not next_state.resuming then
+      if not next_state.opening then
         local before, after = state.input_value or "", next_state.input_value or ""
         local expected = before
         if message.kind == "input.changed" then

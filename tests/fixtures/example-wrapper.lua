@@ -36,7 +36,7 @@ if path or sidebar then
       spec.update = function(state, message)
         local next_state, effects = reduce(message, state)
         -- The stock reducer clears runs on a newly accepted session opening.
-        if sidebar and next_state.session_producer_id ~= state.session_producer_id then
+        if sidebar and next_state.session_id ~= state.session_id then
           next_state.runs = sidebar_runs()
         end
         return next_state, effects

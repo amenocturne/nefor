@@ -33,6 +33,7 @@ local queued_input = require("frontend.chat.queued_input")
 local retry_notice = require("frontend.retry_notice")
 local model_selection = require("frontend.chat.model_selection")
 local raw_selector = require("frontend.chat.raw_selector")
+local opening_messages = require("frontend.chat.opening_messages")
 
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL  = common.NIL_SENTINEL
@@ -41,13 +42,14 @@ local format_args   = chat_format.format_args
 local M = {}
 local transition_sequence = 0
 
--- What the screen holds about one session, before anything has happened in it.
--- Opening a session starts from these values, and so does closing one. Fields
--- that only exist once something happened are cleared.
+-- What the screen holds about its session, before anything has happened in it.
+-- A session that ended leaves these values too. Fields that only exist once
+-- something happened are cleared.
 local function fresh_session()
   return {
     runs = {},
     providers = {},
+    usage = {},
     conversation_id = NIL_SENTINEL,
     conversation_projection = conversation_projection.new(),
     instruction_notice_ids = {},
@@ -84,26 +86,18 @@ local function idle_screen()
 end
 
 function M.initial_state(opening)
-  return shallow_merge(shallow_merge(fresh_session(), idle_screen()), {
+  return shallow_merge(shallow_merge(shallow_merge({}, fresh_session()), idle_screen()), {
     entries = {},
     input_value = "",
     sidebar_cursor = 1,
-    usage = {},
     tool_displays = {},
     escape_token_seq = 0,
     exit_token_seq = 0,
     toasts = {},
-    pending_session_transition = opening,
+    -- Set until the session is usable: { operation = "new" or "resume",
+    -- session_id, request_id, startup }. /new and /resume set it again.
+    opening = opening,
   })
-end
-
--- Account usage outlives a session; everything else counted per session does not.
-local function kept_usage(state, account_ids)
-  local kept = {}
-  for usage_id, value in pairs(state.usage or {}) do
-    if account_ids[usage_id] then kept[usage_id] = value end
-  end
-  return kept
 end
 
 local function next_transition_id()
@@ -215,39 +209,16 @@ local function close_and_flush_lead_unit(state)
   return transcript.flush_graph_results(transcript.close_lead_unit(state))
 end
 
-local function begin_session_transition(state, operation, session_id)
-  -- Do not replace the correlation slot before sessions accepts or rejects it.
-  if not state.session_switch_supported or state.pending_session_transition ~= nil then return state, {} end
+-- Leave for another engine: a new session, or the saved one with this id. The
+-- terminal shows the next engine's screen as soon as that one draws.
+local function open_session(state, operation, session_id)
   local request_id = next_transition_id()
   return shallow_merge(state, {
     input_value = "",
     completion = NIL_SENTINEL,
     popup = NIL_SENTINEL,
-    pending_session_transition = {
-      request_id = request_id,
-      operation = operation,
-      session_id = session_id,
-    },
-  }), { { kind = "session_switch", session_id = session_id, request_id = request_id } }
-end
-
-local function request_session_resume(state, session_id)
-  return begin_session_transition(state, "resume", session_id)
-end
-
--- An accepted opening replaces the screen: the transcript and the draft go too.
-local function replace_screen(state)
-  return shallow_merge(shallow_merge(state, idle_screen()), {
-    entries = {},
-    input_value = "",
-    history_cursor = NIL_SENTINEL,
-    pending_graph_results = NIL_SENTINEL,
-    pending_submission_ids = NIL_SENTINEL,
-    pending_user_echo_id = NIL_SENTINEL,
-    queued_entry_id = NIL_SENTINEL,
-    sidebar_viewport = NIL_SENTINEL,
-    pending_session_transition = NIL_SENTINEL,
-  })
+    opening = { operation = operation, session_id = session_id, request_id = request_id },
+  }), { { kind = "switch_session", request = { resume = session_id, request_id = request_id } } }
 end
 
 local function handle_input_changed(msg, state)
@@ -497,99 +468,47 @@ local function handle_escape(_msg, state)
 end
 
 
-local function lifecycle_id(value)
-  return type(value) == "string" and value ~= ""
-end
-
-local function matches_active_session(msg, state)
-  return state.session_producer_id ~= nil and msg.session_id == state.session_id
-    and msg.producer_id == state.session_producer_id
-end
-
-local function handle_session_end(msg, state, account_ids)
-  if not matches_active_session(msg, state) then return state, {} end
-  state = close_and_flush_lead_unit(shallow_merge(state, { resuming = NIL_SENTINEL }))
-  return shallow_merge(shallow_merge(shallow_merge(state, idle_screen()), fresh_session()), {
-    session_producer_id = NIL_SENTINEL,
-    toasts = {},
-    usage = kept_usage(state, account_ids),
-  }), {}
-end
-
-local function handle_session_start(msg, state, account_ids)
-  if not lifecycle_id(msg.session_id) or not lifecycle_id(msg.producer_id)
-      or (msg.request_id ~= nil and not lifecycle_id(msg.request_id)) then return state, {} end
-  local resuming = msg.from_resume == true and lifecycle_id(msg.resume_id)
-  local fresh = (msg.from_resume == nil or msg.from_resume == false) and msg.resume_id == nil
-  if not resuming and not fresh then return state, {} end
-  local pending_transition = state.pending_session_transition
-  if pending_transition ~= nil then
-    if msg.request_id ~= pending_transition.request_id then return state, {} end
-    if pending_transition.operation == "resume" then
-      if not resuming or msg.session_id ~= pending_transition.session_id then return state, {} end
-    elseif pending_transition.operation ~= "new" or not fresh then return state, {} end
-    state = replace_screen(state)
-  elseif state.session_producer_id ~= nil
-      or (msg.request_id ~= nil and not (state.session_id == nil and resuming)) then
-    return state, {}
+local function handle_session_start(msg, state)
+  if state.opening then
+    state = shallow_merge(state, { completion = NIL_SENTINEL })
+    -- A saved session is usable once its rows are read, at resume_done.
+    if not msg.from_resume then state = shallow_merge(state, { opening = NIL_SENTINEL }) end
   end
-  return shallow_merge(shallow_merge(state, fresh_session()), {
-    session_id = msg.session_id,
-    session_producer_id = msg.producer_id,
-    -- Set while a saved session is being read back, until its resume_done.
-    resuming = resuming and { request_id = msg.request_id, resume_id = msg.resume_id } or NIL_SENTINEL,
-    usage = kept_usage(state, account_ids),
-  }), {}
-end
-
--- The adapter admits only authoritative lifecycle rows, including real chunk
--- delimiters. These checks correlate them to the UI's accepted transition.
-local function matches_opening(msg, state)
-  local opening = state.resuming
-  return opening ~= nil and matches_active_session(msg, state)
-    and msg.request_id == opening.request_id and msg.resume_id == opening.resume_id
-end
-
-local function handle_transition_failed(msg, state)
-  if not lifecycle_id(msg.producer_id) or not lifecycle_id(msg.message) then return state, {} end
-  local pending = state.pending_session_transition
-  local pending_matches = pending ~= nil and msg.request_id == pending.request_id
-    and msg.operation == pending.operation and msg.resume_id == nil
-    and (msg.before_activation == nil or msg.before_activation == true)
-    and (state.session_producer_id == nil or msg.producer_id == state.session_producer_id)
-    and ((msg.operation == "new" and msg.session_id == nil)
-      or (msg.operation == "resume" and msg.session_id == pending.session_id))
-  local opening_matches = msg.operation == "resume" and msg.before_activation == nil
-    and matches_opening(msg, state)
-  if not pending_matches and not opening_matches then return state, {} end
-  local patch = {}
-  if pending_matches then patch.pending_session_transition = NIL_SENTINEL end
-  if opening_matches then
-    patch = { resuming = NIL_SENTINEL, pending = false, turn_started_at = NIL_SENTINEL }
-  end
-  local next_state = shallow_merge(state, patch)
-  return transcript.push_entry(next_state, Entry.error("Session switch failed", msg.message, true)), {}
+  return shallow_merge(state, { session_id = msg.session_id }), {}
 end
 
 local function handle_resume_done(msg, state)
-  if not matches_opening(msg, state) then return state, {} end
-  -- The loop publishes restored generation after the recorder finishes replay.
-  return shallow_merge(state, { resuming = NIL_SENTINEL, completed_resume_id = msg.resume_id }), {}
+  return shallow_merge(state, { opening = NIL_SENTINEL, completed_resume_id = msg.resume_id }), {}
 end
 
+local function handle_session_end(_msg, state)
+  state = close_and_flush_lead_unit(state)
+  return shallow_merge(shallow_merge(shallow_merge(state, idle_screen()), fresh_session()), {
+    session_id = NIL_SENTINEL,
+    input_value = "",
+    toasts = {},
+  }), {}
+end
+
+-- The session could not be opened, or could not be left for another one.
+function M.opening_failed(state, reason)
+  return transcript.push_entry(shallow_merge(state, { opening = NIL_SENTINEL }),
+    Entry.error("Session switch failed", reason, true))
+end
+
+function M.add_instruction_notice(state, notice)
+  local seen = state.instruction_notice_ids
+  if seen[notice.notice_id] then return state end
+  return transcript.push_entry(
+    shallow_merge(state, { instruction_notice_ids = shallow_merge(seen, { [notice.notice_id] = true }) }),
+    Entry.agents_md(notice.path, notice.dir or notice.path, notice.text, notice.notice_id))
+end
 
 -- The transcript shows the instruction files the lead read, each once. What its
 -- subagents read stays out of it.
 local function handle_instruction_notice(msg, state)
-  local invocation, seen = msg.invocation, state.instruction_notice_ids
-  local run = state.runs[invocation.run_id]
-  if invocation.principal ~= "lead" or not run or run.scope ~= invocation.run_scope
-      or seen[msg.notice_id] then return state, {} end
-  local next_state = shallow_merge(state, {
-    instruction_notice_ids = shallow_merge(seen, { [msg.notice_id] = true }),
-  })
-  return transcript.push_entry(next_state,
-    Entry.agents_md(msg.path, msg.dir or msg.path, msg.text, msg.notice_id)), {}
+  if msg.invocation.principal ~= "lead" then return state, {} end
+  return M.add_instruction_notice(state, msg), {}
 end
 
 local function handle_chat_submit(msg, state)
@@ -621,10 +540,7 @@ local function handle_error_append(msg, state)
 end
 
 local function handle_request_completed(msg, state)
-  if state.resuming or msg.session_id ~= state.session_id or msg.status ~= "error"
-      or type(msg.error) ~= "table" or msg.error.code ~= "lead_run_ended" then
-    return state, {}
-  end
+  if msg.status ~= "error" or msg.error.code ~= "lead_run_ended" then return state, {} end
   local next_state, matched = queued_input.reject(state, msg.request_id)
   if not matched then return state, {} end
   return transcript.push_entry(next_state,
@@ -686,7 +602,6 @@ local function handle_popup(msg, state)
 end
 
 local function handle_toast(msg, state)
-  if state.resuming then return state, {} end
   return add_toast(state, {
     id = msg.id, text = msg.text or "", level = msg.level or "info", ttl_ms = msg.ttl_ms or 2000,
     turn_id = msg.turn_id,
@@ -1071,7 +986,8 @@ function on_conversation.tool_completed(state, action)
   return refresh_prompt_completion(transcript.flush_graph_results_if_stable(state))
 end
 
-function on_conversation.retry_started(state, action)
+function on_conversation.retry_started(state, action, restoring)
+  if restoring then return state end
   local retry = action.retry
   local provenance = retry.provenance or {}
   return (handle_toast({
@@ -1206,10 +1122,6 @@ local function present_conversation(state, projection_state, actions, restoring)
   return state
 end
 
-function M.present_cold_terminal_runs(state, rows)
-  return run_panel.restore_terminal(state, rows, tui.now_ms())
-end
-
 function M.present_cold_conversation(state, projection_state)
   return present_conversation(state, projection_state, conversation_projection.present_cold(projection_state))
 end
@@ -1244,8 +1156,6 @@ function M.present_cold_transcript(state, staged)
 end
 
 local function handle_conversation_event(msg, state)
-  if msg.session_id ~= nil and state.session_id ~= nil
-      and msg.session_id ~= state.session_id then return state, {} end
   if msg.kind == conversation_protocol.fact_recorded.kind then
     state = preview_state.record_call(state, msg.event)
   end
@@ -1482,8 +1392,9 @@ local message_handlers = {
   ["input.changed"]               = handle_input_changed,
   [chat_protocol.exit_timeout.kind] = handle_exit_timeout,
   [chat_protocol.escape_timeout.kind] = handle_escape_timeout,
-  [session_protocol.transition_failed.kind] = handle_transition_failed,
+  [session_protocol.session_start.kind] = handle_session_start,
   [session_protocol.resume_ended.kind] = handle_resume_done,
+  [session_protocol.session_end.kind] = handle_session_end,
   [chat_protocol.error_appended.kind] = handle_error_append,
   [agentic_loop_protocol.request_completed.kind] = handle_request_completed,
   [chat_protocol.instruction_notice.kind]     = handle_instruction_notice,
@@ -1509,6 +1420,7 @@ local message_handlers = {
   [approval_protocol.permission_requested.kind] = handle_tool_popup_request,
   [approval_protocol.permission_closed.kind] = handle_tool_permission_closed,
   [tool_protocol.mode_changed.kind]      = handle_gate_mode_changed,
+  [opening_messages.saved_runs] = on_run(run_panel.restore_terminal),
   [graph_protocol.run_started.kind] = on_run(run_panel.run_started),
   [graph_protocol.nodes_declared.kind] = on_run(run_panel.nodes_declared),
   [graph_protocol.actor_spawned.kind] = on_run(run_panel.actor_spawned),
@@ -1637,7 +1549,7 @@ local popup_keys = {
 
   session_picker = function(_kind, state, msg)
     return pick_key(msg, state, state.popup.sessions, function(saved)
-      return request_session_resume(state, saved.id)
+      return open_session(state, "resume", saved.id)
     end)
   end,
 }
@@ -1718,8 +1630,6 @@ end
 -- `submit` handles what the person sends from the prompt (`input.submit`).
 function M.build(options)
   options = options or {}
-  local account_ids = {}
-  for _, usage_id in ipairs((options.usage_policy or {}).account_ids or {}) do account_ids[usage_id] = true end
   local handlers = handlers_for(keys)
   local function add(kind, handler)
     assert(handlers[kind] == nil, "a key binding and a handler both take " .. kind)
@@ -1727,8 +1637,6 @@ function M.build(options)
   end
   for kind, handler in pairs(message_handlers) do add(kind, handler) end
   add("input.submit", options.submit)
-  add(session_protocol.session_start.kind, function(msg, state) return handle_session_start(msg, state, account_ids) end)
-  add(session_protocol.session_end.kind, function(msg, state) return handle_session_end(msg, state, account_ids) end)
   return function(msg, state)
     return reduce(msg, state, handlers)
   end
@@ -1739,10 +1647,7 @@ function M.stop_turn(state)
   return apply_control_decisions(workflow_controls.hard_stop_lead(state, state.active_turn_id))
 end
 
-M.lifecycle_context = {
-  exit = exit_effects,
-  begin_session_transition = begin_session_transition,
-  request_session_resume = request_session_resume,
-}
+M.exit = exit_effects
+M.open_session = open_session
 
 return M

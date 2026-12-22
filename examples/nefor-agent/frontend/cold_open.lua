@@ -12,7 +12,7 @@ local replay = require("libs.sessions.replay")
 local images = require("libs.conversation-manager.image-occurrences")
 local image = require("nefor.image_media")
 local recorded_notices = require("frontend.recorded_notices")
-local restore = require("frontend.chat.restore_contract")
+local messages = require("frontend.chat.opening_messages")
 
 local M = {}
 
@@ -40,10 +40,10 @@ end
 
 -- The workflow emitted this receipt for the screen, not as a raw MAG terminal.
 -- Copy only what the result block renders.
-local function saved_graph_result(row, message, correlation)
+local function saved_graph_result(row, message)
   local b = message.body
   if row.target ~= screen or message.decoded.from ~= "engine"
-      or message.kind ~= chat.graph_result_appended.kind or b._restore ~= nil
+      or message.kind ~= chat.graph_result_appended.kind
       or type(b.run_id) ~= "string" or b.run_id == "" or type(b.status) ~= "string" then return end
   local nodes = {}
   for _, node in ipairs(type(b.nodes) == "table" and b.nodes or {}) do
@@ -52,7 +52,7 @@ local function saved_graph_result(row, message, correlation)
     end
   end
   local body = chat.graph_result_appended {
-    _restore = correlation, run_id = b.run_id, status = b.status, nodes = nodes,
+    run_id = b.run_id, status = b.status, nodes = nodes,
     duration_ms = type(b.duration_ms) == "number" and b.duration_ms or nil,
   }
   for _, key in ipairs { "run_name", "invocation_label", "invocation_kind", "error" } do
@@ -69,7 +69,6 @@ function M.prepare(rows, opening, done, json_null)
   end
   if done.body.replayed ~= #rows then return nil, "resume_done does not cover the imported prefix" end
 
-  local correlation = restore.identity(opening.body)
   local frames, graph_timeline = { frame(opening) }, false
   local observe_notice = recorded_notices.reader(opening.body.session_id, json_null)
   for _, row in ipairs(rows) do
@@ -79,25 +78,23 @@ function M.prepare(rows, opening, done, json_null)
       if message and message.decoded.type == "event" then
         local body
         if row.target == screen then
-          body = saved_graph_result(row, message, correlation)
+          body = saved_graph_result(row, message)
           if body then graph_timeline = true end
         elseif message.decoded.from == "conversation-manager" and message.kind == conversation.fact_recorded.kind
             and not message.body.duplicate then
           body = conversation.fact_recorded {
-            _restore = correlation, session_id = message.body.session_id, event = display_fact(message.body.event),
+            session_id = message.body.session_id, event = display_fact(message.body.event),
           }
         else
           body = observe_notice(row, message.decoded)
-          if body then body.kind, body._restore = restore.notice, correlation end
+          if body then body.kind = messages.saved_notice end
         end
         if body then frames[#frames + 1] = frame(message.decoded, body) end
       end
     end
   end
   if graph_timeline then
-    table.insert(frames, 2, frame({ from = "frontend" }, {
-      kind = restore.graph_timeline, _restore = correlation,
-    }))
+    table.insert(frames, 2, frame({ from = "frontend" }, { kind = messages.saved_in_order }))
   end
   frames[#frames + 1] = frame(done)
   return frames

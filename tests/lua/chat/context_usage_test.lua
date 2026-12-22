@@ -124,31 +124,9 @@ local wrong_model = delta(applicable, { kind = "message_completed", message = {
 } })
 eq(wrong_model.current_context_tokens, 0, "completion for another model is ignored")
 
-local first_account = { kind = "subscription" }
-local second_account = { kind = "subscription" }
-local session_total = { kind = "total" }
 local session = require("nefor.session_protocol")
-local function usage_state(msg)
-  local ending = msg.kind == session.session_end.kind
-  return { session_id = ending and "old" or nil, session_producer_id = ending and "old-recorder" or nil, runs = {}, usage = {
-    first = first_account, second = second_account, session = session_total,
-  } }
-end
-
-local first = controller.build { usage_policy = { account_ids = { "first" } } }
-local second = controller.build { usage_policy = { account_ids = { "second" } } }
-for _, msg in ipairs({ session.session_end { session_id = "old", producer_id = "old-recorder" },
-                       session.session_start { session_id = "new", producer_id = "new-recorder" } }) do
-  local first_usage = first(msg, usage_state(msg)).usage
-  local second_usage = second(msg, usage_state(msg)).usage
-  eq(first_usage.first, first_account, "first controller keeps its own account usage")
-  eq(second_usage.second, second_account, "second controller keeps its own account usage")
-  eq(first_usage.second, nil, "first controller clears the other account's usage")
-  eq(second_usage.first, nil, "second controller clears the other account's usage")
-  eq(first_usage.session, nil, "first controller clears session usage")
-  eq(second_usage.session, nil, "second controller clears session usage")
-  eq(next(reduce(msg, usage_state(msg)).usage), nil,
-    "an unconfigured controller does not inherit a built controller's policy")
-end
+local ended = reduce(session.session_end { session_id = "old" },
+  { session_id = "old", runs = {}, entries = {}, usage = { ["plan/limits"] = { kind = "free" } } })
+eq(next(ended.usage), nil, "account usage ends with its session")
 
 print("context_usage_test: all assertions passed")

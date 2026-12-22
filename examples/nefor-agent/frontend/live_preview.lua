@@ -28,7 +28,7 @@ function M.new(providers, gate)
   local runs, owners, bindings, session_id
 
   return function(entry, msg, active_session)
-    if not replay.original_broadcast_step(entry) or msg.decoded.type ~= "event" or msg.body._restore then return end
+    if not replay.original_broadcast_step(entry) or msg.decoded.type ~= "event" then return end
     if session_id ~= active_session then
       runs, owners, bindings, session_id = {}, {}, run_bindings.new(), active_session
     end

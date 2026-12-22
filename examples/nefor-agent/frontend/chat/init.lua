@@ -26,8 +26,6 @@ local presentation = {
   usage = {
     command_ids = { usage_ids.chatgpt, usage_ids.openrouter },
     statusline_ids = { usage_ids.chatgpt, usage_ids.openrouter },
-    -- Keep account values across engine replacement, not session totals.
-    account_ids = { usage_ids.chatgpt },
   },
 }
 
@@ -39,7 +37,6 @@ function M.new(cfg, opening, saved_sessions)
   local slash = require("frontend.chat.slash").bind(usage, presentation.path_completion)
   local controller = require("frontend.chat.controller")
   local reduce = controller.build {
-    usage_policy = usage,
     submit = require("frontend.chat.commands").build(slash, usage, saved_sessions),
   }
   reduce = require("frontend.chat.private_switch").wrap(reduce, slash)
@@ -56,7 +53,6 @@ function M.new(cfg, opening, saved_sessions)
   state.reasoning_effort = cfg.default_reasoning_effort
   state.mode = "default"
   state.gate_mode = "safe"
-  state.session_switch_supported = true
   -- Recall submissions from previous processes on arrow-up.
   state.prompt_history = history.load()
   state.command_completions = slash.completions()

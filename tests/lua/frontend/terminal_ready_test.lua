@@ -30,10 +30,9 @@ nefor = {
 }
 local frontend = require('frontend.example_agent')
 local history = require('libs.lead-workflow.terminal-history')
-local replay = require('libs.sessions.replay')
 local session = require('nefor.session_protocol')
 local graph = require('nefor.graph_protocol')
-local restore = require('frontend.chat.restore_contract')
+local messages = require('frontend.chat.opening_messages')
 local terminal_mag = require('nefor.terminal_mag')
 local expected = { session_id = 'session', producer_id = 'new', request_id = 'request', resume_id = 'resume' }
 local function frame(body, from, flags)
@@ -69,7 +68,8 @@ local function setup(empty)
       local cancel = owner.when_ready(identity, function(adopted, rows)
         notices = notices + 1
         for key in pairs(expected) do
-          local wrong = restore.identity(adopted)
+          local wrong = {}
+          for field, value in pairs(adopted) do wrong[field] = value end
           wrong[key] = 'wrong'
           local count = #outputs
           receive(wrong, rows)
@@ -129,8 +129,8 @@ for _, owner_first in ipairs { false, true } do
   assert(requests == 1 and notices == 1 and #outputs == 3, 'missing or duplicated terminal receipt')
   assert(outputs[1].body.kind == session.session_start.kind and outputs[2].body.kind == session.resume_ended.kind)
   local receipt = outputs[3].body
-  assert(outputs[3].from == 'frontend' and receipt.kind == restore.terminal_mag and terminal_mag.valid_rows(receipt.runs))
-  assert(replay.same_opening(expected, receipt) and receipt.runs[1].run_id == 'mag-run-terminal')
+  assert(outputs[3].from == 'frontend' and receipt.kind == messages.saved_runs and terminal_mag.valid_rows(receipt.runs))
+  assert(#receipt.runs == 1 and receipt.runs[1].run_id == 'mag-run-terminal')
 end
 
 local adopt, done, counts = setup(true)

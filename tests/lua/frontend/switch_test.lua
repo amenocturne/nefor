@@ -3,11 +3,11 @@ package.path = root .. '/examples/nefor-agent/?.lua;' .. package.path
 package.loaded['nefor.session_protocol'] = {
   flush_requested = function(body) body.kind = 'flush'; return body end,
 }
-local on_flushed, ack, requested, rejected
+local on_flushed, ack, requested, refused
 local effects = {}
 local start = require('frontend.switch').install {
   check_resume = function(id) if id == 'missing' then return 'session not found' end end,
-  reject = function(request, reason) rejected = request.resume .. ': ' .. reason end,
+  refuse = function(reason) refused = reason end,
   on_flushed = function(f) on_flushed = f end,
   shutdown = function() effects[#effects + 1] = 'shutdown' end,
   new_id = function() return 'opening-flush' end,
@@ -15,7 +15,7 @@ local start = require('frontend.switch').install {
   publish = function(body) effects[#effects + 1] = body end,
 }
 start({resume = 'missing'})
-assert(rejected == 'missing: session not found' and requested == nil and #effects == 0)
+assert(refused == 'session not found' and requested == nil and #effects == 0)
 start({resume = 'selected'})
 assert(requested.resume == 'selected')
 assert(#effects == 0)

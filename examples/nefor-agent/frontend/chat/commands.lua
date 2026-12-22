@@ -18,8 +18,6 @@ local raw_selector = require("frontend.chat.raw_selector")
 local queued_input = require("frontend.chat.queued_input")
 local model_selection = require("frontend.chat.model_selection")
 local controller = require("frontend.chat.controller")
-local begin_session_transition = controller.lifecycle_context.begin_session_transition
-local request_session_resume = controller.lifecycle_context.request_session_resume
 
 local function submit(slash, usage_config, saved_sessions, msg, state)
   local text = msg.value or ""
@@ -43,18 +41,9 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
     return controller.stop_turn(next_state)
   end
   if cmd == "quit" or cmd == "exit" then
-    return controller.lifecycle_context.exit(state)
+    return controller.exit(state)
   end
-  if cmd == "new" or cmd == "clear" or cmd == "resume" then
-    if not state.session_switch_supported then
-      return shallow_merge(state, {
-        input_value = "", completion = NIL_SENTINEL,
-        popup = { variant = "warning", title = "Session switching unavailable",
-          body = "Session switching needs the nefor launcher." },
-      }), {}
-    end
-    if cmd ~= "resume" then return begin_session_transition(state, "new") end
-  end
+  if cmd == "new" or cmd == "clear" then return controller.open_session(state, "new") end
   if cmd == "help" then
     return shallow_merge(state, {
       input_value = "", completion = NIL_SENTINEL,
@@ -222,7 +211,7 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
   if cmd == "resume" then
     if args and #args > 0 then
       local id = args:match("^([%w%-]+)") or args
-      return request_session_resume(state, id)
+      return controller.open_session(state, "resume", id)
     end
     return shallow_merge(state, {
       input_value = "", completion = NIL_SENTINEL, popup = saved_sessions.picker(),
@@ -235,10 +224,6 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
         body = "Unknown command /" .. cmd .. ". See /help for available commands." },
     }), {}
   end
-  -- Until acceptance, plain text has no established destination. Keep the draft.
-  if state.pending_session_transition ~= nil then return state, {} end
-  -- Plain text submit. The widget is disabled while rebuilding, but an
-  -- already-delivered submit still belongs to the lead's intake FIFO.
   local wire_text = at_path.expand(text)
   local hist = { text }
   for i, v in ipairs(state.prompt_history or {}) do
@@ -252,14 +237,6 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
     { kind = "send_to", target = "engine",
       body = chat_protocol.submitted { text = wire_text, submission_id = submission_id } },
   }
-  if state.resuming then
-    -- Wait for the canonical echo rather than showing a turn that may never start.
-    return shallow_merge(state, {
-      input_value = "", completion = NIL_SENTINEL,
-      prompt_history = hist, history_cursor = NIL_SENTINEL,
-    }), effects
-  end
-
   -- When a turn is already in flight, coalesce into a single queued
   -- entry instead of pushing a new user bubble per message.
   if state.pending or state.in_flight ~= nil then

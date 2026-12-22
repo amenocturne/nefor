@@ -9,10 +9,10 @@ history.load = function() return {} end
 history.persist = function() persisted = persisted + 1 end
 local session = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
-local outcomes = require('frontend.chat.switch_contract')
+local messages = require('frontend.chat.opening_messages')
 
-local function fixture()
-  local spec = init.new { local_options = {} }
+local function fixture(opening)
+  local spec = init.new({ local_options = {} }, opening)
   local state = spec.initial_state
   persisted = 0
   local function step(message)
@@ -38,7 +38,7 @@ local function fixture()
 end
 
 local function start(deliver, fields)
-  return deliver(session.session_start(fields or { session_id = 'first', producer_id = 'p1' }))
+  return deliver(session.session_start(fields or { session_id = 'first' }))
 end
 
 if not arg[2] or arg[2] == 'early-text' then
@@ -53,7 +53,7 @@ end
 if not arg[2] or arg[2] == 'early-new' then
   local _, submit, deliver, fresh = fixture()
   local effects, state = submit('/new')
-  assert(#effects == 0 and state.pending_session_transition == nil, 'early /new poisoned first-open correlation')
+  assert(#effects == 0 and state.opening == nil, 'early /new must not leave a session that has not opened')
   assert(state.input_value == '/new')
   start(deliver)
   fresh('first admitted')
@@ -63,59 +63,33 @@ if not arg[2] or arg[2] == 'handoff' then
   local step, submit, deliver, fresh = fixture()
   start(deliver)
   local effects = submit('/new')
-  local handoff = assert(effects[1].body.next_session)
-  assert(#effects == 1 and handoff.resume == nil)
-  local function blocked_model()
-    local sent, state = submit('/model')
-    assert(#sent == 0 and state.popup == nil and state.input_value == '/model', 'pending handoff reduced /model')
-  end
-  blocked_model()
+  local request = assert(effects[1].request)
+  assert(#effects == 1 and effects[1].kind == 'switch_session' and request.resume == nil and request.request_id)
+  local sent, state = submit('/model')
+  assert(#sent == 0 and state.popup == nil and state.input_value == '/model', 'pending handoff reduced /model')
   assert(#step { kind = 'key.ctrl_d' } == 0, 'quit must not race accepted handoff')
-  start(deliver, { session_id = 'next', producer_id = 'p2', request_id = 'stale' })
-  blocked_model()
-  start(deliver, { session_id = 'next', producer_id = 'p2', request_id = handoff.request_id })
+
+  step, submit, deliver, fresh = fixture { operation = 'new', request_id = request.request_id }
+  sent = submit('kept draft')
+  assert(#sent == 0 and persisted == 0 and #step { kind = 'key.ctrl_d' } == 0)
+  sent, state = start(deliver, { session_id = 'next' })
+  assert(#sent == 0 and state.input_value == 'kept draft', 'typing before a new session opens is kept')
   fresh('replacement input')
 end
 
 if not arg[2] or arg[2] == 'resume' then
-  local step, submit, deliver, fresh = fixture()
+  local _, submit, deliver, fresh = fixture()
   start(deliver)
-  local rejected = assert(submit('/resume bad')[1].body.next_session)
-  local function rejection(id, producer, source)
-    deliver(session.transition_failed { request_id = id, session_id = 'bad', producer_id = producer,
-      operation = 'resume', before_activation = true, message = 'invalid import' }, source)
-  end
-  rejection('stale', 'p1')
-  rejection(rejected.request_id, 'stale-producer')
-  local effects, state = step { kind = 'input.submit', value = 'pending draft' }
-  assert(#effects == 0 and state.pending_session_transition.request_id == rejected.request_id)
-  rejection(rejected.request_id, 'p1', 'engine')
-  effects, state = step { kind = 'input.submit', value = 'pending draft' }
-  assert(#effects == 0 and state.pending_session_transition, 'non-sessions rejection reopened admission')
-  rejection(rejected.request_id, 'p1') -- Even an otherwise matching bus frame cannot recover.
-  local rejected_frame = {kind = outcomes.preflight_rejected, request_id = rejected.request_id,
-    operation = 'resume', session_id = 'bad', producer_id = 'p1', message = 'invalid import'}
-  local function preflight(field, value)
-    local frame = {}; for k, v in pairs(rejected_frame) do frame[k] = v end
-    if field then frame[field] = value end
-    deliver(frame, 'frontend')
-  end
-  preflight('request_id', 'stale')
-  preflight('session_id', 'different')
-  preflight('producer_id', 'p2')
-  effects, state = step { kind = 'input.submit', value = 'pending draft' }
-  assert(#effects == 0 and state.pending_session_transition and persisted == 0)
-  preflight()
+  assert(submit('/resume bad')[1].request.resume == 'bad')
+  local effects, state = deliver({ kind = messages.switch_refused, message = 'invalid import' }, 'frontend')
+  assert(#effects == 0 and not state.opening and state.session_id == 'first')
+  assert(state.entries[1].title == 'Session switch failed' and state.entries[1].message == 'invalid import')
   fresh('after preflight rejection')
 
-  step, submit, deliver, fresh = fixture()
-  start(deliver)
-  local resume = assert(submit('/resume saved')[1].body.next_session)
-  assert(resume.resume == 'saved')
-  local opening = { session_id = 'saved', producer_id = 'p2', request_id = resume.request_id,
-    from_resume = true, resume_id = 'replay' }
+  local step
+  step, submit, deliver, fresh = fixture { operation = 'resume', session_id = 'saved', request_id = 'r' }
+  local opening = { session_id = 'saved', from_resume = true, resume_id = 'replay' }
   start(deliver, opening)
-  deliver(session.resume_ended { session_id = 'saved', producer_id = 'p2', request_id = 'stale', resume_id = 'replay' })
   assert(#step { kind = 'input.submit', value = 'not reconstructed' } == 0 and persisted == 0)
   deliver(session.resume_ended(opening))
   fresh('after resumed session opened')
@@ -130,51 +104,27 @@ if not arg[2] or arg[2] == 'quit' then
   assert(#effects == 2 and effects[1].body.kind == chat.interrupt_all.kind and effects[2].kind == 'exit')
 end
 
-if not arg[2] or arg[2] == 'replacement-failed' then
+if not arg[2] or arg[2] == 'session-rejected' then
   for _, operation in ipairs { 'new', 'resume' } do
-    local step, submit, deliver = fixture()
-    start(deliver)
-    local handoff = assert(submit(operation == 'new' and '/new' or '/resume saved')[1].body.next_session)
-    local frame = { kind = outcomes.startup_rejected, operation = operation, message = 'recorder failed',
-      attempt = { producer_id = 'p2', request_id = handoff.request_id, session_id = handoff.resume,
-        resume_id = handoff.resume and 'replay-2' or nil } }
-    local function spoof(field, value)
-      local msg = {}; for k, v in pairs(frame) do msg[k] = v end
-      msg.attempt = {}; for k, v in pairs(frame.attempt) do msg.attempt[k] = v end
-      msg.attempt[field] = value
-      assert(#deliver(msg, 'frontend') == 0)
-      local effects, state = step { kind = 'input.submit', value = 'still blocked' }
-      assert(#effects == 0 and state.pending_session_transition.request_id == handoff.request_id
-        and state.session_producer_id == 'p1' and persisted == 0)
+    for _, startup in ipairs { false, true } do
+      local step, submit, deliver = fixture { operation = operation, startup = startup }
+      step { kind = 'input.changed', value = 'typed too early' }
+      local effects, state = deliver({ kind = messages.session_rejected, message = 'recorder failed' }, 'frontend')
+      assert(#effects == 0 and not state.opening and not state.session_id)
+      assert(state.popup.title == (startup and 'Startup resume failed' or 'Session switch failed'))
+      assert(state.popup.body == 'recorder failed' and state.input_value == '', 'rejected fresh draft survived')
+      assert(#step { kind = 'input.submit', value = 'must not persist' } == 0 and persisted == 0)
+      step { kind = 'key.escape' }
+      local retry = submit(operation == 'new' and '/resume saved' or '/new')
+      assert(#retry == 1 and retry[1].kind == 'switch_session')
     end
-    spoof('request_id', 'another-request')
-    spoof('session_id', 'another-session')
-    spoof('producer_id', 'p1')
-    spoof('producer_id', nil)
-    deliver(frame, 'sessions')
-    local effects, state = deliver(frame, 'frontend')
-    assert(#effects == 0 and not state.pending_session_transition and not state.session_producer_id)
-    assert(state.popup and state.popup.title == 'Session switch failed')
-    if operation == 'new' then assert(state.input_value == '', 'rejected fresh draft survived') end
-    assert(#step { kind = 'input.submit', value = 'must not persist' } == 0 and persisted == 0)
-    assert(#deliver(frame, 'frontend') == 0)
-    step { kind = 'key.escape' }
-    local retry = assert(submit(operation == 'new' and '/resume saved' or '/new')[1].body.next_session)
-    assert(retry.request_id ~= handoff.request_id and retry.recover == frame.attempt)
   end
 end
 
 if not arg[2] or arg[2] == 'replacement-stopped' then
-  local step, submit, deliver = fixture()
-  start(deliver)
-  local handoff = assert(submit('/new')[1].body.next_session)
-  assert(#submit('unfinished draft') == 0)
-  local effects = deliver({ kind = outcomes.replacement_failed, request_id = handoff.request_id,
-    operation = 'new', producer_id = 'p2', message = 'replacement stopped' }, 'frontend')
+  local _, _, deliver = fixture { operation = 'resume', session_id = 'saved', request_id = 'r' }
+  local effects = deliver({ kind = messages.replacement_failed }, 'frontend')
   assert(#effects == 1 and effects[1].kind == 'exit')
-  assert(#start(deliver, { session_id = 'next', producer_id = 'p2', request_id = handoff.request_id }) == 0)
-  local _, state = step { kind = 'input.submit', value = 'must never submit' }
-  assert(state.session_producer_id == 'p1' and persisted == 0 and not state.pending)
 end
 
 if not arg[2] or arg[2] == 'view' then
@@ -358,15 +308,15 @@ if not arg[2] or arg[2] == 'resume-progress' then
       resume_id = 'import', from_resume = true }
     started._event_source = 'sessions'
     local restoring = spec.update(spec.initial_state, started)
-    assert(restoring.resuming)
-    check(spec, restoring)
+    second = 0
+    assert(spec.view(restoring).content == '[loading session…]')
   end
   local spec = model.new { local_options = {} }
-  local started = session.session_start { session_id = 'active', producer_id = 'old' }
+  local started = session.session_start { session_id = 'active' }
   started._event_source = 'sessions'
   local state = spec.update(spec.initial_state, started)
   local effects
   state, effects = spec.update(state, { kind = 'input.submit', value = '/resume saved' }, true)
-  assert(effects[1].body.next_session.resume == 'saved')
+  assert(effects[1].request.resume == 'saved')
   check(spec, state)
 end

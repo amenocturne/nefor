@@ -28,7 +28,7 @@ local protocol = require('nefor.conversation_protocol')
 local sessions = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local graph = require('nefor.graph_protocol')
-local restore = require('frontend.chat.restore_contract')
+local messages = require('frontend.chat.opening_messages')
 local input_count = 0
 local update = require('frontend.chat.private_switch').wrap(require('frontend.chat.controller').build {
   submit = function(_, state)
@@ -149,7 +149,8 @@ assert(frames[1].from == 'sessions' and frames[1].body.kind == sessions.session_
 local completion = frames[#frames]
 assert(completion.from == done.from and completion.body.kind == sessions.resume_ended.kind
   and completion.body.request_id == done.body.request_id and completion.body.replayed == #rows)
-local initial = { entries = {}, runs = {}, usage = {}, input_value = '' }
+local initial = { entries = {}, runs = {}, usage = {}, input_value = '', instruction_notice_ids = {},
+  opening = { operation = 'resume', session_id = 'saved-session' } }
 local state = initial
 local function apply(body, source)
   local msg = { _event_source = source }
@@ -158,48 +159,21 @@ local function apply(body, source)
   state, effects = update(msg, state)
   assert(#effects == 0, 'restoration and notices are display-only')
 end
-local receipt = restore.identity(opening.body)
-receipt.kind = restore.terminal_mag
-receipt.runs = { { run_id = 'mag-run-restored', run_name = 'verified run', status = 'success',
-  nodes = { { path = { 'group' }, status = 'done', display_count = 1 }, { path = { 'group', 'produce' }, status = 'done', display_count = 256 } } } }
-apply(receipt, 'frontend')
-assert(state == initial)
-apply(frames[2].body, frames[2].from) -- data before start is stale
-local good_update = update
-update = require('frontend.chat.private_switch').wrap(require('frontend.chat.controller').build {}, require('frontend.chat.slash'))
-apply(opening.body, opening.from)
-assert(state.resuming)
-apply({ kind = restore.failed, _restore = restore.identity(opening.body), message = 'interrupted' }, 'frontend')
-apply(done.body, done.from)
-apply(receipt, 'frontend')
-assert(next(state.runs) == nil and not state.completed_resume_id)
-update, state = good_update, initial
 local admitted = 0
 for index, frame in ipairs(frames) do
   assert(frame.type == nil and frame.ts == nil, 'the staged projection is local data')
   if index > 1 then
-    assert(state.resuming and #state.entries == 0)
-    assert(next(state.conversation_projection.facts.conversations) == nil)
+    assert(state.opening and #state.entries == 0)
     apply({kind = 'input.submit'})
     assert(input_count == 0)
   end
-  if frame == completion then
-    apply(receipt, 'frontend') -- no adoption before the conversation commits
-    assert(next(state.runs) == nil)
-    apply(stale_done.body, 'sessions')
-    apply(frame.body, 'engine')
-    assert(state.resuming and #state.entries == 0)
-  elseif index > 1 then
-    assert(require('libs.sessions.replay').same_opening(opening.body, frame.body._restore))
+  if index > 1 and frame ~= completion then
     if frame.body.kind == protocol.fact_recorded.kind then
       admitted = admitted + 1
       assert(frame.body.event.event_id == 'fact-' .. admitted)
-      local stale = protocol.fact_recorded { event = impostor.event, _restore = stale_done.body }
-      apply(stale, frame.from)
     else
-      assert(frame.body.kind == restore.notice)
+      assert(frame.body.kind == messages.saved_notice)
     end
-    apply(opening.body, 'sessions') -- duplicated start must not reset the fold
   end
   apply(frame.body, frame.from)
 end
@@ -208,7 +182,7 @@ assert(next(state.conversation_projection.facts.rewinds) == nil, 'cold rewind mu
 assert(state.conversation_projection.facts.conversations.lead.pending_edit.text == 'discarded draft')
 apply({kind = 'input.submit'})
 assert(input_count == 1, 'accepted done reopens input')
-assert(not state.resuming)
+assert(not state.opening)
 assert(state.input_value == '' and not state.pending and not state.pending_rewind)
 assert(state.conversation_id == 'lead' and #state.entries == 4)
 assert(state.entries[1].text == 'real prompt' and state.entries[2].text == 'real answer')
@@ -217,74 +191,16 @@ assert(first.kind == 'agents_md' and first.notice_id == 'saved-first' and first.
 assert(first.path == '/missing/AGENTS.md' and first.dir == '/missing')
 assert(second.kind == 'agents_md' and second.notice_id == 'saved-second' and second.text == 'Recorded second text')
 assert(next(state.runs) == nil, 'historical runs must not register live')
-local unmodified = state
-local function reject(patch, source)
-  local changed = {}
-  for key, value in pairs(receipt) do changed[key] = value end
-  for key, value in pairs(patch) do changed[key] = value end
-  apply(changed, source or 'frontend')
-  assert(state == unmodified)
-end
-reject({}, 'mag')
-for _, key in ipairs({ 'session_id', 'producer_id', 'request_id', 'resume_id' }) do
-  reject({ [key] = 'stale' })
-end
-reject({ runs = {} }) -- a matching empty receipt must not consume this opening
-local witness = receipt.runs[1]
-reject({ runs = { witness, witness } })
-reject({ runs = { [2] = witness } })
-local overflow = {}
-for i = 1, 65 do overflow[i] = { run_id = 'mag-run-' .. i, run_name = 'run', status = 'success', nodes = {} } end
-reject({ runs = overflow })
-local nodes = {}
-for i = 1, 65 do nodes[i] = { path = { 'node-' .. i }, status = 'done', display_count = 0 } end
-reject({ runs = { { run_id = witness.run_id, run_name = witness.run_name, status = 'success', nodes = nodes } } })
-reject({ runs = { { run_id = witness.run_id, run_name = ('x'):rep(257), status = 'success', nodes = {} } } })
-reject({ runs = { { run_id = witness.run_id, run_name = witness.run_name, status = 'success', nodes = {}, output = 'private' } } })
-local function reject_nodes(logical)
-  reject({ runs = { { run_id = witness.run_id, run_name = witness.run_name, status = 'success', nodes = logical } } })
-end
-reject_nodes({ { id = 'runtime-secret', status = 'done', display_count = 0 } })
-reject_nodes({ { path = { 'missing', 'parent' }, status = 'done', display_count = 0 } })
-reject_nodes({ witness.nodes[1], witness.nodes[1] })
-reject_nodes({ { path = { "escaped" .. string.char(27) }, status = "done" } })
-reject_nodes({ { path = { 'visible' }, status = 'done', display_count = 0, members = { 'private' } } })
-reject_nodes({ { path = { 'visible' }, status = 'running' } })
-local wide, large, deep = {}, {}, {}
-for i = 1, 33 do
-  wide[i] = { path = { 'node-' .. i }, status = 'done', display_count = 0 }
-  large[i] = { path = { ('x'):rep(252) .. tostring(i) }, status = 'done', display_count = 0 }
-end
--- Avoid tripping the sibling bound in the aggregate-size probe.
-large[33].path = { large[1].path[1], large[33].path[1] }
-for i = 1, 9 do
-  local path = {}
-  for j = 1, i do path[j] = 'node' end
-  deep[i] = { path = path, status = 'done', display_count = 0 }
-end
-for _, bad_count in ipairs({ -1, 257, 1.5, '2' }) do
-  reject_nodes({ { path = { 'visible' }, status = 'done', display_count = bad_count } })
-end
-reject_nodes({ { path = { 'visible' }, status = 'done' } })
-reject_nodes({ { path = { 'group' }, status = 'done', display_count = 2 }, witness.nodes[2] })
-reject_nodes({ witness.nodes[2], witness.nodes[1], { path = { 'another' }, status = 'done', display_count = 1 } })
-reject_nodes(wide)
-reject_nodes(large)
-reject_nodes(deep)
-apply(receipt, 'frontend')
-local restored = assert(state.runs[witness.run_id])
+apply({ kind = messages.saved_runs, runs = { { run_id = 'mag-run-restored', run_name = 'verified run', status = 'success',
+  nodes = { { path = { 'group' }, status = 'done', display_count = 1 },
+    { path = { 'group', 'produce' }, status = 'done', display_count = 256 } } } } }, 'frontend')
+local restored = assert(state.runs['mag-run-restored'])
 assert(restored.completed_at_ms == 0 and restored.status == 'success' and next(restored.nodes) == nil)
 local groups = require('nefor.mag_run_projection').build_nodes(restored)
 assert(#groups == 1 and groups[1].name == 'group' and groups[1].status == 'done')
 assert(groups[1].children[1].name == 'produce' and groups[1].children[1].status == 'done')
 assert(groups[1].display_count == 1 and groups[1].children[1].display_count == 256)
 assert(not restored.scope and next(restored.arrivals) == nil, 'a restored run has nothing to inspect')
-unmodified = state
-reject({ runs = { overflow[1] } }) -- valid but duplicate receipt
-apply(completion.body, completion.from)
-apply(frames[2].body, frames[2].from)
-apply(notice('not-live', 'later-run', 'historical binding must not validate a live notice'), 'engine')
-assert(#state.entries == 4)
 
 -- A new live producer can reuse an old scope without inheriting or poisoning
 -- the bindings. The restored IDs still participate in transcript deduplication.
@@ -341,10 +257,9 @@ do
   local engine_frontend = require('frontend.example_agent').new {
     model = {
       initial_state = { entries = {}, runs = {}, usage = {}, input_value = '', prompt_history = {},
-        pending_session_transition = { operation = 'resume', session_id = opening.body.session_id,
-          request_id = opening.body.request_id } },
+        instruction_notice_ids = {}, opening = { operation = 'resume', session_id = opening.body.session_id } },
       view = function(model)
-        if model.pending_session_transition then return { kind = 'text', content = 'Loading' } end
+        if model.opening then return { kind = 'text', content = 'Loading' } end
         local children = {}
         for i, entry in ipairs(model.entries) do
           children[i] = { kind = 'text', content = entry.text or entry.display_summary or entry.kind }
@@ -381,7 +296,7 @@ do
   assert(displayed[1].kind == 'view' and displayed[1].root.content == 'Loading')
   fold({ origin = 'step', payload = encode(done) })
   assert(#displayed == 2 and displayed[2].kind == 'view', 'saved entries must be drawn together')
-  assert(not screen.resuming and displayed[2].root.children[1].content == 'real prompt'
+  assert(not screen.opening and displayed[2].root.children[1].content == 'real prompt'
     and displayed[2].root.children[2].content == 'real answer', 'selected transcript must commit before new input')
   submit('fresh after restore')
   assert(#history_writes == 1 and history_writes[1][1] == 'fresh after restore')

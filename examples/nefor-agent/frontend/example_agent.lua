@@ -9,10 +9,9 @@ local conversation = require("nefor.conversation_protocol")
 local decode_owned = require("core.json_decode").owned
 local cold_open = require("frontend.cold_open")
 local routes = require("frontend.routes")
-local restore = require("frontend.chat.restore_contract")
+local messages = require("frontend.chat.opening_messages")
 local live_preview = require("frontend.live_preview")
 local frontend = require("frontend.init")
-local outcomes = require("frontend.chat.switch_contract")
 
 local M = {}
 local screen = "nefor-tui"
@@ -72,8 +71,7 @@ function M.new(options)
     terminal_failure = "Session switch failed: " .. body.message
     failed(terminal_failure)
     local ok, err = project { from = "frontend", body = {
-      kind = outcomes.replacement_failed, producer_id = producer, request_id = body.request_id,
-      operation = body.operation, session_id = body.session_id, message = body.message,
+      kind = messages.replacement_failed,
     } }
     if not ok then
       failed(err)
@@ -107,9 +105,7 @@ function M.new(options)
       if terminal_receipt ~= pending or not replay.same_opening(identity, adopted) then return end
       retire_terminal_receipt()
       if #rows == 0 then return end
-      local receipt = restore.identity(identity)
-      receipt.kind, receipt.runs = restore.terminal_mag, rows
-      local sent, failure = project { from = "frontend", body = receipt }
+      local sent, failure = project { from = "frontend", body = { kind = messages.saved_runs, runs = rows } }
       if not sent then failed(failure) end
     end)
   end
@@ -165,7 +161,7 @@ function M.new(options)
           return
         end
         -- The terminal-run owner may not have folded this completion yet.
-        await_terminal_projection(restore.identity(identity), project)
+        await_terminal_projection(identity, project)
         ready(identity, deliver)
       elseif kind == session.session_end.kind then
         local current = active or (opening and opening.body)
@@ -178,7 +174,7 @@ function M.new(options)
         if active or not replay.original_broadcast_step(entry) or from ~= "sessions"
             or body.producer_id ~= producer or body.request_id ~= expected.request_id
             or body.session_id ~= expected.session_id or body.resume_id ~= expected.resume_id
-            or body._restore ~= nil or type(body.message) ~= "string" or body.message == "" then return end
+            or type(body.message) ~= "string" or body.message == "" then return end
         -- Acquisition failures and replay failures have different reserved
         -- shapes. A late acquisition failure cannot retire an open frame.
         local acquiring = not opening and api.current_id() == nil and replay.acquisition_failure(from, body)
@@ -192,12 +188,10 @@ function M.new(options)
         end
         if acquiring then
           imported_count, prepared, opening, deferred, stopped = 0, nil, nil, {}, true
-          rejected_startup = { session_id = body.session_id, producer_id = producer,
-            request_id = body.request_id, resume_id = body.resume_id }
+          rejected_startup = true
           opening_visible = true
           local ok, err = project { from = "frontend", body = {
-            kind = outcomes.startup_rejected, attempt = rejected_startup, operation = body.operation,
-            message = body.message,
+            kind = messages.session_rejected, message = body.message,
           } }
           if not ok then close(1, tostring(err)) end
         elseif replacement then
@@ -215,7 +209,7 @@ function M.new(options)
             if not ok then failed(err) end
           end
         end
-      elseif not body._restore then
+      else
         local projected = active and preview(entry, msg, active.session_id)
         if projected then
           deliver(entry, projected)
@@ -289,10 +283,9 @@ function M.new(options)
     check_resume = function(id)
       if id ~= nil then return api.check_import(id, validate_import) end
     end,
-    reject = function(request, failure)
+    refuse = function(failure)
       local ok, err = deliver_local { from = "frontend", body = {
-        kind = outcomes.preflight_rejected, operation = "resume", producer_id = producer,
-        request_id = request.request_id, session_id = request.resume, message = failure,
+        kind = messages.switch_refused, message = failure,
       } }
       if not ok then failed(err) end
     end,
@@ -332,17 +325,11 @@ function M.new(options)
       retire_terminal_receipt()
       if inspector then inspector.disconnect() end
     end,
-    admit_switch = function(request)
-      if retiring or flush or closed or type(request) ~= "table" or not replay.optional_id(request.resume)
-          or request.request_id == nil or not replay.optional_id(request.request_id) then return end
-      if active and not stopped and request.recover == nil then
-        return { resume = request.resume, request_id = request.request_id }, "flush"
-      end
-      if rejected_startup and type(request.recover) == "table" and api.current_id() == nil
-          and request.request_id ~= rejected_startup.request_id
-          and replay.same_opening(rejected_startup, request.recover) then
-        return { resume = request.resume, request_id = request.request_id }, "unopened"
-      end
+    -- Whether the person can leave for another session now, and whether this
+    -- one has something to save first.
+    can_switch = function()
+      if retiring or flush or closed then return end
+      if active then return "flush" elseif rejected_startup then return "unopened" end
     end,
   }
   local function prepare_import(rows, opening_envelope, done_envelope, json_null)

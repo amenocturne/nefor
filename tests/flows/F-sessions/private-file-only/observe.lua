@@ -9,7 +9,7 @@ return function(state)
       if type(e.text) == 'string' and e.text:find('Private file-only answer', 1, true) then found = true end
     end
   end
-  if not found or state.resuming then return end
+  if not found or state.opening then return end
   local path = 'frontend-state.json'
   if os.getenv('NEFOR_FLOW_REOPEN') == '1' and not saved_restore and state.model == 'file-origin-model' then
     saved_restore = true

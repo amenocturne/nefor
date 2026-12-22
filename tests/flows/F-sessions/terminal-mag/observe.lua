@@ -1,10 +1,10 @@
 -- Observe the exact row model consumed by the real frontend, without changing it.
 local panel = require('frontend.chat.run_panel')
-local restore = require('frontend.chat.restore_contract')
+local messages = require('frontend.chat.opening_messages')
 local terminal = require('nefor.terminal_mag')
 local reopening = os.getenv('NEFOR_FLOW_REOPEN') == '1'
 local function observe(state)
-  if state.resuming then return end
+  if state.opening then return end
   if reopening then
     -- Include expired rows retained by the recent-run picker, not only painted rows.
     for _, run in pairs(state.runs or {}) do
@@ -52,7 +52,7 @@ end
 
 local function observe_message(message)
   if not reopening or not message._event_source then return end
-  local is_terminal_receipt = message.kind == restore.terminal_mag
+  local is_terminal_receipt = message.kind == messages.saved_runs
   local is_result_fact = message.kind == 'conversation.fact.recorded' and type(message.event) == 'table' and message.event.kind == 'tool_result_recorded'
   if not (is_terminal_receipt or is_result_fact) then return end
   local wire = nefor.json.encode(message)

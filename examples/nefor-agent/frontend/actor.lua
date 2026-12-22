@@ -39,9 +39,9 @@ function M.install(options)
   local function run(effects)
     for _, effect in ipairs(effects) do
       local kind = effect.kind
-      if kind == "emit" and effect.body.next_session then
-        options.switch(effect.body.next_session)
-      elseif kind == "emit" or kind == "send_to" then
+      if kind == "switch_session" then
+        options.switch(effect.request)
+      elseif kind == "send_to" then
         options.publish(effect.body)
       elseif kind == "dispatch_after" then
         nefor.process.after(effect.delay_ms, function() dispatch(effect.body) end)

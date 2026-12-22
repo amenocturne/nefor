@@ -17,11 +17,8 @@ function M.install(options)
 
   return function(request, disposition)
     if pending then return end
-    local rejection = options.check_resume(request.resume)
-    if rejection then
-      options.reject(request, rejection)
-      return
-    end
+    local problem = options.check_resume(request.resume)
+    if problem then return options.refuse(problem) end
     local flush_id = disposition ~= "unopened" and options.new_id() or nil
     pending = { flush_id = flush_id }
     options.handoff(request, function()

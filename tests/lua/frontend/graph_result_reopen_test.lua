@@ -3,7 +3,7 @@ package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .
 
 local payloads = {}
 nefor = { json = { decode = function(payload) return assert(payloads[tonumber(payload)], payload) end } }
-tui = { now_ms = function() return 0 end }
+tui = { now_ms = function() return 0 end, scroll_to = function() end }
 package.preload['libs.tui'] = function()
   return { widget = {}, util = require('libs.tui.util') }
 end
@@ -102,7 +102,8 @@ local function restore(mode, omit_block)
     submit = function(_, state) admitted = admitted + 1; return state, {} end,
   }, slash)
   local frames = assert(prepare(rows, frame('sessions', start), frame('sessions', done)))
-  local state = { entries = {}, runs = {}, usage = {}, input_value = '' }
+  local state = { entries = {}, runs = {}, usage = {}, input_value = '', instruction_notice_ids = {},
+    opening = { operation = 'resume' } }
   for index, value in ipairs(frames) do
     local msg = { _event_source = value.from }
     for key, field in pairs(value.body) do msg[key] = field end
@@ -114,7 +115,7 @@ local function restore(mode, omit_block)
       assert(value.body.nodes[1].last_tool_args == nil, 'only rendered node fields cross the restore wire')
     end
     if index < #frames then
-      assert(state.resuming and #state.entries == 0, 'no partial restore may become visible')
+      assert(state.opening and #state.entries == 0, 'no partial restore may become visible')
       state, effects = update({ kind = 'input.submit', value = 'too early' }, state)
       assert(admitted == 0 and #effects == 0)
     end

@@ -64,7 +64,7 @@ local function transcript(state, statusline)
   -- it stacks over an empty scrollable so the scrollable keeps
   -- resolving.
   local empty_view
-  if state.in_flight == nil and not state.pending and not state.resuming then
+  if state.in_flight == nil and not state.pending then
     empty_view = statusline.welcome_banner
   end
   return W.chat.view({
@@ -84,8 +84,7 @@ local function transcript(state, statusline)
 end
 
 local function render(state, statusline, slash)
-  local transition = state.pending_session_transition
-  if state.resuming or (transition and transition.operation == "resume") then
+  if state.opening and state.opening.operation == "resume" then
     local warning = exit_controls.warning_text(state, tui.now_ms())
     local progress = "[loading session…]" .. (warning and "  " .. warning or "")
     return tui.text { content = progress, style = STYLE.system, wrap = "none" }
@@ -97,7 +96,7 @@ local function render(state, statusline, slash)
   -- do: while the sidebar holds key focus the input drops `focused`,
   -- so the Rust router bubbles every key to the reducer's sidebar
   -- navigation instead of swallowing it into the text field.
-  local switching = state.pending_session_transition ~= nil
+  local switching = state.opening ~= nil
   local input_focused = not switching and not popup_owns_keys
     and state.focus ~= "sidebar"
   local input_border_style

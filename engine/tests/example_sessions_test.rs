@@ -843,7 +843,7 @@ fn resume_copies_only_the_saved_rows_something_is_rebuilt_from() {
 }
 
 #[test]
-fn chat_replay_failure_clears_loading_with_correlated_diagnostic() {
+fn chat_leaves_its_session_stays_when_refused_and_opens_a_saved_one() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("stub");
     set_package_path(&lua).expect("paths");
@@ -851,7 +851,7 @@ fn chat_replay_failure_clears_loading_with_correlated_diagnostic() {
         "../../tests/lua/chat/session_replay_failure_test.lua"
     ))
     .exec()
-    .expect("frontend failure contract");
+    .expect("chat session states");
 }
 
 #[tokio::test]

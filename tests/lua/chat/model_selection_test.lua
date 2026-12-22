@@ -208,8 +208,6 @@ end
 active_opening = completed(start, active_opening)
 local still_open = selection.acknowledge(selection.request(active_opening, "openrouter", "new-model"), user_ack)
 local next_opening = { session_id = "resumed", producer_id = "recorder-2", resume_id = "resume-2", from_resume = true }
-eq(handlers[protocol.session_start.kind](next_opening, still_open), still_open,
-  "a start rejected by lifecycle does not release the explicit choice")
 local pending_at_close = selection.request(still_open, "openrouter", "never-acknowledged")
 local closed = handlers[protocol.session_end.kind](start, pending_at_close)
 local loading = handlers[protocol.session_start.kind](next_opening, closed)
@@ -220,9 +218,6 @@ local next_ack = { provider = "openrouter", model = "saved-model", reasoning_eff
 local model_ack = handlers[protocol.model_selection_ack.kind]
 eq(model_ack(history_ack, reopened), reopened, "an older opening of the same session has no authority")
 eq(model_ack(next_ack, loading), loading, "history waits for its opening to complete")
-local failed_opening = handlers[protocol.transition_failed.kind]({ operation = "resume", message = "replay failed",
-  session_id = "resumed", producer_id = "recorder-2", resume_id = "resume-2" }, loading)
-eq(model_ack(next_ack, failed_opening), failed_opening, "a failed opening does not admit history")
 local next_restored = model_ack(next_ack, reopened)
 eq(next_restored.provider, "openrouter", "later opening restores provider")
 eq(next_restored.model, "saved-model", "later opening restores model")

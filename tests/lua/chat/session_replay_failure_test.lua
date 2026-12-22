@@ -1,92 +1,36 @@
+-- Opening a saved session from the chat: leaving, being refused, and opening.
 tui = { now_ms = function() return 0 end, scroll_to = function() end, scroll_into_view = function() end }
 local controller = require("frontend.chat.controller")
+local session = require("nefor.session_protocol")
+local chat = require("nefor.chat_protocol")
 local reduce = controller.build()
-local handlers = setmetatable({}, { __index = function(_, kind)
-  return function(msg, state)
-    msg.kind = kind
-    return reduce(msg, state)
-  end
-end })
-local function apply(kind, body, state) return handlers["sessions." .. kind](body, state) end
--- Model a private replacement at the lifecycle reducer boundary, without a bus.
-local initial = { entries = {}, runs = {}, usage = {}, gate_mode = "safe", session_switch_supported = true }
-local fresh = apply("session_start", { session_id = "old", producer_id = "sessions-1" }, initial)
-local opening = { session_id = "selected", producer_id = "sessions-1",
-  resume_id = "opening-1", from_resume = true, count = 100 }
-local function with(patch)
-  local result = {}
-  for k, v in pairs(opening) do result[k] = v end
-  for k, v in pairs(patch) do result[k] = v or nil end
-  return result
-end
-local pending, effects = controller.lifecycle_context.request_session_resume(fresh, opening.session_id)
-assert(#effects == 1)
-local request = effects[1]
-assert(request.kind == "session_switch" and request.session_id == opening.session_id)
-assert(type(request.request_id) == "string" and request.request_id ~= "")
-assert(request.request_id == pending.pending_session_transition.request_id and not pending.resuming)
-opening.request_id = request.request_id
-local failure = { session_id = "selected", producer_id = "sessions-1", request_id = opening.request_id,
-  operation = "resume", before_activation = true, message = "disk unavailable" }
-assert(apply("session_start", with { session_id = "other" }, pending) == pending)
-assert(apply("session_start", with { from_resume = false, resume_id = false }, pending) == pending)
-assert(apply("session_start", with { resume_id = false }, pending) == pending)
-assert(apply("transition_failed", with { operation = "new", message = "wrong operation" }, pending) == pending)
-local rejected = apply("transition_failed", failure, pending)
-assert(rejected.session_id == "old" and rejected.pending_session_transition == nil)
-assert(rejected.entries[1].message == failure.message)
-assert(apply("session_start", opening, rejected) == rejected, "rejected request cannot open later")
 
-local old_end = { session_id = "old", producer_id = "sessions-1" }
-assert(apply("session_end", { session_id = "old", producer_id = "other" }, pending) == pending)
-local ended = apply("session_end", old_end, pending)
-assert(ended.session_producer_id == nil and ended.pending_session_transition == pending.pending_session_transition)
-assert(apply("session_end", old_end, ended) == ended)
-local accepted = apply("session_start", opening, ended)
-assert(accepted.session_id == "selected" and accepted.resuming)
-assert(accepted.pending_session_transition == nil)
-assert(apply("session_start", opening, accepted) == accepted)
-assert(apply("session_end", old_end, accepted) == accepted)
-assert(apply("transition_failed", failure, accepted) == accepted, "preactivation failure cannot abort an opening")
+local live = reduce(session.session_start { session_id = "old" }, controller.initial_state())
+assert(live.session_id == "old" and not live.opening)
 
-for _, mismatch in ipairs {
-  { session_id = false }, { session_id = "other" }, { producer_id = false }, { producer_id = "other" },
-  { request_id = false }, { request_id = "other" }, { resume_id = false }, { resume_id = "other" },
-} do
-  for _, kind in ipairs { "resume_done", "transition_failed" } do
-    local msg = with(mismatch)
-    msg.replayed, msg.operation, msg.message = 99, "resume", "stale"
-    assert(apply(kind, msg, accepted) == accepted, kind)
-  end
-end
-local mode = handlers["tool-gate.mode_changed"]
-assert(mode({ mode = "auto" }, accepted).gate_mode == "auto", "live gate traffic during an opening still works")
-local failed = apply("transition_failed", with { operation = "resume", message = "reader failed" }, accepted)
-assert(failed.session_id == "selected" and not failed.resuming)
-assert(#failed.entries == 1 and failed.entries[1].kind == "error")
-assert(failed.entries[1].title == "Session switch failed" and failed.entries[1].message == "reader failed")
+local leaving, effects = controller.open_session(live, "resume", "selected")
+local request = effects[1].request
+assert(#effects == 1 and effects[1].kind == "switch_session" and request.resume == "selected")
+assert(type(request.request_id) == "string" and request.request_id == leaving.opening.request_id)
+local refused = controller.opening_failed(leaving, "disk unavailable")
+assert(refused.session_id == "old" and not refused.opening, "a refusal leaves the session usable")
+assert(#refused.entries == 1 and refused.entries[1].kind == "error")
+assert(refused.entries[1].title == "Session switch failed" and refused.entries[1].message == "disk unavailable")
 
-local done = apply("resume_done", opening, accepted)
-assert(not done.resuming)
-assert(apply("resume_done", opening, done) == done)
-local final = apply("session_end", opening, done)
-assert(final.session_producer_id == nil, "active end is independent of the completed opening")
+local ended = reduce(session.session_end { session_id = "old" }, live)
+assert(ended.session_id == nil and ended.input_value == "")
 
--- Cold startup can offer a correlated opening before the UI requested anything.
-local cold = apply("session_start", opening, initial)
-assert(cold.resuming)
-assert(apply("resume_done", opening, cold).resuming == nil)
-local cold_failed = apply("transition_failed", with { operation = "resume", message = "reader failed" }, cold)
-assert(cold_failed.session_id == "selected" and not cold_failed.resuming)
-assert(cold_failed.entries[1].message == "reader failed")
-local unrequested = with { request_id = false }
-local requestless = apply("session_start", unrequested, initial)
-assert(apply("resume_done", opening, requestless) == requestless, "unexpected request ID is not a wildcard")
-assert(apply("resume_done", unrequested, requestless).resuming == nil)
+local waiting = controller.initial_state { operation = "resume", session_id = "selected", request_id = "r" }
+local reading = reduce(session.session_start { session_id = "selected", from_resume = true }, waiting)
+assert(reading.session_id == "selected" and reading.opening, "a saved session is not usable until its rows are read")
+assert(reduce({ kind = "tool-gate.mode_changed", mode = "auto" }, reading).gate_mode == "auto")
+local done = reduce(session.resume_ended { session_id = "selected", resume_id = "opening-1" }, reading)
+assert(not done.opening and done.completed_resume_id == "opening-1")
 
 -- A host that ended cannot produce a canonical echo for a subsequent submit.
-local submitted = handlers["chat.input.submit"]({ _event_source = "startup", text = "try again", submission_id = "after" }, controller.initial_state())
+local submitted = reduce(chat.submitted { _event_source = "startup", text = "try again", submission_id = "after" },
+  controller.initial_state())
 assert(submitted.pending and submitted.pending_submission_ids[1] == "after")
-local rejected_input = handlers["chat.error.append"]({ submission_id = "after", title = "Lead unavailable",
+local rejected_input = reduce(chat.error_appended { submission_id = "after", title = "Lead unavailable",
   message = "Lead host has ended; open a new session", retryable = false }, submitted)
 assert(not rejected_input.pending and rejected_input.entries[2].message == "Lead host has ended; open a new session")

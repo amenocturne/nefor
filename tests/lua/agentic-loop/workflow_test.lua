@@ -1062,7 +1062,6 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
   reject(cancel)
   raw_send_to_loop("mag", loss)
   local completions = 0
-  local replay = { entries = { canonical }, runs = {}, resuming = {}, session_id = session_id }
   for _, call in ipairs(decode_calls()) do
     local body = call.body
     assert(body.kind ~= "mag.host.input" and body.kind ~= "mag.execute", "dead host cannot restart or promote")
@@ -1076,7 +1075,6 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
     end
     chat = update(body, chat)
     chat = update(body, chat) -- repeated outcome must not duplicate the visible rejection
-    replay = update(body, replay)
   end
   assert_eq(completions, 1)
   assert_eq(chat.entries[1], canonical, "canonical A is untouched")
@@ -1085,7 +1083,6 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
   assert_eq(chat.pending_submission_ids, nil)
   assert_eq(chat.pending_user_echo_id, nil)
   local error_text = "  Lead host has ended; open a new session"
-  assert_eq(count_nodes(view(replay), "content", error_text), 0, "request completion is not a replayed chat error")
   assert_eq(count_nodes(view(chat), "content", error_text), frontend == "cli" and 0 or 1)
   assert_eq(#chat.entries, frontend == "cli" and 1 or 2, "only the optimistic row is replaced by a rejection")
   assert_eq(chat.pending == true, frontend == "busy", "queued rejection cannot settle unrelated pending UI")

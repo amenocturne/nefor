@@ -11,7 +11,6 @@ local model = require('frontend.model')
 local sessions = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local conversation = require('nefor.conversation_protocol')
-local restore = require('frontend.chat.restore_contract')
 local warning = require('frontend.chat.exit_controls').WARNING_TEXT
 
 local function surface(opening)
@@ -31,7 +30,7 @@ local function fresh_instances_do_not_share_mutable_state()
   local _, current_first = surface(opening)
   local _, current_second = surface()
   local first, second = current_first(), current_second()
-  assert(first.pending_session_transition == opening and second.pending_session_transition == nil)
+  assert(first.opening == opening and second.opening == nil)
 
   first.entries[1] = { kind = 'notice' }
   first.runs.example = {}
@@ -81,17 +80,14 @@ local function slash_compact_settles_pending_entry_when_the_loop_refuses_it()
 end
 
 local function reopened_pending_compaction_without_terminal_is_not_in_progress()
-  local event = surface()
-  local opening = sessions.session_start { session_id = 'saved', producer_id = 'recorder', from_resume = true,
-    request_id = 'request', resume_id = 'import' }
-  event(opening, 'sessions')
-  local identity = restore.identity(opening)
+  local event = surface { operation = 'resume', session_id = 'saved', request_id = 'request' }
+  event(sessions.session_start { session_id = 'saved', from_resume = true }, 'sessions')
   local store = require('libs.conversation-manager').new()
   local function record(fact)
     fact.conversation_id = 'lead'
     local folded, failure, _, recorded = store:append(fact)
     assert(folded, failure and failure.code)
-    local state, effects = event(conversation.fact_recorded { event = recorded, session_id = 'saved', _restore = identity },
+    local state, effects = event(conversation.fact_recorded { event = recorded, session_id = 'saved' },
       'conversation-manager')
     assert(#state.entries == 0 and #effects == 0)
   end
@@ -100,12 +96,10 @@ local function reopened_pending_compaction_without_terminal_is_not_in_progress()
   record { kind = 'context_compaction_requested', event_id = 'requested', request_id = 'old-compact',
     trigger = 'manual', provider = 'mock', model = 'mock-model', epoch_id = 'created',
     history_id = {}, history_cutoff = 0, context_watermark = 2 }
-  event(chat.compaction_failed { submission_id = 'old-compact', message = 'nothing to compact', _restore = identity }, 'engine')
-  local state, effects = event(sessions.resume_ended(identity), 'sessions')
-  assert(#effects == 0 and not state.resuming and #state.entries == 1)
+  local state, effects = event(sessions.resume_ended { session_id = 'saved', resume_id = 'import' }, 'sessions')
+  assert(#effects == 0 and not state.opening and #state.entries == 1)
   local entry = state.entries[1]
   assert(entry.kind == 'compaction' and entry.request_id == 'old-compact')
-  assert(not (entry.display_summary or ''):find('nothing to compact', 1, true))
   -- The conversation reader settles what the old process left, in place.
   local requested = store:peek('lead').compactions[1]
   local folded, _, _, settled = store:append { kind = 'context_compaction_failed', event_id = 'abandoned',
@@ -193,42 +187,6 @@ local function retry_notice_ends_with_its_turn()
   assert(#finished().toasts == 1 and finished().toasts[1].id == 'other', 'an answer drops the notice')
 end
 
-local function superseded_resume_events_cannot_mutate_acknowledged_replacement()
-  local event, current, view = surface()
-  local opening = sessions.session_start { session_id = 'resume-a', producer_id = 'old', from_resume = true,
-    request_id = 'request-a', resume_id = 'import-a' }
-  assert(event(opening, 'sessions').resuming)
-  event(sessions.resume_ended(restore.identity(opening)), 'sessions')
-  local _, effects = event { kind = 'input.submit', value = '/new' }
-  local new = assert(effects[1].body.next_session)
-  event(sessions.session_end { session_id = 'resume-a', producer_id = 'old' }, 'sessions')
-  event(sessions.session_start { session_id = 'session-b', producer_id = 'new', request_id = new.request_id }, 'sessions')
-  event(conversation.active_changed { session_id = 'session-b', conversation_id = 'conversation-b' }, 'conversation-manager')
-  local function delta(sid, cid, text)
-    return conversation.projection_delta { session_id = sid, conversation_id = cid, change = {
-      kind = 'message_completed', message = { id = cid, role = 'user', text = text },
-    } }
-  end
-  event(delta('session-b', 'conversation-b', 'replacement transcript'), 'conversation-manager')
-  local before = current()
-  assert(before.session_id == 'session-b' and before.conversation_id == 'conversation-b' and #before.entries == 1)
-  assert(before.entries[1].text == 'replacement transcript' and before.current_context_tokens == nil)
-  local function stale(message, source)
-    local state, sent = event(message, source)
-    assert(state == before and #sent == 0, message.kind)
-  end
-  stale(conversation.active_changed { session_id = 'resume-a', conversation_id = 'conversation-a' }, 'conversation-manager')
-  stale(delta('resume-a', 'conversation-a', 'STALE REPLAY A'), 'conversation-manager')
-  stale(sessions.resume_ended(restore.identity(opening)), 'sessions')
-  local failure = sessions.transition_failed(restore.identity(opening))
-  failure.operation, failure.message = 'resume', 'stale failure'
-  stale(failure, 'sessions')
-  local screen = view()
-  assert(contains(screen, 'replacement transcript') and not contains(screen, 'STALE REPLAY A'))
-  assert(not contains(screen, 'loading session') and not contains(screen, 'stale failure'))
-  assert(not before.resuming)
-end
-
 local function double_ctrl_c_exits_consistently_across_chat_contexts()
   local contexts = {
     idle = function() end,
@@ -267,6 +225,5 @@ slash_compact_settles_pending_entry_when_the_loop_refuses_it()
 reopened_pending_compaction_without_terminal_is_not_in_progress()
 retry_notice_ends_with_its_compaction()
 retry_notice_ends_with_its_turn()
-superseded_resume_events_cannot_mutate_acknowledged_replacement()
 double_ctrl_c_exits_consistently_across_chat_contexts()
 help_lists_key_bindings_and_slash_commands()

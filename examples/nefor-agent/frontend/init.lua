@@ -17,7 +17,7 @@ function M.install(options)
       connection.handoff(request, accepted)
     end,
     check_resume = options.check_resume,
-    reject = options.reject,
+    refuse = options.refuse,
     failed = options.failed,
     shutdown = options.shutdown,
   }
@@ -28,8 +28,8 @@ function M.install(options)
     open_link = options.open_link,
     publish = options.publish,
     switch = function(request)
-      local admitted, disposition = options.admit_switch(request)
-      if admitted then begin_switch(admitted, disposition) end
+      local disposition = options.can_switch()
+      if disposition then begin_switch(request, disposition) end
     end,
     quit = options.quit,
     failed = options.failed,
