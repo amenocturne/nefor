@@ -850,6 +850,8 @@ local function new(opts, test_hooks)
   end
 
   local function record_request_run_failure(run, body, err)
+    -- The agent stopped its own run and carries on; its answer decides the request.
+    if body.status == "killed" and run.terminate_reason == "mag-terminate" then return end
     local status = body.status == "killed" and "interrupted" or "error"
     al.record_request_outcome(run.request_ids, status, {
       code = body.status == "killed" and "interrupted" or "mag_run_failed",

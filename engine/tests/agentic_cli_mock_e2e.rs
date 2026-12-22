@@ -2511,7 +2511,7 @@ end }
             "Stop the live action",
         ],
     );
-    let result: serde_json::Value = outcome(&output);
+    let result: serde_json::Value = successful_turn(&output);
     assert_eq!(
         result["answer"],
         "Cancelled the running action",

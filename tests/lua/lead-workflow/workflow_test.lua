@@ -2712,6 +2712,42 @@ do
   assert_eq(#decode_calls(), 0, "late session terminal is ignored")
 end
 
+-- Who stopped a run decides whether the request that started it is interrupted.
+for _, case in ipairs({
+  { stop = "agent", result = "killed", status = "success" },
+  { stop = "user", result = "killed", status = "interrupted" },
+  { stop = "user first", result = "killed", status = "interrupted" },
+  { stop = "all", result = "failed", status = "error" },
+  { stop = "none", result = "killed", status = "interrupted" },
+  { stop = "none", result = "failed", status = "error" },
+  { stop = "agent", result = "failed", status = "error" },
+}) do
+  local label = case.stop .. "/" .. case.result
+  fresh()
+  local loop = agentic_loop._internals
+  local request_id = "stop-request"
+  loop.request_lifecycle:accept(request_id, sessions.current_id())
+  loop.request_lifecycle:acquire(request_id, "turn:lead-live", sessions.current_id())
+  loop.state.current_turn = { run_id = "lead-live", request_ids = { request_id } }
+  write_mag_file("stop-write", "stop.mag", READ_ONLY_MAG)
+  execute_mag("stop-execute", "stop.mag")
+  feed_loaded(read_only_modification())
+  local run_id = assert(find_call(decode_calls(), function(c)
+    return c.body.kind == "mag.execute" end)).body.run_id
+  if case.stop:match("^user") then
+    feed("nefor-tui", { kind = "chat.workflows.terminate_requested", scope = "one", run_id = run_id })
+  elseif case.stop == "all" then
+    feed("nefor-tui", { kind = "chat.interrupt_all" })
+  end
+  if case.stop == "agent" or case.stop == "user first" then
+    invoke_tool("stop-call", "mag-terminate", { run_id = run_id })
+  end
+  feed("mag", { kind = "mag.run_result", run_id = run_id, status = case.result })
+  loop.request_lifecycle:set_terminal({ request_id }, "success", "answered")
+  assert_eq(loop.request_lifecycle:get(request_id).terminal.status, case.status, label .. " request status")
+  loop.state.current_turn = nil
+end
+
 -- Malformed, unknown, wrong-session, and expired handles fail directly.
 do
   fresh()
