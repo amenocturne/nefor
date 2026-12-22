@@ -3270,6 +3270,7 @@ nefor.artifact.compile_graph(contextual)
                     Some("async"),
                 )
                 .unwrap();
+                drain_canonical(&host).unwrap();
                 let failure = host.take_run_failed(name).unwrap();
                 let completion = host.take_run_complete(name).unwrap();
                 assert!(completion.is_some(), "{name} did not complete: {failure:?}");
