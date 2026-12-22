@@ -2,6 +2,7 @@
 //! and one completion that counts them, all carrying the collection sequence
 //! the run numbered the collection with:
 //!
+//! * `dynamic-publish` opens a stream from a released collection.
 //! * `dynamic-each` turns a stream into one indexed value per item, for a
 //!   template instance each, and then the count.
 //! * `dynamic-index` tags one instance's result with its position, in the
@@ -146,6 +147,45 @@ impl Follower {
         self.stopped = true;
         self.active = None;
     }
+}
+
+/// Only an accepted collection receives a sequence. An error is a single
+/// ordinary result and never starts a stream.
+pub(super) fn publish(
+    id: &str,
+    input: Input<'_>,
+    next_collection_seq: &mut dyn FnMut() -> u64,
+) -> Answer {
+    const RESULT: &str = "nefor.agent.Result";
+    let answer = input.message.and_then(|m| m.get("value"));
+    let constructor = answer
+        .and_then(|v| v.get("constructor"))
+        .and_then(Value::as_str);
+    if constructor == Some("Error") {
+        return ok(vec![json!({"kind": RESULT, "from": id, "value": answer})]);
+    }
+    let items = answer
+        .and_then(|v| v.pointer("/value/collection/items"))
+        .and_then(Value::as_array);
+    let (Some("Ok"), Some(items)) = (constructor, items) else {
+        return failed("invalid_collection_draft", id, "draft", answer);
+    };
+    let sequence = next_collection_seq();
+    let collection = format!("{id}@{sequence}");
+    let mut outputs = Vec::with_capacity(items.len() + 1);
+    for (index, item) in items.iter().enumerate() {
+        outputs.push(json!({
+            "kind": RESULT, "from": id, "collection_seq": sequence,
+            "value": {"constructor": "Ok", "value": item}, "semantic_value": item,
+            "dynamic": {"kind": "item", "collection": collection, "index": index},
+        }));
+    }
+    outputs.push(json!({
+        "kind": RESULT, "from": id, "collection_seq": sequence,
+        "value": {"constructor": "Ok", "value": null},
+        "dynamic": {"kind": "complete", "collection": collection, "count": items.len()},
+    }));
+    ok(outputs)
 }
 
 /// `dynamic-each`.

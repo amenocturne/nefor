@@ -98,6 +98,11 @@ pub(crate) fn attach_with_routing(
                             body.as_object_mut().unwrap().entry("conversation_id").or_insert_with(|| Value::clone(conversation.unwrap()));
                             "conversation-manager"
                         }
+                        Some("tool.result") => {
+                            stock.step(&peer, "tool-gate", body.as_object().unwrap());
+                            line(&mut stdin, &text).await;
+                            continue;
+                        }
                         Some("conversation.fact.recorded") => "conversation-manager",
                         _ => {
                             line(&mut stdin, &text).await;
@@ -119,6 +124,12 @@ pub(crate) fn attach_with_routing(
                         let seed = json!({"kind":"conversation.fact.append","fact":{
                             "kind":"created","conversation_id":id,"event_id":format!("{id}:fixture-created")}});
                         peer.service(seed.as_object().unwrap(), &mut stdin, &mut route).await;
+                    }
+                    if body.get("invocation").and_then(|v| v.get("tool_slot")).is_some() {
+                        stock.step(&peer, "mag", &body);
+                    }
+                    if body["kind"] == "graph.node.cancel" {
+                        assert!(crate::canonical_conversation::nudges(lua, &body).is_none());
                     }
                     let answers: Vec<Value> = lua
                         .from_value(value_nodes.call(lua.to_value(&body).unwrap()).unwrap())

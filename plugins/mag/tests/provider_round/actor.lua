@@ -6,7 +6,7 @@ local catalog = { echo = { owner = "fixture", name = "echo", description = "Echo
 local published = {}
 local receive = round(function(node, specs)
   return node.new(function(body) published[#published + 1] = body end, specs)
-end, catalog)
+end, catalog, require("libs.model-context").new(require("libs.model-context-policy")))
 local cases = {}
 
 local function fire(id, constructor, value)
@@ -196,7 +196,7 @@ end
 local function stock()
   receive = require("runtime.mag-stock-turn")(function(node, deps)
     return node.new(function(body) published[#published + 1] = body end, deps)
-  end, { catalog = catalog })
+  end, { projection = require("libs.model-context").new(require("libs.model-context-policy")), catalog = catalog })
 end
 
 local absent = { present = false, value = "" }
@@ -255,8 +255,11 @@ function cases.stock_bad_feedback()
     published, cursor = {}, 0
     prompt("B", 42, nil, thresholds)
     prompt("C", 43, nil, thresholds)
-    local wrong = nefor.json.mark_array({ { id = "wrong", name = "echo", output = "unexpected" } })
-    prompt("feedback", nil, { constructor = "Right", value = { feedback = { results = wrong }, following = {} } })
+    local null = nefor.json.decode("null")
+    local wrong = nefor.json.mark_array({ { id = "wrong", name = "echo",
+      origin = {constructor="Standalone", value=null}, settlement = {constructor="InvalidArguments", value=null} } })
+    prompt("feedback", nil, { constructor = "Right", value = { feedback = { executor="tools", firing_id="bad", results = wrong }, following = {} } })
+    assert(table.remove(published, 1).diagnostic.kind == "unused_tool_results")
     assert(#published == 1 and published[1].fact.kind == "turn_failed")
     receipts(mixed and "turn_failed" or nil)
     receive { kind = "graph.node.cancel", run_id = "run", node_id = "model", reason = "retired" }

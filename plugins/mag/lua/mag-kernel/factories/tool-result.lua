@@ -56,7 +56,7 @@ function M.prepare(r)
   return message
 end
 
--- ToolHandle intentionally leaves results as JsonValue. Validate the raw
+-- Validate the raw
 -- fields used in preparation without constraining or rewriting output itself.
 function M.prepare_raw(result)
   if type(result) ~= "table" or json_data.is_array(result)
@@ -92,7 +92,7 @@ function M.is_prepared(message)
 end
 
 -- construct(id, params, emit, deps) -> instance
-function M.construct(id, _, emit)
+function M.construct(id, _, emit, deps)
   local function sign(message)
     message.from = id
     return message
@@ -107,13 +107,15 @@ function M.construct(id, _, emit)
     -- Prepare the live value, not the durable model view. The provider merges
     -- the batch and records the canonical settlement at its context boundary.
     local prepared = nefor.json.mark_array({})
-    for i, result in ipairs(message.value.results) do prepared[i] = M.prepare(result) end
+    local results, err = deps.take_results(message.value)
+    if not results then return { status = "failed", failure = kinds.Failed, value = { error = err } } end
+    for i, result in ipairs(results) do prepared[i] = M.prepare(result) end
     local firing_id = activation.firing_id
     emit(sign({ kind = "generic-provider.ProviderOut",
       control_metadata = firing_id and { tool_result_input_firing_id = firing_id,
         tool_result_refs = metadata and metadata.tool_result_refs } or nil,
       value = { content = prepared } }),
-      result_observation.batch("content", message.value.results),
+      result_observation.batch("content", results),
       arrival and arrival.discard_tool_batch)
     return { status = "ok" }
   end

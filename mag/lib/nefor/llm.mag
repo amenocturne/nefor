@@ -32,7 +32,7 @@ type AgentSpec {compaction_policy: nefor.contracts.CompactionPolicy, provider: S
 
 type LlmParams {root_conversation: Bool, live_report: Bool, compaction_policy: nefor.contracts.CompactionPolicy, model: String, provider: String, reasoning_effort: OptionalReasoningEffort, model_profile: OptionalModelProfile, system: String, tools: List<String>, tool_approval_policy: nefor.contracts.ToolApprovalPolicy, output_type: SemanticTypeId, error_type: SemanticTypeId, provider_error_type: SemanticTypeId}
 
-type StructuredOutputParams {compaction_policy: nefor.contracts.CompactionPolicy, model: String, provider: String, reasoning_effort: OptionalReasoningEffort, model_profile: OptionalModelProfile, system: String, tools: List<String>, tool_approval_policy: nefor.contracts.ToolApprovalPolicy, schema: TypeSchema, output_type: SemanticTypeId, error_type: SemanticTypeId, provider_error_type: SemanticTypeId, dynamic: Bool, dynamic_item_type: SemanticTypeId, dynamic_item_descriptor: TypeDescriptor}
+type StructuredOutputParams {compaction_policy: nefor.contracts.CompactionPolicy, model: String, provider: String, reasoning_effort: OptionalReasoningEffort, model_profile: OptionalModelProfile, system: String, tools: List<String>, tool_approval_policy: nefor.contracts.ToolApprovalPolicy, schema: TypeSchema, output_type: SemanticTypeId, error_type: SemanticTypeId, provider_error_type: SemanticTypeId, dynamic: Bool, draft_collection: Bool, dynamic_item_type: SemanticTypeId, dynamic_item_descriptor: TypeDescriptor}
 
 type RunToolParams {model: String, provider: String, model_profile: OptionalModelProfile, conversation_peer: String, tools: List<String>, tool_approval_policy: nefor.contracts.ToolApprovalPolicy}
 
@@ -69,7 +69,7 @@ let structured_params: fn(AgentSpec, TypeDescriptor, OutputContract) -> Structur
     reasoning_effort: get(base, "reasoning_effort"), model_profile: get(base, "model_profile"), system: get(base, "system"),
     tools: get(base, "tools"), tool_approval_policy: get(base, "tool_approval_policy"), schema: schema,
     output_type: get(base, "output_type"), error_type: get(base, "error_type"), provider_error_type: get(base, "provider_error_type"),
-    dynamic: dynamic, dynamic_item_type: type_id(item), dynamic_item_descriptor: item,
+    dynamic: dynamic, draft_collection: (=)(type_constructor(output), type_constructor(type_evidence(type_tag<nefor.dynamic.Draft<Unit>>()))), dynamic_item_type: type_id(item), dynamic_item_descriptor: item,
   }
 }
 
@@ -120,9 +120,12 @@ let prompt_projection<I>: fn(String) -> nefor.graph.Node<I, nefor.contracts.Prov
 type ModelPorts {options: Bool, completed: Bool, cancelled: Bool}
 
 let model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id, config, ports| => {
+  model_with_contract<I, O>(id, config, ports, output_contract(type_evidence(type_tag<O>())))
+}
+
+let model_with_contract<I, O>: fn(String, AgentSpec, ModelPorts, OutputContract) -> named.NamedNode = |id, config, ports, contract| => {
   let output = type_evidence(type_tag<O>())
   let outcome = type_tag<core.types.Result<nefor.contracts.AgentError, O>>()
-  let contract = output_contract(output)
   let text = (=)(canonical(type_id(output)), canonical(type_id(type_evidence(type_tag<nefor.contracts.TextAnswer>()))))
   let toolset = get(config, "toolset")
   let has_tools = not((=)(count(get(toolset, "tools")), 0))
@@ -176,7 +179,7 @@ let model<I, O>: fn(String, AgentSpec, ModelPorts) -> named.NamedNode = |id, con
     let entry = nefor.graph.node(id, "ordinary", get(body, "actors"), get(body, "routes"), [], nefor.graph.input_with_steps(type_tag<nefor.contracts.ProviderInput>(), [step], input), answer)
     compose(id, projection, entry)
   }
-  let inputs = concat([named.whole_input("prompt", scope), named.input_alternative("begin", turn, "Begin"), named.input_alternative("projected", turn, "Projected"), named.input_alternative("followup", turn, "Followup")], concat(if cancellation then [named.input_alternative("cancel", turn, "Cancel")] else ([]: List<named.InputPort>), concat(
+  let inputs = concat([named.whole_input("prompt", scope), named.input_alternative("begin", turn, "Begin"), named.input_alternative("projected", turn, "Messages"), named.input_alternative("followup", turn, "Followup")], concat(if cancellation then [named.input_alternative("cancel", turn, "Cancel")] else ([]: List<named.InputPort>), concat(
     if selected then [named.input_alternative("options", turn, "Options")] else ([]: List<named.InputPort>),
     if has_tools then [named.input_alternative("tool_results", turn, "Right")] else ([]: List<named.InputPort>))))
   let out_ports = concat([named.whole_output("answer", scope)], concat(if cancellation then [named.wire_output("cancelled", cancelled)] else ([]: List<named.OutputPort>), concat(

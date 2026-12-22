@@ -73,7 +73,7 @@ end
 
 -- Single-input graph activation (work.lua, the kernel⇄factory contract).
 local function single(from, tag, message)
-  return { shape = "single", messages = { { from = from, tag = tag, message = message } } }
+  return { firing_id = "test", shape = "single", messages = { { from = from, tag = tag, message = message } } }
 end
 
 -- A correlated reply activation, the way work.lua's bus_response builds it
@@ -142,7 +142,8 @@ do
   local msgs, emit = capture()
   local params = { tool_approval_policy = { constructor = "ReadOnly" }, tools = { "fs/read", "grep" } }
   local tools = params.tools
-  local inst = assert(run_tool.construct("rt", params, emit))
+  local store = require("work-run").result_store()
+  local inst = assert(run_tool.construct("rt", params, emit, store))
   assert_eq(params.tools, tools, "construction does not replace the caller's tool scope")
   assert_true(not nefor.json.is_array(tools), "construction does not mark the caller's tool scope")
 
@@ -191,16 +192,21 @@ do
   assert_eq(count_kind(msgs, "generic-tool.ToolHandle"), 1, "exactly one aggregated handle for the batch")
   local handle = find_kind(msgs, "generic-tool.ToolHandle")
   assert_eq(handle.from, "rt", "handle is id-signed")
-  assert_eq(#handle.results, 2, "handle aggregates one result per call")
+  assert_eq(#handle.value.results, 2, "handle aggregates one result per call")
+  assert_eq(handle.value.firing_id, "test", "handle names its firing")
+  local results = assert(store.take_results(handle.value))
+  for _, ref in ipairs(handle.value.results) do
+    assert_eq(ref.settlement.constructor, "Returned", "each call returned")
+  end
 
   -- results are index-ordered to the incoming calls, not reply-arrival order
-  assert_eq(handle.results[1].id, "call-1", "result 1 keeps the first call's tool_call_id")
-  assert_eq(handle.results[1].name, "grep", "result 1 keeps the first tool name")
-  assert_eq(handle.results[1].output.output, "match at line 3", "result 1 carries the first call's output")
-  assert_eq(handle.results[1].completion_delivery, "async",
+  assert_eq(handle.value.results[1].id, "call-1", "result 1 keeps the first call's tool_call_id")
+  assert_eq(handle.value.results[1].name, "grep", "result 1 keeps the first tool name")
+  assert_eq(results[1].output.output, "match at line 3", "result 1 carries the first call's output")
+  assert_eq(results[1].completion_delivery, "async",
     "run-tool preserves explicit completion delivery")
-  assert_eq(handle.results[2].id, "call-2", "result 2 keeps the second call's tool_call_id")
-  assert_eq(handle.results[2].output.output, "file body", "result 2 carries the second call's output")
+  assert_eq(handle.value.results[2].id, "call-2", "result 2 keeps the second call's tool_call_id")
+  assert_eq(results[2].output.output, "file body", "result 2 carries the second call's output")
 
   local complete = find_kind(msgs, "mag.complete")
   assert_true(complete ~= nil and complete.from == "rt",
@@ -253,7 +259,8 @@ end
 
 do
   local msgs, emit = capture()
-  local inst = run_tool.construct("rt", {tools = nefor.json.mark_array({}), tool_approval_policy = { constructor = "Default" }}, emit)
+  local store = require("work-run").result_store()
+  local inst = run_tool.construct("rt", {tools = nefor.json.mark_array({}), tool_approval_policy = { constructor = "Default" }}, emit, store)
   inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
     calls = { { id = "c1", name = "shell.script", args = { script = "false", cwd = ".", timeout = { present = false, milliseconds = 0 } } } },
   })))
@@ -264,7 +271,8 @@ do
 
   local handle = find_kind(msgs, "generic-tool.ToolHandle")
   assert_true(handle ~= nil, "an errored call still completes the batch")
-  assert_eq(handle.results[1].error, "command failed: exit 1", "the tool error is aggregated on the result")
+  assert_eq(handle.value.results[1].settlement.constructor, "Failed", "failed slot")
+  assert_eq(store.take_results(handle.value)[1].error, "command failed: exit 1", "the tool error is aggregated on the result")
   assert_true(find_kind(msgs, "mag.complete") ~= nil, "an errored batch still signals completion")
 end
 
@@ -275,7 +283,7 @@ do
   local c = inst.deliver(single("llm", "generic-tool.ToolCalls", test_batch({ calls = {} })))
   assert_eq(c.status, "ok", "an empty batch completes synchronously, not pending")
   local handle = find_kind(msgs, "generic-tool.ToolHandle")
-  assert_true(handle ~= nil and #handle.results == 0, "an empty batch emits an empty handle")
+  assert_true(handle ~= nil and #handle.value.results == 0, "an empty batch emits an empty handle")
   assert_true(count_kind(msgs, "capability.invoke") == 0, "an empty batch makes no invocations")
 end
 
@@ -313,20 +321,27 @@ end
 
 do
   local msgs, emit = capture()
-  local inst = tool_result.construct("tr", {}, emit)
+  local store = require("work-run").result_store()
+  local inst = tool_result.construct("tr", {}, emit, store)
   local ready = find_kind(msgs, "mag.ready")
   assert_true(ready ~= nil and ready.from == "tr", "tool-result emits an id-signed ready")
 
   local large = string.rep("h", 30000) .. "OMITTED-CANONICAL-ONLY" .. string.rep("t", 12000)
-  local c = inst.deliver(single("run-tool", "generic-tool.ToolHandle", {
-    value = { results = {
+  local handle = { executor = "run-tool", firing_id = "test", results = nefor.json.mark_array({}) }
+  local results = {
+
       { id = "call-1", name = "grep", output = "match at line 3",
         completion_delivery = "sync" },
       { id = "call-2", name = "fs/read", output = { path = "a.txt", bytes = 12 } },
       { id = "call-3", name = "shell.script", error = "exit 1" },
       { id = "call-4", name = "read", output = large, output_path = "/full/tool-output" },
-    } },
-  }))
+  }
+  for i, result in ipairs(results) do
+    handle.results[i] = { id = result.id, name = result.name, origin = { constructor = "Standalone" },
+      settlement = { constructor = result.error and "Failed" or "Returned" } }
+  end
+  store.remember_results(handle, results)
+  local c = inst.deliver(single("run-tool", "generic-tool.ToolHandle", { value = handle }))
   assert_eq(c.status, "ok", "synchronous adaptation returns a successful completion")
 
   local out = find_kind(msgs, "generic-provider.ProviderOut")
@@ -512,20 +527,23 @@ end
 do
   local null = nefor.json.decode("null")
   local run_msgs, run_emit = capture()
-  local run = run_tool.construct("rt", {tools = nefor.json.mark_array({}), tool_approval_policy = { constructor = "Default" }}, run_emit)
+  local store = require("work-run").result_store()
+  local run = run_tool.construct("rt", {tools = nefor.json.mark_array({}), tool_approval_policy = { constructor = "Default" }}, run_emit, store)
   run.deliver(single("llm", "generic-tool.ToolCalls", test_batch({
     calls = { { id = "null-1", name = "nullable", args = {} } },
   })))
   local invoke = find_kind(run_msgs, "capability.invoke")
   run.deliver(reply(invoke.ref, { content = null }))
   local handle = find_kind(run_msgs, "generic-tool.ToolHandle")
-  assert_eq(nefor.json.encode(handle.results[1].output), '{"content":null}',
+  local raw = store.take_results(handle.value)
+  assert_eq(nefor.json.encode(raw[1].output), '{"content":null}',
     "run-tool preserves JSON null in its canonical output")
 
   local result_msgs, result_emit = capture()
-  local result = tool_result.construct("tr", {}, result_emit)
+  store.remember_results(handle.value, raw)
+  local result = tool_result.construct("tr", {}, result_emit, store)
   result.deliver(single("run-tool", "generic-tool.ToolHandle", {
-    value = { results = { { id = "null-1", name = "nullable", output = { content = null } } } },
+    value = handle.value,
   }))
   assert_true(find_kind(result_msgs, "generic-provider.ProviderOut") ~= nil,
     "tool-result adapts the null-bearing result without a projection side channel")

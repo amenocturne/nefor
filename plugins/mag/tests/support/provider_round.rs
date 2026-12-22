@@ -284,11 +284,7 @@ async fn controls_during_request_then_approved_tool_feedback() {
     let actors = loaded["artifact"]["program"]["initial"]["actors"]
         .as_array()
         .unwrap();
-    for (id, factory) in [
-        ("model", "provider-round"),
-        ("model.tools", "run-tool"),
-        ("model.result", "tool-result"),
-    ] {
+    for (id, factory) in [("model", "provider-round"), ("model.tools", "run-tool")] {
         let actor = actors.iter().find(|actor| actor["id"] == id).unwrap();
         assert_eq!(actor["factory"], format!("nefor.factory.{factory}"));
     }
@@ -370,14 +366,19 @@ async fn controls_during_request_then_approved_tool_feedback() {
     }
     let invoke = mag.next("tool-gate.tool.invoke").await;
     assert_eq!(invoke["args"], args);
+    drive(invoke.clone());
     let result = read_file(&mut gate, &mut tools, &pump, invoke).await;
+    drive(result.clone());
     mag.send(GATE, result).await;
-    assert_eq!(mag.next("mag.firing").await["id"], "model.result");
     let feedback = mag.next("mag.provider_round").await;
     assert_eq!(feedback["input"]["constructor"], "Feedback");
-    let message = &feedback["input"]["value"]["content"][0];
-    assert_eq!(message["tool_call_id"], "bird");
-    assert_eq!(message["content"], CONTENT);
+    let handle = &feedback["input"]["value"];
+    assert_eq!(handle["executor"], "model.tools");
+    assert_eq!(handle["results"][0]["id"], "bird");
+    assert_eq!(
+        handle["results"][0]["settlement"]["constructor"],
+        "Returned"
+    );
     let second = one(&drive(feedback.clone()), "native")["request"].clone();
     assert_eq!(second["model"], "second");
     assert_eq!(second["reasoning_effort"], "high");

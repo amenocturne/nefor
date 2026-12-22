@@ -81,7 +81,7 @@ end
 
 local function open(node, fire, selection, policy, settings)
   node.visits = node.visits + 1
-  local turn = { pending = {}, policy = policy, turn_id = settings.turn_id or "turn:" .. node.visits,
+  local turn = { pending = {}, policy = policy, turn_id = settings.turn_id or ("turn:" .. node.visits),
     occurrence = settings.occurrence, compaction_policy = settings.compaction_policy }
   node.turn = turn
   local provenance = { run_id = fire.run_id, actor_id = fire.node_id,
@@ -299,7 +299,10 @@ local function response(node, body, actor)
 end
 
 function M.receiver(publish, actor)
+  local index = require("runtime.mag-result-index").new()
   local runs, conversations, sequence = {}, {}, 0
+
+  if actor.listen_private then actor.listen_private(function(reply) index.observe(reply, runs) end) end
 
   local function receipt(event, rejection)
     local node = conversations[event.conversation_id]
@@ -336,6 +339,7 @@ function M.receiver(publish, actor)
   end
 
   return function(body)
+    if actor.calls then index.observe(body, runs) end
     if actor.compaction then actor.compaction.receive(body) end
     local nodes = runs[body.run_id]
     local node = nodes and nodes[body.node_id]
@@ -352,7 +356,7 @@ function M.receiver(publish, actor)
         if actor.kind == "mag.model_turn" then
           attempt_prefix = body.context.scope .. "/" .. prefix
         end
-        node = { id = prefix, prefix = attempt_prefix, visits = 0, run_id = body.run_id, node_id = body.node_id,
+        node = { results = index, id = prefix, prefix = attempt_prefix, visits = 0, run_id = body.run_id, node_id = body.node_id,
           attempt = 0, queue = {}, seen = {}, publish = publish, compaction = actor.compaction }
         nodes[body.node_id] = node
         conversations[node.id] = node

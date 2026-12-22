@@ -132,7 +132,7 @@ if CASE == "alternate-owner" then
 end
 actor.spawn(basic)
 actor.spawn(require("runtime.mag-stock-turn")(mag.stock_node_actor, {
-  catalog = require("runtime.mag-catalog")({ advertised }), settlement_ingress = settlements,
+  projection = require("libs.model-context").new(require("libs.model-context-policy")), catalog = require("runtime.mag-catalog")({ advertised }), settlement_ingress = settlements,
 }))
 
 local popup, ready, registered, started, killed, drained = nil, false, false, false, false, false

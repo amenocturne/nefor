@@ -1,7 +1,7 @@
 -- The MAG process speaks JSON lines. This actor reads the bus for it and
 -- publishes what it says. Each line to MAG is one bus message and its sender,
 -- `{ from, body }`; each line from MAG is the body of one message, published
--- here as sent by MAG. For stock model turns only receipts travel on the log;
+-- here as sent by MAG. For model turns and inboxes only receipts travel on the log;
 -- mag-relay holds the fire and done bodies.
 --
 --   actor -> live log -> MAG actor -> process
@@ -46,6 +46,12 @@ return function(command, opts)
     return requests[body.kind] or replies[body.kind] or body.file_approval_id
   end
 
+  -- A private read has no public tool.result. Index the exact reply the
+  -- process accepted (including its framing fallback), not the marker.
+  local readers = {}
+  local function listen(receiver)
+    readers[#readers + 1] = receiver
+  end
   local forward = private.mag_egress {
     transport = opts.private_tool_transport,
     ordinary = function(envs)
@@ -55,7 +61,13 @@ return function(command, opts)
       end
       return true
     end,
-    deliver = function(...) return nefor.engine.deliver(...) end,
+    deliver = function(target, wire)
+      local ok, err = nefor.engine.deliver(target, wire)
+      if not ok then return nil, err end
+      local reply = nefor.json.decode(wire).body
+      for _, receive in ipairs(readers) do receive(reply) end
+      return true
+    end,
   }
 
   local function send(env)
@@ -96,6 +108,7 @@ return function(command, opts)
     receive_msg = receive,
   }
   plugin.stock_node_actor = relay.stock_node_actor
+  plugin.listen_private = listen
   -- A message for MAG alone, not published on the bus.
   plugin.deliver = function(body) return send { from = "nefor-agent", body = body } end
   return plugin

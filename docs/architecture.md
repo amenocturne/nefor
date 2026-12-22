@@ -149,7 +149,14 @@ policy, never the mechanism that classifies commands.
 
 A public worker is an ordinary MAG subgraph. The typed task projection enters
 an inbox, the model's calls go to stock tools, and ordered tool feedback goes
-back to the model through that same inbox. A deferred child result is matched
+back to the model through that same inbox. The example config's `mag-nudges`
+actor keeps each inbox's queues by run and node. It returns one decision per
+firing. The graph projects the answer and next model input separately, so a
+queued prompt and the previous answer can leave together. Projected prompts
+carry the ordered messages in the decision itself. A completion-driven inbox
+returns only the next model input or a decision to hold it.
+
+A deferred child result is matched
 to the original capability invocation; private control metadata binds it to
 that invocation's task, so it cannot nudge the next task on the same worker.
 If a person or child nudges an active worker before publication, the inbox can

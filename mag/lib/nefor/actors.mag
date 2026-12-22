@@ -12,6 +12,7 @@ import nefor.contracts.{}
 import nefor.graph.{}
 
 import nefor.llm.{}
+import nefor.dynamic.{}
 import nefor.graph.named.{}
 
 // A reasoning effort that may be absent; value is a provider-neutral name
@@ -80,14 +81,28 @@ let llm<M, I, O>: fn(String, fn(M) -> AuthoredModel, AgentConfig<M>, ModelPorts)
 
 type Worker<I, O> {node: g.Node<I, core.types.Result<nefor.contracts.AgentError, O>>, inbox: named.NamedNode, model: named.NamedNode}
 
+// A revision replaces a whole collection, even when it contains no items.
+// Publication starts a stream only after the inbox releases the answer.
+let publish_collection<O>: fn(String) -> named.NamedNode = |id| => {
+  let input = g.port(id, type_tag<core.types.Result<nefor.contracts.AgentError, nefor.dynamic.Draft<O>>>(), "nefor.dynamic.Draft")
+  let output = g.port(id, type_tag<core.types.Result<nefor.contracts.AgentError, O>>(), "nefor.agent.Result")
+  let actor = g.actor(id, "nefor.factory.dynamic-publish", [type_evidence(get(input, "type")), type_evidence(get(output, "type"))], nefor.dynamic.DynamicParams {}, g.store_port(input), [g.store_port(output)])
+  let node = g.node(id, "ordinary", [actor], [], [], input, output)
+  named.subgraph(node, [named.whole_input("draft", node)], [named.whole_output("answer", node)])
+}
+
 // The typed node keeps the ordinary task/result boundary; named ports expose
 // the same subgraph for explicitly wired nudges and cancellation.
 let assemble_worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, WorkerConfig<M>, Bool) -> Worker<I, O> = |id, resolve_model, config, cancellation| => {
   let agent_config = get(config, "agent")
   let task = nefor.llm.prompt_projection<I>(str(id, ".entry"))
   let entry = named.subgraph(task, [named.whole_input("task", task)], [named.whole_output("projected", task)])
-  let model = llm<M, String, O>(str(id, ".llm"), resolve_model, agent_config, ModelPorts {options: false, completed: false, cancelled: true})
-  let inbox = nudges.inbox_with_cancellation<core.types.Result<nefor.contracts.AgentError, O>>(str(id, ".inbox"), nudges.Lifetime.OneShot, cancellation)
+  let contract = nefor.llm.output_contract(type_evidence(type_tag<O>()))
+  let streaming = match contract {case Dynamic(_) => true, case Ordinary(_) => false}
+  let ports = ModelPorts {options: false, completed: false, cancelled: true}
+  let model = if streaming then nefor.llm.model_with_contract<String, nefor.dynamic.Draft<O>>(str(id, ".llm"), resolve_agent_spec(resolve_model, agent_config), ports, contract) else llm<M, String, O>(str(id, ".llm"), resolve_model, agent_config, ports)
+  let inbox = if streaming then nudges.inbox_with_cancellation<core.types.Result<nefor.contracts.AgentError, nefor.dynamic.Draft<O>>>(str(id, ".decision"), nudges.Lifetime.OneShot, cancellation) else nudges.inbox_with_cancellation<core.types.Result<nefor.contracts.AgentError, O>>(str(id, ".inbox"), nudges.Lifetime.OneShot, cancellation)
+  let publication = if streaming then publish_collection<O>(str(id, ".inbox")) else inbox
   let toolset = get(agent_config, "toolset")
   let workflow_start = get(config, "workflow_start")
   let deferred = match workflow_start { case Disabled => false, case Tool(name) => true }
@@ -99,7 +114,7 @@ let assemble_worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, WorkerConfig<M>
       named.subgraph(tool_node, [named.whole_input("calls", tool_node)], [named.whole_output("handle", tool_node)])
     },
   }
-  let edges = concat([
+  let edges = concat(if streaming then [named.edge(inbox, "answer", publication, "draft")] else ([]: List<g.Edge>), concat([
     named.edge(entry, "projected", inbox, "projected"),
     named.edge_case(inbox, "out", "Projected", model, "projected"),
     named.edge_case(inbox, "out", "Followup", model, "followup"),
@@ -109,11 +124,11 @@ let assemble_worker<M, I, O>: fn(String, fn(M) -> AuthoredModel, WorkerConfig<M>
     named.edge(model, "tool_calls", executor, "calls"),
     named.edge(executor, "handle", inbox, "results"),
     named.edge_case(inbox, "out", "Resume", model, "tool_results"),
-  ] else ([]: List<g.Edge>), if deferred then [named.edge(executor, "workflow_result", inbox, "workflow_result")] else ([]: List<g.Edge>)))
-  let members = concat([get(entry, "backing"), get(model, "backing"), get(inbox, "backing")], if has_executor then [get(executor, "backing")] else ([]: List<g.StoredNode>))
+  ] else ([]: List<g.Edge>), if deferred then [named.edge(executor, "workflow_result", inbox, "workflow_result")] else ([]: List<g.Edge>))))
+  let members = concat([get(entry, "backing"), get(model, "backing"), get(inbox, "backing")], concat(if streaming then [get(publication, "backing")] else ([]: List<g.StoredNode>), if has_executor then [get(executor, "backing")] else ([]: List<g.StoredNode>)))
   let actors = flat_map(((|member| => get(member, "actors")): fn(g.StoredNode) -> List<g.Actor>), members)
-  let nodes = [g.logical_node([id], []), g.logical_node([id, "entry"], [str(id, ".entry")]), g.logical_node([id, "llm"], g.actor_ids(get(get(model, "backing"), "actors"))), g.logical_node([id, "inbox"], [str(id, ".inbox")])]
-  let answer = g.Port<core.types.Result<nefor.contracts.AgentError, O>> {`type`: type_tag<core.types.Result<nefor.contracts.AgentError, O>>(), boundary: get(named.lookup_output(inbox, "answer"), "boundary")}
+  let nodes = [g.logical_node([id], []), g.logical_node([id, "entry"], [str(id, ".entry")]), g.logical_node([id, "llm"], g.actor_ids(get(get(model, "backing"), "actors"))), g.logical_node([id, "inbox"], if streaming then [str(id, ".decision"), str(id, ".inbox")] else [str(id, ".inbox")])]
+  let answer = g.Port<core.types.Result<nefor.contracts.AgentError, O>> {`type`: type_tag<core.types.Result<nefor.contracts.AgentError, O>>(), boundary: get(named.lookup_output(publication, "answer"), "boundary")}
   // A full text turn without advertised tools closes its own feedback loop.
   let internal_routes = flat_map(((|member| => get(member, "routes")): fn(g.StoredNode) -> List<g.StoredRoute>), members)
   let assembled = g.node_with_operations_and_nodes(id, "ordinary", actors, concat(internal_routes, flat_map(named.routes, edges)), [], [], concat(nodes, if has_executor then [g.logical_node([id, "tools"], g.actor_ids(get(get(executor, "backing"), "actors")))] else ([]: List<g.LogicalNode>)), get(task, "input"), answer)

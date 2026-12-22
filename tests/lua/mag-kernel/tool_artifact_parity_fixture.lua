@@ -42,13 +42,14 @@ return function(continuation_request, batch)
     assert(dump:read("*a") == input.output)
     assert(dump:close())
 
+    local store = require("work-run").result_store()
     local invocation, slot
     local runner = assert(run_tool.construct("parity.run-tool", {
       tools = { input.name }, tool_approval_policy = { constructor = "Default" },
     }, function(msg)
       if msg.kind == "capability.invoke" then invocation = msg end
-      if msg.kind == "generic-tool.ToolHandle" then slot = msg.value.results[1] end
-    end, {}))
+      if msg.kind == "generic-tool.ToolHandle" then slot = store.take_results(msg.value)[1] end
+    end, store))
     runner.deliver { firing_id = "artifact-slot", messages = { { tag = "generic-tool.ToolCalls",
       message = { value = { calls = { { id = input.id, name = input.name, args = {} } } } },
     } } }

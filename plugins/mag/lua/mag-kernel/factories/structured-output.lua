@@ -33,7 +33,7 @@ M.declaration = {
     conversation_id = "string?",
     initial_messages = "table?", delivery_id = "string?", turn_id = "string?", submission_ids = "table?", input_cause = "string?",
     authored_prompt = "string?",
-    dynamic = "bool?", dynamic_item_type = "string?", dynamic_item_descriptor = "table?",
+    dynamic = "bool?", draft_collection = "bool?", dynamic_item_type = "string?", dynamic_item_descriptor = "table?",
   },
   template = { relocations = {}, parameter_equals = { dynamic = false } },
   inputs = { provider_input = "generic-provider.ProviderOut" },
@@ -320,7 +320,13 @@ local function construct(id, params, emit, deps, full_turn, prompt_only)
             state:record_calls(result, calls)
             state:append({ role = "tool", tool_call_id = call.id, name = call.name,
               content = json_encode(call.runtime_result) })
-            if params.dynamic then finish_dynamic(state, value) else finish_result(state, value) end
+            if params.draft_collection then
+              finish_result(state, { collection = { items = nefor.json.mark_array(value) } })
+            elseif params.dynamic then
+              finish_dynamic(state, value)
+            else
+              finish_result(state, value)
+            end
             return true
           end
         end
@@ -356,6 +362,7 @@ local turn_input = {kind="adt", name="nefor.turn.ModelInput", arguments={}, cons
   {name="Cancel", payload={kind="primitive", name="String"}},
   {name="Followup", payload={kind="list", item={kind="named", name="nefor.turn.TurnNudge", arguments={}}}},
   {name="Left", payload={kind="primitive", name="String"}},
+  {name="Messages", payload={kind="named", name="nefor.turn.Projection", arguments={}}},
   {name="Options", payload=selection},
   {name="Projected", payload={kind="named", name="nefor.contracts.ProviderInput", arguments={}}},
   {name="Right", payload={kind="named", name="nefor.turn.Round", arguments={}}},

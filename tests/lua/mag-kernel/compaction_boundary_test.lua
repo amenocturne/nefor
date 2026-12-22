@@ -17,11 +17,12 @@ local function calls(...)
   return { tool_calls = out }
 end
 local function continue_batch(t)
+  local store = require("work-run").result_store()
   local emitted = last(t.out, "generic-tool.ToolCalls")
   local tools = {}
   local runner = assert(run_tool.construct("tools", { tools = nefor.json.mark_array({}), tool_approval_policy = { constructor = "Default" } },
-    function(m) tools[#tools + 1] = m end))
-  runner.deliver({ messages = { { tag = "generic-tool.ToolCalls", message = emitted } } })
+    function(m) tools[#tools + 1] = m end, store))
+  runner.deliver({ firing_id = "tools:1", messages = { { tag = "generic-tool.ToolCalls", message = emitted } } })
   for _, m in ipairs(tools) do
     if m.kind == "capability.invoke" then
       assert(m.capability ~= "self_compact")
@@ -32,7 +33,7 @@ local function continue_batch(t)
   local input
   local adapter = assert(tool_result.construct("adapt", {}, function(m)
     if m.kind == "generic-provider.ProviderOut" then input = m end
-  end))
+  end, store))
   adapter.deliver({ messages = { { message = last(tools, "generic-tool.ToolHandle") } } })
   t.actor.deliver({ messages = { { message = input } } })
 end
@@ -71,7 +72,7 @@ do
   local tools = {}
   local runner = assert(run_tool.construct("local-tools", { tools = nefor.json.mark_array({}),
     tool_approval_policy = { constructor = "Default" } }, function(m) tools[#tools + 1] = m end))
-  runner.deliver({ messages = {{ tag = "generic-tool.ToolCalls", message = emitted }} })
+  runner.deliver({ firing_id = "tools:1", messages = {{ tag = "generic-tool.ToolCalls", message = emitted }} })
   local request = last(tools, "capability.invoke").request
   eq(table.concat(request.request_local_tools, ","), "ordinary,self_compact")
   eq(#request.allowlist, 0)
@@ -155,7 +156,7 @@ for _, shape in ipairs({ "{}", "[]" }) do
     local tools = {}
     local runner = assert(run_tool.construct("tools", { tools = nefor.json.mark_array({}),
       tool_approval_policy = { constructor = "Default" } }, function(m) tools[#tools + 1] = m end))
-    local completion = runner.deliver({ messages = { { tag = emitted.kind, message = emitted } } })
+    local completion = runner.deliver({ firing_id = "tools:1", messages = { { tag = emitted.kind, message = emitted } } })
     eq(completion.status, "ok")
     eq(count(tools, "capability.invoke"), 0)
     local output = assert(last(tools, "generic-tool.ToolHandle"))

@@ -98,6 +98,11 @@ fn work_host_factory_declarations_match_nodes_json() {
     assert_eq!(
         external,
         std::collections::BTreeMap::from([
+            ("nudges".to_owned(), "graph.node.nudges"),
+            (
+                "completion-nudges".to_owned(),
+                "graph.node.completion_nudges"
+            ),
             ("retry-gate".to_owned(), "graph.node.retry_gate"),
             ("options".to_owned(), "graph.node.options"),
             ("model-prompt".to_owned(), "graph.node.model_prompt"),

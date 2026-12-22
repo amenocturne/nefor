@@ -1312,7 +1312,7 @@ local function generation_selection_with_compaction(tokens, same_turn)
       end
       commands[#commands + 1] = json.decode(json.encode(body))
     end, deps)
-  end, { catalog = { read = { name = "read", owner = "files", description = "Read",
+  end, { projection = require("libs.model-context").new(require("libs.model-context-policy")), catalog = { read = { name = "read", owner = "files", description = "Read",
     parameters = { type = "object" }, execution = { kind = "routed" } } } })
   local params = { provider = "p", model = "old", conversation_id = cid, tools = { "read" },
     live_report = false, model_profile = { present = false, value = "" },
@@ -1370,7 +1370,13 @@ local function generation_selection_with_compaction(tokens, same_turn)
       latest_response_usage = usage and { kind = "completed_response", total_tokens = usage } })
     assert_eq(done[prompt].constructor, "ToolCalls")
     assert_eq(done[prompt].value.calls[1].id, id)
-    input(id, "Right", { feedback = { results = json.mark_array({{ id = id, name = "read", output = "ok" }}) },
+    receive({ kind = "gate.tool.invoke", id = id, name = "read", invocation = { capability_id = id,
+      run_id = "run", actor_id = "tools", model_actor_id = "model", conversation_id = cid,
+      tool_slot = { firing_id = id, index = 1 } } })
+    receive({ kind = "tool.result", id = id, output = "ok" })
+    input(id, "Right", { feedback = { executor = "tools", firing_id = id, results = json.mark_array({{
+      id = id, name = "read", origin = { constructor = "Conversation", value = cid },
+      settlement = { constructor = "Returned", value = json.decode("null") } }}) },
       following = json.mark_array({}) })
   end
   input("A", "Left", "A")
@@ -1573,7 +1579,7 @@ local function usage_of_resumed_request()
   local function process(run_id, firing)
     receive = stock(function(node, deps)
       return node.new(function(body) commands[#commands + 1] = json.decode(json.encode(body)) end, deps)
-    end, { catalog = {} })
+    end, { projection = require("libs.model-context").new(require("libs.model-context-policy")), catalog = {} })
     receive(json.decode(json.encode({ kind = "mag.model_turn", run_id = run_id, node_id = "model", firing_id = firing,
       params = params, context = { scope = "r1", session_id = "session", conversation_id = cid },
       input = { constructor = "Begin", value = { turn_id = "turn-" .. firing, occurrence = 1,

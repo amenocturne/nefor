@@ -458,6 +458,25 @@ pub mod kernel {
                 let step: Function = install
                     .call((build, lua.to_value(&specs).unwrap(), "openai-provider"))
                     .unwrap();
+                // In-process callers hand the reply directly to the kernel instead
+                // of broadcasting the tool.result the stock actor also reads.
+                lua.load(
+                    r#"
+                    local step = ...
+                    local work = require("work")
+                    local respond = work.bus_response
+                    function work:bus_response(reply)
+                      if not reply.synthetic_interrupt then
+                        step("tool-gate", { kind = "tool.result", id = reply.id, result = reply.result,
+                          error = reply.error, completion_delivery = reply.completion_delivery,
+                          full_tool_output_path = reply.full_tool_output_path })
+                      end
+                      return respond(self, reply)
+                    end
+                    "#,
+                )
+                .call::<()>(step.clone())
+                .unwrap();
                 lua.set_named_registry_value("stock-step", step).unwrap();
                 lua.set_app_data(Vec::<Event>::new());
             }
@@ -609,6 +628,21 @@ pub mod kernel {
                     break;
                 }
                 for body in batch {
+                    if body
+                        .get("invocation")
+                        .and_then(|v| v.get("tool_slot"))
+                        .is_some()
+                        && host.work_lua().app_data_ref::<Vec<Event>>().is_some()
+                    {
+                        stock_step(host, "mag", &body, None);
+                    }
+                    if let Some(reply) =
+                        crate::canonical_conversation::nudges(host.work_lua(), &body)
+                    {
+                        let run = host.external_done(reply["body"].as_object().unwrap())?;
+                        assert_eq!(run.as_deref(), body["run_id"].as_str());
+                        continue;
+                    }
                     if matches!(
                         body["kind"].as_str(),
                         Some("mag.model_turn" | "graph.node.signal" | "graph.node.cancel")
@@ -1503,6 +1537,7 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 json!({"finish_reason":"stop", "text":"Child after feedback"}),
                 None,
             );
+            drain();
             let child_result = host
                 .take_run_complete(child)
                 .unwrap()
@@ -1857,9 +1892,9 @@ compile_graph(source("task", "Child task") >>> agent<_, String, TextAnswer>("chi
                 .iter()
                 .any(|e| e.get("from").is_some_and(|id| id == "callback-cancel")));
             assert!(
-                !next.iter().any(|e| e
-                    .get("wire")
-                    .is_some_and(|wire| wire == "nefor.turn.Cancelled")),
+                !next
+                    .iter()
+                    .any(|e| e["kind"] == SHELL && e["node_id"] == "cancel-observed"),
                 "committed A also cancelled"
             );
             let recorded_text = |events: &[Map<String, JsonValue>], text| {
@@ -2639,9 +2674,11 @@ compile_graph(source("task", "Test") >>> agent<Unit, String, TextAnswer>("worker
                         ("From a workflow", Some("internal_async_completion"))
                     ]
                 );
-                // The followup firing opens while the settling firing's output
-                // is routed, so the model stays busy across the two.
-                assert_eq!(activity(&completed), ["completed", "firing", "request"]);
+                // The inbox decides after the model settles.
+                assert_eq!(
+                    activity(&completed),
+                    ["completed", "idle", "firing", "busy", "request"]
+                );
                 let followup = request(&completed);
                 assert_ne!(followup, request(&retry));
                 assert!(activity(&drain()).is_empty());
@@ -3315,6 +3352,7 @@ nefor.artifact.compile_graph(contextual)
                     json!({"finish_reason":"tool_calls","tool_calls":[{"id":"submit","name":"submit_output","args":{}}]}),
                 );
             }
+            drain();
             let completed = host
                 .take_run_complete(run)
                 .unwrap()

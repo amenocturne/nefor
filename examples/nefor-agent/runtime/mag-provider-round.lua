@@ -1,5 +1,5 @@
 -- A firing ends at the provider's answer. MAG sends ToolCalls through the
--- gate and tool-result, then brings the prepared messages back as Feedback.
+-- gate. Feedback identifies the replies to prepare for the next request.
 -- The recorder stays here so each result closes the exchange it started.
 local model = require("runtime.mag-model-turn")
 local approval = require("nefor.tool_approval")
@@ -27,28 +27,11 @@ end
 
 local normalize = model.normalize
 
-local function feedback(value, calls)
-  local batch = type(value) == "table" and value.content
-  if not list(batch) or #batch ~= #calls then return nil, "expected one prepared result per call" end
-  local messages = {}
-  for i, call in ipairs(calls) do
-    local message = batch[i]
-    if type(message) ~= "table" or message.role ~= "tool" or message.tool_call_id ~= call.id
-        or message.name ~= call.name then return nil, "tool feedback mismatch at index " .. i end
-    if not ((message.error == nil and type(message.content) == "string")
-        or (type(message.error) == "string" and message.content == nil)) then
-      return nil, "expected a prepared text tool result or error"
-    end
-    local size = message.original_size
-    if size ~= nil and (type(size) ~= "number" or size <= 0 or math.tointeger(size) == nil) then
-      return nil, "invalid prepared tool result size"
-    end
-    messages[i] = message
-  end
-  return messages
-end
+local feedback = require("runtime.mag-stock-feedback")
+local unused = require("runtime.mag-result-index").unused
 
-function M.new(publish, catalog)
+function M.new(publish, deps)
+  local catalog = deps.catalog
   local actor = { name = M.name, kind = "mag.provider_round", normalize = normalize }
 
   local function done(fire, constructor, value)
@@ -88,9 +71,14 @@ function M.new(publish, catalog)
       node.selection = node.selection or params.selection
       messages = { { role = "user", content = value } }
     elseif kind == "Feedback" then
-      if not turn or turn.phase ~= "feedback" then return reject("no outstanding tool batch") end
-      messages, err = feedback(value, turn.calls)
+      if not turn or turn.phase ~= "feedback" then
+        node.results.take(node.run_id, value, node.id)
+        unused(node, value, "feedback_without_waiting_turn")
+        return reject("no outstanding tool batch")
+      end
+      messages, err = feedback(node, value, {}, deps.projection)
       if not messages then
+        unused(node, value, "feedback_rejected")
         turn.fire = fire
         return model.stop(node, err)
       end
@@ -119,9 +107,10 @@ function M.new(publish, catalog)
     if node.turn and node.turn.phase ~= "closing" then model.stop(node, "provider round interrupted", true) end
   end
 
+  actor.listen_private = deps.listen_private
   return model.receiver(publish, actor)
 end
 
-return function(node, catalog)
-  return node(M, catalog)
+return function(node, catalog, projection, listen_private)
+  return node(M, { projection = projection, catalog = catalog, listen_private = listen_private })
 end

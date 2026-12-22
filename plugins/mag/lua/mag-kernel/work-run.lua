@@ -22,6 +22,23 @@ local Work = require("work")
 
 local M = {}
 
+function M.result_store()
+  local batches = {}
+
+  local function take_results(handle)
+    if #handle.results == 0 then return nefor.json.mark_array({}) end
+    local batch = batches[handle.firing_id]
+    if not batch or batch.executor ~= handle.executor then return nil, "unknown tool firing" end
+    batches[handle.firing_id] = nil
+    return batch.results, nil, batch.discard
+  end
+
+  local function remember_results(handle, results, discard)
+    batches[handle.firing_id] = { executor = handle.executor, results = results, discard = discard }
+  end
+  return { remember_results = remember_results, take_results = take_results }
+end
+
 -- A leveled sink over the host's single `nefor.log(msg)`. Level and run scope
 -- travel as a prefix, so interleaved concurrent-run logs stay attributable.
 function M.logger(scope)
@@ -128,6 +145,8 @@ function M.new(meta, view)
   -- id -> wire -> true for every output a route, the result or an operation
   -- consumes, as of the run's latest modification.
   local consumed = {}
+  local store = M.result_store()
+  local take_results = store.take_results
 
   local function invocation_provenance(actor_id, capability_id, request)
     local provenance = {
@@ -235,11 +254,13 @@ function M.new(meta, view)
     for _, endpoint in ipairs(record.outputs or {}) do outputs[endpoint.wire] = true end
     local deps = {
       outputs = outputs,
+      take_results = take_results,
       next_collection_seq = view.next_collection_seq,
       compaction = run.compaction.facet(record.id),
       -- Runs queued work in the firing that queued it.
       within_firing = function(firing_id, call) return run.host:within(record.id, firing_id, call) end,
       conversation = {
+        take_results = take_results,
         id = actor_conversation_id,
         root_id = run.conversation_id,
         is_root = is_root_conversation,
@@ -275,7 +296,16 @@ function M.new(meta, view)
       return true
     end
     if is_executor then
-      if not peer_conversation_id then deps.external_peer = conversation_peer end
+      deps.model_active = view.model_active
+      if not peer_conversation_id and conversation_peer then
+        deps.external_peer = conversation_peer
+      end
+      if peer_conversation_id or not conversation_peer then
+        deps.remember_results = function(handle, results, discard)
+          if deps.unused_tool_handle() then return end
+          store.remember_results(handle, results, discard)
+        end
+      end
       deps.unused_tool_handle = function()
         local wires = consumed[record.id]
         return not (wires and wires["generic-tool.ToolHandle"])

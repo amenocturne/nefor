@@ -12,7 +12,9 @@ import nefor.mag.{}
 
 import nefor.node.{}
 
-type DynamicList<T> {}
+// A draft contains all items. Only the published port carries a stream.
+type DynamicList<T> {items: List<T>}
+type Draft<O> {collection: O}
 
 type Indexed<T> {collection: String, index: Int, value: T}
 

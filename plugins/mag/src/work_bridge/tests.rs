@@ -264,9 +264,15 @@ fn a_tool_reply_settles_the_run_tool_firing() {
         panic!("one ToolHandle");
     };
     assert_eq!(handle.message["kind"], "generic-tool.ToolHandle");
-    assert_eq!(handle.message["value"]["results"][0]["output"], "body");
+    assert_eq!(
+        handle.message["value"]["results"][0]["settlement"]["constructor"],
+        "Returned"
+    );
+    assert_eq!(handle.message["value"]["firing_id"], "firing:1");
     assert!(handle.discard_tool_batch.is_some());
-    assert!(handle.observation.is_some());
+    assert!(handle.message["value"]["results"][0]
+        .get("output")
+        .is_none());
 
     let replayed = run.bus_response(&object(json!({"id": "r1/cap-1", "result": "again"})));
     assert!(!replayed.claimed, "a request settles once");
@@ -527,9 +533,12 @@ fn overlapping_batches_settle_their_own_firings() {
             "the reply's done answers its own firing"
         );
         assert_eq!(done.status, Status::Ok);
+        let handle = &done.outputs[0].message["value"];
+        assert_eq!(handle["firing_id"], firing);
+        assert_eq!(handle["results"][0]["id"], "same-id");
         assert_eq!(
-            done.outputs[0].message["value"]["results"][0]["output"],
-            label
+            handle["results"][0]["settlement"]["constructor"],
+            "Returned"
         );
         assert_eq!(
             done.outputs[0].message["control_metadata"]["firing_id"], firing,
@@ -563,6 +572,10 @@ fn an_interrupt_cancels_and_settles_the_open_tool_call() {
         "generic-tool.ToolHandle",
         &["generic-provider.ProviderOut"],
     );
+    run.consumed_outputs(&BTreeSet::from([(
+        "rt".to_owned(),
+        "generic-tool.ToolHandle".to_owned(),
+    )]));
     open(&mut run, &feedback);
     let ids = invoke(&emits, &mut run, "rt", &["read_file"]);
 

@@ -36,6 +36,12 @@ impl CanonicalConversation {
         forward: &mut impl FnMut(&Value) -> bool,
     ) {
         use tokio::io::AsyncWriteExt;
+        if let Some(reply) = crate::canonical_conversation::nudges(&self.lua, body) {
+            stdin.write_all(reply.to_string().as_bytes()).await.unwrap();
+            stdin.write_all(b"\n").await.unwrap();
+            stdin.flush().await.unwrap();
+            return;
+        }
         let output = handle(&self.lua, body, self.translator);
         for event in output["events"].as_array().unwrap() {
             if !forward(event) {

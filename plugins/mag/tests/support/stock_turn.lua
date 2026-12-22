@@ -17,7 +17,7 @@ return function(settlements, specs, translator, canonical_test_handle)
     end,
   })
   local actor = require("runtime.mag-stock-turn")(relay.stock_node_actor, {
-    catalog = require("runtime.mag-catalog")(sources), settlement_ingress = settlements,
+    projection = require("libs.model-context").new(require("libs.model-context-policy")), catalog = require("runtime.mag-catalog")(sources), settlement_ingress = settlements,
   })
   local queue
   local function enqueue(payload, target)
@@ -28,6 +28,10 @@ return function(settlements, specs, translator, canonical_test_handle)
   local send, try_send = nefor.engine.send, nefor.engine.try_send
   local request_fires = {}
   return function(source, body)
+    if body.kind == "tool.result" or (body.invocation and body.invocation.tool_slot) then
+      actor.receive_msg { origin = "step", payload = nefor.json.encode { type = "event", from = source, body = body } }
+      return nefor.json.mark_array({})
+    end
     local fire
     if body.kind == "mag.model_turn" then
       fire = { run_id = body.run_id, node_id = body.node_id, firing_id = body.firing_id }

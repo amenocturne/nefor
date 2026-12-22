@@ -458,5 +458,60 @@
     "type_variables": [
       "T"
     ]
+  },
+  {
+    "approval": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "dynamic publication",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "inputs": {
+      "effect": "nefor.dynamic.Draft"
+    },
+    "name": "dynamic-publish",
+    "outputs": [
+      "nefor.agent.Result"
+    ],
+    "params": {},
+    "semantic": {
+      "input": {
+        "kind": "variable",
+        "name": "I"
+      },
+      "inputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "I"
+          },
+          "wire": "nefor.dynamic.Draft"
+        }
+      ],
+      "output": {
+        "kind": "variable",
+        "name": "O"
+      },
+      "outputs": [
+        {
+          "type": {
+            "kind": "variable",
+            "name": "O"
+          },
+          "wire": "nefor.agent.Result"
+        }
+      ]
+    },
+    "signals": {},
+    "type_variables": [
+      "I",
+      "O"
+    ]
   }
 ]

@@ -77,6 +77,7 @@ local function continuation_request(results, label, history, following)
     barrier = function(args) return { watermark = assert(reader:watermark(args.conversation_id)) } end,
     read = function(args) return reader:context(args.conversation_id, args) end,
   })
+  local store = require("work-run").result_store()
   local invocations, calls_event, prepared, observation = {}, nil, nil, nil
   local instance = assert(boundary.construct(id, {
     provider = "parity", model = "offline", history = history, output_type = "text-answer-id",
@@ -93,7 +94,7 @@ local function continuation_request(results, label, history, following)
     send(request)
   end, {
     full_turn = following ~= nil,
-    conversation = { id = conversation_id, turn_id = id .. ":turn",
+    conversation = { take_results = store.take_results, id = conversation_id, turn_id = id .. ":turn",
       provenance = { actor_id = id, run_id = id .. ":run" },
       emit = function(fact) send(conversation_protocol.fact_append { fact = fact }) end },
     compaction = transport.facet,
@@ -124,17 +125,23 @@ local function continuation_request(results, label, history, following)
       prepared = json.decode(json.encode(message))
       instance.deliver(turn(prepared))
     end
-  end)
+  end, store)
   local external = {}
   for _, result in ipairs(results) do
     if not result.local_result then external[#external + 1] = result end
   end
+  local handle = { executor = "worker.run-tool", firing_id = "firing:1", results = json.mark_array({}) }
+  for i, result in ipairs(external) do
+    handle.results[i] = { id = result.id, name = result.name, origin = { constructor = "Conversation", value = conversation_id },
+      settlement = { constructor = result.error and "Failed" or "Returned", value = json.decode("null") } }
+  end
+  store.remember_results(handle, json.mark_array(external))
   if following then
     instance.deliver(turn({ value = { constructor = "Right", value = {
-      feedback = { results = nefor.json.mark_array(external) }, following = following,
+      feedback = handle, following = following,
     } } }))
   else
-    adapter.deliver({ firing_id = "firing:2", messages = { { message = { value = { results = external } } } } })
+    adapter.deliver({ firing_id = "firing:2", messages = { { message = { value = handle } } } })
   end
 
   assert(#requests == 2, label .. ": no unique continuation request: " .. table.concat(errors, "\n"))
@@ -145,7 +152,7 @@ local function continuation_request(results, label, history, following)
     label .. ": expected correlated continuation request")
   if not baseline and (label == "batch" or label == "mixed-error") then
     dofile(root .. "/tests/lua/mag-kernel/inspector_parity_fixture.lua")(
-      send, replies, id .. ":run", conversation_id, calls_event, external, prepared, request.body.messages)
+      send, replies, id .. ":run", conversation_id, calls_event, external, handle, prepared, request.body.messages)
   end
   return request.body.messages, facts, prepared, persisted, conversation_id, observation, send, replies
 end

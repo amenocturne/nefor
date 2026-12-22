@@ -1,12 +1,11 @@
 -- Prepare the live ToolHandle without writing any facts. The turn recorder
 -- settles the whole validated batch once, before the next provider request.
 local model = require("runtime.mag-model-turn")
-local context = require("libs.model-context")
 local facts = require("libs.conversation-facts")
 local causes = require("nefor.conversation_protocol").input_cause
 local json = require("nefor.json_copy")
 
-local function prepare(result)
+local function prepare(result, context)
   if type(result) ~= "table" or json.is_array(result)
       or not model.identifier(result.id) or not model.identifier(result.name) then
     return nil, "must be an object with a tool call id and name"
@@ -40,13 +39,11 @@ end
 
 -- Tool bodies and workflow completions share the continuation budget. Person
 -- messages and the framing around the workflow body don't consume it.
-local function following(messages, nudges)
+local function following(messages, nudges, context)
   local slots, entries = {}, {}
+  for j, message in ipairs(messages) do entries[j] = facts.tool_context_entry(message) end
   for i, nudge in ipairs(nudges) do
     if nudge.constructor == "InternalAsyncCompletion" then
-      if #entries == 0 then
-        for j, message in ipairs(messages) do entries[j] = facts.tool_context_entry(message) end
-      end
       local value = nudge.value
       entries[#entries + 1] = { value = value.text,
         output_path = value.output_path.present and value.output_path.value or nil }
@@ -69,12 +66,11 @@ local function following(messages, nudges)
   return messages
 end
 
-return function(node, fire)
-  local input = fire.input
+return function(node, handle, nudges, context)
+  local results, lookup_error = node.results.take(node.run_id, handle, node.id)
+  if not results then return nil, lookup_error end
   local calls = node.turn and node.turn.calls
-  if input.constructor ~= "Right" or not calls then return nil, "no outstanding tool batch" end
-  local round = input.value
-  local results = round.feedback.results
+  if not calls then return nil, "no outstanding tool batch" end
   if type(results) ~= "table" then
     return nil, "Expected the tool executor's result batch to continue the provider turn"
   end
@@ -83,21 +79,14 @@ return function(node, fire)
   end
   if #results < #calls then return nil, "Tool result batch has fewer results than pending calls" end
   if #results > #calls then return nil, "Tool result batch has more results than pending calls" end
-  local origin = fire.metadata and fire.metadata[1]
-  local control = origin and origin.control_metadata
-  local refs = control and control.tool_result_refs
-  if refs and (not model.list(refs) or #refs ~= #calls) then return nil, "invalid tool result references" end
   local messages = {}
   for i, call in ipairs(calls) do
-    local message, err = prepare(results[i])
+    local message, err = prepare(results[i], context)
     if not message then return nil, ("Tool result batch entry %d %s"):format(i, err) end
-    local ref = refs and refs[i]
-    if message.tool_call_id ~= call.id or message.name ~= call.name
-        or (refs and (type(ref) ~= "table" or ref.index ~= i or ref.conversation_id ~= node.id
-          or ref.tool_call_id ~= call.id)) then
+    if message.tool_call_id ~= call.id or message.name ~= call.name then
       return nil, ("Tool result batch entry %d does not match the pending call"):format(i)
     end
     messages[i] = message
   end
-  return following(messages, round.following)
+  return following(messages, nudges, context)
 end

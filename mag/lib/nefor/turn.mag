@@ -24,4 +24,5 @@ type TurnStart {occurrence: Int, turn_id: String, messages: List<PromptMessage>,
 type TurnSteer {turn_id: String, messages: List<PromptMessage>}
 type TurnCancel {turn_id: String, reason: String}
 type TurnReport<O> = Settled(O) | Cancelled(Cancelled) | Stop(Unit)
-type ModelInput = Begin(TurnStart) | Steer(TurnSteer) | StopTurn(TurnCancel) | Cancel(String) | Left(String) | Right(Round) | Projected(contracts.ProviderInput) | Followup(List<TurnNudge>) | Options(GenerationSelection)
+type Projection {messages: List<JsonValue>}
+type ModelInput = Messages(Projection) | Begin(TurnStart) | Steer(TurnSteer) | StopTurn(TurnCancel) | Cancel(String) | Left(String) | Right(Round) | Projected(contracts.ProviderInput) | Followup(List<TurnNudge>) | Options(GenerationSelection)

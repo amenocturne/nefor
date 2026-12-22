@@ -679,7 +679,7 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
   let staged_returns: fn(StoredRoute) -> List<StoredRoute> = |route| => {
     let from = get(route, "from")
     let inboxes = actors_at(from)
-    if not((=)(get(from, "wire"), "nefor.nudges.Release")) then [route] else
+    if not(contains_string(["nefor.nudges.Decision", "nefor.nudges.Dispatch"], get(from, "wire"))) then [route] else
     if (=)(count(inboxes), 0) then [] else
     map(((|edge| => assoc(route, "from", get(edge, "from"))) : fn(StoredRoute) -> StoredRoute), staged_results(first(inboxes)))
   }
@@ -724,7 +724,7 @@ let model_feedback_errors: fn(GraphAnalysis) -> List<String> = |analysis| => {
       case Unit(_) => found, case Project(_) => found, case Pack(_) => found,
       case Assemble(_) => found, case EmptyList(_) => found, case EmptyNudgeRound(_) => found,
     }) : fn(Bool, Transform) -> Bool), false, get(route, "transforms"))
-    if not((=)(get(from, "wire"), "nefor.nudges.Release")) then [] else
+    if not(contains_string(["nefor.nudges.Decision", "nefor.nudges.Dispatch"], get(from, "wire"))) then [] else
     if not(resumes) then [] else
     if (=)(count(inboxes), 0) then [] else (((| | => {
       let inbox = first(inboxes)

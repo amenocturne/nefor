@@ -38,12 +38,14 @@ local registry = require("shipped-registry")
 local M = { name = "mag-kernel", registry = registry }
 
 function M.new_run(meta, callbacks)
+  local models = {}
   local work_run = WorkRun.new({
     run_id = meta.run_id, scope = meta.scope, session_id = meta.session_id,
     principal = meta.principal, model_snapshot = meta.model_snapshot,
     conversation_id = meta.conversation_id,
     registry = registry, log = WorkRun.logger(meta.scope),
   }, {
+    model_active = function(id) return models[id] ~= nil end,
     done = callbacks.done,
     observe = callbacks.event,
     bus = callbacks.bus,
@@ -55,7 +57,6 @@ function M.new_run(meta, callbacks)
   function run.open(record) return work_run.open(record) end
   function run.fire(id, activation) return work_run.fire(id, activation) end
   function run.kill(id) work_run.kill(id) end
-  local models = {}
   function run.model_retire(id) models[id] = nil end
 
   function run.model_fire(id, firing, kind, turn_id, reason)
@@ -82,7 +83,7 @@ function M.new_run(meta, callbacks)
     end
     if kind == "ToolCalls" then
       local context = metadata.tool_batch_context
-      if not (fire.kind == "Begin" or fire.kind == "Left" or fire.kind == "Projected"
+      if not (fire.kind == "Begin" or fire.kind == "Left" or fire.kind == "Messages" or fire.kind == "Projected"
           or fire.kind == "Followup" or fire.kind == "Right") or node.batch
           or type(context) ~= "table" or type(context.turn_id) ~= "string"
           or (fire.turn_id and fire.turn_id ~= context.turn_id)

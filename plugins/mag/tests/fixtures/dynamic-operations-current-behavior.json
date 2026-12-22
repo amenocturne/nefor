@@ -36,7 +36,7 @@
       },
       {
         "from": "worker.inbox",
-        "from_wire": "nefor.nudges.Release",
+        "from_wire": "nefor.nudges.Decision",
         "to": "worker.llm",
         "to_wire": "nefor.model.Prompt",
         "product_position": -1
@@ -57,7 +57,7 @@
       },
       {
         "from": "worker.inbox",
-        "from_wire": "nefor.agent.Result",
+        "from_wire": "nefor.nudges.Decision",
         "to": "traverse.result",
         "to_wire": "nefor.dynamic.IndexInput",
         "product_position": -1

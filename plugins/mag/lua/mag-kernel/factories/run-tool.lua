@@ -7,7 +7,6 @@ local node_approval = require("node-approval")
 local kinds = require("kinds")
 local approval = require("nefor.tool_approval")
 local json_data = require("nefor.json_copy")
-local result_observation = require("result-observation")
 local tool_protocol = require("nefor.tool_protocol")
 
 local M = {}
@@ -109,11 +108,22 @@ function M.construct(id, params, emit, deps)
 
   local instance = { id = id }
 
-  local function emit_results(results, control_metadata, discard_tool_batch)
-    nefor.json.mark_array(results)
-    emit(sign({ kind = "generic-tool.ToolHandle",
-      value = { results = results }, results = results, control_metadata = control_metadata }),
-      result_observation.batch("results", results), discard_tool_batch)
+  local function emit_results(results, control_metadata, interrupted, call_refs, discard_tool_batch, external_model)
+    local refs = nefor.json.mark_array({})
+    for i, result in ipairs(results) do
+      local kind = tool_protocol.has_error(result) and "Failed" or "Returned"
+      if result.invalid_arguments then kind = "InvalidArguments" end
+      if interrupted[i] then kind = "Interrupted" end
+      local ref = call_refs[i]
+      local origin = ref and { constructor = "Conversation", value = ref.conversation_id }
+        or { constructor = "Standalone", value = nefor.json.decode("null") }
+      refs[i] = { origin = origin, id = result.id, name = result.name, settlement = { constructor = kind,
+        value = interrupted[i] and result.error or nefor.json.decode("null") } }
+    end
+    local handle = { executor = id, firing_id = control_metadata.firing_id, results = refs }
+    if not external_model and deps.remember_results and #results > 0 then deps.remember_results(handle, results, discard_tool_batch) end
+    emit(sign({ kind = "generic-tool.ToolHandle", value = handle, control_metadata = control_metadata }),
+      nil, discard_tool_batch)
   end
 
   local function unused_slot(batch, index, result)
@@ -129,11 +139,8 @@ function M.construct(id, params, emit, deps)
       slots = nefor.json.mark_array(slots) }
   end
 
-  local function observe_unused(batch, reason)
+  local function disposition(batch)
     local firing_id = batch.control_metadata and batch.control_metadata.firing_id
-    if not firing_id or not deps.diagnostic then return end
-    if batch.disposed then return end
-    batch.disposed = true
     local slots = {}
     for index = 1, batch.expected do
       local result = batch.results[index]
@@ -141,7 +148,12 @@ function M.construct(id, params, emit, deps)
         slots[#slots + 1] = unused_slot(batch, index, result)
       end
     end
-    if #slots > 0 then deps.diagnostic(unused_diagnostic(firing_id, reason, slots)) end
+    return function(reason)
+      if slots and #slots > 0 and deps.diagnostic then
+        deps.diagnostic(unused_diagnostic(firing_id, reason, slots))
+      end
+      slots = nil
+    end
   end
 
   -- Assemble the ordered results of a complete batch into one ToolHandle,
@@ -149,20 +161,22 @@ function M.construct(id, params, emit, deps)
   -- matches the incoming call order regardless of answer arrival order.
   local function complete_batch(bid, batch)
     batches[bid] = nil
-    local results = {}
+    local results = nefor.json.mark_array({})
     for i = 1, batch.expected do
       results[i] = batch.results[i]
     end
-    if batch.standalone and deps.unused_tool_handle and deps.unused_tool_handle() then
-      observe_unused(batch, "standalone_without_consumer")
+    local discard = disposition(batch)
+    -- The inbox may still be alive after the model that issued the calls retires.
+    if batch.model and not deps.model_active(batch.model) then
+      discard("feedback_target_dead")
+    elseif batch.standalone and deps.unused_tool_handle and deps.unused_tool_handle() then
+      discard("standalone_without_consumer")
     end
     local metadata = batch.control_metadata
     if batch.standalone and batch.interruption then
       metadata.interruption = batch.interruption
     end
-    emit_results(results, metadata, function(reason)
-      observe_unused(batch, reason)
-    end)
+    emit_results(results, metadata, batch.interrupted, batch.call_refs, discard, batch.model)
     -- Deferred completion resolves: async success so the kernel emits mag.Unit
     -- along dependency edges. The reply delivery returns nil.
     emit(sign({ kind = batch.cancel_group and batch.interruption and "mag.idle" or kinds.complete }))
@@ -225,20 +239,23 @@ function M.construct(id, params, emit, deps)
         call_refs[#call_refs + 1] = ref
       end
     end
-    local control_metadata = (firing_id or input_tag == PENDING_CALLS) and { firing_id = firing_id,
-      tool_result_refs = #call_refs > 0 and call_refs or nil } or nil
+    if not firing_id then
+      return { status = "failed", failure = kinds.Failed, value = { error = "missing tool firing id" } }
+    end
+    local control_metadata = { firing_id = firing_id, tool_result_refs = #call_refs > 0 and call_refs or nil }
 
     -- A degenerate empty batch has nothing to await: emit an empty handle and
     -- complete synchronously rather than deferring on zero outstanding calls
     -- (which would never resolve).
     if #calls == 0 then
-      emit_results({}, control_metadata)
+      emit_results({}, control_metadata, {}, {})
       return { status = "ok" }
     end
 
     batch_seq = batch_seq + 1
     local bid = batch_seq
     batches[bid] = { expected = #calls, received = 0, results = {}, interrupted = {}, call_refs = by_index,
+      model = context and deps.model_active and deps.model_active(input.from) and input.from,
       standalone = input_tag == PENDING_CALLS, control_metadata = control_metadata,
       cancel_group = metadata and metadata.cancel_group }
 
@@ -246,7 +263,7 @@ function M.construct(id, params, emit, deps)
       local call_name = call.name
       if type(call.args) ~= "table" or json_data.is_array(call.args) then
         batches[bid].results[i] = { id = call.id, name = call_name,
-          error = "Tool arguments must be a JSON object; pass {} for a tool with no arguments." }
+          invalid_arguments = true, error = "Tool arguments must be a JSON object; pass {} for a tool with no arguments." }
         batches[bid].received = batches[bid].received + 1
       else
         local deferred_input = params.workflow_start_tool and call_name == params.workflow_start_tool
@@ -302,7 +319,7 @@ function M.construct(id, params, emit, deps)
     -- These firings never published a handle. Graceful interrupt does not
     -- come here: its synthetic errors may complete a model-facing batch.
     for bid = 1, batch_seq do
-      if dropped[bid] then observe_unused(dropped[bid], "incomplete_batch_killed") end
+      if dropped[bid] then disposition(dropped[bid])("incomplete_batch_killed") end
     end
   end
 

@@ -207,8 +207,9 @@ for _, mixed in ipairs({
 }) do
   reply(actor, out, mixed)
   local emitted = {}
+  local store = require("work-run").result_store()
   local executor = assert(run_tool.construct("executor", {tools = {"read_file"},
-    tool_approval_policy = { constructor = "Default" }}, function(v) emitted[#emitted + 1] = v end))
+    tool_approval_policy = { constructor = "Default" }}, function(v) emitted[#emitted + 1] = v end, store))
   local tool_calls = last(out, "generic-tool.ToolCalls")
   assert(table.concat(tool_calls.value.request_local_tools, ",") == "write_output,submit_output")
   assert(#tool_calls.value.calls == #mixed - 2)
@@ -219,7 +220,7 @@ for _, mixed in ipairs({
   else
     assert(refs == nil, "intrinsic settlements produce no executable tool references")
   end
-  executor.deliver({messages = {{tag = "generic-tool.ToolCalls", message = tool_calls}}})
+  executor.deliver({firing_id = "mixed", messages = {{tag = "generic-tool.ToolCalls", message = tool_calls}}})
   if #mixed == 3 then
     assert(count(emitted, "capability.invoke") == 1)
     local invoked = last(emitted, "capability.invoke")
@@ -228,9 +229,9 @@ for _, mixed in ipairs({
     executor.deliver({kind = "reply", ref = invoked.ref, result = "normal result"})
   else assert(count(emitted, "capability.invoke") == 0) end
   local handle = last(emitted, "generic-tool.ToolHandle")
-  assert(handle and #handle.results == #mixed - 2)
+  assert(handle and #handle.value.results == #mixed - 2)
   local first = #facts + 1
-  continue(actor, handle.results)
+  continue(actor, assert(store.take_results(handle.value)))
   local ids, rejected = {}, nil
   for i = first, #facts do
     local f = facts[i]

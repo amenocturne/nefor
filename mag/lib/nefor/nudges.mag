@@ -11,18 +11,33 @@ import nefor.turn as turn
 type PersonNudge = turn.PersonNudge
 type Input<A> = Cancelled(turn.Cancelled) | Prompt(String) | Projected(contracts.ProviderInput) | Nudge(PersonNudge) | Results(wire.ToolHandle) | Answer(A) | WorkflowResult(turn.WorkflowResult)
 type Round = turn.Round
-type Release = Start(String) | Projected(contracts.ProviderInput) | Resume(Round) | Followup(List<turn.TurnNudge>)
+type Release = Start(String) | Projected(turn.Projection) | Resume(Round) | Followup(List<turn.TurnNudge>)
+// A decision settles one firing. Only the selected payloads cross the
+// public ports; Pending and Held have no outgoing edge.
+type Outcome<A> = Answer(A) | Cancelled(turn.Cancelled) | Pending(Unit)
+type Dispatch = Send(Release) | Held(Unit)
+type Decision<A> = (Outcome<A>, Dispatch)
+
+let slot<A, T>: fn(Int) -> g.Transform = |index| => g.Transform.Project(g.Projection {
+  input: type_evidence(type_tag<Decision<A>>()), output: type_evidence(type_tag<T>()), index: index,
+})
+
+let branch<S, T>: fn(g.Port<S>, List<g.Transform>, g.Transform) -> g.Port<T> = |port, prefix, step| =>
+  g.boundary(type_tag<T>(), [g.BoundaryLeaf {port: g.store_port(port), steps: concat(prefix, [step])}], [])
+
 type Lifetime = Persistent | OneShot
 type Params {one_shot: Bool}
 type CancellationParams {one_shot: Bool, publish_cancelled: Bool}
 
 let inbox_with_cancellation<A>: fn(String, Lifetime, Bool) -> named.NamedNode = |id, lifetime, publish_cancelled| => {
   let input = g.port(id, type_tag<Input<A>>(), "nefor.nudges.Input")
-  let out = g.port(id, type_tag<Release>(), "nefor.nudges.Release")
-  let answer = g.port(id, type_tag<A>(), "nefor.agent.Result")
-  let cancelled = g.port(id, type_tag<turn.Cancelled>(), "nefor.turn.Cancelled")
+  let decision = g.port(id, type_tag<Decision<A>>(), "nefor.nudges.Decision")
+  let outcome = [slot<A, Outcome<A>>(0)]
+  let out = branch<Decision<A>, Release>(decision, [slot<A, Dispatch>(1)], model.unpack_step<Dispatch, Release>("Send"))
+  let answer = branch<Decision<A>, A>(decision, outcome, model.unpack_step<Outcome<A>, A>("Answer"))
+  let cancelled = branch<Decision<A>, turn.Cancelled>(decision, outcome, model.unpack_step<Outcome<A>, turn.Cancelled>("Cancelled"))
   let one_shot = match lifetime {case Persistent => false, case OneShot => true}
-  let wires = concat([g.store_port(out), g.store_port(answer)], if publish_cancelled then [g.store_port(cancelled)] else ([]: List<g.StoredPort>))
+  let wires = [g.store_port(decision)]
   let base = if publish_cancelled then g.actor(id, "nefor.factory.nudges", [type_evidence(type_tag<A>())], CancellationParams {one_shot: one_shot, publish_cancelled: true}, g.store_port(input), wires) else g.actor(id, "nefor.factory.nudges", [type_evidence(type_tag<A>())], Params {one_shot: one_shot}, g.store_port(input), wires)
   let actor = g.with_templateability(base, if one_shot then g.Templateability.Closed([]) else g.Templateability.Unsupported("nudges retains state across turns"))
   let node = g.node(id, "ordinary", [actor], [], [], input, out)
@@ -40,8 +55,9 @@ type NudgeTiming = AfterTurn | WithFeedback
 type CompletionParams {hold_until_completion: Bool}
 let nudges_until_completion: fn(String, NudgeTiming) -> named.NamedNode = |id, timing| => {
   let input = g.port(id, type_tag<CompletionInput>(), "nefor.nudges.CompletionInput")
-  let out = g.port(id, type_tag<Release>(), "nefor.nudges.Release")
-  let actor = g.with_templateability(g.actor(id, "nefor.factory.completion-nudges", [], CompletionParams {hold_until_completion: match timing {case AfterTurn => true, case WithFeedback => false}}, g.store_port(input), [g.store_port(out)]), g.Templateability.Unsupported("nudges retains state across turns"))
+  let dispatch = g.port(id, type_tag<Dispatch>(), "nefor.nudges.Dispatch")
+  let out = branch<Dispatch, Release>(dispatch, [], model.unpack_step<Dispatch, Release>("Send"))
+  let actor = g.with_templateability(g.actor(id, "nefor.factory.completion-nudges", [], CompletionParams {hold_until_completion: match timing {case AfterTurn => true, case WithFeedback => false}}, g.store_port(input), [g.store_port(dispatch)]), g.Templateability.Unsupported("nudges retains state across turns"))
   let node = g.node(id, "ordinary", [actor], [], [], input, out)
   named.subgraph(node, [named.input_alternative("cancelled", node, "Cancelled"), named.input_alternative("in", node, "Prompt"), named.input_alternative("projected", node, "Projected"), named.input_alternative("nudge", node, "Nudge"), named.input_alternative("results", node, "Results"), named.input_alternative("completed", node, "Completed"), named.input_alternative("workflow_result", node, "WorkflowResult")], [named.whole_output("out", node)])
 }

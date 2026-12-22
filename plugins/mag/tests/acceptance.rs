@@ -211,7 +211,32 @@ fn two_agent_program(shape: ResultShape) -> Value {
                     ),
                 ],
             ),
-            "nefor.wire.ToolHandle" => record(name, vec![("results", primitive("JsonValue"))]),
+            "nefor.wire.ToolHandle" => record(
+                name,
+                vec![
+                    ("executor", primitive("String")),
+                    ("firing_id", primitive("String")),
+                    (
+                        "results",
+                        json!({"kind":"list","item":named("nefor.wire.ToolReference")}),
+                    ),
+                ],
+            ),
+            "nefor.wire.ToolReference" => record(
+                name,
+                vec![
+                    ("id", primitive("String")),
+                    ("name", primitive("String")),
+                    ("origin", named("nefor.wire.Origin")),
+                    ("settlement", named("nefor.wire.Settlement")),
+                ],
+            ),
+            "nefor.wire.Origin" => {
+                json!({"kind":"adt","name":name,"arguments":[],"constructors":[{"name":"Conversation","payload":primitive("String")},{"name":"Standalone","payload":primitive("Unit")}]})
+            }
+            "nefor.wire.Settlement" => {
+                json!({"kind":"adt","name":name,"arguments":[],"constructors":[{"name":"Failed","payload":primitive("Unit")},{"name":"Interrupted","payload":primitive("String")},{"name":"InvalidArguments","payload":primitive("Unit")},{"name":"Returned","payload":primitive("Unit")}]})
+            }
             "nefor.contracts.TextAnswer" => {
                 json!({"kind":"named","name":name,"arguments":[],"body":primitive("String")})
             }
@@ -1010,7 +1035,8 @@ async fn assert_survivor(shape: ResultShape) {
                 }
             }
             "mag.run_result" => {
-                let completion = completion.expect("run completion precedes execute reply");
+                let completion = completion
+                    .unwrap_or_else(|| panic!("run completion precedes execute reply: {body:?}"));
                 assert_eq!(body["result"], completion["result"]);
                 run_result = body;
                 break;
@@ -1683,7 +1709,7 @@ async fn run_authored_tools(
                     panic!("terminal leaf consumes this batch: {body:?}");
                 }
                 "mag.run_complete" => {
-                    assert_eq!(body["result"]["kind"], "tool_result_status");
+                    assert_eq!(body["result"]["kind"], "out");
                     assert!(body["result"]["value"]["results"][0]
                         .get("output")
                         .is_none());
@@ -1702,22 +1728,19 @@ async fn run_authored_tools(
                         "standalone calls must not request prepared file approval"
                     );
                     assert_eq!(body["status"], "completed");
-                    assert_eq!(
-                        body["result"]["value"]["results"],
-                        if empty_scope {
-                            json!([
-                                {"id": "call-a", "name": "echo", "error": "echo is outside the tool scope"},
-                                {"id": "call-b", "name": "echo", "error": "echo is outside the tool scope"},
-                                {"id": "call-c", "name": "echo", "error": "echo is outside the tool scope"},
-                            ])
+                    let slots = body["result"]["value"]["results"].as_array().unwrap();
+                    assert_eq!(slots.len(), 3);
+                    for (i, id) in ["call-a", "call-b", "call-c"].into_iter().enumerate() {
+                        let state = if empty_scope || i == 1 {
+                            "Failed"
                         } else {
-                            json!([
-                                {"id": "call-a", "name": tool, "output": "reply-1"},
-                                {"id": "call-b", "name": tool, "error": "gate rejected slot 2"},
-                                {"id": "call-c", "name": tool, "output": "reply-3"},
-                            ])
-                        }
-                    );
+                            "Returned"
+                        };
+                        assert_eq!(
+                            slots[i],
+                            json!({"id":id,"name":tool,"origin":{"constructor":"Standalone","value":null},"settlement":{"constructor":state,"value":null}})
+                        );
+                    }
                     return;
                 }
                 _ => {}
@@ -1741,7 +1764,7 @@ enum ModelCase {
         cancel: bool,
     },
     TwoModels,
-    BadFeedback(Value, &'static str),
+    BadFeedback(&'static str, &'static str),
     PromptOnly,
     UnexpectedExternalTool,
 }
@@ -1899,30 +1922,14 @@ async fn authored_model_fails_visibly_on_unexpected_external_call_in_prompt_only
 
 #[tokio::test]
 async fn authored_model_rejects_bad_tool_feedback_before_recording_any_result() {
-    let first = json!({"id":"first", "name":"echo", "output":"valid first entry"});
-    let second = json!({"id":"second", "name":"echo", "output":"valid second entry"});
     for (batch, expected) in [
-        (json!(false), "Expected the tool executor's result batch"),
+        ("[first]", "fewer results"),
+        ("[first, second, second]", "more results"),
+        ("[first, wrong]", "entry 2 does not match the pending call"),
+        ("[second, first]", "entry 1 does not match the pending call"),
         (
-            json!({"first":first,"second":second}),
-            "must be an ordered array",
-        ),
-        (json!([first, null]), "entry 2 must be an object"),
-        (
-            json!([first, {"id":"second", "name":"echo", "error":{}}]),
-            "entry 2 has a non-string error",
-        ),
-        (
-            json!([first, {"id":"unexpected", "name":"echo"}]),
-            "entry 2 does not match the pending call",
-        ),
-        (
-            json!([first, {"id":"second", "name":"unexpected"}]),
-            "entry 2 does not match the pending call",
-        ),
-        (
-            json!([second, first]),
-            "entry 1 does not match the pending call",
+            "[first, missing]",
+            "missing or mismatched tool result at index 2",
         ),
     ] {
         check_authored_model(ModelCase::BadFeedback(batch, expected)).await;
@@ -2230,7 +2237,7 @@ fn prompt_actor() -> impl Fn(&Map<String, Value>) -> Vec<Map<String, Value>> {
         local rows = {}
         local receive = require("runtime.mag-model").new(function(body)
             rows[#rows + 1] = body
-        end)
+        end, require("libs.model-context").new(require("libs.model-context-policy")))
         return function(body)
             receive(body)
             for _, row in ipairs(rows) do
@@ -2280,13 +2287,14 @@ async fn check_authored_model(case: ModelCase) {
     std::fs::write(project.join("mag.toml"), "version = 1\n").unwrap();
     let program = match &case {
         ModelCase::BuildError { source, .. } => {
-            std::fs::write(project.join("results.json"), "[]").unwrap();
+
             source.clone()
         }
         ModelCase::BadFeedback(batch, _) => {
-            std::fs::write(project.join("results.json"), batch.to_string()).unwrap();
+
             MODEL_NODE
                 .replace(STOCK_EXECUTOR, include_str!("fixtures/model-node/bad-feedback.mag"))
+                .replace("BATCH", batch)
         }
         ModelCase::PromptOnly | ModelCase::UnexpectedExternalTool => MODEL_NODE
             .replace("tools: [\"echo\"]", "tools: []")
@@ -2712,18 +2720,21 @@ async fn check_authored_model(case: ModelCase) {
             }
             "mag.arrival" if body["from"] == "execute" && expected_failure.is_none() => {
                 assert_eq!(body["wire"], "generic-tool.ToolHandle", "{body:?}");
-                let expected = match raw_batches {
-                    0 => json!([
-                        {"id":"first", "name":"echo", "status":"ok"},
-                        {"id":"second", "name":"echo", "status":"ok"},
-                    ]),
-                    1 => json!([
-                        {"id":"third", "name":"echo", "status":"error"},
-                    ]),
-                    _ => panic!("extra raw batch: {body:?}"),
+                let expected: &[(&str, &str)] = match raw_batches {
+                    0 => &[("first", "Returned"), ("second", "Returned")],
+                    1 => &[("third", "Failed")],
+                    _ => panic!("extra batch: {body:?}"),
                 };
-                assert_eq!(body["value"]["value"], json!({"results":expected}));
-                assert_eq!(body["value"]["kind"], "tool_result_status");
+                let handle = &body["value"]["value"];
+                assert_eq!(handle["executor"], "execute");
+                assert_eq!(handle["results"].as_array().unwrap().len(), expected.len());
+                for (i, (id, state)) in expected.iter().enumerate() {
+                    let slot = &handle["results"][i];
+                    assert_eq!(slot["id"], *id);
+                    assert_eq!(slot["name"], "echo");
+                    assert_eq!(slot["settlement"]["constructor"], *state);
+                    assert!(slot.get("output").is_none());
+                }
                 raw_batches += 1;
             }
             "mag.arrival"

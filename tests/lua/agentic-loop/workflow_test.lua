@@ -2506,7 +2506,7 @@ do
       model_profile = { present = true, value = "current" }, tool_approval_policy = { constructor = "Default" } }
     local receive = stock(function(node, deps)
       return node.new(function(body) outputs[#outputs + 1] = body end, deps)
-    end, { catalog = { read = { name = "read", owner = "files", description = "Read",
+    end, { projection = require("libs.model-context").new(require("libs.model-context-policy")), catalog = { read = { name = "read", owner = "files", description = "Read",
       parameters = { type = "object" }, execution = { kind = "routed" } } } })
     local function fire(id, input)
       receive({ kind = "mag.model_turn", run_id = run, node_id = "lead.llm", firing_id = id,

@@ -1,4 +1,4 @@
--- A model firing can carry a whole batch of private tool results. Put only
+-- A model or inbox firing can carry a whole batch of private tool results. Put only
 -- a receipt on the log. The recipient takes the body once, at that row,
 -- not synchronously in the sender's callback (which would overtake controls).
 local envelope = require("core.envelope")
@@ -33,23 +33,35 @@ return function(host, settlements)
   end
 
   local function from_plugin(env)
-    if env.body.kind == "mag.model_turn" then return post(host, fire, env.body) end
+    local kind = env.body.kind
+    if kind == "mag.model_turn" or kind == "graph.node.nudges" or kind == "graph.node.completion_nudges" then
+      return post(host, fire, env.body)
+    end
     return settlements.publish(env)
   end
 
-  local function stock_node_actor(node, deps)
+  local function stock_node_actor(node, deps, accepts)
     local function publish(body)
       if body.kind == "graph.node.done" then
-        -- Snapshot before returning control to the actor: its next signal
-        -- may change the state that supplied the completion metadata.
-        return post(node.name, done, nefor.json.decode(nefor.json.encode(body)))
+        -- A model's next signal can change the state that supplied its
+        -- metadata. Inbox decisions transfer their values unchanged.
+        if body.metadata then body = nefor.json.decode(nefor.json.encode(body)) end
+        return post(node.name, done, body)
       end
       if body.kind == conversation.fact_append.kind
           and settlements.publish { from = host, body = body } then return true end
       return envelope.emit_as(node.name, nil, body)
     end
     local function resolve(body, from)
-      if body.kind == fire then return take(from, body) end
+      if body.kind == fire then
+        local slot = pending[body.token]
+        if not slot then return end
+        local kind = slot.body.kind
+        if accepts then
+          if not accepts(kind) then return end
+        elseif kind ~= "mag.model_turn" then return end
+        return take(from, body)
+      end
       return body
     end
     return node_actor(node, deps, publish, resolve)

@@ -13,7 +13,7 @@ local source = require("libs.tool").source {
   },
 }
 local catalog = require("runtime.mag-catalog")({ source })
-local receive = require("runtime.mag-provider-round")(function(node, specs) return node.new(publish, specs) end, catalog)
+local receive = require("runtime.mag-provider-round")(function(node, specs) return node.new(publish, specs) end, catalog, require("libs.model-context").new(require("libs.model-context-policy")))
 return function(body)
   rows = nefor.json.mark_array({})
   if body.kind == "tool-gate.hello" then

@@ -52,7 +52,7 @@ local function make(policy, tokens, capability, local_specs, full_turn, prompt_o
   local actor, err = boundary.construct("a", { tool_approval_policy = { constructor = "Default" },  provider = "p", model = "m", tools = {},
     tool_specs = local_specs, compaction_policy = policy },
     function(m) out[#out + 1] = m; log[#log + 1] = m.kind end, {
-      conversation = { id = "c", turn_id = "t", emit = function(f)
+      conversation = { take_results = require("work-run").result_store().take_results, id = "c", turn_id = "t", emit = function(f)
         facts[#facts + 1] = f; log[#log + 1] = f.kind
         view.watermark = view.watermark + 1
         if f.kind == "message_completed" then view.context.history_length = view.context.history_length + 1 end

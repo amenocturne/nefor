@@ -4,25 +4,17 @@
 //                         |  ^
 //                ToolCalls|  |Feedback
 //                         v  |
-//                  run-tool -> tool-result
-import nefor.contracts.{ProviderInput, Toolset, ToolApprovalPolicy}
+//                  run-tool ---+
+import nefor.contracts.{Toolset, ToolApprovalPolicy}
 import nefor.graph as g
 import nefor.graph.named as named
 import nefor.llm.{ModelAnswer}
 import nefor.tools.{ToolCalls, ToolHandle, tools}
 import nefor.turn.{GenerationSelection}
 
-type Input = Prompt(String) | Options(GenerationSelection) | Feedback(ProviderInput)
+type Input = Prompt(String) | Options(GenerationSelection) | Feedback(ToolHandle)
 type Output = ToolCalls(ToolCalls) | OptionsApplied(GenerationSelection) | Finished(ModelAnswer)
 type Params {selection: GenerationSelection, system: String, tools: List<String>, tool_approval_policy: ToolApprovalPolicy}
-
-type ResultParams {}
-let tool_result: fn(String) -> g.Node<ToolHandle, ProviderInput> = |id| => {
-  let handle = g.port(id, type_tag<ToolHandle>(), "generic-tool.ToolHandle")
-  let feedback = g.port(id, type_tag<ProviderInput>(), "generic-provider.ProviderOut")
-  let actor = g.closed_actor(id, "nefor.factory.tool-result", [], ResultParams {}, g.store_port(handle), [g.store_port(feedback)], [])
-  g.node(id, "ordinary", [actor], [], [], handle, feedback)
-}
 
 // Both public outputs select from the same wire. The Unpack stays on the
 // boundary so a caller can use answer directly as the graph result.
@@ -44,14 +36,11 @@ let loop: fn(String, GenerationSelection, String, Toolset) -> named.NamedNode = 
 
   let executor = tools(str(id, ".tools"), toolset)
   let gate = named.subgraph(executor, [named.whole_input("calls", executor)], [named.whole_output("handle", executor)])
-  let result = tool_result(str(id, ".result"))
-  let adapter = named.subgraph(result, [named.whole_input("handle", result)], [named.whole_output("feedback", result)])
   let edges = [
     named.edge_case(round, "out", "ToolCalls", gate, "calls"),
-    named.edge(gate, "handle", adapter, "handle"),
-    named.edge(adapter, "feedback", round, "feedback"),
+    named.edge(gate, "handle", round, "feedback"),
   ]
-  let actors = concat([provider], concat(get(executor, "actors"), get(result, "actors")))
+  let actors = concat([provider], get(executor, "actors"))
   let body = g.node(id, "ordinary", actors, flat_map(named.routes, edges), [], input, branch<ModelAnswer>(output, "Finished"))
   named.subgraph(body,
     [named.input_alternative("prompt", body, "Prompt"), named.input_alternative("options", body, "Options")],

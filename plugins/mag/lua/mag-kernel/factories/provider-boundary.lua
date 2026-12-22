@@ -824,7 +824,7 @@ function M.construct(id, params, emit, options)
     local metadata = #refs > 0 and { tool_result_refs = refs } or nil
     if options.prompt_only then
       -- Intrinsics resume this turn without opening a graph feedback wait.
-      deliver_input({ value = { results = batch.calls } })
+      deliver_input({ value = batch.calls })
     elseif full_turn then
       cancel_group = nefor.opaque_id()
       metadata = metadata or {}
@@ -1106,6 +1106,20 @@ function M.construct(id, params, emit, options)
     local discard = incoming.arrival and incoming.arrival.discard_tool_batch
     if not full_turn then return deliver_input(incoming.message, discard) end
     local input = incoming.message.value
+    local results, interruption
+    if input.constructor == "Right" then
+      local handle = input.value.feedback
+      local err, reject
+      if not json_data.is_array(handle.results) then
+        return deliver_input({ value = handle.results }, discard)
+      end
+      results, err, reject = conversation.take_results(handle)
+      if not results then return { status = "failed", failure = kinds.Failed, value = { error = err } } end
+      discard = reject
+      for _, ref in ipairs(handle.results) do
+        if ref.settlement.constructor == "Interrupted" then interruption = ref.settlement.value end
+      end
+    end
     if input.constructor == "Cancel" then
       -- A result can route synchronously back to this port while the model
       -- is unwinding its finished leg. There is no cancellable leg then.
@@ -1151,11 +1165,13 @@ function M.construct(id, params, emit, options)
       advance_prompts()
       return { status = "pending" }
     end
-    if input.constructor == "Left" or input.constructor == "Projected" or input.constructor == "Followup" then
+    if input.constructor == "Left" or input.constructor == "Messages" or input.constructor == "Projected" or input.constructor == "Followup" then
       local prompt
       prompt_tail = prompt_tail + 1
       if input.constructor == "Followup" then
         prompt = { messages = project_feedback(input.value) }
+      elseif input.constructor == "Messages" then
+        prompt = input.value
       elseif input.constructor == "Projected" then
         -- Projection keeps native messages on the envelope across Pack.
         local messages = incoming.message.messages
@@ -1174,9 +1190,8 @@ function M.construct(id, params, emit, options)
       return { status = "failed", failure = kinds.Failed,
         value = { error = "Unexpected tool results: the model is not waiting for a batch" } }
     end
-    local metadata = incoming.arrival and incoming.arrival.control_metadata
-    return deliver_input({ value = input.value.feedback }, discard, input.value.following,
-      stopping and stopping.reason or (metadata and metadata.interruption))
+    return deliver_input({ value = results }, discard, input.value.following,
+      stopping and stopping.reason or interruption)
   end
 
   deliver_input = function(input, discard, following, interruption, same_task, start)
@@ -1201,12 +1216,11 @@ function M.construct(id, params, emit, options)
         state:fail(detail)
         return { status = "pending" }
       end
-      -- Standalone feedback carries the original handle. Only the built-in
-      -- agent's private tool-result actor supplies already-prepared entries.
+      -- Only the embedded tool-result adapter supplies prepared entries.
       local handle = input and input.value
       local external
       if type(handle) == "table" then
-        if full_turn then external = handle.results else external = handle.content end
+        if full_turn then external = handle else external = handle.content end
       end
       if type(external) ~= "table" then
         return reject_batch("Expected the tool executor's result batch to continue the provider turn")

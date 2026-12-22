@@ -105,7 +105,7 @@ local mag = require("runtime.mag-transport")({
 })
 actor.spawn(mag)
 actor.spawn(require("runtime.mag-stock-turn")(mag.stock_node_actor, {
-  catalog = require("runtime.mag-catalog")({ source }), settlement_ingress = settlements,
+  projection = require("libs.model-context").new(require("libs.model-context-policy")), catalog = require("runtime.mag-catalog")({ source }), settlement_ingress = settlements,
 }))
 actor.spawn(require("runtime.mag-node")(require("runtime.mag-options")))
 if authored_cancel then return dofile(ROOT .. "/engine/tests/compaction_process/authored-cancel.lua") end

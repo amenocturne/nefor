@@ -82,7 +82,7 @@
           "event": "nefor.nudges.CompletionInput"
         },
         "outputs": [
-          "nefor.nudges.Release"
+          "nefor.nudges.Dispatch"
         ],
         "semantic": {
           "input": {
@@ -213,90 +213,124 @@
             }
           ],
           "output": {
-            "arguments": {},
+            "arguments": [],
             "constructors": [
               {
-                "name": "Followup",
-                "payload": {
-                  "item": {
-                    "arguments": {},
-                    "kind": "named",
-                    "name": "nefor.turn.TurnNudge"
-                  },
-                  "kind": "list"
-                }
-              },
-              {
-                "name": "Projected",
-                "payload": {
-                  "arguments": {},
-                  "kind": "named",
-                  "name": "nefor.contracts.ProviderInput"
-                }
-              },
-              {
-                "name": "Resume",
-                "payload": {
-                  "arguments": {},
-                  "kind": "named",
-                  "name": "nefor.turn.Round"
-                }
-              },
-              {
-                "name": "Start",
+                "name": "Held",
                 "payload": {
                   "kind": "primitive",
-                  "name": "String"
+                  "name": "Unit"
+                }
+              },
+              {
+                "name": "Send",
+                "payload": {
+                  "arguments": {},
+                  "constructors": [
+                    {
+                      "name": "Followup",
+                      "payload": {
+                        "item": {
+                          "arguments": {},
+                          "kind": "named",
+                          "name": "nefor.turn.TurnNudge"
+                        },
+                        "kind": "list"
+                      }
+                    },
+                    {
+                      "name": "Projected",
+                      "payload": {
+                        "arguments": {},
+                        "kind": "named",
+                        "name": "nefor.turn.Projection"
+                      }
+                    },
+                    {
+                      "name": "Resume",
+                      "payload": {
+                        "arguments": {},
+                        "kind": "named",
+                        "name": "nefor.turn.Round"
+                      }
+                    },
+                    {
+                      "name": "Start",
+                      "payload": {
+                        "kind": "primitive",
+                        "name": "String"
+                      }
+                    }
+                  ],
+                  "kind": "adt",
+                  "name": "nefor.nudges.Release"
                 }
               }
             ],
             "kind": "adt",
-            "name": "nefor.nudges.Release"
+            "name": "nefor.nudges.Dispatch"
           },
           "outputs": [
             {
               "type": {
-                "arguments": {},
+                "arguments": [],
                 "constructors": [
                   {
-                    "name": "Followup",
-                    "payload": {
-                      "item": {
-                        "arguments": {},
-                        "kind": "named",
-                        "name": "nefor.turn.TurnNudge"
-                      },
-                      "kind": "list"
-                    }
-                  },
-                  {
-                    "name": "Projected",
-                    "payload": {
-                      "arguments": {},
-                      "kind": "named",
-                      "name": "nefor.contracts.ProviderInput"
-                    }
-                  },
-                  {
-                    "name": "Resume",
-                    "payload": {
-                      "arguments": {},
-                      "kind": "named",
-                      "name": "nefor.turn.Round"
-                    }
-                  },
-                  {
-                    "name": "Start",
+                    "name": "Held",
                     "payload": {
                       "kind": "primitive",
-                      "name": "String"
+                      "name": "Unit"
+                    }
+                  },
+                  {
+                    "name": "Send",
+                    "payload": {
+                      "arguments": {},
+                      "constructors": [
+                        {
+                          "name": "Followup",
+                          "payload": {
+                            "item": {
+                              "arguments": {},
+                              "kind": "named",
+                              "name": "nefor.turn.TurnNudge"
+                            },
+                            "kind": "list"
+                          }
+                        },
+                        {
+                          "name": "Projected",
+                          "payload": {
+                            "arguments": {},
+                            "kind": "named",
+                            "name": "nefor.turn.Projection"
+                          }
+                        },
+                        {
+                          "name": "Resume",
+                          "payload": {
+                            "arguments": {},
+                            "kind": "named",
+                            "name": "nefor.turn.Round"
+                          }
+                        },
+                        {
+                          "name": "Start",
+                          "payload": {
+                            "kind": "primitive",
+                            "name": "String"
+                          }
+                        }
+                      ],
+                      "kind": "adt",
+                      "name": "nefor.nudges.Release"
                     }
                   }
                 ],
                 "kind": "adt",
-                "name": "nefor.nudges.Release"
+                "name": "nefor.nudges.Dispatch"
               },
-              "wire": "nefor.nudges.Release"
+              "wire": "nefor.nudges.Dispatch"
             }
           ]
         },
@@ -565,6 +599,55 @@
       }
     },
     {
+      "identity": "nefor.factory.dynamic-publish",
+      "implementation": "dynamic-publish",
+      "params": {},
+      "signals": [],
+      "type_scheme": {
+        "input_tags": [
+          "nefor.dynamic.Draft"
+        ],
+        "inputs": {
+          "effect": "nefor.dynamic.Draft"
+        },
+        "outputs": [
+          "nefor.agent.Result"
+        ],
+        "semantic": {
+          "input": {
+            "kind": "variable",
+            "name": "I"
+          },
+          "inputs": [
+            {
+              "type": {
+                "kind": "variable",
+                "name": "I"
+              },
+              "wire": "nefor.dynamic.Draft"
+            }
+          ],
+          "output": {
+            "kind": "variable",
+            "name": "O"
+          },
+          "outputs": [
+            {
+              "type": {
+                "kind": "variable",
+                "name": "O"
+              },
+              "wire": "nefor.agent.Result"
+            }
+          ]
+        },
+        "variables": [
+          "I",
+          "O"
+        ]
+      }
+    },
+    {
       "identity": "nefor.factory.host-port",
       "implementation": "host-port",
       "params": {
@@ -779,6 +862,14 @@
                 }
               },
               {
+                "name": "Messages",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.Projection"
+                }
+              },
+              {
                 "name": "Options",
                 "payload": {
                   "arguments": {},
@@ -858,6 +949,14 @@
                     "payload": {
                       "kind": "primitive",
                       "name": "String"
+                    }
+                  },
+                  {
+                    "name": "Messages",
+                    "payload": {
+                      "arguments": {},
+                      "kind": "named",
+                      "name": "nefor.turn.Projection"
                     }
                   },
                   {
@@ -1007,6 +1106,14 @@
                 }
               },
               {
+                "name": "Messages",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.Projection"
+                }
+              },
+              {
                 "name": "Options",
                 "payload": {
                   "arguments": {},
@@ -1086,6 +1193,14 @@
                     "payload": {
                       "kind": "primitive",
                       "name": "String"
+                    }
+                  },
+                  {
+                    "name": "Messages",
+                    "payload": {
+                      "arguments": {},
+                      "kind": "named",
+                      "name": "nefor.turn.Projection"
                     }
                   },
                   {
@@ -1360,9 +1475,7 @@
           "event": "nefor.nudges.Input"
         },
         "outputs": [
-          "nefor.nudges.Release",
-          "nefor.agent.Result",
-          "nefor.turn.Cancelled"
+          "nefor.nudges.Decision"
         ],
         "semantic": {
           "input": {
@@ -1503,106 +1616,202 @@
             }
           ],
           "output": {
-            "arguments": {},
-            "constructors": [
+            "items": [
               {
-                "name": "Followup",
-                "payload": {
-                  "item": {
-                    "arguments": {},
-                    "kind": "named",
-                    "name": "nefor.turn.TurnNudge"
-                  },
-                  "kind": "list"
-                }
-              },
-              {
-                "name": "Projected",
-                "payload": {
-                  "arguments": {},
-                  "kind": "named",
-                  "name": "nefor.contracts.ProviderInput"
-                }
-              },
-              {
-                "name": "Resume",
-                "payload": {
-                  "arguments": {},
-                  "kind": "named",
-                  "name": "nefor.turn.Round"
-                }
-              },
-              {
-                "name": "Start",
-                "payload": {
-                  "kind": "primitive",
-                  "name": "String"
-                }
-              }
-            ],
-            "kind": "adt",
-            "name": "nefor.nudges.Release"
-          },
-          "outputs": [
-            {
-              "type": {
-                "arguments": {},
+                "arguments": [
+                  {
+                    "kind": "variable",
+                    "name": "A"
+                  }
+                ],
                 "constructors": [
                   {
-                    "name": "Followup",
+                    "name": "Answer",
                     "payload": {
-                      "item": {
-                        "arguments": {},
-                        "kind": "named",
-                        "name": "nefor.turn.TurnNudge"
-                      },
-                      "kind": "list"
+                      "kind": "variable",
+                      "name": "A"
                     }
                   },
                   {
-                    "name": "Projected",
+                    "name": "Cancelled",
                     "payload": {
                       "arguments": {},
                       "kind": "named",
-                      "name": "nefor.contracts.ProviderInput"
+                      "name": "nefor.turn.Cancelled"
                     }
                   },
                   {
-                    "name": "Resume",
-                    "payload": {
-                      "arguments": {},
-                      "kind": "named",
-                      "name": "nefor.turn.Round"
-                    }
-                  },
-                  {
-                    "name": "Start",
+                    "name": "Pending",
                     "payload": {
                       "kind": "primitive",
-                      "name": "String"
+                      "name": "Unit"
                     }
                   }
                 ],
                 "kind": "adt",
-                "name": "nefor.nudges.Release"
+                "name": "nefor.nudges.Outcome"
               },
-              "wire": "nefor.nudges.Release"
-            },
+              {
+                "arguments": [],
+                "constructors": [
+                  {
+                    "name": "Held",
+                    "payload": {
+                      "kind": "primitive",
+                      "name": "Unit"
+                    }
+                  },
+                  {
+                    "name": "Send",
+                    "payload": {
+                      "arguments": {},
+                      "constructors": [
+                        {
+                          "name": "Followup",
+                          "payload": {
+                            "item": {
+                              "arguments": {},
+                              "kind": "named",
+                              "name": "nefor.turn.TurnNudge"
+                            },
+                            "kind": "list"
+                          }
+                        },
+                        {
+                          "name": "Projected",
+                          "payload": {
+                            "arguments": {},
+                            "kind": "named",
+                            "name": "nefor.turn.Projection"
+                          }
+                        },
+                        {
+                          "name": "Resume",
+                          "payload": {
+                            "arguments": {},
+                            "kind": "named",
+                            "name": "nefor.turn.Round"
+                          }
+                        },
+                        {
+                          "name": "Start",
+                          "payload": {
+                            "kind": "primitive",
+                            "name": "String"
+                          }
+                        }
+                      ],
+                      "kind": "adt",
+                      "name": "nefor.nudges.Release"
+                    }
+                  }
+                ],
+                "kind": "adt",
+                "name": "nefor.nudges.Dispatch"
+              }
+            ],
+            "kind": "product"
+          },
+          "outputs": [
             {
               "type": {
-                "kind": "variable",
-                "name": "A"
+                "items": [
+                  {
+                    "arguments": [
+                      {
+                        "kind": "variable",
+                        "name": "A"
+                      }
+                    ],
+                    "constructors": [
+                      {
+                        "name": "Answer",
+                        "payload": {
+                          "kind": "variable",
+                          "name": "A"
+                        }
+                      },
+                      {
+                        "name": "Cancelled",
+                        "payload": {
+                          "arguments": {},
+                          "kind": "named",
+                          "name": "nefor.turn.Cancelled"
+                        }
+                      },
+                      {
+                        "name": "Pending",
+                        "payload": {
+                          "kind": "primitive",
+                          "name": "Unit"
+                        }
+                      }
+                    ],
+                    "kind": "adt",
+                    "name": "nefor.nudges.Outcome"
+                  },
+                  {
+                    "arguments": [],
+                    "constructors": [
+                      {
+                        "name": "Held",
+                        "payload": {
+                          "kind": "primitive",
+                          "name": "Unit"
+                        }
+                      },
+                      {
+                        "name": "Send",
+                        "payload": {
+                          "arguments": {},
+                          "constructors": [
+                            {
+                              "name": "Followup",
+                              "payload": {
+                                "item": {
+                                  "arguments": {},
+                                  "kind": "named",
+                                  "name": "nefor.turn.TurnNudge"
+                                },
+                                "kind": "list"
+                              }
+                            },
+                            {
+                              "name": "Projected",
+                              "payload": {
+                                "arguments": {},
+                                "kind": "named",
+                                "name": "nefor.turn.Projection"
+                              }
+                            },
+                            {
+                              "name": "Resume",
+                              "payload": {
+                                "arguments": {},
+                                "kind": "named",
+                                "name": "nefor.turn.Round"
+                              }
+                            },
+                            {
+                              "name": "Start",
+                              "payload": {
+                                "kind": "primitive",
+                                "name": "String"
+                              }
+                            }
+                          ],
+                          "kind": "adt",
+                          "name": "nefor.nudges.Release"
+                        }
+                      }
+                    ],
+                    "kind": "adt",
+                    "name": "nefor.nudges.Dispatch"
+                  }
+                ],
+                "kind": "product"
               },
-              "wire": "nefor.agent.Result"
-            },
-            {
-              "required": false,
-              "type": {
-                "arguments": {},
-                "kind": "named",
-                "name": "nefor.turn.Cancelled"
-              },
-              "wire": "nefor.turn.Cancelled"
+              "wire": "nefor.nudges.Decision"
             }
           ]
         },
@@ -1763,7 +1972,7 @@
                 "payload": {
                   "arguments": {},
                   "kind": "named",
-                  "name": "nefor.contracts.ProviderInput"
+                  "name": "nefor.wire.ToolHandle"
                 }
               },
               {
@@ -1795,7 +2004,7 @@
                     "payload": {
                       "arguments": {},
                       "kind": "named",
-                      "name": "nefor.contracts.ProviderInput"
+                      "name": "nefor.wire.ToolHandle"
                     }
                   },
                   {
@@ -2159,6 +2368,7 @@
         "compaction_policy": "table",
         "conversation_id": "string?",
         "delivery_id": "string?",
+        "draft_collection": "bool?",
         "dynamic": "bool?",
         "dynamic_item_descriptor": "table?",
         "dynamic_item_type": "string?",
@@ -2251,6 +2461,7 @@
         "compaction_policy": "table",
         "conversation_id": "string?",
         "delivery_id": "string?",
+        "draft_collection": "bool?",
         "dynamic": "bool?",
         "dynamic_item_descriptor": "table?",
         "dynamic_item_type": "string?",
@@ -2327,6 +2538,14 @@
                 "payload": {
                   "kind": "primitive",
                   "name": "String"
+                }
+              },
+              {
+                "name": "Messages",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.Projection"
                 }
               },
               {
@@ -2409,6 +2628,14 @@
                     "payload": {
                       "kind": "primitive",
                       "name": "String"
+                    }
+                  },
+                  {
+                    "name": "Messages",
+                    "payload": {
+                      "arguments": {},
+                      "kind": "named",
+                      "name": "nefor.turn.Projection"
                     }
                   },
                   {
@@ -2503,6 +2730,7 @@
         "compaction_policy": "table",
         "conversation_id": "string?",
         "delivery_id": "string?",
+        "draft_collection": "bool?",
         "dynamic": "bool?",
         "dynamic_item_descriptor": "table?",
         "dynamic_item_type": "string?",
@@ -2581,6 +2809,14 @@
                 "payload": {
                   "kind": "primitive",
                   "name": "String"
+                }
+              },
+              {
+                "name": "Messages",
+                "payload": {
+                  "arguments": {},
+                  "kind": "named",
+                  "name": "nefor.turn.Projection"
                 }
               },
               {
@@ -2663,6 +2899,14 @@
                     "payload": {
                       "kind": "primitive",
                       "name": "String"
+                    }
+                  },
+                  {
+                    "name": "Messages",
+                    "payload": {
+                      "arguments": {},
+                      "kind": "named",
+                      "name": "nefor.turn.Projection"
                     }
                   },
                   {
@@ -3111,6 +3355,18 @@
         "kind": "noop"
       },
       "noun": "dynamic output",
+      "permission": {
+        "kind": "noop"
+      }
+    },
+    "nefor.factory.dynamic-publish": {
+      "cancel": {
+        "kind": "noop"
+      },
+      "judge": {
+        "kind": "noop"
+      },
+      "noun": "dynamic publication",
       "permission": {
         "kind": "noop"
       }

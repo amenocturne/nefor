@@ -154,21 +154,28 @@ function M.new(publish, deps)
   end
 
   local function feedback(node, fire)
+    local round = fire.input.value
+    local handle = round.feedback
+    local unused = require("runtime.mag-result-index").unused
     local turn = node.turn
     if not turn or turn.phase ~= "feedback" then
+      node.results.take(node.run_id, handle, node.id)
+      unused(node, handle, "feedback_without_waiting_turn")
       return done(fire, "Finished", model.failure("no outstanding tool batch"))
     end
     turn.fire = fire
-    local messages, err = tools.prepare(node, fire)
+    local messages, err = tools.prepare(node, handle, round.following, deps.projection)
     if not messages then
       -- Invalid graph feedback fails the firing, not the provider. No part
       -- of the batch belongs in the conversation, including synthetic errors.
+      unused(node, handle, "feedback_rejected")
       turn.calls, turn.firing_error = nil, err
       return model.stop(node, err)
     end
-    local origin = fire.metadata and fire.metadata[1]
-    local control = origin and origin.control_metadata
-    local reason = turn.stopping or (control and control.interruption)
+    local reason = turn.stopping
+    for _, ref in ipairs(handle.results) do
+      if ref.settlement.constructor == "Interrupted" then reason = reason or ref.settlement.value end
+    end
     if reason or turn.self_batch then
       turn.following = {}
       for _, message in ipairs(messages) do
@@ -204,7 +211,7 @@ function M.new(publish, deps)
       if kind == "StopTurn" then metadata = interrupt(node, value.reason, value.turn_id)
       elseif kind == "Cancel" then metadata = interrupt(node, value)
       elseif node.turn and node.turn.turn_id == value.turn_id then
-        if #value.messages > 0 then steer(node.turn, input.messages(fire)) end
+        if #value.messages > 0 then steer(node.turn, input.messages(fire, deps.projection)) end
       end
       return done(fire, "ControlAck", nefor.json.decode("null"), metadata)
     end
@@ -217,7 +224,7 @@ function M.new(publish, deps)
     elseif settings.conversation_id ~= node.id then
       return reject("model conversation changed between visits")
     end
-    local messages, problem = input.messages(fire)
+    local messages, problem = input.messages(fire, deps.projection)
     if not messages or #messages == 0 then return reject(problem or "expected a prompt") end
     local surface, failure = tools.surface(settings, fire, deps)
     if not surface then return reject(failure) end
@@ -228,6 +235,7 @@ function M.new(publish, deps)
     advance(node)
   end
 
+  actor.listen_private = deps.listen_private
   return model.receiver(publish, actor)
 end
 

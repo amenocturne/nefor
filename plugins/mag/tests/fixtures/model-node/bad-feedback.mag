@@ -1,2 +1,7 @@
-// A test-only node returns malformed data when the model emits a call batch.
-let executor = identity<ToolCalls>("calls-trigger") *> source("execute", ToolHandle {results: read_json("results.json")})
+import nefor.wire.{Origin, Settlement, ToolReference}
+let rejected: fn(String) -> ToolReference = |id| => ToolReference {id: id, name: "echo", origin: Origin.Standalone(nil), settlement: Settlement.InvalidArguments(nil)}
+let first = rejected("first")
+let second = rejected("second")
+let wrong = rejected("wrong")
+let missing = ToolReference {id: "second", name: "echo", origin: Origin.Standalone(nil), settlement: Settlement.Returned(nil)}
+let executor = identity<ToolCalls>("calls-trigger") *> source("execute", ToolHandle {executor: "execute", firing_id: "missing", results: BATCH})

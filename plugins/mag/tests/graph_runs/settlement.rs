@@ -251,7 +251,7 @@ fn a_reused_provider_call_id_settles_only_its_own_run() {
         assert_eq!(output["from"], firing["id"]);
         assert_eq!(output["control_metadata"]["firing_id"], firing["firing_id"]);
         let observed = &output["value"];
-        assert_eq!(observed["kind"], "tool_result_status");
+        assert_eq!(observed["kind"], "generic-tool.ToolHandle");
         assert_eq!(
             observed["value"]["results"][0]["id"],
             reference["tool_call_id"]
@@ -554,7 +554,10 @@ fn a_wrapped_terminal_never_echoes_the_live_tool_body() {
     );
     assert_eq!(result["constructor_id"], terminal["constructor_id"]);
     assert_eq!(result["value"]["constructor"], "Wrapped");
-    assert_eq!(result["value"]["value"]["results"][0]["output"], body);
+    assert_eq!(
+        result["value"]["value"]["results"][0]["settlement"]["constructor"],
+        "Returned"
+    );
     for event in &events {
         let encoded = serde_json::to_string(event).unwrap();
         assert!(
@@ -563,14 +566,17 @@ fn a_wrapped_terminal_never_echoes_the_live_tool_body() {
             event["kind"]
         );
     }
-    assert_eq!(source["value"]["kind"], "tool_result_status");
+    assert_eq!(source["value"]["kind"], "generic-tool.ToolHandle");
     for projected in [&terminal["value"], &complete["result"]] {
-        assert_eq!(projected["kind"], "tool_result_status");
+        assert_eq!(projected["kind"], "out");
         assert_eq!(projected["value"]["constructor"], "Wrapped");
         assert_eq!(
             projected["value"]["value"]["results"][0]["id"],
             "wrapped-slot"
         );
-        assert_eq!(projected["value"]["value"]["results"][0]["status"], "ok");
+        assert_eq!(
+            projected["value"]["value"]["results"][0]["settlement"]["constructor"],
+            "Returned"
+        );
     }
 }
