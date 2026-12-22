@@ -1,9 +1,10 @@
 // Internal runtime wires. Provider batches also carry request-local tool names for the gate.
 type ToolCall {id: String, name: String, args: JsonValue}
 type ToolCalls {calls: List<ToolCall>, request_local_tools: List<String>}
-// A reply is identified by its executor firing and one-based slot. Local
-// failures and interruptions have no tool.result body to look up.
-type Settlement = Returned(Unit) | Failed(Unit) | Interrupted(String) | InvalidArguments(Unit)
+// A reply is identified by its executor firing and one-based slot. An
+// interrupted or unanswered call has no tool.result to look up, so its error
+// travels here.
+type Settlement = Returned(Unit) | Failed(Unit) | Interrupted(String) | Unanswered(String)
 type Origin = Conversation(String) | Standalone(Unit)
 type ToolReference {origin: Origin, id: String, name: String, settlement: Settlement}
 type ToolHandle {executor: String, firing_id: String, results: List<ToolReference>}

@@ -446,6 +446,7 @@ function M:bus_response(response)
       output_path = response.output_path,
       full_tool_output_path = response.full_tool_output_path,
       error = response.error,
+      unanswered = response.unanswered,
       completion_delivery = response.completion_delivery,
       synthetic_interrupt = response.synthetic_interrupt,
     })

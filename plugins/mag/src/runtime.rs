@@ -471,7 +471,7 @@ async fn flush_emits(
                 Ok(lines) => lines,
                 Err(reason) => {
                     if let Some(id) = &id {
-                        host.bus_response(id, None, Some(reason), None)?;
+                        host.unanswered(id, reason)?;
                     }
                     continue;
                 }
@@ -803,7 +803,7 @@ async fn handle_event(
         }
         _ if body.contains_key("file_approval_id") => {
             if let Some(id) = bridge.select_file(source, kind, body) {
-                let advanced = host.bus_response(&id, None, Some("File service unavailable before approval"), None)?;
+                let advanced = host.unanswered(&id, "File service unavailable before approval")?;
                 flush_emits(out_tx, host, bridge).await?;
                 if let Some(run_id) = advanced { settle_run(out_tx, host, active, bridge, &run_id).await?; }
             }
@@ -825,7 +825,7 @@ async fn handle_event(
                         send_event(out_tx, closed).await?;
                     }
                     if !subscribed { continue; }
-                    let advanced = host.bus_response(&id, None, Some("Tool service unavailable; outcome may be unknown"), None)?;
+                    let advanced = host.unanswered(&id, "Tool service unavailable; outcome may be unknown")?;
                     flush_emits(out_tx, host, bridge).await?;
                     if let Some(run_id) = advanced {
                         settle_run(out_tx, host, active, bridge, &run_id).await?;

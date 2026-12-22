@@ -112,13 +112,13 @@ function M.construct(id, params, emit, deps)
     local refs = nefor.json.mark_array({})
     for i, result in ipairs(results) do
       local kind = tool_protocol.has_error(result) and "Failed" or "Returned"
-      if result.invalid_arguments then kind = "InvalidArguments" end
+      if result.unanswered then kind = "Unanswered" end
       if interrupted[i] then kind = "Interrupted" end
       local ref = call_refs[i]
       local origin = ref and { constructor = "Conversation", value = ref.conversation_id }
         or { constructor = "Standalone", value = nefor.json.decode("null") }
       refs[i] = { origin = origin, id = result.id, name = result.name, settlement = { constructor = kind,
-        value = interrupted[i] and result.error or nefor.json.decode("null") } }
+        value = (interrupted[i] or result.unanswered) and result.error or nefor.json.decode("null") } }
     end
     local handle = { executor = id, firing_id = control_metadata.firing_id, results = refs }
     if not external_model and deps.remember_results and #results > 0 then deps.remember_results(handle, results, discard_tool_batch) end
@@ -199,6 +199,7 @@ function M.construct(id, params, emit, deps)
       output_path = activation.output_path,
       full_tool_output_path = type(path) == "string" and path ~= "" and path or nil,
       error = activation.error,
+      unanswered = activation.unanswered,
       completion_delivery = activation.completion_delivery,
     }
     batch.interrupted[ref.index] = activation.synthetic_interrupt
@@ -263,7 +264,7 @@ function M.construct(id, params, emit, deps)
       local call_name = call.name
       if type(call.args) ~= "table" or json_data.is_array(call.args) then
         batches[bid].results[i] = { id = call.id, name = call_name,
-          invalid_arguments = true, error = "Tool arguments must be a JSON object; pass {} for a tool with no arguments." }
+          unanswered = true, error = "Tool arguments must be a JSON object; pass {} for a tool with no arguments." }
         batches[bid].received = batches[bid].received + 1
       else
         local deferred_input = params.workflow_start_tool and call_name == params.workflow_start_tool

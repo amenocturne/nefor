@@ -1,5 +1,5 @@
 import nefor.wire.{Origin, Settlement, ToolReference}
-let rejected: fn(String) -> ToolReference = |id| => ToolReference {id: id, name: "echo", origin: Origin.Standalone(nil), settlement: Settlement.InvalidArguments(nil)}
+let rejected: fn(String) -> ToolReference = |id| => ToolReference {id: id, name: "echo", origin: Origin.Standalone(nil), settlement: Settlement.Unanswered("rejected")}
 let first = rejected("first")
 let second = rejected("second")
 let wrong = rejected("wrong")

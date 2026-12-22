@@ -235,7 +235,7 @@ fn two_agent_program(shape: ResultShape) -> Value {
                 json!({"kind":"adt","name":name,"arguments":[],"constructors":[{"name":"Conversation","payload":primitive("String")},{"name":"Standalone","payload":primitive("Unit")}]})
             }
             "nefor.wire.Settlement" => {
-                json!({"kind":"adt","name":name,"arguments":[],"constructors":[{"name":"Failed","payload":primitive("Unit")},{"name":"Interrupted","payload":primitive("String")},{"name":"InvalidArguments","payload":primitive("Unit")},{"name":"Returned","payload":primitive("Unit")}]})
+                json!({"kind":"adt","name":name,"arguments":[],"constructors":[{"name":"Failed","payload":primitive("Unit")},{"name":"Interrupted","payload":primitive("String")},{"name":"Returned","payload":primitive("Unit")},{"name":"Unanswered","payload":primitive("String")}]})
             }
             "nefor.contracts.TextAnswer" => {
                 json!({"kind":"named","name":name,"arguments":[],"body":primitive("String")})
@@ -1542,7 +1542,7 @@ async fn authored_non_object_arguments_settle_without_dispatch() {
     run_authored_tools(
         include_str!("fixtures/tools-node/batch.mag"),
         false,
-        Some("InvalidArguments"),
+        Some("Unanswered"),
         "echo",
         GATE,
     )
@@ -1571,7 +1571,7 @@ async fn run_authored_tools(
     ] {
         std::fs::write(project.join(name), content).expect("write MAG input");
     }
-    let invalid_args = rejection == Some("InvalidArguments");
+    let invalid_args = rejection == Some("Unanswered");
     if invalid_args {
         for (file, contents) in [
             ("first.json", "[]"),
@@ -1640,13 +1640,15 @@ async fn run_authored_tools(
                         .as_array()
                         .expect("ordered slots");
                     assert_eq!(slots.len(), 3);
+                    const INVALID_ARGUMENTS: &str =
+                        "Tool arguments must be a JSON object; pass {} for a tool with no arguments.";
                     for (slot, id) in slots.iter().zip(["call-a", "call-b", "call-c"]) {
                         assert_eq!(
                             slot,
                             &json!({
                                 "id": id, "name": tool,
                                 "origin": {"constructor": "Standalone", "value": null},
-                                "settlement": {"constructor": expected, "value": null}
+                                "settlement": {"constructor": expected, "value": INVALID_ARGUMENTS}
                             })
                         );
                     }

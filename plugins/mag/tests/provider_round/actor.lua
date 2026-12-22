@@ -257,7 +257,7 @@ function cases.stock_bad_feedback()
     prompt("C", 43, nil, thresholds)
     local null = nefor.json.decode("null")
     local wrong = nefor.json.mark_array({ { id = "wrong", name = "echo",
-      origin = {constructor="Standalone", value=null}, settlement = {constructor="InvalidArguments", value=null} } })
+      origin = {constructor="Standalone", value=null}, settlement = {constructor="Unanswered", value="rejected"} } })
     prompt("feedback", nil, { constructor = "Right", value = { feedback = { executor="tools", firing_id="bad", results = wrong }, following = {} } })
     assert(table.remove(published, 1).diagnostic.kind == "unused_tool_results")
     assert(#published == 1 and published[1].fact.kind == "turn_failed")

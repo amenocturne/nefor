@@ -281,6 +281,14 @@ impl RustRuntime {
         self.bus_response_with_tool_artifact(id, result, error, completion_delivery, None)
     }
 
+    /// A request that no `tool.result` will answer; the owning run.
+    pub(crate) fn unanswered(&self, id: &str, error: &str) -> Result<Option<String>, MagError> {
+        self.kernel
+            .borrow_mut()
+            .unanswered(id, error)
+            .map_err(graph)
+    }
+
     /// A deferred workflow reply; the owning run.
     pub(crate) fn bus_deferred_reply(
         &self,

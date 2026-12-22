@@ -84,10 +84,8 @@ function M.new(accepts_standalone)
           or (entry and entry.conversation ~= conversation)) then return nil, "wrong tool conversation" end
       local kind = ref.settlement.constructor
       local result = { id = ref.id, name = ref.name }
-      if kind == "Interrupted" then
+      if kind == "Interrupted" or kind == "Unanswered" then
         result.error = ref.settlement.value
-      elseif kind == "InvalidArguments" then
-        result.error = "Tool arguments must be a JSON object; pass {} for a tool with no arguments."
       elseif not reply or entry.name ~= ref.name or (kind == "Failed") ~= (reply.error ~= nil) then
         return nil, "missing or mismatched tool result at index " .. i
       else

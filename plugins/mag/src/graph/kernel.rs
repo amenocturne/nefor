@@ -760,6 +760,16 @@ where
         self.offer(true, |host| host.bus_response(&response))
     }
 
+    /// Settles a request that no `tool.result` will answer.
+    pub(crate) fn unanswered(&mut self, id: &str, error: &str) -> Result<Option<String>, RunError> {
+        let response = Map::from_iter([
+            ("id".to_owned(), json!(id)),
+            ("error".to_owned(), json!(error)),
+            ("unanswered".to_owned(), json!(true)),
+        ]);
+        self.offer(true, |host| host.bus_response(&response))
+    }
+
     /// A deferred workflow reply. An unclaimed delivery is reported as rejected.
     pub(crate) fn bus_deferred_reply(
         &mut self,
