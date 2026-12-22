@@ -18,10 +18,12 @@ The default and full Rust lanes use one prepared-artifact boundary:
    read-only manifest, and signs and strictly verifies every manifest executable
    on macOS. Signing is a portable no-op on other platforms.
 5. The harness executes the exact manifest test paths from their package working
-   directories. Each goes through the repository watchdog, which streams and
-   captures output, enforces the remaining lane deadline, and terminates process
-   descendants. Full-lane serialized-package arguments come from the same lane
-   registry. Failures are aggregated instead of stopping later executables.
+   directories. Default runs up to two binaries concurrently under one lane
+   deadline. Full runs them serially in manifest order. Each binary has its own
+   watchdog, which streams and captures output, enforces the remaining lane
+   deadline, and terminates process descendants. Full-lane serialized-package
+   arguments come from the same lane registry.
+   Failures are aggregated instead of stopping later executables.
 6. Every signed path is strictly verified again after ordinary execution.
 
 After signing starts, the harness itself starts only the prepared watchdog and

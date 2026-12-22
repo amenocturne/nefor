@@ -993,21 +993,7 @@ pub fn execute_prepared_manifest(
     verify_paths(&signed_paths)?;
     let watchdog = manifest.watchdog_path()?;
     let started = Instant::now();
-    let mut summary = ExecutionSummary {
-        passed: 0,
-        failed: 0,
-        timed_out: 0,
-    };
-    phase_start("execute", "prepared-test-via-watchdog");
-    for test in manifest.tests() {
-        let Some(global_remaining) = timeout.checked_sub(started.elapsed()) else {
-            summary.timed_out += 1;
-            eprintln!(
-                "prepared test deadline exhausted before {}::{}",
-                test.package, test.target
-            );
-            break;
-        };
+    let run = |test: &PreparedArtifact, global_remaining: Duration| -> io::Result<ExitStatus> {
         let remaining = test.timeout_millis.map_or(global_remaining, |millis| {
             global_remaining.min(Duration::from_millis(millis))
         });
@@ -1038,13 +1024,6 @@ pub fn execute_prepared_manifest(
             .envs(&test.environment);
         preserve_cargo_dynamic_library_path(&mut command, &manifest.target_dir)?;
         let status = command.status()?;
-        if status.success() {
-            summary.passed += 1;
-        } else if status.code() == Some(TIMEOUT_EXIT_CODE) {
-            summary.timed_out += 1;
-        } else {
-            summary.failed += 1;
-        }
         eprintln!(
             "=== PREPARED TEST END: package={} target={} status={} elapsed={:.3}s ===",
             test.package,
@@ -1052,12 +1031,17 @@ pub fn execute_prepared_manifest(
             status,
             test_started.elapsed().as_secs_f64()
         );
-    }
-    verify_paths(&signed_paths).map_err(|error| {
+        Ok(status)
+    };
+    phase_start("execute", "prepared-test-via-watchdog");
+    let execution = run_prepared_tests(manifest, started, timeout, run);
+    let verification = verify_paths(&signed_paths).map_err(|error| {
         io::Error::other(format!(
             "a prepared artifact was replaced or lost integrity after execution: {error}"
         ))
-    })?;
+    });
+    let summary = execution?;
+    verification?;
     eprintln!(
         "=== PREPARED TEST PHASE END: execute child_process_kind=prepared-test-via-watchdog status={} elapsed={:.3}s passed={} failed={} timed_out={} ===",
         summary.exit_code(),
@@ -1066,6 +1050,69 @@ pub fn execute_prepared_manifest(
         summary.failed,
         summary.timed_out
     );
+    Ok(summary)
+}
+
+fn run_prepared_tests(
+    manifest: &PreparedTestManifest,
+    started: Instant,
+    timeout: Duration,
+    run: impl Fn(&PreparedArtifact, Duration) -> io::Result<ExitStatus> + Sync,
+) -> io::Result<ExecutionSummary> {
+    let mut summary = ExecutionSummary {
+        passed: 0,
+        failed: 0,
+        timed_out: 0,
+    };
+    let state = std::sync::Mutex::new((Some(manifest.tests()), &mut summary));
+    let lock = || {
+        state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let worker = || -> io::Result<()> {
+        let mut guard = lock();
+        loop {
+            let (pending, summary) = &mut *guard;
+            let Some(test) = pending.as_mut().and_then(Iterator::next) else {
+                return Ok(());
+            };
+            let Some(global_remaining) = timeout.checked_sub(started.elapsed()) else {
+                *pending = None;
+                summary.timed_out += 1;
+                eprintln!(
+                    "prepared test deadline exhausted before {}::{}",
+                    test.package, test.target
+                );
+                return Ok(());
+            };
+            drop(guard);
+            let result = run(test, global_remaining);
+            guard = lock();
+            let (pending, summary) = &mut *guard;
+            let status = result.inspect_err(|_| *pending = None)?;
+            if status.success() {
+                summary.passed += 1;
+            } else if status.code() == Some(TIMEOUT_EXIT_CODE) {
+                summary.timed_out += 1;
+            } else {
+                summary.failed += 1;
+            }
+        }
+    };
+    let execution = match manifest.lane {
+        TestLane::Full => worker(),
+        TestLane::Default => std::thread::scope(|scope| {
+            let thread = std::thread::Builder::new().spawn_scoped(scope, worker)?;
+            let result = worker();
+            result.and(
+                thread
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            )
+        }),
+    };
+    execution?;
     Ok(summary)
 }
 
