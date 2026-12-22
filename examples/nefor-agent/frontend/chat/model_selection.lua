@@ -36,6 +36,7 @@ end
 -- `state.providers[name]` is all the screen knows about a provider: its login
 -- `status`, whether it `supports_login`, and what its last model listing said
 -- (`models`, `context_windows`, `max_context_windows`, `reasoning_defaults`).
+-- When the latest listing failed, `list_error` says why and the last one stays.
 
 function M.update_provider(state, name, patch)
   local record = shallow_merge(state.providers[name], patch)
@@ -80,6 +81,7 @@ function M.listed(state, msg)
     context_windows = valid_windows(msg.context_windows),
     max_context_windows = valid_windows(msg.max_context_windows),
     reasoning_defaults = defaults,
+    list_error = NIL_SENTINEL,
   })
   if msg.provider ~= state.provider then return state end
   local window, maximum, effort = limits(state, state.provider, state.model)

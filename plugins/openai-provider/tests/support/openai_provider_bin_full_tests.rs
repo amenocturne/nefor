@@ -290,9 +290,9 @@
     }
 
     #[tokio::test]
-    async fn models_list_failure_emits_prefixed_turn_error() {
+    async fn a_failed_model_list_says_so_with_the_reason() {
         let event = request_models("403 Forbidden", "denied").await;
-        assert_eq!(event["kind"], "ollama.turn.error");
+        assert_eq!(event["kind"], "ollama.models.list_failed");
         assert_eq!(event["message"], "HTTP 403: denied");
     }
 

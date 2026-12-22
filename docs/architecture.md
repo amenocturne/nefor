@@ -459,7 +459,9 @@ behind every entry point — the `/model` picker, `/model <provider> <model>`, a
   restores the captured pair and clears the request. The provider compositor is
   the one place that knows a selection was in flight, so it correlates the
   provider's untargeted turn error into `chat.model.set_failed` rather than an
-  anonymous system message.
+  anonymous system message. A model list that fails is a separate message,
+  `chat.models.list_failed`: the picker shows the reason and keeps the models of
+  the last list.
 - `/model <model>` resolves against the catalogs reported by
   `chat.models.listed`. It selects only when exactly one catalog offers that
   model; two or more, or none, produce runnable qualified commands instead of a

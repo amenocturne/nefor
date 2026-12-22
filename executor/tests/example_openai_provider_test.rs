@@ -693,6 +693,21 @@ fn provider_adapter_keeps_newer_model_selection_pending_after_a_stale_ack() {
         assert(sent[1].body.provider == "openrouter")
         assert(sent[1].body.model == "newer")
         assert(sent[1].body.error == "newer was rejected")
+
+        -- A failed model list says nothing about a selection made meanwhile.
+        _test.sent()
+        spec.to_plugin({{ type = "event", from = "chat", body = {
+          kind = "chat.model.set", provider = "openrouter", model = "newest" } }})
+        _test.sent()
+        spec.from_plugin({{ type = "event", from = "openrouter", body = {
+          kind = "openrouter.models.list_failed", message = "offline" } }})
+        sent = _test.sent()
+        assert(#sent == 1 and sent[1].kind == "chat.models.list_failed")
+        assert(sent[1].body.provider == "openrouter" and sent[1].body.message == "offline")
+        spec.from_plugin({{ type = "event", from = "openrouter", body = {
+          kind = "openrouter.model.set_ack", model = "newest" } }})
+        sent = _test.sent()
+        assert(#sent == 1 and sent[1].kind == "chat.model.set_ack")
         "#,
     )
     .exec()

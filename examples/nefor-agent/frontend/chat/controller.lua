@@ -805,14 +805,23 @@ local function handle_reasoning_set_ack(msg, state)
   }), {}
 end
 
-local function handle_models_listed(msg, state)
-  local next_state, popup = model_selection.listed(state, msg), state.popup
+-- A provider asked for its models has answered, so the picker lists them again.
+local function models_answered(msg, state, next_state)
+  local popup = state.popup
   if popup and popup.variant == "model_picker" then
     next_state.popup = shallow_merge(popup, {
       awaiting = shallow_merge(popup.awaiting, { [msg.provider] = NIL_SENTINEL }),
     })
   end
   return next_state, {}
+end
+
+local function handle_models_listed(msg, state)
+  return models_answered(msg, state, model_selection.listed(state, msg))
+end
+
+local function handle_models_list_failed(msg, state)
+  return models_answered(msg, state, model_selection.update_provider(state, msg.provider, { list_error = msg.message }))
 end
 
 local function handle_auth_status(msg, state)
@@ -1639,6 +1648,7 @@ local message_handlers = {
   [session_protocol.model_selection_failed.kind] = handle_model_set_failed,
   [session_protocol.reasoning_selection_ack.kind] = handle_reasoning_set_ack,
   [chat_protocol.models_listed.kind] = handle_models_listed,
+  [chat_protocol.models_list_failed.kind] = handle_models_list_failed,
   [chat_protocol.auth_status.kind] = handle_auth_status,
   [approval_protocol.permission_requested.kind] = handle_tool_popup_request,
   [approval_protocol.permission_closed.kind] = handle_tool_permission_closed,

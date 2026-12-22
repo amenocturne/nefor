@@ -193,6 +193,9 @@ function M.model_picker_lines(state)
     local connected = provider.status == "connected"
     line(name .. "  " .. (MODEL_TAG[provider.status] or "[" .. (provider.status or "unknown") .. "]"),
       connected and STYLE.status_ok or STYLE.status_danger)
+    -- One line, like every other: the rows below count on it.
+    local failure = not waiting and provider.list_error
+    if failure then line("  couldn't load the list: " .. failure:gsub("%s+", " "), STYLE.status_danger) end
     local before = #rows
     for _, model in ipairs(not waiting and provider.models or {}) do
       if model:lower():find(query, 1, true) then
@@ -204,7 +207,7 @@ function M.model_picker_lines(state)
         rows[#rows + 1] = { provider = name, model = model, visual_start = #lines, visual_end = #lines + 1 }
       end
     end
-    if #rows == before then
+    if #rows == before and not (failure and connected and query == "") then
       line(provider.status == "login_in_progress" and "  (completing login…)"
         or not connected and "  (log in to load models)"
         or waiting and "  (loading…)"

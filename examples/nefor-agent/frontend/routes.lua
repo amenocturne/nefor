@@ -50,7 +50,7 @@ function M.live_routes(providers, gate)
   -- The loop's refusal of a /compact it never forwarded (targeted, live only:
   -- the fold drops historical rows and cold open does not stage it).
   allow(from("engine"), chat.compaction_failed)
-  allow(from_provider, chat.models_listed, chat.auth_status, account_usage.values)
+  allow(from_provider, chat.models_listed, chat.models_list_failed, chat.auth_status, account_usage.values)
   sources[provider.event_reported.kind] = function(source, body, entry)
     return from_provider(source) and body.provider == source
       and replay.original_broadcast_step(entry) and retry_notice.eligible(body)

@@ -386,6 +386,11 @@ function M.spawn_spec(name, command, opts)
     compaction.listed(body)
     return true
   end)
+  on(kinds.models_list_failed, function(body)
+    nefor.log.warn("provider: the model list failed", { provider = name, error = body.message })
+    compaction.list_failed(body.message)
+    return true
+  end)
   on(kinds.ready, function()
     if opts.static_token then send { kind = kinds.auth_set, token = opts.static_token } end
   end)
@@ -405,8 +410,7 @@ function M.spawn_spec(name, command, opts)
     -- With a chat it is about one request, whose own last event reports it.
     if body.chat_id then return end
     if selecting then return selection_failed(body.message) end
-    compaction.list_failed(body.message)
-    return true
+    nefor.log.warn("provider: a command was refused", { provider = name, error = body.message })
   end)
 
   local function from_plugin(envs)
@@ -426,6 +430,9 @@ function M.spawn_spec(name, command, opts)
       selecting = native.model
       local ok, err = translator.deliver(native)
       if not ok then selection_failed(err.message) end
+    elseif native.kind == kinds.models_list_requested then
+      local ok, err = translator.deliver(native)
+      if not ok then publish(chat_protocol.models_list_failed { provider = name, message = err.message }) end
     elseif native.kind == kinds.web_request then
       local ok, err = translator.deliver(native)
       if not ok then provider_tools.result(native.id, { error = err.message }) end

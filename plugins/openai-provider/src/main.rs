@@ -319,7 +319,7 @@ async fn dispatch_event(
                         let snap = auth.mark_auth_error(HTTP_401_MESSAGE.to_owned()).await;
                         send_event(out_tx, auth_status_body(config, &snap)).await?;
                     }
-                    send_event(out_tx, turn_error_body(config, &msg)).await?;
+                    send_event(out_tx, models_list_failed_body(config, &msg)).await?;
                 }
             }
         }
@@ -1142,11 +1142,11 @@ fn add_retry_exhaustion(body: &mut Map<String, Value>, error: &StreamError) {
     }
 }
 
-fn turn_error_body(config: &Config, message: &str) -> Map<String, Value> {
+fn models_list_failed_body(config: &Config, message: &str) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert(
         "kind".into(),
-        Value::String(format!("{}turn.error", config.event_prefix())),
+        Value::String(format!("{}models.list_failed", config.event_prefix())),
     );
     m.insert("message".into(), Value::String(message.to_owned()));
     m

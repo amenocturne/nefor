@@ -273,7 +273,7 @@ eq(model_ack({ provider = "openrouter", model = "saved-model", reasoning_effort 
 -- The picker scrolls to a row where it is painted. Filter past a provider with
 -- no match, so its placeholder and the gap below it move the rows down.
 do
-  tui = { text = function(spec) return spec end }
+  tui = { text = function(spec) return spec end, now_ms = function() return 0 end }
   local picking = {}
   for key, value in pairs(requested) do picking[key] = value end
   picking.popup = { variant = "model_picker", query = "SONNET", cursor = 1, awaiting = {} }
@@ -287,6 +287,18 @@ do
   local waiting, none = require("frontend.chat.popups").model_picker_lines(picking)
   eq(#none, 0, "a provider asked again lists nothing until it answers")
   eq(waiting[#waiting].content, "  (loading…)")
+
+  -- Its list fails, say offline: the picker says why and keeps what it knew.
+  picking.popup.query, picking.runs = "", {}
+  local offline = handlers["chat.models.list_failed"]({ provider = "openrouter", message = "request failed:\n  offline" }, picking)
+  local shown, kept = require("frontend.chat.popups").model_picker_lines(offline)
+  local first
+  for _, row in ipairs(kept) do if row.provider == "openrouter" then first = first or row end end
+  eq(shown[first.visual_start - 1].content, "  couldn't load the list: request failed: offline")
+  eq(offline.popup.awaiting.openrouter, nil)
+  local again = handlers["chat.models.listed"]({ provider = "openrouter", models = {} }, offline)
+  shown = require("frontend.chat.popups").model_picker_lines(again)
+  eq(shown[#shown].content, "  (no models)", "the next list replaces the failure")
 end
 
 local active = selection.active(requested)

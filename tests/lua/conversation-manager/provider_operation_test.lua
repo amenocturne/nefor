@@ -1,12 +1,14 @@
 -- Engine-side producer contract: a replaceable opaque adapter, not a MAG fake.
-local old_engine = nefor.engine
+local old_engine, old_log = nefor.engine, nefor.log
+nefor.log = { error = function() end, warn = function() end }
 local sent, delivered = {}, {}
 nefor.engine = { now = function() return "t" end,
   send = function(payload) sent[#sent + 1] = nefor.json.decode(payload).body end }
 local supported, refuse, lowered_prefix, lowered_tail = true, nil, nil, nil
 local translator = {
   kinds = { compaction_result = "p.compaction.result", completion_event = "p.completion.event",
-    models_list_requested = "p.models.list_requested", models_listed = "p.models.listed" },
+    models_list_requested = "p.models.list_requested", models_listed = "p.models.listed",
+    model_set = "p.model.set", models_list_failed = "p.models.list_failed" },
   compaction_capability = function()
     return supported and { kind = "supported" } or { kind = "unsupported", reason = "not by this one" }
   end,
@@ -113,6 +115,15 @@ spec.to_plugin({pending("unsupported")})
 assert(sent[3].kind == "conversation.context.compact.failed" and sent[3].error.code == "compaction_unsupported")
 assert(#delivered == 0)
 supported, sent = true, {}
+-- A list that fails while a model is being chosen still answers the node waiting for it.
+translator.inbound = function(given) return given.body.kind == "choose" and { kind = "p.model.set", model = "n" } or nil end
+prepare("offline", {kind = "Thresholds"})
+spec.to_plugin({{from = "person", body = {kind = "choose"}}})
+spec.from_plugin({{from = "p", body = {kind = "p.models.list_failed", message = "offline"}}})
+assert(sent[1].request_id == "offline" and sent[1].outcome.error.code == "model_list_failed"
+  and sent[1].outcome.error.message == "offline")
+translator.inbound = function() return nil end
+sent, delivered = {}, {}
 prepare("a", {kind = "Thresholds"}); prepare("b", {kind = "Thresholds"})
 assert(#delivered == 1 and #sent == 0, "share catalog work, never caller IDs")
 spec.from_plugin({{from = "p", body = {kind = "p.models.listed", models = {"m"}, context_windows = {m = 100}}}})
@@ -130,8 +141,6 @@ spec.from_plugin({{from = "p", body = {kind = "p.completion.event", request_id =
 assert(sent[#sent].event == "failed" and spec._internals.open_requests.native == nil)
 -- Drive the provider's JSON-lines actor through ordered live rows.
 local json_lines = require("libs.compositors.provider").json_lines
-local old_log = nefor.log
-nefor.log = { error = function() end }
 local function row(origin, from, body, target, historical)
   return { origin = origin, target = target, historical = historical,
     payload = nefor.json.encode({ type = "event", from = from, body = body }) }

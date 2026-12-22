@@ -344,6 +344,12 @@ fn models_listed_body(args: &ServeArgs, models: &[ModelEntry]) -> Map<String, Va
     make_event(format!("{}models.listed", args.event_prefix()), m)
 }
 
+fn models_list_failed_body(args: &ServeArgs, message: &str) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("message".into(), Value::String(message.to_owned()));
+    make_event(format!("{}models.list_failed", args.event_prefix()), m)
+}
+
 fn model_set_ack_body(
     args: &ServeArgs,
     model: &str,
@@ -1038,9 +1044,12 @@ async fn dispatch_event(
             match ctx.responses_client.list_models(&snap).await {
                 Ok(models) => send_event(&ctx.out_tx, models_listed_body(&ctx.args, &models)).await,
                 Err(e) => {
-                    let msg = format!("failed to fetch /models: {e}");
                     tracing::warn!(error = %e, "models.list_requested failed");
-                    send_event(&ctx.out_tx, turn_error_body(&ctx.args, None, &msg)).await
+                    send_event(
+                        &ctx.out_tx,
+                        models_list_failed_body(&ctx.args, &e.to_string()),
+                    )
+                    .await
                 }
             }
         }

@@ -62,6 +62,7 @@ function M.translator(name)
     auth_status = prefix .. "auth.status",
     auth_set = prefix .. "auth.set",
     models_listed = prefix .. "models.listed",
+    models_list_failed = prefix .. "models.list_failed",
     models_list_requested = prefix .. "models.list_requested",
     model_set = prefix .. "model.set",
     model_set_ack = prefix .. "model.set_ack",
@@ -82,6 +83,7 @@ function M.translator(name)
   local announcements = {
     [kinds.auth_status] = chat_protocol.auth_status,
     [kinds.models_listed] = chat_protocol.models_listed,
+    [kinds.models_list_failed] = chat_protocol.models_list_failed,
     [kinds.model_set_ack] = session_protocol.model_selection_ack,
     [kinds.reasoning_set_ack] = session_protocol.reasoning_selection_ack,
   }

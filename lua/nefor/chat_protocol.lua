@@ -18,6 +18,7 @@ return {
   workflows_terminate_requested = message("chat.workflows.terminate_requested"),
   model_list_requested = message("chat.model.list_requested"),
   models_listed = message("chat.models.listed"),
+  models_list_failed = message("chat.models.list_failed"),
   auth_set = message("chat.auth.set"),
   auth_status = message("chat.auth.status"),
   login_requested = message("chat.login_requested"),

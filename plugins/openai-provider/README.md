@@ -236,7 +236,7 @@ Some servers ride multiple semantic fields on the same chunk. The parser preserv
 - `<prefix>.ready` -- once after hello.
 - `<prefix>.auth.status` `{ state, message? }` -- once immediately after `ready` (initial auth posture), then on every state transition (`auth.set` accepted, `login_requested` rejected, `logout_requested` handled, HTTP 401 mid-request). `state` is one of `"connected" | "login_required" | "error"`; `message` is present when `state == "error"`.
 - `<prefix>.completion.event` `{ request_id, event, ... }` -- `text_delta`, `reasoning_delta`, `reasoning_end`, `retry`, `usage`, `tool_call`, `completed` or `error`. `completed` includes the accumulated text, reasoning, finish reason, model and duration. `error` carries a message.
-- `<prefix>.models.listed` / `<prefix>.model.set_ack` -- model inventory and selection responses.
+- `<prefix>.models.listed` / `<prefix>.models.list_failed` `{ message }` / `<prefix>.model.set_ack` -- the answers to a model list request and to a selection.
 - `<prefix>.goodbye` `{ reason }` -- on shutdown.
 
 ## Events consumed
