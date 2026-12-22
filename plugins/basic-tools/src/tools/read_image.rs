@@ -163,42 +163,25 @@ fn prepare_media_bytes(
         });
     }
 
+    // Largest first; the smallest one is the answer when none fits.
     let img = image::load_from_memory(bytes)?;
-    let variants = compressed_variants(&img);
-    for encoded in variants.iter().rev() {
-        if encoded.len() <= TARGET_OUTPUT_BYTES {
-            return Ok(MediaBytes {
-                media_type: "image/jpeg",
-                bytes: encoded.clone(),
-            });
-        }
-    }
-
-    Ok(MediaBytes {
-        media_type: "image/jpeg",
-        bytes: variants
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| bytes.to_vec()),
-    })
-}
-
-fn compressed_variants(img: &DynamicImage) -> Vec<Vec<u8>> {
-    const MAX_EDGES: [u32; 7] = [2048, 1600, 1280, 1024, 768, 512, 384];
-    const QUALITIES: [u8; 6] = [85, 75, 65, 55, 45, 35];
-
-    let mut out = Vec::new();
-    for max_edge in MAX_EDGES {
-        let resized = resize_to_max_edge(img, max_edge);
-        let rgb = flatten_alpha(&resized);
-        for quality in QUALITIES {
-            if let Ok(bytes) = encode_jpeg(&rgb, quality) {
-                out.push(bytes);
+    let mut encoded = Vec::new();
+    for max_edge in [2048, 1600, 1280, 1024, 768, 512, 384] {
+        let rgb = flatten_alpha(&resize_to_max_edge(&img, max_edge));
+        for quality in [85, 75, 65, 55, 45, 35] {
+            encoded = encode_jpeg(&rgb, quality)?;
+            if encoded.len() <= TARGET_OUTPUT_BYTES {
+                return Ok(MediaBytes {
+                    media_type: "image/jpeg",
+                    bytes: encoded,
+                });
             }
         }
     }
-    out.sort_by_key(Vec::len);
-    out
+    Ok(MediaBytes {
+        media_type: "image/jpeg",
+        bytes: encoded,
+    })
 }
 
 fn resize_to_max_edge(img: &DynamicImage, max_edge: u32) -> DynamicImage {
