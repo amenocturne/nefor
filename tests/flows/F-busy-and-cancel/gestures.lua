@@ -76,6 +76,11 @@ function M.respond(messages)
   if last.role == 'user' then
     local workflow = workflows[last.content]
     if workflow then return apply(workflow) end
+    if last.content == 'Hold a lead for gesture testing' then
+      return mock.text('Cancellation fixture was not interrupted', {
+        reasoning = { 'Gesture test turn started', 'Unreleased reasoning' },
+      })
+    end
     if last.content == 'Interrupt before answer text' then
       -- The first reasoning chunk proves the request started. Mock pacing
       -- holds the second reasoning chunk and all answer text.

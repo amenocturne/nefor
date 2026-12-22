@@ -1,0 +1,29 @@
+{
+  "name": "F-busy-and-cancel-detached-survivor",
+  "command": {"argv":["bash","-c","exec bash \"$NEFOR_FLOW_DIR/../launch-tui.sh\""],"cwd":".","cols":180,"rows":72},
+  "steps": [
+    {"kind":"wait_text","text":"mock-model","timeout_ms":30000},
+    {"kind":"paste","text":"Detach survivor"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_regex","regex":"(?s)Detached survivor is pending.*tok/s","timeout_ms":20000},
+    {"kind":"wait_regex","regex":"(?s)(?:MAG [0-9]+s survivor [(]0/2[)].*○ idle lead|○ idle lead.*MAG [0-9]+s survivor [(]0/2[)])","timeout_ms":10000},
+    {"kind":"paste","text":"Hold the lead before collecting"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_regex","regex":"(?sm)(?:^│Hold the lead before collecting[^\\n]*\\n╰[^\\n]*\\n.*?\\[thinking.*● [0-9]+[smhd] lead |● [0-9]+[smhd] lead .*^│Hold the lead before collecting[^\\n]*\\n╰[^\\n]*\\n.*?\\[thinking)","timeout_ms":10000},
+    {"kind":"type","text":"\u001b[27u"},
+    {"kind":"type","text":"\u001b[27u"},
+    {"kind":"wait_regex","regex":"(?sm)^│Hold the lead before collecting[^\\n]*\\n╰[^\\n]*\\n[^\\n]*\\n\\[interrupted by user\\]","timeout_ms":10000},
+    {"kind":"resize","cols":185,"rows":72},
+    {"kind":"wait_regex","regex":"MAG [0-9]+s survivor [(]2/2[)][^\\n]*\\n[^\\n]*✓ [0-9]+s resize-gate[^\\n]*\\n[^\\n]*✓ [0-9]+s report-result","timeout_ms":10000},
+    {"kind":"paste","text":"Collect detached result"},
+    {"kind":"wait_regex","regex":"(?m)^╭[^\\n]*\\n│ *Collect detached result +│[^\\n]*\\n╰[^\\n]*\\nYOLO","timeout_ms":10000},
+    {"kind":"wait_idle","idle_ms":750,"timeout_ms":10000},
+    {"kind":"wait_not_text","text":"Detached result reached the provider before the collection prompt","timeout_ms":1000},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_regex","regex":"(?s)Lead received the detached result with human input.*tok/s","timeout_ms":10000},
+    {"kind":"paste","text":"/quit"},
+    {"kind":"key","key":"Enter"},
+    {"kind":"wait_exit","timeout_ms":10000},
+    {"kind":"assert_exit_code","expected":0}
+  ]
+}

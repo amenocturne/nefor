@@ -23,6 +23,11 @@ running at their gates when it sends Esc; approval behavior is covered by
 - F-busy-and-cancel-07 and F-busy-and-cancel-08: one Esc without queued text
   leaves the lead running; two Esc presses can stop it and a later turn works.
 
+Items 10–13 and 16 need a detached workflow, which `mag-apply` acknowledges only
+when its waiting window ends, so they are scenarios of their own that run
+beside this one: `detached-survivor` (10, 11), `detached-stop-all` (12) and
+`detached-rewind` (13, 16). They share `gestures.lua` and `launch-tui.sh`.
+
 The scenario waits for the visible lead turn or queued row before acting.
 Before a prompt whose turn later steps act on, it waits for the sidebar's
 lead row to read `○ idle lead`; after submitting it, for `● <elapsed> lead`.
@@ -48,7 +53,8 @@ steering, not the exact threshold.
   contains both.
 - F-busy-and-cancel-12: triple Esc during a lead turn stops both detached
   workflows at their held nodes. Neither fixture is released.
-- F-busy-and-cancel-16: idle double Esc opens rewind. A fresh pair closes
+- F-busy-and-cancel-16: idle double Esc opens rewind; `detached-stop-all` also
+  opens and dismisses it after the triple Esc. A fresh pair closes
   the picker without reopening it or stopping the held workflow. After
   observing each picker transition, the driver resizes the PTY to start the
   next fixture node. It waits until that active node displays at least one
