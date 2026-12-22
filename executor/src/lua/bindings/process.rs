@@ -930,10 +930,14 @@ mod tests {
         assert_eq!(lock(&registry).controls.len(), 1);
         stop_and_reap(&registry).await;
         assert!(lock(&registry).controls.is_empty());
-        assert_ne!(
-            unsafe { libc::kill(pid, 0) },
-            0,
-            "engine teardown left an unretained runtime descendant alive"
-        );
+        // The orphaned descendant is a zombie until init reaps it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "engine teardown left an unretained runtime descendant alive"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 }
