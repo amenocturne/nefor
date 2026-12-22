@@ -267,7 +267,7 @@ do
       end,
     },
     channel = 'fixture-channel',
-    tool_gate = 'fixture-gate', provider_peers = {}, expected_opening = opening.body,
+    tool_gate = 'fixture-gate', provider_peers = {}, resuming = true,
     validate_import = error, shutdown = error,
     sessions = {
       producer_id = function() return opening.body.producer_id end,

@@ -49,9 +49,7 @@ function M.prepare(opts)
     provider_peers = opts.provider_peers, tool_gate = opts.tool_gate, inspector = opts.inspector,
     validate_import = opts.validate_import,
     when_terminal_projection_ready = opts.when_terminal_projection_ready,
-    replacement = opts.replacement_request_id ~= nil,
-    expected_opening = { session_id = startup.session_id, producer_id = sessions.producer_id(),
-      resume_id = opts.resume_id, request_id = request_id },
+    resuming = startup.session_id ~= nil,
     shutdown = opts.shutdown.stop,
   }
   local function admit_first_input(session_id)

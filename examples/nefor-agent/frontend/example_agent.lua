@@ -46,18 +46,13 @@ function M.new(options)
   local exec, inspector = options.exec, options.inspector
   local sources, projections = routes.live_routes(providers, gate)
   local preview = live_preview.new(providers, gate)
-  local producer = recorder.producer_id()
-  -- The session this engine was started to open; empty for a new one.
-  local expected = options.expected_opening or {}
-  -- Whether the terminal comes from another session's engine.
-  local replacement = options.replacement == true
-  if replacement then assert(expected.request_id, "replacement request ID required") end
+  -- Whether this engine was started to open a saved session.
+  local resuming = options.resuming == true
 
   local phase = "waiting"
-  local current          -- the session_start of the session being read or active
+  local current          -- the session_start of the session
   local early = {}       -- what was reported before the session was active
-  local prepared         -- a saved session's rows, ready to show: { count, events }
-  local rows_seen = 0    -- how many saved rows the bus has carried
+  local prepared         -- a saved session's rows, ready to show
   local can_retry        -- the session was refused, and another may be opened
   local leaving          -- the terminal goes on to another engine
   local flush            -- what the recorder was asked to finish, and why
@@ -70,11 +65,10 @@ function M.new(options)
   -- === Ending the engine ===
 
   -- How the workflows of a saved session ended may still be on its way.
-  local awaited_runs
+  local cancel_saved_runs
   local function stop_awaiting_runs()
-    local cancel = awaited_runs and awaited_runs.cancel
-    awaited_runs = nil
-    if cancel then cancel() end
+    if cancel_saved_runs then cancel_saved_runs() end
+    cancel_saved_runs = nil
   end
 
   local function close(code, reason)
@@ -86,10 +80,6 @@ function M.new(options)
     options.shutdown(code)
   end
 
-  local function end_session()
-    phase, current, early, prepared, rows_seen = "over", nil, {}, nil, 0
-  end
-
   -- Ask the recorder to finish writing. The bus keeps the order, so its answer
   -- comes after everything the chat sent before is written.
   local function request_flush(body, reason)
@@ -99,7 +89,7 @@ function M.new(options)
       return close(reason == "quit" and 0 or 1, "Private frontend closed without an active session")
     end
     flush = { request_id = body.request_id, session_id = id, reason = reason }
-    body.session_id, body.producer_id = id, producer
+    body.session_id, body.producer_id = id, recorder.producer_id()
     local sent, err = envelope.checked_emit_as("example-agent", "sessions", body)
     if not sent then
       log_error(err)
@@ -113,84 +103,61 @@ function M.new(options)
     if msg.body.session_id == nil or msg.body.session_id == current.session_id then show(entry) end
   end
 
-  local function activate(started)
-    phase, current = "active", started
-    if exec then exec.opened(started.session_id) end
-    if inspector then inspector.lifecycle(session.session_start.kind, started) end
+  local function activate()
+    phase = "active"
+    if exec then exec.opened(current.session_id) end
+    if inspector then inspector.lifecycle(session.session_start.kind, current) end
     for _, report in ipairs(early) do show_report(report.entry, report.msg) end
     early = {}
     if model.on_open and not exec then envelope.emit_as(SCREEN, nil, model.on_open) end
   end
 
   -- lead-workflow reads the same rows, and may be done with them after the chat.
-  local function await_saved_runs(opening)
+  -- It calls back at once if it is done already, and then returns nothing.
+  local function await_saved_runs()
     if not options.when_terminal_projection_ready then return end
-    local waiting = {}
-    awaited_runs = waiting
-    waiting.cancel = options.when_terminal_projection_ready(opening, function(adopted, rows)
-      if awaited_runs ~= waiting or not replay.same_opening(opening, adopted) then return end
-      stop_awaiting_runs()
+    cancel_saved_runs = options.when_terminal_projection_ready(current, function(_, rows)
+      cancel_saved_runs = nil
       if #rows == 0 then return end
       local shown, err = show_own { from = "frontend", body = { kind = messages.saved_runs, runs = rows } }
       if not shown then log_error(err) end
     end)
   end
 
-  -- What the recorder reports about the session. `control` is the message's kind
-  -- if the recorder itself wrote it just now, and nil otherwise.
+  -- What the recorder (libs/sessions) reports. It opens one session per engine:
+  -- it says so once, or once that it can't.
   local on = {}
 
-  on[session.session_start.kind] = function(entry, msg, control)
-    local started = msg.body
-    if control ~= msg.kind or phase ~= "waiting" or started.producer_id ~= producer
-        or started.session_id ~= recorder.current_id() or started.request_id ~= expected.request_id then return end
-    if started.from_resume then
-      if replay.same_opening(expected, started) then phase, current = "reading", started end
-    elseif not expected.session_id and not expected.resume_id and rows_seen == 0 then
-      phase, current = "active", started
+  on[session.session_start.kind] = function(entry, msg)
+    current = msg.body
+    if current.from_resume then
+      phase = "reading"
+    else
+      phase = "active"
       show(entry)
-      activate(started)
+      activate()
     end
   end
 
-  on[session.resume_ended.kind] = function(_entry, msg, control)
-    if control ~= msg.kind or phase ~= "reading" or not replay.retires_opening(current, msg.body) then return end
-    local shown, err = nil, "resume_done does not cover the prepared and imported prefix"
-    if prepared and msg.body.replayed == rows_seen and msg.body.replayed == prepared.count then
-      shown, err = show_all(prepared.events)
-    end
-    if not shown then
-      end_session()
-      log_error(err)
-      return close(1, err)
-    end
-    prepared, rows_seen = nil, 0
-    await_saved_runs(current)
-    activate(current)
+  on[session.resume_ended.kind] = function()
+    local shown, err = show_all(prepared)
+    if not shown then return close(1, err) end
+    prepared = nil
+    await_saved_runs()
+    activate()
   end
 
-  -- The recorder has no such session, or can't write one. Nothing is lost, so
-  -- the person can try another.
-  local function session_refused(message)
-    end_session()
-    can_retry = true
-    local shown, err = show_own { from = "frontend", body = { kind = messages.session_rejected, message = message } }
-    if not shown then close(1, tostring(err)) end
-  end
-
-  on[session.transition_failed.kind] = function(entry, msg)
-    local failed = msg.body
-    local ours = { producer_id = producer, session_id = expected.session_id,
-      request_id = expected.request_id, resume_id = expected.resume_id }
-    if phase ~= "waiting" or not replay.original_broadcast_step(entry) or msg.decoded.from ~= "sessions"
-        or (failed.message or "") == "" or not replay.same_opening(ours, failed) then return end
-    if recorder.current_id() or not replay.acquisition_failure("sessions", failed)
-        or (failed.operation == "new" and not replacement) then return end
+  -- There is no such session, or it can't be written. Nothing is lost, so the
+  -- person can try another.
+  on[session.transition_failed.kind] = function(_entry, msg)
+    local reason = msg.body.message
     if exec then
-      print_error(failed.message)
-      return close(2, failed.message)
+      print_error(reason)
+      return close(2, reason)
     end
-    session_refused(failed.message)
+    phase, can_retry = "over", true
+    local shown, err = show_own { from = "frontend", body = { kind = messages.session_rejected, message = reason } }
+    if not shown then close(1, err) end
   end
 
   -- The text of a tool result the inspector asked for stays off the bus. A
@@ -215,11 +182,7 @@ function M.new(options)
   end
 
   local function receive(entry)
-    if closed or leaving or flush then return end
-    if entry.historical then
-      if phase == "waiting" then rows_seen = rows_seen + 1 end
-      return
-    end
+    if closed or leaving or flush or entry.historical then return end
     if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= SCREEN) then return end
     local msg = event.decode(entry)
     if not msg or msg.decoded.type ~= "event" then return end
@@ -228,7 +191,7 @@ function M.new(options)
     end
     if phase == "over" then return end
     local handler = on[msg.kind]
-    if handler then return handler(entry, msg, replay.bus_control(entry, msg.decoded)) end
+    if handler then return handler(entry, msg) end
     report(entry, msg)
   end
 
@@ -249,7 +212,7 @@ function M.new(options)
     nefor.bus.on_event(session.flush_done.kind, function(entry)
       if not flush or closed or not replay.original_broadcast_step(entry) then return end
       local msg = event.decode(entry)
-      if not msg or msg.decoded.type ~= "event" or msg.decoded.from ~= "sessions" or msg.body.producer_id ~= producer
+      if not msg or msg.decoded.type ~= "event" or msg.decoded.from ~= "sessions" or msg.body.producer_id ~= recorder.producer_id()
           or msg.body.session_id ~= flush.session_id or msg.body.request_id ~= flush.request_id then return end
       if flush.reason == "switch" then return switched(msg.body) end
       if exec and not msg.body.error then return exec.flushed() end
@@ -261,7 +224,7 @@ function M.new(options)
   -- The person quit, and the terminal is closed.
   local function quit()
     if leaving or flush or closed then return end
-    if phase ~= "active" and expected.session_id then return close(0, "Terminal closed during resume") end
+    if phase ~= "active" and resuming then return close(0, "Terminal closed during resume") end
     request_flush(session.flush_requested { request_id = envelope.uuid_lite(), allow_empty_handoff = true }, "quit")
   end
 
@@ -269,7 +232,7 @@ function M.new(options)
   -- A saved one shows that it is loading.
   local view = model.view
   model.view = function(state)
-    if expected.session_id or phase ~= "waiting" then return view(state) end
+    if resuming or phase ~= "waiting" then return view(state) end
   end
 
   local parts = {
@@ -326,11 +289,9 @@ function M.new(options)
   return {
     -- Build what a saved session will show, from its rows.
     prepare_import = function(rows, opening, done, json_null)
-      assert(replay.same_opening(expected, opening.body), "unexpected private startup identity")
-      local events, err = cold_open.prepare(rows, opening, done, json_null)
-      if not events then return nil, err end
-      prepared = { count = #rows, events = events }
-      return true
+      local err
+      prepared, err = cold_open.prepare(rows, opening, done, json_null)
+      return prepared ~= nil, err
     end,
     start = function() frontend.install(parts) end,
   }

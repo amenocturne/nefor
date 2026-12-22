@@ -45,7 +45,7 @@ local approval = require('nefor.approval_protocol')
 local preflights = {}
 local validate = function() end
 local on_open
-local function install(expected, replacement, current_id)
+local function install(resuming, current_id)
   write_error = nil
   outputs, bus, shutdowns, errors, preflights, views = {}, {}, {}, {}, {}, {}
   local frontend = example.new {
@@ -70,7 +70,7 @@ local function install(expected, replacement, current_id)
       end,
     },
     channel = 'channel', tool_gate = 'custom-gate', provider_peers = { ['mock-plugin'] = true },
-    expected_opening = expected, replacement = replacement, validate_import = validate,
+    resuming = resuming, validate_import = validate,
     sessions = {
       producer_id = function() return 'recorder' end,
       current_id = function() if current_id ~= false then return 'current' end end,
@@ -166,7 +166,7 @@ local function resume_start()
   event(body, 'sessions')
 end
 
-local prepare = install(expected)
+local prepare = install(true)
 assert(#views == 1 and views[1].content == 'false')
 prepare({row(chat.error_appended { message = 'old raw event' }, 'engine'), row(chat.interrupt_all {}, 'nefor-tui')},
   { type = 'event', from = 'sessions', ts = 'stamp', body = sessions.session_start {
@@ -182,19 +182,9 @@ event(chat.error_appended { message = 'wrong source' }, 'mag')
 event({ kind = 'mag.host.rejected' }, 'mag')
 local_effect(chat.submitted { text = 'not admitted before opening' })
 assert(#outputs == 0 and #bus == 0)
-local wrong_start = sessions.session_start(expected)
-wrong_start.from_resume, wrong_start.session_id = true, 'wrong'
-event(wrong_start, 'sessions')
 local done = sessions.resume_ended(expected)
 done.replayed = 2
-event(done, 'sessions')
-assert(#outputs == 0)
 resume_start()
-local wrong_done = sessions.resume_ended(done)
-wrong_done.request_id = 'other-request'
-event(wrong_done, 'sessions')
-event(done, 'sessions', { target = 'nefor-tui' })
-event(done, 'impostor')
 assert(#outputs == 0)
 assert(#views == 1 and views[1].content == 'false')
 event(conversation.projection_delta { session_id = 'other-session' }, 'conversation-manager')
@@ -250,7 +240,7 @@ assert(#shutdowns == 1 and shutdowns[1].code == 0)
 do
   local usage = require('nefor.account_usage_protocol')
   on_open = usage.query { usage_ids = { 'mock-plugin/plan' } }
-  local prepare_empty = install(expected)
+  local prepare_empty = install(true)
   local started = sessions.session_start(expected)
   started.from_resume = true
   local ended = sessions.resume_ended(expected)
@@ -271,11 +261,6 @@ do
   assert(#outputs == shown + 1 and #bus == 1, 'later values are shown without another question')
   on_open = nil
 end
-
-install(expected)
-resume_start()
-event(done, 'sessions') -- advertised count is two, but no saved rows were read
-assert(#outputs == 0 and #bus == 0 and #shutdowns == 1 and shutdowns[1].code == 1)
 
 install()
 event(sessions.session_start { session_id = 'current', producer_id = 'recorder' }, 'sessions')
@@ -310,112 +295,47 @@ scoped_route(sessions.reasoning_selection_ack { effort = 'low' }, { 'engine', 'm
 local real_stderr = io.stderr
 local stderr = {}
 io.stderr = { write = function(_, line) stderr[#stderr + 1] = line end, flush = function() end }
-local function activation_failure(fields, from, flags)
-  local body = sessions.transition_failed(expected)
-  body.operation, body.before_activation, body.message = 'resume', true, 'cannot acquire saved session'
-  for field, value in pairs(fields or {}) do body[field] = value end
-  event(body, from or 'sessions', flags)
+local function refused(operation, message)
+  event(sessions.transition_failed { operation = operation, producer_id = 'recorder', message = message,
+    session_id = operation == 'resume' and 'current' or nil, request_id = 'switch', before_activation = true }, 'sessions')
 end
 
--- An initial resume can have the same kind of request ID as a replacement.
-for _, replacement in ipairs { false, true } do
-  install(expected, replacement)
-  assert(#views == 1, 'a private resume must send a view before any lifecycle row')
-  input { frontend_quit = true }
-  assert(#bus == 0 and #shutdowns == 1 and shutdowns[1].code == 0, 'uncommitted resume must close without a flush')
+-- Quitting while a saved session is still read leaves nothing to write.
+install(true)
+assert(#views == 1, 'a private resume must send a view before any lifecycle row')
+input { frontend_quit = true }
+assert(#bus == 0 and #shutdowns == 1 and shutdowns[1].code == 0, 'uncommitted resume must close without a flush')
+
+-- A session the recorder refuses says why, and then another one can be opened.
+local retry = { resume = 'saved', request_id = 'retry' }
+for _, operation in ipairs { 'resume', 'new' } do
+  install(operation == 'resume', false)
+  input { next_session = retry }
+  assert(#outputs == 0 and #preflights == 0 and #shutdowns == 0, 'nothing to leave before the recorder answers')
+  refused(operation, 'cannot acquire the session')
+  assert(#outputs == 1 and outputs[1].from == 'frontend' and outputs[1].body.kind == messages.session_rejected
+    and outputs[1].body.message == 'cannot acquire the session')
+  local_effect(chat.submitted { text = 'blocked after failure' })
+  local_effect(chat.surface_ready {})
+  assert(#outputs == 1 and #bus == 0 and #shutdowns == 0 and #stderr == 0)
+  input { next_session = { resume = 'bad', request_id = 'bad-retry' } }
+  assert(outputs[2].body.kind == messages.switch_refused and #preflights == 1 and #shutdowns == 0)
+  input { next_session = retry }
+  input { next_session = retry }
+  assert(#outputs == 3 and #preflights == 2 and #shutdowns == 0 and outputs[3].next_session.request_id == 'retry')
+  input { accepted = true }
+  connector_exit('peer closed')
+  assert(#shutdowns == 1 and shutdowns[1].code == 0 and #bus == 0, 'unopened recovery must not request flush')
 end
-
--- Only an original correlated recorder rejection plus private pipe input permits recovery.
-install(expected, false, false)
-local recovery = { resume = 'saved', request_id = 'retry' }
-input { next_session = recovery }
-activation_failure({request_id = 'different'})
-activation_failure({producer_id = 'different'})
-activation_failure({resume_id = 'different'})
-activation_failure({session_id = 'different'})
-activation_failure({}, 'impostor')
-activation_failure({}, nil, { historical = true })
-activation_failure({}, nil, { target = 'nefor-tui' })
-activation_failure({}, nil, { origin = 'plugin' })
-input { next_session = recovery }
-assert(#outputs == 0 and #preflights == 0 and #shutdowns == 0)
-activation_failure()
-activation_failure()
-assert(#outputs == 1 and outputs[1].body.kind == messages.session_rejected)
-local_effect(chat.submitted { text = 'blocked after failure' })
-event(recovery, 'nefor-tui')
-assert(#outputs == 1 and #bus == 0 and #preflights == 0 and #shutdowns == 0)
-input { next_session = { resume = 'bad', request_id = 'bad-retry' } }
-assert(outputs[2].body.kind == messages.switch_refused and #preflights == 1 and #shutdowns == 0)
-input { next_session = recovery }
-input { next_session = recovery }
-assert(#outputs == 3 and #preflights == 2 and #shutdowns == 0 and #bus == 0)
-assert(outputs[3].next_session.request_id == 'retry')
-input { accepted = true }
-input { accepted = true }
-assert(#shutdowns == 1 and shutdowns[1].code == 0 and #bus == 0, 'unopened recovery must not request flush')
-
-install(expected, true, false)
-for _, wrong in ipairs {
-  {producer_id = 'old'}, {session_id = 'wrong'}, {request_id = 'stale'}, {resume_id = 'stale'},
-  {operation = 'new'}, {before_activation = false}, {message = ''},
-} do
-  activation_failure(wrong)
-end
-activation_failure({}, 'impostor')
-for _, flags in ipairs { {historical = true}, {origin = 'plugin'}, {target = 'nefor-tui'}, {message_type = 'system'} } do
-  activation_failure({}, nil, flags)
-end
-assert(#outputs == 0 and #shutdowns == 0)
-activation_failure()
-activation_failure()
-local_effect(chat.submitted { text = 'blocked after failure' })
-local_effect(chat.surface_ready {})
-assert(#outputs == 1 and #bus == 0 and #shutdowns == 0 and #stderr == 0)
-assert(outputs[1].from == 'frontend' and outputs[1].body.kind == messages.session_rejected
-  and outputs[1].body.message == 'cannot acquire saved session')
-input { next_session = recovery }
-assert(outputs[2].next_session.request_id == 'retry')
-input { accepted = true }
-connector_exit('peer closed')
-assert(#bus == 0 and #shutdowns == 1 and shutdowns[1].code == 0 and #stderr == 0)
-
--- Fresh acquisition can emit the recorder's optional `new` shape, without a destination or resume ID.
-install({ request_id = 'fresh' }, true, false)
-local fresh = sessions.transition_failed { operation = 'new', producer_id = 'recorder', request_id = 'fresh', message = 'creation failed' }
-event(sessions.transition_failed { operation = 'new', producer_id = 'recorder', request_id = 'fresh', session_id = 'invented', message = 'no' }, 'sessions')
-assert(#outputs == 0)
-event(fresh, 'sessions')
-assert(#outputs == 1 and outputs[1].body.kind == messages.session_rejected
-  and outputs[1].body.message == 'creation failed')
-input { next_session = { request_id = 'new-retry' } }
-assert(outputs[2].next_session.request_id == 'new-retry')
-input { accepted = true }
-assert(#shutdowns == 1 and shutdowns[1].code == 0 and #bus == 0)
-
--- An accepted opening is immune to a delayed/duplicate transition failure.
-install({ request_id = 'fresh' }, true)
-event(sessions.session_start { session_id = 'current', producer_id = 'recorder', request_id = 'fresh' }, 'sessions')
-event(fresh, 'sessions')
-local_effect(chat.submitted { text = 'opened' })
-assert(#outputs == 1 and #shutdowns == 0 and #bus == 1)
-
--- A resume can fail before the recorder allocates a resume ID. Only exact absence matches.
-local original_expected = expected
-expected = { request_id = 'switch', session_id = 'current', producer_id = 'recorder' }
-install(expected, true, false)
-activation_failure({ resume_id = 'unexpected' })
-assert(#outputs == 0)
-activation_failure()
-assert(#outputs == 1)
+install(true, false)
+refused('resume', 'cannot acquire the session')
 input { frontend_quit = true }
 assert(#shutdowns == 1 and shutdowns[1].code == 0)
-expected = original_expected
 
--- Unavailable connector cannot keep the failed engine resident.
-install(expected, true, false)
+-- Without a terminal to say it on, the engine ends.
+install(true, false)
 write_error = true
-activation_failure()
+refused('resume', 'cannot acquire the session')
 assert(#outputs == 1 and #shutdowns == 1 and shutdowns[1].code == 1)
 io.stderr = real_stderr
 
@@ -463,7 +383,7 @@ local function delta(extra)
   return body
 end
 
-local prepare_empty = install(expected)
+local prepare_empty = install(true)
 resume_start()
 drops(invoke_request, model_node, { historical = true })
 drops(graph.run_started { run_id = 'run', scope = 'r1', session_id = 'current', principal = 'lead' }, 'mag',

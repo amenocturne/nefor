@@ -58,7 +58,7 @@ local function setup(empty)
       end,
     },
     channel = 'channel' , tool_gate = 'gate', provider_peers = {},
-    expected_opening = expected, validate_import = function() end,
+    resuming = true, validate_import = function() end,
     sessions = { producer_id = function() return expected.producer_id end,
       current_id = function() return expected.session_id end },
     shutdown = function() shutdowns = shutdowns + 1 end,
@@ -66,16 +66,7 @@ local function setup(empty)
       requests = requests + 1
       local cancel = owner.when_ready(identity, function(adopted, rows)
         notices = notices + 1
-        for key in pairs(expected) do
-          local wrong = {}
-          for field, value in pairs(adopted) do wrong[field] = value end
-          wrong[key] = 'wrong'
-          local count = #outputs
-          receive(wrong, rows)
-          assert(#outputs == count, 'accepted mismatched projection ' .. key)
-        end
         receive(adopted, rows)
-        receive(adopted, rows) -- even duplicate callbacks cannot write twice
       end)
       if cancel then return function() cancels = cancels + 1; cancel() end end
     end,
@@ -115,17 +106,10 @@ for _, owner_first in ipairs { false, true } do
   else
     fold(done)
     assert(#outputs == 2 and counts() == 1, 'conversation completion must not wait for terminal MAG')
-    for key in pairs(expected) do
-      local wrong = session.resume_ended(expected)
-      wrong[key] = 'wrong'
-      adopt(frame(wrong))
-    end
-    assert(#outputs == 2)
     adopt(done)
   end
-  fold(done); adopt(done)
   local requests, notices = counts()
-  assert(requests == 1 and notices == 1 and #outputs == 3, 'missing or duplicated terminal receipt')
+  assert(requests == 1 and notices == 1 and #outputs == 3, 'missing terminal receipt')
   assert(outputs[1].body.kind == session.session_start.kind and outputs[2].body.kind == session.resume_ended.kind)
   local receipt = outputs[3].body
   assert(outputs[3].from == 'frontend' and receipt.kind == messages.saved_runs)
@@ -133,7 +117,7 @@ for _, owner_first in ipairs { false, true } do
 end
 
 local adopt, done, counts = setup(true)
-fold(done); adopt(done); fold(done)
+fold(done); adopt(done)
 local requests, notices = counts()
 assert(requests == 1 and notices == 1 and #outputs == 2, 'empty adoption is ready but carries no receipt')
 
