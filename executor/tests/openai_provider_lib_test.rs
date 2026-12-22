@@ -64,7 +64,6 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set("_sent_log", sent_log)?;
 
     let deliver_fn = lua.create_function(|lua, (peer, payload): (String, String)| {
-        let wire_bytes = payload.len() + 1;
         let payload = match nefor::bus::frame::normalize_line(payload) {
             Ok(line) => line,
             Err(err) => {
@@ -84,7 +83,6 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
         let log: Table = lua.globals().get("_delivered_log")?;
         let row = lua.create_table()?;
         row.set("peer", lua.create_string(&peer)?)?;
-        row.set("wire_bytes", wire_bytes)?;
         row.set("body", body)?;
         let n = log.len()?;
         log.set(n + 1, row)?;
@@ -605,12 +603,12 @@ fn retry_args_requires_explicit_policy_and_encodes_without_mutation() {
 }
 
 #[test]
-fn large_structured_tool_results_fit_the_selected_provider_wire_after_rewind() {
+fn a_provider_request_carries_one_history_and_its_media_once_after_rewind() {
     let lua = lua_with_lib();
     let path = repo_root().join("tests/lua/provider_wire_test.lua");
     let source = std::fs::read_to_string(&path).expect("read provider wire regression");
     lua.load(&source)
         .set_name(path.display().to_string())
         .exec()
-        .expect("canonical media fits provider delivery without changing model input");
+        .expect("one history reaches the provider without changing model input");
 }

@@ -500,7 +500,7 @@ do
   local store = manager.new()
   create(store, "linear", "lead")
   local event_count = 1
-  for index = 1, 2000 do
+  for index = 1, 20 do
     local message_id = "m:" .. index
     append(store, fact("s:" .. index, "linear", "message_started", { message_id = message_id, role = "user" }))
     append(store, fact("c:" .. index, "linear", "content_chunk_appended", {

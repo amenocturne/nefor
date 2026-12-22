@@ -563,8 +563,8 @@ mod tools {
 
             #[test]
             fn large_png_is_reencoded_under_target_cap() {
-                let width = 2048u32;
-                let height = 2048u32;
+                let width = 2200u32;
+                let height = 1000u32;
                 let mut rgba = Vec::with_capacity((width * height * 4) as usize);
                 let mut seed = 0x1234_5678u32;
                 for _ in 0..(width * height) {
@@ -592,7 +592,8 @@ mod tools {
                     "re-encoded media should be under target cap, got {}",
                     media.bytes.len()
                 );
-                assert!(media.bytes.starts_with(&[0xff, 0xd8, 0xff]));
+                let reencoded = image::load_from_memory(&media.bytes).expect("decode media");
+                assert_eq!(reencoded.width(), 2048, "the largest variant that fits");
             }
         }
     }

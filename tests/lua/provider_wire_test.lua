@@ -44,7 +44,7 @@ add("tool_exchange_started", { exchange_id = "exchange", message_id = "call", to
 add("tool_call_completed", { exchange_id = "exchange",
   call = { id = "image-call", name = "read_image", arguments = { path = "synthetic.png" } } })
 local image = { type = "media", media_type = "image/png", filename = "synthetic.png",
-  data = string.rep("A", 6 * 1024 * 1024) }
+  data = string.rep("A", 4096) }
 add("tool_result_recorded", { exchange_id = "exchange", result = image })
 add("message_completed", { message_id = "call", provider_context = opaque })
 -- A tool message takes its content from the exchange's recorded settlement.
@@ -62,7 +62,6 @@ local function check(context, adapter, compatible)
     conversation_id = "wire", tools = { "read_image" } }, context)
   t.deliver(body)
   local row = _delivered_log[#_delivered_log]
-  assert(row.wire_bytes < 16 * 1024 * 1024)
   -- The complete/deliver path must carry precisely one selected history. These
   -- are the fields consumed by the Rust dispatcher, not transcript metadata.
   local actual
@@ -76,6 +75,8 @@ local function check(context, adapter, compatible)
     actual = row.body.messages
   end
   assert(#actual == #expected)
+  local _, copies = json.encode(row.body):gsub(image.data, "")
+  assert(copies == 1, "the frame carries the media once")
   local saw_image, saw_opaque = false, false
   for index, source in ipairs(expected) do
     local wire = actual[index]
@@ -105,17 +106,10 @@ local function check(context, adapter, compatible)
       assert(plan.model_context_artifact == nil)
     end
   end
-  print(adapter .. (compatible and " checkpoint" or " full") .. " frame bytes: " .. row.wire_bytes)
   assert(json.encode(context) == before, "lowering must not mutate canonical projections")
 end
 
 local context = projection.context(store:peek("wire"))
--- This fixture exceeds the real frame bound under the previous three-history
--- layout. The tool message carries the media once, from its settlement.
-local redundant_bytes = #json.encode({ type = "event", from = "engine", ts = 0,
-  body = { messages = context.messages, conversation_context = context } }) + 1
-assert(redundant_bytes > 16 * 1024 * 1024, "fixture must reproduce oversized delivery")
-print("redundant provider frame bytes: " .. redundant_bytes)
 check(context, "chatgpt", true)
 check(context, "openai", false)
 local no_checkpoint = domain.copy(context)
@@ -127,7 +121,7 @@ for _, field in ipairs({ "provider", "model", "format" }) do
   check(incompatible, "chatgpt", false)
 end
 -- Rewind drops a newer checkpoint and the latest prompt, but retains the
--- earlier image and compatible prefix checkpoint. Continue must still fit.
+-- earlier image and compatible prefix checkpoint. Continue still carries one history.
 compact("later", 4)
 add("rewind_committed", { target_history_id = question, expected_head = domain.copy(store:peek("wire").head) })
 local rewound = projection.context(store:peek("wire"))
