@@ -48,3 +48,8 @@ opt-level = 3
 # MAG hashes its own executable once per process for the compile cache's key.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# Config code runs in Lua and crosses this crate for every value: unoptimized,
+# it is a quarter of the time a debug build takes to open a session.
+[profile.dev.package.mlua]
+opt-level = 3
