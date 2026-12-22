@@ -1929,7 +1929,7 @@ fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
         local f = assert(io.open("read-wire.jsonl", "a"))
         f:write(nefor.json.encode({target=target, kind="basic-tools.capability.invoke", id=decoded.id}), "\n"); f:close()
       end
-      if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then
+      if type(decoded) ~= "table" or type(decoded.body) ~= "table" then
         return deliver(target, payload, ...)
       end
       local body = decoded.body
