@@ -49,8 +49,8 @@ end
 -- Each entry is { definition, options }. init(options) runs before that
 -- actor registers; it should not emit messages it expects the actor to see.
 -- Returns nil on success or the first init error. Earlier registrations
--- remain; a composition should stop startup on error. Handler exceptions
--- belong to core.actor.
+-- remain; a composition should stop startup on error. Handlers report expected
+-- failures through messages for the affected work.
 function M.start(actors)
   for _, item in ipairs(actors) do
     local definition, options = item[1], item[2]

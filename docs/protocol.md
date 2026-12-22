@@ -116,8 +116,8 @@ Seeded rows keep their exact payloads and are never written to a plugin again.
 ## Errors and shutdown
 
 A line a plugin's actor cannot decode or handle is logged and skipped; it fails
-only itself. When an actor's `receive_msg` raises, `core.actor` logs it and
-publishes `actor.handler_failed`.
+only itself. Actors report failures for the requests they handle. The
+executor logs unexpected callback errors.
 
 Writer queues have no cap: a peer that reads slowly is never dropped or cut off; the engine logs how far behind it is (lines, bytes, the oldest line's age) and whether it is still reading. Frame admission does not bound serialization or value-construction allocations.
 

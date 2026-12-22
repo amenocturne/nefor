@@ -715,13 +715,9 @@ compatible runtime/config installation and a new process.
 
 ## Lua actor failure reporting
 
-When a Lua actor raises while receiving a message, the runtime logs the error
-and publishes an `actor.handler_failed` event with the actor name (`actor`)
-and a bounded `message`. This is an observation, not a request outcome: the
-runtime cannot know which work was affected or which effects already happened.
-The frontend reports the error without treating it as a turn completion.
-If the executor rejects the report, the runtime logs the returned error.
-Exceptions while handling `actor.handler_failed` are log-only.
+Actors report expected failures in messages for the work they handle. Only
+the actor knows which requests are affected and what needs cleanup. The
+executor logs unexpected callback errors; they are not request outcomes.
 
 ## Owner-local delivery failure settlement
 

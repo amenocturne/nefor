@@ -52,10 +52,9 @@ local definition, define_err = actor.define {
     return { label = options.label, count = 0 }
   end,
   receive = {
-    [input] = function(state, body, entry)
+    [input] = function(state, _, entry)
       state.count = state.count + 1
       record(state.label .. state.count)
-      if body.fail and state.label == "a" then error("fixture failure", 0) end
       -- The effect guard remains explicit; seeded history still updates actor state.
       if not entry.historical and state.label == "a" then emit(nil, own {}) end
     end,
@@ -65,9 +64,6 @@ local definition, define_err = actor.define {
     assert(body.kind == kind)
     if kind == session.session_start.kind then return end
     record(state.label .. ":" .. kind)
-    if kind == "actor.handler_failed" then
-      assert(body.actor == "fixture" and body.message == "fixture failure")
-    end
   end,
 }
 
@@ -99,8 +95,6 @@ expect("a:fixture.unmatched", "b:fixture.unmatched")
 emit(nil, input {})
 expect("a1", "a:fixture.input", "b1", "b:fixture.input",
   "a:self", "a:fixture.own", "b:self", "b:fixture.own")
-emit(nil, input { fail = true })
-expect("a2", "b2", "b:fixture.input", "a:actor.handler_failed", "b:actor.handler_failed")
 emit(nil, input {})
-expect("a3", "a:fixture.input", "b3", "b:fixture.input",
+expect("a2", "a:fixture.input", "b2", "b:fixture.input",
   "a:self", "a:fixture.own", "b:self", "b:fixture.own")

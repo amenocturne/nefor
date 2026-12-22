@@ -1,8 +1,6 @@
 -- Register Lua actors and subprocess adapters so both can participate in the composition’s
 -- dispatch.
 
-local actor_protocol = require("nefor.actor_protocol")
-
 local M = {
   actors = {},
 
@@ -62,53 +60,15 @@ function M.spawn(spec)
   if M.installed then subscribe(spec) end
 end
 
-local function is_report_feedback(event)
-  return event ~= nil and event.kind == actor_protocol.handler_failed.kind
-end
-
-local function diagnostic_text(text)
-  -- An exception can carry arbitrarily many bytes; the report must itself fit
-  -- on the wire and be valid UTF-8. Keep the original detail in the log.
-  local stop = math.min(#text, 2048)
-  local valid, invalid_at = utf8.len(text:sub(1, stop))
-  if not valid then stop = invalid_at - 1 end
-  if stop == #text then return text end
-  return text:sub(1, stop) .. "… (see engine log)"
-end
-
-local function deliver(a, envelope, before_attachment, ...)
-  local ok, err = pcall(a.receive_msg, envelope, before_attachment, ...)
-  if not ok then
-    local message = tostring(err)
-    if nefor.log and nefor.log.error then
-      nefor.log.error("actor: receive_msg raised", { actor = a.name, error = message })
-    end
-    if not is_report_feedback(require("core.event").decode(envelope)) then
-      local payload = nefor.json.encode({
-        type = "event", from = "engine", ts = nefor.engine.now(),
-        body = actor_protocol.handler_failed { actor = diagnostic_text(a.name), message = diagnostic_text(message) },
-      })
-      local sent, failure = nefor.engine.try_send(payload)
-      if not sent and nefor.log and nefor.log.error then
-        nefor.log.error("actor: handler failure report could not be published", {
-          actor = a.name, error = failure.message,
-        })
-      end
-    end
-  end
-end
-
 subscribe = function(spec)
   if spec.read_fold_index then
-    nefor.bus.on_fold(function(entry, before_attachment, index)
-      deliver(spec, entry, before_attachment, index)
-    end, true)
+    nefor.bus.on_fold(spec.receive_msg, true)
   elseif spec.read_imported then
-    nefor.bus.on_fold(function(entry, before_attachment) deliver(spec, entry, before_attachment) end)
+    nefor.bus.on_fold(spec.receive_msg)
   elseif spec.read_all_entries then
-    nefor.bus.on_entry(function(entry, before_attachment) deliver(spec, entry, before_attachment) end)
+    nefor.bus.on_entry(spec.receive_msg)
   elseif nefor.bus and nefor.bus.on_event then
-    nefor.bus.on_event("*", function(entry, before_attachment) deliver(spec, entry, before_attachment) end)
+    nefor.bus.on_event("*", spec.receive_msg)
   end
 end
 
@@ -127,12 +87,7 @@ function M.invoke_from_plugin_batch(source, lines)
     nefor.log.warn("actor: output from a process no actor spawned dropped", { plugin = source, lines = #lines })
     return
   end
-  local ok, err = pcall(handler, lines)
-  if not ok then
-    nefor.log.error("actor: process output dropped", {
-      plugin = source, error = "from_plugin_lines callback raised: " .. tostring(err),
-    })
-  end
+  return handler(lines)
 end
 
 -- Test-only: clear all registered actors and reset draining state.
