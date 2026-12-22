@@ -5,7 +5,7 @@
 --
 --   waiting ── session_start ─────────────────────────────> active   a new session
 --   waiting ── session_start ──> reading ── resume_done ──> active   a saved one
---   waiting, reading ── transition_failed ──> over                   it can't open
+--   waiting ── transition_failed ──> over                            it can't open
 --   active ── session_end ──> over
 --
 -- What others report before the session is active is kept, and shown then. The
@@ -31,8 +31,6 @@ local M = {}
 
 -- The name the chat has on the bus.
 local SCREEN = "nefor-tui"
--- How long a failed engine waits for the terminal to close.
-local CLOSE_TIMEOUT_MS = 2000
 
 local function log_error(message)
   nefor.log.error("Private frontend: " .. tostring(message))
@@ -64,7 +62,6 @@ function M.new(options)
   local can_retry        -- the session was refused, and another may be opened
   local leaving          -- the terminal goes on to another engine
   local flush            -- what the recorder was asked to finish, and why
-  local failure          -- why the engine ends once the terminal is closed
   local closed
 
   -- Set by the actor: show a message from the bus, one of our own, or many at
@@ -88,13 +85,6 @@ function M.new(options)
     if inspector then inspector.disconnect() end
     if code ~= 0 and reason then log_error(reason) end
     options.shutdown(code)
-  end
-
-  local function close_with_failure()
-    if closed then return end
-    -- The terminal is back to normal by now, so the reason stays readable.
-    print_error((failure:gsub("%c", " ")))
-    close(1, failure)
   end
 
   local function end_session()
@@ -197,39 +187,19 @@ function M.new(options)
     if not shown then close(1, tostring(err)) end
   end
 
-  -- The saved session could not be read back. If another one was left for it,
-  -- that one's engine is gone, and there is nothing to return to.
-  local function reading_failed(message)
-    end_session()
-    if not replacement then return end
-    failure = "Session switch failed: " .. message
-    log_error(failure)
-    local shown, err = show_own { from = "frontend", body = { kind = messages.replacement_failed } }
-    if not shown then
-      log_error(err)
-      return close_with_failure()
-    end
-    -- The chat closes the terminal, and that calls `quit`. Don't count on it.
-    local scheduled = pcall(nefor.process.after, CLOSE_TIMEOUT_MS, close_with_failure)
-    if not scheduled then close_with_failure() end
-  end
-
-  on[session.transition_failed.kind] = function(entry, msg, control)
+  on[session.transition_failed.kind] = function(entry, msg)
     local failed = msg.body
     local ours = { producer_id = producer, session_id = expected.session_id,
       request_id = expected.request_id, resume_id = expected.resume_id }
-    if phase == "active" or not replay.original_broadcast_step(entry) or msg.decoded.from ~= "sessions"
+    if phase ~= "waiting" or not replay.original_broadcast_step(entry) or msg.decoded.from ~= "sessions"
         or (failed.message or "") == "" or not replay.same_opening(ours, failed) then return end
-    local refused = phase == "waiting" and not recorder.current_id() and replay.acquisition_failure("sessions", failed)
-      and (failed.operation == "resume" or (replacement and failed.operation == "new"))
-    local unreadable = phase == "reading" and control == msg.kind and failed.operation == "resume"
-      and failed.before_activation == nil
-    if not refused and not unreadable then return end
+    if recorder.current_id() or not replay.acquisition_failure("sessions", failed)
+        or (failed.operation == "new" and not replacement) then return end
     if exec then
       print_error(failed.message)
-      return close(refused and 2 or 1, failed.message)
+      return close(2, failed.message)
     end
-    if refused then session_refused(failed.message) else reading_failed(failed.message) end
+    session_refused(failed.message)
   end
 
   -- The text of a tool result the inspector asked for stays off the bus. A
@@ -297,9 +267,8 @@ function M.new(options)
     end)
   end
 
-  -- The terminal is closed: the person quit, or was told why the engine ends.
+  -- The person quit, and the terminal is closed.
   local function quit()
-    if failure then return close_with_failure() end
     if leaving or flush or closed then return end
     if phase ~= "active" and expected.session_id then return close(0, "Terminal closed during resume") end
     request_flush(session.flush_requested { request_id = envelope.uuid_lite(), allow_empty_handoff = true }, "quit")
@@ -352,7 +321,6 @@ function M.new(options)
       if exec then
         exec.interrupt()
         close(1, tostring(message))
-      elseif failure then close_with_failure()
       elseif (flush or can_retry) and not leaving then close(1, tostring(message)) end
     end,
     -- The channel stays open until this engine exits. Without it nobody is

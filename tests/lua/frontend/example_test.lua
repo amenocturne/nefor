@@ -2,7 +2,7 @@ local root = assert(arg[1])
 package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
 
 local payloads, outputs, bus, shutdowns, errors = {}, {}, {}, {}, {}
-local fold, on_flush, on_stdout, on_timeout, connector_exit, write_error
+local fold, on_flush, on_stdout, connector_exit, write_error
 local views
 local function encode(value)
   payloads[#payloads + 1] = value
@@ -19,9 +19,7 @@ nefor = {
     on_fold = function(f) fold = f end,
     on_event = function(kind, f) if kind == 'sessions.flush_done' then on_flush = f end end,
   },
-  process = { after = function(ms, callback)
-    assert(ms == 2000); on_timeout = callback; return function() end
-  end, connect_unix_lines = function(channel, receive, closed)
+  process = { connect_unix_lines = function(channel, receive, closed)
     assert(channel == 'channel')
     on_stdout, connector_exit = receive, closed
     return function(line)
@@ -48,7 +46,7 @@ local preflights = {}
 local validate = function() end
 local on_open
 local function install(expected, replacement, current_id)
-  on_timeout, write_error = nil, nil
+  write_error = nil
   outputs, bus, shutdowns, errors, preflights, views = {}, {}, {}, {}, {}, {}
   local frontend = example.new {
     model = {
@@ -343,7 +341,7 @@ input { next_session = recovery }
 assert(#outputs == 0 and #preflights == 0 and #shutdowns == 0)
 activation_failure()
 activation_failure()
-assert(#outputs == 1 and outputs[1].body.kind == messages.session_rejected and not on_timeout)
+assert(#outputs == 1 and outputs[1].body.kind == messages.session_rejected)
 local_effect(chat.submitted { text = 'blocked after failure' })
 event(recovery, 'nefor-tui')
 assert(#outputs == 1 and #bus == 0 and #preflights == 0 and #shutdowns == 0)
@@ -361,7 +359,6 @@ install(expected, true, false)
 for _, wrong in ipairs {
   {producer_id = 'old'}, {session_id = 'wrong'}, {request_id = 'stale'}, {resume_id = 'stale'},
   {operation = 'new'}, {before_activation = false}, {message = ''},
-  {kind = messages.replacement_failed},
 } do
   activation_failure(wrong)
 end
@@ -369,12 +366,12 @@ activation_failure({}, 'impostor')
 for _, flags in ipairs { {historical = true}, {origin = 'plugin'}, {target = 'nefor-tui'}, {message_type = 'system'} } do
   activation_failure({}, nil, flags)
 end
-assert(#outputs == 0 and #shutdowns == 0 and not on_timeout)
+assert(#outputs == 0 and #shutdowns == 0)
 activation_failure()
 activation_failure()
 local_effect(chat.submitted { text = 'blocked after failure' })
 local_effect(chat.surface_ready {})
-assert(#outputs == 1 and #bus == 0 and #shutdowns == 0 and #stderr == 0 and not on_timeout)
+assert(#outputs == 1 and #bus == 0 and #shutdowns == 0 and #stderr == 0)
 assert(outputs[1].from == 'frontend' and outputs[1].body.kind == messages.session_rejected
   and outputs[1].body.message == 'cannot acquire saved session')
 input { next_session = recovery }
@@ -382,29 +379,6 @@ assert(outputs[2].next_session.request_id == 'retry')
 input { accepted = true }
 connector_exit('peer closed')
 assert(#bus == 0 and #shutdowns == 1 and shutdowns[1].code == 0 and #stderr == 0)
-
--- A late acquisition failure cannot replace a correlated live opening failure.
-install(expected, true)
-resume_start()
-activation_failure()
-event(sessions.transition_failed { operation = 'resume', producer_id = 'recorder', session_id = 'current',
-  request_id = 'switch', resume_id = 'wrong', message = 'wrong replay' }, 'sessions')
-assert(#outputs == 0 and #shutdowns == 0)
-local abort = sessions.transition_failed(expected)
-abort.operation, abort.message = 'resume', 'Session reconstruction is incomplete'
--- A saved or targeted lookalike is not the original broadcast abort, even
--- with matching IDs.
-event(abort, 'sessions', { historical = true })
-event(abort, 'sessions', { target = 'nefor-tui' })
-assert(#outputs == 0 and #shutdowns == 0 and not on_timeout,
-  'non-original content was admitted as an abort')
--- The genuine abort retires the opening.
-event(abort, 'sessions')
-assert(#outputs == 1 and outputs[1].body.kind == messages.replacement_failed and #shutdowns == 0)
-event(abort, 'sessions')
-assert(#outputs == 1 and #shutdowns == 0, 'a duplicate abort must be inert')
-on_timeout()
-assert(#shutdowns == 1 and shutdowns[1].code == 1 and #stderr == 1)
 
 -- Fresh acquisition can emit the recorder's optional `new` shape, without a destination or resume ID.
 install({ request_id = 'fresh' }, true, false)
@@ -442,7 +416,7 @@ expected = original_expected
 install(expected, true, false)
 write_error = true
 activation_failure()
-assert(#outputs == 1 and #shutdowns == 1 and shutdowns[1].code == 1 and not on_timeout)
+assert(#outputs == 1 and #shutdowns == 1 and shutdowns[1].code == 1)
 io.stderr = real_stderr
 
 -- Feed natural producer envelopes through the installed fold and reduce the

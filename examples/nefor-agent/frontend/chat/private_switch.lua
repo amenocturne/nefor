@@ -107,10 +107,6 @@ function M.wrap(update, slash)
       } }), {}
     elseif kind == messages.switch_refused then
       return controller.opening_failed(state, message.message), {}
-    elseif kind == messages.replacement_failed then
-      -- The last session's engine is gone, so nothing is left to return to.
-      -- The engine prints why once the terminal is closed.
-      return state, { { kind = "exit" } }
 
     elseif broken and kind ~= chat.exit_timeout.kind and kind ~= session.session_end.kind then
       return state, {}

@@ -121,12 +121,6 @@ if not arg[2] or arg[2] == 'session-rejected' then
   end
 end
 
-if not arg[2] or arg[2] == 'replacement-stopped' then
-  local _, _, deliver = fixture { operation = 'resume', session_id = 'saved', request_id = 'r' }
-  local effects = deliver({ kind = messages.replacement_failed }, 'frontend')
-  assert(#effects == 1 and effects[1].kind == 'exit')
-end
-
 if not arg[2] or arg[2] == 'view' then
   nefor.engine.now = function() return '2026-12-09T12:00:00.100Z' end
   nefor.json.mark_array = function(value) return value end

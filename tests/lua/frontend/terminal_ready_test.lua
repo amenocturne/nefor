@@ -142,13 +142,6 @@ reject_write = session.resume_ended.kind
 adopt(done); fold(done)
 assert(counts() == 0 and #outputs == 2 and shutdowns == 1, 'a failed atomic view stops before terminal projection')
 
-adopt, done, counts = setup()
-local failure = session.transition_failed(expected)
-failure.operation, failure.message = 'resume', 'cannot reconstruct'
-local failed = frame(failure)
-fold(failed); adopt(failed); fold(done); adopt(done)
-assert(counts() == 0 and #outputs == 0)
-
 for _, stop in ipairs {
   function() fold(frame(session.session_end(expected))) end,
   function() connector_exit('peer closed') end,
