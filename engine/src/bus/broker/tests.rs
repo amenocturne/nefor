@@ -6,29 +6,34 @@ use tokio::{
 
 #[tokio::test]
 async fn process_lines_round_trip_beyond_sixteen_mib() {
-    let mut broker = Broker::new();
+    let (controller, _client) = io::duplex(128);
+    let (read, write) = io::split(controller);
+    let mut broker = Bus::new(
+        Transport {
+            reader: Box::pin(read),
+            writer: Box::pin(write),
+            exit: Box::pin(std::future::pending()),
+        },
+        ProcessName::new("initial").unwrap(),
+    );
     let peer = ProcessName::new("engine").unwrap();
     let (reader, writer) = io::duplex(64 * 1024);
-    let id = broker.attach(
+    let id = ConnectionId::next();
+    broker.attach(
+        id,
         Transport {
             reader: Box::pin(reader),
             writer: Box::pin(writer),
-            exit: None,
+            exit: Box::pin(std::future::pending()),
         },
         peer.clone(),
-        Role::Process {
-            observer: ConnectionId::next(),
-        },
     );
     let large = "x".repeat(16 * 1024 * 1024 + 1);
-    let result = broker.command(
-        ConnectionId::next(),
-        BusCommand::Deliver {
-            request_id: std::num::NonZeroU64::MIN,
-            peer,
-            lines: vec![large.clone(), "next".into()],
-        },
-    );
+    let result = broker.command(BusCommand::Deliver {
+        request_id: std::num::NonZeroU64::MIN,
+        peer,
+        lines: vec![large.clone(), "next".into()],
+    });
     assert!(matches!(
         result,
         BusFrame::ProcessResult { error: None, .. }

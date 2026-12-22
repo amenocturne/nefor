@@ -137,8 +137,8 @@ fn terminal_process_helper() {
             Err(BrokerError::Spawn { .. })
         ));
     } else {
-        let mut transport = spawn_process(&spec).expect("spawn foreground process");
-        let outcome = runtime.block_on(transport.exit.take().expect("exit watcher"));
+        let transport = spawn_process(&spec).expect("spawn foreground process");
+        let outcome = runtime.block_on(transport.exit);
         match case.as_str() {
             "natural" => assert_eq!(outcome, ExitOutcome::CleanExit),
             other => panic!("unknown terminal test case: {other}"),

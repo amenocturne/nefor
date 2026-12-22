@@ -19,18 +19,18 @@ use tokio::{
 struct Client(Lines<BufReader<io::DuplexStream>>, io::DuplexStream);
 
 impl Client {
-    fn attach(broker: &mut Broker, name: &str) -> Self {
+    fn pair() -> (Broker, Self) {
         let (tx, r) = io::duplex(128);
         let (w, rx) = io::duplex(128);
-        broker.attach_command_transport(
+        let broker = Broker::from_transport(
             Transport {
                 reader: Box::pin(r),
                 writer: Box::pin(w),
-                exit: None,
+                exit: Box::pin(std::future::pending()),
             },
-            ProcessName::new(name).unwrap(),
+            ProcessName::new("initial").unwrap(),
         );
-        Self(BufReader::new(rx).lines(), tx)
+        (broker, Self(BufReader::new(rx).lines(), tx))
     }
 
     async fn send(&mut self, value: Value) {
@@ -47,68 +47,67 @@ impl Client {
 }
 
 #[tokio::test]
-async fn two_command_peers_read_the_same_order_across_catch_up_and_live() {
+async fn positioned_reads_replay_entries_and_continue_live() {
     timeout(Duration::from_secs(2), async {
-        let mut broker = Broker::new();
-        let mut left = Client::attach(&mut broker, "left");
-        let mut right = Client::attach(&mut broker, "right");
+        let (broker, mut client) = Client::pair();
         let running = tokio::spawn(broker.run());
-        left.send(json!({"op":"read_from","request_id":1,"position":1}))
+        client
+            .send(json!({"op":"read_from","request_id":1,"position":1}))
             .await;
         assert_eq!(
-            left.frame().await,
+            client.frame().await,
             json!({"op":"reading","request_id":1,"through":0})
         );
-        left.send(json!({"op":"publish","request_id":2,"batch":["not JSON",""]}))
+        client
+            .send(json!({"op":"publish","request_id":2,"batch":["not JSON",""]}))
             .await;
         assert_eq!(
-            left.frame().await,
+            client.frame().await,
             json!({"op":"published","request_id":2,"through":2})
         );
-        let first = left.frame().await;
-        let second = left.frame().await;
+        let first = client.frame().await;
+        let second = client.frame().await;
         assert_eq!(first, json!({"op":"entry","position":1,"row":"not JSON"}));
         assert_eq!(second, json!({"op":"entry","position":2,"row":""}));
-        right
+        client
             .send(json!({"op":"read_from","request_id":1,"position":2}))
             .await;
         assert_eq!(
-            right.frame().await,
+            client.frame().await,
             json!({"op":"reading","request_id":1,"through":2})
         );
-        assert_eq!(right.frame().await, second);
-        right
+        assert_eq!(client.frame().await, second);
+        client
             .send(json!({"op":"read_from","request_id":2,"position":1}))
             .await;
         assert_eq!(
-            right.frame().await,
+            client.frame().await,
             json!({"op":"reading","request_id":2,"through":2})
         );
-        assert_eq!(right.frame().await, first);
-        assert_eq!(right.frame().await, second);
-        right
+        assert_eq!(client.frame().await, first);
+        assert_eq!(client.frame().await, second);
+        client
             .send(json!({"op":"publish","request_id":3,"batch":[]}))
             .await;
         assert_eq!(
-            right.frame().await,
+            client.frame().await,
             json!({"op":"published","request_id":3,"through":2})
         );
-        right
+        client
             .send(json!({"op":"publish","request_id":4,"batch":["c","d"]}))
             .await;
         assert_eq!(
-            right.frame().await,
+            client.frame().await,
             json!({"op":"published","request_id":4,"through":4})
         );
         for (position, row) in (3..=4).zip(["c", "d"]) {
             let expected = json!({"op":"entry","position":position,"row":row});
-            assert_eq!(left.frame().await, expected);
-            assert_eq!(right.frame().await, expected);
+            assert_eq!(client.frame().await, expected);
         }
-        left.send(json!({"op":"exit","code":7})).await;
+        client.send(json!({"op":"exit","code":7})).await;
         assert_eq!(running.await.unwrap().unwrap(), 7);
         assert!(
-            left.0.next_line().await.unwrap().is_none(),
+            client.0.next_line().await.unwrap().is_none(),
             "exit has no receipt"
         );
     })
@@ -119,8 +118,7 @@ async fn two_command_peers_read_the_same_order_across_catch_up_and_live() {
 #[tokio::test]
 async fn close_input_keeps_final_output_before_real_exit() {
     timeout(Duration::from_secs(2), async {
-        let mut broker = Broker::new();
-        let mut client = Client::attach(&mut broker, "initial");
+        let (broker, mut client) = Client::pair();
         let running = tokio::spawn(broker.run());
         client.send(json!({"op":"read_from","request_id":1,"position":1})).await;
         assert_eq!(client.frame().await["op"], "reading");

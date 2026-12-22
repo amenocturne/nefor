@@ -10,7 +10,10 @@ use crate::bus::{
     control::{BusCommand, BusFrame, ProcessError, ProcessName, ProcessObservation},
     frame::{normalize_line, ConnectionId, ConnectionInbound, ReaderEnd, WriterEnd},
 };
-use futures::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
+use futures::{
+    future::{Fuse, FusedFuture},
+    FutureExt,
+};
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
@@ -25,47 +28,17 @@ use super::{
     BrokerError, ProcessSpec, TerminalMode,
 };
 
-type BusWrite = BoxFuture<'static, ConnectionId>;
-
-#[derive(Default)]
-struct BusRead {
-    next: Option<NonZeroUsize>,
-    writing: bool,
-    observations: VecDeque<(usize, ProcessObservation)>,
-}
-
-enum Role {
-    Command(BusRead),
-    Process { observer: ConnectionId },
-}
-
-impl Role {
-    fn bus(&mut self) -> Option<&mut BusRead> {
-        match self {
-            Self::Command(bus) => Some(bus),
-            Self::Process { .. } => None,
-        }
-    }
-}
-
-enum Wait {
-    NoChild,
-    Running,
-    Exited(ExitOutcome),
-}
-
 struct Peer {
     name: ProcessName,
-    role: Role,
     input: mpsc::UnboundedSender<ConnectionOutbound>,
     input_closed: bool,
     reader_closed: bool,
-    wait: Wait,
+    exit: Option<ExitOutcome>,
     writer: JoinHandle<()>,
     writer_failure: oneshot::Receiver<WriterEnd>,
 }
 
-pub struct Broker {
+struct Bus {
     log: Vec<String>,
     peers: HashMap<ConnectionId, Peer>,
     inbound: mpsc::UnboundedReceiver<(ConnectionId, ConnectionInbound)>,
@@ -74,24 +47,58 @@ pub struct Broker {
     exits_tx: mpsc::UnboundedSender<(ConnectionId, ExitOutcome)>,
     writer_errors: mpsc::UnboundedReceiver<ConnectionId>,
     writer_errors_tx: mpsc::UnboundedSender<ConnectionId>,
-    writes: FuturesUnordered<BusWrite>,
-    // The engine lives as long as its initial command: once that process is
-    // gone nothing can send Exit, so its final exit ends the engine.
-    initial: Option<ConnectionId>,
+    initial: ConnectionId,
+    next: Option<NonZeroUsize>,
+    flush: Fuse<oneshot::Receiver<()>>,
+    observations: VecDeque<(usize, ProcessObservation)>,
 }
 
-impl Default for Broker {
-    fn default() -> Self {
-        Self::new()
-    }
+#[derive(Default)]
+pub struct Broker {
+    initial: Option<(Transport, ProcessName)>,
 }
 
 impl Broker {
     pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn start(&mut self, command: Vec<String>) -> Result<(), BrokerError> {
+        if self.initial.is_some() {
+            return Err(BrokerError::Io(std::io::Error::other(
+                "initial command already started",
+            )));
+        }
+        let spec = ProcessSpec {
+            name: ProcessName::new("initial")?,
+            command,
+            terminal: TerminalMode::Detached,
+        };
+        let transport = runner::spawn(&spec, ChildIo::BusSocket)?;
+        *self = Self::from_transport(transport, spec.name);
+        Ok(())
+    }
+
+    pub fn from_transport(transport: Transport, name: ProcessName) -> Self {
+        Self {
+            initial: Some((transport, name)),
+        }
+    }
+
+    pub async fn run(self) -> Result<i32, BrokerError> {
+        let (transport, name) = self
+            .initial
+            .ok_or_else(|| BrokerError::Io(std::io::Error::other("missing initial command")))?;
+        Bus::new(transport, name).run().await
+    }
+}
+
+impl Bus {
+    fn new(transport: Transport, name: ProcessName) -> Self {
         let (inbound_tx, inbound) = mpsc::unbounded_channel();
         let (exits_tx, exits) = mpsc::unbounded_channel();
         let (writer_errors_tx, writer_errors) = mpsc::unbounded_channel();
-        Self {
+        let mut bus = Self {
             log: Vec::new(),
             peers: HashMap::new(),
             inbound,
@@ -100,32 +107,16 @@ impl Broker {
             exits_tx,
             writer_errors,
             writer_errors_tx,
-            writes: FuturesUnordered::new(),
-            initial: None,
-        }
-    }
-
-    pub fn start(&mut self, command: Vec<String>) -> Result<(), BrokerError> {
-        let spec = ProcessSpec {
-            name: ProcessName::new("initial")?,
-            command,
-            terminal: TerminalMode::Detached,
+            initial: ConnectionId::next(),
+            next: None,
+            flush: Fuse::terminated(),
+            observations: VecDeque::new(),
         };
-        let transport = runner::spawn(&spec, ChildIo::BusSocket)?;
-        self.initial = Some(self.attach_command_transport(transport, spec.name));
-        Ok(())
+        bus.attach(bus.initial, transport, name);
+        bus
     }
 
-    pub fn attach_command_transport(
-        &mut self,
-        transport: Transport,
-        name: ProcessName,
-    ) -> ConnectionId {
-        self.attach(transport, name, Role::Command(BusRead::default()))
-    }
-
-    fn attach(&mut self, transport: Transport, name: ProcessName, role: Role) -> ConnectionId {
-        let id = ConnectionId::next();
+    fn attach(&mut self, id: ConnectionId, transport: Transport, name: ProcessName) {
         let (input, rx) = mpsc::unbounded_channel();
         let (failure_tx, writer_failure) = oneshot::channel();
         let writer = tokio::spawn(run_writer_observed(
@@ -136,7 +127,7 @@ impl Broker {
             failure_tx,
             self.writer_errors_tx.clone(),
         ));
-        if matches!(role, Role::Command(_)) {
+        if id == self.initial {
             tokio::spawn(run_framed_reader(
                 id,
                 transport.reader,
@@ -145,42 +136,35 @@ impl Broker {
         } else {
             tokio::spawn(run_reader(id, transport.reader, self.inbound_tx.clone()));
         }
-        let wait = if let Some(watcher) = transport.exit {
-            tokio::spawn(run_exit_watcher(id, watcher, self.exits_tx.clone()));
-            Wait::Running
-        } else {
-            Wait::NoChild
-        };
+        tokio::spawn(run_exit_watcher(id, transport.exit, self.exits_tx.clone()));
         self.peers.insert(
             id,
             Peer {
                 name,
-                role,
                 input,
                 input_closed: false,
                 reader_closed: false,
-                wait,
+                exit: None,
                 writer,
                 writer_failure,
             },
         );
-        id
     }
 
     /// Run until an explicit exit command, or until the initial command exits
     /// without one; the caller drops the runtime to close the pipes. Direct
     /// children are not killed in place of EOF.
-    pub async fn run(mut self) -> Result<i32, BrokerError> {
+    async fn run(mut self) -> Result<i32, BrokerError> {
         loop {
             self.pump()?;
             tokio::select! {
                 Some((id, message)) = self.inbound.recv() => {
-                    if let Some(code) = self.handle_inbound(id, message).await? {
+                    if let Some(code) = self.handle_inbound(id, message)? {
                         return Ok(self.close(code));
                     }
                 }
                 Some((id, outcome)) = self.exits.recv() => {
-                    if let Some(peer) = self.peers.get_mut(&id) { peer.wait = Wait::Exited(outcome); }
+                    if let Some(peer) = self.peers.get_mut(&id) { peer.exit = Some(outcome); }
                     if let Some(code) = self.finish_exit(id) {
                         return Ok(self.close(code));
                     }
@@ -190,18 +174,14 @@ impl Broker {
                     // writer fault reaches the observer.
                     for _ in 0..self.inbound.len() {
                         if let Ok((id, message)) = self.inbound.try_recv() {
-                            if let Some(code) = self.handle_inbound(id, message).await? {
+                            if let Some(code) = self.handle_inbound(id, message)? {
                                 return Ok(self.close(code));
                             }
                         }
                     }
                     self.writer_failed(id);
                 }
-                Some(id) = self.writes.next(), if !self.writes.is_empty() => {
-                    if let Some(bus) = self.peers.get_mut(&id).and_then(|p| p.role.bus()) {
-                        bus.writing = false;
-                    }
-                }
+                _ = &mut self.flush, if !self.flush.is_terminated() => {}
             }
         }
     }
@@ -213,7 +193,7 @@ impl Broker {
         code
     }
 
-    async fn handle_inbound(
+    fn handle_inbound(
         &mut self,
         id: ConnectionId,
         message: ConnectionInbound,
@@ -222,11 +202,11 @@ impl Broker {
             return Ok(None);
         };
         match message {
-            ConnectionInbound::Line(line) if matches!(peer.role, Role::Command(_)) => {
+            ConnectionInbound::Line(line) if id == self.initial => {
                 match serde_json::from_str::<BusCommand>(&line) {
                     Ok(BusCommand::Exit { code }) => return Ok(Some(code)),
                     Ok(command) => {
-                        let frame = self.command(id, command);
+                        let frame = self.command(command);
                         if let Some(peer) = self.peers.get(&id) {
                             let _ = peer.input.send(ConnectionOutbound::Send(encode(&frame)?));
                         }
@@ -248,18 +228,6 @@ impl Broker {
                     return Ok(None);
                 };
                 peer.reader_closed = true;
-                let has_wait = !matches!(peer.wait, Wait::NoChild);
-                // A process that closed its stdout may still read its stdin;
-                // only its exit or the client's close_input ends that.
-                if !has_wait {
-                    peer.input_closed = true;
-                    // Stop a pending write, but collect any fault published
-                    // before it stopped. The preceding output already arrived.
-                    if !peer.writer.is_finished() {
-                        peer.writer.abort();
-                        let _ = (&mut peer.writer).await;
-                    }
-                }
                 if !self.writer_failed(id) {
                     let kind = match reason {
                         ReaderEnd::Eof => None,
@@ -270,13 +238,7 @@ impl Broker {
                         self.transport_error(id, "read", kind);
                     }
                 }
-                if has_wait {
-                    if let Some(code) = self.finish_exit(id) {
-                        return Ok(Some(code));
-                    }
-                } else {
-                    self.peers.remove(&id);
-                }
+                return Ok(self.finish_exit(id));
             }
         }
         Ok(None)
@@ -315,17 +277,14 @@ impl Broker {
         if !peer.reader_closed {
             return None;
         }
-        let Wait::Exited(outcome) = &peer.wait else {
-            return None;
-        };
-        let outcome = outcome.clone();
+        let outcome = peer.exit.clone()?;
         if outcome != ExitOutcome::CleanExit {
             tracing::warn!(peer = %peer.name, ?outcome, "process exited abnormally");
         }
         peer.writer.abort();
         self.writer_failed(id);
         let peer = self.peers.get(&id)?;
-        let code = (self.initial == Some(id)).then(|| exit_code(&outcome));
+        let code = (self.initial == id).then(|| exit_code(&outcome));
         self.observe(
             id,
             ProcessObservation::Exit {
@@ -338,73 +297,64 @@ impl Broker {
     }
 
     fn observe(&mut self, id: ConnectionId, observation: ProcessObservation) {
-        if let Role::Process { observer } = self.peers[&id].role {
-            if let Some(bus) = self.peers.get_mut(&observer).and_then(|p| p.role.bus()) {
-                let through = self.log.len();
-                // Batch adjacent stdout frames at the same bus position. A
-                // terminal observation remains a separate ordered callback.
-                if let ProcessObservation::Stdout { peer, lines } = &observation {
-                    if let Some((
-                        tail,
-                        ProcessObservation::Stdout {
-                            peer: previous,
-                            lines: queued,
-                        },
-                    )) = bus.observations.back_mut()
-                    {
-                        if *tail == through && previous == peer {
-                            queued.extend(lines.iter().cloned());
-                            return;
-                        }
-                    }
+        if id == self.initial {
+            return;
+        }
+        let through = self.log.len();
+        // Batch adjacent stdout frames at the same bus position. A
+        // terminal observation remains a separate ordered callback.
+        if let ProcessObservation::Stdout { peer, lines } = &observation {
+            if let Some((
+                tail,
+                ProcessObservation::Stdout {
+                    peer: previous,
+                    lines: queued,
+                },
+            )) = self.observations.back_mut()
+            {
+                if *tail == through && previous == peer {
+                    queued.extend(lines.iter().cloned());
+                    return;
                 }
-                bus.observations.push_back((through, observation));
             }
         }
+        self.observations.push_back((through, observation));
     }
 
     fn pump(&mut self) -> Result<(), BrokerError> {
-        for (&id, peer) in &mut self.peers {
-            let Some(bus) = peer.role.bus() else {
-                continue;
-            };
-            if bus.writing || peer.input_closed {
-                continue;
+        let peer = &self.peers[&self.initial];
+        if !self.flush.is_terminated() || peer.input_closed {
+            return Ok(());
+        }
+        let observation = self.observations.front().map(|(through, _)| *through);
+        let frame = match self.next {
+            Some(position) if position.get() <= observation.unwrap_or(self.log.len()) => {
+                let row = self.log[position.get() - 1].clone();
+                self.next = position.get().checked_add(1).and_then(NonZeroUsize::new);
+                BusFrame::Entry { position, row }
             }
-            let observation = bus.observations.front().map(|(through, _)| *through);
-            let frame = match bus.next {
-                Some(position) if position.get() <= observation.unwrap_or(self.log.len()) => {
-                    let row = self.log[position.get() - 1].clone();
-                    bus.next = position.get().checked_add(1).and_then(NonZeroUsize::new);
-                    BusFrame::Entry { position, row }
-                }
-                Some(_) => match bus.observations.pop_front() {
-                    Some((through, observation)) => BusFrame::Observation {
-                        through,
-                        observation,
-                    },
-                    None => continue,
+            Some(_) => match self.observations.pop_front() {
+                Some((through, observation)) => BusFrame::Observation {
+                    through,
+                    observation,
                 },
-                None => continue,
-            };
-            let (credit, flushed) = oneshot::channel();
-            let line = encode(&frame)?;
-            if peer
-                .input
-                .send(ConnectionOutbound::SendTracked(line, credit))
-                .is_ok()
-            {
-                bus.writing = true;
-                self.writes.push(Box::pin(async move {
-                    let _ = flushed.await;
-                    id
-                }));
-            }
+                None => return Ok(()),
+            },
+            None => return Ok(()),
+        };
+        let (credit, flushed) = oneshot::channel();
+        let line = encode(&frame)?;
+        if peer
+            .input
+            .send(ConnectionOutbound::SendTracked(line, credit))
+            .is_ok()
+        {
+            self.flush = flushed.fuse();
         }
         Ok(())
     }
 
-    fn command(&mut self, owner: ConnectionId, command: BusCommand) -> BusFrame {
+    fn command(&mut self, command: BusCommand) -> BusFrame {
         match command {
             BusCommand::Publish { request_id, batch } => {
                 self.log.extend(batch);
@@ -417,9 +367,7 @@ impl Broker {
                 request_id,
                 position,
             } => {
-                if let Some(bus) = self.peers.get_mut(&owner).and_then(|p| p.role.bus()) {
-                    bus.next = Some(position);
-                }
+                self.next = Some(position);
                 BusFrame::Reading {
                     request_id,
                     through: self.log.len(),
@@ -433,8 +381,8 @@ impl Broker {
             } => {
                 let result = if self
                     .peers
-                    .values()
-                    .any(|p| matches!(p.role, Role::Process { .. }) && p.name == peer)
+                    .iter()
+                    .any(|(&id, p)| id != self.initial && p.name == peer)
                 {
                     Err(ProcessError::Failed {
                         message: format!("process already exists: {peer}"),
@@ -452,7 +400,7 @@ impl Broker {
                     };
                     runner::spawn_process(&spec)
                         .map(|transport| {
-                            self.attach(transport, peer, Role::Process { observer: owner });
+                            self.attach(ConnectionId::next(), transport, peer);
                         })
                         .map_err(|error| ProcessError::Failed {
                             message: error.to_string(),
@@ -507,9 +455,9 @@ impl Broker {
             BusCommand::Peers { request_id } => {
                 let mut peers: Vec<_> = self
                     .peers
-                    .values()
-                    .filter(|p| matches!(p.role, Role::Process { .. }) && !p.input_closed)
-                    .map(|p| p.name.clone())
+                    .iter()
+                    .filter(|(id, p)| **id != self.initial && !p.input_closed)
+                    .map(|(_, p)| p.name.clone())
                     .collect();
                 peers.sort_by(|l, r| l.as_str().cmp(r.as_str()));
                 BusFrame::Peers { request_id, peers }
@@ -520,8 +468,10 @@ impl Broker {
 
     fn input_peer(&mut self, name: &ProcessName) -> Result<&mut Peer, ProcessError> {
         self.peers
-            .values_mut()
-            .find(|p| &p.name == name && matches!(p.role, Role::Process { .. }) && !p.input_closed)
+            .iter_mut()
+            .find_map(|(&id, p)| {
+                (id != self.initial && &p.name == name && !p.input_closed).then_some(p)
+            })
             .ok_or_else(|| ProcessError::Unavailable { peer: name.clone() })
     }
 }

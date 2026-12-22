@@ -13,10 +13,7 @@ pub struct Transport {
     pub reader: BoxedReader,
     /// Write half: opaque lines for child processes, or `BusFrame` JSON lines for command connections.
     pub writer: BoxedWriter,
-    /// On stdio transports this drives the subprocess to completion and
-    /// reports its exit status. `None` for in-memory transports that have
-    /// no process to wait on.
-    pub exit: Option<ExitWatcher>,
+    pub exit: ExitWatcher,
 }
 
 /// Resolves to the process's exit outcome. For stdio transports this wraps

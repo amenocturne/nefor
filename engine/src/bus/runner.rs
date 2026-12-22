@@ -98,7 +98,7 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
     Ok(Transport {
         reader,
         writer,
-        exit: Some(exit),
+        exit,
     })
 }
 
