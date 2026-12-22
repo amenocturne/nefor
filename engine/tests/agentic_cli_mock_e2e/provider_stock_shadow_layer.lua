@@ -13,9 +13,13 @@ return function(phase, value)
   local provider = require("libs.compositors.provider")
   local stock = { spawn_spec = provider.spawn_spec }
   local reader
+  local history = require("libs.provider-history")
+  local new_history, opening = history.new, nil
+  history.new = function(options)
+    opening = options.import_opening
+    return new_history(options)
+  end
   provider.spawn_spec = function(name, command, options)
-    local opening = options.import_opening
-    options.import_opening = nil
     reader = reader or service:reader()
     options.conversations = reader
     local shadow = dofile(NEFOR_CONFIG_DIR .. "/provider-stock-shadow.lua")(stock, NEFOR_CONFIG_DIR, opening, is_resume)

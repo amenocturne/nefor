@@ -28,7 +28,6 @@ local provider = assert(require('libs.compositors.provider').spawn_spec(meter, {
   ]=],
 }, {
   conversations = require('libs.provider-history').new { import_opening = phase == 'cold' and opening.resume_id or nil },
-  import_opening = phase == 'cold' and opening.resume_id or nil,
   selected_provider = function() return meter end,
   translator = function()
     return { kinds = { ready = 'ready' }, maybe_inject_static_token = function() end,
@@ -48,7 +47,7 @@ local function advance()
   if phase == 'live' then
     emit('fixture', nil, { kind = 'chat.input.submit', text = 'open durable accounting witness' })
     local function cost(id, amount)
-      provider._internals.record_configured_usage({ event = 'usage', completion_id = id,
+      provider._internals.accounts.charge({ charged = {} }, { completion_id = id,
         request_id = 'request-' .. id, usage = { extensions = { cost = amount } } })
     end
     cost('one', '0.125')
@@ -86,7 +85,7 @@ actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
   elseif query_seen and decoded.decoded.from == meter and body.kind == account_usage.values.kind then
     local out = assert(io.open(nefor.fs.data_root() .. '/ledger-observed.json', 'w'))
     out:write(nefor.json.encode({ session_id = sessions.current_id(), producer_id = sessions.producer_id(),
-      direct = provider._internals.usage_value(usage_id), reported = body.values }))
+      direct = provider._internals.accounts.reading(usage_id), reported = body.values }))
     out:close()
     nefor.engine.exit(0)
   end

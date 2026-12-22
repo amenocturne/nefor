@@ -54,7 +54,6 @@ local provider = assert(compositor.spawn_spec(p.name, {
   selected_provider = function() return config.default_provider end,
   static_token = p.static_token,
   conversations = require('libs.provider-history').new { import_opening = phase == 'cold' and opening.resume_id or nil },
-  import_opening = phase == 'cold' and opening.resume_id or nil,
   request_additions = p.request_additions,
   usage = p.usage,
 }))

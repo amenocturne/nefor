@@ -412,7 +412,6 @@ for _, descriptor in ipairs(providers) do
     static_token = p.static_token,
     selected_provider = selected_provider,
     conversations = require("libs.provider-history").new { import_opening = import_opening and resume_id },
-    import_opening = import_opening and resume_id,
     project_skill_notice = project_skills,
     request_additions = p.request_additions,
     usage = p.usage,

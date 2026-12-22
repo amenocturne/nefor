@@ -504,6 +504,21 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
         end
 
         local spec = provider.spawn_spec("meter", { "/bin/true" }, options())
+        local function invoke(target, id)
+          target.to_plugin({{ type = "event", from = "conversation-manager", body = {
+            kind = "conversation.provider.invoke", approval_policy = "Default", provider = "meter",
+            request_id = id, conversation_id = "c", watermark = 0 } }})
+        end
+        local function report(target, id, event, fields)
+          local body = { kind = "meter.completion.event", request_id = id, event = event }
+          for key, value in pairs(fields or {}) do body[key] = value end
+          target.from_plugin({{ type = "event", from = "meter", body = body }})
+        end
+        local function charge(target, id, completion_id, extensions)
+          invoke(target, id)
+          report(target, id, "usage", { completion_id = completion_id, usage = { extensions = extensions } })
+          report(target, id, "completed")
+        end
 
         -- A provider hello remains independently observable when it cannot
         -- produce a model acknowledgement. Usage initialization may follow
@@ -519,7 +534,7 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
         assert(#_test.sent() == 0)
         spec.from_plugin({{ type = "event", from = "meter", body = {
           kind = "meter.native.updated", remaining = 84 } }})
-        assert(spec._internals.usage_value("meter/native").remaining == 84)
+        assert(spec._internals.accounts.reading("meter/native").remaining == 84)
         local change = _test.sent()
         assert(#change == 1 and change[1].kind == "account_usage.values")
         assert(#change[1].body.values == 1 and change[1].body.values[1].usage.remaining == 84)
@@ -528,22 +543,17 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
         }
         readiness.observe(hello[1].body, false)
         assert(readiness.snapshot().ready)
-        spec.to_plugin({{ type = "event", from = "sessions", session_control = "sessions.session_start", body = {
-          kind = "sessions.session_start", session_id = "fixture", producer_id = "fixture-producer" } }})
-
         -- Exercise the actual generic completion-event shape emitted by the Rust
         -- provider: token facts and opaque extensions live under `usage`.
-        spec.to_plugin({{ type = "event", from = "conversation-manager", body = {
-          kind = "conversation.provider.invoke", approval_policy = "Default", provider = "meter",
-          request_id = "r1", conversation_id = "c", watermark = 0 } }})
+        invoke(spec, "r1")
         _test.delivered()
         _test.sent()
         spec.from_plugin({{ type = "event", from = "meter", body = {
           kind = "meter.completion.event", event = "usage", request_id = "r1",
           completion_id = "same-completion", usage = { prompt_tokens = 11, completion_tokens = 7,
             extensions = { cost_a = 1e-7, cost_b = 2e-7, byok_b = false } } } }})
-        assert(spec._internals.usage_value("meter/a").amount == "0.0000001")
-        assert(spec._internals.usage_value("meter/b").amount == "0.0000002")
+        assert(spec._internals.accounts.reading("meter/a").amount == "0.0000001")
+        assert(spec._internals.accounts.reading("meter/b").amount == "0.0000002")
         local sent = _test.sent()
         local saw_a, saw_b, saw_context = false, false, false
         for _, event in ipairs(sent) do
@@ -593,18 +603,16 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
           end
         end
 
-        -- A contradiction permanently poisons only its ledger until session reset.
-        spec._internals.record_configured_usage({ event = "usage", request_id = "r2",
-          completion_id = "same-completion",
+        -- A contradiction makes only its own total unknown, for the rest of the session.
+        invoke(spec, "r2")
+        report(spec, "r2", "usage", { completion_id = "same-completion",
           usage = { extensions = { cost_a = 0.5, cost_b = 2e-7, byok_b = false } } })
-        assert(spec._internals.usage_value("meter/a").reason == "completion_id_conflict")
-        spec._internals.record_configured_usage({ event = "usage", request_id = "r3",
-          completion_id = "later-valid",
-          usage = { extensions = { cost_a = 1, cost_b = 3e-7, byok_b = false } } })
-        assert(spec._internals.usage_value("meter/a").kind == "unknown")
-        assert(spec._internals.usage_value("meter/b").amount == "0.0000005")
+        assert(spec._internals.accounts.reading("meter/a").reason == "completion_id_conflict")
+        charge(spec, "r3", "later-valid", { cost_a = 1, cost_b = 3e-7, byok_b = false })
+        assert(spec._internals.accounts.reading("meter/a").kind == "unknown")
+        assert(spec._internals.accounts.reading("meter/b").amount == "0.0000005")
 
-        -- A query is answered with what is known; an account not read yet is
+        -- A query is answered with what is known; an unknown account is
         -- requested from the peer and published when it arrives.
         local function query(...)
           _test.sent(); _test.delivered()
@@ -612,6 +620,8 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
             kind = "account_usage.query", usage_ids = { ... } } }})
           return _test.sent(), _test.delivered()
         end
+        spec.from_plugin({{ type = "event", from = "meter", body = {
+          kind = "meter.native.error", message = "not connected" } }})
         local answers, requests = query("meter/native", "meter/b", "other/total")
         assert(#requests == 1 and requests[1].kind == "meter.native.request" and #answers == 1)
         assert(#answers[1].body.values == 1 and answers[1].body.values[1].usage_id == "meter/b")
@@ -637,47 +647,43 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
         assert(#answers == 1 and answers[1].body.values[1].usage.reason == "stopped")
         nefor.engine.deliver = deliver
 
-        spec.to_plugin({{ type = "event", from = "sessions", session_control = "sessions.session_start", body = {
-          kind = "sessions.session_start", session_id = "next", producer_id = "fixture-producer" } }})
+        -- A resumed session counts its saved charges without publishing each one,
+        -- and its next response adds to them.
+        local function saved(id, amount, sender)
+          return { origin = "step", historical = true, payload = nefor.json.encode {
+            type = "event", from = sender or "meter", body = { kind = "meter.usage.a.recorded",
+              usage_id = "meter/a", contribution_id = id, amount = amount, currency = "USD" } } }
+        end
+        local resumed = provider.spawn_spec("meter", { "/bin/true" }, options())
+        for _, row in ipairs({ saved("one", "0.1"), saved("two", "0.2"), saved("one", "0.1"),
+            saved("elsewhere", "9", "other") }) do resumed.fold_before_egress(row) end
         assert(#_test.sent() == 0)
-        assert(spec._internals.usage_value("meter/native").kind == "unknown")
-        spec._internals.record_configured_usage({ event = "usage", request_id = "reset",
-          completion_id = "valid-after-reset",
-          usage = { extensions = { cost_a = 1, cost_b = 2, byok_b = false } } })
-        assert(spec._internals.usage_value("meter/a").amount == "1")
+        assert(resumed._internals.accounts.reading("meter/a").amount == "0.3")
+        charge(resumed, "more", "three", { cost_a = 99.7000001, cost_b = 1, byok_b = false })
+        assert(resumed._internals.accounts.reading("meter/a").amount == "100.0000001")
 
-        -- Malformed durable data poisons the ledger and later valid records cannot heal it.
+        -- Malformed durable data makes the total unknown and later valid records cannot heal it.
         local replayed = provider.spawn_spec("meter", { "/bin/true" }, options())
-        _test.sent()
-        assert(replayed._internals.usage_value("meter/a").kind == "unknown")
-        replayed._internals.fold_recorded_contribution({
-          kind = "meter.usage.a.recorded", usage_id = "meter/a",
-          contribution_id = "bad", amount = "1e-7", currency = "USD" })
-        replayed._internals.fold_recorded_contribution({
-          kind = "meter.usage.a.recorded", usage_id = "meter/a",
-          contribution_id = "good", amount = "0.5", currency = "USD" })
-        assert(replayed._internals.usage_value("meter/a").reason
+        replayed.fold_before_egress(saved("bad", "free"))
+        replayed.fold_before_egress(saved("good", "0.5"))
+        assert(replayed._internals.accounts.reading("meter/a").reason
           == "malformed_contribution_record")
 
         -- A late charge after cancellation still counts, but cannot account for B.
         local concurrent = provider.spawn_spec("meter", { "/bin/true" }, options())
         _test.delivered()
         for _, id in ipairs({ "A", "B" }) do
-          concurrent.to_plugin({{ type = "event", from = "conversation-manager", body = {
-            kind = "conversation.provider.invoke", approval_policy = "Default", provider = "meter",
-            request_id = id, conversation_id = id, watermark = 0 } }})
+          invoke(concurrent, id)
           assert(_test.delivered()[1].body.request_id == id)
         end
         concurrent.to_plugin({{ type = "event", from = "conversation-manager", body = {
           kind = "conversation.provider.cancel", request_id = "A" } }})
         assert(_test.delivered()[1].kind == "meter.completion.cancel")
-        concurrent.from_plugin({{ type = "event", from = "meter", body = {
-          kind = "meter.completion.event", event = "usage", request_id = "A", completion_id = "charge-A",
-          usage = { extensions = { cost_a = 0.25, cost_b = 1, byok_b = false } } } }})
-        assert(concurrent._internals.usage_value("meter/a").amount == "0.25")
-        concurrent.from_plugin({{ type = "event", from = "meter", body = {
-          kind = "meter.completion.event", event = "completed", request_id = "B", model = "one" } }})
-        local total = concurrent._internals.usage_value("meter/a")
+        report(concurrent, "A", "usage", { completion_id = "charge-A",
+          usage = { extensions = { cost_a = 0.25, cost_b = 1, byok_b = false } } })
+        assert(concurrent._internals.accounts.reading("meter/a").amount == "0.25")
+        report(concurrent, "B", "completed", { model = "one" })
+        local total = concurrent._internals.accounts.reading("meter/a")
         assert(total.kind == "unknown" and total.reason == "authoritative_usage_missing",
           "B completed without usage; got " .. total.kind .. " " .. tostring(total.amount or total.reason))
 
@@ -1217,26 +1223,34 @@ fn adapter_preparation_waits_for_observed_regular_capacity_without_polling() {
       local opts={selected_provider=function() return "chatgpt" end,translator=require("chatgpt-provider").translator,tool_gate="gate",conversations={context=function() return {} end}}
       local spec=op.spawn_spec("chatgpt",{"/bin/true"},opts)
       local input={provider="chatgpt",model="m",policy={soft_percent=60,step_percent=10,hard_percent=90}}
-      local first=spec.compaction.prepare(input)
-      assert(first.kind=="Waiting")
-      assert(spec.compaction.prepare(input).request_id==first.request_id)
+      local function prepare(target, id)
+        input.kind, input.request_id = "conversation.compaction.prepare.request", id
+        target.to_plugin({{type="event",from="mag",body=input}})
+        for _,e in ipairs(_test.sent()) do
+          if e.kind=="conversation.compaction.prepared" and e.body.request_id==id then return e.body.outcome end
+        end
+      end
+      assert(prepare(spec, "first")==nil and prepare(spec, "second")==nil, "nothing is guessed before the list arrives")
       local delivered=_test.delivered()
       assert(#delivered==1 and delivered[1].kind=="chatgpt.models.list_requested")
       spec.from_plugin({{type="event",from="chatgpt",body={kind="chatgpt.models.listed",models={"m","bad"},
-        context_windows={m=123456,bad=0},max_context_windows={bad=999999,m=999999}}}})
-      local sent=_test.sent();local prepared
-      for _,e in ipairs(sent) do if e.kind=="conversation.compaction.prepared" then prepared=e.body end end
-      assert(prepared.request_id==first.request_id and prepared.outcome.kind=="Ready")
-      assert(prepared.outcome.regular_window==123456 and prepared.outcome.capability.kind=="supported")
-      assert(spec.compaction.prepare(input).regular_window==123456)
+        context_windows={m=123456},max_context_windows={bad=999999,m=999999}}}})
+      local ready={}
+      for _,e in ipairs(_test.sent()) do
+        if e.kind=="conversation.compaction.prepared" then ready[e.body.request_id]=e.body.outcome end
+      end
+      for _,id in ipairs({"first","second"}) do
+        assert(ready[id].kind=="Ready" and ready[id].regular_window==123456 and ready[id].capability.kind=="supported")
+      end
+      assert(prepare(spec, "known").regular_window==123456)
       input.model="bad"
-      assert(spec.compaction.prepare(input).error.code=="compaction_capacity_missing")
+      assert(prepare(spec, "missing").error.code=="compaction_capacity_missing")
       assert(#_test.delivered()==0)
       local unsupported=op.spawn_spec("openai",{"/bin/true"},{selected_provider=function() return "openai" end,translator=require("openai-provider").translator,conversations={context=function() return {} end}})
       input.provider="openai"
-      assert(unsupported.compaction.prepare(input).error.code=="compaction_unsupported")
+      assert(prepare(unsupported, "thresholds").error.code=="compaction_unsupported")
       input.policy=nil
-      assert(unsupported.compaction.prepare(input).capability.kind=="unsupported")
+      assert(prepare(unsupported, "disabled").capability.kind=="unsupported")
       assert(#_test.delivered()==0)
     "#).exec().expect("metadata preparation without guessed capacity or polling");
 }
@@ -1320,11 +1334,6 @@ fn canonical_retry_reports_only_pending_current_requests() {
         kind="conversation.provider.cancel",request_id="live"}}})
       assert(spec._internals.pending_requests().live == nil)
       progress("live", "round")
-      assert(#_test.sent() == 0)
-      invoke("old-session")
-      spec.to_plugin({{type="event",from="sessions", session_control = "sessions.session_start",body={kind="sessions.session_start",session_id="new",producer_id="fixture-producer"}}})
-      _test.sent()
-      progress("old-session", "round")
       assert(#_test.sent() == 0)
       invoke("finished")
       spec.from_plugin({{type="event",from="native",body={kind="native.completion.event",

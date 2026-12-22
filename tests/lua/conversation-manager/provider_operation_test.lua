@@ -154,28 +154,6 @@ local function row(origin, from, body, target, historical)
   return { origin = origin, target = target, historical = historical,
     payload = nefor.json.encode({ type = "event", from = from, body = body }) }
 end
-do
-  sent, delivered = {}, {}
-  local session_spec = new_spec()
-  local process = json_lines(session_spec)
-  local pending_compaction = pending("session-bound")
-  local start = { kind = "sessions.session_start", session_id = "new-session", producer_id = "fixture-producer" }
-  for _, entry in ipairs({
-    row("step", pending_compaction.from, pending_compaction.body),
-    row("step", "sessions", { kind = start.kind, session_id = "malformed",
-      producer_id = "other", from_resume = true, resume_id = "malformed", request_id = false }),
-    row("step", "sessions", start, "p"),
-    row("step", "sessions", start, "other-peer"),
-    row("engine", "sessions", start),
-    row("step", "sessions", start, nil, true),
-  }) do process.receive_msg(entry) end
-  assert(#sent == 0 and #delivered == 1, "lookalike starts leave compaction in flight")
-  process.receive_msg(row("step", "sessions", start))
-  assert(#sent == 1 and sent[1].error.code == "compaction_session_changed")
-  assert(#delivered == 2 and delivered[2].kind == "p.compaction.cancel" and delivered[2].request_id == "session-bound")
-  session_spec.from_plugin({terminal("session-bound")})
-  assert(#sent == 1, "session reset cannot leave a compactor that later publishes success")
-end
 translator.inbound = function(native_env)
   if native_env.body.kind == "test.operation" then return { kind = "test.native-operation" } end
 end

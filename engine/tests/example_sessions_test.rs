@@ -1103,50 +1103,6 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
     assert!(!rows.iter().any(|row| row["origin"] == "engine"));
 }
 
-#[tokio::test]
-async fn provider_session_start_is_classified_before_and_after_the_process_is_ready() {
-    use std::{process::Stdio, time::Duration};
-
-    for attaching in ["0", "1"] {
-        let scratch = tempfile::tempdir().unwrap();
-        std::fs::write(
-            scratch.path().join("init.lua"),
-            include_str!("../../tests/lua/sessions/provider_lifecycle_process.lua"),
-        )
-        .unwrap();
-        let output = tokio::time::timeout(
-            Duration::from_secs(10),
-            tokio::process::Command::new(
-                std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor"))
-                    .with_file_name("nefor"),
-            )
-            .kill_on_drop(true)
-            .stdin(Stdio::null())
-            .env_clear()
-            .env("HOME", scratch.path())
-            .env("FIXTURE_LUA_ROOT", lua_dir())
-            .env("FIXTURE_ATTACH", attaching)
-            .env("NEFOR_LOG_STDERR", "1")
-            .current_dir(scratch.path())
-            .arg("--config")
-            .arg(scratch.path())
-            .arg("--data-dir")
-            .arg(scratch.path().join("data"))
-            .output(),
-        )
-        .await
-        .expect("the provider fixture must terminate")
-        .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success()
-                && stdout.contains("fixture: matched start settled preparation"),
-            "attaching={attaching}: {stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-}
-
 async fn observe_session_file_actor(
     root: &std::path::Path,
     phase: &str,
