@@ -495,7 +495,6 @@ fn group_exists(pgid: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn temp_root(name: &str) -> PathBuf {
         let root = repository_root()
@@ -570,16 +569,14 @@ mod tests {
     #[test]
     fn timeout_terminates_descendant_process_group() {
         let root = temp_root("descendants");
-        let fixture = root.join("fixture.sh");
-        fs::write(&fixture, "#!/bin/sh\nsleep 30 &\necho $!\nwait\n").unwrap();
-        fs::set_permissions(&fixture, fs::Permissions::from_mode(0o755)).unwrap();
-        let result = run(&Config {
-            phase: "descendants".to_owned(),
-            timeout: Duration::from_millis(200),
-            artifact_root: root.clone(),
-            working_directory: repository_root().unwrap(),
-            command: vec![fixture.into_os_string()],
-        })
+        // A script file of its own would be a new executable, and macOS checks each one
+        // for longer than this deadline before it runs.
+        let result = run(&config(
+            &root,
+            "descendants",
+            1.0,
+            "sleep 30 & echo $!; wait",
+        ))
         .unwrap();
         assert!(result.timed_out);
         let descendant: i32 = fs::read_to_string(result.artifact_dir.join("stdout.log"))
