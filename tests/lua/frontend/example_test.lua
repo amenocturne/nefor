@@ -349,155 +349,93 @@ refused('resume', 'cannot acquire the session')
 assert(#outputs == 1 and #shutdowns == 1 and shutdowns[1].code == 1)
 io.stderr = real_stderr
 
--- Feed natural producer envelopes through the installed fold and reduce the
--- private frames with the real TUI preview state (no fabricated correlation).
+-- What agents do while they work reaches the inspector: the messages as their
+-- senders write them, through the frontend and into the chat's own state.
 local preview = require('frontend.chat.preview_state')
 local run_panel = require('frontend.chat.run_panel')
 local provider = require('nefor.provider_protocol')
 local tool = require('nefor.tool_protocol')
 local gate_invoke = tool.addressed('custom-gate', tool.invoke)
-local secret = 'never cross the private channel'
-local function exact(t, keys)
-  for key in pairs(t) do assert(keys[key], 'unexpected projected key: ' .. key) end
-  for key in pairs(keys) do assert(t[key] ~= nil, 'missing projected key: ' .. key) end
-end
-local function emits(body, source, flags)
+-- The node that asks the model runs in this config, not in the graph host.
+local model_node = require('runtime.mag-stock-turn')(function(node) return node.name end)
+local state = { runs = {} }
+local reducers = {
+  [graph.run_started.kind] = run_panel.run_started, [graph.actor_spawned.kind] = run_panel.actor_spawned,
+  [graph.actor_killed.kind] = run_panel.actor_killed,
+  [provider.invoke_requested.kind] = preview.call_started, [gate_invoke.kind] = preview.call_started,
+  [provider.event.kind] = preview.provider_event,
+  [tool.stream.kind] = preview.tool_event, [tool.result.kind] = preview.tool_event,
+}
+local function shows(body, source)
   local n = #outputs
-  event(body, source, flags)
-  assert(#outputs == n + 1, body.kind)
-  assert(outputs[#outputs].from == source)
-  return outputs[#outputs].body
+  event(body, source)
+  assert(#outputs == n + 1 and outputs[n + 1].from == source, body.kind)
+  state = reducers[body.kind](state, outputs[n + 1].body, 2)
 end
 local function drops(body, source, flags)
   local n = #outputs
   event(body, source, flags)
   assert(#outputs == n, body.kind)
 end
-local function inv(cap, actor, extras)
-  local value = { capability_id = cap, actor_id = actor, run_id = 'run', run_scope = 'r1',
-    session_id = 'current', conversation_id = 'c', provider = 'mock-plugin', principal = 'lead',
-    root_conversation_id = secret, deferred_reply = true }
-  for key, field in pairs(extras or {}) do value[key] = field end
-  return value
+local function invocation(id, run, actor, slot)
+  return { capability_id = id, run_id = run, actor_id = actor, run_scope = 'r1', session_id = 'current',
+    conversation_id = 'c', principal = 'subagent', tool_slot = slot }
 end
-local provider_id, tool_id = 'r1/cap-1', 'r1/cap-2'
-local invoke_request = provider.invoke_requested { request_id = provider_id, provider = 'mock-plugin',
-  conversation_id = 'c', invocation = inv(provider_id, 'model'), messages = { secret },
-  provider_options = { api_key = secret }, context_watermark = 9, system = secret }
--- The node that asks the model runs in this config, not in the graph host.
-local model_node = require('runtime.mag-stock-turn')(function(node) return node.name end)
-local function delta(extra)
-  local body = provider.event { request_id = provider_id, provider = 'mock-plugin', conversation_id = 'c',
-    event = 'reasoning_delta', text = 'thinking', usage = secret, context = secret }
-  for key, field in pairs(extra or {}) do body[key] = field end
+local function ask_model(id, run)
+  return provider.invoke_requested { request_id = id, provider = 'mock-plugin', conversation_id = 'c',
+    invocation = invocation(id, run, 'model') }
+end
+local function answer(id, kind, fields)
+  local body = provider.event { request_id = id, provider = 'mock-plugin', conversation_id = 'c', event = kind }
+  for key, value in pairs(fields or {}) do body[key] = value end
   return body
 end
 
-local prepare_empty = install(true)
-resume_start()
-drops(invoke_request, model_node, { historical = true })
-drops(graph.run_started { run_id = 'run', scope = 'r1', session_id = 'current', principal = 'lead' }, 'mag',
-  { historical = true })
-drops(invoke_request, model_node) -- live but not active; not deferred
-local opened = sessions.resume_ended(expected)
-opened.replayed = 0
-local opening_body = sessions.session_start(expected)
-opening_body.from_resume = true
-prepare_empty({}, {type = 'event', from = 'sessions', ts = 'stamp', body = opening_body},
-  {type = 'event', from = 'sessions', ts = 'stamp', body = opened})
-event(opened, 'sessions')
-event(graph.actor_spawned { run_id = 'run', id = 'model' }, 'mag')
-drops(invoke_request, model_node) -- no live run binding survived replay
-emits(graph.run_started { run_id = 'run', scope = 'r1', session_id = 'current', principal = 'lead' }, 'mag')
-for _, pair in ipairs { { 'model', 'llm' }, { 'tools', 'run-tool' } } do
-  emits(graph.actor_spawned { run_id = 'run', id = pair[1], factory = pair[2] }, 'mag')
+install(false)
+drops(ask_model('r0/1', 'run'), model_node, { historical = true })
+event(sessions.session_start { session_id = 'current', producer_id = 'recorder' }, 'sessions')
+for _, run in ipairs { 'run', 'other' } do
+  shows(graph.run_started { run_id = run, scope = 'r1', session_id = 'current', principal = 'subagent' }, 'mag')
+  shows(graph.actor_spawned { run_id = run, id = 'model', factory = 'llm' }, 'mag')
 end
-emits(graph.run_started { run_id = 'other', scope = 'r2', session_id = 'current', principal = 'lead' }, 'mag')
-emits(graph.actor_spawned { run_id = 'other', id = 'model', factory = 'llm' }, 'mag')
-local state = { runs = {} }
-for _, spawn in ipairs { { 'run', 'model', 'llm' }, { 'run', 'tools', 'run-tool' }, { 'other', 'model', 'llm' } } do
-  state = run_panel.run_started(state, { run_id = spawn[1] }, 1)
-  state = run_panel.actor_spawned(state, { run_id = spawn[1], id = spawn[2], factory = spawn[3] }, 1)
+shows(graph.actor_spawned { run_id = 'run', id = 'tools', factory = 'run-tool' }, 'mag')
+
+shows(ask_model('r1/1', 'run'), model_node)
+shows(ask_model('r2/1', 'other'), model_node)
+shows(answer('r1/1', 'reasoning_delta', { text = 'thinking' }), 'conversation-manager')
+shows(answer('r2/1', 'text_delta', { text = 'elsewhere' }), 'conversation-manager')
+shows(answer('r1/1', 'text_delta', { text = 'answer' }), 'conversation-manager')
+drops(provider.event_reported(answer('r1/1', 'text_delta', { text = 'answer' })), 'mock-plugin')
+shows(answer('r1/1', 'tool_call', { id = 'r1/2', name = 'check', arguments = { path = 'fixture' } }), 'conversation-manager')
+drops(answer('r1/1', 'usage', { completion_tokens = 3 }), 'conversation-manager')
+drops(answer('r1/1', 'completed', { result = {} }), 'conversation-manager')
+
+shows(gate_invoke { id = 'r1/2', from = 'tools', name = 'check', args = { path = 'fixture' },
+  invocation = invocation('r1/2', 'run', 'tools', { firing_id = 'firing:1', index = 1 }) }, 'mag')
+-- The gate asks the tool's source under an id of its own, and the source answers that.
+drops(tool.addressed('source', tool.invoke) { id = 'gate/7', caller_id = 'r1/2', name = 'check' }, 'custom-gate')
+drops(tool.stream { id = 'gate/7', stream = 'stdout', text = 'live' }, 'source')
+shows(tool.stream { id = 'r1/2', stream = 'stdout', text = 'live' }, 'custom-gate')
+drops(tool.result { id = 'gate/7', output = 'done' }, 'source')
+shows(tool.result { id = 'r1/2', name = 'check', output = 'done' }, 'custom-gate')
+
+-- A stopped agent's output can still be on its way, and so can its next request.
+shows(graph.actor_killed { run_id = 'other', id = 'model', reason = 'terminated' }, 'mag')
+drops(answer('r2/1', 'text_delta', { text = 'late' }), 'conversation-manager')
+drops(ask_model('r2/2', 'other'), model_node)
+
+local function values(run, actor, stream)
+  local seen = {}
+  for i, item in ipairs(preview.node(state, run, actor).streams[stream]) do
+    local value = item.value
+    seen[i] = value.kind .. ' ' .. (value.text or value.value.output or value.value.name)
+  end
+  return table.concat(seen, ', ')
 end
-local reducers = {
-  [provider.invoke_requested.kind] = preview.call_started, [gate_invoke.kind] = preview.call_started,
-  [provider.event.kind] = preview.provider_event,
-  [tool.stream.kind] = preview.tool_event, [tool.result.kind] = preview.tool_event,
-}
-local function reduce(body) state = reducers[body.kind](state, body, 2) end
-
-drops(delta {}, 'conversation-manager')
-drops(invoke_request, model_node, { historical = true })
-drops(invoke_request, model_node, { target = 'nefor-tui' })
-local unknown = provider.invoke_requested(invoke_request)
-unknown.provider = 'other-provider'
-drops(unknown, model_node)
-local bad = provider.invoke_requested(invoke_request)
-bad.invocation = inv(provider_id, 'model', { run_id = 'other', run_scope = 'r2' })
-drops(bad, model_node)
-bad.invocation = inv(provider_id, 'missing')
-drops(bad, model_node)
-local start = emits(invoke_request, model_node)
-exact(start, { kind = true, request_id = true, provider = true, conversation_id = true, invocation = true })
-exact(start.invocation, { capability_id = true, actor_id = true, run_id = true, run_scope = true })
-reduce(start)
-drops(invoke_request, model_node)
-drops(delta {}, 'mock-plugin')
-drops(delta { conversation_id = 'different' }, 'conversation-manager')
-drops(delta { provider = 'different' }, 'conversation-manager')
-drops(delta { request_id = 'r2/cap-1' }, 'conversation-manager')
-drops(delta { invocation = inv(provider_id, 'model', { run_id = 'other' }) }, 'conversation-manager')
-drops(delta {}, 'conversation-manager', { historical = true })
-drops(provider.event_reported(delta {}), 'mock-plugin')
-local reasoning = emits(delta {}, 'conversation-manager')
-exact(reasoning, { kind = true, request_id = true, provider = true, conversation_id = true, event = true, text = true })
-reduce(reasoning)
-reduce(emits(delta { event = 'text_delta', text = 'answer' }, 'conversation-manager'))
-reduce(emits(delta { event = 'tool_call', id = tool_id, name = 'check', arguments = { path = 'fixture' } }, 'conversation-manager'))
-drops(delta { event = 'completed', result = secret }, 'conversation-manager')
-drops(delta {}, 'conversation-manager')
-
-local invoke = gate_invoke { id = tool_id, from = 'tools', name = 'check', args = { path = 'fixture' },
-  invocation = inv(tool_id, 'tools', { tool_slot = { firing_id = 'firing:1', index = 1, extra = secret } }),
-  file_approval = 2, approval_policy = 'Default', context = secret, credentials = secret }
-local result = tool.result { id = tool_id, name = 'check', output = 'done', credential = secret, prepared = secret }
-local stream = tool.stream { id = tool_id, stream = 'stdout', text = 'live', native_request = secret }
-drops(result, 'custom-gate')
-drops(tool.addressed('bogus', tool.invoke)(invoke), 'mag')
-drops(tool.invoke(invoke), 'mag')
-local wrong = gate_invoke(invoke)
-wrong.id = provider_id
-drops(wrong, 'mag')
-wrong.id = 'gate-private/17'
-drops(wrong, 'mag')
-local call = emits(invoke, 'mag')
-exact(call, { kind = true, gate = true, id = true, name = true, args = true, invocation = true })
-exact(call.invocation.tool_slot, { firing_id = true, index = true })
-reduce(call)
-drops(invoke, 'mag')
-drops(result, 'basic-tools')
-drops(stream, 'basic-tools')
-drops(tool.addressed('custom-gate', tool.result)(result), 'custom-gate')
-local wrong_stream = tool.stream(stream)
-wrong_stream.invocation = inv(tool_id, 'tools', { run_id = 'other' })
-drops(wrong_stream, 'custom-gate')
-local gated_chunk = emits(stream, 'custom-gate')
-exact(gated_chunk, { kind = true, id = true, stream = true, text = true })
-reduce(gated_chunk)
-local done_tool = emits(result, 'custom-gate')
-exact(done_tool, { kind = true, id = true, output = true })
-reduce(done_tool)
-drops(stream, 'custom-gate')
-drops(result, 'custom-gate')
-
-local ps = preview.node(state, 'run', 'model').streams.provider
-assert(#ps == 3 and ps[1].value.kind == 'reasoning' and ps[1].value.text == 'thinking')
-assert(ps[2].value.kind == 'assistant' and ps[2].value.text == 'answer')
-assert(ps[3].value.value.id == tool_id and ps[3].value.value.arguments.path == 'fixture')
-assert(next(preview.node(state, 'other', 'model').streams) == nil)
-local ts = preview.node(state, 'run', 'tools').streams.capability
-assert(#ts == 3 and ts[1].value.kind == 'tool_call' and ts[1].batch_id == 'firing:1')
-assert(ts[2].value.kind == 'stdout' and ts[2].value.text == 'live')
-assert(ts[3].value.kind == 'tool_result' and ts[3].value.value.output == 'done')
-for _, item in ipairs(ts) do assert(item.capability_id == tool_id and item.batch_id == 'firing:1') end
-print('private live previews: installed fold, natural provider/gate fields, correlation, replay and TUI state passed')
+assert(values('run', 'model', 'provider') == 'reasoning thinking, assistant answer, tool_call check')
+assert(values('run', 'tools', 'capability') == 'tool_call check, stdout live, tool_result done')
+assert(values('other', 'model', 'provider') == 'assistant elsewhere')
+for _, item in ipairs(preview.node(state, 'run', 'tools').streams.capability) do
+  assert(item.capability_id == 'r1/2' and item.batch_id == 'firing:1')
+end
+print('example_agent: opening, leaving and live agent output passed')

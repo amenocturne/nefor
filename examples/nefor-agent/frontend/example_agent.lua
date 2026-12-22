@@ -44,7 +44,7 @@ function M.new(options)
   local providers, gate = assert(options.provider_peers), assert(options.tool_gate)
   local exec, inspector = options.exec, options.inspector
   local sources, projections = routes.live_routes(providers, gate)
-  local preview = live_preview.new(providers, gate)
+  local in_inspector = live_preview.new(gate)
   -- Whether this engine was started to open a saved session.
   local resuming = options.resuming == true
 
@@ -168,8 +168,7 @@ function M.new(options)
   -- Everything else: what the agents of a workflow are doing (live_preview.lua),
   -- and the messages routes.lua lists.
   local function report(entry, msg)
-    local seen = phase == "active" and preview(entry, msg, current.session_id)
-    if seen then return show(entry, seen) end
+    if phase == "active" and in_inspector(msg) then return show(entry, msg.body) end
     local is_shown = sources[msg.kind]
     if not is_shown or not is_shown(msg.decoded.from, msg.body, entry) then return end
     if phase == "active" then return show(entry) end
