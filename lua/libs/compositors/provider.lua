@@ -428,9 +428,8 @@ function M.spawn_spec(name, command, opts)
     end
   end
 
-  -- What this actor reads on the bus, by kind. Everything else, and what a
-  -- handler returns true for, goes to the translator, which passes on the
-  -- commands its process understands.
+  -- What this actor does with a message from the bus, by kind. The translator
+  -- sees every message after that, and passes on what its process understands.
   local from_bus = {
     [provider_protocol.generate.kind] = requests.start,
     [provider_protocol.cancel.kind] = requests.cancel,
@@ -441,7 +440,6 @@ function M.spawn_spec(name, command, opts)
     end,
     [tool_protocol.registered.kind] = function(body)
       requests.remember_tools(body.tools)
-      return true
     end,
     [tool_protocol.action_scope_entered.kind] = function(body)
       if enter_project and body.invocation.provider == name then
@@ -451,7 +449,6 @@ function M.spawn_spec(name, command, opts)
     [session_protocol.reasoning_selected.kind] = function(body)
       -- A change that names no provider is for the selected one.
       body.provider = body.provider or opts.selected_provider()
-      return true
     end,
   }
   if provider_tools then
@@ -461,7 +458,8 @@ function M.spawn_spec(name, command, opts)
   local function to_plugin(envs)
     for _, env in ipairs(envs) do
       local handle = from_bus[env.body.kind]
-      if not handle or handle(env.body) then forward(env) end
+      if handle then handle(env.body) end
+      forward(env)
     end
   end
 

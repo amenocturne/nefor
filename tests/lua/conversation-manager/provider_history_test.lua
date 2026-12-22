@@ -7,6 +7,7 @@ nefor.engine = { now = function() return 't' end,
   send = function(payload) sent[#sent + 1] = json.decode(payload).body end }
 local translator = {
   kinds = {},
+  inbound = function() end,
   complete = function(request, context)
     return { request_id = request.request_id, messages = context.messages, watermark = context.watermark }
   end,
@@ -94,12 +95,13 @@ assert(#delivered == 4 and delivered[4].watermark == 1, 'fresh start must clear 
 -- row, saved ones included, passes only live rows on, and publishes what the
 -- process writes.
 local compositor = require('libs.compositors.provider')
+local offered = {}
 local lines_translator = {
   kinds = { completion_event = 'p.completion.event' },
   complete = translator.complete,
   deliver = translator.deliver,
   outbound = function(env) return env.body end,
-  inbound = function() return nil end,
+  inbound = function(env) offered[env.body.kind] = (offered[env.body.kind] or 0) + 1 end,
 }
 local process = compositor.json_lines(assert(compositor.spawn_spec('p', {'unused'}, {
   selected_provider = function() return 'p' end,
@@ -133,3 +135,15 @@ process.from_plugin_lines({ json.encode({ kind = 'p.completion.event', request_i
 local reported = sent[#sent]
 assert(reported.kind == provider.event_reported.kind and reported.provider == 'p'
   and reported.request_id == 'live' and reported.event == 'completed', json.encode(sent))
+-- The actor's own use of a message doesn't keep it from the translator: a mock
+-- provider's script can listen to anything.
+offered = {}
+for _, body in ipairs({
+  { kind = 'conversation.projection.delta', conversation_id = 'c', change = { kind = 'message_started' } },
+  { kind = 'tool.action_scope_entered', root = '/r', invocation = { provider = 'p', conversation_id = 'c' } },
+  { kind = 'conversation.provider.invoke', provider = 'other', request_id = 'theirs' },
+  { kind = 'account_usage.query', usage_ids = {} },
+}) do
+  process.receive_msg(row(body, 'conversation-manager'))
+  assert(offered[body.kind] == 1, body.kind)
+end
