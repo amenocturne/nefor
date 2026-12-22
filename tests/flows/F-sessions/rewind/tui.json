@@ -43,6 +43,11 @@
       "timeout_ms": 30000
     },
     {
+      "kind": "wait_text",
+      "text": "○ idle lead",
+      "timeout_ms": 10000
+    },
+    {
       "kind": "type",
       "text": "\u001b[27u"
     },

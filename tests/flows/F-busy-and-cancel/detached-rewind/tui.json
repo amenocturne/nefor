@@ -6,7 +6,7 @@
     {"kind":"paste","text":"Detach rewind target"},
     {"kind":"key","key":"Enter"},
     {"kind":"wait_regex","regex":"(?s)Detached rewind-target is pending.*tok/s","timeout_ms":20000},
-    {"kind":"wait_regex","regex":"MAG [0-9]+s rewind-target [(]0/4[)][^\\n]*\\n[^\\n]*● [0-9]+s await-picker-open","timeout_ms":10000},
+    {"kind":"wait_regex","regex":"(?s)(?:MAG [0-9]+s rewind-target [(]0/4[)][^\\n]*\\n[^\\n]*● [0-9]+s await-picker-open.*○ idle lead|○ idle lead.*MAG [0-9]+s rewind-target [(]0/4[)][^\\n]*\\n[^\\n]*● [0-9]+s await-picker-open)","timeout_ms":10000},
     {"kind":"type","text":"\u001b[27u"},
     {"kind":"type","text":"\u001b[27u"},
     {"kind":"wait_regex","regex":"(?s)MAG [0-9]+s rewind-target [(]0/4[)][^\\n]*\\n[^\\n]*● [0-9]+s await-picker-open.*rewind to a prompt","timeout_ms":10000},

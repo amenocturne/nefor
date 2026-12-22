@@ -45,7 +45,7 @@
     {"kind":"wait_text","text":"Saved item: copper lantern.","timeout_ms":10000},
     {"kind":"paste","text":"Recall the saved item"},
     {"kind":"key","key":"Enter"},
-    {"kind":"wait_regex","regex":"(?s)Recalled copper lantern once[.].*tok/s","timeout_ms":10000},
+    {"kind":"wait_regex","regex":"(?s)(?:Recalled copper lantern once[.].*tok/s.*○ idle lead|○ idle lead.*Recalled copper lantern once[.].*tok/s)","timeout_ms":10000},
     {"kind":"wait_text","text":"Recalled copper lantern once. Model: last-saved-model.","timeout_ms":10000},
     {"kind":"type","text":"\u001b[27u"},
     {"kind":"type","text":"\u001b[27u"},
