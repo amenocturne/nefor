@@ -32,7 +32,7 @@ return function()
       for _, child in pairs(widget) do if find(child) then return true end end
       return false
     end
-    return find(popups.node_inspector(state))
+    return find(popups.view(state))
   end
   return dispatch, text_present, function() return state end, function(ms) now = ms end
 end

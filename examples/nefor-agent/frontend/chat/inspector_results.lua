@@ -75,9 +75,10 @@ function M.reconcile(previous, state, effects, msg)
   local current = popup.tool_results or {}
   local visible = {}
   local changed = false
-  popups.visit_inspector_results(state, function(ref)
+  local _, refs = popups.view(state)
+  for _, ref in ipairs(refs) do
     local key = preview_state.result_key(ref)
-    if not key or visible[key] then return end
+    if not key or visible[key] then goto continue end
     local cached = current[key]
     if not cached then
       visible[key] = request_result(ref, effects, state.inspector_result_timeout_ms)
@@ -93,7 +94,8 @@ function M.reconcile(previous, state, effects, msg)
       visible[key] = cached
     end
     changed = changed or visible[key] ~= cached
-  end)
+    ::continue::
+  end
   for key in pairs(current) do
     if not visible[key] then changed = true; break end
   end

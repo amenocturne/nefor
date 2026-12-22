@@ -85,23 +85,9 @@ local function render(state, statusline, slash)
     local progress = "[loading session…]" .. (warning and "  " .. warning or "")
     return tui.text { content = progress, style = STYLE.system, wrap = "none" }
   end
-  -- The input drops focus while certain popups own the keyboard. Tool
-  -- permission expects single-char A/D; model picker takes printable
-  -- chars as filter input — both paths require input to stop
-  -- swallowing keys.
-  local popup_owns_keys = state.popup and (
-    state.popup.variant == "tool_permission" or
-    state.popup.variant == "model_picker" or
-    state.popup.variant == "session_picker" or
-    state.popup.variant == "rewind_picker" or
-    state.popup.variant == "login_picker" or
-    state.popup.variant == "info" or
-    state.popup.variant == "warning" or
-    state.popup.variant == "error" or
-    state.popup.variant == "terminate_workflow" or
-    -- Read-only node inspector: prompt structurally inactive while open.
-    state.popup.variant == "node_inspector"
-  )
+  -- The input drops focus while a popup owns the keyboard: pickers and
+  -- questions read single keys the input would otherwise swallow.
+  local popup_owns_keys = state.popup and state.popup.variant ~= "help"
   -- Pane focus (Tab/Shift-Tab) gates the prompt the same way popups
   -- do: while the sidebar holds key focus the input drops `focused`,
   -- so the Rust router bubbles every key to the reducer's sidebar
@@ -204,15 +190,7 @@ local function render(state, statusline, slash)
   return tui.stack {
     children = compact {
       main_row,
-      popups.help(state, controller.key_help, slash.help),
-      popups.message(state),
-      popups.model_picker(state),
-      popups.rewind_picker(state),
-      popups.session_picker(state),
-      popups.login_picker(state),
-      popups.tool_permission(state),
-      popups.terminate_workflow(state),
-      popups.node_inspector(state),
+      popups.view(state, function() return controller.key_help() .. "\n\n" .. slash.help() end),
       -- Toast renders last so it sits above input, statusline, and
       -- every popup — non-blocking notifications must never be
       -- occluded by chrome below them.

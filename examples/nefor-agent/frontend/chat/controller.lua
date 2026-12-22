@@ -427,7 +427,7 @@ end
 
 local function handle_escape(_msg, state)
   -- 1a) Info / warning / error popups: Esc dismisses the popup only
-  -- (toasts stay). Matches the same Enter/Q path in route_keys_and_popups.
+  -- (toasts stay). Enter and Q do the same in popup_keys.
   if state.popup
      and (state.popup.variant == "info"
        or state.popup.variant == "warning"
@@ -490,14 +490,14 @@ local function handle_escape(_msg, state)
     and now_ms - state.last_esc_ms <= workflow_controls.ESCAPE_DELAY_MS
   local lead_active = state.pending or state.active_turn_id ~= nil
   if second_escape and not lead_active then
-    local prompts = state.conversation_projection.user_prompts or {}
+    local prompts = state.conversation_projection.user_prompts
     local armed, effects = apply_control_decisions(workflow_controls.arm_rewind(state, now_ms))
     return shallow_merge(armed, {
       popup = {
         variant = "rewind_picker",
         prompts = prompts,
         cursor = math.max(1, #prompts),
-        expected_head = state.conversation_projection.history_head or {},
+        expected_head = state.conversation_projection.history_head,
       },
     }), effects
   end
@@ -1767,16 +1767,12 @@ local sidebar_keys = {
 
 -- Scrolling moves an open popup, or the transcript when none is open.
 
-local function popup_scroll_key(state)
-  return state.popup and popups.scroll_key(state.popup.variant)
-end
-
 local function scroll_target(state)
-  return popup_scroll_key(state) or "transcript"
+  return state.popup and popups.scroll_key(state.popup.variant) or "transcript"
 end
 
 local function scrolled_by_line(msg, state)
-  if popup_scroll_key(state) == nil then
+  if state.popup == nil then
     local result = W.prompt.handle(prompt_widget_opts(state), msg)
     if result ~= nil then
       return fold_prompt_patch(state, result.state or {}), {}
@@ -1798,7 +1794,7 @@ local function scrolled_to_edge(msg, state)
     return state, {}
   end
   tui.scroll_into_view(target)
-  if state.popup and state.popup.variant == "node_inspector" and state.popup.unseen then
+  if state.popup and state.popup.unseen then
     return shallow_merge(state, { popup = shallow_merge(state.popup, { unseen = false }) }), {}
   end
   return state, {}
@@ -1904,161 +1900,122 @@ local default_handlers = {
 }
 
 -- ── key / popup / scroll routing (fall-through for non-dispatched) ────
+--
+-- What a key does while a popup of each variant is open. A handler that
+-- returns nothing leaves the key to scrolling. Esc and Ctrl+O never get here:
+-- they have bindings above, and handle_escape closes whatever is open.
+
+local function close_popup(state)
+  return shallow_merge(state, { popup = NIL_SENTINEL })
+end
+
+local function dismiss_key(kind, state)
+  if kind == "key.enter" or kind == "key.q" or kind == "key.Q" then return close_popup(state), {} end
+end
+
+-- Move the cursor of a picker over `rows`, or hand the picked row to `pick`.
+local function pick_key(msg, state, rows, pick)
+  local result = W.picker.handle({
+    state = { cursor = state.popup.cursor }, entries = function() return rows end, show_search = false,
+  }, msg)
+  if result == nil then return state, {} end
+  if result.selected and pick then return pick(result.selected) end
+  return shallow_merge(state, { popup = shallow_merge(state.popup, result.state) }), {}
+end
+
+local popup_keys = {
+  info = dismiss_key,
+  warning = dismiss_key,
+  error = dismiss_key,
+
+  node_inspector = function(kind, state)
+    if kind == "key.q" or kind == "key.Q" then return close_popup(state), {} end
+  end,
+
+  terminate_workflow = function(kind, state)
+    if kind == "key.n" or kind == "key.N" or kind == "key.q" or kind == "key.Q" then
+      return close_popup(state), {}
+    elseif kind == "key.enter" or kind == "key.y" or kind == "key.Y" then
+      return apply_control_decisions(workflow_controls.confirm_termination(close_popup(state), state.popup))
+    end
+    return state, {}
+  end,
+
+  tool_permission = function(kind, state)
+    if kind == "key.a" or kind == "key.A" or kind == "key.enter" then
+      return resolve_permission(state, true)
+    elseif kind == "key.d" or kind == "key.D" then
+      return resolve_permission(state, false)
+    end
+  end,
+
+  -- Space is the only key that commits a rewind.
+  rewind_picker = function(kind, state, msg)
+    local p = state.popup
+    if kind ~= "key.space" then return pick_key(msg, state, p.prompts) end
+    local selected = p.prompts[p.cursor]
+    if selected == nil then return state, {} end
+    local request_id = "chat-rewind-" .. require("core.envelope").uuid_lite()
+    return shallow_merge(close_popup(state), {
+      last_esc_ms = NIL_SENTINEL,
+      escape_token = NIL_SENTINEL,
+      escape_count = NIL_SENTINEL,
+      pending_rewind = { request_id = request_id, conversation_id = state.conversation_id },
+      rewind_notice = "Rewinding…",
+    }), {
+      { kind = "send_to", target = "engine", body = conversation_protocol.rewind_request {
+        request_id = request_id,
+        conversation_id = state.conversation_id,
+        message_id = selected.message_id,
+        expected_head = p.expected_head,
+      } },
+    }
+  end,
+
+  -- Typing filters the list.
+  model_picker = function(_kind, state, msg)
+    local function rows_of(from)
+      local _, rows = popups.model_picker_lines(from)
+      return rows
+    end
+    local rows = rows_of(state)
+    local result = W.picker.handle({
+      state = { cursor = state.popup.cursor, query = state.popup.query },
+      entries = function() return rows end,
+      filter = function(entries) return entries end,
+    }, msg)
+    if result == nil then return nil end
+    if result.selected then
+      return model_selection.request(close_popup(state), result.selected.provider, result.selected.model)
+    end
+    local next_state = shallow_merge(state, { popup = shallow_merge(state.popup, result.state) })
+    local row = result.state.cursor and rows_of(next_state)[result.state.cursor]
+    if row then tui.scroll_reveal(popups.scroll_key("model_picker"), row.visual_start, row.visual_end) end
+    return next_state, {}
+  end,
+
+  login_picker = function(_kind, state, msg)
+    return pick_key(msg, state, state.popup.providers, function(provider)
+      local request = state.popup.mode == "logout" and chat_protocol.logout_requested or chat_protocol.login_requested
+      return close_popup(state), {
+        { kind = "send_to", target = "engine", body = request { provider = provider.name } },
+      }
+    end)
+  end,
+
+  session_picker = function(_kind, state, msg)
+    return pick_key(msg, state, state.popup.sessions, function(saved)
+      return request_session_resume(state, saved.id)
+    end)
+  end,
+}
 
 local function route_keys_and_popups(msg, state)
   local kind = msg.kind or ""
-
-  if state.popup and state.popup.variant == "terminate_workflow" then
-    if kind == "key.n" or kind == "key.N" or kind == "key.q" or kind == "key.Q" then
-      return shallow_merge(state, { popup = NIL_SENTINEL }), {}
-    end
-    if kind == "key.enter" or kind == "key.y" or kind == "key.Y" then
-      local p = state.popup
-      local next_state = shallow_merge(state, { popup = NIL_SENTINEL })
-      return apply_control_decisions(workflow_controls.confirm_termination(next_state, p))
-    end
-    return state, {}
-  end
-
-  -- Info / warning / error popups are dismiss-only: Enter or Q here, Esc in
-  -- handle_escape.
-  if state.popup
-     and (state.popup.variant == "info"
-       or state.popup.variant == "warning"
-       or state.popup.variant == "error")
-     and (kind == "key.enter" or kind == "key.q" or kind == "key.Q") then
-    return shallow_merge(state, { popup = NIL_SENTINEL }), {}
-  end
-
-  if state.popup and state.popup.variant == "node_inspector"
-     and (kind == "key.q" or kind == "key.Q") then
-    return shallow_merge(state, { popup = NIL_SENTINEL }), {}
-  end
-
-  -- Tool permission popup keys.
-  if state.popup and state.popup.variant == "tool_permission" then
-    if kind == "key.a" or kind == "key.A" or kind == "key.enter" then
-      return resolve_permission(state, true)
-    end
-    if kind == "key.d" or kind == "key.D" then
-      return resolve_permission(state, false)
-    end
-  end
-
-  -- Rewind picker. Space is the only commit key; Esc is handled before this
-  -- router and closes the popup without changing canonical history.
-  if state.popup and state.popup.variant == "rewind_picker"
-      and kind:sub(1, 4) == "key." then
-    local p = state.popup
-    local rows = p.prompts or {}
-    if kind == "key.space" then
-      local selected = rows[p.cursor or #rows]
-      if selected == nil then return state, {} end
-      local request_id = "chat-rewind-" .. require("core.envelope").uuid_lite()
-      return shallow_merge(state, {
-        popup = NIL_SENTINEL,
-        last_esc_ms = NIL_SENTINEL,
-        escape_token = NIL_SENTINEL,
-        escape_count = NIL_SENTINEL,
-        pending_rewind = { request_id = request_id, conversation_id = state.conversation_id },
-        rewind_notice = "Rewinding…",
-      }), {
-        { kind = "send_to", target = "engine", body = conversation_protocol.rewind_request {
-          request_id = request_id,
-          conversation_id = state.conversation_id,
-          message_id = selected.message_id,
-          expected_head = p.expected_head or {},
-        } },
-      }
-    end
-    local result = W.picker.handle({
-      state = { cursor = p.cursor or math.max(1, #rows) },
-      entries = function() return rows end,
-      show_search = false,
-    }, msg)
-    if result ~= nil then
-      return shallow_merge(state, { popup = shallow_merge(p, result.state) }), {}
-    end
-    return state, {}
-  end
-
-  -- Model picker popup.
-  if state.popup and state.popup.variant == "model_picker"
-     and kind:sub(1, 4) == "key." then
-    local p = state.popup
-    local flat_rows = popups.model_picker_rows(p)
-    local result = W.picker.handle({
-      state   = { cursor = p.cursor or 1, query = p.query or "" },
-      entries = function() return flat_rows end,
-      filter  = function(entries, _q) return entries end,
-    }, msg)
-    if result ~= nil then
-      if result.selected ~= nil then
-        return model_selection.request(
-          shallow_merge(state, { popup = NIL_SENTINEL }),
-          result.selected.provider, result.selected.model)
-      end
-      local next_popup = shallow_merge(p, result.state)
-      if result.state.cursor ~= nil then
-        local next_rows = popups.model_picker_rows(next_popup)
-        local row = next_rows[result.state.cursor]
-        if row ~= nil then
-          tui.scroll_reveal("popup_model_picker", row.visual_start, row.visual_end)
-        end
-      end
-      return shallow_merge(state, {
-        popup = next_popup,
-      }), {}
-    end
-  end
-
-  -- Login/logout picker.
-  if state.popup and state.popup.variant == "login_picker"
-     and kind:sub(1, 4) == "key." then
-    local p = state.popup
-    local rows = p.providers or {}
-    local result = W.picker.handle({
-      state       = { cursor = p.cursor or 1 },
-      entries     = function() return rows end,
-      show_search = false,
-    }, msg)
-    if result ~= nil then
-      if result.selected ~= nil and result.selected.name then
-        local mode = p.mode or "login"
-        return shallow_merge(state, { popup = NIL_SENTINEL }), {
-          { kind = "send_to", target = "engine",
-            body = {
-              kind     = "chat." .. mode .. "_requested",
-              provider = result.selected.name,
-            } },
-        }
-      end
-      return shallow_merge(state, {
-        popup = shallow_merge(p, result.state),
-      }), {}
-    end
-    return state, {}
-  end
-
-  -- Session picker.
-  if state.popup and state.popup.variant == "session_picker"
-     and kind:sub(1, 4) == "key." then
-    local p = state.popup
-    local rows = p.sessions or {}
-    local result = W.picker.handle({
-      state       = { cursor = p.cursor or 1 },
-      entries     = function() return rows end,
-      show_search = false,
-    }, msg)
-    if result ~= nil then
-      if result.selected ~= nil and result.selected.id then
-        return request_session_resume(state, result.selected.id)
-      end
-      return shallow_merge(state, {
-        popup = shallow_merge(p, result.state),
-      }), {}
-    end
-    return state, {}
+  local on_popup = state.popup and kind:sub(1, 4) == "key." and popup_keys[state.popup.variant]
+  if on_popup then
+    local next_state, effects = on_popup(kind, state, msg)
+    if next_state then return next_state, effects end
   end
 
   -- Slash and @-path autocomplete keys (when completion popup open).
@@ -2078,7 +2035,6 @@ local function route_keys_and_popups(msg, state)
   if run then return run(msg, state) end
   return state, {}
 end
-
 
 local function reduce(msg, state, handlers)
   state = prune_expired(state)

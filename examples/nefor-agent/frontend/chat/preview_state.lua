@@ -39,7 +39,7 @@ local function append_stream(state, run_id, actor_id, binding, value, now_ms, ca
       local text = last.value.text .. value.text
       items[#items] = shallow_merge(last, { value = shallow_merge(last.value, { text = text }), at_ms = now_ms })
     else
-      items[#items + 1] = { value = value, seq = run.activity_seq + 1, at_ms = now_ms,
+      items[#items + 1] = { value = value, seq = run.activity_seq + 1, at_ms = now_ms, actor_id = actor_id,
         capability_id = call.id, batch_id = call.batch_id }
     end
     return { activity_seq = run.activity_seq + 1, nodes = shallow_merge(run.nodes, {
@@ -177,12 +177,6 @@ function M.capability(state, id)
   end
 end
 
-function M.activity_result_ref(state, item)
-  local call = M.capability(state, item.capability_id)
-  local slot = call and call.tool_slot
-  if slot then return M.tool_result_ref(state, call.run_id, slot.firing_id, slot.index, call.actor_id) end
-end
-
 -- live_preview admits only calls a run's own actors make: each starts once,
 -- streams, and settles at most once.
 function M.call_started(state, msg, now_ms)
@@ -230,27 +224,14 @@ function M.node(state, run_id, actor_id)
   return run and run.nodes[actor_id]
 end
 
-function M.latest_tool_batch(state, run_id, actor_id)
-  local node = M.node(state, run_id, actor_id)
-  if not node then return {} end
-  local calls, related = {}, {}
-  for _, item in ipairs(node.streams.capability or {}) do
-    if item.batch_id == node.latest_firing then
-      local value = item.value
-      if type(value) == "table" and value.kind == "tool_call" then
-        calls[#calls + 1] = item
-      elseif item.capability_id ~= nil then
-        local values = related[item.capability_id] or {}
-        values[#values + 1] = item
-        related[item.capability_id] = values
+-- The calls of a tool node's latest firing, each followed by what it produced.
+function M.latest_tool_batch(node)
+  local items, stream = {}, node.streams.capability or {}
+  for _, call in ipairs(stream) do
+    if call.batch_id == node.latest_firing and call.value.kind == "tool_call" then
+      for _, item in ipairs(stream) do
+        if item.capability_id == call.capability_id then items[#items + 1] = item end
       end
-    end
-  end
-  local items = {}
-  for _, call in ipairs(calls) do
-    items[#items + 1] = { actor_id = actor_id, binding = "capability", item = call }
-    for _, item in ipairs(related[call.capability_id] or {}) do
-      items[#items + 1] = { actor_id = actor_id, binding = "capability", item = item }
     end
   end
   return items
@@ -327,27 +308,22 @@ function M.agent_assignment(state, run_id, group)
   return true, nil
 end
 
-function M.merged(state, run_id, predicate)
+-- The activity of the `selected` actors (all of them when nil) in the order it
+-- happened, and when and what the last of it was.
+function M.merged(state, run_id, selected)
   local items, last_ms, last_kind = {}, nil, nil
-  for actor_id, node in pairs(state.runs[run_id] and state.runs[run_id].nodes or {}) do
-    if not predicate or predicate(actor_id) then
-      for binding, values in pairs(node.streams) do
-        for _, item in ipairs(values) do
-          items[#items + 1] = { actor_id = actor_id, binding = binding, item = item }
-        end
+  local run = state.runs[run_id]
+  for actor_id, node in pairs(run and run.nodes or {}) do
+    if not selected or selected[actor_id] then
+      for _, stream in pairs(node.streams) do
+        for _, item in ipairs(stream) do items[#items + 1] = item end
       end
-      if node.last_activity_ms and (not last_ms or node.last_activity_ms > last_ms) then
+      if not last_ms or node.last_activity_ms > last_ms then
         last_ms, last_kind = node.last_activity_ms, node.last_activity_kind
       end
     end
   end
-  table.sort(items, function(a, b)
-    local x, y = a.item.seq or math.huge, b.item.seq or math.huge
-    if x ~= y then return x < y end
-    local ax, ay = a.item.at_ms or 0, b.item.at_ms or 0
-    if ax ~= ay then return ax < ay end
-    return a.actor_id < b.actor_id
-  end)
+  table.sort(items, function(a, b) return a.seq < b.seq end)
   return items, last_ms, last_kind
 end
 

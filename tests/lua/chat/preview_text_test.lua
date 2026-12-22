@@ -29,8 +29,8 @@ for _, sample in ipairs({string.rep("Ж", 40), string.rep("😀", 22), string.re
   end
   local session = {id="saved", preview=sample, started_at="2026-07-10T12:30"}
   local prompt = {id="prompt", text=sample}
-  local session_tree = popups.session_picker({popup={variant="session_picker", root="/saved", cursor=1, sessions={session}}})
-  local rewind_tree = popups.rewind_picker({popup={variant="rewind_picker", cursor=1, prompts={prompt}}})
+  local session_tree = popups.view({popup={variant="session_picker", root="/saved", cursor=1, sessions={session}}})
+  local rewind_tree = popups.view({popup={variant="rewind_picker", cursor=1, prompts={prompt}}})
   local session_text = table.concat(contents(session_tree), "\n")
   local rewind_text = table.concat(contents(rewind_tree), "\n")
   assert(session_text:find(sessions.clip_preview(sample, 50), 1, true))

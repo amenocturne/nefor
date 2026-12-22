@@ -290,7 +290,7 @@ do
   end
   shown.focus = "sidebar"
   shown = on(shown, "key.space", {}, 1900)
-  local inspector = text(require("frontend.chat.popups").node_inspector(shown))
+  local inspector = text(require("frontend.chat.popups").view(shown))
   assert(inspector:find("shell=done", 1, true), inspector)
   tui = display
 end
@@ -460,11 +460,11 @@ local function fire_batch(projected, arrival_id, at_ms)
     arrivals = { { arrival_id = arrival_id, wire = "generic-tool.ToolCalls" } },
   }, at_ms)
 end
-eq(#preview_state.latest_tool_batch(batches, "run", "worker.run-tool"), 0,
+eq(#preview_state.latest_tool_batch(preview_state.node(batches, "run", "worker.run-tool")), 0,
   "never-fired run-tool has an explicit empty latest batch")
 batches = fire_batch(batches, "tool-calls:1", 1)
 batches = observe(batches, invoke("old-1", "old-tool", {}), 2)
-eq(#preview_state.latest_tool_batch(batches, "run", "worker.run-tool"), 1,
+eq(#preview_state.latest_tool_batch(preview_state.node(batches, "run", "worker.run-tool")), 1,
   "one invocation renders normally")
 batches = fire_batch(batches, "tool-calls:2", 4)
 batches = observe(batches, invoke("new-1", "first", {}), 5)
@@ -473,16 +473,16 @@ batches = observe(batches, {
   kind = "tool.stream", id = "new-2", stream = "stdout", text = "second-stream",
 }, 7)
 batches = observe(batches, { kind = "tool.result", id = "new-2", output = "second-result" }, 8)
-local latest = preview_state.latest_tool_batch(batches, "run", "worker.run-tool")
+local latest = preview_state.latest_tool_batch(preview_state.node(batches, "run", "worker.run-tool"))
 eq(#latest, 4, "latest batch includes every invocation and matching activity")
-eq(latest[1].item.value.value.id, "new-1", "invocation order selects the first call")
-eq(latest[2].item.value.value.id, "new-2", "invocation order selects the second call")
-eq(latest[3].item.value.text, "second-stream", "stream follows its invocation")
-eq(latest[4].item.value.value.output, "second-result", "result follows its invocation")
+eq(latest[1].value.value.id, "new-1", "invocation order selects the first call")
+eq(latest[2].value.value.id, "new-2", "invocation order selects the second call")
+eq(latest[3].value.text, "second-stream", "stream follows its invocation")
+eq(latest[4].value.value.output, "second-result", "result follows its invocation")
 batches = observe(batches, { kind = "tool.result", id = "old-1", output = "late-old" }, 9)
-latest = preview_state.latest_tool_batch(batches, "run", "worker.run-tool")
+latest = preview_state.latest_tool_batch(preview_state.node(batches, "run", "worker.run-tool"))
 eq(#latest, 4, "late prior result cannot change the selected latest batch")
-eq(latest[1].item.value.value.id, "new-1", "prior batch remains hidden after late result")
+eq(latest[1].value.value.id, "new-1", "prior batch remains hidden after late result")
 
 -- Model receipts use the same projection as the sidebar. Successful receipts
 -- show top-level active time only; failed receipts retain the branch that was
@@ -575,9 +575,9 @@ do
     eq(is_error, false)
     return { label = "Sample display", primary = "sample text" }
   end
-  local widget = preview_view.activity({ item = { value = {
+  local widget = preview_view.activity({ value = {
     kind = "tool_call", value = { name = "sample", arguments = args },
-  } } }, { runs = {}, tool_displays = { sample = contract } })
+  } }, { runs = {}, tool_displays = { sample = contract } }, {}, true, {})
   display.project, tui = original_project, original_tui
   eq(widget.content, "▸ Sample display · sample text", "preview renders the display projection")
 end
@@ -589,9 +589,9 @@ do
   local original_tui = tui
   tui = { text = function(spec) return spec end }
   local before = string.rep("e", 159)
-  local widget = preview_view.activity({ item = { value = {
+  local widget = preview_view.activity({ value = {
     kind = "error", value = { name = "run_tool", error = before .. "é tail" },
-  } } }, { runs = {} })
+  } }, { runs = {} }, {}, true, {})
   tui = original_tui
   eq(widget.content, "✗ run_tool · failed · " .. before .. "…", "concise error clips at a character boundary")
 end

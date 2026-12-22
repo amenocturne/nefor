@@ -1,5 +1,6 @@
 -- TUI-owned rendering of the TUI's local projection of generic MAG facts.
 -- No factory or producer supplies presentation instructions.
+local tool_display = require("nefor.tool_display")
 local utf8_prefix = require("nefor.utf8_prefix")
 local common = require("frontend.chat.common")
 local preview_state = require("frontend.chat.preview_state")
@@ -44,64 +45,37 @@ local function size_text(bytes)
   return string.format("%.1f KiB", bytes / 1024)
 end
 
-local function tool_parts(value)
-  value = type(value) == "table" and value or { value = value }
-  local fn = type(value["function"]) == "table" and value["function"] or nil
-  return value, value.name or (fn and fn.name), value.id or value.tool_call_id,
-    value.arguments or value.args or (fn and fn.arguments)
-end
-
 local function concise_error(value)
   local text = encode(value):gsub("%s+", " ")
   local prefix, clipped = utf8_prefix.take(text, 160)
   return clipped and (prefix .. "…") or prefix
 end
 
-local function tool_value(value, result, ctx)
-  local expanded = ctx.force_details == true or ctx.state.expanded_details == true
-  local original, name, id, args = tool_parts(value)
+-- The text of a tool call or its result, and whether a call's text is a path.
+local function tool_value(value, result, state, options)
+  local expanded = options.force_details or state.expanded_details
+  local name = tostring(value.name or "tool")
+  local id = value.id and " · " .. tostring(value.id) or ""
   if result then
-    local failed = original.error ~= nil
-    local output = failed and original.error
-      or original.output or original.result or original.content or original.value or original
-    local label = (failed and "✗ " or "✓ ") .. tostring(name or "tool")
-    if not expanded then
-      if failed then return label .. " · failed · " .. concise_error(output) end
-      return label .. " · completed · " .. size_text(value_size(output)) .. " hidden"
-    end
-    return label .. (id and (" · " .. tostring(id)) or "") .. "\n" .. encode(output)
+    local failed = value.error ~= nil
+    local output = failed and value.error or value.output
+    local label = (failed and "✗ " or "✓ ") .. name
+    if expanded then return label .. id .. "\n" .. encode(output) end
+    if failed then return label .. " · failed · " .. concise_error(output) end
+    return label .. " · completed · " .. size_text(value_size(output)) .. " hidden"
   end
-  local label = "▸ " .. tostring(name or "tool")
-  if not expanded then
-    local display = require("nefor.tool_display")
-    local contract = type(ctx.state.tool_displays) == "table"
-      and ctx.state.tool_displays[name] or nil
-    local projection = display.project(contract, args, nil, false)
-    if projection then
-      label = "▸ " .. tostring(projection.label or name or "tool")
-      if projection.primary and projection.primary ~= "" then
-        label = label .. " · " .. projection.primary
-      end
-    end
-    local fields = {}
-    for _, field in ipairs((projection and projection.arguments) or {}) do
-      fields[#fields + 1] = field.label .. ": " .. field.value
-    end
-    return (#fields > 0 and (label .. " · " .. table.concat(fields, " · ")) or label),
-      projection and projection.primary_is_path == true
-  end
-  return "▼ " .. tostring(name or "tool") .. (id and (" · " .. tostring(id)) or "")
-    .. "\n" .. encode(args ~= nil and args or original)
+  if expanded then return "▼ " .. name .. id .. "\n" .. encode(value.arguments) end
+  local projection = tool_display.project((state.tool_displays or {})[value.name], value.arguments, nil, false)
+  if not projection then return "▸ " .. name end
+  local parts = { "▸ " .. tostring(projection.label or name) }
+  if projection.primary and projection.primary ~= "" then parts[2] = projection.primary end
+  for _, field in ipairs(projection.arguments or {}) do parts[#parts + 1] = field.label .. ": " .. field.value end
+  return table.concat(parts, " · "), projection.primary_is_path == true
 end
 
-local function reasoning_value(value, ctx)
-  local text = tostring(value or "")
-  local expanded = ctx.state.expanded_details == true
-  local working = ctx.node.status == "working"
-  local live = working and ctx.is_last
-  if not expanded and not live then return "▸ reasoning" end
-  return (live and "▼ thinking…" or "▼ reasoning") .. "\n  "
-    .. text:gsub("\n", "\n  ")
+local function reasoning_value(text, state, live)
+  if not state.expanded_details and not live then return "▸ reasoning" end
+  return (live and "▼ thinking…" or "▼ reasoning") .. "\n  " .. text:gsub("\n", "\n  ")
 end
 
 local function semantic_name(semantic_type, semantic_type_id)
@@ -159,14 +133,14 @@ local function value_widget(key, value)
   return tui.text { content = tostring(key) .. "\n" .. encode(value), style = STYLE.status, wrap = "word" }
 end
 
-local function section(title, values, render, visit)
+local function section(title, values, render)
   local keys = {}
   for key in pairs(values) do keys[#keys + 1] = key end
   if #keys == 0 then return nil end
   table.sort(keys)
-  local children = { not visit and tui.text { content = title, style = STYLE.popup_user, wrap = "none" } or nil }
+  local children = { tui.text { content = title, style = STYLE.popup_user, wrap = "none" } }
   for _, key in ipairs(keys) do children[#children + 1] = render(key, values[key]) end
-  return not visit and tui.column { gap = 1, children = children } or nil
+  return tui.column { gap = 1, children = children }
 end
 
 local RENDER_PROFILES = {
@@ -177,10 +151,12 @@ local RENDER_PROFILES = {
   ["shell-script"] = { terminal = true },
 }
 
-local function result_widget(state, ref, name)
-  local results = state.popup and state.popup.tool_results
+-- `refs` collects every tool result shown, so that inspector_results can fetch
+-- the texts and the next paint has them.
+local function result_widget(state, ref, name, refs)
+  refs[#refs + 1] = ref
   local key = preview_state.result_key(ref)
-  local reply = key and results and results[key]
+  local reply = key and (state.popup.tool_results or {})[key]
   local children = {
     tui.text { content = tostring(name or "tool") .. " · " .. ref.tool_call_id, style = STYLE.system },
     tui.text { content = result_text(reply, ref), style = STYLE.status, wrap = "word" },
@@ -191,126 +167,95 @@ local function result_widget(state, ref, name)
   return tui.column { gap = 0, children = children }
 end
 
-local function arrival_renderer(state, run_id, visit)
+local function arrival_renderer(state, run_id, refs)
   return function(key, arrival)
-    local slots, refs = preview_state.result_slots(state, run_id, arrival.arrival_id)
-    if visit then
-      for index in ipairs(slots or {}) do if refs[index] then visit(refs[index]) end end
-      return nil
-    end
-    if not refs then return value_widget(key, arrival.value) end
-    local children = { tui.text { content = tostring(key), style = STYLE.status_dim } }
+    local slots, slot_refs = preview_state.result_slots(state, run_id, arrival.arrival_id)
+    if not slots then return value_widget(key, arrival.value) end
+    local children = { tui.text { content = key, style = STYLE.status_dim } }
     for index, result in ipairs(slots) do
-      local ref = refs[index]
-      children[#children + 1] = ref and result_widget(state, ref, result.name)
+      local ref = slot_refs[index]
+      children[#children + 1] = ref and result_widget(state, ref, result.name, refs)
         or tui.text { content = encode(result), style = STYLE.status, wrap = "word" }
     end
     return tui.column { gap = 0, children = children }
   end
 end
 
-function M.node(state, run_id, actor_id, visit)
+function M.node(state, run_id, actor_id, refs)
   local node = preview_state.node(state, run_id, actor_id)
-  if not node then
-    if not visit then return tui.text { content = "Node is no longer available.", style = STYLE.status_dim } end
-    return nil
-  end
-  local profile = RENDER_PROFILES[preview_state.factory_kind(node)] or {}
-  local children = {}
-  if not visit then
-    children[1] = tui.text { content = tostring(node.factory or "actor") .. " · " .. tostring(node.status or "pending"),
-      style = STYLE.status, wrap = "word" }
-  end
-  local function add(widget) if widget then children[#children + 1] = widget end end
+  local kind = preview_state.factory_kind(node)
+  local profile = RENDER_PROFILES[kind] or {}
+  local children = { tui.text { content = tostring(node.factory or "actor") .. " · " .. node.status,
+    style = STYLE.status, wrap = "word" } }
+  local function add(widget) children[#children + 1] = widget end
+  local render_arrival = arrival_renderer(state, run_id, refs)
   if profile.source then
-    if not visit then add(fact_widget("Content", node.last_output, state.expanded_details == true)) end
-  elseif not visit then
-    add(section("Params", node.params, value_widget))
-  end
-  local render_arrival = arrival_renderer(state, run_id, visit)
-  add(section("Input", node.inputs, render_arrival, visit))
-  if not profile.source then add(section("Output", node.outputs, render_arrival, visit)) end
-  local items
-  if preview_state.factory_kind(node) == "run-tool" then
-    items = preview_state.latest_tool_batch(state, run_id, actor_id)
+    add(fact_widget("Content", node.last_output, state.expanded_details))
+    add(section("Input", node.inputs, render_arrival))
   else
-    items = preview_state.merged(state, run_id, function(id) return id == actor_id end)
+    add(section("Params", node.params, value_widget))
+    add(section("Input", node.inputs, render_arrival))
+    add(section("Output", node.outputs, render_arrival))
   end
+  local items = kind == "run-tool" and preview_state.latest_tool_batch(node)
+    or preview_state.merged(state, run_id, { [actor_id] = true })
   local activity = {}
   for index, item in ipairs(items) do
-    local widget = M.activity(item, state, node, index == #items, profile, visit)
-    if widget then activity[#activity + 1] = widget end
+    activity[#activity + 1] = M.activity(item, state, node, index == #items, profile, refs)
   end
-  if visit then return nil end
   if #activity > 0 then
-    children[#children + 1] = tui.text { content = "Activity", style = STYLE.popup_user, wrap = "none" }
-    for _, widget in ipairs(activity) do children[#children + 1] = widget end
-  elseif preview_state.factory_kind(node) == "run-tool" then
-    children[#children + 1] = tui.text { content = "No tools run", style = STYLE.status_dim, wrap = "none" }
+    add(tui.text { content = "Activity", style = STYLE.popup_user, wrap = "none" })
+    for _, widget in ipairs(activity) do add(widget) end
+  elseif kind == "run-tool" then
+    add(tui.text { content = "No tools run", style = STYLE.status_dim, wrap = "none" })
   end
   return tui.column { gap = 1, children = children }
 end
 
-function M.activity(item, state, node, is_last, options, visit)
-  local value = item.item and item.item.value
-  local kind = type(value) == "table" and value.kind or nil
-  local result = kind == "tool_result" or kind == "result" or kind == "error"
+-- One thing an actor did, or nil for output the view leaves out. `options` is
+-- a render profile; `is_last` marks the newest activity shown.
+function M.activity(item, state, node, is_last, options, refs)
+  local value, kind = item.value, item.value.kind
+  local result = kind == "tool_result" or kind == "error"
   local stream = kind == "stdout" or kind == "stderr"
-  local ref = (result or stream) and preview_state.activity_result_ref(state, item.item)
-  -- Streams are another path to the pre-allocation body, not model-facing text.
-  if ref and stream then return nil end
-  if visit then
-    if ref then visit(ref) end
-    return nil
-  end
-  if ref then
-    local _, name = tool_parts(value.value)
-    return result_widget(state, ref, name)
-  end
-  local owner = item.item and preview_state.capability(state, item.item.capability_id)
-  if owner and owner.tool_slot and (result or stream) then
-    if stream then return nil end
-    return tui.text { content = "Tool result disposition not established", style = STYLE.status_dim }
-  end
-  if options and options.hide_tool_streams
-      and (kind == "stdout" or kind == "stderr") then return nil end
-  if kind == "reasoning" then
-    return tui.text { content = reasoning_value(value.text, {
-      state = state, node = node or {}, is_last = is_last,
-    }), style = STYLE.reasoning, wrap = "word" }
-  elseif kind == "tool_call" or kind == "call"
-      or kind == "tool_result" or kind == "result" or kind == "error" then
-    local content, primary_is_path = tool_value(value.value, result, {
-      state = state, node = node or {}, force_details = options and options.force_details,
-    })
-    return tui.text { content = content, style = result and (kind == "error" and STYLE.tool_error or STYLE.status_ok)
-      or STYLE.system, wrap = (not result and primary_is_path)
-        and (state.expanded_details == true and "char" or "tail") or "word" }
-  elseif (kind == "stdout" or kind == "stderr") and options and options.terminal then
-    local content = type(value.text) == "string" and value.text or encode(value)
-    return tui.text { content = content,
-      style = kind == "stderr" and STYLE.status_warn or STYLE.status, wrap = "word" }
-  elseif kind == "diagnostic" and type(value.value) == "table" then
-    local diagnostic = value.value
-    if diagnostic.kind == "validation" then
-      local content = "validation attempt " .. tostring(diagnostic.attempt or "?")
-      if state.expanded_details == true then
-        content = content .. "\nviolations:\n" .. encode(diagnostic.violations)
-      else
-        content = content .. " · details hidden"
-      end
-      return tui.text { content = content, style = STYLE.tool_error, wrap = "word" }
+  if result or stream then
+    local call = preview_state.capability(state, item.capability_id)
+    if call and call.tool_slot then
+      -- Such a call answers the model. Show the text the model read, never the
+      -- raw output or stream it was cut from.
+      if stream then return nil end
+      local ref = preview_state.tool_result_ref(state, call.run_id, call.tool_slot.firing_id,
+        call.tool_slot.index, call.actor_id)
+      if ref then return result_widget(state, ref, value.value.name, refs) end
+      return tui.text { content = "Tool result disposition not established", style = STYLE.status_dim }
     end
-    return tui.text { content = encode(diagnostic), style = STYLE.status_dim, wrap = "word" }
   end
-  local label = kind or item.binding
-  local content
-  if type(value) == "table" and type(value.text) == "string" then content = value.text
-  elseif type(value) == "table" and value.value ~= nil then content = encode(value.value)
-  else content = encode(value) end
+  if stream and options.hide_tool_streams then return nil end
+
+  if kind == "reasoning" then
+    return tui.text { content = reasoning_value(value.text, state, node.status == "working" and is_last),
+      style = STYLE.reasoning, wrap = "word" }
+  elseif kind == "tool_call" or result then
+    local content, primary_is_path = tool_value(value.value, result, state, options)
+    local wrap = "word"
+    if primary_is_path then wrap = state.expanded_details and "char" or "tail" end
+    local style = STYLE.system
+    if result then style = kind == "error" and STYLE.tool_error or STYLE.status_ok end
+    return tui.text { content = content, style = style, wrap = wrap }
+  elseif stream and options.terminal then
+    return tui.text { content = value.text,
+      style = kind == "stderr" and STYLE.status_warn or STYLE.status, wrap = "word" }
+  elseif kind == "diagnostic" and value.value.kind == "validation" then
+    local diagnostic = value.value
+    return tui.text { content = "validation attempt " .. tostring(diagnostic.attempt or "?")
+      .. (state.expanded_details and "\nviolations:\n" .. encode(diagnostic.violations) or " · details hidden"),
+      style = STYLE.tool_error, wrap = "word" }
+  elseif kind == "diagnostic" then
+    return tui.text { content = encode(value.value), style = STYLE.status_dim, wrap = "word" }
+  end
   return tui.column { gap = 0, children = {
-    tui.text { content = tostring(label or "activity"), style = STYLE.footer, wrap = "none" },
-    tui.text { content = content, wrap = "word" },
+    tui.text { content = kind, style = STYLE.footer, wrap = "none" },
+    tui.text { content = value.text, wrap = "word" },
   } }
 end
 
