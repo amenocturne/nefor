@@ -25,7 +25,6 @@ function M.translator(name)
   local prefix = name .. "."
 
   local kinds = {
-    stream_retry            = prefix .. "stream.retry",
     auth_status             = prefix .. "auth.status",
     auth_set                = prefix .. "auth.set",
     models_listed           = prefix .. "models.listed",

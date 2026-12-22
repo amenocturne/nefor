@@ -164,7 +164,7 @@ async fn chat_snapshot_carries_history_for_translator_use() {
         .expect("create");
     chats.push_user(&id, "hello".into()).await.expect("user");
     chats
-        .push_assistant(&id, "hi back".into())
+        .append(&id, Message::assistant("hi back"))
         .await
         .expect("assistant");
     let snap = chats.snapshot(&id).await.expect("snap");

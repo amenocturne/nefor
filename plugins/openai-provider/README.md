@@ -123,9 +123,9 @@ reads and SSE consumption. Header timeout applies anew to every send.
 safe `message` for the toast plus a separate `failure_message` for diagnostics.
 `status` records the observed HTTP response, including a successful status if
 the failure happened while reading the stream. Categories are `rate_limit`, `server`, `transport`, and
-`stream_transport`; notices never contain raw server bodies. Both routes produce
-visible toasts, with canonical notices correlated only to pending current-session
-requests. Budget errors add `retry` metadata with the same counters/category and
+`stream_transport`; notices never contain raw server bodies. Retry notices
+produce visible toasts only for pending requests in the current session.
+Budget errors add `retry` metadata with the same counters/category and
 `reason="attempts_exhausted"|"rounds_exhausted"`; cancellation has no exhaustion
 metadata. Nonbudget errors keep their existing classification.
 

@@ -939,10 +939,7 @@ function M.spawn_spec(name, command, opts)
           end
           if pending_requests[request_id] then
             report(translated)
-            -- Stream notices may report status, but only completion events can settle
-            -- a pending direct request.
-            if env.body.kind ~= kinds.stream_retry
-                and (translated.event == "retry" or translated.event == "retry_decision")
+            if (translated.event == "retry" or translated.event == "retry_decision")
                 and type(translated.failure_message) == "string" then
               nefor.log.warn("provider: failed attempt", {
                 provider = name,

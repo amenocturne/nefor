@@ -122,10 +122,8 @@ fn response_signals_terminal_quota_denial(status: u16, body: &str) -> bool {
         || normalized.contains("payment required")
 }
 
-/// Boundary signal passed to the reasoning callback. The dispatcher
-/// uses this to drive `<prefix>.stream.reasoning_delta` (per-chunk) and
-/// `<prefix>.stream.reasoning_end` (one-shot, synthesised at the moment
-/// reasoning stops streaming).
+/// The reasoning callback receives each chunk as a `Delta` and a synthetic
+/// `End` when reasoning stops streaming.
 ///
 /// `End` fires exactly once per turn, at whichever of these comes first:
 ///   * the first `delta.content` chunk (model transitioned thinking →

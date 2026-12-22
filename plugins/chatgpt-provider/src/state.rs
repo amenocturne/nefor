@@ -289,11 +289,7 @@ pub enum ChatsError {
     NotFound(ChatId),
     #[error("chat `{0}` is busy")]
     Busy(ChatId),
-    #[error(
-        "no model configured: pass `model` in chat.create or set the \
-         provider default via model.set (the user picks via `/model` in \
-         the chat surface)"
-    )]
+    #[error("no model configured: supply a model in the request or set the provider default")]
     NoModelConfigured,
 }
 
@@ -687,40 +683,8 @@ impl Chats {
         Ok(())
     }
 
-    pub async fn append_native_history(
-        &self,
-        id: &ChatId,
-        items: Vec<ResponseItem>,
-    ) -> Result<(), ChatsError> {
-        let mut g = self.inner.lock().await;
-        let chat = g
-            .get_mut(id)
-            .ok_or_else(|| ChatsError::NotFound(id.clone()))?;
-        chat.history
-            .extend(items.into_iter().map(HistoryEntry::from));
-        Ok(())
-    }
-
     pub async fn push_user(&self, id: &ChatId, text: String) -> Result<(), ChatsError> {
         self.append(id, Message::user(text)).await
-    }
-
-    pub async fn push_assistant(&self, id: &ChatId, text: String) -> Result<(), ChatsError> {
-        self.append(id, Message::assistant(text)).await
-    }
-
-    pub async fn push_assistant_tool_calls(
-        &self,
-        id: &ChatId,
-        text: String,
-        tool_calls: Vec<ToolCall>,
-    ) -> Result<(), ChatsError> {
-        let msg = if text.is_empty() {
-            Message::assistant_tool_calls(tool_calls)
-        } else {
-            Message::assistant_with_tool_calls(text, tool_calls)
-        };
-        self.append(id, msg).await
     }
 
     pub async fn push_tool_result(
@@ -930,9 +894,9 @@ mod tests {
             .await
             .expect("create");
         c.push_user(&id, "hello".into()).await.expect("push user");
-        c.push_assistant(&id, "hi there".into())
+        c.append(&id, Message::assistant("hi there"))
             .await
-            .expect("push assistant");
+            .expect("append assistant");
         let snap = c.snapshot(&id).await.expect("snapshot");
         assert_eq!(snap.history.len(), 2);
         match &snap.history[0] {
@@ -1149,7 +1113,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn push_assistant_tool_calls_and_tool_result_round_trip() {
+    async fn assistant_tool_calls_and_tool_result_round_trip() {
         let c = Chats::with_default_model(Some("m".into()));
         let id = ChatId::new("a");
         c.create(id.clone(), None, None, None, None, None)
@@ -1163,7 +1127,7 @@ mod tests {
                 arguments: "{\"path\":\"/x\"}".into(),
             },
         }];
-        c.push_assistant_tool_calls(&id, String::new(), calls)
+        c.append(&id, Message::assistant_tool_calls(calls))
             .await
             .expect("a");
         c.push_tool_result(&id, "call_1".into(), "file contents".into())
@@ -1223,7 +1187,7 @@ mod tests {
             },
         }];
 
-        c.push_assistant_tool_calls(&id, String::new(), calls)
+        c.append(&id, Message::assistant_tool_calls(calls))
             .await
             .expect("assistant");
         c.push_tool_result(&id, "call_1".into(), "first".into())
@@ -1389,7 +1353,7 @@ mod tests {
         c.create(id.clone(), None, None, None, None, None)
             .await
             .expect("create");
-        c.append_native_history(
+        c.prepend_native_history(
             &id,
             vec![
                 ResponseItem::Reasoning {
@@ -1406,7 +1370,7 @@ mod tests {
             ],
         )
         .await
-        .expect("append native output");
+        .expect("restore native checkpoint");
         c.push_tool_result(&id, "call_1".into(), "done".into())
             .await
             .expect("append tool result");
