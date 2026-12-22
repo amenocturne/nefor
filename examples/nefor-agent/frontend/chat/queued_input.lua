@@ -1,265 +1,170 @@
+-- What the person sent and the conversation has not recorded yet.
+--
+-- A prompt shows at once, as an entry of the screen's own. When the
+-- conversation records it, that entry becomes the recorded message. What is
+-- sent while the lead works waits together in one queued entry, drawn above the
+-- input, until the lead takes some or all of it:
+--
+--   sent while idle ──────────────────────> sent entry ── recorded ──> message
+--   sent while busy ──> queued entry ── taken ──┘
+--
+-- The state holds the two by their `local_id`: `pending_user_echo_id` is the
+-- sent entry, with the ids still to be recorded in `pending_submission_ids`,
+-- and `queued_entry_id` the queued one. Each entry keeps the id and the text of
+-- everything it stands for, so that any part can be taken or refused.
+
 local Entry = require("frontend.chat.entry")
+local common = require("frontend.chat.common")
+local shallow_merge = common.shallow_merge
+local NIL_SENTINEL = common.NIL_SENTINEL
 
 local M = {}
 
-local function copy_table(source)
-  local out = {}
-  for key, value in pairs(source or {}) do out[key] = value end
-  return out
-end
-
-local function copy_entries(entries)
-  local out = {}
-  for idx, entry in ipairs(entries or {}) do out[idx] = entry end
-  return out
-end
-
-local function push_entry(state, entry)
-  local entries = copy_entries(state.entries)
-  entries[#entries + 1] = entry
-  local next_state = copy_table(state)
-  next_state.entries = entries
-  return next_state
-end
-
-local function owned_index(state, owner_id)
-  if type(owner_id) ~= "string" then return nil end
-  for idx, entry in ipairs(state.entries or {}) do
-    if type(entry) == "table" and entry.local_id == owner_id then return idx end
+-- The place of the entry with this `local_id`, and the entry.
+local function find(state, local_id)
+  if not local_id then return nil end
+  for index, entry in ipairs(state.entries) do
+    if entry.local_id == local_id then return index, entry end
   end
-  return nil
 end
 
-local function join_with_one_space(left, right)
-  left = type(left) == "string" and left or ""
-  right = type(right) == "string" and right or ""
-  if left == "" then return right end
-  if right == "" then return left .. " " end
-  return left .. " " .. right
+local function with_entries(state, change)
+  local entries = { table.unpack(state.entries) }
+  change(entries)
+  return shallow_merge(state, { entries = entries })
+end
+
+local function append(state, entry)
+  return with_entries(state, function(entries) entries[#entries + 1] = entry end)
+end
+
+-- Entries after the removed one move up, so places kept in the state do too.
+local function remove(state, index)
+  local function moved(place) return place and place > index and place - 1 or place end
+  return shallow_merge(with_entries(state, function(entries) table.remove(entries, index) end), {
+    in_flight = moved(state.in_flight), active_turn_entry_start = moved(state.active_turn_entry_start),
+  })
+end
+
+local function holding(entry, ids, texts)
+  local held = Entry.set_text(entry, table.concat(texts, "\n"))
+  held.submission_ids, held.submission_texts = ids, texts
+  return held
+end
+
+local function show_sent(state, entry)
+  return shallow_merge(append(state, entry), {
+    pending_submission_ids = entry.submission_ids, pending_user_echo_id = entry.local_id,
+  })
 end
 
 function M.is_queued_entry(state, entry)
-  return type(state.queued_entry_id) == "string"
-    and type(entry) == "table"
-    and entry.local_id == state.queued_entry_id
-end
-
-local function optimistic_user(text, submission_id)
-  local entry = Entry.user(text, submission_id)
-  entry.submission_texts = { text }
-  return entry
+  return state.queued_entry_id ~= nil and entry.local_id == state.queued_entry_id
 end
 
 function M.submit(state, text, busy, submission_id)
-  if busy then
-    local idx = owned_index(state, state.queued_entry_id)
-    local old = idx and state.entries[idx] or nil
-    if old ~= nil then
-      local entries = copy_entries(state.entries)
-      entries[idx] = Entry.set_text(old, old.text .. "\n" .. text)
-      local submission_ids = copy_entries(old.submission_ids)
-      submission_ids[#submission_ids + 1] = submission_id
-      entries[idx].submission_ids = submission_ids
-      local submission_texts = copy_entries(old.submission_texts)
-      submission_texts[#submission_texts + 1] = text
-      entries[idx].submission_texts = submission_texts
-      local next_state = copy_table(state)
-      next_state.entries = entries
-      return next_state
-    end
-
-    local next_state = push_entry(state, optimistic_user(text, submission_id))
-    next_state.queued_entry_id = next_state.entries[#next_state.entries].local_id
-    return next_state
+  local index, queued = find(state, busy and state.queued_entry_id)
+  if index then
+    local ids, texts = { table.unpack(queued.submission_ids) }, { table.unpack(queued.submission_texts) }
+    ids[#ids + 1], texts[#texts + 1] = submission_id, text
+    return with_entries(state, function(entries) entries[index] = holding(queued, ids, texts) end)
   end
-
-  local next_state = push_entry(state, optimistic_user(text, submission_id))
-  local entry = next_state.entries[#next_state.entries]
-  next_state.pending_submission_ids = entry.submission_ids
-  next_state.pending_user_echo_id = entry.local_id
-  return next_state
+  local entry = holding(Entry.user(text, submission_id), { submission_id }, { text })
+  if not busy then return show_sent(state, entry) end
+  return shallow_merge(append(state, entry), { queued_entry_id = entry.local_id })
 end
 
--- The backend has promoted the queue into the next canonical turn. Reposition
--- its optimistic row at the causal boundary and transfer ownership to the
--- durable projection acknowledgement. The row remains visible throughout.
-function M.accept_steered(state, submission_ids, text)
-  local idx = owned_index(state, state.queued_entry_id)
-  if idx == nil then return state, false end
-
-  local owned = state.entries[idx]
-  local remainder
-  if submission_ids ~= nil then
-    local owned_ids = owned.submission_ids or {}
-    if #submission_ids == 0 or #submission_ids > #owned_ids then return state, false end
-    for i, id in ipairs(submission_ids) do
-      if id ~= owned_ids[i] then return state, false end
-    end
-    if #submission_ids < #owned_ids then
-      if type(text) ~= "string" or owned.text:sub(1, #text + 1) ~= text .. "\n" then return state, false end
-      remainder = Entry.set_text(owned, owned.text:sub(#text + 2))
-      remainder.submission_ids, remainder.submission_texts = {}, {}
-      local prefix_texts = {}
-      for i = 1, #owned_ids do
-        if i <= #submission_ids then
-          prefix_texts[#prefix_texts + 1] = owned.submission_texts[i]
-        else
-          remainder.submission_ids[#remainder.submission_ids + 1] = owned_ids[i]
-          remainder.submission_texts[#remainder.submission_texts + 1] = owned.submission_texts[i]
-        end
-      end
-      owned = Entry.user(text, submission_ids[1])
-      owned.submission_ids = copy_entries(submission_ids)
-      owned.submission_texts = prefix_texts
-    end
-  end
-  local entries = {}
-  for entry_idx, entry in ipairs(state.entries or {}) do
-    if entry_idx ~= idx then entries[#entries + 1] = entry
-    elseif remainder then entries[#entries + 1] = remainder end
-  end
-  entries[#entries + 1] = owned
-
-  local next_state = copy_table(state)
-  next_state.entries = entries
-  next_state.queued_entry_id = remainder and remainder.local_id or nil
-  next_state.pending_submission_ids = owned.submission_ids
-  next_state.pending_user_echo_id = owned.local_id
-  if type(state.in_flight) == "number" then
-    if state.in_flight > idx and not remainder then
-      next_state.in_flight = state.in_flight - 1
-    elseif state.in_flight == idx then
-      next_state.in_flight = nil
-    end
-  end
-  return next_state, true
-end
-
+-- A prompt that wasn't typed here, such as one from the command line.
 function M.observe_external_submit(state, text, submission_id)
-  if type(submission_id) ~= "string" then return state, false end
   for _, id in ipairs(state.pending_submission_ids or {}) do
-    if id == submission_id then return state, true end
+    if id == submission_id then return state end
   end
-  local next_state = push_entry(state, optimistic_user(text, submission_id))
-  local entry = next_state.entries[#next_state.entries]
-  next_state.pending_submission_ids = entry.submission_ids
-  next_state.pending_user_echo_id = entry.local_id
-  return next_state, true
+  return show_sent(state, holding(Entry.user(text, submission_id), { submission_id }, { text }))
 end
 
-function M.reconcile_echo(state, submission_ids, message_id, turn_id, text)
-  if type(submission_ids) ~= "table" then return state, false end
-  -- Use the manager's canonical echo to claim only the identified queue
-  -- prefix, never later queued submissions.
-  local queue_idx = owned_index(state, state.queued_entry_id)
-  if queue_idx and submission_ids[1] == (state.entries[queue_idx].submission_ids or {})[1] then
-    state = select(1, M.accept_steered(state, submission_ids, text))
+-- The lead took the first of what was queued, or all of it. That moves to the
+-- end, where its answer will follow; the rest goes on waiting.
+function M.accept_steered(state, submission_ids)
+  local index, queued = find(state, state.queued_entry_id)
+  if not index then return state, false end
+  local ids, texts = queued.submission_ids, queued.submission_texts
+  local count = submission_ids and #submission_ids or #ids
+  if count == 0 or count > #ids then return state, false end
+  for i = 1, count do
+    if submission_ids and submission_ids[i] ~= ids[i] then return state, false end
   end
-  local acknowledged = {}
-  for _, id in ipairs(submission_ids) do acknowledged[id] = true end
-  local matched = false
-  for _, id in ipairs(state.pending_submission_ids or {}) do
-    if not acknowledged[id] then return state, false end
-    matched = true
+  if count == #ids then
+    return shallow_merge(show_sent(remove(state, index), queued), { queued_entry_id = NIL_SENTINEL }), true
   end
-  if not matched then return state, false end
-
-  local idx = owned_index(state, state.pending_user_echo_id)
-  local owned = idx and state.entries[idx] or nil
-  local next_state = copy_table(state)
-  next_state.pending_submission_ids = nil
-  next_state.pending_user_echo_id = nil
-  if owned and owned.role == "user" then
-    local entries = {}
-    for entry_idx, entry in ipairs(state.entries or {}) do
-      if entry_idx ~= idx then entries[#entries + 1] = entry end
-    end
-    local canonical = Entry.bind_canonical(owned, message_id, turn_id)
-    canonical.submission_texts = nil
-    entries[#entries + 1] = canonical
-    next_state.entries = entries
-    if type(state.in_flight) == "number" and state.in_flight > idx then
-      next_state.in_flight = state.in_flight - 1
-    end
-    return next_state, true
-  end
-  return next_state, false
+  local taken = holding(Entry.user("", ids[1]),
+    { table.unpack(ids, 1, count) }, { table.unpack(texts, 1, count) })
+  local rest = holding(queued, { table.unpack(ids, count + 1) }, { table.unpack(texts, count + 1) })
+  return show_sent(with_entries(state, function(entries) entries[index] = rest end), taken), true
 end
 
-local function reject_owned(state, idx, submission_id)
-  if idx == nil then return nil end
-  local entry = state.entries[idx]
+-- The conversation recorded a message sent under these ids. Says whether an
+-- entry on screen became it.
+function M.reconcile_echo(state, submission_ids, message_id, turn_id)
+  submission_ids = submission_ids or {}
+  local _, queued = find(state, state.queued_entry_id)
+  if queued and queued.submission_ids[1] == submission_ids[1] then
+    state = M.accept_steered(state, submission_ids)
+  end
+  local recorded = {}
+  for _, id in ipairs(submission_ids) do recorded[id] = true end
+  for _, id in ipairs(state.pending_submission_ids or {}) do
+    if not recorded[id] then return state, false end
+  end
+  local index, sent = find(state, state.pending_user_echo_id)
+  if not index then return state, false end
+  local message = Entry.bind_canonical(sent, message_id, turn_id)
+  message.submission_texts = nil
+  return shallow_merge(append(remove(state, index), message), {
+    pending_submission_ids = NIL_SENTINEL, pending_user_echo_id = NIL_SENTINEL,
+  }), true
+end
+
+-- The entry without this submission, or without the entry when it held no
+-- other. Nothing when it doesn't hold it. Also returns the ids left.
+local function without_submission(state, local_id, submission_id)
+  local index, entry = find(state, local_id)
+  if not index then return nil end
   local ids, texts = {}, {}
   for i, id in ipairs(entry.submission_ids) do
-    if id ~= submission_id then
-      ids[#ids + 1] = id
-      texts[#texts + 1] = entry.submission_texts[i]
-    end
+    if id ~= submission_id then ids[#ids + 1], texts[#texts + 1] = id, entry.submission_texts[i] end
   end
   if #ids == #entry.submission_ids then return nil end
-
-  local next_state = copy_table(state)
-  local entries = copy_entries(state.entries)
-  next_state.entries = entries
-  if #ids > 0 then
-    local remainder = Entry.set_text(entry, table.concat(texts, "\n"))
-    remainder.submission_ids, remainder.submission_texts = ids, texts
-    entries[idx] = remainder
-  else
-    table.remove(entries, idx)
-    if state.in_flight and state.in_flight > idx then
-      next_state.in_flight = state.in_flight - 1
-    end
-    if state.active_turn_entry_start and state.active_turn_entry_start > idx then
-      next_state.active_turn_entry_start = state.active_turn_entry_start - 1
-    end
-  end
-  return next_state, ids
+  if #ids == 0 then return remove(state, index), ids end
+  return with_entries(state, function(entries) entries[index] = holding(entry, ids, texts) end), ids
 end
 
--- Only an optimistic owner can consume a rejection, never a canonical row.
+-- The lead refused a submission. Says whether it was one of these.
 function M.reject(state, submission_id)
-  local next_state, ids = reject_owned(state, owned_index(state, state.queued_entry_id), submission_id)
+  local next_state, left = without_submission(state, state.queued_entry_id, submission_id)
   if next_state then
-    if #ids == 0 then next_state.queued_entry_id = nil end
+    if #left == 0 then next_state = shallow_merge(next_state, { queued_entry_id = NIL_SENTINEL }) end
     return next_state, true
   end
-  next_state, ids = reject_owned(state, owned_index(state, state.pending_user_echo_id), submission_id)
+  next_state, left = without_submission(state, state.pending_user_echo_id, submission_id)
   if not next_state then return state, false end
-  next_state.pending_submission_ids = #ids > 0 and ids or nil
-  if #ids == 0 then
-    next_state.pending_user_echo_id = nil
-    if state.active_turn_id == nil and state.in_flight == nil then
-      next_state.pending = false
-      next_state.turn_started_at = nil
-    end
+  if #left > 0 then return shallow_merge(next_state, { pending_submission_ids = left }), true end
+  next_state = shallow_merge(next_state, { pending_submission_ids = NIL_SENTINEL, pending_user_echo_id = NIL_SENTINEL })
+  if state.active_turn_id == nil and state.in_flight == nil then
+    next_state = shallow_merge(next_state, { pending = false, turn_started_at = NIL_SENTINEL })
   end
   return next_state, true
 end
 
-local function take_queued_entry(state)
-  local next_state = copy_table(state)
-  next_state.queued_entry_id = nil
-  local idx = owned_index(state, state.queued_entry_id)
-  if idx == nil then return next_state end
-
-  local entries = copy_entries(state.entries)
-  local queued = table.remove(entries, idx)
-  next_state.entries = entries
-  if type(state.in_flight) == "number" and state.in_flight > idx then
-    next_state.in_flight = state.in_flight - 1
-  end
-  return next_state, queued
-end
-
+-- Put what was queued back into the prompt, before what is typed there.
 function M.restore(state)
-  local next_state, queued = take_queued_entry(state)
-  if queued == nil then return next_state, false end
-
-  next_state.pending_submission_ids = nil
-  next_state.pending_user_echo_id = nil
-  next_state.input_value = join_with_one_space(queued.text, state.input_value)
-  return next_state, true
+  local index, queued = find(state, state.queued_entry_id)
+  if not index then return shallow_merge(state, { queued_entry_id = NIL_SENTINEL }), false end
+  return shallow_merge(remove(state, index), {
+    queued_entry_id = NIL_SENTINEL,
+    pending_submission_ids = NIL_SENTINEL,
+    pending_user_echo_id = NIL_SENTINEL,
+    input_value = queued.text .. " " .. (state.input_value or ""),
+  }), true
 end
 
 return M
