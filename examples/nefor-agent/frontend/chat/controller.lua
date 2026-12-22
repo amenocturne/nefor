@@ -31,18 +31,17 @@ local inspector_state = require("frontend.chat.inspector_state")
 local inspector_results = require("frontend.chat.inspector_results")
 local run_panel    = require("frontend.chat.run_panel")
 local transcript   = require("frontend.chat.transcript")
-local conversation_projection = require("frontend.chat.conversation_projection")
+local conversation = require("frontend.chat.conversation")
+local prompt       = require("frontend.chat.prompt")
+local toasts       = require("frontend.chat.toasts")
 local popups       = require("frontend.chat.popups")
 local usage_view   = require("frontend.chat.usage_view")
-local context_usage = require("nefor.context_usage")
 local Entry        = require("frontend.chat.entry")
 local tool_display = require("nefor.tool_display")
 local workflow_controls = require("frontend.chat.workflow_controls")
 local exit_controls = require("frontend.chat.exit_controls")
 local queued_input = require("frontend.chat.queued_input")
-local retry_notice = require("frontend.retry_notice")
 local model_selection = require("frontend.chat.model_selection")
-local raw_selector = require("frontend.chat.raw_selector")
 local opening_messages = require("frontend.chat.opening_messages")
 
 local shallow_merge = common.shallow_merge
@@ -55,74 +54,19 @@ local M = {}
 
 -- === Shared by the handlers below ===
 
--- The prompt widget keeps its state in `value`, `completion` and
--- `history_cursor`; the screen's state holds them next to everything else.
-local function prompt_options(state)
-  return {
-    state = { value = state.input_value, completion = state.completion, history_cursor = state.history_cursor },
-    on_change = "input.changed",
-    on_submit = "input.submit",
-    completions = state.command_completions,
-    completion_context = state,
-    history = function() return state.prompt_history end,
-  }
-end
-
-local function with_prompt(state, patch)
-  return shallow_merge(state, {
-    input_value = patch.value, completion = patch.completion, history_cursor = patch.history_cursor,
-  })
-end
-
--- Offer a message to the prompt: typing, and the keys of its completion list
--- and of its history. Returns nothing when it isn't for the prompt.
-local function prompt_took(msg, state)
-  local result = W.prompt.handle(prompt_options(state), msg)
-  return result and with_prompt(state, result.state)
-end
-
--- The tool calls `/raw` completes to have changed.
-local function refresh_prompt_completion(state)
-  if state.completion == nil then return state end
-  return with_prompt(state, W.prompt.refresh_completion(prompt_options(state), { value = state.input_value }))
-end
-
-local function drop_toasts(state, field, value)
-  if value == nil then return state end
-  local kept = {}
-  for _, toast in ipairs(state.toasts) do
-    if toast[field] ~= value then kept[#kept + 1] = toast end
-  end
-  return shallow_merge(state, { toasts = kept })
-end
-
--- A toast replaces the one shown under the same id. One that belongs to a turn
--- ends with it.
-local function add_toast(state, toast)
-  state = drop_toasts(state, "id", toast.id)
-  local toasts = {}
-  for _, shown in ipairs(state.toasts) do toasts[#toasts + 1] = shown end
-  toasts[#toasts + 1] = shallow_merge(toast, { started_at_ms = tui.now_ms() })
-  return shallow_merge(state, { toasts = toasts })
-end
-
 -- Forget toasts and finished workflows whose time on screen is over.
 local function prune_expired(state)
   local now = tui.now_ms()
-  local runs, toasts = run_panel.prune(state.runs, now), {}
+  local runs, shown = run_panel.prune(state.runs, now), {}
   for _, toast in ipairs(state.toasts) do
-    if not W.toast.is_expired(toast, now) then toasts[#toasts + 1] = toast end
+    if not W.toast.is_expired(toast, now) then shown[#shown + 1] = toast end
   end
-  if runs == state.runs and #toasts == #state.toasts then return state end
-  return shallow_merge(state, { runs = runs, toasts = toasts })
+  if runs == state.runs and #shown == #state.toasts then return state end
+  return shallow_merge(state, { runs = runs, toasts = shown })
 end
 
 local function close_popup(state)
   return shallow_merge(state, { popup = NIL_SENTINEL })
-end
-
-local function close_and_flush_lead_unit(state)
-  return transcript.flush_graph_results(transcript.close_lead_unit(state))
 end
 
 -- === The session ===
@@ -215,7 +159,7 @@ local function handle_popup(msg, state)
 end
 
 local function handle_toast(msg, state)
-  return add_toast(state, {
+  return toasts.add(state, {
     id = msg.id, text = message_text(msg.text) or "", level = msg.level or "info", ttl_ms = msg.ttl_ms or 2000,
     turn_id = msg.turn_id,
   }), {}
@@ -380,379 +324,6 @@ local function on_output(change)
   end)
 end
 
--- === The conversation ===
---
--- conversation_projection.lua turns what happens in the conversation on screen
--- into small actions. `on_conversation` carries them out, one function each:
--- they change the transcript and what the state says about the turn.
-
-local function display_value(value)
-  if type(value) == "string" then return value end
-  if value == nil then return "" end
-  return nefor.json.encode(value) or tostring(value)
-end
-
--- The compaction still shown as running that `is_it` accepts, and its place.
-local function pending_compaction(state, is_it)
-  for index, entry in ipairs(state.entries) do
-    if entry.kind == "compaction" and entry.status == "pending" and is_it(entry) then return index, entry end
-  end
-end
-
--- An entry from /compact shows no request until the conversation records one.
-local function of_request(request_id)
-  return function(entry) return entry.request_id == nil or entry.request_id == request_id end
-end
-
-local function compaction_started(state, compaction)
-  local request = { request_id = compaction.request_id }
-  local index, entry = pending_compaction(state, of_request(compaction.request_id))
-  if not index then return transcript.push_entry(state, Entry.compaction("pending", request)) end
-  if entry.request_id == compaction.request_id then return state end
-  return transcript.replace_entry(state, index, Entry.compaction("pending", request, entry.submission_id))
-end
-
-local function compaction_ended(state, compaction, status)
-  -- A retry notice carries the compaction's id and ends with it.
-  state = drop_toasts(state, "id", compaction.request_id)
-  local index, entry = pending_compaction(state, of_request(compaction.request_id))
-  if not index then return transcript.push_entry(state, Entry.compaction(status, compaction)) end
-  return transcript.replace_entry(state, index, Entry.compaction(status, compaction, entry.submission_id))
-end
-
--- What was sent but not recorded yet, and compactions still running, stay when
--- the conversation they belong to appears.
-local function unrecorded_entries(state)
-  local kept = {}
-  for _, entry in ipairs(state.entries) do
-    local sent = entry.local_id and (entry.local_id == state.sent_entry_id or entry.local_id == state.queued_entry_id)
-    if sent or (entry.kind == "compaction" and entry.status == "pending") then kept[#kept + 1] = entry end
-  end
-  return kept
-end
-
--- Put the turn's model and time under its last answer. A turn that never
--- answered gets an empty answer to carry them, unless its answer was taken back:
--- the reason that follows says enough.
-local function settle_answer(state, terminal)
-  terminal = terminal or {}
-  local first = state.active_turn_entry_start or #state.entries + 1
-  local function answered(entries)
-    for index = first, #entries do
-      if entries[index].role == "assistant" then return true end
-    end
-    return false
-  end
-  local measured = terminal.model ~= nil or terminal.duration_ms ~= nil
-  if state.in_flight or (measured and not answered(state.entries) and not state.turn_discarded_assistant) then
-    state = transcript.finalize_assistant(state, nil, terminal.model, terminal.duration_ms)
-  end
-  if answered(state.entries) then state = transcript.attach_latest_assistant_terminal(state, terminal) end
-  return transcript.close_lead_unit(state)
-end
-
-local on_conversation = {}
-
-function on_conversation.active_changed(state, action)
-  return shallow_merge(state, {
-    conversation_id = action.conversation_id,
-    current_context_tokens = NIL_SENTINEL,
-    entries = unrecorded_entries(state),
-    in_flight = NIL_SENTINEL,
-    active_turn_id = NIL_SENTINEL,
-    active_turn_entry_start = NIL_SENTINEL,
-    raw_selector = raw_selector.initial(),
-    raw_tool_id = NIL_SENTINEL,
-    rewind_request = NIL_SENTINEL,
-    rewind_notice = NIL_SENTINEL,
-  })
-end
-
--- The actions that follow draw the whole conversation again.
-function on_conversation.snapshot_reset(state)
-  return shallow_merge(close_and_flush_lead_unit(state), {
-    entries = {},
-    current_context_tokens = NIL_SENTINEL,
-    raw_selector = raw_selector.initial(),
-    raw_tool_id = NIL_SENTINEL,
-  })
-end
-
-function on_conversation.rewind_restored(state, action)
-  return shallow_merge(state, {
-    input_value = action.pending_edit.text or "",
-    rewind_request = NIL_SENTINEL,
-    rewind_notice = "Rewound to before this prompt — edit and send to continue",
-    awaiting_answer = false,
-    in_flight = NIL_SENTINEL,
-    active_turn_id = NIL_SENTINEL,
-    active_turn_entry_start = NIL_SENTINEL,
-    queued_entry_id = NIL_SENTINEL,
-    sent_entry_id = NIL_SENTINEL,
-  })
-end
-
--- The edited prompt was sent.
-function on_conversation.rewind_cleared(state)
-  return shallow_merge(state, {
-    input_value = "",
-    rewind_notice = NIL_SENTINEL,
-    rewind_request = NIL_SENTINEL,
-  })
-end
-
--- A saved session can end in the middle of a turn. Find where it began.
-function on_conversation.restore_open_boundary(state, action)
-  local first = #state.entries + 1
-  for index, entry in ipairs(state.entries) do
-    if entry.turn_id == action.turn_id then first = index; break end
-  end
-  return shallow_merge(state, { active_turn_id = action.turn_id, active_turn_entry_start = first })
-end
-
-function on_conversation.turn_started(state, action)
-  if state.active_turn_id == action.turn_id then return shallow_merge(state, { awaiting_answer = true }) end
-  return shallow_merge(state, {
-    active_turn_id = action.turn_id,
-    active_turn_entry_start = #state.entries + 1,
-    awaiting_answer = true,
-    turn_discarded_assistant = NIL_SENTINEL,
-  })
-end
-
--- A message of the person's. Usually it is already on screen, put there when
--- it was sent.
-function on_conversation.message(state, action)
-  if action.text == "" then return state end
-  local reconciled, matched = queued_input.reconcile_echo(
-    state, action.submission_ids, action.message_id, action.turn_id)
-  if matched then return reconciled end
-  return transcript.push_entry(state,
-    Entry.bind_canonical(Entry.user(action.text), action.message_id, action.turn_id))
-end
-
-function on_conversation.text_delta(state, action)
-  return transcript.append_assistant_delta(state, action.text, action.message_id, action.turn_id)
-end
-
-function on_conversation.reasoning_delta(state, action)
-  return transcript.append_reasoning_delta(state, action.text, action.message_id, action.turn_id)
-end
-
-local function measures_shown_model(state, usage)
-  return usage.provider == state.provider and (usage.model == nil or usage.model == state.model)
-end
-
-function on_conversation.response_usage_updated(state, action)
-  local usage = action.response_usage or {}
-  if not measures_shown_model(state, usage) then return state end
-  return shallow_merge(state, {
-    current_context_tokens = context_usage.total(usage.latest_response_usage) or NIL_SENTINEL,
-  })
-end
-
-function on_conversation.response_usage_restored(state, action)
-  local usage = action.response_usage or {}
-  local tokens = measures_shown_model(state, usage) and context_usage.total(usage.latest_response_usage)
-  return shallow_merge(state, { current_context_tokens = tokens or NIL_SENTINEL })
-end
-
-function on_conversation.assistant_completed(state, action)
-  local terminal = action.terminal or {}
-  state = transcript.finalize_assistant(state, action.text, terminal.model, terminal.duration_ms,
-    action.message_id, action.turn_id)
-  if type(terminal.usage) == "table" then
-    state = transcript.attach_latest_assistant_stats(state,
-      terminal.usage.output_tokens or terminal.usage.completion_tokens, terminal.duration_ms)
-  end
-  local tokens = context_usage.total(terminal.latest_response_usage)
-  if tokens and measures_shown_model(state, terminal) then
-    state = shallow_merge(state, { current_context_tokens = tokens })
-  end
-  return state
-end
-
--- What streamed for this message is taken back. The turn may end without any
--- answer, which must then not get an empty one.
-function on_conversation.message_discarded(state, action)
-  return shallow_merge(transcript.discard_message(state, action.message_id), { turn_discarded_assistant = true })
-end
-
--- While a saved session is read back, a tool call the message made can still
--- find its result in a later row, so it stays open.
-function on_conversation.message_interrupted(state, _action, restoring)
-  return transcript.close_lead_unit(state, restoring)
-end
-
-function on_conversation.tool_started(state, action)
-  state = transcript.upsert_tool_call(state, action.exchange_id, action.name, action.arguments,
-    state.tool_displays[action.name], action.turn_id)
-  return refresh_prompt_completion(state)
-end
-
-function on_conversation.tool_completed(state, action)
-  state = transcript.attach_tool_end(state, action.exchange_id, action.output, action.error == true,
-    action.completion_delivery)
-  return refresh_prompt_completion(transcript.flush_graph_results_if_stable(state))
-end
-
-function on_conversation.retry_started(state, action, restoring)
-  if restoring then return state end
-  local retry = action.retry
-  local provenance = retry.provenance or {}
-  return (handle_toast({
-    -- The provider's own report of this retry may be on screen already.
-    id = provenance.request_id or retry.id,
-    turn_id = action.turn_id,
-    level = "warn",
-    text = retry_notice.text(retry.reason, provenance),
-    ttl_ms = retry_notice.ttl_ms(provenance),
-  }, state))
-end
-
-local function interrupted_entry(terminal)
-  return Entry.system(display_value(terminal.reason or "interrupted"))
-end
-
-local function failed_entry(message)
-  return Entry.error("Conversation failed", display_value(message or "The conversation failed."), true)
-end
-
-function on_conversation.turn_restored(state, action)
-  local terminal = action.terminal or {}
-  state = transcript.attach_turn_terminal(state, action.turn_id, terminal)
-  if action.status == "interrupted" then return transcript.push_entry(state, interrupted_entry(terminal)) end
-  if action.status == "failed" then return transcript.push_entry(state, failed_entry(terminal.error or terminal.message)) end
-  return state
-end
-
-local function end_turn(state, action)
-  state = drop_toasts(state, "turn_id", action.turn_id)
-  return shallow_merge(settle_answer(state, action.terminal), {
-    active_turn_id = NIL_SENTINEL,
-    active_turn_entry_start = NIL_SENTINEL,
-    turn_discarded_assistant = NIL_SENTINEL,
-  })
-end
-
-function on_conversation.turn_completed(state, action)
-  local model = (action.terminal or {}).model
-  return transcript.flush_graph_results_if_stable(
-    shallow_merge(end_turn(state, action), { last_turn_model = model }))
-end
-
--- End a turn that gave no answer, and say why.
-local function end_turn_with(state, action, entry)
-  return transcript.push_entry(transcript.flush_graph_results(end_turn(state, action)), entry)
-end
-
-function on_conversation.turn_interrupted(state, action)
-  return end_turn_with(state, action, interrupted_entry(action.terminal or {}))
-end
-
-function on_conversation.turn_failed(state, action)
-  local terminal = action.terminal or {}
-  return end_turn_with(state, action, failed_entry(terminal.error or terminal.message))
-end
-
-function on_conversation.compaction_pending(state, action)
-  return compaction_started(state, action.compaction)
-end
-
-function on_conversation.compaction_completed(state, action)
-  return shallow_merge(compaction_ended(state, action.compaction, "complete"), {
-    current_context_tokens = NIL_SENTINEL,
-  })
-end
-
-function on_conversation.compaction_failed(state, action)
-  local failure = action.compaction.error
-  local interrupted = type(failure) == "table" and failure.code == "compaction_interrupted"
-  return compaction_ended(state, action.compaction, interrupted and "interrupted" or "failed")
-end
-
-local function present_conversation(state, projection_state, actions, restoring)
-  state = shallow_merge(state, { conversation_projection = projection_state })
-  for _, action in ipairs(actions) do
-    state = on_conversation[action.kind](state, action, restoring)
-  end
-  return state
-end
-
-local function handle_conversation_event(msg, state)
-  if msg.kind == conversation_protocol.fact_recorded.kind then
-    state = inspector_state.record_call(state, msg.event)
-  end
-  local projection_state, actions = conversation_projection.reduce(
-    state.conversation_projection, msg)
-  return present_conversation(state, projection_state, actions), {}
-end
-
-local function handle_rewind_rejected(msg, state)
-  if not state.rewind_request or msg.request_id ~= state.rewind_request.request_id then return state, {} end
-  return shallow_merge(state, {
-    rewind_request = NIL_SENTINEL,
-    rewind_notice = NIL_SENTINEL,
-    popup = {
-      variant = "warning",
-      title = "Rewind unavailable",
-      body = msg.message or (msg.code == "stale_rewind_target"
-          and "The conversation changed before this rewind could be applied."
-        or "The selected prompt can no longer be rewound."),
-    },
-  }), {}
-end
-
--- The lead loop refused a /compact before any conversation recorded it, so
--- only the submission id tells which entry it was.
-local function handle_compaction_rejected(msg, state)
-  local index, entry = pending_compaction(state, function(pending)
-    return msg.submission_id ~= nil and pending.submission_id == msg.submission_id
-  end)
-  if not index then return state, {} end
-  return transcript.replace_entry(state, index, Entry.compaction("failed", {
-    provider = msg.provider,
-    model = msg.model,
-    trigger = msg.trigger or entry.trigger,
-    error = msg.message,
-  }, entry.submission_id)), {}
-end
-
--- A saved session is shown at once (opening.lua), in one of two ways: the
--- conversation it ended with, or its rows one by one with workflow results
--- between them.
-function M.show_saved_conversation(state, projection_state)
-  return present_conversation(state, projection_state, conversation_projection.saved_conversation(projection_state))
-end
-
--- One row of a saved session, on a state of its own: nothing shows yet.
-function M.replay_saved_row(state, msg)
-  if msg.kind == chat_protocol.graph_result_appended.kind then return (handle_graph_result_append(msg, state)) end
-  local projection_state, actions = conversation_projection.replay_saved_fact(state.conversation_projection, msg)
-  return present_conversation(state, projection_state, actions, true)
-end
-
--- Show what the replayed rows add up to. They can end in the middle of a turn,
--- which is not made active again.
-function M.show_replayed_rows(state, staged)
-  staged = transcript.flush_graph_results(staged)
-  local entries = {}
-  for i, entry in ipairs(staged.entries) do
-    if entry.reasoning and entry.reasoning.streaming then entry = Entry.finalize_reasoning(entry) end
-    if entry.kind == "tool_call" and entry.output == nil then entry = Entry.mark_historical_unsettled(entry) end
-    entries[i] = entry.streaming and Entry.finalize(entry) or entry
-  end
-  return shallow_merge(state, {
-    entries = entries,
-    conversation_id = staged.conversation_id or NIL_SENTINEL,
-    conversation_projection = staged.conversation_projection,
-    raw_selector = staged.raw_selector,
-    current_context_tokens = staged.current_context_tokens or NIL_SENTINEL,
-    awaiting_answer = false, in_flight = NIL_SENTINEL, active_turn_id = NIL_SENTINEL,
-    active_turn_entry_start = NIL_SENTINEL, turn_started_at = NIL_SENTINEL,
-  })
-end
-
 -- === Keys ===
 --
 -- A binding lists the keys it handles (`on`), what it does (`run`) and its lines
@@ -788,14 +359,14 @@ end
 -- Tab moves the focus between the prompt and the sidebar, unless it completes
 -- what is typed or a popup is open.
 local function handle_focus_cycle(msg, state)
-  if state.completion then return prompt_took(msg, state) or state, {} end
+  if state.completion then return prompt.take(msg, state) or state, {} end
   if state.popup then return state, {} end
   if state.focus == "sidebar" then return shallow_merge(state, { focus = "prompt" }), {} end
   if not state.show_sidebar then return state, {} end
   -- The last finished workflow has no row any more, but can still be opened.
   local now = tui.now_ms()
   if #run_panel.row_model(state, now) == 0 and not run_panel.recent_completed(state.runs, now) then
-    return add_toast(state, { text = "can't focus an empty sidebar", level = "warn", ttl_ms = 2500 }), {}
+    return toasts.add(state, { text = "can't focus an empty sidebar", level = "warn", ttl_ms = 2500 }), {}
   end
   return shallow_merge(state, { focus = "sidebar" }), {}
 end
@@ -826,7 +397,7 @@ end
 
 local function handle_mouse_selection(msg, state)
   tui.copy_to_clipboard(msg.text)
-  return add_toast(state, { text = ("copied %d chars"):format(#msg.text), level = "info", ttl_ms = 4000 }), {}
+  return toasts.add(state, { text = ("copied %d chars"):format(#msg.text), level = "info", ttl_ms = 4000 }), {}
 end
 
 -- Turn what workflow_controls decided into messages and timers.
@@ -840,7 +411,7 @@ local function apply_control_decisions(state, decisions)
     elseif decision.kind == "steer_queued" then
       add(publish(chat_protocol.nudged {}))
     elseif decision.kind == "hard_stop_lead" then
-      state = close_and_flush_lead_unit(state)
+      state = transcript.flush_graph_results(transcript.close_lead_unit(state))
       add(publish(chat_protocol.cancel_requested { drop_queued = true, turn_id = decision.turn_id }))
     elseif decision.kind == "terminate_all_workflows" then
       add(publish(chat_protocol.workflows_terminate_requested { scope = "all" }))
@@ -1021,7 +592,7 @@ end
 
 local function scrolled_by_line(msg, state)
   if state.popup == nil then
-    local next_state = prompt_took(msg, state)
+    local next_state = prompt.take(msg, state)
     if next_state then return next_state, {} end
   end
   tui.scroll_by(scroll_target(state), msg.kind == "key.up" and -1 or 1)
@@ -1207,7 +778,7 @@ local function route_key(msg, state)
   end
 
   if state.completion then
-    local next_state = prompt_took(msg, state)
+    local next_state = prompt.take(msg, state)
     if next_state then return next_state, {} end
   end
 
@@ -1224,7 +795,7 @@ end
 -- === Every message ===
 
 local message_handlers = {
-  ["input.changed"] = function(msg, state) return prompt_took(msg, state), {} end,
+  ["input.changed"] = function(msg, state) return prompt.take(msg, state), {} end,
   ["mouse.selection"] = handle_mouse_selection,
   [chat_protocol.exit_timeout.kind] = handle_exit_timeout,
   [chat_protocol.escape_timeout.kind] = handle_escape_timeout,
@@ -1252,11 +823,11 @@ local message_handlers = {
   [approval_protocol.permission_requested.kind] = handle_permission_requested,
   [approval_protocol.permission_closed.kind] = handle_permission_closed,
 
-  [conversation_protocol.active_changed.kind] = handle_conversation_event,
-  [conversation_protocol.fact_recorded.kind] = handle_conversation_event,
-  [conversation_protocol.projection_delta.kind] = handle_conversation_event,
-  [conversation_protocol.rewind_rejected.kind] = handle_rewind_rejected,
-  [chat_protocol.compaction_failed.kind] = handle_compaction_rejected,
+  [conversation_protocol.active_changed.kind] = conversation.handle_event,
+  [conversation_protocol.fact_recorded.kind] = conversation.handle_event,
+  [conversation_protocol.projection_delta.kind] = conversation.handle_event,
+  [conversation_protocol.rewind_rejected.kind] = conversation.rewind_rejected,
+  [chat_protocol.compaction_failed.kind] = conversation.compaction_rejected,
 
   [opening_messages.saved_runs] = on_run(run_panel.restore_terminal),
   [graph_protocol.run_started.kind] = on_run(run_panel.run_started),

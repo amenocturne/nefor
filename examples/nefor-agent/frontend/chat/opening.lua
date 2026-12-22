@@ -19,6 +19,7 @@ local common = require("frontend.chat.common")
 local new_state = require("frontend.chat.state").new
 local projection = require("frontend.chat.conversation_projection")
 local controller = require("frontend.chat.controller")
+local conversation = require("frontend.chat.conversation")
 local exit_controls = require("frontend.chat.exit_controls")
 local messages = require("frontend.chat.opening_messages")
 local shallow_merge = common.shallow_merge
@@ -44,15 +45,15 @@ local function collect(saved, message, state)
   elseif message.kind == messages.saved_notice then
     saved.notices[#saved.notices + 1] = message
   elseif saved.timeline then
-    saved.timeline = controller.replay_saved_row(saved.timeline, message)
+    saved.timeline = conversation.replay_saved_row(saved.timeline, message)
   else
     projection.add_saved_fact(saved.projection, message)
   end
 end
 
 local function present(saved, state)
-  if saved.timeline then state = controller.show_replayed_rows(state, saved.timeline)
-  else state = controller.show_saved_conversation(state, saved.projection) end
+  if saved.timeline then state = conversation.show_replayed_rows(state, saved.timeline)
+  else state = conversation.show_saved(state, saved.projection) end
   for _, notice in ipairs(saved.notices) do state = controller.add_instruction_notice(state, notice) end
   return state
 end

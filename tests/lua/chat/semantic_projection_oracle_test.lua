@@ -475,7 +475,7 @@ do
   local provider = canonical_projection.context(conversation)
   local reopening = reopened(facts)
   reopening.active_conversation_id = id
-  local restored = controller.show_saved_conversation(require("frontend.chat.state").new(), reopening)
+  local restored = require("frontend.chat.conversation").show_saved(require("frontend.chat.state").new(), reopening)
   local seen, replayed = tools(live_state), tools(restored)
   for i, name in ipairs(ids) do
     local position = #ids + 2 - i

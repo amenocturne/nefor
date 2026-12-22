@@ -1,5 +1,5 @@
 -- What happens in the conversation on screen, as small actions for the chat to
--- carry out (`on_conversation` in controller.lua).
+-- carry out (conversation.lua).
 --
 -- conversation-manager says two things about every fact it records:
 --
