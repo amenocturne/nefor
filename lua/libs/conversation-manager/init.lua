@@ -1,4 +1,5 @@
 local domain = require("libs.conversation-manager.domain")
+local history_path = require("nefor.history_path")
 
 local M = { domain = domain }
 
@@ -31,8 +32,13 @@ local function canonical(value, seen)
   return table.concat(parts)
 end
 
-local function fingerprint(value)
-  local encoded = canonical(value)
+local function fingerprint(event)
+  local fields = {}
+  for key, value in pairs(event) do fields[key] = value end
+  -- The path is as long as the conversation: walked as a table for every message,
+  -- it made opening a session of a thousand messages take seconds.
+  fields.history_id = history_path.key(event.history_id)
+  local encoded = canonical(fields)
   local first, second = 2166136261, 16777619
   for index = 1, #encoded do
     local byte = encoded:byte(index)
