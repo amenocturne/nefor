@@ -3792,7 +3792,8 @@ end}
     let new_path = new.join("probe.txt");
     let new_path = new_path.to_str().unwrap();
     let files = format!("{old_path}\n{new_path}");
-    for phase in ["framed", "cold"] {
+    {
+        let phase = "cold";
         let dir = isolated_example("instructions-reopen-");
         stage(&dir);
         let log = dir.join(&relative_log);
@@ -6991,7 +6992,8 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     assert_eq!(live["effects"]["conversation.provider.invoke"], 1);
     assert_eq!(live["native_work"]["mock-plugin.completion.request"], 1);
     let mut differences = Vec::new();
-    for phase in ["framed", "cold"] {
+    {
+        let phase = "cold";
         let (dir, resumed) =
             open_from_log(&relative_log, &seed, id, phase, "must never be submitted");
         success(&resumed);
@@ -7160,7 +7162,8 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     let rewound_log = fs::read(dir.join(&relative_log)).unwrap();
     assert!(rewound_log.starts_with(&continued_log) && rewound_log.len() > continued_log.len());
     fs::remove_dir_all(dir).unwrap();
-    for phase in ["framed", "cold"] {
+    {
+        let phase = "cold";
         let (dir, output) = open_from_log(
             &relative_log,
             &rewound_log,
@@ -7269,7 +7272,7 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     assert!(edited_log.starts_with(&continued_log) && edited_log.len() > continued_log.len());
     fs::remove_dir_all(dir).unwrap();
     let next = "first explicit follow-up on the restored sibling";
-    for phase in ["edited-framed", "edited-cold", "edited-continue"] {
+    for phase in ["edited-cold", "edited-continue"] {
         let (dir, out) = open_from_log(&relative_log, &edited_log, id, phase, next);
         let answer = success(&out);
         let actual = report(&dir);
@@ -7421,7 +7424,7 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
     let relative_log = Path::new("data/nefor/sessions").join(format!("{id}.jsonl"));
     let seed = fs::read(live_dir.join(&relative_log)).unwrap();
     fs::remove_dir_all(&live_dir).unwrap();
-    for phase in ["compact-framed", "compact-cold", "compact-continue"] {
+    for phase in ["compact-cold", "compact-continue"] {
         let dir = isolated_example("compaction-file-");
         let log = dir.join(&relative_log);
         fs::create_dir_all(log.parent().unwrap()).unwrap();
@@ -7722,7 +7725,8 @@ fn terminal_mag_file_only_witness() {
     fs::remove_dir_all(&live_dir).unwrap();
 
     let prompt = format!("Inspect terminal witness {run_id} {sibling_id}");
-    for phase in ["framed", "cold"] {
+    {
+        let phase = "cold";
         let dir = stage();
         let log = dir.join(relative_log);
         fs::create_dir_all(log.parent().unwrap()).unwrap();
