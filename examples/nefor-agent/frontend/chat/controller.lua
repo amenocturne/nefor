@@ -1,7 +1,17 @@
--- Reducer for the chat surface. Receives a message + current state,
--- returns (next_state, effects). Effects are instructions the frontend actor
--- carries out (publish a body, update the display, ...). Pure update except for `tui.now_ms` reads and
--- `tui.scroll_*` / `tui.copy_to_clipboard` side-effect bindings.
+-- The chat's reducer. It takes a message and the screen's state, and returns
+-- the next state and what else to do (effects), which frontend/actor.lua does.
+--
+--   a key or a line of input ─┐
+--   a message from the bus   ─┼─> reduce(message, state) ─> state, effects
+--   a timer set here earlier ─┘
+--
+-- A message goes to the function its kind has in `message_handlers`. A key goes
+-- to the open popup, the focused sidebar or the transcript, in that order; the
+-- tables of keys near the end say what each does, and the help popup is made
+-- from them. view.lua draws the state.
+--
+-- The state is never changed in place: a function returns a copy with its
+-- changes. It reads the clock and moves the scroll position through `tui`.
 
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
@@ -36,12 +46,12 @@ local raw_selector = require("frontend.chat.raw_selector")
 local opening_messages = require("frontend.chat.opening_messages")
 
 local shallow_merge = common.shallow_merge
-local NIL_SENTINEL  = common.NIL_SENTINEL
+local NIL_SENTINEL  = common.NIL_SENTINEL -- clears a field in a merge
 local publish       = common.publish
 local format_args   = chat_format.format_args
-
 local M = {}
-local transition_sequence = 0
+
+-- === State ===
 
 -- What the screen holds about its session, before anything has happened in it.
 -- A session that ended leaves these values too. Fields that only exist once
@@ -65,6 +75,8 @@ end
 -- transcript. It ends with the session; the transcript itself stays readable.
 local function idle_screen()
   return {
+    -- The turn. `pending`: something was sent and nothing has come back yet.
+    -- `in_flight`: the place of the entry an answer is streaming into.
     pending = false,
     in_flight = NIL_SENTINEL,
     turn_started_at = NIL_SENTINEL,
@@ -72,11 +84,13 @@ local function idle_screen()
     active_turn_entry_start = NIL_SENTINEL,
     last_turn_model = NIL_SENTINEL,
     current_context_tokens = NIL_SENTINEL,
+    -- What is open. Questions wait in the queue for the one on screen.
     popup = NIL_SENTINEL,
-    popup_queue = NIL_SENTINEL,
+    popup_queue = {},
     completion = NIL_SENTINEL,
     raw_tool_id = NIL_SENTINEL,
     raw_selector = raw_selector.initial(),
+    -- Repeated Esc (workflow_controls.lua) and going back to a prompt.
     last_esc_ms = NIL_SENTINEL,
     escape_token = NIL_SENTINEL,
     escape_count = NIL_SENTINEL,
@@ -100,91 +114,39 @@ function M.initial_state(opening)
   })
 end
 
-local function next_transition_id()
-  transition_sequence = transition_sequence + 1
-  return "chat-transition-" .. tostring(transition_sequence)
-end
+-- === Shared by the handlers below ===
 
-local function pop_next_popup(state_tbl)
-  local queue = state_tbl.popup_queue
-  if type(queue) == "table" and #queue > 0 then
-    local next_popup = table.remove(queue, 1)
-    if #queue == 0 then queue = NIL_SENTINEL end
-    return { popup = next_popup, popup_queue = queue }
-  end
-  return { popup = NIL_SENTINEL }
-end
-
-local function is_permission_popup(popup)
-  return type(popup) == "table" and popup.variant == "tool_permission"
-end
-
-local function enqueue_permission_popup(state, popup)
-  if is_permission_popup(state.popup) then
-    local queue = {}
-    for _, queued in ipairs(state.popup_queue or {}) do queue[#queue + 1] = queued end
-    queue[#queue + 1] = popup
-    return shallow_merge(state, { popup_queue = queue })
-  end
-  return shallow_merge(state, { popup = popup })
-end
-
--- The prompt widget's `handle()` consumes a fixed set of kinds when a
--- completion is active (key.up/down/tab/escape) and on every value
--- change. Wrap it so the reducer can fold the state patch back into
--- the flat screen state.
-local function prompt_widget_opts(state)
+-- The prompt widget keeps its state in `value`, `completion` and
+-- `history_cursor`; the screen's state holds them next to everything else.
+local function prompt_options(state)
   return {
-    state       = {
-      value          = state.input_value,
-      completion     = state.completion,
-      history_cursor = state.history_cursor,
-    },
-    on_change   = "input.changed",
-    on_submit   = "input.submit",
+    state = { value = state.input_value, completion = state.completion, history_cursor = state.history_cursor },
+    on_change = "input.changed",
+    on_submit = "input.submit",
     completions = state.command_completions or {},
     completion_context = state,
-    history     = function() return state.prompt_history or {} end,
+    history = function() return state.prompt_history or {} end,
   }
 end
 
-local function fold_prompt_patch(state, patch)
-  -- The widget's patch keys are { value, completion, history_cursor }
-  -- inside `state.<patch>`; translate them into the screen state's flat fields.
-  local out = {}
-  if patch.value          ~= nil then out.input_value    = patch.value          end
-  if patch.completion     ~= nil then out.completion     = patch.completion     end
-  if patch.history_cursor ~= nil then out.history_cursor = patch.history_cursor end
-  return shallow_merge(state, out)
+local function with_prompt(state, patch)
+  return shallow_merge(state, {
+    input_value = patch.value, completion = patch.completion, history_cursor = patch.history_cursor,
+  })
 end
 
+-- Offer a message to the prompt: typing, and the keys of its completion list
+-- and of its history. Returns nothing when it isn't for the prompt.
+local function prompt_took(msg, state)
+  local result = W.prompt.handle(prompt_options(state), msg)
+  return result and with_prompt(state, result.state)
+end
+
+-- The tool calls `/raw` completes to have changed.
 local function refresh_prompt_completion(state)
   if state.completion == nil then return state end
-  local patch = W.prompt.refresh_completion(prompt_widget_opts(state), {
-    value = state.input_value,
-    completion = state.completion,
-  })
-  return fold_prompt_patch(state, patch or {})
+  return with_prompt(state, W.prompt.refresh_completion(prompt_options(state), { value = state.input_value }))
 end
-
--- Pure-update prune for stale panel runs + expired toasts.
-local function prune_expired(state)
-  local now = tui.now_ms()
-  local pruned = run_panel.prune(state.runs, now)
-  if pruned ~= state.runs then state = shallow_merge(state, { runs = pruned }) end
-  local toasts = state.toasts
-  if toasts ~= nil and #toasts > 0 then
-    local kept = {}
-    for _, t in ipairs(toasts) do
-      if not W.toast.is_expired(t, now) then kept[#kept + 1] = t end
-    end
-    if #kept ~= #toasts then
-      state = shallow_merge(state, { toasts = kept })
-    end
-  end
-  return state
-end
-
 
 local function drop_toasts(state, field, value)
   if value == nil then return state end
@@ -205,14 +167,34 @@ local function add_toast(state, toast)
   return shallow_merge(state, { toasts = toasts })
 end
 
+-- Forget toasts and finished workflows whose time on screen is over.
+local function prune_expired(state)
+  local now = tui.now_ms()
+  local runs, toasts = run_panel.prune(state.runs, now), {}
+  for _, toast in ipairs(state.toasts or {}) do
+    if not W.toast.is_expired(toast, now) then toasts[#toasts + 1] = toast end
+  end
+  if runs == state.runs and #toasts == #(state.toasts or {}) then return state end
+  return shallow_merge(state, { runs = runs, toasts = toasts })
+end
+
+local function close_popup(state)
+  return shallow_merge(state, { popup = NIL_SENTINEL })
+end
+
 local function close_and_flush_lead_unit(state)
   return transcript.flush_graph_results(transcript.close_lead_unit(state))
 end
 
+-- === The session ===
+
+local requests = 0
+
 -- Leave for another engine: a new session, or the saved one with this id. The
 -- terminal shows the next engine's screen as soon as that one draws.
 local function open_session(state, operation, session_id)
-  local request_id = next_transition_id()
+  requests = requests + 1
+  local request_id = "chat-transition-" .. requests
   return shallow_merge(state, {
     input_value = "",
     completion = NIL_SENTINEL,
@@ -220,226 +202,6 @@ local function open_session(state, operation, session_id)
     opening = { operation = operation, session_id = session_id, request_id = request_id },
   }), { { kind = "switch_session", request = { resume = session_id, request_id = request_id } } }
 end
-
-local function handle_input_changed(msg, state)
-  local result = W.prompt.handle(prompt_widget_opts(state), msg)
-  if result and result.state then
-    return fold_prompt_patch(state, result.state), {}
-  end
-  return state, {}
-end
-
-local function exit_effects(state)
-  return state, {
-    publish(chat_protocol.interrupt_all {}),
-    { kind = "exit" },
-  }
-end
-
-local function handle_ctrl_c(_msg, state)
-  local next_state, decisions = exit_controls.press(state, tui.now_ms())
-  local effects = {}
-  for _, decision in ipairs(decisions) do
-    if decision.kind == "schedule_exit_timeout" then
-      effects[#effects + 1] = {
-        kind = "dispatch_after", delay_ms = decision.delay_ms,
-        body = chat_protocol.exit_timeout { token = decision.token },
-      }
-    elseif decision.kind == "exit" then
-      return exit_effects(next_state)
-    end
-  end
-  return next_state, effects
-end
-
-local function handle_exit_timeout(msg, state)
-  return exit_controls.timeout(state, msg.token), {}
-end
-
-local function handle_toggle_sidebar(_msg, state)
-  local showing = not state.show_sidebar
-  local patch = { show_sidebar = showing }
-  -- Hiding a focused sidebar would strand key focus on an invisible
-  -- pane; hand it back to the prompt.
-  if not showing and state.focus == "sidebar" then
-    patch.focus = "prompt"
-  end
-  return shallow_merge(state, patch), {}
-end
-
--- Tab / Shift-Tab cycle key focus between the prompt and the sidebar.
--- Two panes ⇒ both keys toggle; the pair future-proofs for >2. The
--- completion popup wins Tab (existing prompt-widget navigation), and
--- any open popup owns the keyboard, so both cases leave focus alone.
-local function handle_focus_cycle(msg, state)
-  if state.completion ~= nil then
-    local result = W.prompt.handle(prompt_widget_opts(state), msg)
-    if result ~= nil then
-      return fold_prompt_patch(state, result.state or {}), {}
-    end
-    return state, {}
-  end
-  if state.popup ~= nil then return state, {} end
-  if state.focus == "sidebar" then
-    return shallow_merge(state, { focus = "prompt" }), {}
-  end
-  if not state.show_sidebar then return state, {} end
-  -- Empty sidebar refuses focus unless it exposes the bounded completed-run
-  -- inspection target. That target has no ordinary row, but focusing the pane
-  -- is still how its visible Space hint becomes actionable.
-  local now = tui.now_ms()
-  if #run_panel.row_model(state, now) == 0
-      and run_panel.recent_completed(state.runs, now) == nil then
-    return add_toast(state, { text = "can't focus an empty sidebar", level = "warn", ttl_ms = 2500 }), {}
-  end
-  return shallow_merge(state, {
-    focus          = "sidebar",
-    sidebar_cursor = state.sidebar_cursor or 1,
-  }), {}
-end
-
-local function handle_toggle_expand(_msg, state)
-  local expanded = not state.expanded_details
-  return shallow_merge(state, {
-    expanded_details = expanded,
-    raw_tool_id = expanded and state.raw_tool_id or NIL_SENTINEL,
-  }), {}
-end
-
-local function handle_toggle_tool_raw(_msg, state)
-  if not state.expanded_details then return state, {} end
-  local entries = state.entries or {}
-  for i = #entries, 1, -1 do
-    local entry = entries[i]
-    if entry.kind == "tool_call" then
-      local raw_tool_id = state.raw_tool_id == entry.id and NIL_SENTINEL or entry.id
-      return shallow_merge(state, { raw_tool_id = raw_tool_id }), {}
-    end
-  end
-  return state, {}
-end
-
-local function handle_help_key(_msg, state)
-  if state.input_value == "" then
-    return shallow_merge(state, { popup = { variant = "help" } }), {}
-  end
-  return state, {}
-end
-
--- Turn what workflow_controls decided into messages and timers.
-local function apply_control_decisions(state, decisions)
-  local effects = {}
-  local function add(effect) effects[#effects + 1] = effect end
-  for _, decision in ipairs(decisions) do
-    if decision.kind == "schedule_escape_timeout" then
-      add { kind = "dispatch_after", delay_ms = decision.delay_ms,
-        body = chat_protocol.escape_timeout { token = decision.token } }
-    elseif decision.kind == "steer_queued" then
-      add(publish(chat_protocol.nudged {}))
-    elseif decision.kind == "hard_stop_lead" then
-      state = close_and_flush_lead_unit(state)
-      add(publish(chat_protocol.cancel_requested { drop_queued = true, turn_id = decision.turn_id }))
-    elseif decision.kind == "terminate_all_workflows" then
-      add(publish(chat_protocol.workflows_terminate_requested { scope = "all" }))
-    elseif decision.kind == "terminate_workflow" then
-      add(publish(chat_protocol.workflows_terminate_requested { scope = "one", run_id = decision.run_id }))
-      add(publish(graph_protocol.kill_run { run_id = decision.run_id }))
-    end
-  end
-  return state, effects
-end
-
-local function handle_escape_timeout(msg, state)
-  return apply_control_decisions(workflow_controls.escape_timeout(state, msg.token))
-end
-
-local function resolve_permission(state, approved)
-  return shallow_merge(state, pop_next_popup(state)), {
-    publish(approval_protocol.permission_decided {
-      id = state.popup.id, decision = approved and "approve" or "deny",
-    }),
-  }
-end
-
-local function handle_escape(_msg, state)
-  -- 1a) Info / warning / error popups: Esc dismisses the popup only
-  -- (toasts stay). Enter and Q do the same in popup_keys.
-  if state.popup
-     and (state.popup.variant == "info"
-       or state.popup.variant == "warning"
-       or state.popup.variant == "error") then
-    return shallow_merge(state, { popup = NIL_SENTINEL }), {}
-  end
-  -- The idle rewind picker shares the second-Esc window with the global
-  -- kill rung. Only a timely third Esc reaches workflow controls; later Esc
-  -- dismisses the picker without starting another gesture.
-  if state.popup and state.popup.variant == "rewind_picker" then
-    local now_ms = tui.now_ms()
-    if state.escape_count == 2 and state.escape_token ~= nil
-        and state.last_esc_ms ~= nil
-        and now_ms - state.last_esc_ms <= workflow_controls.ESCAPE_DELAY_MS then
-      local next_state, effects = apply_control_decisions(workflow_controls.escape(state, now_ms))
-      return shallow_merge(next_state, { popup = NIL_SENTINEL }), effects
-    end
-    return shallow_merge(state, {
-      popup = NIL_SENTINEL,
-      last_esc_ms = NIL_SENTINEL,
-      escape_token = NIL_SENTINEL,
-      escape_count = NIL_SENTINEL,
-    }), {}
-  end
-  -- 1b) close popup or toasts
-  local has_toast = state.toasts and #state.toasts > 0
-  if state.popup or has_toast then
-    -- Tool permission ESC = deny.
-    if state.popup and state.popup.variant == "tool_permission" then
-      return resolve_permission(state, false)
-    end
-    return shallow_merge(state, { popup = NIL_SENTINEL, toasts = {} }), {}
-  end
-  -- A committed request cannot be cancelled locally. Consume Esc until the
-  -- manager settles it so another gesture cannot issue a competing rewind or
-  -- accidentally enter the lead-interrupt state machine.
-  if state.pending_rewind ~= nil then return state, {} end
-  -- 1c) sidebar focused → hand focus back to the prompt. Sits before
-  -- the interrupt path deliberately: Esc while navigating the sidebar
-  -- is "leave the pane", never "cancel the turn".
-  if state.focus == "sidebar" then
-    return shallow_merge(state, { focus = "prompt" }), {}
-  end
-  -- 2) close completion dropdown (slash or @-path)
-  if state.completion ~= nil then
-    return shallow_merge(state, { completion = NIL_SENTINEL }), {}
-  end
-  -- 3) cancel prompt-history navigation (clear recalled value)
-  if state.history_cursor ~= nil then
-    return shallow_merge(state, {
-      input_value    = "",
-      history_cursor = NIL_SENTINEL,
-    }), {}
-  end
-  -- 4) Double Esc rewinds only while the lead is idle. During a lead turn the
-  -- existing control machine keeps its interrupt/terminate semantics.
-  local now_ms = tui.now_ms()
-  local second_escape = state.escape_token ~= nil and state.last_esc_ms ~= nil
-    and state.escape_count == 1
-    and now_ms - state.last_esc_ms <= workflow_controls.ESCAPE_DELAY_MS
-  local lead_active = state.pending or state.active_turn_id ~= nil
-  if second_escape and not lead_active then
-    local prompts = state.conversation_projection.user_prompts
-    local armed, effects = apply_control_decisions(workflow_controls.arm_rewind(state, now_ms))
-    return shallow_merge(armed, {
-      popup = {
-        variant = "rewind_picker",
-        prompts = prompts,
-        cursor = math.max(1, #prompts),
-        expected_head = state.conversation_projection.history_head,
-      },
-    }), effects
-  end
-  return apply_control_decisions(workflow_controls.escape(state, now_ms))
-end
-
 
 local function handle_session_start(msg, state)
   if state.opening then
@@ -469,6 +231,8 @@ function M.opening_failed(state, reason)
     Entry.error("Session switch failed", reason, true))
 end
 
+-- === What others report ===
+
 function M.add_instruction_notice(state, notice)
   local seen = state.instruction_notice_ids
   if seen[notice.notice_id] then return state end
@@ -484,82 +248,28 @@ local function handle_instruction_notice(msg, state)
   return M.add_instruction_notice(state, msg), {}
 end
 
+-- A prompt given on the command line. What is typed goes through commands.lua.
 local function handle_chat_submit(msg, state)
-  if msg._event_source ~= "startup" then return state, {} end
-  local text = msg.text or ""
-  if #text == 0 then return state, {} end
-  state = shallow_merge(state, {
-    rewind_notice = NIL_SENTINEL,
-    pending_rewind = NIL_SENTINEL,
-    pending = true,
-  })
-  return queued_input.observe_external_submit(state, text, msg.submission_id), {}
+  if msg.text == "" then return state, {} end
+  state = shallow_merge(state, { rewind_notice = NIL_SENTINEL, pending_rewind = NIL_SENTINEL, pending = true })
+  return queued_input.observe_external_submit(state, msg.text, msg.submission_id), {}
 end
 
+-- An error ends the turn it stopped, unless it says otherwise.
 local function handle_error_append(msg, state)
-  local title = type(msg.title) == "string" and msg.title or "Something went wrong"
-  local message = type(msg.message) == "string" and msg.message or "The operation failed."
-  -- A live delivery error is not a terminal event for the lead's current turn.
-  if msg.non_terminal == true then
-    return transcript.push_entry(state, Entry.error(title, message, msg.retryable)), {}
-  end
-  local next_state = shallow_merge(state, {
-    pending = false,
-    turn_started_at = NIL_SENTINEL,
-  })
-  next_state = transcript.push_entry(next_state,
-    Entry.error(title, message, msg.retryable))
-  return transcript.flush_graph_results(next_state), {}
+  local entry = Entry.error(msg.title or "Something went wrong", msg.message or "The operation failed.", msg.retryable)
+  if msg.non_terminal then return transcript.push_entry(state, entry), {} end
+  state = shallow_merge(state, { pending = false, turn_started_at = NIL_SENTINEL })
+  return transcript.flush_graph_results(transcript.push_entry(state, entry)), {}
 end
 
+-- The lead is gone, so what was sent to it will never be answered.
 local function handle_request_completed(msg, state)
-  if msg.status ~= "error" or msg.error.code ~= "lead_run_ended" then return state, {} end
+  if type(msg.error) ~= "table" or msg.error.code ~= "lead_run_ended" then return state, {} end
   local next_state, matched = queued_input.reject(state, msg.request_id)
   if not matched then return state, {} end
   return transcript.push_entry(next_state,
     Entry.error("Lead unavailable", "Lead host has ended; open a new session", false)), {}
-end
-
-local function handle_usage_values(msg, state)
-  local usage = shallow_merge(state.usage or {}, {})
-  for _, value in ipairs(msg.values or {}) do
-    if type(value.usage_id) == "string" and type(value.usage) == "table" then
-      usage[value.usage_id] = value.usage
-    end
-  end
-  local popup = state.popup
-  if popup and popup.usage_ids then
-    popup = shallow_merge(popup, {
-      body = usage_view.popup(popup.usage_ids, usage, state.providers, os.time, os.date) })
-  end
-  return shallow_merge(state, { usage = usage, popup = popup }), {}
-end
-
-local function handle_tool_register(msg, state)
-  local displays = {}
-  for _, spec in ipairs(msg.tools or {}) do
-    if type(spec.name) ~= "string" or spec.name == "" then
-      error("tool.register: tool name must be a non-empty string")
-    end
-    local ok, err = tool_display.validate(spec.display)
-    if not ok then error("tool.register " .. spec.name .. ": " .. tostring(err)) end
-    displays[spec.name] = spec.display
-  end
-  return shallow_merge(state, { tool_displays = displays }), {}
-end
-
-local function handle_graph_result_append(msg, state)
-  return transcript.append_graph_result(state,
-    Entry.graph_result(
-      msg.run_id or "",
-      msg.status or "success",
-      msg.nodes or {},
-      msg.error,
-      msg.duration_ms,
-      msg.run_name,
-      msg.invocation_label,
-      msg.invocation_kind)
-  ), {}
 end
 
 local function handle_popup(msg, state)
@@ -579,6 +289,63 @@ local function handle_toast(msg, state)
     id = msg.id, text = msg.text or "", level = msg.level or "info", ttl_ms = msg.ttl_ms or 2000,
     turn_id = msg.turn_id,
   }), {}
+end
+
+local function handle_graph_result_append(msg, state)
+  return transcript.append_graph_result(state,
+    Entry.graph_result(
+      msg.run_id or "",
+      msg.status or "success",
+      msg.nodes or {},
+      msg.error,
+      msg.duration_ms,
+      msg.run_name,
+      msg.invocation_label,
+      msg.invocation_kind)
+  ), {}
+end
+
+-- === Providers, models and tools ===
+
+local function handle_usage_values(msg, state)
+  local usage = shallow_merge(state.usage)
+  for _, value in ipairs(msg.values) do usage[value.usage_id] = value.usage end
+  local popup = state.popup
+  if popup and popup.usage_ids then
+    popup = shallow_merge(popup, {
+      body = usage_view.popup(popup.usage_ids, usage, state.providers, os.time, os.date) })
+  end
+  return shallow_merge(state, { usage = usage, popup = popup }), {}
+end
+
+local function handle_auth_status(msg, state)
+  -- Providers differ in what they call it.
+  local status = msg.status or msg.state or "unknown"
+  local next_state = model_selection.update_provider(state, msg.provider, {
+    status = status, supports_login = msg.supports_login,
+  })
+  -- Only its own provider can acknowledge a pending selection. Once that is out
+  -- of reach, roll the selection back instead of waiting for good.
+  return (model_selection.provider_unavailable(next_state, msg.provider, status)), {}
+end
+
+-- A provider asked for its models has answered, so the picker lists them again.
+local function models_answered(msg, state, next_state)
+  local popup = state.popup
+  if popup and popup.variant == "model_picker" then
+    next_state.popup = shallow_merge(popup, {
+      awaiting = shallow_merge(popup.awaiting, { [msg.provider] = NIL_SENTINEL }),
+    })
+  end
+  return next_state, {}
+end
+
+local function handle_models_listed(msg, state)
+  return models_answered(msg, state, model_selection.listed(state, msg))
+end
+
+local function handle_models_list_failed(msg, state)
+  return models_answered(msg, state, model_selection.update_provider(state, msg.provider, { list_error = msg.message }))
 end
 
 local function handle_model_set_ack(msg, state)
@@ -606,95 +373,77 @@ local function handle_reasoning_set_ack(msg, state)
   }), {}
 end
 
--- A provider asked for its models has answered, so the picker lists them again.
-local function models_answered(msg, state, next_state)
-  local popup = state.popup
-  if popup and popup.variant == "model_picker" then
-    next_state.popup = shallow_merge(popup, {
-      awaiting = shallow_merge(popup.awaiting, { [msg.provider] = NIL_SENTINEL }),
-    })
+-- How each tool's calls are shown. The tool says so itself.
+local function handle_tool_register(msg, state)
+  local displays = {}
+  for _, spec in ipairs(msg.tools or {}) do
+    if type(spec.name) ~= "string" or spec.name == "" then
+      error("tool.register: tool name must be a non-empty string")
+    end
+    local ok, err = tool_display.validate(spec.display)
+    if not ok then error("tool.register " .. spec.name .. ": " .. tostring(err)) end
+    displays[spec.name] = spec.display
   end
-  return next_state, {}
-end
-
-local function handle_models_listed(msg, state)
-  return models_answered(msg, state, model_selection.listed(state, msg))
-end
-
-local function handle_models_list_failed(msg, state)
-  return models_answered(msg, state, model_selection.update_provider(state, msg.provider, { list_error = msg.message }))
-end
-
-local function handle_auth_status(msg, state)
-  if not msg.provider then return state, {} end
-  local status = msg.status or msg.state or "unknown"
-  local next_state = model_selection.update_provider(state, msg.provider, {
-    status = status, supports_login = msg.supports_login,
-  })
-  -- Only its own provider can acknowledge a pending selection. Once that is out
-  -- of reach, roll the selection back instead of waiting for good.
-  return (model_selection.provider_unavailable(next_state, msg.provider, status)), {}
-end
-
-local function handle_tool_popup_request(msg, state)
-  local args = msg.args
-  local body
-  if msg.input_pretty ~= nil then
-    body = tostring(msg.input_pretty)
-  elseif type(args) == "table" then
-    body = format_args(args)
-  elseif args ~= nil then
-    body = tostring(args)
-  else
-    body = ""
-  end
-  -- The gate says why it is asking (for example which nodes of a workflow
-  -- could not be shown to be safe).
-  if type(msg.reason) == "string" and msg.reason ~= "" then
-    body = msg.reason .. (body ~= "" and "\n\n" .. body or "")
-  end
-  local new_popup = {
-    variant = "tool_permission",
-    tool    = msg.tool or msg.name or "?",
-    id      = msg.id,
-    body    = body,
-    source  = msg.source,
-  }
-  return enqueue_permission_popup(state, new_popup), {}
-end
-
-local function handle_tool_permission_closed(msg, state)
-  local function matches(popup)
-    return is_permission_popup(popup) and popup.id == msg.id
-  end
-  local queue = {}
-  for _, popup in ipairs(state.popup_queue or {}) do
-    if not matches(popup) then queue[#queue + 1] = popup end
-  end
-  if matches(state.popup) then
-    local next_popup = table.remove(queue, 1)
-    return shallow_merge(state, { popup = next_popup or NIL_SENTINEL,
-      popup_queue = #queue > 0 and queue or NIL_SENTINEL }), {}
-  end
-  if #queue == #(state.popup_queue or {}) then return state, {} end
-  return shallow_merge(state, { popup_queue = #queue > 0 and queue or NIL_SENTINEL }), {}
+  return shallow_merge(state, { tool_displays = displays }), {}
 end
 
 local function handle_gate_mode_changed(msg, state)
-  local mode = msg.mode
-  if mode == "normal" then mode = "safe" end
-  if mode ~= "safe" and mode ~= "auto" and mode ~= "yolo" then return state, {} end
-  return shallow_merge(state, { gate_mode = mode }), {}
+  return shallow_merge(state, { gate_mode = msg.mode == "normal" and "safe" or msg.mode }), {}
 end
 
--- ── MAG kernel observation ────────────────────────────────────────────
+-- === Permission questions ===
+
+local function is_question(popup)
+  return popup ~= nil and popup.variant == "tool_permission"
+end
+
+local function call_text(msg)
+  if msg.input_pretty ~= nil then return tostring(msg.input_pretty) end
+  if type(msg.args) == "table" then return format_args(msg.args) end
+  return msg.args ~= nil and tostring(msg.args) or ""
+end
+
+local function handle_permission_requested(msg, state)
+  local body = call_text(msg)
+  -- The gate says why it is asking (for example which nodes of a workflow
+  -- could not be shown to be safe).
+  if msg.reason and msg.reason ~= "" then body = msg.reason .. (body ~= "" and "\n\n" .. body or "") end
+  local question = { variant = "tool_permission", id = msg.id, tool = msg.tool or msg.name or "?", body = body }
+  if not is_question(state.popup) then return shallow_merge(state, { popup = question }), {} end
+  local queue = { table.unpack(state.popup_queue) }
+  queue[#queue + 1] = question
+  return shallow_merge(state, { popup_queue = queue }), {}
+end
+
+local function next_question(state)
+  local queue = { table.unpack(state.popup_queue) }
+  local popup = table.remove(queue, 1)
+  return shallow_merge(state, { popup = popup or NIL_SENTINEL, popup_queue = queue })
+end
+
+local function answer_question(state, approved)
+  return next_question(state), {
+    publish(approval_protocol.permission_decided {
+      id = state.popup.id, decision = approved and "approve" or "deny",
+    }),
+  }
+end
+
+-- Someone else answered, or nobody needs the answer any more.
+local function handle_permission_closed(msg, state)
+  if is_question(state.popup) and state.popup.id == msg.id then return next_question(state), {} end
+  local queue = {}
+  for _, question in ipairs(state.popup_queue) do
+    if question.id ~= msg.id then queue[#queue + 1] = question end
+  end
+  return shallow_merge(state, { popup_queue = queue }), {}
+end
+
+-- === Workflows ===
 --
--- The mag plugin relays the kernel's `mag.*` lifecycle stream onto the bus
--- as broadcasts; the chat surface consumes them to drive the sidebar run
--- panel. Kernel runs are concurrent
--- (the lead's own turn-program overlaps its dispatched sub-runs), and
--- every event carries its `run_id` — panel state keys straight off it,
--- so overlapping runs render independently.
+-- MAG reports every run, the lead's own included, as `mag.*` messages. Each
+-- names its run, so runs that overlap don't mix. run_panel.lua keeps the records
+-- the sidebar draws, preview_state.lua what the inspector shows of them.
 
 local function on_run(change)
   return function(msg, state)
@@ -715,10 +464,11 @@ local function on_output(change)
   end)
 end
 
-local function handle_mouse_selection(msg, state)
-  tui.copy_to_clipboard(msg.text)
-  return add_toast(state, { text = ("copied %d chars"):format(#msg.text), level = "info", ttl_ms = 4000 }), {}
-end
+-- === The conversation ===
+--
+-- conversation_projection.lua turns what happens in the conversation on screen
+-- into small actions. `on_conversation` carries them out, one function each:
+-- they change the transcript and what the state says about the turn.
 
 local function display_value(value)
   if type(value) == "string" then return value end
@@ -754,56 +504,36 @@ local function compaction_ended(state, compaction, status)
   return transcript.replace_entry(state, index, Entry.compaction(status, compaction, entry.submission_id))
 end
 
-local function retain_optimistic_entries(state)
-  local retained = {}
-  for _, entry in ipairs(state.entries or {}) do
-    local local_id = type(entry) == "table" and entry.local_id or nil
-    local owns_user_echo = local_id ~= nil and local_id == state.pending_user_echo_id
-    local owns_queue = local_id ~= nil and local_id == state.queued_entry_id
-    local owns_compaction = type(entry) == "table"
-        and entry.kind == "compaction" and entry.status == "pending"
-    if owns_user_echo or owns_queue or owns_compaction then
-      retained[#retained + 1] = entry
-    end
+-- What was sent but not recorded yet, and compactions still running, stay when
+-- the conversation they belong to appears.
+local function unrecorded_entries(state)
+  local kept = {}
+  for _, entry in ipairs(state.entries) do
+    local sent = entry.local_id and (entry.local_id == state.pending_user_echo_id or entry.local_id == state.queued_entry_id)
+    if sent or (entry.kind == "compaction" and entry.status == "pending") then kept[#kept + 1] = entry end
   end
-  return retained
+  return kept
 end
 
-local function settle_terminal_provider_round(state, terminal)
-  terminal = type(terminal) == "table" and terminal or {}
-  local entry_start = type(state.active_turn_entry_start) == "number"
-      and state.active_turn_entry_start or (#(state.entries or {}) + 1)
-  local function has_assistant_since(entries)
-    for index = entry_start, #(entries or {}) do
+-- Put the turn's model and time under its last answer. A turn that never
+-- answered gets an empty answer to carry them, unless its answer was taken back:
+-- the reason that follows says enough.
+local function settle_answer(state, terminal)
+  terminal = terminal or {}
+  local first = state.active_turn_entry_start or #state.entries + 1
+  local function answered(entries)
+    for index = first, #entries do
       if entries[index].role == "assistant" then return true end
     end
     return false
   end
-
-  local has_assistant = has_assistant_since(state.entries)
-  -- A turn whose every assistant round was retracted has no answer to settle;
-  -- synthesizing a metadata-only bubble next to the failure would read as two
-  -- outcomes for one turn.
-  local retracted_only = state.turn_discarded_assistant == true and not has_assistant
-  local next_state = state
-  if state.in_flight ~= nil
-      or (not retracted_only and not has_assistant
-        and (terminal.model ~= nil or terminal.duration_ms ~= nil)) then
-    next_state = transcript.finalize_assistant(
-      state, nil, terminal.model, terminal.duration_ms)
-    has_assistant = has_assistant_since(next_state.entries)
+  local measured = terminal.model ~= nil or terminal.duration_ms ~= nil
+  if state.in_flight or (measured and not answered(state.entries) and not state.turn_discarded_assistant) then
+    state = transcript.finalize_assistant(state, nil, terminal.model, terminal.duration_ms)
   end
-  if has_assistant then
-    next_state = transcript.attach_latest_assistant_terminal(next_state, terminal)
-  end
-  return transcript.close_lead_unit(next_state)
+  if answered(state.entries) then state = transcript.attach_latest_assistant_terminal(state, terminal) end
+  return transcript.close_lead_unit(state)
 end
-
--- ── what the conversation did ─────────────────────────────────────────
---
--- conversation_projection turns the facts of the active conversation into
--- small actions. Each one changes the transcript, and the fields about the
--- turn in progress, here.
 
 local on_conversation = {}
 
@@ -811,7 +541,7 @@ function on_conversation.active_changed(state, action)
   return shallow_merge(state, {
     conversation_id = action.conversation_id,
     current_context_tokens = NIL_SENTINEL,
-    entries = retain_optimistic_entries(state),
+    entries = unrecorded_entries(state),
     in_flight = NIL_SENTINEL,
     active_turn_id = NIL_SENTINEL,
     active_turn_entry_start = NIL_SENTINEL,
@@ -907,7 +637,7 @@ local function measures_shown_model(state, usage)
 end
 
 function on_conversation.response_usage_updated(state, action)
-  local usage = action.response_usage
+  local usage = action.response_usage or {}
   if not measures_shown_model(state, usage) then return state end
   return shallow_merge(state, {
     current_context_tokens = context_usage.total(usage.latest_response_usage) or NIL_SENTINEL,
@@ -991,7 +721,7 @@ end
 
 local function end_turn(state, action)
   state = drop_toasts(state, "turn_id", action.turn_id)
-  return shallow_merge(settle_terminal_provider_round(state, action.terminal), {
+  return shallow_merge(settle_answer(state, action.terminal), {
     active_turn_id = NIL_SENTINEL,
     active_turn_entry_start = NIL_SENTINEL,
     turn_discarded_assistant = NIL_SENTINEL,
@@ -1045,11 +775,25 @@ function on_conversation.compaction_failed(state, action)
   return compaction_ended(state, action.compaction, interrupted and "interrupted" or "failed")
 end
 
-local function handle_rewind_rejected(msg, state)
-  local pending = state.pending_rewind
-  if type(pending) ~= "table" or msg.request_id ~= pending.request_id then
-    return state, {}
+local function present_conversation(state, projection_state, actions, restoring)
+  state = shallow_merge(state, { conversation_projection = projection_state })
+  for _, action in ipairs(actions) do
+    state = on_conversation[action.kind](state, action, restoring)
   end
+  return state
+end
+
+local function handle_conversation_event(msg, state)
+  if msg.kind == conversation_protocol.fact_recorded.kind then
+    state = preview_state.record_call(state, msg.event)
+  end
+  local projection_state, actions = conversation_projection.reduce(
+    state.conversation_projection, msg)
+  return present_conversation(state, projection_state, actions), {}
+end
+
+local function handle_rewind_rejected(msg, state)
+  if not state.pending_rewind or msg.request_id ~= state.pending_rewind.request_id then return state, {} end
   return shallow_merge(state, {
     pending_rewind = NIL_SENTINEL,
     rewind_notice = NIL_SENTINEL,
@@ -1078,23 +822,16 @@ local function handle_compaction_rejected(msg, state)
   }, entry.submission_id)), {}
 end
 
-local function present_conversation(state, projection_state, actions, restoring)
-  state = shallow_merge(state, { conversation_projection = projection_state })
-  for _, action in ipairs(actions) do
-    state = on_conversation[action.kind](state, action, restoring)
-  end
-  return state
-end
-
+-- A saved session is shown at once (private_switch.lua), in one of two ways: the
+-- conversation it ended with, or its rows one by one with workflow results
+-- between them.
 function M.show_saved_conversation(state, projection_state)
   return present_conversation(state, projection_state, conversation_projection.saved_conversation(projection_state))
 end
 
 -- One row of a saved session, on a state of its own: nothing shows yet.
 function M.replay_saved_row(state, msg)
-  if msg.kind == chat_protocol.graph_result_appended.kind then
-    return (handle_graph_result_append(msg, state))
-  end
+  if msg.kind == chat_protocol.graph_result_appended.kind then return (handle_graph_result_append(msg, state)) end
   local projection_state, actions = conversation_projection.replay_saved_fact(state.conversation_projection, msg)
   return present_conversation(state, projection_state, actions, true)
 end
@@ -1120,22 +857,167 @@ function M.show_replayed_rows(state, staged)
   })
 end
 
-local function handle_conversation_event(msg, state)
-  if msg.kind == conversation_protocol.fact_recorded.kind then
-    state = preview_state.record_call(state, msg.event)
-  end
-  local projection_state, actions = conversation_projection.reduce(
-    state.conversation_projection, msg)
-  return present_conversation(state, projection_state, actions), {}
+-- === Keys ===
+--
+-- A binding lists the keys it handles (`on`), what it does (`run`) and its lines
+-- in the help popup, which is made from these lists. One without `run` is for
+-- keys handled elsewhere: by the terminal's text input or another binding.
+
+local function quit(state)
+  return state, {
+    publish(chat_protocol.interrupt_all {}),
+    { kind = "exit" },
+  }
 end
 
+local function handle_ctrl_c(_msg, state)
+  local next_state, decisions = exit_controls.press(state, tui.now_ms())
+  local effects = {}
+  for _, decision in ipairs(decisions) do
+    if decision.kind == "schedule_exit_timeout" then
+      effects[#effects + 1] = {
+        kind = "dispatch_after", delay_ms = decision.delay_ms,
+        body = chat_protocol.exit_timeout { token = decision.token },
+      }
+    elseif decision.kind == "exit" then
+      return quit(next_state)
+    end
+  end
+  return next_state, effects
+end
 
--- ── key bindings ──────────────────────────────────────────────────────
--- Each binding lists the key events it handles (`on`), the rows the help
--- popup shows for it, and what it does (`run`). The help popup is built from
--- these lists, so every key the chat screen handles appears in the help.
--- A binding without `run` describes keys handled elsewhere: the terminal's
--- text input or another binding.
+local function handle_exit_timeout(msg, state)
+  return exit_controls.timeout(state, msg.token), {}
+end
+
+local function handle_toggle_sidebar(_msg, state)
+  local showing = not state.show_sidebar
+  -- A hidden sidebar can't keep the focus.
+  return shallow_merge(state, { show_sidebar = showing, focus = showing and state.focus or "prompt" }), {}
+end
+
+-- Tab moves the focus between the prompt and the sidebar, unless it completes
+-- what is typed or a popup is open.
+local function handle_focus_cycle(msg, state)
+  if state.completion then return prompt_took(msg, state) or state, {} end
+  if state.popup then return state, {} end
+  if state.focus == "sidebar" then return shallow_merge(state, { focus = "prompt" }), {} end
+  if not state.show_sidebar then return state, {} end
+  -- The last finished workflow has no row any more, but can still be opened.
+  local now = tui.now_ms()
+  if #run_panel.row_model(state, now) == 0 and not run_panel.recent_completed(state.runs, now) then
+    return add_toast(state, { text = "can't focus an empty sidebar", level = "warn", ttl_ms = 2500 }), {}
+  end
+  return shallow_merge(state, { focus = "sidebar", sidebar_cursor = state.sidebar_cursor or 1 }), {}
+end
+
+local function handle_toggle_expand(_msg, state)
+  local expanded = not state.expanded_details
+  return shallow_merge(state, {
+    expanded_details = expanded,
+    raw_tool_id = expanded and state.raw_tool_id or NIL_SENTINEL,
+  }), {}
+end
+
+local function handle_toggle_tool_raw(_msg, state)
+  if not state.expanded_details then return state, {} end
+  for i = #state.entries, 1, -1 do
+    local entry = state.entries[i]
+    if entry.kind == "tool_call" then
+      return shallow_merge(state, { raw_tool_id = state.raw_tool_id == entry.id and NIL_SENTINEL or entry.id }), {}
+    end
+  end
+  return state, {}
+end
+
+local function handle_help_key(_msg, state)
+  if state.input_value ~= "" then return state, {} end
+  return shallow_merge(state, { popup = { variant = "help" } }), {}
+end
+
+local function handle_mouse_selection(msg, state)
+  tui.copy_to_clipboard(msg.text)
+  return add_toast(state, { text = ("copied %d chars"):format(#msg.text), level = "info", ttl_ms = 4000 }), {}
+end
+
+-- Turn what workflow_controls decided into messages and timers.
+local function apply_control_decisions(state, decisions)
+  local effects = {}
+  local function add(effect) effects[#effects + 1] = effect end
+  for _, decision in ipairs(decisions) do
+    if decision.kind == "schedule_escape_timeout" then
+      add { kind = "dispatch_after", delay_ms = decision.delay_ms,
+        body = chat_protocol.escape_timeout { token = decision.token } }
+    elseif decision.kind == "steer_queued" then
+      add(publish(chat_protocol.nudged {}))
+    elseif decision.kind == "hard_stop_lead" then
+      state = close_and_flush_lead_unit(state)
+      add(publish(chat_protocol.cancel_requested { drop_queued = true, turn_id = decision.turn_id }))
+    elseif decision.kind == "terminate_all_workflows" then
+      add(publish(chat_protocol.workflows_terminate_requested { scope = "all" }))
+    elseif decision.kind == "terminate_workflow" then
+      add(publish(chat_protocol.workflows_terminate_requested { scope = "one", run_id = decision.run_id }))
+      add(publish(graph_protocol.kill_run { run_id = decision.run_id }))
+    end
+  end
+  return state, effects
+end
+
+local function handle_escape_timeout(msg, state)
+  return apply_control_decisions(workflow_controls.escape_timeout(state, msg.token))
+end
+
+-- What /stop does.
+function M.stop_turn(state)
+  if not state.active_turn_id then return state, {} end
+  return apply_control_decisions(workflow_controls.hard_stop_lead(state, state.active_turn_id))
+end
+
+-- Esc closes or leaves one thing at a time, in this order: the popup and the
+-- notices, the sidebar, the completion list, a recalled prompt. With none of
+-- them it counts: a second Esc soon after goes back to an earlier prompt when
+-- the lead is idle, and stops the lead when it works (workflow_controls.lua).
+local function handle_escape(_msg, state)
+  local now = tui.now_ms()
+  local popup, count = state.popup, workflow_controls.escape_count(state, now)
+  if popup and (popup.variant == "info" or popup.variant == "warning" or popup.variant == "error") then
+    return close_popup(state), {}
+  elseif popup and popup.variant == "tool_permission" then
+    return answer_question(state, false)
+  elseif popup and popup.variant == "rewind_picker" then
+    -- The second Esc opened this. A third one means to stop everything.
+    if count == 2 then
+      local stopped, effects = apply_control_decisions(workflow_controls.escape(state, now))
+      return close_popup(stopped), effects
+    end
+    return shallow_merge(state, {
+      popup = NIL_SENTINEL, last_esc_ms = NIL_SENTINEL, escape_token = NIL_SENTINEL, escape_count = NIL_SENTINEL,
+    }), {}
+  elseif popup or #(state.toasts or {}) > 0 then
+    return shallow_merge(state, { popup = NIL_SENTINEL, toasts = {} }), {}
+  end
+
+  -- The rewind was asked for and can't be taken back; wait for the answer.
+  if state.pending_rewind then return state, {} end
+  if state.focus == "sidebar" then return shallow_merge(state, { focus = "prompt" }), {} end
+  if state.completion then return shallow_merge(state, { completion = NIL_SENTINEL }), {} end
+  if state.history_cursor then
+    return shallow_merge(state, { input_value = "", history_cursor = NIL_SENTINEL }), {}
+  end
+
+  local idle = not state.pending and not state.active_turn_id
+  if count == 1 and idle then
+    local armed, effects = apply_control_decisions(workflow_controls.arm_rewind(state, now))
+    local prompts = state.conversation_projection.user_prompts
+    return shallow_merge(armed, { popup = {
+      variant = "rewind_picker",
+      prompts = prompts,
+      cursor = math.max(1, #prompts),
+      expected_head = state.conversation_projection.history_head,
+    } }), effects
+  end
+  return apply_control_decisions(workflow_controls.escape(state, now))
+end
 
 local keys = {
   { help = { { "Enter", "send message" }, { "Shift+Enter", "insert newline" } } },
@@ -1153,114 +1035,83 @@ local keys = {
     help = { { "Ctrl+R", "reveal raw for latest expanded tool" } } },
   { on = { "key.?", "key.shift_?" }, run = handle_help_key, help = { { "?", "this help (when input empty)" } } },
   { on = { "key.ctrl_c" }, run = handle_ctrl_c, help = { { "Ctrl+C ×2", "quit" } } },
-  { on = { "key.ctrl_d" }, run = function(_msg, state) return exit_effects(state) end,
+  { on = { "key.ctrl_d" }, run = function(_msg, state) return quit(state) end,
     help = { { "Ctrl+D", "quit" } } },
 }
 
--- The sidebar, once focused with Tab, takes these keys before scrolling does.
--- Enter changes structure (folds a group row); Space observes (opens the
--- row's timeline: a leaf's own, a group's merged members, a run header's
--- whole run).
+-- The sidebar, once focused with Tab, takes its keys before scrolling does.
 
-local function sidebar_cursor_moved(msg, state, now)
-  local kind = msg.kind
-  local rows = run_panel.row_model(state, now)
-  if #rows == 0 then return state, {} end
-  local cur = run_panel.clamp_cursor(state.sidebar_cursor, #rows)
-  if kind == "key.up" or kind == "key.down" then
-    -- Wheel scrolling is passive: it moves only the viewport. On the next
-    -- navigation key, resume from the nearest visible row rather than
-    -- snapping the viewport back to an off-screen cursor.
-    local viewport = state.sidebar_viewport
-    if viewport then
-      local viewport_start = viewport.offset
-      local viewport_end = viewport.offset + viewport.height
-      local selected = rows[cur]
-      if selected.visual_end <= viewport_start then
-        for i, row in ipairs(rows) do
-          if row.visual_end > viewport_start then cur = i break end
-        end
-      elseif selected.visual_start >= viewport_end then
-        for i = #rows, 1, -1 do
-          if rows[i].visual_start < viewport_end then cur = i break end
-        end
-      end
-    end
-    cur = cur + ((kind == "key.down") and 1 or -1)
-  elseif kind == "key.pageup" or kind == "key.pagedown" then
-    cur = cur + ((kind == "key.pagedown") and 10 or -10)
-  elseif kind == "key.home" then
-    cur = 1
-    tui.scroll_to("sidebar", 0)
-  else
-    cur = #rows
-    tui.scroll_into_view("sidebar")
+-- The wheel moves the sidebar and not its cursor. The next key goes on from the
+-- nearest row in sight, instead of jumping back.
+local function row_in_sight(rows, cursor, viewport)
+  local top, bottom = viewport.offset, viewport.offset + viewport.height
+  if rows[cursor].visual_end <= top then
+    for i, row in ipairs(rows) do if row.visual_end > top then return i end end
+  elseif rows[cursor].visual_start >= bottom then
+    for i = #rows, 1, -1 do if rows[i].visual_start < bottom then return i end end
   end
-  if cur < 1 then cur = 1 elseif cur > #rows then cur = #rows end
-  local row = rows[cur]
-  tui.scroll_reveal("sidebar", row.visual_start, row.visual_end)
-  return shallow_merge(state, { sidebar_cursor = cur }), {}
+  return cursor
 end
 
+local ROWS_MOVED = { ["key.up"] = -1, ["key.down"] = 1, ["key.pageup"] = -10, ["key.pagedown"] = 10 }
+
+local function sidebar_cursor_moved(msg, state, now)
+  local rows = run_panel.row_model(state, now)
+  if #rows == 0 then return state, {} end
+  local cursor = run_panel.clamp_cursor(state.sidebar_cursor, #rows)
+  if msg.kind == "key.home" then
+    cursor = 1
+    tui.scroll_to("sidebar", 0)
+  elseif msg.kind == "key.end" then
+    cursor = #rows
+    tui.scroll_into_view("sidebar")
+  else
+    local one_row = msg.kind == "key.up" or msg.kind == "key.down"
+    if one_row and state.sidebar_viewport then cursor = row_in_sight(rows, cursor, state.sidebar_viewport) end
+    cursor = run_panel.clamp_cursor(cursor + ROWS_MOVED[msg.kind], #rows)
+  end
+  tui.scroll_reveal("sidebar", rows[cursor].visual_start, rows[cursor].visual_end)
+  return shallow_merge(state, { sidebar_cursor = cursor }), {}
+end
+
+-- Open the inspector: on one node with everything inside it, on a whole run, or
+-- on the last finished run when the panel is empty.
 local function sidebar_row_opened(_msg, state, now)
+  local popup = { variant = "node_inspector" }
   local row = run_panel.selected_row(state, now)
-  if row == nil then
-    local run_id = run_panel.recent_completed(state.runs, now)
-    if run_id == nil then return state, {} end
-    return shallow_merge(state, {
-      popup = { variant = "node_inspector", run_id = run_id,
-        whole_run = true, completed_archive = true },
-    }), {}
-  end
-  if row.kind == "logical_node" then
-    local actor_ids = {}
-    for _, member in ipairs(row.logical_node.members) do
-      actor_ids[#actor_ids + 1] = member.id
+  if not row then
+    popup.run_id, popup.completed_archive = run_panel.recent_completed(state.runs, now), true
+    if not popup.run_id then return state, {} end
+  else
+    popup.run_id = row.run_id
+    if row.kind == "logical_node" then
+      popup.node_path, popup.actor_ids = row.logical_node.path, {}
+      for i, member in ipairs(row.logical_node.members) do popup.actor_ids[i] = member.id end
     end
-    return shallow_merge(state, {
-      popup = { variant = "node_inspector", run_id = row.run_id,
-        node_path = row.logical_node.path, actor_ids = actor_ids },
-    }), {}
-  elseif row.kind == "run_header" then
-    return shallow_merge(state, {
-      popup = { variant = "node_inspector", run_id = row.run_id, whole_run = true },
-    }), {}
   end
-  return state, {}
+  return shallow_merge(state, { popup = popup }), {}
 end
 
 local function sidebar_row_folded(_msg, state, now)
   local row = run_panel.selected_row(state, now)
-  if row ~= nil and row.kind == "logical_node" then
-    return run_panel.toggle_fold(state, row.run_id, row.logical_node.key), {}
-  end
-  return state, {}
+  if not row or row.kind ~= "logical_node" then return state, {} end
+  return run_panel.toggle_fold(state, row.run_id, row.logical_node.key), {}
 end
 
 local function sidebar_termination_asked(msg, state, now)
   if msg.kind == "key.X" then
-    return shallow_merge(state, {
-      popup = { variant = "terminate_workflow", scope = "all" },
-    }), {}
+    return shallow_merge(state, { popup = { variant = "terminate_workflow", scope = "all" } }), {}
   end
   local row = run_panel.selected_row(state, now)
-  if row == nil then return state, {} end
-  local run = state.runs[row.run_id]
-  if not run or run.completed_at_ms ~= nil then return state, {} end
-  local turn_id
-  if run.principal == "lead" then
-    turn_id = state.active_turn_id
-    if turn_id == nil then return state, {} end
-  end
-  return shallow_merge(state, {
-    popup = {
-      variant = "terminate_workflow",
-      scope = "one",
-      run_id = row.run_id,
-      turn_id = turn_id,
-      label = run.run_name or row.run_id,
-    },
-  }), {}
+  local run = row and row.run_id and state.runs[row.run_id]
+  if not run or run.completed_at_ms then return state, {} end
+  -- The lead's run lasts the whole session. Stopping it means stopping its turn.
+  local turn_id = run.principal == "lead" and state.active_turn_id or nil
+  if run.principal == "lead" and not turn_id then return state, {} end
+  return shallow_merge(state, { popup = {
+    variant = "terminate_workflow", scope = "one", run_id = run.run_id, turn_id = turn_id,
+    label = run.run_name or run.run_id,
+  } }), {}
 end
 
 local sidebar_keys = {
@@ -1281,10 +1132,8 @@ end
 
 local function scrolled_by_line(msg, state)
   if state.popup == nil then
-    local result = W.prompt.handle(prompt_widget_opts(state), msg)
-    if result ~= nil then
-      return fold_prompt_patch(state, result.state or {}), {}
-    end
+    local next_state = prompt_took(msg, state)
+    if next_state then return next_state, {} end
   end
   tui.scroll_by(scroll_target(state), msg.kind == "key.up" and -1 or 1)
   return state, {}
@@ -1353,70 +1202,9 @@ function M.key_help()
   return table.concat(lines, "\n")
 end
 
-local message_handlers = {
-  ["input.changed"]               = handle_input_changed,
-  [chat_protocol.exit_timeout.kind] = handle_exit_timeout,
-  [chat_protocol.escape_timeout.kind] = handle_escape_timeout,
-  [session_protocol.session_start.kind] = handle_session_start,
-  [session_protocol.resume_ended.kind] = handle_resume_done,
-  [session_protocol.session_end.kind] = handle_session_end,
-  [chat_protocol.error_appended.kind] = handle_error_append,
-  [agentic_loop_protocol.request_completed.kind] = handle_request_completed,
-  [chat_protocol.instruction_notice.kind]     = handle_instruction_notice,
-  [chat_protocol.submitted.kind]           = handle_chat_submit,
-  [conversation_protocol.tool_result_reply.kind] = inspector_results.reply,
-  [inspector_results.timeout_kind] = inspector_results.timeout,
-  [conversation_protocol.active_changed.kind] = handle_conversation_event,
-  [conversation_protocol.fact_recorded.kind] = handle_conversation_event,
-  [conversation_protocol.projection_delta.kind] = handle_conversation_event,
-  [conversation_protocol.rewind_rejected.kind] = handle_rewind_rejected,
-  [account_usage.values.kind] = handle_usage_values,
-  [tool_protocol.registered.kind]               = handle_tool_register,
-  [chat_protocol.graph_result_appended.kind] = handle_graph_result_append,
-  [chat_protocol.popup.kind] = handle_popup,
-  [chat_protocol.toast.kind] = handle_toast,
-  [chat_protocol.compaction_failed.kind] = handle_compaction_rejected,
-  [session_protocol.model_selection_ack.kind] = handle_model_set_ack,
-  [session_protocol.model_selection_failed.kind] = handle_model_set_failed,
-  [session_protocol.reasoning_selection_ack.kind] = handle_reasoning_set_ack,
-  [chat_protocol.models_listed.kind] = handle_models_listed,
-  [chat_protocol.models_list_failed.kind] = handle_models_list_failed,
-  [chat_protocol.auth_status.kind] = handle_auth_status,
-  [approval_protocol.permission_requested.kind] = handle_tool_popup_request,
-  [approval_protocol.permission_closed.kind] = handle_tool_permission_closed,
-  [tool_protocol.mode_changed.kind]      = handle_gate_mode_changed,
-  [opening_messages.saved_runs] = on_run(run_panel.restore_terminal),
-  [graph_protocol.run_started.kind] = on_run(run_panel.run_started),
-  [graph_protocol.nodes_declared.kind] = on_run(run_panel.nodes_declared),
-  [graph_protocol.actor_spawned.kind] = on_run(run_panel.actor_spawned),
-  [graph_protocol.actor_ready.kind] = on_run(run_panel.actor_ready),
-  [graph_protocol.actor_busy.kind] = on_run(run_panel.actor_busy),
-  [graph_protocol.actor_idle.kind] = on_run(run_panel.actor_idle),
-  [graph_protocol.actor_killed.kind] = on_run(run_panel.actor_killed),
-  [graph_protocol.modification_rejected.kind] = on_run(run_panel.modification_rejected),
-  [graph_protocol.modification_noop.kind] = on_run(run_panel.modification_noop),
-  [graph_protocol.run_complete.kind] = on_run(run_panel.run_complete),
-  [graph_protocol.run_failed.kind] = on_run(run_panel.run_failed),
-  [graph_protocol.arrival.kind] = on_output(preview_state.arrival),
-  [graph_protocol.firing.kind] = on_output(preview_state.firing),
-  [graph_protocol.diagnostic.kind] = on_output(preview_state.diagnostic),
-  [provider_protocol.invoke_requested.kind] = on_output(preview_state.call_started),
-  [provider_protocol.event.kind] = on_output(preview_state.provider_event),
-  [tool_protocol.invoke.kind] = on_output(preview_state.call_started),
-  [tool_protocol.stream.kind] = on_output(preview_state.tool_event),
-  [tool_protocol.result.kind] = on_output(preview_state.tool_event),
-  ["mouse.selection"]             = handle_mouse_selection,
-}
-
--- ── key / popup / scroll routing (fall-through for non-dispatched) ────
---
--- What a key does while a popup of each variant is open. A handler that
--- returns nothing leaves the key to scrolling. Esc and Ctrl+O never get here:
--- they have bindings above, and handle_escape closes whatever is open.
-
-local function close_popup(state)
-  return shallow_merge(state, { popup = NIL_SENTINEL })
-end
+-- What a key does while a popup of each variant is open. Returning nothing
+-- leaves the key to scrolling. The keys bound above, such as Esc and Ctrl+O,
+-- never get here.
 
 local function dismiss_key(kind, state)
   if kind == "key.enter" or kind == "key.q" or kind == "key.Q" then return close_popup(state), {} end
@@ -1452,9 +1240,9 @@ local popup_keys = {
 
   tool_permission = function(kind, state)
     if kind == "key.a" or kind == "key.A" or kind == "key.enter" then
-      return resolve_permission(state, true)
+      return answer_question(state, true)
     elseif kind == "key.d" or kind == "key.D" then
-      return resolve_permission(state, false)
+      return answer_question(state, false)
     end
   end,
 
@@ -1519,23 +1307,22 @@ local popup_keys = {
   end,
 }
 
-local function route_keys_and_popups(msg, state)
-  local kind = msg.kind or ""
+-- A key without a binding of its own: for the popup, else for the completion
+-- list, else for the focused sidebar, else for scrolling.
+local function route_key(msg, state)
+  local kind = msg.kind
   local on_popup = state.popup and kind:sub(1, 4) == "key." and popup_keys[state.popup.variant]
   if on_popup then
     local next_state, effects = on_popup(kind, state, msg)
     if next_state then return next_state, effects end
   end
 
-  -- Slash and @-path autocomplete keys (when completion popup open).
-  if state.completion ~= nil then
-    local result = W.prompt.handle(prompt_widget_opts(state), msg)
-    if result ~= nil then
-      return fold_prompt_patch(state, result.state or {}), {}
-    end
+  if state.completion then
+    local next_state = prompt_took(msg, state)
+    if next_state then return next_state, {} end
   end
 
-  if state.focus == "sidebar" and state.popup == nil then
+  if state.focus == "sidebar" and not state.popup then
     local run = sidebar_handlers[kind]
     if run then return run(msg, state, tui.now_ms()) end
   end
@@ -1545,74 +1332,130 @@ local function route_keys_and_popups(msg, state)
   return state, {}
 end
 
+-- === Every message ===
+
+local message_handlers = {
+  ["input.changed"] = function(msg, state) return prompt_took(msg, state), {} end,
+  ["mouse.selection"] = handle_mouse_selection,
+  [chat_protocol.exit_timeout.kind] = handle_exit_timeout,
+  [chat_protocol.escape_timeout.kind] = handle_escape_timeout,
+
+  [session_protocol.session_start.kind] = handle_session_start,
+  [session_protocol.resume_ended.kind] = handle_resume_done,
+  [session_protocol.session_end.kind] = handle_session_end,
+
+  [chat_protocol.submitted.kind] = handle_chat_submit,
+  [chat_protocol.instruction_notice.kind] = handle_instruction_notice,
+  [chat_protocol.error_appended.kind] = handle_error_append,
+  [chat_protocol.popup.kind] = handle_popup,
+  [chat_protocol.toast.kind] = handle_toast,
+  [chat_protocol.graph_result_appended.kind] = handle_graph_result_append,
+  [agentic_loop_protocol.request_completed.kind] = handle_request_completed,
+
+  [account_usage.values.kind] = handle_usage_values,
+  [chat_protocol.auth_status.kind] = handle_auth_status,
+  [chat_protocol.models_listed.kind] = handle_models_listed,
+  [chat_protocol.models_list_failed.kind] = handle_models_list_failed,
+  [session_protocol.model_selection_ack.kind] = handle_model_set_ack,
+  [session_protocol.model_selection_failed.kind] = handle_model_set_failed,
+  [session_protocol.reasoning_selection_ack.kind] = handle_reasoning_set_ack,
+  [tool_protocol.registered.kind] = handle_tool_register,
+  [tool_protocol.mode_changed.kind] = handle_gate_mode_changed,
+  [approval_protocol.permission_requested.kind] = handle_permission_requested,
+  [approval_protocol.permission_closed.kind] = handle_permission_closed,
+
+  [conversation_protocol.active_changed.kind] = handle_conversation_event,
+  [conversation_protocol.fact_recorded.kind] = handle_conversation_event,
+  [conversation_protocol.projection_delta.kind] = handle_conversation_event,
+  [conversation_protocol.rewind_rejected.kind] = handle_rewind_rejected,
+  [chat_protocol.compaction_failed.kind] = handle_compaction_rejected,
+
+  [opening_messages.saved_runs] = on_run(run_panel.restore_terminal),
+  [graph_protocol.run_started.kind] = on_run(run_panel.run_started),
+  [graph_protocol.nodes_declared.kind] = on_run(run_panel.nodes_declared),
+  [graph_protocol.actor_spawned.kind] = on_run(run_panel.actor_spawned),
+  [graph_protocol.actor_ready.kind] = on_run(run_panel.actor_ready),
+  [graph_protocol.actor_busy.kind] = on_run(run_panel.actor_busy),
+  [graph_protocol.actor_idle.kind] = on_run(run_panel.actor_idle),
+  [graph_protocol.actor_killed.kind] = on_run(run_panel.actor_killed),
+  [graph_protocol.modification_rejected.kind] = on_run(run_panel.modification_rejected),
+  [graph_protocol.modification_noop.kind] = on_run(run_panel.modification_noop),
+  [graph_protocol.run_complete.kind] = on_run(run_panel.run_complete),
+  [graph_protocol.run_failed.kind] = on_run(run_panel.run_failed),
+
+  [graph_protocol.arrival.kind] = on_output(preview_state.arrival),
+  [graph_protocol.firing.kind] = on_output(preview_state.firing),
+  [graph_protocol.diagnostic.kind] = on_output(preview_state.diagnostic),
+  [provider_protocol.invoke_requested.kind] = on_output(preview_state.call_started),
+  [provider_protocol.event.kind] = on_output(preview_state.provider_event),
+  [tool_protocol.invoke.kind] = on_output(preview_state.call_started),
+  [tool_protocol.stream.kind] = on_output(preview_state.tool_event),
+  [tool_protocol.result.kind] = on_output(preview_state.tool_event),
+  [conversation_protocol.tool_result_reply.kind] = inspector_results.reply,
+  [inspector_results.timeout_kind] = inspector_results.timeout,
+}
+
+-- The terminal scrolls by itself and says where it is. The sidebar's place
+-- matters for its cursor, and the inspector's for whether new output is in
+-- sight. Returns nothing when the message says neither.
+local function viewport_moved(msg, state)
+  local popup = state.popup
+  if msg.target_key == "sidebar" and msg.viewport_height then
+    local old = state.sidebar_viewport
+    if old and old.offset == msg.scroll_y and old.height == msg.viewport_height then return state end
+    return shallow_merge(state, { sidebar_viewport = { offset = msg.scroll_y, height = msg.viewport_height } })
+  elseif msg.target_key == "popup_node_inspector" and msg.scroll_y_max and popup and popup.variant == "node_inspector" then
+    local at_end = msg.scroll_y >= msg.scroll_y_max
+    if popup.at_end == at_end and not (at_end and popup.unseen) then return state end
+    return shallow_merge(state, {
+      popup = shallow_merge(popup, { at_end = at_end, unseen = not at_end and popup.unseen }),
+    })
+  end
+end
+
+-- Rows come and go while the sidebar has the focus. Keep the cursor on a row,
+-- and that row in sight.
+local function follow_sidebar(before, state, kind)
+  if state.focus ~= "sidebar" then return state end
+  local row, cursor = run_panel.selected_row(state, tui.now_ms())
+  local rows_changed = kind:match("^mag%.") or kind == "key.enter" or before.focus ~= "sidebar"
+  if row and rows_changed then tui.scroll_reveal("sidebar", row.visual_start, row.visual_end) end
+  if cursor == (state.sidebar_cursor or 1) then return state end
+  return shallow_merge(state, { sidebar_cursor = cursor })
+end
+
 local function reduce(msg, state, handlers)
   state = prune_expired(state)
-  local kind = msg.kind or ""
-  if (kind == "scroll" or kind == "mouse.wheel") and type(msg.scroll_y) == "number" then
-    if msg.target_key == "sidebar" and type(msg.viewport_height) == "number" then
-      local old = state.sidebar_viewport
-      if old and old.offset == msg.scroll_y and old.height == msg.viewport_height then return state, {} end
-      return shallow_merge(state, {
-        sidebar_viewport = { offset = msg.scroll_y, height = msg.viewport_height },
-      }), {}
-    end
-    if msg.target_key == "popup_node_inspector" and type(msg.scroll_y_max) == "number"
-        and state.popup and state.popup.variant == "node_inspector" then
-      local at_end = msg.scroll_y >= msg.scroll_y_max
-      if state.popup.at_end == at_end and not (at_end and state.popup.unseen) then return state, {} end
-      return shallow_merge(state, {
-        popup = shallow_merge(state.popup, { at_end = at_end, unseen = not at_end and state.popup.unseen }),
-      }), {}
-    end
+  local kind = msg.kind
+  if (kind == "scroll" or kind == "mouse.wheel") and msg.scroll_y then
+    local moved = viewport_moved(msg, state)
+    if moved then return moved, {} end
   end
-  local user_action = kind:sub(1, 4) == "key."
-    or kind:sub(1, 6) == "input."
-    or kind:sub(1, 6) == "mouse."
-  if user_action and kind ~= "key.ctrl_c" then
-    state = exit_controls.reset(state)
-  end
+  -- Anything the person does between two Ctrl+C means they don't want to quit.
+  local by_person = kind:sub(1, 4) == "key." or kind:sub(1, 6) == "input." or kind:sub(1, 6) == "mouse."
+  if by_person and kind ~= "key.ctrl_c" then state = exit_controls.reset(state) end
   -- A gate's tool calls arrive under its own name: `<gate>.tool.invoke`.
   if tool_protocol.has_addressed_kind(kind, tool_protocol.invoke) then kind = tool_protocol.invoke.kind end
-  local handler = handlers[kind] or route_keys_and_popups
-  local next_state, effects = handler(msg, state)
-  -- Model and geometry can change without a navigation key (actor events,
-  -- folds, linger pruning). Keep the focused selection valid and visible.
-  if next_state.focus == "sidebar" then
-    local row, cursor = run_panel.selected_row(next_state, tui.now_ms())
-    if cursor ~= (next_state.sidebar_cursor or 1) then
-      next_state = shallow_merge(next_state, { sidebar_cursor = cursor })
-    end
-    local model_changed = kind:match("^mag%.") ~= nil or kind == "key.enter"
-      or state.focus ~= next_state.focus
-    if row and model_changed then
-      tui.scroll_reveal("sidebar", row.visual_start, row.visual_end)
-    end
-  end
+
+  local next_state, effects = (handlers[kind] or route_key)(msg, state)
+  next_state = follow_sidebar(state, next_state, kind)
   next_state = inspector_results.reconcile(state, next_state, effects, msg)
   return transcript.flush_graph_results_if_stable(next_state), effects
 end
 
--- `submit` handles what the person sends from the prompt (`input.submit`).
+-- `submit` handles what the person sends from the prompt (commands.lua).
 function M.build(options)
-  options = options or {}
   local handlers = handlers_for(keys)
   local function add(kind, handler)
     assert(handlers[kind] == nil, "a key binding and a handler both take " .. kind)
     handlers[kind] = handler
   end
   for kind, handler in pairs(message_handlers) do add(kind, handler) end
-  add("input.submit", options.submit)
-  return function(msg, state)
-    return reduce(msg, state, handlers)
-  end
+  add("input.submit", options and options.submit)
+  return function(msg, state) return reduce(msg, state, handlers) end
 end
 
-function M.stop_turn(state)
-  if not state.active_turn_id then return state, {} end
-  return apply_control_decisions(workflow_controls.hard_stop_lead(state, state.active_turn_id))
-end
-
-M.exit = exit_effects
+M.exit = quit
 M.open_session = open_session
 
 return M

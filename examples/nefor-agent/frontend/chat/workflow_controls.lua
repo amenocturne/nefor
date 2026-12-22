@@ -44,20 +44,22 @@ function M.terminate_all(state)
   }
 end
 
-function M.escape(state, now_ms)
-  if state.escape_token ~= nil and state.last_esc_ms ~= nil
-      and now_ms - state.last_esc_ms <= M.ESCAPE_DELAY_MS then
-    if state.escape_count == 2 then return M.terminate_all(state) end
-    if state.escape_count == 1 then
-      local next_state, decisions = M.hard_stop_lead(state)
-      local armed, timeout_decisions = arm_escape(next_state, now_ms, 2)
-      decisions[#decisions + 1] = timeout_decisions[1]
-      return armed, decisions
-    end
-  end
+-- How many times Esc was pressed just before, close enough to count.
+function M.escape_count(state, now_ms)
+  local in_time = state.escape_token ~= nil and now_ms - state.last_esc_ms <= M.ESCAPE_DELAY_MS
+  return in_time and state.escape_count or 0
+end
 
-  local next_state, decisions = arm_escape(state, now_ms, 1)
-  return next_state, decisions
+function M.escape(state, now_ms)
+  local count = M.escape_count(state, now_ms)
+  if count == 2 then return M.terminate_all(state) end
+  if count == 1 then
+    local next_state, decisions = M.hard_stop_lead(state)
+    local armed, timeout_decisions = arm_escape(next_state, now_ms, 2)
+    decisions[#decisions + 1] = timeout_decisions[1]
+    return armed, decisions
+  end
+  return arm_escape(state, now_ms, 1)
 end
 
 function M.arm_rewind(state, now_ms)
