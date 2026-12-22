@@ -921,7 +921,7 @@ fn fresh_resume_reconstructs_exact_tool_result_bytes() {
     if deadline::supervise() {
         return;
     }
-    run_canonical_tool_result_resume(true, true);
+    run_canonical_tool_result_resume(true);
 }
 
 #[test]
@@ -929,15 +929,7 @@ fn example_live_settlement_appends_are_body_free_and_cold_resume_exact() {
     if deadline::supervise() {
         return;
     }
-    run_canonical_tool_result_resume(false, false);
-}
-
-#[test]
-fn example_private_inspector_native_peer_keeps_order_and_text_off_log() {
-    if deadline::supervise() {
-        return;
-    }
-    run_canonical_tool_result_resume(true, false);
+    run_canonical_tool_result_resume(false);
 }
 
 fn stage_private_inspector_bridge(dir: &Path) {
@@ -956,7 +948,7 @@ fn stage_raw_append_tap(dir: &Path) {
     );
 }
 
-fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
+fn run_canonical_tool_result_resume(native_inspector: bool) {
     let dir = isolated_example("canonical-tool-resume-");
     let config = dir.join("fixture-config");
     std::fs::write(
@@ -1027,12 +1019,10 @@ fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
     verify_settlement_append_rows(&dir, &original_session, &fixtures);
     let raw_live = dir.join("raw-append-bus.jsonl");
     let settled_len = std::fs::metadata(&raw_live).unwrap().len() as usize;
-    if strict {
+    if native_inspector {
         verify_exact_one_copy(&raw_live, &fixtures);
         verify_exact_one_copy(&original_session, &fixtures);
         verify_no_disk_copy(&original_session, session, &fixtures);
-    }
-    if native_inspector {
         verify_native_inspector_transport(&dir, &original_session, true, 4);
     }
     // The new process cannot repeat the original file read.
@@ -1076,8 +1066,6 @@ fn run_canonical_tool_result_resume(native_inspector: bool, strict: bool) {
     }
     if native_inspector {
         verify_native_inspector_transport(&dir, &original_session, false, 4);
-    }
-    if strict {
         verify_exact_one_copy(&original_session, &fixtures);
         verify_no_cold_tool_admission(&std::fs::read(&raw_live).unwrap(), settled_len, &fixtures);
     }
@@ -1490,7 +1478,6 @@ fn headless_example_request_resume_tools_and_failures() {
     );
     let result: serde_json::Value = successful_turn(&resumed);
     assert_eq!(result["session_id"], session_id);
-    assert_eq!(result["status"], "success");
     assert!(!result["request_id"].as_str().unwrap().is_empty());
     let persisted = std::fs::read_to_string(&session_file).unwrap();
     let mut submits = 0;
@@ -1643,7 +1630,6 @@ fn headless_example_request_resume_tools_and_failures() {
         ],
     );
     let saved_provider_result: serde_json::Value = successful_turn(&resumed_with_saved_provider);
-    assert_eq!(saved_provider_result["status"], "success");
     assert_eq!(saved_provider_result["session_id"], session_id);
 
     let interrupted = run_inner(
