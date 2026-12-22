@@ -206,8 +206,8 @@ local COMPACTION_TITLE = {
   interrupted = "context compaction interrupted",
 }
 
-local function compaction_header(entry, glyph)
-  local parts = { glyph .. COMPACTION_TITLE[entry.status] }
+local function compaction_header(entry)
+  local parts = { COMPACTION_TITLE[entry.status] }
   if entry.trigger then parts[#parts + 1] = entry.trigger end
   if entry.provider and entry.model then parts[#parts + 1] = entry.provider .. "/" .. entry.model
   else parts[#parts + 1] = entry.provider or entry.model end
@@ -220,8 +220,8 @@ local function compaction_header(entry, glyph)
   } }
 end
 
-local function compaction_entry(entry, expanded)
-  local rows = { compaction_header(entry, expanded and "▼ " or "▸ ") }
+local function compaction_entry(entry)
+  local rows = { compaction_header(entry) }
   if entry.display_summary then rows[2] = text("  " .. entry.display_summary, STYLE.footer, "word") end
   return stack(rows)
 end
@@ -247,7 +247,7 @@ function M.render(entry, place, expanded, queued, raw_tool_id)
   elseif entry.kind == "agents_md" then
     return instructions_entry(entry, expanded)
   elseif entry.kind == "compaction" then
-    return compaction_entry(entry, expanded)
+    return compaction_entry(entry)
   elseif entry.kind == "error" then
     return error_entry(entry)
   elseif entry.role == "assistant" then
