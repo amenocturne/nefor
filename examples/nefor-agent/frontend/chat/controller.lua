@@ -33,7 +33,6 @@ local queued_input = require("frontend.chat.queued_input")
 local retry_notice = require("frontend.retry_notice")
 local model_selection = require("frontend.chat.model_selection")
 local raw_selector = require("frontend.chat.raw_selector")
-local error_value  = require("nefor.error")
 
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL  = common.NIL_SENTINEL
@@ -193,6 +192,25 @@ local function prune_expired(state)
 end
 
 
+local function drop_toasts(state, field, value)
+  if value == nil then return state end
+  local kept = {}
+  for _, toast in ipairs(state.toasts or {}) do
+    if toast[field] ~= value then kept[#kept + 1] = toast end
+  end
+  return shallow_merge(state, { toasts = kept })
+end
+
+-- A toast replaces the one shown under the same id. One that belongs to a turn
+-- ends with it.
+local function add_toast(state, toast)
+  state = drop_toasts(state, "id", toast.id)
+  local toasts = {}
+  for _, shown in ipairs(state.toasts or {}) do toasts[#toasts + 1] = shown end
+  toasts[#toasts + 1] = shallow_merge(toast, { started_at_ms = tui.now_ms() })
+  return shallow_merge(state, { toasts = toasts })
+end
+
 local function close_and_flush_lead_unit(state)
   return transcript.flush_graph_results(transcript.close_lead_unit(state))
 end
@@ -302,16 +320,7 @@ local function handle_focus_cycle(msg, state)
   local now = tui.now_ms()
   if #run_panel.row_model(state, now) == 0
       and run_panel.recent_completed(state.runs, now) == nil then
-    local toasts = {}
-    for _, t in ipairs(state.toasts or {}) do toasts[#toasts + 1] = t end
-    toasts[#toasts + 1] = {
-      id            = "empty-sidebar-" .. tostring(tui.now_ms()),
-      text          = "can't focus an empty sidebar",
-      level         = "warn",
-      started_at_ms = tui.now_ms(),
-      ttl_ms        = 2500,
-    }
-    return shallow_merge(state, { toasts = toasts }), {}
+    return add_toast(state, { text = "can't focus an empty sidebar", level = "warn", ttl_ms = 2500 }), {}
   end
   return shallow_merge(state, {
     focus          = "sidebar",
@@ -727,33 +736,12 @@ local function handle_popup(msg, state)
   }), {}
 end
 
-local function drop_toasts(state, field, value)
-  if value == nil then return state end
-  local kept = {}
-  for _, toast in ipairs(state.toasts or {}) do
-    if toast[field] ~= value then kept[#kept + 1] = toast end
-  end
-  return shallow_merge(state, { toasts = kept })
-end
-
--- A toast replaces the one shown under the same id. One that belongs to a turn
--- ends with it.
 local function handle_toast(msg, state)
   if state.resuming then return state, {} end
-  state = drop_toasts(state, "id", msg.id)
-  local now = tui.now_ms()
-  local ttl = msg.ttl_ms or 2000
-  local toasts = {}
-  for _, t in ipairs(state.toasts or {}) do toasts[#toasts + 1] = t end
-  toasts[#toasts + 1] = {
-    id            = msg.id or tostring(now) .. "-" .. tostring(#toasts + 1),
-    text          = msg.text or "",
-    level         = msg.level or "info",
-    started_at_ms = now,
-    ttl_ms        = ttl,
-    turn_id       = msg.turn_id,
-  }
-  return shallow_merge(state, { toasts = toasts }), {}
+  return add_toast(state, {
+    id = msg.id, text = msg.text or "", level = msg.level or "info", ttl_ms = msg.ttl_ms or 2000,
+    turn_id = msg.turn_id,
+  }), {}
 end
 
 local function handle_model_set_ack(msg, state)
@@ -891,22 +879,8 @@ local function on_output(change)
 end
 
 local function handle_mouse_selection(msg, state)
-  local text = msg.text or ""
-  if #text > 0 then
-    local now = tui.now_ms()
-    tui.copy_to_clipboard(text)
-    local toasts = {}
-    for _, t in ipairs(state.toasts or {}) do toasts[#toasts + 1] = t end
-    toasts[#toasts + 1] = {
-      id            = "clipboard-" .. tostring(now),
-      text          = string.format("copied %d chars", #text),
-      level         = "info",
-      started_at_ms = now,
-      ttl_ms        = 4000,
-    }
-    return shallow_merge(state, { toasts = toasts }), {}
-  end
-  return state, {}
+  tui.copy_to_clipboard(msg.text)
+  return add_toast(state, { text = ("copied %d chars"):format(#msg.text), level = "info", ttl_ms = 4000 }), {}
 end
 
 local function display_value(value)
@@ -915,59 +889,32 @@ local function display_value(value)
   return nefor.json.encode(value) or tostring(value)
 end
 
--- Canonical failures carry structured errors ({code, message, detail}).
-local function compaction_error_text(value)
-  if type(value) == "string" then return value end
-  if type(value) ~= "table" then return "Context compaction failed." end
-  local normalized = error_value.normalize(value, "context_compaction_failed", "Context compaction failed.")
-  local detail = normalized.detail
-  if type(detail) == "table" and next(detail) == nil then detail = nil end
-  return error_value.display({ code = normalized.code, message = normalized.message, detail = detail })
+-- The compaction still shown as running that `is_it` accepts, and its place.
+local function pending_compaction(state, is_it)
+  for index, entry in ipairs(state.entries) do
+    if entry.kind == "compaction" and entry.status == "pending" and is_it(entry) then return index, entry end
+  end
 end
 
-local function replace_pending_compaction(state, compaction, status)
-  compaction = compaction or {}
+-- An entry from /compact shows no request until the conversation records one.
+local function of_request(request_id)
+  return function(entry) return entry.request_id == nil or entry.request_id == request_id end
+end
+
+local function compaction_started(state, compaction)
+  local request = { request_id = compaction.request_id }
+  local index, entry = pending_compaction(state, of_request(compaction.request_id))
+  if not index then return transcript.push_entry(state, Entry.compaction("pending", request)) end
+  if entry.request_id == compaction.request_id then return state end
+  return transcript.replace_entry(state, index, Entry.compaction("pending", request, entry.submission_id))
+end
+
+local function compaction_ended(state, compaction, status)
   -- A retry notice carries the compaction's id and ends with it.
   state = drop_toasts(state, "id", compaction.request_id)
-  local entries = {}
-  local replaced = false
-  for i, entry in ipairs(state.entries or {}) do
-    if not replaced and type(entry) == "table" and entry.kind == "compaction"
-        and entry.status == "pending"
-        and (entry.request_id == nil or entry.request_id == compaction.request_id) then
-      entries[i] = Entry.compaction({
-        submission_id = entry.submission_id,
-        request_id = compaction.request_id,
-        conversation_id = state.conversation_id,
-        status = status,
-        provider = compaction.provider,
-        model = compaction.model,
-        strategy = compaction.strategy,
-        trigger = compaction.trigger,
-        metadata = compaction.metadata,
-        display_summary = status == "complete"
-            and (compaction.display_summary or "Context compacted.")
-          or compaction_error_text(compaction.error),
-      })
-      replaced = true
-    else
-      entries[i] = entry
-    end
-  end
-  if replaced then return shallow_merge(state, { entries = entries }) end
-  return transcript.push_entry(state, Entry.compaction({
-    request_id = compaction.request_id,
-    conversation_id = state.conversation_id,
-    status = status,
-    provider = compaction.provider,
-    model = compaction.model,
-    strategy = compaction.strategy,
-    trigger = compaction.trigger,
-    metadata = compaction.metadata,
-    display_summary = status == "complete"
-        and (compaction.display_summary or "Context compacted.")
-      or compaction_error_text(compaction.error),
-  }))
+  local index, entry = pending_compaction(state, of_request(compaction.request_id))
+  if not index then return transcript.push_entry(state, Entry.compaction(status, compaction)) end
+  return transcript.replace_entry(state, index, Entry.compaction(status, compaction, entry.submission_id))
 end
 
 local function retain_optimistic_entries(state)
@@ -1233,39 +1180,17 @@ local function apply_conversation_action(state, item, ordered_cold)
       }))
   end
   if item.kind == "compaction_pending" then
-    local compaction = item.compaction or {}
-    local entries = {}
-    for i, entry in ipairs(state.entries or {}) do
-      if entry.kind == "compaction" and entry.status == "pending" then
-        if entry.request_id == compaction.request_id then return state end
-        if entry.request_id == nil then
-          entries[i] = Entry.compaction({
-            submission_id = entry.submission_id,
-            request_id = compaction.request_id,
-            conversation_id = state.conversation_id,
-            status = "pending",
-          })
-          for j = i + 1, #(state.entries or {}) do entries[j] = state.entries[j] end
-          return shallow_merge(state, { entries = entries })
-        end
-      end
-      entries[i] = entry
-    end
-    return transcript.push_entry(state, Entry.compaction({
-      request_id = compaction.request_id,
-      conversation_id = state.conversation_id,
-      status = "pending",
-    }))
+    return compaction_started(state, item.compaction)
   end
   if item.kind == "compaction_completed" then
-    return shallow_merge(replace_pending_compaction(state, item.compaction, "complete"), {
+    return shallow_merge(compaction_ended(state, item.compaction, "complete"), {
       current_context_tokens = NIL_SENTINEL,
     })
   end
   if item.kind == "compaction_failed" then
-    local failure = item.compaction and item.compaction.error
+    local failure = item.compaction.error
     local interrupted = type(failure) == "table" and failure.code == "compaction_interrupted"
-    return replace_pending_compaction(state, item.compaction, interrupted and "interrupted" or "failed")
+    return compaction_ended(state, item.compaction, interrupted and "interrupted" or "failed")
   end
   return state
 end
@@ -1288,37 +1213,19 @@ local function handle_rewind_rejected(msg, state)
   }), {}
 end
 
--- The lead loop refuses some /compact requests before the conversation
--- manager sees them. Its rejection names the request by the submission id
--- the TUI sent, and settles only that optimistic entry, live only.
+-- The lead loop refused a /compact before any conversation recorded it, so
+-- only the submission id tells which entry it was.
 local function handle_compaction_rejected(msg, state)
-  local submission_id = msg.submission_id
-  if state.resuming or msg._event_source ~= "engine"
-      or type(submission_id) ~= "string" or submission_id == "" then
-    return state, {}
-  end
-  local entries = {}
-  local settled = false
-  for i, entry in ipairs(state.entries or {}) do
-    if not settled and type(entry) == "table" and entry.kind == "compaction"
-        and entry.status == "pending" and entry.submission_id == submission_id then
-      entries[i] = Entry.compaction({
-        submission_id = submission_id,
-        request_id = entry.request_id,
-        conversation_id = entry.conversation_id or state.conversation_id,
-        status = "failed",
-        provider = msg.provider,
-        model = msg.model,
-        trigger = msg.trigger or entry.trigger,
-        display_summary = compaction_error_text(msg.message),
-      })
-      settled = true
-    else
-      entries[i] = entry
-    end
-  end
-  if not settled then return state, {} end
-  return shallow_merge(state, { entries = entries }), {}
+  local index, entry = pending_compaction(state, function(pending)
+    return msg.submission_id ~= nil and pending.submission_id == msg.submission_id
+  end)
+  if not index then return state, {} end
+  return transcript.replace_entry(state, index, Entry.compaction("failed", {
+    provider = msg.provider,
+    model = msg.model,
+    trigger = msg.trigger or entry.trigger,
+    error = msg.message,
+  }, entry.submission_id)), {}
 end
 
 local function present_conversation(state, projection_state, actions, ordered_cold)

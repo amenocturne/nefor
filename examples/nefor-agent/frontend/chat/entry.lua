@@ -1,3 +1,5 @@
+local error_value = require("nefor.error")
+
 local M = {}
 
 local version = 0
@@ -89,23 +91,35 @@ function M.agents_md(path, dir, text, notice_id)
   }
 end
 
-function M.compaction(opts)
-  opts = opts or {}
-  local v = next_v()
+-- Failures carry structured errors ({code, message, detail}) or plain text.
+local function compaction_error_text(value)
+  if type(value) == "string" then return value end
+  if type(value) ~= "table" then return "Context compaction failed." end
+  local err = error_value.normalize(value, "context_compaction_failed", "Context compaction failed.")
+  local detail = err.detail
+  if type(detail) == "table" and next(detail) == nil then detail = nil end
+  return error_value.display({ code = err.code, message = err.message, detail = detail })
+end
+
+-- `status` is "pending", "complete", "failed" or "interrupted". The id of the
+-- /compact that asked for it is known only when the person asked.
+function M.compaction(status, compaction, submission_id)
+  local summary
+  if status == "complete" then summary = "Context compacted."
+  elseif status ~= "pending" then summary = compaction_error_text(compaction.error) end
   return {
     kind = "compaction", role = "system",
-    submission_id = opts.submission_id,
-    request_id = opts.request_id,
-    conversation_id = opts.conversation_id,
-    provider = opts.provider,
-    model = opts.model,
-    strategy = opts.strategy,
-    trigger = opts.trigger,
-    status = opts.status or "complete",
-    display_summary = opts.display_summary,
-    model_context_artifact = opts.model_context_artifact,
-    metadata = opts.metadata,
-    v = v,
+    submission_id = submission_id,
+    request_id = compaction.request_id,
+    provider = compaction.provider,
+    model = compaction.model,
+    strategy = compaction.strategy,
+    trigger = compaction.trigger,
+    status = status,
+    display_summary = summary,
+    model_context_artifact = compaction.model_context_artifact,
+    metadata = compaction.metadata,
+    v = next_v(),
   }
 end
 

@@ -14,6 +14,10 @@ local function replace_entry(entries, idx, new_entry)
   return new_list
 end
 
+function M.replace_entry(state, idx, entry)
+  return shallow_merge(state, { entries = replace_entry(state.entries, idx, entry) })
+end
+
 local function append_entry(entries, entry)
   local new_list = {}
   for i = 1, #entries do new_list[i] = entries[i] end

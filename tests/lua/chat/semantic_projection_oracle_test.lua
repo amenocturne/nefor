@@ -253,7 +253,7 @@ local decorated = { entries = {} }
 for _, entry in ipairs(live.entries) do decorated.entries[#decorated.entries + 1] = entry end
 for _, entry in ipairs({
   Entry.graph_result("mag-run", "success", {}),
-  Entry.compaction({ request_id = "compact", status = "complete" }),
+  Entry.compaction("complete", { request_id = "compact" }),
   { kind = "toast", text = "notice" }, { kind = "popup" }, { kind = "sidebar" },
 }) do table.insert(decorated.entries, 2, entry) end
 eq(semantic.normalize(decorated).canonical, expected,

@@ -213,11 +213,7 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
     }
     local next_state = transcript.push_entry(
       shallow_merge(state, { input_value = "", completion = NIL_SENTINEL }),
-      Entry.compaction({
-        submission_id = submission_id,
-        trigger = "manual",
-        status = "pending",
-      })
+      Entry.compaction("pending", { trigger = "manual" }, submission_id)
     )
     return next_state, {
       { kind = "send_to", target = "engine", body = body },
