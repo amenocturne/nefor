@@ -6,6 +6,7 @@
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local provider_protocol = require("nefor.provider_protocol")
+local account_usage = require("nefor.account_usage_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local approval_protocol = require("nefor.approval_protocol")
 local actor_protocol = require("nefor.actor_protocol")
@@ -59,7 +60,6 @@ function M.initial_state(opening)
     pending = false,
     auth = {},
     usage = {},
-    usage_request_seq = 0,
     raw_selector = raw_selector.initial(),
     tool_displays = {},
     escape_token_seq = 0,
@@ -800,52 +800,11 @@ local function handle_usage_values(msg, state)
     end
   end
   local popup = state.popup
-  if popup and ((popup.usage_request_id ~= nil
-        and popup.usage_request_id == msg.request_id)
-      or (popup.usage_subscription_id ~= nil
-        and popup.usage_subscription_id == msg.subscription_id)) then
-    local values = {}
-    for usage_id, value in pairs(usage) do
-      if type(value) == "table" and value.kind ~= "unknown" then
-        values[#values + 1] = { usage_id = usage_id, usage = value }
-      end
-    end
-    table.sort(values, function(a, b) return a.usage_id < b.usage_id end)
-    local body = usage_view.markdown(values, os.time, os.date)
-    local unavailable = popup.usage_unavailable or {}
-    if #unavailable > 0 then
-      body = body .. "\n\nUnavailable: `" .. table.concat(unavailable, "`, `") .. "`."
-    end
-    popup = { variant = "info", title = "usage", body = body,
-      usage_request_id = msg.request_id, usage_subscription_id = msg.subscription_id,
-      usage_unavailable = unavailable }
+  if popup and popup.usage_ids then
+    popup = shallow_merge(popup, {
+      body = usage_view.popup(popup.usage_ids, usage, state.auth, os.time, os.date) })
   end
   return shallow_merge(state, { usage = usage, popup = popup }), {}
-end
-
-local function handle_usage_unavailable(msg, state)
-  if not (state.popup and state.popup.usage_request_id == msg.request_id) then
-    return state, {}
-  end
-  local ids = {}
-  for _, usage_id in ipairs(msg.usage_ids or {}) do ids[#ids + 1] = tostring(usage_id) end
-  table.sort(ids)
-  local detail = #ids > 0 and ("\n\nUnavailable: `" .. table.concat(ids, "`, `") .. "`.") or ""
-  return shallow_merge(state, { popup = shallow_merge(state.popup, {
-    body = state.popup.body .. detail,
-    usage_unavailable = ids,
-  }) }), {}
-end
-
-local function handle_usage_error(msg, state)
-  if not (state.popup and ((state.popup.usage_request_id ~= nil
-        and state.popup.usage_request_id == msg.request_id)
-      or (state.popup.usage_subscription_id ~= nil
-        and state.popup.usage_subscription_id == msg.subscription_id))) then
-    return state, {}
-  end
-  return shallow_merge(state, { popup = { variant = "error", title = "usage",
-    body = msg.message or "Could not refresh usage." } }), {}
 end
 
 local function handle_tool_start(msg, state)
@@ -2045,11 +2004,7 @@ local default_handlers = {
   [conversation_protocol.snapshot.kind]       = handle_conversation_event,
   [conversation_protocol.rewind_rejected.kind] = handle_rewind_rejected,
   [provider_protocol.context_usage.kind] = handle_context_usage,
-  [conversation_protocol.usage_snapshot.kind] = handle_usage_values,
-  [conversation_protocol.usage_update.kind]   = handle_usage_values,
-  [conversation_protocol.usage_query_unavailable.kind] = handle_usage_unavailable,
-  [conversation_protocol.usage_query_rejected.kind] = handle_usage_error,
-  [conversation_protocol.usage_publish_rejected.kind] = handle_usage_error,
+  [account_usage.values.kind] = handle_usage_values,
   [tool_protocol.registered.kind]               = handle_tool_register,
   [chat_protocol.graph_result_appended.kind] = handle_graph_result_append,
   [chat_protocol.popup.kind] = handle_popup,

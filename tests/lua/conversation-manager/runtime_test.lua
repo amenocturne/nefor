@@ -582,222 +582,31 @@ receive({ kind = "sessions.session_end", session_id = "session-2", producer_id =
 eq(actor._internals.active_invocations()["provider-3"], nil,
   "session end releases every active provider correlation")
 
--- Usage values remain provider-owned; the manager owns only exact-ID routing.
-receive({ kind = "conversation.usage.expose",
-  usage_ids = { "chatgpt/subscription" } }, "chatgpt")
-eq(last_body().kind, "conversation.usage.exposed")
-receive({ kind = "conversation.usage.expose",
-  usage_ids = { "chatgpt/subscription" } }, "other")
-eq(last_body().kind, "conversation.usage.exposure.rejected")
-eq(last_body().code, "usage_id_namespace_mismatch")
-receive({ kind = "conversation.usage.expose",
-  usage_ids = { "chatgpt/subscription" } }, "chatgpt-second")
-eq(last_body().kind, "conversation.usage.exposure.rejected")
-
-receive({ kind = "conversation.usage.query", request_id = "usage-unavailable",
-  usage_ids = { "missing/value" } }, "chat-surface")
-eq(last_body().kind, "conversation.usage.query.unavailable")
-eq(last_body().usage_ids[1], "missing/value")
-eq(last_body().reason, "usage_id_not_exposed")
-
-receive({ kind = "conversation.usage.query", request_id = "usage-query",
-  usage_ids = { "chatgpt/subscription" } }, "chat-surface")
-eq(last_body().kind, "conversation.usage.query.forwarded")
-eq(last_body().owner, "chatgpt")
-eq(last_body().requester, "chat-surface")
-receive({ kind = "conversation.usage.snapshot.reported", request_id = "usage-query",
-  values = { { usage_id = "chatgpt/subscription",
-    usage = { kind = "subscription", windows = {} } } } }, "chatgpt")
-eq(last_body().kind, "conversation.usage.snapshot")
-eq(last_body().requester, "chat-surface")
-eq(last_body().values[1].usage.kind, "subscription")
-
-receive({ kind = "conversation.usage.expose",
-  usage_ids = { "chatgpt/other" } }, "chatgpt")
-eq(last_body().kind, "conversation.usage.exposed")
-receive({ kind = "conversation.usage.query", request_id = "usage-exact",
-  usage_ids = { "chatgpt/subscription" } }, "chat-surface")
-eq(last_body().kind, "conversation.usage.query.forwarded")
-receive({ kind = "conversation.usage.snapshot.reported", request_id = "usage-exact",
-  values = { { usage_id = "chatgpt/other", usage = { kind = "free" } } } }, "chatgpt")
-eq(last_body().kind, "conversation.usage.publish.rejected")
-eq(last_body().code, "usage_snapshot_id_mismatch")
-
-receive({ kind = "conversation.usage.subscribe", subscription_id = "usage-status",
-  usage_ids = { "openrouter/session-total" } }, "chat-surface")
-local before_late_exposure = #emitted
-receive({ kind = "conversation.usage.expose",
-  usage_ids = { "openrouter/session-total" } }, "openrouter")
-eq(body_at(before_late_exposure + 1).kind, "conversation.usage.exposed")
-eq(last_body().kind, "conversation.usage.subscribe.forwarded")
-eq(last_body().subscription_id, "usage-status")
-receive({ kind = "conversation.usage.update.reported", subscription_id = "usage-status",
-  values = { { usage_id = "openrouter/session-total",
-    usage = { kind = "monetary", amount = "0.1", currency = "USD" } } } }, "openrouter")
-eq(last_body().kind, "conversation.usage.update")
-eq(last_body().values[1].usage.amount, "0.1")
-receive({ kind = "conversation.usage.update.reported", subscription_id = "usage-status",
-  values = {
-    { usage_id = "openrouter/session-total", usage = { kind = "free" } },
-    { usage_id = "openrouter/session-total", usage = { kind = "free" } },
-  } }, "openrouter")
-eq(last_body().kind, "conversation.usage.publish.rejected")
-eq(last_body().code, "usage_update_mismatch")
-receive({ kind = "conversation.usage.update.reported", subscription_id = "usage-status",
-  values = { { usage_id = "openrouter/session-total",
-    usage = { kind = "not-a-variant" } } } }, "openrouter")
-eq(last_body().kind, "conversation.usage.publish.rejected")
-
--- Re-exposure after a process-level reconnect is idempotent and restores forwarding.
-receive({ kind = "conversation.usage.expose",
-  usage_ids = { "openrouter/session-total" } }, "openrouter")
-eq(last_body().kind, "conversation.usage.exposed")
-receive({ kind = "conversation.usage.subscribe", subscription_id = "usage-status",
-  usage_ids = { "chatgpt/subscription" } }, "chat-surface")
-eq(last_body().kind, "conversation.usage.subscribe.forwarded")
-local before_session_usage_reroute = #emitted
-receive({ kind = "sessions.session_start", session_id = "session-3", producer_id = "fixture-producer" }, "sessions")
-eq(last_body().kind, "conversation.usage.subscribe.forwarded")
-eq(last_body().subscription_id, "usage-status")
-assert(#emitted > before_session_usage_reroute,
-  "session start re-forwards live subscriptions without provider interpretation")
-
--- Both opening paths preserve the reset but defer subscription forwarding
--- (which triggers the provider's automatic native usage request).
-for _, cold in ipairs({ true, false }) do
-  local forwarded = {}
-  local opening = "usage-opening"
-  local manager = runtime.build {
-    resume_id = cold and opening or nil,
-    now = function() return "t" end,
-    emit = function(payload)
-      local body = json.decode(payload).body
-      if body.kind == "conversation.usage.subscribe.forwarded" then
-        forwarded[#forwarded + 1] = body
-      end
-    end,
-  }
+-- Only the live session's own markers reset the conversations.
+do
+  local manager = runtime.build { now = function() return "t" end, emit = function() end }
   local function send(body, from) manager.receive_msg(envelope(body, from)) end
-  local function expose(id)
-    send({ kind = "conversation.usage.expose", usage_ids = { id } }, "mock")
-  end
-  local function subscribe(id)
-    send({ kind = "conversation.usage.subscribe", subscription_id = "status", usage_ids = { id } }, "frontend")
-  end
   local function create(id)
     send({ kind = "conversation.fact.append", fact = {
       kind = "created", event_id = id, conversation_id = id, provenance = {},
     } })
     assert(manager._internals.get(id))
   end
-  if not cold then
-    send({ kind = "sessions.session_start", session_id = "previous", producer_id = "fixture-producer" }, "sessions")
-    create("previous-conversation")
-  end
-  expose("mock/subscription")
-  subscribe("mock/subscription")
-  eq(#forwarded, cold and 0 or 1, "only the live subscription forwards immediately")
-  forwarded = {}
-  send({ kind = "sessions.session_start", session_id = "resumed", producer_id = "fixture-producer", from_resume = true, resume_id = opening }, "sessions")
+  send({ kind = "sessions.session_start", session_id = "previous", producer_id = "fixture-producer" }, "sessions")
+  create("previous-conversation")
+  send({ kind = "sessions.session_start", session_id = "resumed", producer_id = "fixture-producer", from_resume = true, resume_id = "opening" }, "sessions")
   eq(manager._internals.session_id(), "resumed", "session reset happens on start")
   eq(manager._internals.get("previous-conversation"), nil)
-  subscribe("mock/late")
-  expose("mock/late")
-  local function marker(id)
-    send({ kind = "sessions.resume_done", session_id = "resumed", producer_id = "fixture-producer", resume_id = id }, "sessions")
-  end
-  marker("previous-opening")
-  eq(#forwarded, 0, "no provider refresh on a stale marker or new exposure")
   create("current-conversation")
   send({ kind = "sessions.session_start", session_id = "malformed", producer_id = "different-producer",
     from_resume = true, resume_id = "not-this-opening", request_id = false }, "sessions")
   eq(manager._internals.session_id(), "resumed", "malformed start cannot replace active session")
-  assert(manager._internals.get("current-conversation"), "malformed start cannot clear conversation")
-  eq(#forwarded, 0, "malformed start cannot release usage deferral")
-  for _, mismatch in ipairs({ {request_id = "other"}, {session_id = "other"}, {producer_id = "other"},
-      {before_activation = true} }) do
-    for _, kind in ipairs({ "sessions.resume_done", "sessions.transition_failed" }) do
-      local body = { kind = kind, session_id = "resumed", producer_id = "fixture-producer",
-        resume_id = opening, operation = "resume" }
-      for key, value in pairs(mismatch) do body[key] = value end
-      send(body, "sessions")
-    end
-  end
   send({ kind = "sessions.session_end", session_id = "other", producer_id = "fixture-producer" }, "sessions")
   send({ kind = "sessions.session_end", session_id = "resumed", producer_id = "other" }, "sessions")
-  assert(manager._internals.get("current-conversation"), "unrelated ends preserve the active conversation")
-  eq(#forwarded, 0, "unrelated retirements cannot release usage deferral")
-  marker(opening)
-  marker(opening)
-  eq(#forwarded, 1, "one automatic refresh for the subscription and provider")
-  eq(forwarded[1].owner, "mock")
-  eq(forwarded[1].subscription_id, "status")
-  eq(table.concat(forwarded[1].usage_ids, ","), "mock/late,mock/subscription")
-  assert(manager._internals.get("current-conversation"), "matching completion does not reset again")
+  send({ kind = "sessions.resume_done", session_id = "resumed", producer_id = "fixture-producer", resume_id = "opening" }, "sessions")
+  assert(manager._internals.get("current-conversation"), "unrelated markers preserve the active conversation")
   send({ kind = "sessions.session_end", session_id = "resumed", producer_id = "fixture-producer" }, "sessions")
   eq(manager._internals.get("current-conversation"), nil, "matching end clears the conversation")
-end
-
--- A correlated failure keeps automatic usage blocked, even as providers
--- expose new IDs or the frontend subscribes again. Explicit queries are separate.
-for _, cold in ipairs({ true, false }) do
-  local forwarded, queried = {}, 0
-  local manager = runtime.build {
-    resume_id = cold and "opening" or nil,
-    now = function() return "t" end,
-    emit = function(payload)
-      local body = json.decode(payload).body
-      if body.kind == "conversation.usage.subscribe.forwarded" then
-        forwarded[#forwarded + 1] = body
-      elseif body.kind == "conversation.usage.query.forwarded" then
-        queried = queried + 1
-      end
-    end,
-  }
-  local function send(body, from) manager.receive_msg(envelope(body, from)) end
-  local function subscribe(id)
-    send({ kind = "conversation.usage.subscribe", subscription_id = "status", usage_ids = { id } }, "frontend")
-  end
-  local function expose(id)
-    send({ kind = "conversation.usage.expose", usage_ids = { id } }, "mock")
-  end
-  if not cold then
-    send({ kind = "sessions.session_start", session_id = "resumed", producer_id = "fixture-producer", from_resume = true, resume_id = "opening" }, "sessions")
-  end
-  send({ kind = "sessions.transition_failed", operation = "resume", session_id = "unavailable" }, "sessions")
-  expose("mock/ready")
-  subscribe("mock/ready")
-  eq(#forwarded, 0, "a rejected replacement does not clear active deferral")
-  subscribe("mock/late")
-  send({ kind = "sessions.transition_failed", producer_id = "fixture-producer", operation = "resume", session_id = "resumed",
-    resume_id = "opening" }, "sessions")
-  eq(#forwarded, 0, "failure does not refresh")
-  expose("mock/late")
-  eq(#forwarded, 0, "late exposure after a failed opening does not refresh")
-  send({ kind = "sessions.resume_done", session_id = "resumed", producer_id = "fixture-producer", resume_id = "opening" }, "sessions")
-  eq(#forwarded, 0, "a stale completion cannot release automatic usage")
-  subscribe("mock/ready")
-  eq(#forwarded, 0, "a new subscription request after failure does not refresh")
-  send({ kind = "conversation.usage.query", request_id = "explicit", usage_ids = { "mock/late" } }, "frontend")
-  eq(queried, 1, "an explicit usage query still forwards")
-
-  if cold then
-    send({ kind = "sessions.session_start", session_id = "fresh", producer_id = "fixture-producer" }, "sessions")
-  else
-    send({ kind = "sessions.session_end", session_id = "resumed", producer_id = "fixture-producer" }, "sessions")
-    subscribe("mock/late")
-    eq(#forwarded, 0, "ending the failed session alone does not release automatic usage")
-    send({ kind = "sessions.session_start", session_id = "replacement", producer_id = "fixture-producer", from_resume = true, resume_id = "next" }, "sessions")
-    send({ kind = "sessions.transition_failed", operation = "resume", resume_id = "opening" }, "sessions")
-    send({ kind = "sessions.resume_done", session_id = "resumed", producer_id = "fixture-producer", resume_id = "opening" }, "sessions")
-    eq(#forwarded, 0, "replacement remains deferred until its own completion")
-    send({ kind = "sessions.resume_done", session_id = "replacement", producer_id = "fixture-producer", resume_id = "next" }, "sessions")
-    send({ kind = "sessions.resume_done", session_id = "replacement", producer_id = "fixture-producer", resume_id = "next" }, "sessions")
-  end
-  eq(#forwarded, 1, "takeover refreshes the retained subscription exactly once")
-  eq(forwarded[1].owner, "mock")
-  eq(forwarded[1].subscription_id, "status")
-  eq(table.concat(forwarded[1].usage_ids, ","), "mock/late,mock/ready")
 end
 
 -- Compare the actual wire publications against the old full projection, then

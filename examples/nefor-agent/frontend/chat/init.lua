@@ -1,6 +1,8 @@
 -- Chat presentation choices for the example frontend. The config owns one
 -- reducer and its model per engine; the terminal only displays its view.
 local defaults = require("config.defaults")
+local account_usage = require("nefor.account_usage_protocol")
+local quota_policy = require("frontend.chat.quota_policy")
 local usage_ids = defaults.usage_ids
 local history = require("frontend.chat.history")
 local presentation = {
@@ -61,6 +63,10 @@ function M.new(cfg, opening, saved_sessions)
 
   return {
     initial_state = state,
+    -- Providers may have reported before the session opened, or not at all:
+    -- ask for what the status line shows once it has.
+    on_open = quota_policy.surfaces_enabled(usage)
+      and account_usage.query { usage_ids = usage.statusline_ids } or nil,
     update = function(model, event) return reduce(event, model) end,
     view = view,
   }

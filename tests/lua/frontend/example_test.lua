@@ -46,12 +46,14 @@ local conversation = require('nefor.conversation_protocol')
 local approval = require('nefor.approval_protocol')
 local preflights = {}
 local validate = function() end
+local on_open
 local function install(expected, replacement, current_id)
   on_timeout, write_error = nil, nil
   outputs, bus, shutdowns, errors, preflights, views = {}, {}, {}, {}, {}, {}
   local frontend = example.new {
     model = {
       initial_state = false,
+      on_open = on_open,
       view = function(state) return { kind = 'text', content = tostring(state) } end,
       update = function(state, message, is_input)
         if is_input then
@@ -244,6 +246,33 @@ assert(#shutdowns == 0 and #outputs == 8 and #bus == 2)
 flushed(2, 'recorder', 'current')
 flushed(2, 'recorder', 'current')
 assert(#shutdowns == 1 and shutdowns[1].code == 0)
+
+-- What a provider reported before the session opened is shown, and the screen
+-- asks for account usage once, after the resume has ended.
+do
+  local usage = require('nefor.account_usage_protocol')
+  on_open = usage.query { usage_ids = { 'mock-plugin/plan' } }
+  local prepare_empty = install(expected)
+  local started = sessions.session_start(expected)
+  started.from_resume = true
+  local ended = sessions.resume_ended(expected)
+  ended.replayed = 0
+  prepare_empty({}, { type = 'event', from = 'sessions', body = started },
+    { type = 'event', from = 'sessions', body = ended })
+  local reported = usage.values { values = { { usage_id = 'mock-plugin/plan', usage = { kind = 'free' } } } }
+  event(reported, 'mock-plugin')
+  event(reported, 'unconfigured-provider')
+  resume_start()
+  assert(#outputs == 0 and #bus == 0, 'nothing is asked while the session is resuming')
+  event(ended, 'sessions')
+  local shown = #outputs
+  assert(outputs[shown].from == 'mock-plugin' and outputs[shown].body.kind == usage.values.kind)
+  assert(#bus == 1 and bus[1].target == nil and bus[1].envelope.from == 'nefor-tui'
+    and bus[1].envelope.body.kind == usage.query.kind)
+  event(reported, 'mock-plugin')
+  assert(#outputs == shown + 1 and #bus == 1, 'later values are shown without another question')
+  on_open = nil
+end
 
 install(expected)
 resume_start()

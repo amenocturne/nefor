@@ -5,7 +5,7 @@ local restored = os.getenv('FIXTURE_SESSION_ID')
 local actor = require('core.actor')
 local emit = require('core.envelope').emit_as
 local event = require('core.event')
-local protocol = require('nefor.conversation_protocol')
+local account_usage = require('nefor.account_usage_protocol')
 local sessions_protocol = require('nefor.session_protocol')
 local session_module = require('libs.sessions')
 local replay = require('libs.sessions.replay')
@@ -15,7 +15,6 @@ local ready, opened, asked = false, false, false
 local request_id = 'probe-open'
 local opening = { session_id = restored, producer_id = sessions.producer_id(), request_id = request_id,
   resume_id = restored and session_module.new_resume_id() }
-local query_id = 'meter-probe/' .. sessions.producer_id()
 local query_seen = false
 local meter, usage_id, recorded = 'meter', 'meter/session-total', 'meter.usage.cost_contribution.recorded'
 local manager = require('libs.conversation-manager.runtime')
@@ -60,9 +59,7 @@ local function advance()
     emit('other', nil, { kind = recorded, usage_id = usage_id, contribution_id = 'not-owner', amount = '9', currency = 'USD' })
     emit(meter, 'fixture-target', { kind = recorded, usage_id = usage_id, contribution_id = 'not-broadcast', amount = '9', currency = 'USD' })
   end
-  emit('conversation-manager', nil, protocol.usage_query_forwarded {
-    owner = meter, request_id = query_id, usage_ids = { usage_id },
-  })
+  emit('ledger-witness', nil, account_usage.query { usage_ids = { usage_id } })
 end
 
 invoke_from_plugin_batch = actor.invoke_from_plugin_batch
@@ -83,15 +80,13 @@ actor.spawn { name = 'ledger-witness', receive_msg = function(entry)
         and body.producer_id == opening.producer_id and body.request_id == request_id) then
     opened = true
     advance()
-  elseif asked and decoded.decoded.from == 'conversation-manager' and body.kind == protocol.usage_query_forwarded.kind
-      and body.request_id == query_id then
+  elseif asked and decoded.decoded.from == 'ledger-witness' and body.kind == account_usage.query.kind then
     assert(opened and ready)
     query_seen = true
-  elseif query_seen and decoded.decoded.from == meter and body.kind == protocol.usage_snapshot_reported.kind
-      and body.request_id == query_id then
+  elseif query_seen and decoded.decoded.from == meter and body.kind == account_usage.values.kind then
     local out = assert(io.open(nefor.fs.data_root() .. '/ledger-observed.json', 'w'))
     out:write(nefor.json.encode({ session_id = sessions.current_id(), producer_id = sessions.producer_id(),
-      query_id = query_id, direct = provider._internals.usage_value(usage_id), reported = body.values }))
+      direct = provider._internals.usage_value(usage_id), reported = body.values }))
     out:close()
     nefor.engine.exit(0)
   end

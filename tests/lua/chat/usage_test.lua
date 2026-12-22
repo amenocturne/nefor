@@ -62,3 +62,30 @@ end
 assert(usage.footer(subscription(), no_clock, os.date) == "◕ 67%")
 assert(usage.footer({ kind = "free" }, no_clock, os.date) == "free")
 assert(usage.markdown_value(subscription(), no_clock, os.date) == "**Primary window**\n33% used · 67% available")
+
+-- /usage shows each account as its provider answers.
+tui = { now_ms = function() return 0 end }
+local account_usage = require("nefor.account_usage_protocol")
+local controller = require("frontend.chat.controller")
+local ids = { "plan/limits", "cost/total", "absent/total" }
+local policy = { command_ids = ids }
+local submit = require("frontend.chat.commands").build(
+  require("frontend.chat.slash").bind(policy, { max_entries = 1, excluded_names = {} }), policy)
+local answer = controller.default_handlers()[account_usage.values.kind]
+local function values(id, value) return account_usage.values { values = { { usage_id = id, usage = value } } } end
+
+local state = { auth = { plan = "connected", cost = "connected" }, entries = {},
+  usage = { ["plan/limits"] = { kind = "unknown" } } }
+local shown, effects = submit({ kind = "input.submit", value = "/usage" }, state)
+assert(#effects == 1 and effects[1].body.kind == account_usage.query.kind)
+assert(table.concat(effects[1].body.usage_ids, " ") == table.concat(ids, " "))
+assert(shown.popup.body == "Fetching usage…\n\nUnavailable: `absent/total`.", shown.popup.body)
+shown = answer(values("cost/total", { kind = "monetary", amount = "1.5", currency = "USD" }), shown)
+assert(shown.popup.body == "### cost/total\n\n**Cost**\n$1.5\n\nUnavailable: `absent/total`.", shown.popup.body)
+shown = answer(values("plan/limits", { kind = "unknown", reason = "login required" }), shown)
+assert(shown.popup.body == "### cost/total\n\n**Cost**\n$1.5\n\nUnavailable: `plan/limits`, `absent/total`.", shown.popup.body)
+shown = answer(values("plan/limits", { kind = "free" }), shown)
+assert(shown.popup.body == "### plan/limits\n\n**Free**\n\n### cost/total\n\n**Cost**\n$1.5\n\nUnavailable: `absent/total`.", shown.popup.body)
+shown.popup = nil
+shown = answer(values("plan/limits", { kind = "unknown" }), shown)
+assert(shown.popup == nil and shown.usage["plan/limits"].kind == "unknown", "a value without the popup only updates the status line")

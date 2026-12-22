@@ -110,6 +110,26 @@ function M.markdown_value(value, read_clock, local_date)
   return table.concat(sections, "\n\n")
 end
 
+-- The /usage popup. An account is unavailable when its provider is not running
+-- here or could not read it, and is awaited until its provider answers.
+function M.popup(ids, usage, providers, read_clock, local_date)
+  local known, unavailable, waiting = {}, {}, false
+  for _, usage_id in ipairs(ids) do
+    local value = usage[usage_id]
+    if value and value.kind ~= "unknown" then
+      known[#known + 1] = { usage_id = usage_id, usage = value }
+    elseif value or not (providers or {})[usage_id:match("^[^/]+")] then
+      unavailable[#unavailable + 1] = usage_id
+    else
+      waiting = true
+    end
+  end
+  local body = #known > 0 and M.markdown(known, read_clock, local_date)
+    or waiting and "Fetching usage…" or "Usage data is unavailable."
+  if #unavailable == 0 then return body end
+  return body .. "\n\nUnavailable: `" .. table.concat(unavailable, "`, `") .. "`."
+end
+
 function M.markdown(snapshot, read_clock, local_date)
   if type(snapshot) ~= "table" then return "Usage data is unavailable." end
   if snapshot.usage_id then return M.markdown_value(snapshot.usage, read_clock, local_date) end

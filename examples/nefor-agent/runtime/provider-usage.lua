@@ -1,14 +1,8 @@
 local M = {}
 
--- The status line follows both paid providers' usage.
-local function statusline_subscription(usage_ids)
-  return { subscription_id = "example-statusline", usage_ids = { usage_ids.chatgpt, usage_ids.openrouter } }
-end
-
 -- The plan's rate-limit windows, read from the provider's account.
 function M.chatgpt(usage_ids)
   return {
-    subscribe = statusline_subscription(usage_ids),
     exposures = {
       { usage_id = usage_ids.chatgpt, initial = { kind = "unknown" } },
     },
@@ -27,7 +21,6 @@ function M.openrouter(usage_ids)
   return {
     request_additions = { usage = { include = true } },
     usage = {
-      subscribe = statusline_subscription(usage_ids),
       exposures = {
         { usage_id = usage_ids.openrouter, initial = { kind = "unknown" } },
       },

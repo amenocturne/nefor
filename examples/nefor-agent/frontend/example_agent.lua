@@ -21,6 +21,7 @@ function M.new(options)
   local api = assert(options.sessions)
   local validate_import = assert(options.validate_import)
   local shutdown = assert(options.shutdown)
+  local model = assert(options.model)
   local peers, gate = assert(options.provider_peers), assert(options.tool_gate)
   local sources, projections = routes.live_routes(peers, gate)
   local preview = live_preview.new(peers, gate)
@@ -95,6 +96,7 @@ function M.new(options)
     if inspector then inspector.lifecycle(session.session_start.kind, identity) end
     for _, item in ipairs(deferred) do display(item.entry, item.message, deliver) end
     deferred = {}
+    if model.on_open and not options.exec then envelope.emit_as(screen, nil, model.on_open) end
   end
 
   local function await_terminal_projection(identity, project)
@@ -246,7 +248,6 @@ function M.new(options)
     end
   end
 
-  local model = assert(options.model)
   local view = model.view
   -- A resume can show its progress immediately. A boot-default view for
   -- /new would promise a session while the reducer still rejects submits.

@@ -11,6 +11,7 @@ local actor = require('core.actor')
 local emit = require('core.envelope').emit_as
 local event = require('core.event')
 local protocol = require('nefor.conversation_protocol')
+local account_usage = require('nefor.account_usage_protocol')
 local provider_protocol = require('nefor.provider_protocol')
 local sessions_protocol = require('nefor.session_protocol')
 local session_module = require('libs.sessions')
@@ -20,7 +21,7 @@ local sessions = assert(session_module.new { root = data .. '/sessions' })
 local producer_id = sessions.producer_id()
 local opening = { session_id = restored, producer_id = producer_id, request_id = 'open/' .. producer_id,
   resume_id = restored and session_module.new_resume_id() }
-local query_id, flush_id = 'usage/' .. producer_id, 'flush/' .. producer_id
+local flush_id = 'flush/' .. producer_id
 local source, usage_id = 'ledger-witness', 'openrouter/session-total'
 local conversation_id = 'openrouter-ledger'
 local p
@@ -35,7 +36,7 @@ local manager = require('libs.conversation-manager.runtime')
 local compositor = require('libs.compositors.provider')
 local provider = assert(compositor.spawn_spec(p.name, {
   '/bin/sh', '-c', [=[
-    printf '%s\n' '{"ready":true}' '{"kind":"openrouter.ready"}'
+    printf '%s\n' '{"ready":true}' '{"kind":"openrouter.hello"}'
     while IFS= read -r line; do
       case "$line" in
         *'"kind":"openrouter.completion.request"'*)
@@ -59,13 +60,13 @@ local provider = assert(compositor.spawn_spec(p.name, {
 }))
 provider = compositor.json_lines(provider)
 
-local exposed, opened, started, asked, forwarded, reported, snapshot
+local ready, opened, started, asked, snapshot
 local function query()
   asked = true
-  emit(source, nil, protocol.usage_query { request_id = query_id, usage_ids = { usage_id } })
+  emit(source, nil, account_usage.query { usage_ids = { usage_id } })
 end
 local function advance()
-  if started or not exposed or not opened then return end
+  if started or not ready or not opened then return end
   started = true
   if phase == 'live' then
     emit(source, nil, { kind = 'chat.input.submit', text = 'open durable accounting witness' })
@@ -87,9 +88,8 @@ actor.spawn { name = source, receive_msg = function(entry)
   if not decoded or entry.historical or not replay.original_broadcast_step(entry) then return end
   local body, from = decoded.body, decoded.decoded.from
   local control = replay.bus_control(entry, decoded.decoded)
-  if from == 'conversation-manager' and body.kind == protocol.usage_exposed.kind and body.owner == p.name then
-    assert(#body.usage_ids == 1 and body.usage_ids[1] == usage_id)
-    exposed = true
+  if from == p.name and body.kind == p.name .. '.hello' then
+    ready = true
     advance()
   elseif (control == sessions_protocol.resume_ended.kind and replay.same_opening(opening, body))
       or (phase == 'live' and control == sessions_protocol.session_start.kind
@@ -104,24 +104,15 @@ actor.spawn { name = source, receive_msg = function(entry)
       and body.request_id == 'priced-invocation' and body.event == 'completed' then
     assert(not asked)
     query()
-  elseif body.request_id == query_id then
-    if from == 'conversation-manager' and body.kind == protocol.usage_query_forwarded.kind then
-      assert(asked and opened and exposed and not forwarded and body.owner == p.name and body.requester == source)
-      assert(#body.usage_ids == 1 and body.usage_ids[1] == usage_id)
-      forwarded = true
-    elseif from == p.name and body.kind == protocol.usage_snapshot_reported.kind then
-      assert(forwarded and not reported)
-      reported = true
-    elseif from == 'conversation-manager' and body.kind == protocol.usage_snapshot.kind then
-      assert(reported and not snapshot and body.requester == source)
-      snapshot = body.values
-      emit(source, 'sessions', sessions_protocol.flush_requested { request_id = flush_id })
-    end
+  elseif from == p.name and body.kind == account_usage.values.kind and asked then
+    assert(not snapshot)
+    snapshot = body.values
+    emit(source, 'sessions', sessions_protocol.flush_requested { request_id = flush_id })
   elseif from == 'sessions' and body.kind == sessions_protocol.flush_done.kind and body.request_id == flush_id then
     assert(snapshot and body.session_id == sessions.current_id() and body.producer_id == producer_id and not body.error)
     local out = assert(io.open(data .. '/openrouter-observed.json', 'w'))
     assert(out:write(nefor.json.encode { session_id = sessions.current_id(), producer_id = producer_id,
-      query_id = query_id, values = snapshot }))
+      values = snapshot }))
     assert(out:close())
     nefor.engine.exit(0)
   end

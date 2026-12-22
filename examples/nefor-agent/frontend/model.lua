@@ -50,6 +50,7 @@ function M.new(cfg, opening, saved_sessions)
   local spec = with_bindings(api, chat.new, cfg, opening, saved_sessions)
   return {
     initial_state = spec.initial_state,
+    on_open = spec.on_open,
     view = function(state) return primitives.encode(with_bindings(api, spec.view, state)) end,
     needs_tick = function(state)
       return state.pending or state.popup ~= nil or next(state.runs) ~= nil or #(state.toasts or {}) ~= 0

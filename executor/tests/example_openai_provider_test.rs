@@ -495,15 +495,13 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
         assert(hello[1].body.name == "meter")
         spec.from_plugin({{ type = "event", from = "meter", body = {
           kind = "meter.ready" } }})
-        local startup_usage = _test.sent()
-        assert(#startup_usage == 1)
-        assert(startup_usage[1].kind == "conversation.usage.expose")
-        assert(startup_usage[1].body.usage_ids[1] == "meter/a")
-        assert(startup_usage[1].body.usage_ids[3] == "meter/native")
+        assert(#_test.sent() == 0)
         spec.from_plugin({{ type = "event", from = "meter", body = {
           kind = "meter.native.updated", remaining = 84 } }})
         assert(spec._internals.usage_value("meter/native").remaining == 84)
-        assert(#_test.sent() == 0)
+        local change = _test.sent()
+        assert(#change == 1 and change[1].kind == "account_usage.values")
+        assert(#change[1].body.values == 1 and change[1].body.values[1].usage.remaining == 84)
         local readiness = require("libs.startup-readiness")._new {
           required_plugins = { "meter" }, required_tools = {},
         }
@@ -585,34 +583,43 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
         assert(spec._internals.usage_value("meter/a").kind == "unknown")
         assert(spec._internals.usage_value("meter/b").amount == "0.0000005")
 
-        -- A same-owner mixed query is one complete snapshot, not partial responses.
-        _test.sent()
-        spec.to_plugin({{ type = "event", from = "conversation-manager", body = {
-          kind = "conversation.usage.query.forwarded", owner = "meter", request_id = "mixed",
-          usage_ids = { "meter/native", "meter/b" } } }})
-        assert(#_test.sent() == 0)
+        -- A query is answered with what is known; an account not read yet is
+        -- requested from the peer and published when it arrives.
+        local function query(...)
+          _test.sent(); _test.delivered()
+          spec.to_plugin({{ type = "event", from = "nefor-tui", body = {
+            kind = "account_usage.query", usage_ids = { ... } } }})
+          return _test.sent(), _test.delivered()
+        end
+        local answers, requests = query("meter/native", "meter/b", "other/total")
+        assert(#requests == 1 and requests[1].kind == "meter.native.request" and #answers == 1)
+        assert(#answers[1].body.values == 1 and answers[1].body.values[1].usage_id == "meter/b")
         spec.from_plugin({{ type = "event", from = "meter", body = {
           kind = "meter.native.updated", remaining = 42 } }})
-        local snapshot = _test.sent()[1]
-        assert(snapshot.kind == "conversation.usage.snapshot.reported")
-        assert(snapshot.body.request_id == "mixed" and #snapshot.body.values == 2)
-
-        -- Pending native correlations do not cross session boundaries.
+        answers = _test.sent()
+        assert(#answers == 1 and answers[1].body.values[1].usage.remaining == 42)
+        answers, requests = query("meter/native", "meter/b")
+        assert(#requests == 0 and #answers == 1 and #answers[1].body.values == 2)
+        answers, requests = query("other/total")
+        assert(#requests == 0 and #answers == 0)
         spec.from_plugin({{ type = "event", from = "meter", body = {
           kind = "meter.native.error", message = "temporarily unavailable" } }})
-        _test.sent()
-        spec.to_plugin({{ type = "event", from = "conversation-manager", body = {
-          kind = "conversation.usage.query.forwarded", owner = "meter", request_id = "stale",
-          usage_ids = { "meter/native" } } }})
-        assert(#_test.sent() == 0)
+        assert(_test.sent()[1].body.values[1].usage.reason == "temporarily unavailable")
+
+        -- A stopped provider still answers: the account cannot be read.
+        query("meter/native")
+        spec.on_process_observation { kind = "exit", peer = "meter", outcome = { kind = "clean_exit" } }
+        assert(_test.sent()[1].body.values[1].usage.reason == "provider_transport_lost")
+        local deliver = nefor.engine.deliver
+        nefor.engine.deliver = function() return nil, { code = "writer_closed", message = "stopped" } end
+        answers = query("meter/native")
+        assert(#answers == 1 and answers[1].body.values[1].usage.reason == "stopped")
+        nefor.engine.deliver = deliver
+
         spec.to_plugin({{ type = "event", from = "sessions", session_control = "sessions.session_start", body = {
           kind = "sessions.session_start", session_id = "next", producer_id = "fixture-producer" } }})
-        _test.sent()
-        spec.from_plugin({{ type = "event", from = "meter", body = {
-          kind = "meter.native.updated", remaining = 10 } }})
-        for _, event in ipairs(_test.sent()) do
-          assert(event.body.request_id ~= "stale")
-        end
+        assert(#_test.sent() == 0)
+        assert(spec._internals.usage_value("meter/native").kind == "unknown")
         spec._internals.record_configured_usage({ event = "usage", request_id = "reset",
           completion_id = "valid-after-reset",
           usage = { extensions = { cost_a = 1, cost_b = 2, byok_b = false } } })
@@ -630,7 +637,6 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
           contribution_id = "good", amount = "0.5", currency = "USD" })
         assert(replayed._internals.usage_value("meter/a").reason
           == "malformed_contribution_record")
-        assert(#_test.sent() == 0)
 
         -- Config errors are rejected while constructing the compositor.
         local invalid = options()

@@ -3,6 +3,7 @@
 
 local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
+local account_usage = require("nefor.account_usage_protocol")
 local provider_protocol = require("nefor.provider_protocol")
 local replay = require("libs.sessions.replay")
 local session_protocol = require("nefor.session_protocol")
@@ -92,10 +93,6 @@ function M.spawn_spec(name, command, opts)
   local usage_config = opts.usage
   local usage_values = {}
   local usage_value_versions = {}
-  local latest_subscription_snapshot = nil
-  local pending_usage_exposure = nil
-  local usage_queries = {}
-  local usage_subscriptions = {}
   local usage_contributions = {}
   -- Imported rows are not peer egress. Stage only this provider's saved
   -- accounting records until the matching live cold opening activates them.
@@ -131,8 +128,8 @@ function M.spawn_spec(name, command, opts)
     return json_data.copy(value)
   end
 
-  local function usage_ids()
-    local ids, seen = {}, {}
+  local function load_exposures()
+    local seen = {}
     for _, descriptor in ipairs((usage_config and usage_config.exposures) or {}) do
       if type(descriptor.usage_id) ~= "string"
           or descriptor.usage_id:sub(1, #name + 1) ~= name .. "/" then
@@ -142,45 +139,24 @@ function M.spawn_spec(name, command, opts)
         error("provider.spawn_spec: duplicate usage exposure")
       end
       seen[descriptor.usage_id] = true
-      ids[#ids + 1] = descriptor.usage_id
-      if usage_values[descriptor.usage_id] == nil then
-        usage_values[descriptor.usage_id] = copy_usage(descriptor.initial)
-      end
-    end
-    table.sort(ids)
-    return ids
-  end
-
-  local function publish_usage_values(subscription_id, values)
-    if #values == 0 then return end
-    emit_synthetic(name, conversation_protocol.usage_update_reported {
-      subscription_id = subscription_id,
-      values = values,
-    })
-  end
-
-  local function notify_usage(usage_id)
-    local subscription_ids = {}
-    for subscription_id in pairs(usage_subscriptions) do
-      subscription_ids[#subscription_ids + 1] = subscription_id
-    end
-    table.sort(subscription_ids)
-    for _, subscription_id in ipairs(subscription_ids) do
-      local wanted = usage_subscriptions[subscription_id]
-      if wanted[usage_id] then
-        publish_usage_values(subscription_id, {
-          { usage_id = usage_id, usage = copy_usage(usage_values[usage_id]) },
-        })
-      end
+      usage_values[descriptor.usage_id] = copy_usage(descriptor.initial)
     end
   end
 
-  local suppress_usage_notifications = false
+  local function publish_usage(ids)
+    local values = {}
+    for _, usage_id in ipairs(ids) do
+      values[#values + 1] = { usage_id = usage_id, usage = copy_usage(usage_values[usage_id]) }
+    end
+    if #values > 0 then emit_synthetic(name, account_usage.values { values = values }) end
+  end
+
+  local restoring_usage = false
 
   local function set_usage(usage_id, usage)
     usage_values[usage_id] = copy_usage(usage)
     usage_value_versions[usage_id] = (usage_value_versions[usage_id] or 0) + 1
-    if not suppress_usage_notifications then notify_usage(usage_id) end
+    if not restoring_usage then publish_usage({ usage_id }) end
   end
 
   local hook_helpers = {
@@ -448,28 +424,21 @@ function M.spawn_spec(name, command, opts)
     return copy_usage(rule.extract(clone_table(snapshot)))
   end
 
-  local function usage_snapshot(request_id, values, usage)
-    values[#values + 1] = { usage_id = usage_config.subscription.usage_id, usage = copy_usage(usage) }
-    emit_synthetic(name, conversation_protocol.usage_snapshot_reported {
-      request_id = request_id, values = values })
-  end
-
-  local function resolve_usage(usage)
+  local account_requested = false
+  local function account_read(usage)
+    account_requested = false
     set_usage(usage_config.subscription.usage_id, usage)
-    for id, values in pairs(usage_queries) do usage_snapshot(id, values, usage) end
-    usage_queries = {}
   end
 
   local function process_native_usage(body)
     local rule = usage_config and usage_config.subscription
     if not rule then return false end
     if body.kind == rule.updated_kind then
-      latest_subscription_snapshot = clone_table(body)
-      latest_subscription_snapshot.kind = nil
-      resolve_usage(extract_subscription(rule, latest_subscription_snapshot))
+      local snapshot = clone_table(body)
+      snapshot.kind = nil
+      account_read(extract_subscription(rule, snapshot))
     elseif body.kind == rule.error_kind then
-      latest_subscription_snapshot = nil
-      resolve_usage({ kind = "unknown", reason = body.message or "provider_error" })
+      account_read({ kind = "unknown", reason = body.message or "provider_error" })
     else
       return false
     end
@@ -821,16 +790,6 @@ function M.spawn_spec(name, command, opts)
       -- (ready/goodbye both return nil from outbound).
       local _, err = translator.maybe_inject_static_token(env, opts)
       if err then log_refusal(kinds.auth_set, err) end
-      if pending_usage_exposure and type(env.body) == "table"
-          and env.body.kind == kinds.ready then
-        emit_synthetic(name, conversation_protocol.usage_expose {
-          usage_ids = pending_usage_exposure })
-        if usage_config and usage_config.subscribe then
-          emit_synthetic("chat-surface", conversation_protocol.usage_subscribe {
-            subscription_id = usage_config.subscribe.subscription_id,
-            usage_ids = usage_config.subscribe.usage_ids })
-        end
-      end
 
       if type(env.body) == "table" then
         local body = env.body
@@ -971,9 +930,8 @@ function M.spawn_spec(name, command, opts)
 
   local function settle_all_unknown()
     cancelled_requests = {}
-    latest_subscription_snapshot = nil
-    if next(usage_queries) then
-      resolve_usage({ kind = "unknown", reason = "provider_transport_lost" })
+    if account_requested then
+      account_read({ kind = "unknown", reason = "provider_transport_lost" })
     end
     fail_preparation({ code = "compaction_catalog_failed", message = "Provider transport lost during catalog preparation" })
     local resources = cleanup_resources
@@ -1051,23 +1009,19 @@ function M.spawn_spec(name, command, opts)
         contribution_totals = {}
         cancelled_requests = {}
         request_usage_versions = {}
-        usage_queries = {}
-        latest_subscription_snapshot = nil
         local adopt_accounting = imported_accounting and body.from_resume == true
           and body.resume_id == accounting_opening
-        -- A subscriber should not observe an empty ledger between reset and
-        -- adoption. No imported row asks the native peer to do work.
-        if adopt_accounting then suppress_usage_notifications = true end
+        -- Nobody should see an empty ledger between reset and adoption. The
+        -- reader asks once its session is open; no imported row asks the
+        -- native peer to do work.
+        restoring_usage = true
         for _, descriptor in ipairs((usage_config and usage_config.exposures) or {}) do
           set_usage(descriptor.usage_id, descriptor.initial)
         end
         if adopt_accounting then
           for _, record in ipairs(imported_accounting) do fold_recorded_contribution(record) end
-          suppress_usage_notifications = false
-          for _, descriptor in ipairs((usage_config and usage_config.exposures) or {}) do
-            notify_usage(descriptor.usage_id)
-          end
         end
+        restoring_usage = false
         accounting_opening, imported_accounting = nil, nil
       end
       if hooks.intercept_to_plugin then
@@ -1075,47 +1029,22 @@ function M.spawn_spec(name, command, opts)
           goto continue
         end
       end
-      if type(env.body) == "table" and env.body.kind == conversation_protocol.usage_query_forwarded.kind
-          and env.body.owner == name then
-        local values, needs_native = {}, false
+      if type(body) == "table" and body.kind == account_usage.query.kind then
         local rule = usage_config and usage_config.subscription
+        local known, unread = {}, false
         for _, usage_id in ipairs(body.usage_ids or {}) do
-          if rule and usage_id == rule.usage_id then
-            needs_native = true
-          else
-            values[#values + 1] = { usage_id = usage_id, usage = copy_usage(usage_values[usage_id]) }
+          if rule and usage_id == rule.usage_id and usage_values[usage_id].kind == "unknown" then
+            unread = true
+          elseif usage_values[usage_id] then
+            known[#known + 1] = usage_id
           end
         end
-        if needs_native and latest_subscription_snapshot then
-          usage_snapshot(body.request_id, values, extract_subscription(rule, latest_subscription_snapshot))
-        elseif needs_native then
+        publish_usage(known)
+        if unread then
+          -- The value is published when the peer reports it.
+          account_requested = true
           local ok, err = translator.deliver({ kind = rule.request_kind })
-          if ok then
-            usage_queries[body.request_id] = values
-          else
-            usage_snapshot(body.request_id, values, { kind = "unknown", reason = err.message })
-          end
-        elseif #values > 0 then
-          emit_synthetic(name, conversation_protocol.usage_snapshot_reported {
-            request_id = env.body.request_id, values = values })
-        end
-        goto continue
-      end
-      if type(env.body) == "table" and env.body.kind == conversation_protocol.usage_subscribe_forwarded.kind
-          and env.body.owner == name then
-        local wanted = usage_subscriptions[env.body.subscription_id] or {}
-        usage_subscriptions[env.body.subscription_id] = wanted
-        local values = {}
-        for _, usage_id in ipairs(env.body.usage_ids or {}) do
-          wanted[usage_id] = true
-          values[#values + 1] = { usage_id = usage_id,
-            usage = copy_usage(usage_values[usage_id]) }
-        end
-        publish_usage_values(env.body.subscription_id, values)
-        local rule = usage_config and usage_config.subscription
-        if rule and wanted[rule.usage_id] then
-          local ok, err = translator.deliver({ kind = rule.request_kind })
-          if not ok then log_refusal(rule.request_kind, err, body.subscription_id) end
+          if not ok then account_read({ kind = "unknown", reason = err.message }) end
         end
         goto continue
       end
@@ -1194,7 +1123,7 @@ function M.spawn_spec(name, command, opts)
       and type(usage_config.contributions) ~= "table" then
     error("provider.spawn_spec: usage.contributions must be an array")
   end
-  local exposed_ids = usage_ids()
+  load_exposures()
   local subscription = usage_config and usage_config.subscription
   if subscription ~= nil then
     if type(subscription) ~= "table"
@@ -1225,7 +1154,6 @@ function M.spawn_spec(name, command, opts)
     contribution_rules_by_kind[rule.event_kind] = rule
     contribution_rules_by_usage_id[rule.usage_id] = rule
   end
-  if #exposed_ids > 0 then pending_usage_exposure = exposed_ids end
 
   local function fold_provider_prefix(entry)
     if conversations.observe then conversations.observe(entry) end

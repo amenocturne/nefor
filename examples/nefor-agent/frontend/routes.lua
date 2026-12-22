@@ -2,6 +2,7 @@
 -- effect is published like `emit`: a broadcast step.
 local chat = require("nefor.chat_protocol")
 local session = require("nefor.session_protocol")
+local account_usage = require("nefor.account_usage_protocol")
 local conversation = require("nefor.conversation_protocol")
 local graph = require("nefor.graph_protocol")
 local approval = require("nefor.approval_protocol")
@@ -34,8 +35,7 @@ function M.live_routes(providers, gate)
   local function engine_or_provider(source) return source == "engine" or from_provider(source) end
   allow(from("conversation-manager"), conversation.active_changed, conversation.fact_recorded,
     conversation.projection_delta, conversation.snapshot,
-    conversation.rewind_rejected, conversation.usage_snapshot, conversation.usage_update,
-    conversation.usage_query_unavailable, conversation.usage_query_rejected, conversation.usage_publish_rejected)
+    conversation.rewind_rejected)
   allow(from("mag"), graph.run_started, graph.nodes_declared, graph.arrival, graph.firing,
     graph.diagnostic, graph.actor_spawned, graph.actor_ready, graph.actor_busy, graph.actor_idle,
     graph.actor_killed, graph.modification_rejected, graph.modification_noop, graph.run_complete, graph.run_failed)
@@ -46,7 +46,7 @@ function M.live_routes(providers, gate)
   -- The loop's refusal of a /compact it never forwarded (targeted, live only:
   -- the fold drops historical rows and cold open does not stage it).
   allow(from("engine"), chat.compaction_failed)
-  allow(from_provider, chat.models_listed, chat.auth_status, provider.context_usage)
+  allow(from_provider, chat.models_listed, chat.auth_status, provider.context_usage, account_usage.values)
   sources[provider.event_reported.kind] = function(source, body, entry)
     return from_provider(source) and body.provider == source
       and replay.original_broadcast_step(entry) and retry_notice.eligible(body)

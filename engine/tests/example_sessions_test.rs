@@ -211,11 +211,10 @@ fn jsonl_keeps_control_and_provider_traffic() {
             event = "completed",
         }))
         sessions_test._persist_envelope(entry("chat", {
-            kind = "conversation.usage.query", request_id = "usage-1",
-            usage_ids = { "chatgpt/subscription" },
+            kind = "account_usage.query", usage_ids = { "chatgpt/subscription" },
         }))
-        sessions_test._persist_envelope(entry("conversation-manager", {
-            kind = "conversation.usage.snapshot", request_id = "usage-1", values = {},
+        sessions_test._persist_envelope(entry("chatgpt", {
+            kind = "account_usage.values", values = {},
         }))
         -- The provider-namespaced accounting contribution is the one durable
         -- usage event. Runtime query/subscription traffic above remains absent.
@@ -251,9 +250,7 @@ fn jsonl_keeps_control_and_provider_traffic() {
     assert!(kinds
         .iter()
         .any(|kind| kind.starts_with("conversation.provider.")));
-    assert!(kinds
-        .iter()
-        .any(|kind| kind.starts_with("conversation.usage.")));
+    assert!(kinds.iter().any(|kind| kind.starts_with("account_usage.")));
     assert_eq!(
         &kinds[kinds.len() - 2..],
         ["conversation.fact.recorded", "conversation.fact.recorded"]
@@ -1230,14 +1227,8 @@ async fn provider_monetary_ledger_reopens_from_the_session_file_alone() {
         live["reported"],
         json!([{"usage_id":"meter/session-total","usage":expected}])
     );
-    let mut query_ids = std::collections::BTreeSet::new();
-    let live_query = live["query_id"].as_str().unwrap();
-    assert!(query_ids.insert(live_query.to_owned()));
-    // Cold import sees the old reply too; it cannot satisfy the new probe.
-    assert!(String::from_utf8_lossy(&bytes)
-        .lines()
-        .any(|line| line.contains("conversation.usage.snapshot.reported")
-            && line.contains(live_query)));
+    // Cold import sees the old answer too; the probe takes only live ones.
+    assert!(String::from_utf8_lossy(&bytes).contains("account_usage.values"));
     let cold = tempfile::tempdir().unwrap();
     for (phase, root) in [("cold", &cold)] {
         let actual =
@@ -1245,7 +1236,6 @@ async fn provider_monetary_ledger_reopens_from_the_session_file_alone() {
                 .await;
         assert_eq!(actual["session_id"], id);
         assert_ne!(actual["producer_id"], live["producer_id"]);
-        assert!(query_ids.insert(actual["query_id"].as_str().unwrap().to_owned()));
         assert_eq!(
             actual["reported"], live["reported"],
             "{phase}: published ledger"
@@ -1506,13 +1496,9 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
     );
     assert_eq!(charges[0]["from"], "openrouter");
     assert_eq!(charges[0]["body"]["contribution_id"], "priced-completion");
-    assert!(
-        events(&bytes).any(|env| env["from"] == "conversation-manager"
-            && env["body"]["kind"] == "conversation.usage.snapshot"
-            && env["body"]["request_id"] == live["query_id"])
-    );
+    assert!(events(&bytes)
+        .any(|env| env["from"] == "openrouter" && env["body"]["kind"] == "account_usage.values"));
 
-    let mut ids = std::collections::BTreeSet::from([live["query_id"].as_str().unwrap().to_owned()]);
     for phase in ["cold"] {
         let root = tempfile::tempdir().unwrap();
         disposable_config(root.path(), &settings);
@@ -1520,9 +1506,8 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
             observe_session_file_actor(root.path(), phase, Some((id, &bytes)), fixture, report)
                 .await;
         assert_eq!(actual["session_id"], id);
-        assert!(ids.insert(actual["query_id"].as_str().unwrap().to_owned()));
         assert_ne!(actual["producer_id"], live["producer_id"]);
-        assert_eq!(actual["values"], expected, "{phase}: fresh public snapshot");
+        assert_eq!(actual["values"], expected, "{phase}: fresh answer");
         assert!(
             !root.path().join("data/completion-requests.jsonl").exists(),
             "{phase}: restored invocation reached the stdio peer"
@@ -1531,7 +1516,7 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
         let tail = after
             .strip_prefix(bytes.as_slice())
             .expect("opening preserves saved prefix");
-        let mut new_snapshots = 0;
+        let mut new_answers = 0;
         for env in events(tail) {
             let body = &env["body"];
             assert_ne!(body["kind"], cost_kind, "{phase}: re-emitted charge: {env}");
@@ -1539,20 +1524,11 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
                 body["kind"], "conversation.provider.event.reported",
                 "{phase}: re-emitted generation: {env}"
             );
-            if env["from"] == "conversation-manager"
-                && body["kind"] == "conversation.usage.snapshot"
-            {
-                assert_eq!(
-                    body["request_id"], actual["query_id"],
-                    "{phase}: historical snapshot re-emitted"
-                );
-                new_snapshots += 1;
+            if body["kind"] == "account_usage.values" {
+                new_answers += 1;
             }
         }
-        assert_eq!(
-            new_snapshots, 1,
-            "{phase}: exactly one new public snapshot was flushed"
-        );
+        assert_eq!(new_answers, 1, "{phase}: exactly one new answer was saved");
     }
 }
 

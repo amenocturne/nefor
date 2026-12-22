@@ -2,7 +2,7 @@
 -- run a recognized command, or submit the text as conversation input.
 
 local tool_protocol = require("nefor.tool_protocol")
-local conversation_protocol = require("nefor.conversation_protocol")
+local account_usage = require("nefor.account_usage_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
 local common = require("frontend.chat.common")
@@ -72,28 +72,22 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
         popup = { variant = "warning", title = "/usage",
           body = "No configured provider exposes usage." } }), {}
     end
-    local cached = {}
-    for _, usage_id in ipairs(ids) do
-      if type(state.usage) == "table" and type(state.usage[usage_id]) == "table"
-          and state.usage[usage_id].kind ~= "unknown" then
-        cached[#cached + 1] = { usage_id = usage_id, usage = state.usage[usage_id] }
-      end
+    -- An account that could not be read before is asked again.
+    local usage = {}
+    for usage_id, value in pairs(state.usage or {}) do
+      if value.kind ~= "unknown" then usage[usage_id] = value end
     end
-    local usage_request_seq = (state.usage_request_seq or 0) + 1
-    local request_id = "chat-usage:" .. tostring(usage_request_seq)
     return shallow_merge(state, {
       input_value = "", completion = NIL_SENTINEL,
-      usage_request_seq = usage_request_seq,
+      usage = usage,
       popup = {
         variant = "info",
         title = "usage",
-        body = #cached > 0 and usage_view.markdown(cached, os.time, os.date) or "Fetching usage…",
-        usage_request_id = request_id,
+        body = usage_view.popup(ids, usage, state.auth, os.time, os.date),
+        usage_ids = ids,
       },
     }), {
-      { kind = "send_to", target = "engine",
-        body = conversation_protocol.usage_query { request_id = request_id,
-          usage_ids = ids } },
+      { kind = "send_to", target = "engine", body = account_usage.query { usage_ids = ids } },
     }
   end
   if cmd == "safe" or cmd == "auto" or cmd == "yolo" then
