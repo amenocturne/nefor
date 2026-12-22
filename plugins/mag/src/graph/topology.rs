@@ -715,6 +715,16 @@ fn derived(arrival: &TypedArrival, derivation: Derivation) -> Result<TypedArriva
     }
     let id = descriptor_id(&derivation.descriptor)
         .ok_or_else(|| TopologyError::Failed("transform descriptor has no semantic id".into()))?;
+    let constructor_id = match derivation.constructor_id {
+        Some(selected) => selected,
+        None if derivation.descriptor["kind"] == "adt" => {
+            let name = constructor_of(payload.get("value")).ok_or_else(|| {
+                TopologyError::Failed("transformed ADT has no constructor".into())
+            })?;
+            semantic::constructor(&derivation.descriptor, name)?.id
+        }
+        None => id.clone(),
+    };
     Ok(TypedArrival::factory(ArrivalFields {
         arrival_id: arrival.arrival_id.clone(),
         from: arrival.from.clone(),
@@ -723,7 +733,7 @@ fn derived(arrival: &TypedArrival, derivation: Derivation) -> Result<TypedArriva
         r#type: derivation.descriptor.clone(),
         declared_type_id: Some(id.clone()),
         declared_type: Some(derivation.descriptor),
-        constructor_id: Some(derivation.constructor_id.unwrap_or(id)),
+        constructor_id: Some(constructor_id),
         protocol_wire: wire,
         product_position: Some(-1),
         payload: Value::Object(payload),
