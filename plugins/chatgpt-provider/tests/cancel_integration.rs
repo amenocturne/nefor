@@ -864,6 +864,7 @@ async fn legacy_native_web_context_replays_without_hosted_activity() {
 }
 
 struct ScriptedSseReply {
+    /// The status line's code and reason, plus any extra header lines.
     status: &'static str,
     body: String,
     declared_length: usize,
@@ -899,10 +900,17 @@ impl ScriptedSseReply {
             linger,
         }
     }
-    fn unavailable() -> Self {
+    fn unavailable_for_30_seconds() -> Self {
+        Self {
+            status: "503 Service Unavailable\r\nRetry-After: 30",
+            ..Self::complete("")
+        }
+    }
+
+    fn unavailable_without_its_body() -> Self {
         Self {
             status: "503 Service Unavailable",
-            ..Self::complete("")
+            ..Self::stalled(Duration::from_millis(600))
         }
     }
 }
@@ -1134,7 +1142,7 @@ async fn cancelling_a_recovering_request_lets_the_next_request_through() {
         listener,
         vec![
             ScriptedSseReply::truncated(""),
-            ScriptedSseReply::unavailable(),
+            ScriptedSseReply::unavailable_for_30_seconds(),
             ScriptedSseReply::complete(concat!(
                 "data: {\"type\":\"response.output_text.delta\",\"delta\":\"answered\"}\n\n",
                 "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\"}}\n\n"
@@ -1147,13 +1155,23 @@ async fn cancelling_a_recovering_request_lets_the_next_request_through() {
         start_direct_harness(base_url.clone(), test_responses_client(base_url)).await;
 
     submit_direct_completion(&in_tx, "killed-worker").await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while hits.load(Ordering::SeqCst) < 2 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+    for (attempt, status) in [(1, None), (2, Some(503))] {
+        let decision = wait_for_completion_event(
+            &mut out_rx,
+            "killed-worker",
+            "retry_decision",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("each failure is reported");
+        assert_eq!(decision["attempt"], attempt);
+        assert_eq!(decision["retry"], true);
+        if let Some(status) = status {
+            assert_eq!(decision["status"], status);
+            assert_eq!(decision["error"], "HTTP 503 Service Unavailable");
+            assert_eq!(decision["delay_ms"], 30_000, "Retry-After is honoured");
         }
-    })
-    .await
-    .expect("the replay reaches the server and is told to back off");
+    }
     in_tx
         .send(Ok(event_env(
             &kind("completion.cancel"),
@@ -1171,6 +1189,68 @@ async fn cancelling_a_recovering_request_lets_the_next_request_through() {
     )
     .await
     .expect("the next request is sent and answered");
+    assert_eq!(completed["text"], "answered");
+
+    finish_harness(in_tx, loop_handle).await;
+    server.await.expect("server");
+}
+
+#[tokio::test]
+async fn failed_requests_are_reported_and_retried() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (mut dropped, _) = listener.accept().await.expect("accept");
+        let _ = read_request_json(&mut dropped).await;
+        drop(dropped);
+        let replies = vec![
+            ScriptedSseReply::unavailable_without_its_body(),
+            ScriptedSseReply::complete(concat!(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"answered\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\"}}\n\n"
+            )),
+        ];
+        serve_scripted_sse(listener, replies, Arc::new(AtomicUsize::new(0))).await;
+    });
+    let base_url = format!("http://{addr}");
+    let client = ResponsesClient::with_http_and_limits(
+        reqwest::Client::builder().build().expect("HTTP client"),
+        base_url.clone(),
+        "test-installation".into(),
+        "nefor_test".into(),
+        StreamLimits {
+            response_headers: Duration::from_millis(300),
+            ..StreamLimits::default()
+        },
+    );
+    let (in_tx, mut out_rx, loop_handle) = start_direct_harness(base_url, client).await;
+
+    submit_direct_completion(&in_tx, "failing").await;
+    let mut reasons = Vec::new();
+    for _ in 0..2 {
+        let decision = wait_for_completion_event(
+            &mut out_rx,
+            "failing",
+            "retry_decision",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("each failure is reported");
+        assert_eq!(decision["retry"], true);
+        reasons.push(decision["error"].as_str().expect("reason").to_owned());
+    }
+    assert!(
+        reasons[0].starts_with("could not send Responses request: "),
+        "{reasons:?}"
+    );
+    assert_eq!(
+        reasons[1],
+        "HTTP 503 Service Unavailable: <response body timed out>"
+    );
+    let completed =
+        wait_for_completion_event(&mut out_rx, "failing", "completed", Duration::from_secs(5))
+            .await
+            .expect("the retry is answered");
     assert_eq!(completed["text"], "answered");
 
     finish_harness(in_tx, loop_handle).await;

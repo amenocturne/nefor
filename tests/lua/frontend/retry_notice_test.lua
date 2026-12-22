@@ -101,4 +101,6 @@ for k, v in pairs(legacy.body) do assert(private[3].body[k] == v, k) end
 feed(round, { historical = true }); feed(round, { target = 'nefor-tui' }); feed(wrong_source)
 feed(report('round', { provider = 'another' })); feed(report('round', { event = 'retry_decision' }))
 assert(#private == 4)
+assert(notices.ttl_ms({ delay_ms = 30000 }) > 30000, 'the notice outlives the wait')
+assert(notices.ttl_ms({}) == notices.ttl_ms(nil) and notices.ttl_ms(nil) > 0)
 print('retry_notice: eligible toasts and private live projection passed')

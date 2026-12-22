@@ -8,6 +8,7 @@ local M = {}
 -- headroom for the TUI to add its process-relative clock without wrapping.
 local MAX_DISPLAY_TTL_MS = (1 << 53) - 1
 local DISPLAY_GRACE_MS = 1500
+local MIN_DISPLAY_TTL_MS = 3500
 
 local function transport_retry(body)
   return body.event == "retry" and (body.phase == "attempt" or body.phase == "round")
@@ -27,6 +28,13 @@ function M.toast(body)
     id = body.request_id, request_id = body.request_id, provider = body.provider,
     text = body.message, level = "warn", ttl_ms = body.delay_ms + DISPLAY_GRACE_MS,
   }
+end
+
+-- A recorded retry's notice stays up until the next attempt starts, and long
+-- enough to read when that is at once.
+function M.ttl_ms(provenance)
+  local delay = type(provenance) == "table" and provenance.delay_ms
+  return MIN_DISPLAY_TTL_MS + (type(delay) == "number" and delay or 0)
 end
 
 return M

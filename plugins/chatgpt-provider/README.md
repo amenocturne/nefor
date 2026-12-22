@@ -119,8 +119,8 @@ this validation and rejects unknown fields or tier values before HTTP.
 ## Stream recovery
 
 A Responses attempt is provisional until the provider emits a semantic terminal
-event. Transient connection resets, premature EOFs, idle timeouts, and transient
-provider failures therefore discard the entire attempt and replay the same
+event. Connection failures, HTTP 429 and 5xx, resets, premature EOFs, timeouts, and
+transient provider failures therefore discard the entire attempt and replay the same
 provider round even when text, reasoning, native output, or tool-call fragments
 have already streamed. Discarded content remains available in the canonical
 conversation audit, but is retracted from the TUI and excluded from future model
@@ -129,10 +129,15 @@ abandoned attempt cannot have executed a local tool.
 
 Recovery continues until success or explicit cancellation by default. Backoff
 uses full jitter with a 30-second ceiling. Each request retries on its own; none
-waits for another. `--response-headers-timeout-ms` (default 120000) bounds the wait
-for response headers, and `--stream-idle-timeout-ms` (default 300000, as in Codex)
-the time between two SSE events; SSE comments don't count as events. Set `--stream-retry-timeout-seconds <seconds>` only when an
+waits for another. A `Retry-After` lengthens the delay, up to the same ceiling.
+`--response-headers-timeout-ms` (default 120000) bounds the wait for response
+headers and, for an error response, its whole body. `--stream-idle-timeout-ms`
+(default 300000, as in Codex) bounds the time between two SSE events; SSE comments
+don't count as events. Set `--stream-retry-timeout-seconds <seconds>` only when an
 embedding needs a finite elapsed recovery window.
+
+Compaction retries the same failures for up to five minutes. It has nowhere to
+report a retry, so after that it fails with the last error.
 
 A failed Responses stream attempt on the request-scoped completion wire emits
 `retry_decision`, whether or not another attempt will run. The compositor logs

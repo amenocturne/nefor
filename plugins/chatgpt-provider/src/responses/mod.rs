@@ -126,23 +126,12 @@ pub const DEFAULT_ORIGINATOR: &str = "nefor_cli_rs";
 /// alongside codex's releases.
 pub const CODEX_COMPAT_CLIENT_VERSION: &str = "0.177.3";
 
-/// Retry policy for the initial POST to `/responses` and `/models`.
-/// Codex's cloud edge (Envoy) does its own short internal retries and
-/// then returns 503 — without a second layer of retries on our side a
-/// single momentary backend hiccup propagates straight to the user as
-/// `chat.error` and ends the turn.
+/// Retry policy of the requests that have nowhere to report a retry: the model
+/// list and compaction. A completion's retries belong to the dispatcher, which
+/// reports each one.
 ///
-/// Only the *initial* HTTP exchange is retried. Once the SSE stream
-/// has yielded bytes, mid-stream failures route through a different
-/// code path (`ResponsesStreamRead`) and are only recoverable by the
-/// dispatcher by discarding and replaying the provisional provider attempt.
-///
-/// Budget-driven (not attempt-count-driven): keep retrying as long as
-/// the next backoff would still fit inside the 5-minute window. Backoff
-/// doubles (1s → 2s → 4s → … → 30s cap), so the schedule is roughly
-/// `[1, 2, 4, 8, 16, 30, 30, 30, ...]` and gives up after ~10 attempts
-/// once the cap dominates. Cancellation is handled by the caller
-/// dropping the task — `tokio::time::sleep` is cancellation-safe.
+/// Retries go on while the next delay still fits the budget. Delays double up
+/// to the cap. Cancellation is the caller dropping the future.
 const RETRY_BUDGET_MS: u64 = 5 * 60 * 1_000;
 const RETRY_BASE_DELAY_MS: u64 = 1_000;
 const RETRY_MAX_DELAY_MS: u64 = 30_000;
@@ -265,10 +254,8 @@ impl ResponsesClient {
     /// stream items — callers can pattern-match on the first error
     /// rather than juggling state across `Option<Result>`s.
     ///
-    /// Transient failures (502/503/504 + connection errors) are retried with
-    /// exponential backoff inside a 5-minute budget; see the `RETRY_*`
-    /// constants above for the policy. Missing response headers are not
-    /// retried here: the caller decides, and can report it.
+    /// One attempt: the caller decides about a retry ([`is_transient`]) and
+    /// can report it.
     pub async fn stream(
         &self,
         request: &ResponsesApiRequest,
@@ -277,15 +264,22 @@ impl ResponsesClient {
     ) -> Result<ResponseStream, ChatgptError> {
         let url = format!("{}/responses", self.base_url.trim_end_matches('/'));
 
-        let response = self
-            .post_with_retry(
-                &url,
-                |builder| builder.json(request),
-                auth,
-                "responses",
-                Some(turn),
-            )
-            .await?;
+        let mut headers = headers::build_headers(auth, &self.installation_id, &self.originator)?;
+        turn.add_headers(&mut headers)?;
+
+        // An error response has to arrive whole within the header limit, so a
+        // body that never comes cannot hold the request.
+        let deadline = tokio::time::Instant::now() + self.limits.response_headers;
+        let sent = self.http.post(url).headers(headers).json(request).send();
+        let response = tokio::time::timeout_at(deadline, sent)
+            .await
+            .map_err(|_| ChatgptError::ResponsesHeadersTimeout {
+                timeout_ms: self.limits.response_headers.as_millis() as u64,
+            })??;
+        if !response.status().is_success() {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            return Err(http_error_from_response(response, remaining).await);
+        }
 
         turn.capture_response_headers(response.headers());
         let usage = UsageSnapshot::from_headers(response.headers());
@@ -312,111 +306,9 @@ impl ResponsesClient {
             .send()
             .await?;
         if !response.status().is_success() {
-            let status = response.status().as_u16();
-            return Err(http_error_from_response(response, status).await);
+            return Err(http_error_from_response(response, REQUEST_TIMEOUT).await);
         }
         response.json().await.map_err(ChatgptError::from)
-    }
-
-    /// POST a request to `url` with retry-on-transient-failure. Rebuilds
-    /// the request from scratch on each attempt because `RequestBuilder`
-    /// is consumed by `.send()` and serialised bodies aren't trivially
-    /// clonable. `build_body` lets callers inject `.json(...)` or any
-    /// other body shape per attempt.
-    async fn post_with_retry<F>(
-        &self,
-        url: &str,
-        build_body: F,
-        auth: &AuthSnapshot,
-        op: &str,
-        turn: Option<&ResponsesTurnContext>,
-    ) -> Result<reqwest::Response, ChatgptError>
-    where
-        F: Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
-    {
-        let started = Instant::now();
-        let mut attempt: u32 = 0;
-        loop {
-            let mut headers =
-                headers::build_headers(auth, &self.installation_id, &self.originator)?;
-            if let Some(turn) = turn {
-                turn.add_headers(&mut headers)?;
-            }
-            let builder = self.http.post(url).headers(headers);
-            let send_result =
-                tokio::time::timeout(self.limits.response_headers, build_body(builder).send())
-                    .await;
-
-            match send_result {
-                Ok(Ok(resp)) if resp.status().is_success() => return Ok(resp),
-                Ok(Ok(resp)) => {
-                    let status = resp.status().as_u16();
-                    let retry_after = retry_after_seconds(resp.headers());
-                    let endpoint_error = http_error_from_response(resp, status).await;
-                    let terminal_quota = match &endpoint_error {
-                        ChatgptError::ResponsesEndpoint { body, .. } => {
-                            response_signals_terminal_quota_denial(status, body)
-                        }
-                        _ => false,
-                    };
-                    if !is_transient_status(status) || terminal_quota {
-                        return Err(endpoint_error);
-                    }
-                    let next_delay = retry_delay(attempt, retry_after);
-                    if !budget_allows(started, next_delay) {
-                        tracing::warn!(
-                            op,
-                            attempt = attempt + 1,
-                            status,
-                            elapsed_ms = started.elapsed().as_millis() as u64,
-                            budget_ms = RETRY_BUDGET_MS,
-                            "retry budget exhausted; surfacing error",
-                        );
-                        return Err(endpoint_error);
-                    }
-                    tracing::warn!(
-                        op,
-                        attempt = attempt + 1,
-                        status,
-                        delay_ms = next_delay.as_millis() as u64,
-                        elapsed_ms = started.elapsed().as_millis() as u64,
-                        "transient HTTP failure; retrying after backoff",
-                    );
-                    tokio::time::sleep(next_delay).await;
-                    attempt += 1;
-                }
-                Ok(Err(e)) => {
-                    if !is_transient_transport(&e) {
-                        return Err(e.into());
-                    }
-                    let next_delay = retry_delay(attempt, None);
-                    if !budget_allows(started, next_delay) {
-                        tracing::warn!(
-                            op, attempt = attempt + 1,
-                            error = %e,
-                            elapsed_ms = started.elapsed().as_millis() as u64,
-                            budget_ms = RETRY_BUDGET_MS,
-                            "retry budget exhausted; surfacing error",
-                        );
-                        return Err(e.into());
-                    }
-                    tracing::warn!(
-                        op, attempt = attempt + 1,
-                        error = %e,
-                        delay_ms = next_delay.as_millis() as u64,
-                        elapsed_ms = started.elapsed().as_millis() as u64,
-                        "network error; retrying after backoff",
-                    );
-                    tokio::time::sleep(next_delay).await;
-                    attempt += 1;
-                }
-                Err(_) => {
-                    return Err(ChatgptError::ResponsesHeadersTimeout {
-                        timeout_ms: self.limits.response_headers.as_millis() as u64,
-                    })
-                }
-            }
-        }
     }
 
     /// GET `{base_url}/models` and return the list available to the
@@ -424,8 +316,8 @@ impl ResponsesClient {
     /// its `/model` picker. The response shape is `{ "models": [...] }`
     /// with rich metadata per entry; we only need slug + display fields.
     ///
-    /// Retries transient failures with the same policy as [`Self::stream`]
-    /// — the model picker shouldn't block on a single backend hiccup.
+    /// Retries transient failures within [`RETRY_BUDGET_MS`]: the model
+    /// picker shouldn't block on a single backend hiccup.
     pub async fn list_models(&self, auth: &AuthSnapshot) -> Result<Vec<ModelEntry>, ChatgptError> {
         let url = format!(
             "{}/models?client_version={}",
@@ -449,7 +341,7 @@ impl ResponsesClient {
                 Ok(resp) => {
                     let status = resp.status().as_u16();
                     let retry_after = retry_after_seconds(resp.headers());
-                    let endpoint_error = http_error_from_response(resp, status).await;
+                    let endpoint_error = http_error_from_response(resp, REQUEST_TIMEOUT).await;
                     let terminal_quota = match &endpoint_error {
                         ChatgptError::ResponsesEndpoint { body, .. } => {
                             response_signals_terminal_quota_denial(status, body)
@@ -517,8 +409,37 @@ impl ResponsesClient {
     }
 
     /// POST `{base_url}/responses` with the native compaction trigger and
-    /// return the single opaque compaction item from the SSE response.
+    /// return the single opaque compaction item from the SSE response. Retries
+    /// transient failures within [`RETRY_BUDGET_MS`].
     pub async fn compact_v2(
+        &self,
+        request: &ResponsesApiRequest,
+        auth: &AuthSnapshot,
+        turn: &mut ResponsesTurnContext,
+    ) -> Result<Vec<ResponseItem>, ChatgptError> {
+        let started = Instant::now();
+        let mut attempt: u32 = 0;
+        loop {
+            let error = match self.compact_once(request, auth, turn).await {
+                Ok(items) => return Ok(items),
+                Err(error) => error,
+            };
+            let delay = retry_delay(attempt, None).max(error.retry_after().unwrap_or_default());
+            if !is_transient(&error) || !budget_allows(started, delay) {
+                return Err(error);
+            }
+            attempt += 1;
+            tracing::warn!(
+                attempt,
+                %error,
+                delay_ms = delay.as_millis() as u64,
+                "compaction failed; retrying after backoff",
+            );
+            tokio::time::sleep(delay).await;
+        }
+    }
+
+    async fn compact_once(
         &self,
         request: &ResponsesApiRequest,
         auth: &AuthSnapshot,
@@ -542,13 +463,19 @@ impl ResponsesClient {
                     ..
                 } => compacted.push(item),
                 ResponseEvent::Completed { .. } => completed = true,
+                ResponseEvent::Failed { response } => {
+                    return Err(ChatgptError::ResponsesStreamParse(format!(
+                        "compaction failed: {}",
+                        response["error"]["message"]
+                            .as_str()
+                            .unwrap_or("response.failed")
+                    )))
+                }
                 _ => {}
             }
         }
         if !completed {
-            return Err(ChatgptError::ResponsesStreamParse(
-                "compaction stream closed before response.completed".into(),
-            ));
+            return Err(ChatgptError::ResponsesStreamEnded);
         }
         if compacted.len() != 1 {
             return Err(ChatgptError::ResponsesStreamParse(format!(
@@ -616,15 +543,37 @@ fn retry_after_seconds(headers: &reqwest::header::HeaderMap) -> Option<u64> {
 }
 
 /// Drain a non-2xx response body and wrap it as a
-/// [`ChatgptError::ResponsesEndpoint`]. Pulled out so the retry loop's
-/// "give up" and "no-retry, surface immediately" arms share one shape
-/// for body capture.
-async fn http_error_from_response(resp: reqwest::Response, status: u16) -> ChatgptError {
-    let body = resp
-        .text()
-        .await
-        .unwrap_or_else(|_| "<unreadable response body>".to_string());
-    ChatgptError::ResponsesEndpoint { status, body }
+/// [`ChatgptError::ResponsesEndpoint`]. The status alone decides most retries,
+/// so a body that doesn't arrive within `limit` is given up, not waited for.
+async fn http_error_from_response(resp: reqwest::Response, limit: Duration) -> ChatgptError {
+    let status = resp.status().as_u16();
+    let retry_after = retry_after_seconds(resp.headers()).map(|s| retry_delay(0, Some(s)));
+    let body = match tokio::time::timeout(limit, resp.text()).await {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) => "<unreadable response body>".to_string(),
+        Err(_) => "<response body timed out>".to_string(),
+    };
+    ChatgptError::ResponsesEndpoint {
+        status,
+        body,
+        retry_after,
+    }
+}
+
+/// Whether sending the same request again can succeed.
+pub(crate) fn is_transient(error: &ChatgptError) -> bool {
+    match error {
+        ChatgptError::ResponsesEndpoint { status, body, .. } => {
+            is_transient_status(*status) && !response_signals_terminal_quota_denial(*status, body)
+        }
+        ChatgptError::Http(error) => is_transient_transport(error),
+        ChatgptError::ResponsesHeadersTimeout { .. }
+        | ChatgptError::ResponsesStreamRead(_)
+        | ChatgptError::ResponsesStreamIdleTimeout { .. }
+        | ChatgptError::ResponsesStreamRecoveryTimeout { .. }
+        | ChatgptError::ResponsesStreamEnded => true,
+        _ => false,
+    }
 }
 
 /// Whether the retry budget can absorb one more `next_delay` wait

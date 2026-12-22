@@ -69,7 +69,12 @@ pub enum ChatgptError {
     /// captured for diagnostics. Surfaced before any SSE frame is
     /// yielded.
     #[error("responses endpoint returned {status}: {body}")]
-    ResponsesEndpoint { status: u16, body: String },
+    ResponsesEndpoint {
+        status: u16,
+        body: String,
+        /// The server's `Retry-After`, within the retry delay cap.
+        retry_after: Option<std::time::Duration>,
+    },
 
     /// Mid-stream transport read failure (TCP reset or chunked decoder
     /// error). The dispatcher discards the provisional attempt before replay.
@@ -121,4 +126,14 @@ pub enum ChatgptError {
     /// to `unwrap` a Result<_, ChatsError>.
     #[error("chat operation failed: {0}")]
     Chats(#[from] crate::state::ChatsError),
+}
+
+impl ChatgptError {
+    /// How long the server asked to wait before the next attempt.
+    pub fn retry_after(&self) -> Option<std::time::Duration> {
+        match self {
+            Self::ResponsesEndpoint { retry_after, .. } => *retry_after,
+            _ => None,
+        }
+    }
 }

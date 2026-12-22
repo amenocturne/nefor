@@ -31,6 +31,7 @@ local tool_display = require("nefor.tool_display")
 local workflow_controls = require("frontend.chat.workflow_controls")
 local exit_controls = require("frontend.chat.exit_controls")
 local queued_input = require("frontend.chat.queued_input")
+local retry_notice = require("frontend.retry_notice")
 local model_selection = require("frontend.chat.model_selection")
 local raw_selector = require("frontend.chat.raw_selector")
 local error_value  = require("nefor.error")
@@ -1186,7 +1187,7 @@ local function apply_conversation_action(state, item, ordered_cold)
       id = retry.id,
       level = "warning",
       text = "Retrying: " .. display_value(retry.reason or "provider retry"),
-      ttl_ms = 3500,
+      ttl_ms = retry_notice.ttl_ms(retry.provenance),
     }, state))
   end
   if item.kind == "turn_restored" then

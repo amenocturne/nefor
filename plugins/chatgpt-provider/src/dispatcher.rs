@@ -23,8 +23,7 @@ use crate::responses::request::{
 };
 use crate::responses::stream::{ResponseEvent, ResponseStream};
 use crate::responses::{
-    is_transient_status, response_signals_terminal_quota_denial, ModelEntry, ResponsesClient,
-    ResponsesTurnContext, UsageSnapshot,
+    is_transient, ModelEntry, ResponsesClient, ResponsesTurnContext, UsageSnapshot,
 };
 use crate::state::{
     ChatConfiguration, ChatId, Chats, HistoryEntry, Message, ServiceTier, ToolCall,
@@ -2310,7 +2309,7 @@ async fn compact(
         result = ctx.responses_client.compact_v2(&req, &auth, &mut turn) => result,
     }
     .map_err(|error| match error {
-        ChatgptError::ResponsesEndpoint { status, body } => {
+        ChatgptError::ResponsesEndpoint { status, body, .. } => {
             format!("compact HTTP {status}: {}", snippet(&body))
         }
         e => format!("compact failed: {e}"),
@@ -2835,20 +2834,13 @@ struct StreamFailure {
     diagnostic: String,
     status: Option<u16>,
     retryable: bool,
+    retry_after: Option<Duration>,
 }
 
 impl StreamFailure {
     fn from_error(error: ChatgptError) -> Self {
-        let request_retryable = match &error {
-            ChatgptError::ResponsesEndpoint { status, body } => {
-                is_transient_status(*status)
-                    && !response_signals_terminal_quota_denial(*status, body)
-            }
-            ChatgptError::Http(error) => {
-                error.is_connect() || error.is_timeout() || error.is_request()
-            }
-            _ => false,
-        };
+        let retryable = is_transient(&error);
+        let retry_after = error.retry_after();
         // Keep remote text and URLs out of the aggregate log, without changing the
         // error already used for stream reports and terminal results.
         let (diagnostic, status) = match &error {
@@ -2879,6 +2871,14 @@ impl StreamFailure {
             | ChatgptError::ResponsesStreamEnded => (error.to_string(), None),
             _ => ("Responses stream failed".into(), None),
         };
+        let message = match &error {
+            ChatgptError::ResponsesEndpoint { body, .. } if body.is_empty() => diagnostic.clone(),
+            ChatgptError::ResponsesEndpoint { body, .. } => {
+                format!("{diagnostic}: {}", snippet(body))
+            }
+            ChatgptError::Http(error) => format!("{diagnostic}: {error}"),
+            error => format!("stream error: {error}"),
+        };
         let kind = match error {
             ChatgptError::ResponsesStreamRead(_) => StreamFailureKind::BodyRead,
             ChatgptError::ResponsesHeadersTimeout { .. } => StreamFailureKind::HeadersTimeout,
@@ -2893,10 +2893,11 @@ impl StreamFailure {
         };
         Self {
             kind,
-            message: format!("stream error: {error}"),
+            message,
             diagnostic,
             status,
-            retryable: kind.transport_retryable() || request_retryable,
+            retryable,
+            retry_after,
         }
     }
 
@@ -2907,6 +2908,7 @@ impl StreamFailure {
             diagnostic: "provider reported response.failed".into(),
             status: None,
             retryable: response_failure_is_transient(response),
+            retry_after: None,
         }
     }
 }
@@ -3363,120 +3365,100 @@ async fn run_turn(
                 auth_401_recovery_stage = 0;
                 s
             }
-            Err(error @ ChatgptError::ResponsesStreamRecoveryTimeout { .. }) => {
-                ResponseStream::new(
-                    Box::pin(futures::stream::once(async move { Err(error) })),
-                    None,
-                )
-            }
-            Err(ChatgptError::ResponsesEndpoint { status, body }) => {
-                if is_transient_status(status)
-                    && !response_signals_terminal_quota_denial(status, &body)
-                {
-                    let error = ChatgptError::ResponsesEndpoint { status, body };
-                    ResponseStream::new(
-                        Box::pin(futures::stream::once(async move { Err(error) })),
-                        None,
-                    )
-                } else {
-                    if status == 401 {
-                        let failed_token = auth_snap
-                            .tokens
-                            .as_ref()
-                            .map(|tokens| tokens.access_token.clone());
-                        let disk_credentials_adopted = if auth_401_recovery_stage == 0 {
-                            match ctx.auth.adopt_disk_credentials().await {
-                                Ok(adopted) => adopted,
+            // The attempt failed like a broken stream, so it takes the same
+            // path: retried, and reported.
+            Err(error) if is_transient(&error) => ResponseStream::new(
+                Box::pin(futures::stream::once(async move { Err(error) })),
+                None,
+            ),
+            Err(ChatgptError::ResponsesEndpoint { status, body, .. }) => {
+                if status == 401 {
+                    let failed_token = auth_snap
+                        .tokens
+                        .as_ref()
+                        .map(|tokens| tokens.access_token.clone());
+                    let disk_credentials_adopted = if auth_401_recovery_stage == 0 {
+                        match ctx.auth.adopt_disk_credentials().await {
+                            Ok(adopted) => adopted,
+                            Err(error) => {
+                                tracing::warn!(%error, "could not reload auth file after 401");
+                                false
+                            }
+                        }
+                    } else {
+                        false
+                    };
+                    let recovery_action =
+                        auth_401_action(auth_401_recovery_stage, disk_credentials_adopted);
+                    match recovery_action {
+                        Auth401Action::RetryReloaded => {
+                            auth_401_recovery_stage = 1;
+                            operation_usage =
+                                Some(OperationUsage::record_iteration(operation_usage, None));
+                            continue;
+                        }
+                        Auth401Action::ForceRefresh => {}
+                        Auth401Action::Fail => {
+                            let snap = ctx.auth.apply_error(HTTP_401_MESSAGE.to_owned()).await;
+                            send_line(&ctx.out_tx, auth_status_body(&ctx.args, &snap)).await?;
+                        }
+                    }
+                    if recovery_action == Auth401Action::ForceRefresh {
+                        if let Some(failed_token) = failed_token {
+                            match ctx.auth.force_refresh_after(&failed_token).await {
+                                Ok(_) => {
+                                    auth_401_recovery_stage = 2;
+                                    operation_usage = Some(OperationUsage::record_iteration(
+                                        operation_usage,
+                                        None,
+                                    ));
+                                    continue;
+                                }
                                 Err(error) => {
-                                    tracing::warn!(%error, "could not reload auth file after 401");
-                                    false
+                                    final_error = Some(format!("token refresh failed: {error}"));
+                                    if let Err(ChatgptError::Transport(error)) =
+                                        handle_refresh_error(ctx, Some(chat_id), error).await
+                                    {
+                                        return Err(error);
+                                    }
+                                    errored = true;
+                                    final_finish_reason = Some("error".into());
+                                    break;
                                 }
                             }
                         } else {
-                            false
-                        };
-                        let recovery_action =
-                            auth_401_action(auth_401_recovery_stage, disk_credentials_adopted);
-                        match recovery_action {
-                            Auth401Action::RetryReloaded => {
-                                auth_401_recovery_stage = 1;
-                                operation_usage =
-                                    Some(OperationUsage::record_iteration(operation_usage, None));
-                                continue;
-                            }
-                            Auth401Action::ForceRefresh => {}
-                            Auth401Action::Fail => {
-                                let snap = ctx.auth.apply_error(HTTP_401_MESSAGE.to_owned()).await;
-                                send_line(&ctx.out_tx, auth_status_body(&ctx.args, &snap)).await?;
-                            }
-                        }
-                        if recovery_action == Auth401Action::ForceRefresh {
-                            if let Some(failed_token) = failed_token {
-                                match ctx.auth.force_refresh_after(&failed_token).await {
-                                    Ok(_) => {
-                                        auth_401_recovery_stage = 2;
-                                        operation_usage = Some(OperationUsage::record_iteration(
-                                            operation_usage,
-                                            None,
-                                        ));
-                                        continue;
-                                    }
-                                    Err(error) => {
-                                        final_error =
-                                            Some(format!("token refresh failed: {error}"));
-                                        if let Err(ChatgptError::Transport(error)) =
-                                            handle_refresh_error(ctx, Some(chat_id), error).await
-                                        {
-                                            return Err(error);
-                                        }
-                                        errored = true;
-                                        final_finish_reason = Some("error".into());
-                                        break;
-                                    }
-                                }
-                            } else {
-                                let snap = ctx.auth.apply_error(HTTP_401_MESSAGE.to_owned()).await;
-                                send_line(&ctx.out_tx, auth_status_body(&ctx.args, &snap)).await?;
-                            }
+                            let snap = ctx.auth.apply_error(HTTP_401_MESSAGE.to_owned()).await;
+                            send_line(&ctx.out_tx, auth_status_body(&ctx.args, &snap)).await?;
                         }
                     }
-                    // Reactive fallback: some gpt-5-family slugs
-                    // (`gpt-5.3-codex-spark`, etc.) match
-                    // `model_supports_reasoning`'s `gpt-5` prefix but
-                    // reject the `reasoning.summary` parameter the
-                    // request carries. Mark the model and retry the
-                    // same iteration with reasoning disabled; the
-                    // next pass builds the request without it because
-                    // `chats.model_reasoning_unsupported` is now true.
-                    if status == 400
-                        && supports_reasoning
-                        && body_signals_reasoning_unsupported(&body)
-                    {
-                        tracing::info!(
-                            model = %snapshot.model,
-                            body = %snippet(&body),
-                            "model rejected reasoning — falling back to no-reasoning mode for this model",
-                        );
-                        ctx.chats
-                            .mark_model_reasoning_unsupported(&snapshot.model)
-                            .await;
-                        operation_usage =
-                            Some(OperationUsage::record_iteration(operation_usage, None));
-                        continue;
-                    }
-                    let msg = format!("HTTP {status}: {}", snippet(&body));
-                    final_error = Some(msg.clone());
-                    send_line(&ctx.out_tx, turn_error_body(&ctx.args, Some(chat_id), &msg)).await?;
-                    errored = true;
-                    final_finish_reason = Some("error".into());
-                    break;
                 }
-            }
-            Err(error @ (ChatgptError::Http(_) | ChatgptError::ResponsesHeadersTimeout { .. })) => {
-                ResponseStream::new(
-                    Box::pin(futures::stream::once(async move { Err(error) })),
-                    None,
-                )
+                // Reactive fallback: some gpt-5-family slugs
+                // (`gpt-5.3-codex-spark`, etc.) match
+                // `model_supports_reasoning`'s `gpt-5` prefix but
+                // reject the `reasoning.summary` parameter the
+                // request carries. Mark the model and retry the
+                // same iteration with reasoning disabled; the
+                // next pass builds the request without it because
+                // `chats.model_reasoning_unsupported` is now true.
+                if status == 400 && supports_reasoning && body_signals_reasoning_unsupported(&body)
+                {
+                    tracing::info!(
+                        model = %snapshot.model,
+                        body = %snippet(&body),
+                        "model rejected reasoning — falling back to no-reasoning mode for this model",
+                    );
+                    ctx.chats
+                        .mark_model_reasoning_unsupported(&snapshot.model)
+                        .await;
+                    operation_usage = Some(OperationUsage::record_iteration(operation_usage, None));
+                    continue;
+                }
+                let msg = format!("HTTP {status}: {}", snippet(&body));
+                final_error = Some(msg.clone());
+                send_line(&ctx.out_tx, turn_error_body(&ctx.args, Some(chat_id), &msg)).await?;
+                errored = true;
+                final_finish_reason = Some("error".into());
+                break;
             }
             Err(e) => {
                 let msg = format!("request failed: {e}");
@@ -3749,7 +3731,8 @@ async fn run_turn(
         if let Some(mut failure) = iter_failure.take() {
             failure.status = failure.status.or(stream.status());
             let attempt = pre_output_stream_retries + 1;
-            let candidate_delay = pre_output_retry_delay(attempt);
+            let candidate_delay =
+                pre_output_retry_delay(attempt).max(failure.retry_after.unwrap_or_default());
             let state = StreamAttemptState {
                 visible_state_observed,
                 native_output_state_observed,
@@ -3995,7 +3978,7 @@ fn snippet(s: &str) -> String {
     if s.len() <= 200 {
         s.to_owned()
     } else {
-        format!("{}…", &s[..200])
+        format!("{}…", &s[..s.floor_char_boundary(200)])
     }
 }
 
@@ -4019,6 +4002,7 @@ mod tests {
         let failure = StreamFailure::from_error(ChatgptError::ResponsesEndpoint {
             status: 503,
             body: "untrusted upstream text".into(),
+            retry_after: None,
         });
         let args = args();
         let body = retry_decision_body(

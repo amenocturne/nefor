@@ -480,6 +480,46 @@ async fn read_http_headers(stream: &mut tokio::net::TcpStream) {
 }
 
 #[tokio::test]
+async fn compaction_retries_when_response_headers_never_arrive() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (mut silent, _) = listener.accept().await.expect("accept");
+        read_http_headers(&mut silent).await;
+        let (mut stream, _) = listener.accept().await.expect("accept retry");
+        read_http_headers(&mut stream).await;
+        let body = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"compaction\",\"encrypted_content\":\"sealed\"},\"output_index\":0}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\"}}\n\n";
+        let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+        stream
+            .write_all(response.as_bytes())
+            .await
+            .expect("response");
+    });
+    let client = ResponsesClient::with_http_and_limits(
+        reqwest::Client::builder().build().expect("HTTP client"),
+        format!("http://{addr}"),
+        "test-installation".into(),
+        "nefor_test".into(),
+        StreamLimits {
+            response_headers: std::time::Duration::from_millis(200),
+            ..StreamLimits::default()
+        },
+    );
+    let mut turn = ResponsesTurnContext::new("session", "thread");
+    let compacted = client
+        .compact_v2(&minimal_request(), &test_auth_snapshot(), &mut turn)
+        .await
+        .expect("the retry compacts");
+    assert_eq!(
+        compacted,
+        [ResponseItem::Compaction {
+            encrypted_content: "sealed".into()
+        }]
+    );
+    server.await.expect("server");
+}
+
+#[tokio::test]
 async fn post_header_sse_idle_timeout_has_its_own_error_class() {
     use chatgpt_provider::error::ChatgptError;
     use futures::StreamExt;
