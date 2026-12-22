@@ -325,7 +325,8 @@ do
   local capability_id = "test-scope/read"
   for _, row in ipairs({
     { from = "reader", body = { kind = gate_translator.kinds.tool_advertise, tools = {
-      { name = "read_file", context = { folders = { { from = "file_path" } } } },
+      { name = "read_file", context = { folders = { { from = "file_path" } } },
+        display = require("nefor.tool_display").generic("read_file") },
     } } },
     { from = "mag", body = { kind = run_started, session_id = "test-session", run_id = "test-run",
       scope = "test-scope", principal = "lead" } },

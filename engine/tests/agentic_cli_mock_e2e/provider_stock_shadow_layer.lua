@@ -4,12 +4,10 @@
 return function(phase, value)
   if phase ~= "composition-start" then return value end
   local service_module = require("libs.conversation-manager.service")
-  local new_service = service_module.new
-  local service
-  service_module.new = function(...)
-    service = new_service(...)
-    return service
-  end
+  -- The conversation reader creates its store after the providers are built,
+  -- so make it here and hand the reader the same one.
+  local service = service_module.new()
+  service_module.new = function() return service end
   local is_resume = false
   for _, arg in ipairs(nefor.runtime.argv) do if arg == "--resume" then is_resume = true end end
   local provider = require("libs.compositors.provider")

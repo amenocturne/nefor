@@ -95,7 +95,8 @@ local function advance()
     emit('mag', nil, { kind = 'mag.run_started', run_id = 'lead-run', run_name = 'lead',
       session_id = sessions.current_id(), scope = 'probe', principal = 'lead' })
     emit('basic-tools', nil, { kind = gate_name .. '.tools.advertise', source = 'basic-tools',
-      tools = {{ name = 'read_file', context = { folders = {{ from = 'file_path', arg = 'path' }} } }} })
+      tools = {{ name = 'read_file', context = { folders = {{ from = 'file_path', arg = 'path' }} },
+        display = require('nefor.tool_display').generic('read_file') }} })
     local id = 'probe/read'
     emit('fixture', nil, { kind = 'tool.instruction.memory_recorded', session_id = sessions.current_id(),
       observation = 'read', path = '/wrong-sender/AGENTS.md' })
