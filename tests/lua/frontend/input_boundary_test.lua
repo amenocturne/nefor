@@ -289,6 +289,31 @@ if not arg[2] or arg[2] == 'clock' then
   assert(not spec.needs_tick(state))
 end
 
+if not arg[2] or arg[2] == 'resume-end' then
+  nefor.engine.now = function() return '2026-01-01T00:00:00.000Z' end
+  nefor.json.mark_array = function(items) return items end
+  nefor.bus = { on_event = function() end }
+  nefor.process = { after = function() end }
+  local opening = { operation = 'resume', session_id = 'saved', request_id = 'req', startup = true }
+  local sent, batch = {}, nil
+  require('frontend.actor').install {
+    model = require('frontend.model').new({ local_options = {} }, opening),
+    connect = function()
+      return { send = function(frame) sent[#sent + 1] = frame return true end }
+    end,
+    fold = function(_, _, reduce_batch) batch = reduce_batch end,
+    failed = error,
+  }
+  local id = { session_id = 'saved', request_id = 'req', producer_id = 'recorder', resume_id = 'import' }
+  local started = session.session_start(id)
+  started.from_resume = true
+  assert(batch { { from = 'sessions', body = started }, { from = 'sessions', body = session.resume_ended(id) } })
+  for _, frame in ipairs(sent) do
+    assert(not frame.kind:match('^scroll'), 'a restored session must stay at its newest message')
+  end
+  assert(sent[#sent].kind == 'view' and sent[#sent].root.kind == 'stack', 'the restored session is drawn')
+end
+
 if not arg[2] or arg[2] == 'resume-progress' then
   local second = 0
   nefor.engine.now = function() return ('2026-01-01T00:00:%02d.000Z'):format(second) end

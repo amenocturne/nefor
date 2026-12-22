@@ -219,7 +219,6 @@ end
 
 -- An accepted opening replaces the screen: the transcript and the draft go too.
 local function replace_screen(state)
-  tui.scroll_to("transcript", 0)
   return shallow_merge(shallow_merge(state, idle_screen()), {
     entries = {},
     input_value = "",

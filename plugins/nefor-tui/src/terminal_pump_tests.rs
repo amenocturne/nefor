@@ -316,6 +316,28 @@ fn streaming_preserves_manual_scroll_until_an_explicit_repin() {
 }
 
 #[test]
+fn another_session_starts_at_its_end_when_the_last_one_was_scrolled_up() {
+    let list = |n: usize| {
+        let rows = (0..n).map(|i| text(&format!("row {i:02}"), &format!("line{i}")));
+        json!({"kind":"scrollable","key":"list","selectable":true,"stick_to":"end",
+            "scrollbar":"auto","child":column(rows.collect())})
+    };
+    for between in [text("loading", "progress"), list(0)] {
+        let mut t = Terminal::new();
+        t.view(list(20));
+        t.paint();
+        t.events([mouse(MouseEventKind::ScrollUp, 0, 3)]);
+        t.paint();
+        assert!(!t.engine.snapshot().contains("row 19"));
+        t.view(between);
+        t.paint();
+        t.view(list(20));
+        t.paint();
+        assert!(t.engine.snapshot().contains("row 19"));
+    }
+}
+
+#[test]
 fn selection_keeps_its_anchor_outside_the_viewport_during_drag_autoscroll() {
     use std::time::Duration;
 
