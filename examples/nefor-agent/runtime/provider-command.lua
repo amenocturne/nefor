@@ -36,6 +36,14 @@ function M.chatgpt(binary, descriptor)
     command[#command + 1] = "--base-url"
     command[#command + 1] = descriptor.base_url
   end
+  if descriptor.response_headers_timeout_ms then
+    command[#command + 1] = "--response-headers-timeout-ms"
+    command[#command + 1] = tostring(descriptor.response_headers_timeout_ms)
+  end
+  if descriptor.stream_idle_timeout_ms then
+    command[#command + 1] = "--stream-idle-timeout-ms"
+    command[#command + 1] = tostring(descriptor.stream_idle_timeout_ms)
+  end
   for _, argument in ipairs(descriptor.extra_args or {}) do
     command[#command + 1] = argument
   end

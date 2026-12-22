@@ -28,7 +28,7 @@ use chatgpt_provider::installation::{default_installation_path, read_or_generate
 use chatgpt_provider::transport::{ready_line, spawn_stdin_reader, spawn_stdout_writer, Incoming};
 
 const CHANNEL_CAP: usize = 256;
-use chatgpt_provider::responses::{ResponsesClient, DEFAULT_ORIGINATOR};
+use chatgpt_provider::responses::{ResponsesClient, StreamLimits, DEFAULT_ORIGINATOR};
 use chatgpt_provider::state::Chats;
 
 #[tokio::main]
@@ -58,7 +58,7 @@ async fn main() -> anyhow::Result<()> {
         None => {
             // No subcommand → plugin mode. Engines spawn the binary
             // with `--name`/`--base-url` and we take over stdio.
-            let result = run_serve(ServeArgs::from(&cli)).await;
+            let result = run_serve(ServeArgs::from(&cli), StreamLimits::from(&cli)).await;
             // Dispatcher-owned work has settled before serve returns. Tokio's
             // blocking stdin read cannot be aborted and must not delay exit.
             match result {
@@ -72,7 +72,7 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
-async fn run_serve(args: ServeArgs) -> Result<(), ChatgptError> {
+async fn run_serve(args: ServeArgs, limits: StreamLimits) -> Result<(), ChatgptError> {
     let args = Arc::new(args);
 
     let (out_tx, writer_handle) = spawn_stdout_writer(CHANNEL_CAP);
@@ -104,6 +104,7 @@ async fn run_serve(args: ServeArgs) -> Result<(), ChatgptError> {
         args.base_url.clone(),
         installation_id,
         DEFAULT_ORIGINATOR.to_string(),
+        limits,
     )?);
 
     let ctx = DispatcherContext::new(

@@ -583,6 +583,7 @@ where
                         match consume_response_stream(
                             response,
                             total_attempts,
+                            Duration::from_millis(retry_policy.stream_idle_timeout_ms),
                             &cancel,
                             &mut on_delta,
                             &mut on_reasoning,
@@ -813,6 +814,7 @@ impl StreamAttemptFailure {
 async fn consume_response_stream<F, R>(
     response: reqwest::Response,
     successful_attempt: usize,
+    idle_timeout: Duration,
     cancel: &CancellationToken,
     on_delta: &mut F,
     on_reasoning: &mut R,
@@ -838,7 +840,22 @@ where
                 maybe_end_reasoning(&outcome, &mut reasoning_ended, on_reasoning);
                 return Ok(outcome);
             }
-            next = byte_stream.next() => {
+            next = tokio::time::timeout(idle_timeout, byte_stream.next()) => {
+                let Ok(next) = next else {
+                    if stream_semantically_complete(&outcome) && buffer.is_empty() {
+                        break;
+                    }
+                    let mut failure = StreamAttemptFailure::new(
+                        StreamError::Body(format!(
+                            "no data from the response stream for {}ms",
+                            idle_timeout.as_millis()
+                        )),
+                        &outcome,
+                        &tool_calls,
+                    );
+                    failure.diagnostic = "response stream went silent";
+                    return Err(failure);
+                };
                 match next {
                     None => break,
                     Some(Err(error)) => {

@@ -41,6 +41,7 @@ pub struct RetryPolicy {
     pub(crate) round_cooldown_ms: u64,
     pub(crate) jitter_bps: u64,
     pub(crate) response_headers_timeout_ms: u64,
+    pub(crate) stream_idle_timeout_ms: u64,
 }
 
 #[derive(serde::Deserialize)]
@@ -54,6 +55,12 @@ struct RawRetryPolicy {
     round_cooldown_ms: u64,
     jitter_bps: u64,
     response_headers_timeout_ms: u64,
+    #[serde(default = "default_stream_idle_timeout_ms")]
+    stream_idle_timeout_ms: u64,
+}
+
+fn default_stream_idle_timeout_ms() -> u64 {
+    300_000
 }
 
 impl RetryPolicy {
@@ -68,17 +75,19 @@ impl RetryPolicy {
             round_cooldown_ms: raw.round_cooldown_ms,
             jitter_bps: raw.jitter_bps,
             response_headers_timeout_ms: raw.response_headers_timeout_ms,
+            stream_idle_timeout_ms: raw.stream_idle_timeout_ms,
         };
         if !policy.backoff_multiplier.is_finite()
             || policy.backoff_multiplier < 1.0
             || policy.max_attempts == 0
             || policy.max_rounds == 0
             || policy.response_headers_timeout_ms == 0
+            || policy.stream_idle_timeout_ms == 0
             || policy.initial_delay_ms > policy.max_delay_ms
             || policy.jitter_bps > 10000
         {
             return Err(
-                "invalid retry policy multiplier (finite and >= 1), counts, delay bounds, jitter or header timeout".into(),
+                "invalid retry policy multiplier (finite and >= 1), counts, delay bounds, jitter or timeouts".into(),
             );
         }
         policy
@@ -97,6 +106,7 @@ impl RetryPolicy {
             policy.max_delay_ms,
             cooldown,
             policy.response_headers_timeout_ms,
+            policy.stream_idle_timeout_ms,
         ] {
             std::time::Instant::now()
                 .checked_add(std::time::Duration::from_millis(ms))

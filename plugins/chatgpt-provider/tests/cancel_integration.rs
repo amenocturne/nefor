@@ -16,7 +16,7 @@ use chatgpt_provider::auth::AuthStore;
 use chatgpt_provider::catalog::ToolCatalog;
 use chatgpt_provider::config::ServeArgs;
 use chatgpt_provider::dispatcher::{run_dispatch_loop, DispatcherContext};
-use chatgpt_provider::responses::ResponsesClient;
+use chatgpt_provider::responses::{ResponsesClient, StreamLimits};
 use chatgpt_provider::state::Chats;
 
 use chatgpt_provider::transport::{Incoming, Line, TransportError};
@@ -1143,6 +1143,61 @@ async fn cancelling_a_recovering_request_lets_the_next_request_through() {
     )
     .await
     .expect("the next request is sent and answered");
+    assert_eq!(completed["text"], "answered");
+
+    finish_harness(in_tx, loop_handle).await;
+    server.await.expect("server");
+}
+
+#[tokio::test]
+async fn missing_response_headers_are_reported_and_retried() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let (mut silent, _) = listener.accept().await.expect("accept");
+        let _ = read_request_json(&mut silent).await;
+        let reply = ScriptedSseReply::complete(concat!(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"answered\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\"}}\n\n"
+        ));
+        serve_scripted_sse(listener, vec![reply], Arc::new(AtomicUsize::new(0))).await;
+    });
+    let base_url = format!("http://{addr}");
+    let client = ResponsesClient::with_http_and_limits(
+        reqwest::Client::builder().build().expect("HTTP client"),
+        base_url.clone(),
+        "test-installation".into(),
+        "nefor_test".into(),
+        StreamLimits {
+            response_headers: Duration::from_millis(200),
+            ..StreamLimits::default()
+        },
+    );
+    let (in_tx, mut out_rx, loop_handle) = start_direct_harness(base_url, client).await;
+
+    submit_direct_completion(&in_tx, "no-headers").await;
+    let decision = wait_for_completion_event(
+        &mut out_rx,
+        "no-headers",
+        "retry_decision",
+        Duration::from_secs(3),
+    )
+    .await
+    .expect("the user is told about the retry");
+    assert_eq!(decision["retry"], true);
+    assert_eq!(decision["failure_kind"], "headers_timeout");
+    assert_eq!(
+        decision["error"],
+        "stream error: no response headers after 200ms"
+    );
+    let completed = wait_for_completion_event(
+        &mut out_rx,
+        "no-headers",
+        "completed",
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("the retry is answered");
     assert_eq!(completed["text"], "answered");
 
     finish_harness(in_tx, loop_handle).await;

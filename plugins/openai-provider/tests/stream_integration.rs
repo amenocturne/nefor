@@ -296,6 +296,59 @@ async fn chat_stream_retries_sse_transport_loss_before_output() {
 }
 
 #[tokio::test]
+async fn silent_response_is_reported_and_retried() {
+    for (prefix, message) in [
+        ("", "timed out waiting for response headers after 100ms"),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            "response stream went silent",
+        ),
+    ] {
+        let (listener, addr) = bind_local().await;
+        let server = tokio::spawn(async move {
+            let (mut silent, _) = listener.accept().await.expect("accept");
+            let _ = read_request(&mut silent).await;
+            let _ = silent.write_all(prefix.as_bytes()).await;
+            let (mut second, _) = listener.accept().await.expect("accept retry");
+            let _ = read_request(&mut second).await;
+            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            );
+            let _ = second.write_all(response.as_bytes()).await;
+            let _ = second.shutdown().await;
+        });
+        let policy = openai_provider::config::RetryPolicy::from_json(r#"{"max_attempts":2,"max_rounds":1,"backoff_multiplier":2,"initial_delay_ms":0,"max_delay_ms":0,"round_cooldown_ms":0,"jitter_bps":0,"response_headers_timeout_ms":100,"stream_idle_timeout_ms":100}"#).expect("policy");
+        let mut progress = Vec::new();
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            run_chat_stream_with_retry_progress(
+                &reqwest::Client::new(),
+                &policy,
+                &format!("http://{addr}/v1/chat/completions"),
+                None,
+                "Authorization",
+                "test-model",
+                &[Message::user("hello")],
+                None,
+                None,
+                CancellationToken::new(),
+                |_| {},
+                |_| {},
+                |notice| progress.push(notice.failure_message),
+            ),
+        )
+        .await
+        .expect("a silent response must not wait forever")
+        .expect("the retry succeeds");
+        assert_eq!(outcome.full_text, "OK");
+        assert_eq!(progress, [message]);
+        server.await.expect("server");
+    }
+}
+
+#[tokio::test]
 async fn chat_stream_retries_429_then_succeeds_and_reports_progress() {
     let (listener, addr) = bind_local().await;
     let attempts = Arc::new(AtomicUsize::new(0));

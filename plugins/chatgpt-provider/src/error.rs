@@ -76,11 +76,15 @@ pub enum ChatgptError {
     #[error("responses SSE stream read error: {0}")]
     ResponsesStreamRead(String),
 
-    /// Response headers arrived, but the SSE body produced no network
-    /// activity for the configured interval. Kept separate from body-read
+    /// The request was sent, but no response headers arrived in time.
+    #[error("no response headers after {timeout_ms}ms")]
+    ResponsesHeadersTimeout { timeout_ms: u64 },
+
+    /// Response headers arrived, but the SSE body produced no event for the
+    /// configured interval. Kept separate from body-read
     /// failures so diagnostics can distinguish a stalled upstream path from a
     /// reset or truncated transfer.
-    #[error("responses SSE stream idle timeout after {timeout_ms}ms without activity")]
+    #[error("responses SSE stream idle timeout after {timeout_ms}ms without an event")]
     ResponsesStreamIdleTimeout { timeout_ms: u64 },
 
     /// An automatically replayed request consumed the remaining recovery

@@ -1,6 +1,10 @@
 //! CLI surface for the chatgpt-provider binary.
 
+use std::time::Duration;
+
 use clap::{Parser, Subcommand};
+
+use crate::responses::StreamLimits;
 
 pub const DEFAULT_PROVIDER_NAME: &str = "chatgpt";
 pub const DEFAULT_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
@@ -21,6 +25,15 @@ pub struct Cli {
     /// Omit it for autonomous recovery that continues until success or cancel.
     #[arg(long = "stream-retry-timeout-seconds", global = true)]
     pub stream_retry_timeout_seconds: Option<u64>,
+
+    /// How long a request may wait for response headers before it is retried.
+    #[arg(long = "response-headers-timeout-ms", default_value_t = StreamLimits::default().response_headers.as_millis() as u64, value_parser = clap::value_parser!(u64).range(1..), global = true)]
+    pub response_headers_timeout_ms: u64,
+
+    /// How long a response stream may go without an SSE event before the
+    /// request is retried.
+    #[arg(long = "stream-idle-timeout-ms", default_value_t = StreamLimits::default().idle.as_millis() as u64, value_parser = clap::value_parser!(u64).range(1..), global = true)]
+    pub stream_idle_timeout_ms: u64,
 
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -48,6 +61,15 @@ pub struct ServeArgs {
 impl ServeArgs {
     pub fn event_prefix(&self) -> String {
         format!("{}.", self.provider_name)
+    }
+}
+
+impl From<&Cli> for StreamLimits {
+    fn from(cli: &Cli) -> Self {
+        Self {
+            response_headers: Duration::from_millis(cli.response_headers_timeout_ms),
+            idle: Duration::from_millis(cli.stream_idle_timeout_ms),
+        }
     }
 }
 

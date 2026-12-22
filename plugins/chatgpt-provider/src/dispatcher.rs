@@ -3149,6 +3149,7 @@ impl OperationUsage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StreamFailureKind {
     BodyRead,
+    HeadersTimeout,
     IdleTimeout,
     RecoveryTimeout,
     CleanEof,
@@ -3162,6 +3163,7 @@ impl StreamFailureKind {
     fn as_str(self) -> &'static str {
         match self {
             Self::BodyRead => "body_read",
+            Self::HeadersTimeout => "headers_timeout",
             Self::IdleTimeout => "idle_timeout",
             Self::RecoveryTimeout => "recovery_timeout",
             Self::CleanEof => "clean_eof",
@@ -3175,7 +3177,11 @@ impl StreamFailureKind {
     fn transport_retryable(self) -> bool {
         matches!(
             self,
-            Self::BodyRead | Self::IdleTimeout | Self::RecoveryTimeout | Self::CleanEof
+            Self::BodyRead
+                | Self::HeadersTimeout
+                | Self::IdleTimeout
+                | Self::RecoveryTimeout
+                | Self::CleanEof
         )
     }
 }
@@ -3225,13 +3231,15 @@ impl StreamFailure {
             ChatgptError::ResponsesStreamParse(_) => {
                 ("could not parse response stream".into(), None)
             }
-            ChatgptError::ResponsesStreamIdleTimeout { .. }
+            ChatgptError::ResponsesHeadersTimeout { .. }
+            | ChatgptError::ResponsesStreamIdleTimeout { .. }
             | ChatgptError::ResponsesStreamRecoveryTimeout { .. }
             | ChatgptError::ResponsesStreamEnded => (error.to_string(), None),
             _ => ("Responses stream failed".into(), None),
         };
         let kind = match error {
             ChatgptError::ResponsesStreamRead(_) => StreamFailureKind::BodyRead,
+            ChatgptError::ResponsesHeadersTimeout { .. } => StreamFailureKind::HeadersTimeout,
             ChatgptError::ResponsesStreamIdleTimeout { .. } => StreamFailureKind::IdleTimeout,
             ChatgptError::ResponsesStreamRecoveryTimeout { .. } => {
                 StreamFailureKind::RecoveryTimeout
@@ -3822,10 +3830,12 @@ async fn run_turn(
                     break;
                 }
             }
-            Err(error @ ChatgptError::Http(_)) => ResponseStream::new(
-                Box::pin(futures::stream::once(async move { Err(error) })),
-                None,
-            ),
+            Err(error @ (ChatgptError::Http(_) | ChatgptError::ResponsesHeadersTimeout { .. })) => {
+                ResponseStream::new(
+                    Box::pin(futures::stream::once(async move { Err(error) })),
+                    None,
+                )
+            }
             Err(e) => {
                 let msg = format!("request failed: {e}");
                 final_error = Some(msg.clone());

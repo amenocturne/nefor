@@ -76,7 +76,7 @@ local transport_retry = {
   max_attempts = 8, max_rounds = 6,
   backoff_multiplier = 2, initial_delay_ms = 500, max_delay_ms = 30000,
   round_cooldown_ms = 60000, jitter_bps = 1000,
-  response_headers_timeout_ms = 120000,
+  response_headers_timeout_ms = 120000, stream_idle_timeout_ms = 300000,
 }
 local args = require("openai-provider").retry_args(transport_retry)
 -- Append both args to this instance's native command exactly once.
@@ -84,7 +84,7 @@ local args = require("openai-provider").retry_args(transport_retry)
 
 `retry_args` returns `{ "--retry-policy", nefor.json.encode(policy) }` without
 mutating or filling the table. Native parsing rejects missing/unknown fields,
-noninteger or negative values, zero counts/header timeout, reversed delay bounds,
+noninteger or negative values, zero counts/timeouts, reversed delay bounds,
 jitter outside 0–10000 basis points, and unrepresentable budgets/timers. Zero
 local delays and zero jitter are explicit supported settings. All public Rust
 `run_chat_stream*` functions require a checked `&RetryPolicy` immediately after

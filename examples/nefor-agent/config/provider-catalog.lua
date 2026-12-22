@@ -11,6 +11,9 @@ local transport_retry = {
   round_cooldown_ms = 60000,
   jitter_bps = 1000,
   response_headers_timeout_ms = 120000,
+  -- Longest silence inside a response before the request is retried. A model
+  -- that thinks for longer still sends keep-alives.
+  stream_idle_timeout_ms = 300000,
 }
 
 -- Mock scripts can observe and emit bus messages beyond the provider protocol.
@@ -37,8 +40,12 @@ local stock = {
     kind = "chatgpt",
     enable_env = "NEFOR_ENABLE_CHATGPT",
     options = function(_, usage_ids)
-      -- ChatGPT uses its binary's default endpoint.
-      return { usage = require("runtime.provider-usage").chatgpt(usage_ids) }
+      -- ChatGPT uses its binary's default endpoint and its own retry delays.
+      return {
+        response_headers_timeout_ms = transport_retry.response_headers_timeout_ms,
+        stream_idle_timeout_ms = transport_retry.stream_idle_timeout_ms,
+        usage = require("runtime.provider-usage").chatgpt(usage_ids),
+      }
     end,
   },
   {

@@ -168,17 +168,27 @@ const RETRY_MAX_DELAY_MS: u64 = 30_000;
 const RETRY_JITTER_MS: i64 = 500;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Time-to-first-byte cap per attempt. This covers only the window from
-/// "request sent" to "response headers received"; post-header body silence is
-/// bounded independently by [`DEFAULT_SSE_IDLE_TIMEOUT`]. A 16-minute header
-/// hang (observed in production via a proxy/VPN layer) is the failure mode this
-/// prevents.
+/// Limit for the short non-streaming requests (usage, model list).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Maximum silence between post-header SSE body chunks. Any received bytes,
-/// including keepalive comments that do not decode into a Responses event,
-/// reset the timer.
-pub const DEFAULT_SSE_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long one streaming request may stay silent before it fails and is retried.
+#[derive(Debug, Clone, Copy)]
+pub struct StreamLimits {
+    /// From sending the request to receiving the response headers.
+    pub response_headers: Duration,
+    /// Between SSE events. Comments don't count: a proxy can keep sending
+    /// them after its own upstream has gone silent.
+    pub idle: Duration,
+}
+
+impl Default for StreamLimits {
+    fn default() -> Self {
+        Self {
+            response_headers: Duration::from_secs(120),
+            idle: Duration::from_secs(300),
+        }
+    }
+}
 
 /// HTTP client for the Responses endpoint.
 ///
@@ -191,7 +201,7 @@ pub struct ResponsesClient {
     base_url: String,
     installation_id: String,
     originator: String,
-    sse_idle_timeout: Duration,
+    limits: StreamLimits,
 }
 
 impl ResponsesClient {
@@ -199,6 +209,7 @@ impl ResponsesClient {
         base_url: String,
         installation_id: String,
         originator: String,
+        limits: StreamLimits,
     ) -> Result<Self, ChatgptError> {
         let (builder, roots) = nefor_provider_toolkit::http::client_builder()?;
         tracing::info!(
@@ -212,7 +223,7 @@ impl ResponsesClient {
             base_url,
             installation_id,
             originator,
-            sse_idle_timeout: DEFAULT_SSE_IDLE_TIMEOUT,
+            limits,
         })
     }
 
@@ -224,30 +235,29 @@ impl ResponsesClient {
         installation_id: String,
         originator: String,
     ) -> Self {
-        Self::with_http_and_idle_timeout(
+        Self::with_http_and_limits(
             http,
             base_url,
             installation_id,
             originator,
-            DEFAULT_SSE_IDLE_TIMEOUT,
+            StreamLimits::default(),
         )
     }
 
-    /// Variant for integrations that need an explicit post-header idle bound;
-    /// normal provider construction uses the conservative default.
-    pub fn with_http_and_idle_timeout(
+    /// [`Self::with_http`] with explicit limits.
+    pub fn with_http_and_limits(
         http: reqwest::Client,
         base_url: String,
         installation_id: String,
         originator: String,
-        sse_idle_timeout: Duration,
+        limits: StreamLimits,
     ) -> Self {
         Self {
             http,
             base_url,
             installation_id,
             originator,
-            sse_idle_timeout,
+            limits,
         }
     }
 
@@ -274,9 +284,10 @@ impl ResponsesClient {
     /// stream items — callers can pattern-match on the first error
     /// rather than juggling state across `Option<Result>`s.
     ///
-    /// Transient failures (502/503/504 + connection/timeout errors) are
-    /// retried with exponential backoff inside a 5-minute budget; see
-    /// the `RETRY_*` constants above for the policy.
+    /// Transient failures (502/503/504 + connection errors) are retried with
+    /// exponential backoff inside a 5-minute budget; see the `RETRY_*`
+    /// constants above for the policy. Missing response headers are not
+    /// retried here: the caller decides, and can report it.
     pub async fn stream(
         &self,
         request: &ResponsesApiRequest,
@@ -299,7 +310,7 @@ impl ResponsesClient {
         let usage = UsageSnapshot::from_headers(response.headers());
         let status = response.status().as_u16();
         let byte_stream = response.bytes_stream();
-        let parsed = parse_byte_stream(byte_stream, self.sse_idle_timeout);
+        let parsed = parse_byte_stream(byte_stream, self.limits.idle);
         let mut stream = ResponseStream::new(Box::pin(parsed), usage);
         stream.status = Some(status);
         Ok(stream)
@@ -352,7 +363,8 @@ impl ResponsesClient {
             }
             let builder = self.http.post(url).headers(headers);
             let send_result =
-                tokio::time::timeout(REQUEST_TIMEOUT, build_body(builder).send()).await;
+                tokio::time::timeout(self.limits.response_headers, build_body(builder).send())
+                    .await;
 
             match send_result {
                 Ok(Ok(resp)) if resp.status().is_success() => return Ok(resp),
@@ -418,29 +430,9 @@ impl ResponsesClient {
                     attempt += 1;
                 }
                 Err(_) => {
-                    let next_delay = retry_delay(attempt, None);
-                    if !budget_allows(started, next_delay) {
-                        tracing::warn!(
-                            op,
-                            attempt = attempt + 1,
-                            elapsed_ms = started.elapsed().as_millis() as u64,
-                            budget_ms = RETRY_BUDGET_MS,
-                            "retry budget exhausted after response-header timeout; surfacing error",
-                        );
-                        return Err(ChatgptError::ResponsesStreamRead(format!(
-                            "timed out waiting for response headers after {}s",
-                            REQUEST_TIMEOUT.as_secs()
-                        )));
-                    }
-                    tracing::warn!(
-                        op,
-                        attempt = attempt + 1,
-                        delay_ms = next_delay.as_millis() as u64,
-                        elapsed_ms = started.elapsed().as_millis() as u64,
-                        "response-header timeout; retrying after backoff",
-                    );
-                    tokio::time::sleep(next_delay).await;
-                    attempt += 1;
+                    return Err(ChatgptError::ResponsesHeadersTimeout {
+                        timeout_ms: self.limits.response_headers.as_millis() as u64,
+                    })
                 }
             }
         }
@@ -742,16 +734,18 @@ where
     futures::stream::unfold(
         (Box::pin(byte_stream) as Pin<Box<S>>, buffer, Vec::new()),
         move |(mut byte_stream, mut buffer, mut pending)| async move {
+            let mut deadline = tokio::time::Instant::now() + idle_timeout;
             loop {
                 // Drain any frames produced by previous reads before
                 // pulling more bytes from the wire.
                 if let Some(event) = pop_pending(&mut pending) {
                     return Some((event, (byte_stream, buffer, pending)));
                 }
-                match tokio::time::timeout(idle_timeout, byte_stream.next()).await {
+                match tokio::time::timeout_at(deadline, byte_stream.next()).await {
                     Ok(Some(Ok(chunk))) => {
                         buffer.push(&chunk);
                         for frame in buffer.drain() {
+                            deadline = tokio::time::Instant::now() + idle_timeout;
                             match frame {
                                 Ok(frame) => {
                                     if let Some(parsed) = parse_sse_frame(&frame.data) {

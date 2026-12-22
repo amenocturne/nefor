@@ -122,7 +122,9 @@ abandoned attempt cannot have executed a local tool.
 
 Recovery continues until success or explicit cancellation by default. Backoff
 uses full jitter with a 30-second ceiling. Each request retries on its own; none
-waits for another. Set `--stream-retry-timeout-seconds <seconds>` only when an
+waits for another. `--response-headers-timeout-ms` (default 120000) bounds the wait
+for response headers, and `--stream-idle-timeout-ms` (default 300000, as in Codex)
+the time between two SSE events; SSE comments don't count as events. Set `--stream-retry-timeout-seconds <seconds>` only when an
 embedding needs a finite elapsed recovery window.
 
 A failed Responses stream attempt on the request-scoped completion wire emits

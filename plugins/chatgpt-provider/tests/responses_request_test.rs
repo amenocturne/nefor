@@ -12,7 +12,8 @@ use chatgpt_provider::auth::store::{AccessToken, RefreshToken, TokenData};
 use chatgpt_provider::auth::{AuthSnapshot, AuthState, TokenSource};
 use chatgpt_provider::responses::{
     CompactRequest, MessageContent, Reasoning, ReasoningEffort, ReasoningSummary, ResponseItem,
-    ResponsesApiRequest, ResponsesClient, ResponsesTurnContext, TextControls, Verbosity,
+    ResponsesApiRequest, ResponsesClient, ResponsesTurnContext, StreamLimits, TextControls,
+    Verbosity,
 };
 use serde_json::json;
 
@@ -666,12 +667,15 @@ async fn post_header_sse_idle_timeout_has_its_own_error_class() {
         tokio::time::sleep(Duration::from_millis(300)).await;
     });
 
-    let client = ResponsesClient::with_http_and_idle_timeout(
+    let client = ResponsesClient::with_http_and_limits(
         reqwest::Client::builder().build().expect("HTTP client"),
         format!("http://{addr}"),
         "test-installation".into(),
         "nefor_test".into(),
-        Duration::from_millis(100),
+        StreamLimits {
+            idle: Duration::from_millis(100),
+            ..StreamLimits::default()
+        },
     );
     let mut turn = ResponsesTurnContext::new("session", "thread");
     let mut response = client
@@ -732,8 +736,10 @@ async fn list_models_sends_advertised_codex_client_version() {
     );
 }
 
-#[tokio::test]
-async fn any_sse_bytes_reset_the_activity_idle_timeout() {
+/// Streams `frame` every 50 ms, then completes, against a 100 ms idle limit.
+async fn first_result_after_repeating(
+    frame: &'static [u8],
+) -> Result<chatgpt_provider::responses::ResponseEvent, chatgpt_provider::error::ChatgptError> {
     use chatgpt_provider::responses::ResponseEvent;
     use futures::StreamExt;
     use std::time::Duration;
@@ -749,38 +755,60 @@ async fn any_sse_bytes_reset_the_activity_idle_timeout() {
             )
             .await
             .expect("headers");
-        for _ in 0..3 {
+        for _ in 0..4 {
             tokio::time::sleep(Duration::from_millis(50)).await;
-            stream
-                .write_all(b": keepalive\n\n")
-                .await
-                .expect("keepalive");
-            stream.flush().await.expect("flush keepalive");
+            let _ = stream.write_all(frame).await;
         }
-        stream
+        let _ = stream
             .write_all(b"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\"}}\n\n")
-            .await
-            .expect("completion");
-        stream.shutdown().await.expect("close");
+            .await;
+        let _ = stream.shutdown().await;
     });
 
-    let client = ResponsesClient::with_http_and_idle_timeout(
+    let client = ResponsesClient::with_http_and_limits(
         reqwest::Client::builder().build().expect("HTTP client"),
         format!("http://{addr}"),
         "test-installation".into(),
         "nefor_test".into(),
-        Duration::from_millis(100),
+        StreamLimits {
+            idle: Duration::from_millis(100),
+            ..StreamLimits::default()
+        },
     );
     let mut turn = ResponsesTurnContext::new("session", "thread");
     let mut response = client
         .stream(&minimal_request(), &test_auth_snapshot(), &mut turn)
         .await
         .expect("response headers");
-    let event = response
-        .next()
-        .await
-        .expect("completion event")
-        .expect("active stream");
-    assert!(matches!(event, ResponseEvent::Completed { .. }));
+    let result = loop {
+        match response.next().await.expect("stream result") {
+            Ok(ResponseEvent::Completed { response }) => {
+                break Ok(ResponseEvent::Completed { response })
+            }
+            Ok(_) => {}
+            Err(error) => break Err(error),
+        }
+    };
     server.await.expect("server");
+    result
+}
+
+#[tokio::test]
+async fn keepalive_events_keep_a_long_stream_open() {
+    let result = first_result_after_repeating(b"data: {\"type\":\"keepalive\"}\n\n").await;
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[tokio::test]
+async fn comments_do_not_hide_a_silent_stream() {
+    use chatgpt_provider::error::ChatgptError;
+
+    let result = first_result_after_repeating(b": keepalive\n\n").await;
+    assert!(
+        matches!(
+            result,
+            Err(ChatgptError::ResponsesStreamIdleTimeout { timeout_ms: 100 })
+        ),
+        "{result:?}"
+    );
 }
