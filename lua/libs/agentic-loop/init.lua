@@ -7,7 +7,6 @@ local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
-local json_decode = require("core.json_decode")
 local json = nefor.json
 
 local envelope        = require("core.envelope")
@@ -107,8 +106,6 @@ local function new(opts, test_hooks)
     pending_user_inputs  = {},    ---@type table  queued submits while busy
     pending_steer        = nil,   ---@type table|nil delivery groups awaiting canonical receipts
 
-    -- Observer registries. Public on_* setters append; producers fire via
-    -- pcall so a bad observer doesn't break the chain.
     stream_observers       = {},  ---@type table
     reasoning_observers    = {},  ---@type table
     tool_start_observers   = {},  ---@type table
@@ -168,10 +165,8 @@ local function new(opts, test_hooks)
   local function resolve_run_model_snapshot()
     local resolver = state.config.resolve_model_snapshot
     if resolver == nil then return nil, nil end
-    local resolved, snapshot = pcall(resolver, model_snapshot())
-    if not resolved then
-      return nil, "model snapshot resolver failed: " .. tostring(snapshot)
-    end
+    local snapshot, err = resolver(model_snapshot())
+    if err then return nil, err end
     local copy, snapshot_error = model_snapshot_data.copy(snapshot)
     if copy == nil then
       return nil, "invalid model snapshot: " .. tostring(snapshot_error)
@@ -283,7 +278,7 @@ local function new(opts, test_hooks)
   end
 
   local function fire_observers(list, ...)
-    for _, cb in ipairs(list) do pcall(cb, ...) end
+    for _, cb in ipairs(list) do cb(...) end
   end
 
 
@@ -434,36 +429,8 @@ local function new(opts, test_hooks)
     emit_idle_state("lead-program-load-failed")
   end
 
-  -- Composition owns dynamic readiness; the snapshot resolver remains strict.
-  local function provider_ready()
-    local resolve = state.config.resolve_provider_readiness
-    if resolve == nil then return true end
-    local readiness = resolve(state.config.provider)
-    assert(type(readiness) == "table", "provider readiness must be a tagged state")
-    if readiness.status == "ready" then return true end
-    if readiness.status == "failed" then
-      local had_waiting_input = #state.pending_user_inputs > 0 or #state.deferred_queue > 0
-      fail_open_requests({ code = "provider_unavailable", message = readiness.message })
-      state.deferred_queue = {}
-      if had_waiting_input then
-        emit("nefor-tui", chat_protocol.error_appended { title = "Selected provider unavailable",
-          message = readiness.message, retryable = false })
-      end
-      emit_idle_state("provider-unavailable")
-      return false, "failed"
-    end
-    assert(readiness.status == "pending", "invalid provider readiness status")
-    return false, "pending"
-  end
-
-  local function start_lead_program()
+  local function start_lead_program(snapshot)
     local p = state.lead_program
-    if p.run_id or p.failed then return end
-    local snapshot, err = resolve_run_model_snapshot()
-    if not snapshot then
-      fail_open_requests({ code = "model_unavailable", message = err or "Lead model snapshot unavailable" })
-      return
-    end
     p.run_id = ids.mint_chat_run_id()
     p.binding = "lead-opening-" .. envelope.uuid_lite()
     p.occurrence, p.commands = 0, {}
@@ -517,23 +484,9 @@ local function new(opts, test_hooks)
     end
   end
 
-  local function submit_orchestrator_run(user_text, submission_ids, _input_cause, release_obligations, _delivery_id, intake, initial_messages)
+  local function submit_orchestrator_run(snapshot, user_text, submission_ids, release_obligations, intake, initial_messages)
     assert(state.current_run_id == nil, "lead intake dispatched while busy")
     local p = state.lead_program
-    local run_model_snapshot, snapshot_error = resolve_run_model_snapshot()
-    if not run_model_snapshot then
-      emit("nefor-tui", chat_protocol.error_appended {
-        title = "Lead model unavailable",
-        message = snapshot_error,
-        retryable = true,
-      })
-      fail_open_requests({ code = "model_unavailable", message = snapshot_error })
-      for _, obligation in ipairs(release_obligations or {}) do
-        request_lifecycle:release_all(obligation.request_ids, obligation.id)
-      end
-      emit_idle_state("lead-model-snapshot-unavailable")
-      return nil
-    end
     local run_id, turn_id = p.run_id, ids.mint_chat_run_id()
     state.current_run_id = run_id
     state.current_turn = {
@@ -554,7 +507,6 @@ local function new(opts, test_hooks)
     end
     emit_runtime_state("agentic_loop.run_start", { run_id = run_id })
 
-    local snapshot = run_model_snapshot
     local sent = send_to_lead(turn_id, "Begin", {
       turn_id = turn_id, messages = prompt_messages(initial_messages),
       selection = { provider = snapshot.provider, model = snapshot.model,
@@ -623,6 +575,38 @@ local function new(opts, test_hooks)
     table.sort(queue, function(a, b) return a.arrival < b.arrival end)
   end
 
+  local function fail_waiting_inputs(err)
+    while true do
+      local group = take_prefix()
+      if not group then return end
+      request_lifecycle:set_terminal(group.request_ids, "error", "", err)
+      for _, obligation in ipairs(group.obligations) do
+        request_lifecycle:release_all(obligation.request_ids, obligation.id)
+      end
+    end
+  end
+
+  -- Composition owns dynamic readiness; the snapshot resolver remains strict.
+  local function provider_ready()
+    local resolve = state.config.resolve_provider_readiness
+    if resolve == nil then return true end
+    local readiness = resolve(state.config.provider)
+    assert(type(readiness) == "table", "provider readiness must be a tagged state")
+    if readiness.status == "ready" then return true end
+    if readiness.status == "failed" then
+      local had_waiting_input = #state.pending_user_inputs > 0 or #state.deferred_queue > 0
+      fail_waiting_inputs({ code = "provider_unavailable", message = readiness.message })
+      if had_waiting_input then
+        emit("nefor-tui", chat_protocol.error_appended { title = "Selected provider unavailable",
+          message = readiness.message, retryable = false })
+      end
+      if not state.current_run_id then emit_idle_state("provider-unavailable") end
+      return false, "failed"
+    end
+    assert(readiness.status == "pending", "invalid provider readiness status")
+    return false, "pending"
+  end
+
   local function flush_intake()
     if opening_blocks_work() or state.delivery_paused then return end
     if state.current_run_id ~= nil then
@@ -634,7 +618,22 @@ local function new(opts, test_hooks)
     if state.pending_steer or conversation_commit_pending() or not conversation_ready() then return end
     local p = state.lead_program
     if p.artifact == nil or p.failed or not provider_ready() then return end
-    if p.scope == nil then start_lead_program(); return end
+    if p.run_id and not p.scope then return end
+    local waiting = #state.pending_user_inputs > 0 or #state.deferred_queue > 0
+    if p.scope and not waiting then return end
+    local snapshot, err = resolve_run_model_snapshot()
+    if not snapshot then
+      if waiting then
+        local message = err or "Lead model snapshot unavailable"
+        fail_waiting_inputs({ code = "model_unavailable", message = message })
+        emit("nefor-tui", chat_protocol.error_appended {
+          title = "Lead model unavailable", message = message, retryable = true,
+        })
+        emit_idle_state("lead-model-snapshot-unavailable")
+      end
+      return
+    end
+    if not p.scope then start_lead_program(snapshot); return end
     local groups, messages, request_ids, obligations = {}, {}, {}, {}
     local task, human_task
     while true do
@@ -650,11 +649,10 @@ local function new(opts, test_hooks)
         input_cause = group.kind == "completion" and "internal_async_completion" or nil,
         authored_prompt = group.kind == "human" and group.text or nil }
     end
-    if #groups == 0 then return end
     -- The task retains the authored human intent, when present. Context remains
     -- separate messages in arrival order; no completion masquerades as that task.
-    local run = submit_orchestrator_run(human_task or task, RequestLifecycle.copy_ids(request_ids),
-      not human_task and "internal_async_completion" or nil, obligations, nil, { groups = groups }, messages)
+    local run = submit_orchestrator_run(snapshot, human_task or task, RequestLifecycle.copy_ids(request_ids),
+      obligations, { groups = groups }, messages)
     if run and state.current_turn then
       for _, group in ipairs(groups) do
         if group.kind == "completion" then state.current_turn.auto_steer = true end
@@ -1919,7 +1917,7 @@ local function new(opts, test_hooks)
     -- Targeted Step entries are private to the addressed peer.
     if entry.origin == "step" and entry.target ~= nil then return end
 
-    local ok, decoded = pcall(json_decode.owned, entry.payload)
+    local ok, decoded = pcall(json.decode, entry.payload)
     if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     local body = decoded.body
     local kind = body.kind

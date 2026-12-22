@@ -979,6 +979,37 @@ local function reject(input)
     run_id = input.run_id, error = "host input rejected" })
 end
 
+for _, phase in ipairs({ "execute", "begin" }) do
+  fresh_loop()
+  agentic_loop.acquire_request_obligation({ "earlier" }, "run:detached", session_id)
+  local execute
+  if phase == "begin" then execute = open_host("question", "waiting").body end
+  local reason = "Selected model is no longer available"
+  agentic_loop._internals.configure { resolve_model_snapshot = function(selection)
+    assert_eq(selection.provider, "mock")
+    assert_eq(selection.model, "test-model")
+    assert_eq(selection.reasoning_effort, "high")
+    return nil, reason
+  end }
+  local calls
+  if execute then
+    _test.calls_clear()
+    raw_send_to_loop("mag", { kind = "mag.run_started", run_id = execute.run_id, scope = "lead" })
+    calls = decode_calls()
+  else
+    calls = submit_input("question", "waiting")
+  end
+  assert_eq(find_kind(calls, "mag.execute"), nil)
+  assert_eq(find_kind(calls, "mag.host.input"), nil)
+  local completed = assert(find_kind(calls, "agentic_loop.request_completed")).body
+  assert_eq(completed.request_id, "waiting")
+  assert_eq(completed.status, "error")
+  assert_eq(completed.error.code, "model_unavailable")
+  assert_eq(completed.error.message, reason)
+  assert_eq(assert(find_kind(calls, "chat.error.append")).body.message, reason)
+  assert(not agentic_loop.request_is_failing("earlier"), "an unrelated workflow remains live")
+end
+
 local function start_host(execute, scope)
   raw_send_to_loop("mag", { kind = "mag.run_started", run_id = execute.run_id, scope = scope })
   local input = assert(find_kind(decode_calls(), "mag.host.input")).body

@@ -7,7 +7,7 @@ return function(compaction_policy)
     if type(current) ~= "table"
         or type(current.provider) ~= "string" or current.provider == ""
         or type(current.model) ~= "string" or current.model == "" then
-      error("current model snapshot requires non-empty provider and model", 0)
+      return nil, "current model snapshot requires non-empty provider and model"
     end
     local function resolved()
       local result = { provider = current.provider, model = current.model, compaction_policy = {} }
