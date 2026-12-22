@@ -22,6 +22,10 @@
 ---@field code 'invalid_framing'|'unavailable'|'writer_closed'
 ---@field message string
 
+---@class nefor.LogEntryError
+---@field code 'invalid_log_entry'
+---@field message string
+
 ---@class nefor.engine
 ---@field version fun(): string
 ---@field release_version string
@@ -37,9 +41,9 @@
 ---@field try_send_indexed fun(...: any): any
 ---@field close_input fun(peer: string): any
 ---@field error_kind fun(value: any): string?
----@field check_log_entry fun(value: any): any
+---@field check_log_entry fun(value: any): true?, nefor.LogEntryError?
 ---@field check_frame fun(value: any): any
----@field publish fun(...: any): any
+---@field publish fun(batch: any[]): integer?, nefor.LogEntryError?
 ---@field exit fun(code: integer)
 ---@field exec fun(argv: string[], opts?: nefor.ExecOptions): nefor.ExecResult?, string?
 

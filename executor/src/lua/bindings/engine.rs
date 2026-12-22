@@ -309,6 +309,19 @@ pub(crate) fn install_send(
     )
 }
 
+fn log_entry(lua: &Lua, row: Value) -> mlua::Result<Result<LogEntry, Table>> {
+    match lua.from_value(row) {
+        Ok(entry) => Ok(Ok(entry)),
+        Err(mlua::Error::DeserializeError(message)) => {
+            let error = lua.create_table()?;
+            error.set("code", "invalid_log_entry")?;
+            error.set("message", message)?;
+            Ok(Err(error))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn install_publish(
     lua: &Lua,
     engine: &Table,
@@ -316,21 +329,24 @@ pub(crate) fn install_publish(
 ) -> mlua::Result<()> {
     engine.set(
         "check_log_entry",
-        lua.create_function(|lua, row: Value| {
-            let _: LogEntry = lua.from_value(row)?;
-            Ok(())
-        })?,
+        lua.create_function(|lua, row: Value| Ok(log_entry(lua, row)?.map(|_| true)))?,
     )?;
 
     engine.set(
         "publish",
         lua.create_function(move |lua, rows: Table| {
-            let mut entries = Vec::new();
+            let mut entries = Vec::with_capacity(rows.raw_len());
             for row in rows.sequence_values::<Value>() {
-                let entry: LogEntry = lua.from_value(row?)?;
-                entries.push(entry);
+                match log_entry(lua, row?)? {
+                    Ok(entry) => entries.push(entry),
+                    Err(error) => return Ok(Err(error)),
+                }
             }
-            publish(lua, entries)
+            // Sequence iteration stops at the first hole, even with later rows.
+            if rows.pairs::<Value, Value>().count() != entries.len() {
+                return Err(mlua::Error::runtime("publish expects a dense array"));
+            }
+            Ok(Ok(publish(lua, entries)?))
         })?,
     )
 }
@@ -349,6 +365,61 @@ pub(crate) fn install_check_frame(lua: &Lua, engine: &Table) -> mlua::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    #[test]
+    fn publish_validates_the_whole_batch_and_returns_the_acknowledged_position() -> mlua::Result<()>
+    {
+        let lua = Lua::new();
+        let engine = lua.create_table()?;
+        let batches = Arc::new(Mutex::new(Vec::new()));
+        let recorded = batches.clone();
+        install_publish(&lua, &engine, move |_, entries| {
+            recorded.lock().unwrap().push(entries);
+            Ok(17)
+        })?;
+        lua.globals().set("engine", engine)?;
+        lua.load(
+            r#"
+            local row = {ts = 'now', origin = 'step', payload = 'first'}
+            local valid, err = engine.check_log_entry(row)
+            assert(valid == true and err == nil)
+            for _, bad in ipairs({false, {}, {ts = 'now', origin = 'step', payload = 42}}) do
+                local ok, problem = engine.check_log_entry(bad)
+                assert(ok == nil and problem.code == 'invalid_log_entry')
+                assert(type(problem.message) == 'string' and #problem.message > 0)
+                local position, failure = engine.publish({row, bad})
+                assert(position == nil and failure.code == problem.code)
+                assert(failure.message == problem.message)
+            end
+            local last, failure = engine.publish({row, {ts = 'now', origin = 'step', payload = 'last'}})
+            assert(last == 17 and failure == nil)
+            assert(engine.publish({}) == 17)
+            "#,
+        )
+        .exec()?;
+        let batches = batches.lock().unwrap();
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0].len(), 2);
+        assert_eq!(batches[0][0].payload, "first");
+        assert_eq!(batches[0][1].payload, "last");
+        assert!(batches[1].is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn publish_keeps_call_and_publisher_errors_loud() -> mlua::Result<()> {
+        let lua = Lua::new();
+        let engine = lua.create_table()?;
+        install_publish(&lua, &engine, |_, _| Err(mlua::Error::runtime("bug")))?;
+        lua.globals().set("engine", engine)?;
+        assert!(lua.load("engine.publish(false)").exec().is_err());
+        let sparse = lua.load("engine.publish({[2] = {}})").exec().unwrap_err();
+        assert!(sparse.to_string().contains("dense array"));
+        let error = lua.load("engine.publish({})").exec().unwrap_err();
+        assert!(error.to_string().contains("bug"));
+        Ok(())
+    }
 
     #[test]
     fn cwd_is_the_process_working_directory() {

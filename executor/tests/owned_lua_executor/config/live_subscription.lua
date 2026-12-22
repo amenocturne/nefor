@@ -4,7 +4,7 @@ local function mark(name)
 end
 
 local repeated = '{"body":{"kind":"fixture.same"}}'
-nefor.engine.publish({{ts = '2026-04-23T12:00:00.000Z', origin = 'saved', payload = repeated}})
+assert(nefor.engine.publish({{ts = '2026-04-23T12:00:00.000Z', origin = 'saved', payload = repeated}}) == 1)
 nefor.bus.set_resumed_predicate(function(position) return position == 1 end)
 nefor.plugins.spawn({name = 'subscription-peer', command = {fixture, 'owned-subscription-peer', dir}})
 local first, second, nested, raised = {}, {}, {}, {}

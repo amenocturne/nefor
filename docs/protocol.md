@@ -59,8 +59,12 @@ Invalid arguments still raise. `send` raises on admission failure; `nefor.engine
 
 `nefor.bus.on_entry(handler)` has the same cursor and attachment semantics but visits every raw log entry in order, even when there is no decodable `body.kind`. It shares the subscription order with `on_event`; neither subscription changes routing to peers.
 
-`nefor.engine.publish(batch)` appends an ordered array of `{ts, origin, target?, payload}`
-rows and returns the last position in the in-memory log. An empty batch returns
+`nefor.engine.check_log_entry(row)` returns `true` for a valid `{ts, origin, target?, payload}`
+row without publishing it. `nefor.engine.publish(batch)` converts the entire dense
+array before appending anything. For a malformed row either function returns
+`nil, {code = "invalid_log_entry", message = ...}`; no prefix is published.
+
+On success `publish` returns the last position in the in-memory log. An empty batch returns
 its current tail (zero for an empty log) without appending. The engine does not
 stamp these rows, parse their payloads, or deliver them to subprocesses. If
 stdio closes before the reply, publication is unknown; do not retry blindly.

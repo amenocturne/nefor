@@ -1,7 +1,11 @@
 local _, dir, fixture = table.unpack(nefor.runtime.argv)
 -- A saved row from this peer comes first; positions after it are live.
-nefor.engine.publish({{ts = '2026-04-23T12:00:00.000Z', origin = 'step',
-    payload = nefor.json.encode({type = 'event', from = 'ingress-peer', body = {kind = 'fixture.input', seq = 0}})}})
+local saved = {ts = '2026-04-23T12:00:00.000Z', origin = 'step',
+    payload = nefor.json.encode({type = 'event', from = 'ingress-peer', body = {kind = 'fixture.input', seq = 0}})}
+assert(nefor.engine.check_log_entry(saved) == true)
+local refused, problem = nefor.engine.publish({saved, {origin = 'step'}})
+assert(refused == nil and problem.code == 'invalid_log_entry' and #problem.message > 0)
+assert(nefor.engine.publish({saved}) == 1)
 nefor.bus.set_resumed_predicate(function(position) return position == 1 end)
 
 local next_seq, historic, in_callback = 1, false, false
