@@ -26,7 +26,7 @@
 -- (nil when there is none). Each message keeps its wire fields: `role`, `content` (string or decoded
 -- table, unchanged), `name` (tool name for tool results), `tool_call_id`,
 -- `tool_calls`. It returns a response built with the helpers below. A behavior
--- that raises or returns something else ends the request with a completion
+-- that returns something else ends the request with a completion
 -- error naming the fault, so a broken scenario fails visibly instead of hanging.
 
 local M = {}
@@ -278,13 +278,7 @@ function M.serve(config)
     local run = { cancelled = false }
     in_flight[request_id] = run
 
-    local ok, response = pcall(config.respond, normalize_request(body))
-    local fault
-    if ok then
-      response, fault = validate_response(response)
-    else
-      fault = "behavior raised: " .. tostring(response)
-    end
+    local response, fault = validate_response(config.respond(normalize_request(body)))
     if fault then
       nefor.log("mock-provider: " .. fault)
       emit_event(request_id, "error", { message = "mock-provider: " .. fault })
