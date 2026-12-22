@@ -1633,7 +1633,6 @@ local message_handlers = {
   [conversation_protocol.active_changed.kind] = handle_conversation_event,
   [conversation_protocol.fact_recorded.kind] = handle_conversation_event,
   [conversation_protocol.projection_delta.kind] = handle_conversation_event,
-  [conversation_protocol.snapshot.kind]       = handle_conversation_event,
   [conversation_protocol.rewind_rejected.kind] = handle_rewind_rejected,
   [account_usage.values.kind] = handle_usage_values,
   [tool_protocol.registered.kind]               = handle_tool_register,

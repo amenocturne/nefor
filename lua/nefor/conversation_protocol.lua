@@ -33,7 +33,6 @@ return {
   rewind_committed = message("conversation.rewind.committed"),
   rewind_rejected = message("conversation.rewind.rejected"),
   rewind_request = message("conversation.rewind.request"),
-  snapshot = message("conversation.snapshot"),
   tool_result_request = message("conversation.tool_result.request"),
   tool_result_reply = message("conversation.tool_result.reply"),
   inspector_request_pending = message("conversation.inspection.request_pending"),

@@ -82,9 +82,11 @@ local function apply_actions(state, actions)
   return state
 end
 
-local function snapshot_body(conversation_id, projection)
-  return { kind = "conversation.snapshot", conversation_id = conversation_id,
-    found = true, projection = projection }
+-- Fold recorded facts the way a reopened session does.
+local function reopened(facts)
+  local cold = surface_projection.new()
+  for _, fact in ipairs(facts) do surface_projection.fold_cold(cold, { event = fact }) end
+  return cold
 end
 
 local function actions_for(events, projection)
@@ -117,7 +119,7 @@ local function fixture()
     if not conversation then fail(err.code) end
     current = store:peek(conversation.id)
     local internal = current
-    events[#events + 1] = { change = canonical_projection.change(internal, recorded) }
+    events[#events + 1] = { recorded = recorded, change = canonical_projection.change(internal, recorded) }
   end
   append("created")
   append("message_started", { message_id = "system-1", role = "system" })
@@ -165,16 +167,13 @@ live = apply_actions(live, actions_for(events, projection))
 eq(semantic.normalize(live).canonical, expected,
   "live deltas preserve each canonical identity once in manager order")
 
-local replay_state = surface_projection.new()
-replay_state = select(1, surface_projection.reduce(replay_state, {
-  kind = "conversation.active.changed", conversation_id = projection.id,
-}))
-local snapshot_actions
-replay_state, snapshot_actions = surface_projection.reduce(replay_state,
-  snapshot_body(projection.id, projection))
-local replay = apply_actions({ entries = {} }, snapshot_actions)
+local saved = {}
+for index, event in ipairs(events) do saved[index] = event.recorded end
+local cold = reopened(saved)
+cold.active_conversation_id = projection.id
+local replay = apply_actions({ entries = {} }, surface_projection.present_cold(cold))
 eq(semantic.normalize(replay).canonical, expected,
-  "snapshot/replay converges with live semantic transcript")
+  "a reopened session converges with live semantic transcript")
 eq(expected[1].text, [[{"prompt":"same"}]],
   "structured local records project their generic value")
 eq(expected[1].message_id, "user-1", "structured display preserves canonical identity")
@@ -329,7 +328,7 @@ do
   local model_context = require("libs.model-context")
   local live_context = require("libs.agentic-loop.conversation_projection").new()
   local store = manager.new()
-  local id, sequence = "batch", 0
+  local id, sequence, facts = "batch", 0, {}
   local controller = require("frontend.chat.controller")
   tui = { now_ms = function() return 0 end }
   local reduce = controller.build()
@@ -354,6 +353,7 @@ do
     for k, v in pairs(fields or {}) do fact[k] = v end
     local conversation, err, _, recorded = store:append(fact)
     assert(conversation, err and err.code)
+    facts[#facts + 1] = recorded
     local accepted = { kind = "conversation.fact.recorded", event = recorded }
     live_state = handlers[accepted.kind](accepted, live_state)
     assert(not live_context:apply_recorded(recorded, id))
@@ -409,11 +409,11 @@ do
   end
 
   local conversation = store:peek(id)
-  local snapshot = canonical_projection.conversation(conversation)
   local provider = canonical_projection.context(conversation)
-  local body = snapshot_body(id, snapshot)
-  local restored = handlers[activate.kind](activate, controller.initial_state())
-  local seen, replayed = tools(live_state), tools(handlers[body.kind](body, restored))
+  local reopening = reopened(facts)
+  reopening.active_conversation_id = id
+  local restored = controller.present_cold_conversation(controller.initial_state(), reopening)
+  local seen, replayed = tools(live_state), tools(restored)
   for i, name in ipairs(ids) do
     local position = #ids + 2 - i
     assert(provider.messages[position].content == expected_contents[i])

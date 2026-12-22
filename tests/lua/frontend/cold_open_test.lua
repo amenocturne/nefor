@@ -111,7 +111,6 @@ save('engine', notice('saved-first', 'later-run', 'duplicate across producers'))
 save('engine', notice('saved-second', 'later-run', 'Recorded second text'))
 save('engine', { kind = 'chat.message', text = 'old notice screen update' })
 save('engine', { kind = 'chat.input.submit', text = 'never queued' })
-save('conversation-manager', protocol.snapshot { conversation_id = 'worker', found = true })
 save('conversation-manager', protocol.projection_delta { conversation_id = 'lead', change = { kind = 'old_screen' } })
 save('lead-workflow', { kind = 'chat.graph_result.append', run_id = 'not-a-fact' })
 local selected = record('lead', 'active_selected')
@@ -458,8 +457,9 @@ for _, frame in ipairs(assert(cold_open.prepare(image_rows, opening, image_done)
   end
 end
 local resolved = display.reduce(display.new(), protocol.active_changed { conversation_id = id })
-local _, expected = display.reduce(resolved, protocol.snapshot { conversation_id = id, found = true,
-  projection = projection.transcript(store:peek(id)) })
+resolved.facts.rewinds[id] = { [1] = projection.transcript(store:peek(id)) }
+local _, expected = display.reduce(resolved, protocol.projection_delta { conversation_id = id, sequence = 1,
+  change = { kind = 'rewind_committed' } })
 local function output(actions, wanted_id)
   for _, action in ipairs(actions) do
     if action.kind == 'tool_completed' and action.exchange_id == wanted_id then return action.output end

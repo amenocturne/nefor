@@ -202,38 +202,42 @@ actions = structured_user_actions({ value = { prompt = 42 },
 eq(actions[1].text, [[{"prompt":42}]],
   "generic structured display does not impose Task field semantics")
 
+-- Rebuild the screen from a whole branch, the way a rewind does.
+local function rebuild(current, id, branch)
+  current.facts.rewinds[id] = { [1] = branch }
+  return projection.reduce(current, { kind = "conversation.projection.delta", conversation_id = id,
+    sequence = 1, change = { kind = "rewind_committed" } })
+end
+
 local snapshot_state = projection.new()
 snapshot_state = select(1, projection.reduce(snapshot_state, {
   kind = "conversation.active.changed", conversation_id = "snapshot",
 }))
 local snapshot_actions
-snapshot_state, snapshot_actions = projection.reduce(snapshot_state, {
-  kind = "conversation.snapshot", conversation_id = "snapshot", found = true,
-  projection = {
-    messages = {
-      { id = "user", history_id = { 1 }, turn_id = "turn-s", role = "user", status = "completed", text = "",
-        authored_prompt = "session-derived prompt", structured = { task_data },
-        submission_ids = { "submission-s" } },
-      { id = "generic-user", history_id = { 1, 1 }, role = "user", status = "completed",
-        text = "", structured = { { value = { prompt = "not authored" } } } },
-      {
-        id = "assistant-call", turn_id = "turn-s", role = "assistant", text = "",
-        tool_calls = {
-          { id = "exchange-s", name = "read_file", arguments = { id = "call-s", arguments = { path = "x" } } },
-        },
-      },
-      { id = "tool", turn_id = "turn-s", role = "tool", tool_call_id = "call-s", text = "data" },
-      { id = "assistant-final", turn_id = "turn-s", role = "assistant", text = "done" },
-    },
-    exchanges = {
-      {
-        id = "exchange-s", name = "read_file", status = "result", result = "data",
-        arguments = { id = "call-s", arguments = { path = "x" } },
+snapshot_state, snapshot_actions = rebuild(snapshot_state, "snapshot", {
+  messages = {
+    { id = "user", history_id = { 1 }, turn_id = "turn-s", role = "user", status = "completed", text = "",
+      authored_prompt = "session-derived prompt", structured = { task_data },
+      submission_ids = { "submission-s" } },
+    { id = "generic-user", history_id = { 1, 1 }, role = "user", status = "completed",
+      text = "", structured = { { value = { prompt = "not authored" } } } },
+    {
+      id = "assistant-call", turn_id = "turn-s", role = "assistant", text = "",
+      tool_calls = {
+        { id = "exchange-s", name = "read_file", arguments = { id = "call-s", arguments = { path = "x" } } },
       },
     },
-    turns = {
-      { id = "turn-s", run_id = "run-s", status = "completed", terminal = { model = "m" } },
+    { id = "tool", turn_id = "turn-s", role = "tool", tool_call_id = "call-s", text = "data" },
+    { id = "assistant-final", turn_id = "turn-s", role = "assistant", text = "done" },
+  },
+  exchanges = {
+    {
+      id = "exchange-s", name = "read_file", status = "result", result = "data",
+      arguments = { id = "call-s", arguments = { path = "x" } },
     },
+  },
+  turns = {
+    { id = "turn-s", run_id = "run-s", status = "completed", terminal = { model = "m" } },
   },
 })
 local tool_end_index
@@ -262,20 +266,17 @@ internal_state = select(1, projection.reduce(internal_state, {
   kind = "conversation.active.changed", conversation_id = "internal",
 }))
 local internal_actions
-internal_state, internal_actions = projection.reduce(internal_state, {
-  kind = "conversation.snapshot", conversation_id = "internal", found = true,
-  projection = {
-    messages = {
-      { id = "authored", turn_id = "turn-authored", role = "user", text = "real question" },
-      {
-        id = "completion", turn_id = "turn-completion", role = "user",
-        input_cause = "internal_async_completion",
-        text = "[mag_run(run_name=inspect, run_id=run-1) result] raw semantic output",
-      },
-      { id = "answer", turn_id = "turn-completion", role = "assistant", text = "result summary" },
+internal_state, internal_actions = rebuild(internal_state, "internal", {
+  messages = {
+    { id = "authored", turn_id = "turn-authored", role = "user", text = "real question" },
+    {
+      id = "completion", turn_id = "turn-completion", role = "user",
+      input_cause = "internal_async_completion",
+      text = "[mag_run(run_name=inspect, run_id=run-1) result] raw semantic output",
     },
-    turns = {}, exchanges = {}, compactions = {},
+    { id = "answer", turn_id = "turn-completion", role = "assistant", text = "result summary" },
   },
+  turns = {}, exchanges = {}, compactions = {},
 })
 local visible_users = {}
 local visible_answer = false
@@ -406,19 +407,16 @@ replay_state = select(1, projection.reduce(replay_state, {
   kind = "conversation.active.changed", conversation_id = "typed-replay",
 }))
 local replay_actions
-replay_state, replay_actions = projection.reduce(replay_state, {
-  kind = "conversation.snapshot", conversation_id = "typed-replay", found = true,
-  projection = {
-    messages = {
-      { id = "input", turn_id = "r", role = "user", text = "question" },
-      { id = "rejected", turn_id = "r", role = "assistant", visibility = "diagnostic",
-        text = "not json at all", reasoning = "provisional thinking" },
-      { id = "correction", turn_id = "r", role = "user", visibility = "diagnostic",
-        text = "Your previous response was not valid" },
-      { id = "accepted", turn_id = "r", role = "assistant", text = "validated" },
-    },
-    turns = {}, exchanges = {}, compactions = {},
+replay_state, replay_actions = rebuild(replay_state, "typed-replay", {
+  messages = {
+    { id = "input", turn_id = "r", role = "user", text = "question" },
+    { id = "rejected", turn_id = "r", role = "assistant", visibility = "diagnostic",
+      text = "not json at all", reasoning = "provisional thinking" },
+    { id = "correction", turn_id = "r", role = "user", visibility = "diagnostic",
+      text = "Your previous response was not valid" },
+    { id = "accepted", turn_id = "r", role = "assistant", text = "validated" },
   },
+  turns = {}, exchanges = {}, compactions = {},
 })
 local replayed_text, replayed_users, replayed_reasoning = {}, {}, 0
 for _, item in ipairs(replay_actions) do
@@ -552,15 +550,12 @@ do
   interrupted = select(1, projection.reduce(interrupted, {
     kind = "conversation.active.changed", conversation_id = "interrupted",
   }))
-  interrupted = select(1, projection.reduce(interrupted, {
-    kind = "conversation.snapshot", conversation_id = "interrupted", found = true,
-    projection = {
-      messages = {
-        { id = "u-open", history_id = { 1 }, role = "user", status = "interrupted",
-          visibility = "transcript", text = "partial", display_text = "partial" },
-      },
-      exchanges = {}, turns = {}, compactions = {}, history_head = { 1 },
+  interrupted = select(1, rebuild(interrupted, "interrupted", {
+    messages = {
+      { id = "u-open", history_id = { 1 }, role = "user", status = "interrupted",
+        visibility = "transcript", text = "partial", display_text = "partial" },
     },
+    exchanges = {}, turns = {}, compactions = {}, history_head = { 1 },
   }))
   eq(#interrupted.user_prompts, 0,
     "picker excludes user messages the manager cannot rewind")

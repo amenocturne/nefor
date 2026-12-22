@@ -346,23 +346,22 @@ function M.reduce(previous, body)
     }
   end
 
+  if body.kind ~= conversation_protocol.projection_delta.kind
+      or type(body.change) ~= "table" or type(body.change.kind) ~= "string" then return previous, {} end
   local active = previous.active_conversation_id
-  local change, by_sequence, sequence, consumed
-  if body.kind == conversation_protocol.projection_delta.kind then
-    if type(body.change) ~= "table" or type(body.change.kind) ~= "string" then return previous, {} end
-    by_sequence = previous.facts.tool_text[body.conversation_id]
-    sequence = type(body.sequence) == "number" and body.sequence or nil
-    local wire = body.change
-    if wire.completed_text_message ~= nil then
-      if active == nil or body.conversation_id ~= active then return previous, {} end
-      wire = completed_text.decode(wire)
-    end
-    change, consumed = canonical_projection.resolve_tool_text(wire, by_sequence and sequence and by_sequence[sequence])
-    if not change then return previous, {} end
+  local by_sequence = previous.facts.tool_text[body.conversation_id]
+  local sequence = type(body.sequence) == "number" and body.sequence or nil
+  local wire = body.change
+  if wire.completed_text_message ~= nil then
+    if active == nil or body.conversation_id ~= active then return previous, {} end
+    wire = completed_text.decode(wire)
   end
+  local change, consumed = canonical_projection.resolve_tool_text(
+    wire, by_sequence and sequence and by_sequence[sequence])
+  if not change then return previous, {} end
 
   local replacement
-  if change and change.kind == "rewind_committed" then
+  if change.kind == "rewind_committed" then
     local rewinds = previous.facts.rewinds[body.conversation_id]
     replacement = rewinds and rewinds[body.sequence]
     if not replacement then return previous, {} end
@@ -384,13 +383,6 @@ function M.reduce(previous, body)
   for index, prompt in ipairs(previous.user_prompts or {}) do state.user_prompts[index] = prompt end
   local actions = {}
 
-  if body.kind == conversation_protocol.snapshot.kind then
-    if body.found == true and type(body.projection) == "table" then
-      snapshot_actions(state, body.projection, actions)
-    end
-    return state, actions
-  end
-  if not change then return previous, {} end
   local kind = change.kind
   if replacement then
     snapshot_actions(state, replacement, actions)

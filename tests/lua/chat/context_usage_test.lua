@@ -53,13 +53,17 @@ local other_model = handlers["conversation.projection.delta"]({ kind = "conversa
   conversation_id = "c", change = { kind = "response_usage_recorded", response_usage = {
     provider = "p", model = "old", latest_response_usage = measured(999) } } }, updated)
 eq(other_model.current_context_tokens, 123, "stale model observation is ignored")
-local resumed = handlers["conversation.snapshot"]({ kind = "conversation.snapshot", conversation_id = "c",
-  found = true, projection = { messages = {}, response_usage = { provider = "p", model = "same",
-    latest_response_usage = measured(54) } } }, updated)
-eq(resumed.current_context_tokens, 54, "snapshot restores applicable exact measurement")
-local unknown = handlers["conversation.snapshot"]({ kind = "conversation.snapshot", conversation_id = "c",
-  found = true, projection = { messages = {} } }, resumed)
-eq(unknown.current_context_tokens, nil, "snapshot lacking measurement is explicitly unknown")
+-- A rewind restores the measurement recorded on the branch it returns to.
+local function rewound(from, branch)
+  from.conversation_projection.facts.rewinds.c = { [1] = branch }
+  return handlers["conversation.projection.delta"]({ conversation_id = "c", sequence = 1,
+    change = { kind = "rewind_committed" } }, from)
+end
+local resumed = rewound(updated, { messages = {}, response_usage = { provider = "p", model = "same",
+    latest_response_usage = measured(54) } })
+eq(resumed.current_context_tokens, 54, "a rewind restores applicable exact measurement")
+local unknown = rewound(resumed, { messages = {} })
+eq(unknown.current_context_tokens, nil, "a branch lacking measurement is explicitly unknown")
 local catalog = handlers["chat.models.listed"]({ provider = "p", models = { "same" },
   context_windows = { same = 272000 }, max_context_windows = { same = 872000 } }, updated)
 eq(catalog.max_tokens, 272000, "default is distinct from advertised max")
