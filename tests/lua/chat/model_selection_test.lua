@@ -63,7 +63,7 @@ assert_true(selection.unresolved_message(unresolved):find("/model <provider> no-
   "unresolved guidance names the qualified form")
 
 
-local base = {
+local base = require("frontend.chat.state").new {
   providers = providers,
   provider = "chatgpt", model = "gpt-5",
   reasoning_effort = "high", max_tokens = 400000, max_context_tokens = 800000,
@@ -102,7 +102,7 @@ eq(adopted.pending_model_selection, nil, "an adopted selection is no longer pend
 
 -- Adoption happens on the ack, before any turn completes: nothing about the
 -- surface's turn state is consulted or required.
-eq(adopted.awaiting_answer, nil, "adoption does not wait on turn completion")
+eq(adopted.awaiting_answer, false, "adoption does not wait on turn completion")
 
 -- Unknown reasoning default and context window clear rather than inherit.
 local plain = selection.acknowledge(
@@ -201,14 +201,14 @@ local handlers = setmetatable({}, { __index = function(_, kind)
 end })
 local protocol = require("nefor.session_protocol")
 local start = { session_id = "resumed", producer_id = "recorder-1", resume_id = "resume-1", from_resume = true }
-local active_opening = handlers[protocol.session_start.kind](start, controller.initial_state())
+local active_opening = handlers[protocol.session_start.kind](start, require("frontend.chat.state").new())
 local function completed(opening_env, state)
   return handlers[protocol.resume_ended.kind](opening_env, state)
 end
 active_opening = completed(start, active_opening)
 local still_open = selection.acknowledge(selection.request(active_opening, "openrouter", "new-model"), user_ack)
 local next_opening = { session_id = "resumed", producer_id = "recorder-2", resume_id = "resume-2", from_resume = true }
-local loading = handlers[protocol.session_start.kind](next_opening, controller.initial_state())
+local loading = handlers[protocol.session_start.kind](next_opening, require("frontend.chat.state").new())
 local reopened = completed(next_opening, loading)
 local next_ack = { provider = "openrouter", model = "saved-model", reasoning_effort = "high",
   selection_origin = "session_history", session_id = "resumed", resume_id = "resume-2", _event_source = "engine" }
@@ -254,7 +254,7 @@ eq(picked.reasoning_effort, "medium", "explicit model selection can adopt its ca
 eq(model_ack(next_ack, picked), picked, "stale history still cannot undo the explicit model selection")
 
 local fresh = handlers[protocol.session_start.kind]({ session_id = "fresh", producer_id = "recorder-3" },
-  controller.initial_state())
+  require("frontend.chat.state").new())
 local booted = model_ack({ provider = "openrouter", model = "saved-model", selection_origin = "provider_boot" }, fresh)
 eq(model_catalog(catalog_event("high", 200000), booted).reasoning_effort, "high",
   "a new session starts from the catalog's default")
@@ -282,7 +282,7 @@ do
   eq(waiting[#waiting].content, "  (loading…)")
 
   -- Its list fails, say offline: the picker says why and keeps what it knew.
-  picking.popup.query, picking.runs, picking.entries = "", {}, {}
+  picking.popup.query = ""
   local offline = handlers["chat.models.list_failed"]({ provider = "openrouter", message = "request failed:\n  offline" }, picking)
   local shown, kept = require("frontend.chat.popups").model_picker_lines(offline)
   local first

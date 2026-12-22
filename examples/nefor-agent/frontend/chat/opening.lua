@@ -16,6 +16,7 @@
 local session = require("nefor.session_protocol")
 local chat = require("nefor.chat_protocol")
 local common = require("frontend.chat.common")
+local new_state = require("frontend.chat.state").new
 local projection = require("frontend.chat.conversation_projection")
 local controller = require("frontend.chat.controller")
 local exit_controls = require("frontend.chat.exit_controls")
@@ -37,8 +38,9 @@ end
 -- drawn row by row; without them, the finished conversation is enough.
 local function collect(saved, message, state)
   if message.kind == messages.saved_in_order then
-    saved.timeline = { entries = {}, conversation_projection = saved.projection,
-      provider = state.provider, model = state.model }
+    saved.timeline = new_state {
+      conversation_projection = saved.projection, provider = state.provider, model = state.model,
+    }
   elseif message.kind == messages.saved_notice then
     saved.notices[#saved.notices + 1] = message
   elseif saved.timeline then

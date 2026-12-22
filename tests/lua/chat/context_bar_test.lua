@@ -128,7 +128,8 @@ local invalid = bar.segment(-1, 0, 0)
 assert(text(invalid):match("^%? · %?%% "), "invalid inputs do not become zero")
 eq(text(bar.segment(0 / 0, 272000)), text(bar.segment(nil, 272000)), "nonfinite measurement stays unknown")
 
-local row = footer.view({ session_id = "s", model = "gpt-5.4", reasoning_effort = "high", gate_mode = "safe",
+local new_state = require("frontend.chat.state").new
+local row = footer.view(new_state { session_id = "s", model = "gpt-5.4", reasoning_effort = "high", gate_mode = "safe",
   current_context_tokens = 108000, max_tokens = 272000, max_context_tokens = 872000,
   usage = { ["fixture/quota"] = { kind = "free" } },
 })
@@ -137,8 +138,8 @@ for _, child in ipairs(row.children) do
   if child.wrap then eq(child.wrap, "none", "footer remains a single row") end
 end
 assert(#cells(row) <= 80, "representative sidebar chat width fits within 80 columns")
-assert(text(footer.view({ session_id = "s", model = "gpt-5.4", max_tokens = 272000 })):find("?", 1, true), "footer shows unknown with known capacity")
-local state = { provider = "fixture", model = "fixture-model", gate_mode = "safe",
+assert(text(footer.view(new_state { session_id = "s", model = "gpt-5.4", max_tokens = 272000 })):find("?", 1, true), "footer shows unknown with known capacity")
+local state = new_state { provider = "fixture", model = "fixture-model", gate_mode = "safe",
   providers = { fixture = { status = "connected" } } }
 eq(footer.view(state).content, "Opening session…", "provider auth does not substitute for controller readiness")
 state.session_id = "test-session"

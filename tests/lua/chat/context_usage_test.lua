@@ -29,7 +29,8 @@ local handlers = setmetatable({}, { __index = function(_, kind)
     return reduce(msg, state)
   end
 end })
-local state = { runs = {}, providers = {}, entries = {}, provider = "p",
+local new_state = require("frontend.chat.state").new
+local state = new_state { runs = {}, providers = {}, entries = {}, provider = "p",
   conversation_projection = require("frontend.chat.conversation_projection").new(), model = "same", conversation_id = "c",
   current_context_tokens = 80 }
 local active = handlers["conversation.active.changed"]({ kind = "conversation.active.changed", conversation_id = "c" }, state)
@@ -89,7 +90,7 @@ local function delta(current, change)
 end
 local racing = handlers["conversation.active.changed"]({
   kind = "conversation.active.changed", conversation_id = "c",
-}, { runs = {}, providers = {}, provider = "p", model = "same", conversation_id = "c",
+}, new_state { runs = {}, providers = {}, provider = "p", model = "same", conversation_id = "c",
   conversation_projection = require("frontend.chat.conversation_projection").new(),
   entries = {}, current_context_tokens = 80 })
 racing = delta(racing, { kind = "turn_started", turn_id = "late-turn" })

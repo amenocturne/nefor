@@ -14,7 +14,7 @@ local function on(state, kind, msg, at)
   return (update(msg, state))
 end
 local function started(run, principal, state)
-  return on(state or controller.initial_state(), "mag.run_started",
+  return on(state or require("frontend.chat.state").new(), "mag.run_started",
     { run_id = run, run_name = run, principal = principal or "lead" }, 0)
 end
 local function spawned(state, run, id, factory, at, spec)
@@ -69,7 +69,7 @@ eq(run_projection.member_label("lead", "leader.entry"), "leader.entry",
 eq(run_projection.member_label("lead", "other.lead.entry"), "other.lead.entry",
   "arbitrary prefixes are not stripped")
 
-local state = controller.initial_state()
+local state = require("frontend.chat.state").new()
 eq(busy(state, "unknown", "worker.entry", 0), state,
   "activity for an unknown run leaves the panel unchanged")
 state = started("run")

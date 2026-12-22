@@ -56,7 +56,7 @@ function M.new(cfg, opening, saved_sessions)
     -- Whether something on screen changes with the clock alone.
     needs_tick = function(state)
       return state.awaiting_answer or state.active_turn_id ~= nil or state.popup ~= nil
-        or run_panel.any_active(state.runs, now_ms()) or #(state.toasts or {}) ~= 0
+        or run_panel.any_active(state.runs, now_ms()) or #state.toasts ~= 0
     end,
     update = function(state, message, is_input)
       local link
@@ -73,7 +73,7 @@ function M.new(cfg, opening, saved_sessions)
       queued = {}
       local next_state, effects = with_bindings(api, chat.update, state, message)
       if not next_state.opening then
-        local before, after = state.input_value or "", next_state.input_value or ""
+        local before, after = state.input_value, next_state.input_value
         -- The terminal edits the input by itself. When the chat changes it, say
         -- what it should still hold, so that a key typed since isn't lost.
         local expected = before

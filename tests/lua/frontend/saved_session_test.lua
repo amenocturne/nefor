@@ -141,8 +141,7 @@ assert(frames[1].from == 'sessions' and frames[1].body.kind == sessions.session_
 local completion = frames[#frames]
 assert(completion.from == done.from and completion.body.kind == sessions.resume_ended.kind
   and completion.body.request_id == done.body.request_id and completion.body.replayed == #rows)
-local initial = { entries = {}, runs = {}, usage = {}, input_value = '', instruction_notice_ids = {},
-  opening = { operation = 'resume', session_id = 'saved-session' } }
+local initial = require('frontend.chat.state').new { opening = { operation = 'resume', session_id = 'saved-session' } }
 local state = initial
 local function apply(body, source)
   local msg = { _event_source = source }
@@ -248,20 +247,20 @@ do
   }, slash)
   local engine_frontend = require('frontend.session').new {
     chat = {
-      initial_state = { entries = {}, runs = {}, usage = {}, input_value = '', prompt_history = {},
-        instruction_notice_ids = {}, opening = { operation = 'resume', session_id = opening.body.session_id } },
-      view = function(state)
-        if state.opening then return { kind = 'text', content = 'Loading' } end
+      initial_state = require('frontend.chat.state').new {
+        opening = { operation = 'resume', session_id = opening.body.session_id } },
+      view = function(shown)
+        if shown.opening then return { kind = 'text', content = 'Loading' } end
         local children = {}
-        for i, entry in ipairs(state.entries) do
+        for i, entry in ipairs(shown.entries) do
           children[i] = { kind = 'text', content = entry.text or entry.display_summary or entry.kind }
         end
         return { kind = 'column', children = children }
       end,
-      update = function(state, input, is_input)
-        if is_input and input.kind ~= 'input.submit' then return state, {} end
+      update = function(shown, input, is_input)
+        if is_input and input.kind ~= 'input.submit' then return shown, {} end
         local effects
-        screen, effects = reduce(input, state)
+        screen, effects = reduce(input, shown)
         if not is_input then assert(#effects == 0, 'restore must not emit ordinary input') end
         return screen, effects
       end,

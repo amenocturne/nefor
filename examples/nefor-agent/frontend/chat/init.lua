@@ -1,6 +1,7 @@
 -- The chat: what it lets you choose, and how its parts go together. It is one
--- state, a function that changes it for every message (controller.lua), and one
--- that draws it (view.lua). To follow a message, start with those two.
+-- state (state.lua), a function that changes it for every message
+-- (controller.lua), and one that draws it (view.lua). To follow a message, start
+-- with those.
 --
 --   the transcript   entry.lua, transcript.lua    what is in it and how it changes
 --                    conversation_projection.lua  what the conversation adds to it
@@ -53,29 +54,26 @@ function M.new(cfg, opening, saved_sessions)
   local usage = presentation.usage
   local statusline = require("frontend.chat.statusline").build(usage, presentation.welcome_banner_lines)
   local slash = require("frontend.chat.slash").bind(usage, presentation.path_completion)
-  local controller = require("frontend.chat.controller")
-  local reduce = controller.build {
+  local reduce = require("frontend.chat.controller").build {
     submit = require("frontend.chat.commands").build(slash, usage, saved_sessions),
   }
   reduce = require("frontend.chat.opening").wrap(reduce, slash)
   local view = require("frontend.chat.view").build { statusline = statusline, slash = slash }
 
-  local state = controller.initial_state(opening)
-  state.popup = cfg.initial_popup
-  state.show_sidebar = true
-  state.focus = "prompt"
-  state.expanded_details = false
-  state.inspector_result_timeout_ms = cfg.local_options.inspector_result_timeout_ms or presentation.inspector_result_timeout_ms
-  state.model = cfg.default_model
-  state.provider = cfg.default_provider
-  state.reasoning_effort = cfg.default_reasoning_effort
-  state.gate_mode = "safe"
-  -- Recall submissions from previous processes on arrow-up.
-  state.prompt_history = history.load()
-  state.command_completions = slash.completions()
+  local initial = require("frontend.chat.state").new {
+    opening = opening,
+    popup = cfg.initial_popup,
+    provider = cfg.default_provider,
+    model = cfg.default_model,
+    reasoning_effort = cfg.default_reasoning_effort,
+    prompt_history = history.load(),
+    command_completions = slash.completions(),
+    inspector_result_timeout_ms = cfg.local_options.inspector_result_timeout_ms
+      or presentation.inspector_result_timeout_ms,
+  }
 
   return {
-    initial_state = state,
+    initial_state = initial,
     -- Providers may have reported before the session opened, or not at all:
     -- ask for what the status line shows once it has.
     on_open = quota_policy.surfaces_enabled(usage)

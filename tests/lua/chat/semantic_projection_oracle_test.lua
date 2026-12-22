@@ -402,7 +402,7 @@ do
     end
   end })
   local activate = { kind = "conversation.active.changed", conversation_id = id }
-  local live_state = handlers[activate.kind](activate, controller.initial_state())
+  local live_state = handlers[activate.kind](activate, require("frontend.chat.state").new())
   local function tools(state)
     local out = {}
     for _, entry in ipairs(state.entries) do
@@ -475,7 +475,7 @@ do
   local provider = canonical_projection.context(conversation)
   local reopening = reopened(facts)
   reopening.active_conversation_id = id
-  local restored = controller.show_saved_conversation(controller.initial_state(), reopening)
+  local restored = controller.show_saved_conversation(require("frontend.chat.state").new(), reopening)
   local seen, replayed = tools(live_state), tools(restored)
   for i, name in ipairs(ids) do
     local position = #ids + 2 - i

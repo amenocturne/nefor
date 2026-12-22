@@ -1001,7 +1001,7 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
   end
   local Entry = require("frontend.chat.entry")
   local canonical = Entry.bind_canonical(Entry.user("A"), "canonical-A", first.id)
-  local chat = { entries = { canonical }, runs = {}, session_id = session_id }
+  local chat = require("frontend.chat.state").new { entries = { canonical }, session_id = session_id }
   local submission
   if frontend == "cli" then
     submission = { kind = "chat.input.submit", text = "B", submission_id = "cli-only" }

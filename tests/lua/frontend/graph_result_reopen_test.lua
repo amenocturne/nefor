@@ -102,8 +102,7 @@ local function restore(mode, omit_block)
     submit = function(_, state) admitted = admitted + 1; return state, {} end,
   }, slash)
   local frames = assert(prepare(rows, frame('sessions', start), frame('sessions', done)))
-  local state = { entries = {}, runs = {}, usage = {}, input_value = '', instruction_notice_ids = {},
-    opening = { operation = 'resume' } }
+  local state = require('frontend.chat.state').new { opening = { operation = 'resume' } }
   for index, value in ipairs(frames) do
     local msg = { _event_source = value.from }
     for key, field in pairs(value.body) do msg[key] = field end

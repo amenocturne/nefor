@@ -7,7 +7,8 @@ local function eq(actual, expected, message)
   end
 end
 
-local initial = { entries = {}, input_value = "", in_flight = nil }
+local new_state = require("frontend.chat.state").new
+local initial = new_state { entries = {}, input_value = "", in_flight = nil }
 local direct = queued_input.submit(initial, "first", false, "submit-first")
 eq(#direct.entries, 1)
 eq(direct.sent_submission_ids[1], "submit-first")
@@ -68,7 +69,7 @@ eq(after_accept.entries[3].text, "queued")
 eq(after_accept.entries[3].message_id, "message-queued")
 
 local identified = queued_input.submit(
-  { entries = {} }, "identified", false, "submit-identified")
+  new_state { entries = {} }, "identified", false, "submit-identified")
 identified = select(1, queued_input.reconcile_echo(
   identified, { "submit-identified" }, "message-identified", "turn-identified"))
 eq(identified.entries[1].message_id, "message-identified")
@@ -83,7 +84,7 @@ local duplicate_state, duplicate_ack = queued_input.reconcile_echo(
 eq(duplicate_ack, false, "an earlier equal-text submission cannot claim the new owner")
 eq(#duplicate_state.entries, 4)
 
-local restore_source = queued_input.submit({
+local restore_source = queued_input.submit(new_state {
   entries = { { role = "user", text = "lead" }, { role = "system", text = "tail" } },
   input_value = "draft",
 }, "queued", true, "submit-restore")
@@ -93,7 +94,7 @@ eq(#restored.entries, 2)
 eq(restored.entries[2].text, "tail")
 eq(restored.input_value, "queued draft")
 
-local restore_empty_source = queued_input.submit({
+local restore_empty_source = queued_input.submit(new_state {
   entries = { { role = "user", text = "lead" } }, input_value = "",
 }, "queued", true, "submit-empty")
 local restored_empty = queued_input.restore(restore_empty_source)
@@ -104,7 +105,7 @@ print("queued_input_test: all assertions passed")
 
 -- Prefix receipt and hard-stop restoration cannot claim a later submission.
 do
-  local state = queued_input.submit({ entries = {} }, "one", true, "fifo-one")
+  local state = queued_input.submit(new_state { entries = {} }, "one", true, "fifo-one")
   state = queued_input.submit(state, "two", true, "fifo-two")
   state = select(1, queued_input.reconcile_echo(state, { "fifo-one" }, "m-one", "turn", "one"))
   eq(state.entries[#state.entries].message_id, "m-one")
@@ -116,7 +117,7 @@ end
 
 -- A grouped row still holds distinct submissions, including multiline text.
 do
-  local state = queued_input.submit({ entries = {}, awaiting_answer = true, turn_started_at = 0 },
+  local state = queued_input.submit(new_state { entries = {}, awaiting_answer = true, turn_started_at = 0 },
     "in flight", false, "echo")
   state = queued_input.submit(state, "same\ntext", true, "first")
   state = queued_input.submit(state, "same\ntext", true, "second")

@@ -152,7 +152,7 @@ local function send(state, text)
   local prompt = at_path.expand(text)
   local busy = state.awaiting_answer or state.in_flight ~= nil
   local next_state = taken(queued_input.submit(state, prompt, busy, submission_id), {
-    prompt_history = remember(state.prompt_history or {}, text),
+    prompt_history = remember(state.prompt_history, text),
     history_cursor = NIL_SENTINEL,
   })
   if not busy then

@@ -2859,8 +2859,7 @@ for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do
   assert_true(not json.encode(notice):find("child result", 1, true), "child payload is not visible")
   local state = chat["conversation.active.changed"]({
     kind = "conversation.active.changed", conversation_id = "lead",
-  }, { entries = {}, runs = {}, conversation_projection = controller.initial_state().conversation_projection,
-    turn_started_at = 1 })
+  }, require("frontend.chat.state").new { turn_started_at = 1 })
   local project = chat["conversation.projection.delta"]
   local function delta(change)
     state = project({ kind = "conversation.projection.delta", conversation_id = "lead", change = change }, state)

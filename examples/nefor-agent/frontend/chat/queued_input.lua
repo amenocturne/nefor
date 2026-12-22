@@ -163,7 +163,7 @@ function M.restore(state)
     queued_entry_id = NIL_SENTINEL,
     sent_submission_ids = NIL_SENTINEL,
     sent_entry_id = NIL_SENTINEL,
-    input_value = queued.text .. " " .. (state.input_value or ""),
+    input_value = queued.text .. " " .. state.input_value,
   }), true
 end
 

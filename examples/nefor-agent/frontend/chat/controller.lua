@@ -8,7 +8,7 @@
 -- A message goes to the function its kind has in `message_handlers`. A key goes
 -- to the open popup, the focused sidebar or the transcript, in that order; the
 -- tables of keys near the end say what each does, and the help popup is made
--- from them. view.lua draws the state.
+-- from them. state.lua lists what the state holds, and view.lua draws it.
 --
 -- The state is never changed in place: a function returns a copy with its
 -- changes. It reads the clock and moves the scroll position through `tui`.
@@ -53,62 +53,6 @@ local message_text  = chat_format.message_text
 
 local M = {}
 
--- === State ===
-
--- What the screen holds before anything has happened. A field that is nil here
--- exists once something happened.
-function M.initial_state(opening)
-  return {
-    -- The session. `opening` is set until it is usable: { operation = "new" or
-    -- "resume", session_id, request_id, startup }. /new and /resume set it again.
-    opening = opening,
-    session_id = nil,
-    entries = {},    -- the transcript
-    runs = {},       -- workflows by run id (run_panel.lua)
-    providers = {},  -- by name (model_selection.lua)
-    usage = {},      -- what accounts have used, by usage id
-    tool_displays = {},
-    conversation_id = nil,
-    conversation_projection = conversation_projection.new(),
-    instruction_notice_ids = {}, -- the instruction files already shown
-    -- Whose choice the model is (model_selection.lua).
-    completed_resume_id = nil,
-    model_from_history = nil,
-    model_selected_by_user = nil,
-    pending_model_selection = nil,
-
-    -- The turn. `awaiting_answer`: something was sent, nothing has come back yet.
-    -- `in_flight`: the place of the entry an answer is streaming into.
-    awaiting_answer = false,
-    in_flight = nil,
-    turn_started_at = nil,
-    active_turn_id = nil,
-    active_turn_entry_start = nil,
-    last_turn_model = nil,
-    current_context_tokens = nil,
-
-    -- What is open. Questions wait in the queue for the one on screen.
-    popup = nil,
-    popup_queue = {},
-    completion = nil,
-    raw_tool_id = nil,
-    raw_selector = raw_selector.initial(),
-    toasts = {},
-    sidebar_cursor = 1,
-
-    input_value = "",
-    -- Repeated Esc and Ctrl+C (workflow_controls.lua, exit_controls.lua), and
-    -- going back to a prompt.
-    last_esc_ms = nil,
-    escape_token = nil,
-    escape_token_seq = 0,
-    escape_count = nil,
-    exit_token_seq = 0,
-    rewind_request = nil,
-    rewind_notice = nil,
-  }
-end
-
 -- === Shared by the handlers below ===
 
 -- The prompt widget keeps its state in `value`, `completion` and
@@ -118,9 +62,9 @@ local function prompt_options(state)
     state = { value = state.input_value, completion = state.completion, history_cursor = state.history_cursor },
     on_change = "input.changed",
     on_submit = "input.submit",
-    completions = state.command_completions or {},
+    completions = state.command_completions,
     completion_context = state,
-    history = function() return state.prompt_history or {} end,
+    history = function() return state.prompt_history end,
   }
 end
 
@@ -146,7 +90,7 @@ end
 local function drop_toasts(state, field, value)
   if value == nil then return state end
   local kept = {}
-  for _, toast in ipairs(state.toasts or {}) do
+  for _, toast in ipairs(state.toasts) do
     if toast[field] ~= value then kept[#kept + 1] = toast end
   end
   return shallow_merge(state, { toasts = kept })
@@ -157,7 +101,7 @@ end
 local function add_toast(state, toast)
   state = drop_toasts(state, "id", toast.id)
   local toasts = {}
-  for _, shown in ipairs(state.toasts or {}) do toasts[#toasts + 1] = shown end
+  for _, shown in ipairs(state.toasts) do toasts[#toasts + 1] = shown end
   toasts[#toasts + 1] = shallow_merge(toast, { started_at_ms = tui.now_ms() })
   return shallow_merge(state, { toasts = toasts })
 end
@@ -166,10 +110,10 @@ end
 local function prune_expired(state)
   local now = tui.now_ms()
   local runs, toasts = run_panel.prune(state.runs, now), {}
-  for _, toast in ipairs(state.toasts or {}) do
+  for _, toast in ipairs(state.toasts) do
     if not W.toast.is_expired(toast, now) then toasts[#toasts + 1] = toast end
   end
-  if runs == state.runs and #toasts == #(state.toasts or {}) then return state end
+  if runs == state.runs and #toasts == #state.toasts then return state end
   return shallow_merge(state, { runs = runs, toasts = toasts })
 end
 
@@ -642,7 +586,7 @@ end
 
 function on_conversation.tool_started(state, action)
   state = transcript.upsert_tool_call(state, action.exchange_id, action.name, action.arguments,
-    (state.tool_displays or {})[action.name], action.turn_id)
+    state.tool_displays[action.name], action.turn_id)
   return refresh_prompt_completion(state)
 end
 
@@ -802,7 +746,7 @@ function M.show_replayed_rows(state, staged)
     entries = entries,
     conversation_id = staged.conversation_id or NIL_SENTINEL,
     conversation_projection = staged.conversation_projection,
-    raw_selector = staged.raw_selector or raw_selector.initial(),
+    raw_selector = staged.raw_selector,
     current_context_tokens = staged.current_context_tokens or NIL_SENTINEL,
     awaiting_answer = false, in_flight = NIL_SENTINEL, active_turn_id = NIL_SENTINEL,
     active_turn_entry_start = NIL_SENTINEL, turn_started_at = NIL_SENTINEL,
@@ -853,7 +797,7 @@ local function handle_focus_cycle(msg, state)
   if #run_panel.row_model(state, now) == 0 and not run_panel.recent_completed(state.runs, now) then
     return add_toast(state, { text = "can't focus an empty sidebar", level = "warn", ttl_ms = 2500 }), {}
   end
-  return shallow_merge(state, { focus = "sidebar", sidebar_cursor = state.sidebar_cursor or 1 }), {}
+  return shallow_merge(state, { focus = "sidebar" }), {}
 end
 
 local function handle_toggle_expand(_msg, state)
@@ -938,7 +882,7 @@ local function handle_escape(_msg, state)
     return shallow_merge(state, {
       popup = NIL_SENTINEL, last_esc_ms = NIL_SENTINEL, escape_token = NIL_SENTINEL, escape_count = NIL_SENTINEL,
     }), {}
-  elseif popup or #(state.toasts or {}) > 0 then
+  elseif popup or #state.toasts > 0 then
     return shallow_merge(state, { popup = NIL_SENTINEL, toasts = {} }), {}
   end
 
@@ -1364,7 +1308,7 @@ local function follow_sidebar(before, state, kind)
   local row, cursor = run_panel.selected_row(state, tui.now_ms())
   local rows_changed = kind:match("^mag%.") or kind == "key.enter" or before.focus ~= "sidebar"
   if row and rows_changed then tui.scroll_reveal("sidebar", row.visual_start, row.visual_end) end
-  if cursor == (state.sidebar_cursor or 1) then return state end
+  if cursor == state.sidebar_cursor then return state end
   return shallow_merge(state, { sidebar_cursor = cursor })
 end
 

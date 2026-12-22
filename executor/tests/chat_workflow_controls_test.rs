@@ -53,7 +53,7 @@ fn assistant_transcript_transition_laws() {
 
 #[test]
 fn queued_input_ownership_laws() {
-    run_chat(false, &["queued_input_test.lua"]);
+    run_chat(true, &["queued_input_test.lua"]);
 }
 
 #[test]

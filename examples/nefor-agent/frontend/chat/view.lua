@@ -39,7 +39,7 @@ end
 
 local function transcript_entries(state)
   local visible = {}
-  for _, entry in ipairs(state.entries or {}) do
+  for _, entry in ipairs(state.entries) do
     if not entries_mod.is_hidden(entry) and not queued_input.is_queued_entry(state, entry) then
       visible[#visible + 1] = entry
     end
@@ -48,7 +48,7 @@ local function transcript_entries(state)
 end
 
 local function queued_message(state)
-  for _, entry in ipairs(state.entries or {}) do
+  for _, entry in ipairs(state.entries) do
     if queued_input.is_queued_entry(state, entry) then
       return tui.column {
         key = "queued-message",

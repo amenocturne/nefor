@@ -34,7 +34,7 @@ local function view(state, usage_config)
   parts[#parts + 1] = model_span(state)
   if quota_policy.surfaces_enabled(usage_config) then
     for _, usage_id in ipairs(usage_config.statusline_ids or {}) do
-      parts[#parts + 1] = usage_span((state.usage or {})[usage_id])
+      parts[#parts + 1] = usage_span(state.usage[usage_id])
     end
   end
   local identity = {}

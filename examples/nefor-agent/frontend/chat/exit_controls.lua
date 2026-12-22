@@ -19,7 +19,7 @@ local WARNING_ID = "ctrl-c-exit-warning"
 -- The other toasts, and the warning.
 local function split_toasts(state)
   local others, warning = {}, nil
-  for _, shown in ipairs(state.toasts or {}) do
+  for _, shown in ipairs(state.toasts) do
     if shown.id == WARNING_ID then warning = shown else others[#others + 1] = shown end
   end
   return others, warning
