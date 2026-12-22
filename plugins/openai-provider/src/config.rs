@@ -41,7 +41,11 @@ pub struct RetryPolicy {
     pub(crate) round_cooldown_ms: u64,
     pub(crate) jitter_bps: u64,
     pub(crate) response_headers_timeout_ms: u64,
+    /// Longest wait for any data, keep-alive comments included.
     pub(crate) stream_idle_timeout_ms: u64,
+    /// Longest wait for an event. A working upstream can send only comments
+    /// for a while, so this is the more patient of the two.
+    pub(crate) stream_event_timeout_ms: u64,
 }
 
 #[derive(serde::Deserialize)]
@@ -57,6 +61,12 @@ struct RawRetryPolicy {
     response_headers_timeout_ms: u64,
     #[serde(default = "default_stream_idle_timeout_ms")]
     stream_idle_timeout_ms: u64,
+    #[serde(default = "default_stream_event_timeout_ms")]
+    stream_event_timeout_ms: u64,
+}
+
+fn default_stream_event_timeout_ms() -> u64 {
+    900_000
 }
 
 fn default_stream_idle_timeout_ms() -> u64 {
@@ -76,6 +86,7 @@ impl RetryPolicy {
             jitter_bps: raw.jitter_bps,
             response_headers_timeout_ms: raw.response_headers_timeout_ms,
             stream_idle_timeout_ms: raw.stream_idle_timeout_ms,
+            stream_event_timeout_ms: raw.stream_event_timeout_ms,
         };
         if !policy.backoff_multiplier.is_finite()
             || policy.backoff_multiplier < 1.0
@@ -83,6 +94,7 @@ impl RetryPolicy {
             || policy.max_rounds == 0
             || policy.response_headers_timeout_ms == 0
             || policy.stream_idle_timeout_ms == 0
+            || policy.stream_event_timeout_ms == 0
             || policy.initial_delay_ms > policy.max_delay_ms
             || policy.jitter_bps > 10000
         {
@@ -107,6 +119,7 @@ impl RetryPolicy {
             cooldown,
             policy.response_headers_timeout_ms,
             policy.stream_idle_timeout_ms,
+            policy.stream_event_timeout_ms,
         ] {
             std::time::Instant::now()
                 .checked_add(std::time::Duration::from_millis(ms))

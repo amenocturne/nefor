@@ -14,6 +14,9 @@ local transport_retry = {
   -- Longest silence inside a response before the request is retried. A model
   -- that thinks for longer still sends keep-alives.
   stream_idle_timeout_ms = 300000,
+  -- OpenRouter's keep-alives are comments, and it documents no limit for an
+  -- upstream that stopped answering behind them. This is ours.
+  stream_event_timeout_ms = 900000,
 }
 
 -- Mock scripts can observe and emit bus messages beyond the provider protocol.

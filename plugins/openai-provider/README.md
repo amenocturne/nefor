@@ -76,7 +76,8 @@ local transport_retry = {
   max_attempts = 8, max_rounds = 6,
   backoff_multiplier = 2, initial_delay_ms = 500, max_delay_ms = 30000,
   round_cooldown_ms = 60000, jitter_bps = 1000,
-  response_headers_timeout_ms = 120000, stream_idle_timeout_ms = 300000,
+  response_headers_timeout_ms = 120000,
+  stream_idle_timeout_ms = 300000, stream_event_timeout_ms = 900000,
 }
 local args = require("openai-provider").retry_args(transport_retry)
 -- Append both args to this instance's native command exactly once.
@@ -89,6 +90,13 @@ jitter outside 0–10000 basis points, and unrepresentable budgets/timers. Zero
 local delays and zero jitter are explicit supported settings. All public Rust
 `run_chat_stream*` functions require a checked `&RetryPolicy` immediately after
 the client; `RetryPolicy::from_json` is the public construction boundary.
+
+Three limits bound a silent server. `response_headers_timeout_ms` covers the wait
+for headers and, for an error response, its whole body. In a stream,
+`stream_idle_timeout_ms` (default 300000) bounds the wait for any data, and
+`stream_event_timeout_ms` (default 900000) the wait for an event: keep-alive
+comments count for the first and not for the second. Each ends the attempt, which
+is then retried like any other transport loss.
 
 Each send consumes one attempt from one shared per-round counter: connection or
 header failure, transient HTTP 429/all 5xx, and SSE transport loss **before** any

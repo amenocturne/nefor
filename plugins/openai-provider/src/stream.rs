@@ -544,10 +544,14 @@ where
             if let Some(key) = api_key {
                 builder = apply_auth(builder, auth_header, key);
             }
+            // An error response has to arrive whole within the header limit, so
+            // a body that never comes cannot hold the request.
+            let headers_deadline = tokio::time::Instant::now()
+                + Duration::from_millis(retry_policy.response_headers_timeout_ms);
             let sent = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Ok(interrupted(&mut wire, total_attempts)),
-                sent = tokio::time::timeout(Duration::from_millis(retry_policy.response_headers_timeout_ms), builder.send()) => match sent {
+                sent = tokio::time::timeout_at(headers_deadline, builder.send()) => match sent {
                     Ok(Ok(response)) => Ok(response),
                     Ok(Err(error)) => Err((StreamError::Request(reqwest_error_detail(&error)), request_failure_message(&error).into())),
                     Err(_) => {
@@ -583,7 +587,7 @@ where
                         match consume_response_stream(
                             response,
                             total_attempts,
-                            Duration::from_millis(retry_policy.stream_idle_timeout_ms),
+                            retry_policy,
                             &cancel,
                             &mut on_delta,
                             &mut on_reasoning,
@@ -608,7 +612,11 @@ where
                         let body_bytes = tokio::select! {
                             biased;
                             _ = cancel.cancelled() => return Ok(interrupted(&mut wire, total_attempts)),
-                            bytes = response.bytes() => bytes.map(|bytes| bytes.to_vec()).unwrap_or_else(|_| b"<unreadable response body>".to_vec()),
+                            bytes = tokio::time::timeout_at(headers_deadline, response.bytes()) => match bytes {
+                                Ok(Ok(bytes)) => bytes.to_vec(),
+                                Ok(Err(_)) => b"<unreadable response body>".to_vec(),
+                                Err(_) => b"<response body timed out>".to_vec(),
+                            },
                         };
                         wire.response_body(total_attempts, &body_bytes);
                         let body = String::from_utf8_lossy(&body_bytes).into_owned();
@@ -814,7 +822,7 @@ impl StreamAttemptFailure {
 async fn consume_response_stream<F, R>(
     response: reqwest::Response,
     successful_attempt: usize,
-    idle_timeout: Duration,
+    retry_policy: &RetryPolicy,
     cancel: &CancellationToken,
     on_delta: &mut F,
     on_reasoning: &mut R,
@@ -829,8 +837,12 @@ where
     let mut tool_calls = ToolCallAccumulator::new();
     let mut reasoning_ended = false;
     let mut byte_stream = response.bytes_stream();
+    let idle_timeout = Duration::from_millis(retry_policy.stream_idle_timeout_ms);
+    let event_timeout = Duration::from_millis(retry_policy.stream_event_timeout_ms);
+    let mut event_deadline = tokio::time::Instant::now() + event_timeout;
 
     loop {
+        let idle_deadline = tokio::time::Instant::now() + idle_timeout;
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {
@@ -840,20 +852,25 @@ where
                 maybe_end_reasoning(&outcome, &mut reasoning_ended, on_reasoning);
                 return Ok(outcome);
             }
-            next = tokio::time::timeout(idle_timeout, byte_stream.next()) => {
+            next = tokio::time::timeout_at(idle_deadline.min(event_deadline), byte_stream.next()) => {
                 let Ok(next) = next else {
                     if stream_semantically_complete(&outcome) && buffer.is_empty() {
                         break;
                     }
-                    let mut failure = StreamAttemptFailure::new(
-                        StreamError::Body(format!(
-                            "no data from the response stream for {}ms",
-                            idle_timeout.as_millis()
-                        )),
-                        &outcome,
-                        &tool_calls,
-                    );
-                    failure.diagnostic = "response stream went silent";
+                    let (message, diagnostic) = if event_deadline < idle_deadline {
+                        (
+                            format!("only keep-alives for {}ms", event_timeout.as_millis()),
+                            "response stream sent only keep-alives",
+                        )
+                    } else {
+                        (
+                            format!("no data for {}ms", idle_timeout.as_millis()),
+                            "response stream went silent",
+                        )
+                    };
+                    let mut failure =
+                        StreamAttemptFailure::new(StreamError::Body(message), &outcome, &tool_calls);
+                    failure.diagnostic = diagnostic;
                     return Err(failure);
                 };
                 match next {
@@ -877,7 +894,7 @@ where
                     Some(Ok(bytes)) => {
                         wire.stream_data(successful_attempt, &bytes);
                         buffer.push(&bytes);
-                        if let Err(error) = drain_complete_frames(
+                        match drain_complete_frames(
                             &mut buffer,
                             &mut outcome,
                             &mut tool_calls,
@@ -885,7 +902,11 @@ where
                             on_delta,
                             on_reasoning,
                         ) {
-                            return Err(StreamAttemptFailure::new(error, &outcome, &tool_calls));
+                            Ok(true) => event_deadline = tokio::time::Instant::now() + event_timeout,
+                            Ok(false) => {}
+                            Err(error) => {
+                                return Err(StreamAttemptFailure::new(error, &outcome, &tool_calls))
+                            }
                         }
                     }
                 }
@@ -1073,6 +1094,7 @@ fn request_failure_message(error: &reqwest::Error) -> &'static str {
 /// `ReasoningEvent::End`. We synthesise it here at the boundary where
 /// the model transitions out of thinking — either the first content
 /// delta arrives, or `finish_reason` lands. Subsequent calls are no-ops.
+/// Returns whether an event arrived; comments alone are not one.
 fn drain_complete_frames<F, R>(
     buffer: &mut SseBuffer,
     outcome: &mut StreamOutcome,
@@ -1080,12 +1102,14 @@ fn drain_complete_frames<F, R>(
     reasoning_ended: &mut bool,
     on_delta: &mut F,
     on_reasoning: &mut R,
-) -> Result<(), StreamError>
+) -> Result<bool, StreamError>
 where
     F: FnMut(&str),
     R: FnMut(ReasoningEvent<'_>),
 {
-    for frame in buffer.drain() {
+    let frames = buffer.drain();
+    let received = !frames.is_empty();
+    for frame in frames {
         let frame = frame.map_err(|err| StreamError::Body(err.to_string()))?;
         apply_sse_event(
             parse_sse_chunk(&frame.data),
@@ -1096,7 +1120,7 @@ where
             on_reasoning,
         )?;
     }
-    Ok(())
+    Ok(received)
 }
 
 fn apply_sse_event<F, R>(

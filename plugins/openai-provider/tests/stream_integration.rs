@@ -303,12 +303,29 @@ async fn silent_response_is_reported_and_retried() {
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
             "response stream went silent",
         ),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: keep-alive\n\n",
+            "response stream sent only keep-alives",
+        ),
+        (
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 64\r\n\r\n",
+            "HTTP 503 Service Unavailable",
+        ),
     ] {
         let (listener, addr) = bind_local().await;
         let server = tokio::spawn(async move {
             let (mut silent, _) = listener.accept().await.expect("accept");
             let _ = read_request(&mut silent).await;
             let _ = silent.write_all(prefix.as_bytes()).await;
+            let keep_alives = tokio::spawn(async move {
+                while prefix.ends_with(": keep-alive\n\n") {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    if silent.write_all(b": keep-alive\n\n").await.is_err() {
+                        break;
+                    }
+                }
+                silent
+            });
             let (mut second, _) = listener.accept().await.expect("accept retry");
             let _ = read_request(&mut second).await;
             let body = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
@@ -318,8 +335,9 @@ async fn silent_response_is_reported_and_retried() {
             );
             let _ = second.write_all(response.as_bytes()).await;
             let _ = second.shutdown().await;
+            keep_alives.abort();
         });
-        let policy = openai_provider::config::RetryPolicy::from_json(r#"{"max_attempts":2,"max_rounds":1,"backoff_multiplier":2,"initial_delay_ms":0,"max_delay_ms":0,"round_cooldown_ms":0,"jitter_bps":0,"response_headers_timeout_ms":100,"stream_idle_timeout_ms":100}"#).expect("policy");
+        let policy = openai_provider::config::RetryPolicy::from_json(r#"{"max_attempts":2,"max_rounds":1,"backoff_multiplier":2,"initial_delay_ms":0,"max_delay_ms":0,"round_cooldown_ms":0,"jitter_bps":0,"response_headers_timeout_ms":100,"stream_idle_timeout_ms":100,"stream_event_timeout_ms":300}"#).expect("policy");
         let mut progress = Vec::new();
         let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(5),
