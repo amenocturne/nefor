@@ -274,9 +274,11 @@ do
 end
 
 if not arg[2] or arg[2] == 'resume-progress' then
-  nefor.engine.now = function() return '2026-01-01T00:00:00.000Z' end
+  local second = 0
+  nefor.engine.now = function() return ('2026-01-01T00:00:%02d.000Z'):format(second) end
   local model = require('frontend.model')
   local function check(spec, state)
+    second = 0
     local view = spec.view(state)
     assert(view.kind == 'text' and view.content == '[loading session…]')
     local draft, entries = state.input_value, state.entries
@@ -294,9 +296,14 @@ if not arg[2] or arg[2] == 'resume-progress' then
     local effects
     state, effects = spec.update(state, { kind = 'key.ctrl_c' }, true)
     assert(#effects == 1 and effects[1].kind == 'dispatch_after')
-    assert(spec.view(state).content:find('Press Ctrl+C again to exit', 1, true))
+    local warned = '[loading session…]  Press Ctrl+C twice to exit'
+    assert(spec.view(state).content == warned)
     state, effects = spec.update(state, effects[1].body)
     assert(#effects == 0 and state.exit_token == nil)
+    second = 2
+    assert(spec.needs_tick(state) and spec.view(state).content == warned, 'the warning outlives the double press')
+    second = 3
+    assert(spec.view(state).content == '[loading session…]', 'the warning goes away after three seconds')
     state, effects = spec.update(state, { kind = 'key.ctrl_c' }, true)
     assert(#effects == 1 and effects[1].kind == 'dispatch_after')
     state, effects = spec.update(state, { kind = 'key.ctrl_c' }, true)

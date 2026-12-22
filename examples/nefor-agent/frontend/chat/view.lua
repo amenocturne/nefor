@@ -14,6 +14,7 @@ local queued_input = require("frontend.chat.queued_input")
 local run_panel   = require("frontend.chat.run_panel")
 local popups      = require("frontend.chat.popups")
 local controller  = require("frontend.chat.controller")
+local exit_controls = require("frontend.chat.exit_controls")
 
 local STYLE   = common.STYLE
 local compact = common.compact
@@ -120,7 +121,8 @@ end
 local function render(state, statusline, slash)
   local transition = state.pending_session_transition
   if state.resume_loading or (transition and transition.operation == "resume") then
-    local progress = state.exit_token and "[loading session…]  Press Ctrl+C again to exit" or "[loading session…]"
+    local warning = exit_controls.warning_text(state, tui.now_ms())
+    local progress = "[loading session…]" .. (warning and "  " .. warning or "")
     return tui.text { content = progress, style = STYLE.system, wrap = "none" }
   end
   -- The input drops focus while certain popups own the keyboard. Tool

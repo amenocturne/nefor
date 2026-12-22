@@ -19,7 +19,7 @@ eq(decisions[1].kind, "schedule_exit_timeout")
 eq(decisions[1].delay_ms, controls.DOUBLE_PRESS_DELAY_MS)
 eq(armed.exit_token, 1)
 eq(armed.last_ctrl_c_ms, 100)
-eq(armed.toasts[1].text, "Press Ctrl+C again to exit")
+eq(armed.toasts[1].text, "Press Ctrl+C twice to exit")
 eq(armed.toasts[1].ttl_ms, controls.WARNING_TTL_MS)
 
 local exited, exit_decisions = controls.press(armed, 650)
