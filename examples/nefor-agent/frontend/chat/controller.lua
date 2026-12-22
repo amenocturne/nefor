@@ -1393,6 +1393,9 @@ end
 local function handle_conversation_event(msg, state)
   if msg.session_id ~= nil and state.session_id ~= nil
       and msg.session_id ~= state.session_id then return state, {} end
+  if msg.kind == conversation_protocol.fact_recorded.kind then
+    state = preview_state.record_call(state, msg.event)
+  end
   local projection_state, actions = conversation_projection.reduce(
     state.conversation_projection, msg)
   return present_conversation(state, projection_state, actions), {}

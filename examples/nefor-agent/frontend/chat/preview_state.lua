@@ -72,7 +72,26 @@ function M.spawned(msg)
   return node
 end
 
+-- A provider round records its calls before releasing ToolCalls. Bind the
+-- conversation to that arrival, not to a reusable provider call id.
+function M.record_call(state, event)
+  if event.kind ~= "tool_call_completed" then return state end
+  return update_node(state, event.run_id, event.actor_id, function(node)
+    return { call_conversation = M.factory_kind(node) == "provider-round" and event.conversation_id or nil }
+  end)
+end
+
 function M.arrival(state, msg, now_ms)
+  if msg.wire == "round.Output" then
+    local source, output = M.node(state, msg.run_id, msg.from), msg.value.value
+    if source and source.call_conversation and output.constructor == "ToolCalls" then
+      local refs = {}
+      for i, call in ipairs(output.value.calls) do
+        refs[i] = { index = i, conversation_id = source.call_conversation, tool_call_id = call.id }
+      end
+      msg = shallow_merge(msg, { control_metadata = { tool_result_refs = refs } })
+    end
+  end
   local arrival = shallow_merge(msg, { at_ms = now_ms })
   state = M.update_run(state, msg.run_id, function(run)
     return { arrivals = shallow_merge(run.arrivals, { [msg.arrival_id] = arrival }) }
@@ -101,7 +120,7 @@ end
 
 function M.diagnostic(state, msg, now_ms)
   local d = msg.diagnostic
-  -- The executor records this disposition only for slots known not to have
+  -- The producer or rejecting consumer records this only for slots known not to have
   -- entered model context. The reason explains the disposition, not its meaning.
   if d.kind == "unused_tool_results" then
     return update_node(state, msg.run_id, msg.from, function(node)
@@ -150,12 +169,17 @@ function M.result_slots(state, run_id, arrival_id)
   local run = state.runs[run_id]
   local arrival = run.arrivals[arrival_id]
   local metadata = arrival and arrival.control_metadata
-  if type(metadata) ~= "table" or type(arrival.value) ~= "table" then return nil end
+  if not arrival or type(arrival.value) ~= "table" then return nil end
   local payload = type(arrival.value.value) == "table" and arrival.value.value or arrival.value
   local firing_id, slots, executor
-  if arrival.wire == "generic-tool.ToolHandle" then
-    firing_id, slots, executor = metadata.firing_id, payload.results, arrival.from
-  elseif arrival.wire == "generic-provider.ProviderOut" and metadata.tool_result_input_firing_id then
+  if arrival.wire == "nefor.nudges.Decision" then payload = payload[2] end
+  if arrival.wire == "nefor.nudges.Decision" or arrival.wire == "nefor.nudges.Dispatch" then
+    if not payload or payload.constructor ~= "Send" or payload.value.constructor ~= "Resume" then return nil end
+    payload = payload.value.value.feedback
+    firing_id, slots, executor = payload.firing_id, payload.results, payload.executor
+  elseif arrival.wire == "generic-tool.ToolHandle" then
+    firing_id, slots, executor = payload.firing_id, payload.results, payload.executor
+  elseif arrival.wire == "generic-provider.ProviderOut" and metadata and metadata.tool_result_input_firing_id then
     for _, input in ipairs(run.firings[metadata.tool_result_input_firing_id] or {}) do
       local handle = run.arrivals[input.arrival_id]
       if handle and handle.wire == "generic-tool.ToolHandle" and type(handle.control_metadata) == "table" then
