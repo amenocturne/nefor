@@ -1,17 +1,9 @@
 //! Per-process state for chatgpt-provider.
 //!
-//! Mirror of openai-provider's `Chats`: chat-id-keyed map where each
-//! chat carries `(model, message_history, turn state, stats)`. The
-//! provider can hold N concurrent chats; each turn is per-chat
-//! exclusive. The full map is wrapped in a single mutex — operations
-//! are short and the per-turn HTTP call holds no lock (dispatcher
-//! snapshots history, releases, streams, re-acquires to append).
-//!
-//! No persistence in v1 — restarting the plugin drops every chat.
+//! Each chat has one in-flight operation. HTTP requests use a snapshot so the map stays unlocked.
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -202,60 +194,24 @@ impl fmt::Display for ChatId {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ChatStats {
-    pub model: Option<String>,
-    pub turns_completed: u64,
-    pub cumulative_input_tokens: u64,
-    pub cumulative_output_tokens: u64,
-    pub last_turn_input_tokens: u64,
-    pub last_turn_output_tokens: u64,
-    pub last_turn_duration_ms: Option<u64>,
-}
-
-/// Handle to an in-flight turn. Bundles the cancellation token (drives
-/// the abort of the streaming HTTP call) with a `suppress` flag that
-/// distinguishes a graceful `interrupt` — stop the work but still deliver
-/// the interrupted result — from a hard `cancel`, which suppresses the
-/// terminal result entirely. Hard cancel is the honor side of
-/// `graph.cancel`: the caller has torn its request down and nothing is
-/// listening for the completion.
 #[derive(Debug, Clone)]
 pub struct TurnToken {
-    cancel: CancellationToken,
-    suppress: Arc<AtomicBool>,
-    hard_cancel: CancellationToken,
+    cancel: Arc<CancellationToken>,
 }
 
 impl TurnToken {
     pub(crate) fn new() -> Self {
         Self {
-            cancel: CancellationToken::new(),
-            suppress: Arc::new(AtomicBool::new(false)),
-            hard_cancel: CancellationToken::new(),
+            cancel: Arc::new(CancellationToken::new()),
         }
     }
 
-    /// Future that resolves once the turn is cancelled — by either an
-    /// `interrupt` or a `cancel`. The streaming task selects on this to
-    /// abort the in-flight request (dropping the reqwest byte stream).
     pub fn cancelled(&self) -> tokio_util::sync::WaitForCancellationFuture<'_> {
         self.cancel.cancelled()
     }
 
     pub fn is_cancelled(&self) -> bool {
         self.cancel.is_cancelled()
-    }
-
-    /// True when this turn was hard-cancelled: the streaming task must
-    /// suppress every terminal emission (no `chat.complete.result`, no
-    /// `stream.end`, no `turn.error`).
-    pub fn hard_cancelled(&self) -> tokio_util::sync::WaitForCancellationFuture<'_> {
-        self.hard_cancel.cancelled()
-    }
-
-    pub fn is_suppressed(&self) -> bool {
-        self.suppress.load(Ordering::SeqCst)
     }
 }
 
@@ -278,7 +234,6 @@ struct ChatState {
     system: Option<String>,
     history: Vec<HistoryEntry>,
     turn: TurnState,
-    stats: ChatStats,
     /// Optional per-chat allowlist of tool names; when `Some(names)`,
     /// the per-turn `tools` array is filtered to entries whose name is
     /// in `names`. Empty vec → zero tools. `None` → no filter.
@@ -300,7 +255,6 @@ impl ChatState {
             system: None,
             history: Vec::new(),
             turn: TurnState::Idle,
-            stats: ChatStats::default(),
             tool_allowlist: None,
             tool_overrides: None,
             reasoning_effort: None,
@@ -356,18 +310,6 @@ pub struct ChatSnapshot {
     pub tool_allowlist: Option<Vec<String>>,
     pub tool_overrides: Option<Vec<crate::catalog::ToolSpec>>,
     pub reasoning_effort: Option<ReasoningEffort>,
-}
-
-pub struct MessageRestore {
-    pub id: ChatId,
-    pub model: Option<String>,
-    pub conversation_id: Option<String>,
-    pub system: Option<String>,
-    pub tool_overrides: Option<Vec<crate::catalog::ToolSpec>>,
-    pub tool_allowlist: Option<Vec<String>>,
-    pub reasoning_effort: Option<ReasoningEffort>,
-    pub service_tier: Option<ServiceTier>,
-    pub history: Vec<HistoryEntry>,
 }
 
 pub(crate) struct ChatConfiguration {
@@ -599,29 +541,13 @@ impl Chats {
         Ok(())
     }
 
-    pub async fn restore_messages(&self, restore: MessageRestore) -> Result<(), ChatsError> {
-        let MessageRestore {
-            id,
-            model,
-            conversation_id,
-            system,
-            tool_overrides,
-            tool_allowlist,
-            reasoning_effort,
-            service_tier,
-            history,
-        } = restore;
-        let mut chat = self
-            .build_chat(ChatConfiguration {
-                model,
-                conversation_id,
-                system,
-                tool_overrides,
-                tool_allowlist,
-                reasoning_effort,
-                service_tier,
-            })
-            .await?;
+    pub(crate) async fn create_direct(
+        &self,
+        id: ChatId,
+        configuration: ChatConfiguration,
+        history: Vec<HistoryEntry>,
+    ) -> Result<(), ChatsError> {
+        let mut chat = self.build_chat(configuration).await?;
         chat.history = repair_tool_call_history(history);
         let mut g = self.inner.lock().await;
         g.insert(id, chat);
@@ -849,7 +775,7 @@ impl Chats {
     pub async fn end_turn_if_current(&self, id: &ChatId, owner: &TurnToken) {
         let mut g = self.inner.lock().await;
         if let Some(chat) = g.get_mut(id) {
-            if matches!(&chat.turn, TurnState::InFlight(token) if Arc::ptr_eq(&token.suppress, &owner.suppress))
+            if matches!(&chat.turn, TurnState::InFlight(token) if Arc::ptr_eq(&token.cancel, &owner.cancel))
             {
                 chat.turn = TurnState::Idle;
             }
@@ -863,25 +789,7 @@ impl Chats {
         }
     }
 
-    /// Gracefully interrupt the in-flight turn for `id` if any: stop the
-    /// work but let the streaming task deliver its interrupted result.
-    /// Best-effort — returns `false` for unknown chats rather than
-    /// erroring.
-    pub async fn interrupt(&self, id: &ChatId) -> bool {
-        let g = self.inner.lock().await;
-        match g.get(id) {
-            Some(ChatState {
-                turn: TurnState::InFlight(ref token),
-                ..
-            }) => {
-                token.cancel.cancel();
-                true
-            }
-            _ => false,
-        }
-    }
-
-    pub async fn interrupt_all(&self) {
+    pub async fn cancel_all_turns(&self) {
         let g = self.inner.lock().await;
         for chat in g.values() {
             if let TurnState::InFlight(ref token) = chat.turn {
@@ -890,13 +798,6 @@ impl Chats {
         }
     }
 
-    /// Hard-cancel the in-flight turn for `id`: mark its result
-    /// suppressed and abort the streaming request. Unlike `interrupt`,
-    /// no terminal event is delivered for the cancelled turn — this is
-    /// the honor side of `graph.cancel`, where the caller has already
-    /// torn its request down. Idempotent and best-effort: returns
-    /// `false` (a logged no-op for the caller) when the chat is unknown
-    /// or has no in-flight turn.
     pub async fn cancel_turn(&self, id: &ChatId) -> bool {
         let g = self.inner.lock().await;
         match g.get(id) {
@@ -904,54 +805,11 @@ impl Chats {
                 turn: TurnState::InFlight(ref token),
                 ..
             }) => {
-                // Order matters: publish the suppress flag before
-                // cancelling so the streaming task reliably observes it
-                // when the select's `cancelled()` branch wakes.
-                token.suppress.store(true, Ordering::SeqCst);
-                token.hard_cancel.cancel();
                 token.cancel.cancel();
                 true
             }
             _ => false,
         }
-    }
-
-    pub async fn record_turn(
-        &self,
-        id: &ChatId,
-        model: Option<&str>,
-        usage: Option<(u64, u64)>,
-        duration_ms: u64,
-    ) -> Result<(), ChatsError> {
-        let mut g = self.inner.lock().await;
-        let chat = g
-            .get_mut(id)
-            .ok_or_else(|| ChatsError::NotFound(id.clone()))?;
-        if let Some(m) = model {
-            chat.stats.model = Some(m.to_owned());
-        }
-        chat.stats.turns_completed = chat.stats.turns_completed.saturating_add(1);
-        if let Some((prompt_tokens, completion_tokens)) = usage {
-            chat.stats.cumulative_input_tokens = chat
-                .stats
-                .cumulative_input_tokens
-                .saturating_add(prompt_tokens);
-            chat.stats.cumulative_output_tokens = chat
-                .stats
-                .cumulative_output_tokens
-                .saturating_add(completion_tokens);
-            chat.stats.last_turn_input_tokens = prompt_tokens;
-            chat.stats.last_turn_output_tokens = completion_tokens;
-        }
-        chat.stats.last_turn_duration_ms = Some(duration_ms);
-        Ok(())
-    }
-
-    pub async fn stats_snapshot(&self, id: &ChatId) -> Result<ChatStats, ChatsError> {
-        let g = self.inner.lock().await;
-        g.get(id)
-            .map(|c| c.stats.clone())
-            .ok_or_else(|| ChatsError::NotFound(id.clone()))
     }
 
     pub async fn ids(&self) -> Vec<ChatId> {
@@ -1010,7 +868,7 @@ fn repair_tool_call_history(history: Vec<HistoryEntry>) -> Vec<HistoryEntry> {
                     } else {
                         tracing::warn!(
                             tool_call_id = %call_id,
-                            "dropping orphan native function_call_output during chat.restore"
+                            "dropping orphan native function_call_output in completion history"
                         );
                     }
                 }
@@ -1035,7 +893,7 @@ fn repair_tool_call_history(history: Vec<HistoryEntry>) -> Vec<HistoryEntry> {
                 } else {
                     tracing::warn!(
                         tool_call_id = %tool_call_id,
-                        "dropping orphan tool result during chat.restore"
+                        "dropping orphan tool result in completion history"
                     );
                 }
             }
@@ -1167,7 +1025,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn interrupt_cancels_only_named_chat() {
+    async fn cancel_turn_targets_only_named_chat() {
         let c = Chats::with_default_model(Some("m".into()));
         let a = ChatId::new("a");
         let b = ChatId::new("b");
@@ -1179,30 +1037,13 @@ mod tests {
             .expect("b");
         let ta = c.begin_turn(&a).await.expect("a");
         let tb = c.begin_turn(&b).await.expect("b");
-        assert!(c.interrupt(&a).await);
+        assert!(c.cancel_turn(&a).await);
         assert!(ta.is_cancelled());
         assert!(!tb.is_cancelled());
     }
 
     #[tokio::test]
-    async fn interrupt_does_not_suppress_result() {
-        // Graceful interrupt cancels the work but leaves the terminal
-        // result deliverable (the streaming task still emits it).
-        let c = Chats::with_default_model(Some("m".into()));
-        let id = ChatId::new("a");
-        c.create(id.clone(), None, None, None, None, None)
-            .await
-            .expect("create");
-        let token = c.begin_turn(&id).await.expect("begin");
-        assert!(c.interrupt(&id).await);
-        assert!(token.is_cancelled());
-        assert!(!token.is_suppressed());
-    }
-
-    #[tokio::test]
-    async fn cancel_turn_suppresses_and_cancels() {
-        // Hard cancel both cancels the work and marks the result
-        // suppressed so the streaming task drops every terminal event.
+    async fn cancel_turn_wakes_waiter() {
         let c = Chats::with_default_model(Some("m".into()));
         let id = ChatId::new("a");
         c.create(id.clone(), None, None, None, None, None)
@@ -1211,7 +1052,7 @@ mod tests {
         let token = c.begin_turn(&id).await.expect("begin");
         assert!(c.cancel_turn(&id).await);
         assert!(token.is_cancelled());
-        assert!(token.is_suppressed());
+        token.cancelled().await;
     }
 
     #[tokio::test]
@@ -1252,72 +1093,6 @@ mod tests {
             snap.tool_allowlist.as_deref(),
             Some(&["read_file".to_string()][..])
         );
-    }
-
-    #[tokio::test]
-    async fn record_turn_accumulates() {
-        let c = Chats::with_default_model(Some("m".into()));
-        let id = ChatId::new("a");
-        c.create(id.clone(), None, None, None, None, None)
-            .await
-            .expect("create");
-        c.record_turn(&id, Some("gpt-5"), Some((100, 50)), 1234)
-            .await
-            .expect("first");
-        c.record_turn(&id, Some("gpt-5"), Some((120, 60)), 2222)
-            .await
-            .expect("second");
-        let snap = c.stats_snapshot(&id).await.expect("snap");
-        assert_eq!(snap.turns_completed, 2);
-        assert_eq!(snap.cumulative_input_tokens, 220);
-        assert_eq!(snap.cumulative_output_tokens, 110);
-        assert_eq!(snap.last_turn_duration_ms, Some(2222));
-    }
-
-    #[tokio::test]
-    async fn interrupted_turn_without_usage_preserves_last_measured_tokens() {
-        let c = Chats::with_default_model(Some("m".into()));
-        let id = ChatId::new("a");
-        c.create(id.clone(), None, None, None, None, None)
-            .await
-            .expect("create");
-        c.record_turn(&id, Some("gpt-5"), Some((120, 60)), 2222)
-            .await
-            .expect("seed");
-
-        c.record_turn(&id, Some("gpt-5"), None, 3333)
-            .await
-            .expect("interrupted turn");
-
-        let snap = c.stats_snapshot(&id).await.expect("snap");
-        assert_eq!(snap.turns_completed, 2);
-        assert_eq!(snap.cumulative_input_tokens, 120);
-        assert_eq!(snap.cumulative_output_tokens, 60);
-        assert_eq!(snap.last_turn_input_tokens, 120);
-        assert_eq!(snap.last_turn_output_tokens, 60);
-        assert_eq!(snap.last_turn_duration_ms, Some(3333));
-    }
-
-    #[tokio::test]
-    async fn measured_zero_usage_replaces_last_turn_tokens() {
-        let c = Chats::with_default_model(Some("m".into()));
-        let id = ChatId::new("a");
-        c.create(id.clone(), None, None, None, None, None)
-            .await
-            .expect("create");
-        c.record_turn(&id, Some("gpt-5"), Some((120, 60)), 2222)
-            .await
-            .expect("seed");
-
-        c.record_turn(&id, Some("gpt-5"), Some((0, 0)), 3333)
-            .await
-            .expect("zero-usage turn");
-
-        let snap = c.stats_snapshot(&id).await.expect("snap");
-        assert_eq!(snap.turns_completed, 2);
-        assert_eq!(snap.last_turn_input_tokens, 0);
-        assert_eq!(snap.last_turn_output_tokens, 0);
-        assert_eq!(snap.last_turn_duration_ms, Some(3333));
     }
 
     #[tokio::test]
@@ -1467,7 +1242,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restore_repairs_unanswered_tool_calls_before_next_user() {
+    async fn direct_history_repairs_unanswered_tool_calls_before_next_user() {
         let c = Chats::with_default_model(Some("m".into()));
         let id = ChatId::new("a");
         let calls = vec![ToolCall {
@@ -1477,16 +1252,18 @@ mod tests {
                 arguments: "{\"path\":\"/x\"}".into(),
             },
         }];
-        c.restore_messages(MessageRestore {
-            id: id.clone(),
-            model: None,
-            conversation_id: None,
-            system: None,
-            tool_overrides: None,
-            tool_allowlist: None,
-            reasoning_effort: None,
-            service_tier: None,
-            history: vec![
+        c.create_direct(
+            id.clone(),
+            ChatConfiguration {
+                model: None,
+                conversation_id: None,
+                system: None,
+                tool_overrides: None,
+                tool_allowlist: None,
+                reasoning_effort: None,
+                service_tier: None,
+            },
+            vec![
                 Message::user("hi"),
                 Message::assistant_with_tool_calls("", calls),
                 Message::user("continue"),
@@ -1494,7 +1271,7 @@ mod tests {
             .into_iter()
             .map(HistoryEntry::from)
             .collect(),
-        })
+        )
         .await
         .expect("restore");
 

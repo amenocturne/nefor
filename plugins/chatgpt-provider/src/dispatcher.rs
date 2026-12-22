@@ -27,8 +27,8 @@ use crate::responses::{
     ResponsesTurnContext, UsageSnapshot,
 };
 use crate::state::{
-    ChatConfiguration, ChatId, ChatStats, Chats, ChatsError, HistoryEntry, Message, MessageRestore,
-    ServiceTier, ToolCall, ToolCallFunction, TurnToken,
+    ChatConfiguration, ChatId, Chats, ChatsError, HistoryEntry, Message, ServiceTier, ToolCall,
+    ToolCallFunction, TurnToken,
 };
 use crate::translator;
 use crate::transport::{send_line, Incoming, Line, TransportError};
@@ -66,17 +66,6 @@ fn auth_401_action(stage: u8, disk_credentials_adopted: bool) -> Auth401Action {
         Auth401Action::Fail
     }
 }
-
-// Wire shape helpers — every event we emit is built here.
-//
-// Field names match openai-provider's emissions so downstream UIs can
-// adapt the same body shape regardless of which provider produced the
-// event. Differences from openai-provider:
-//
-// - No `last_turn_context_tokens` in session.stats (no prompt cache
-// awareness in v1; can be added when we wire pre-stream header
-// parsing).
-// - `auth.status` carries our `source` field for diagnostics.
 
 fn make_event(kind: String, mut fields: Map<String, Value>) -> Map<String, Value> {
     fields.insert("kind".into(), Value::String(kind));
@@ -240,14 +229,6 @@ fn turn_error_body(
     make_event(format!("{}turn.error", args.event_prefix()), m)
 }
 
-fn stream_delta_body(prefix: &str, id: &str, chat_id: &ChatId, text: &str) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert("id".into(), Value::String(id.to_owned()));
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m.insert("text".into(), Value::String(text.to_owned()));
-    make_event(format!("{prefix}stream.delta"), m)
-}
-
 fn stream_tool_call_delta_body(
     prefix: &str,
     chat_id: &ChatId,
@@ -261,37 +242,6 @@ fn stream_tool_call_delta_body(
     }
     m.insert("fragment".into(), Value::String(fragment.to_owned()));
     make_event(format!("{prefix}stream.tool_call_delta"), m)
-}
-
-fn stream_retry_body(
-    args: &ServeArgs,
-    chat_id: &ChatId,
-    attempt: u32,
-    delay: Duration,
-    failure: &StreamFailure,
-) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m.insert("attempt".into(), Value::Number(attempt.into()));
-    m.insert("retry".into(), Value::Bool(true));
-    m.insert(
-        "retry_reason".into(),
-        Value::String(
-            RetryDecisionReason::RetryableProvisionalFailure
-                .as_str()
-                .into(),
-        ),
-    );
-    m.insert(
-        "failure_kind".into(),
-        Value::String(failure.kind.as_str().into()),
-    );
-    m.insert(
-        "delay_ms".into(),
-        Value::Number((delay.as_millis() as u64).into()),
-    );
-    m.insert("message".into(), Value::String(failure.message.clone()));
-    make_event(format!("{}stream.retry", args.event_prefix()), m)
 }
 
 fn retry_decision_body(
@@ -371,85 +321,6 @@ fn attempt_discarded_body(
             ),
         ],
     )
-}
-
-fn stream_reasoning_delta_body(
-    prefix: &str,
-    id: &str,
-    chat_id: &ChatId,
-    text: &str,
-) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert("id".into(), Value::String(id.to_owned()));
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m.insert("text".into(), Value::String(text.to_owned()));
-    make_event(format!("{prefix}stream.reasoning_delta"), m)
-}
-
-fn stream_reasoning_end_body(
-    prefix: &str,
-    id: &str,
-    chat_id: &ChatId,
-    text: &str,
-    duration_ms: u64,
-) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert("id".into(), Value::String(id.to_owned()));
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m.insert("text".into(), Value::String(text.to_owned()));
-    m.insert("duration_ms".into(), Value::Number(duration_ms.into()));
-    make_event(format!("{prefix}stream.reasoning_end"), m)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn stream_end_body(
-    args: &ServeArgs,
-    id: &str,
-    chat_id: &ChatId,
-    text: &str,
-    model: &str,
-    duration_ms: u64,
-    finish_reason: Option<&str>,
-) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert("id".into(), Value::String(id.to_owned()));
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m.insert("text".into(), Value::String(text.to_owned()));
-    m.insert("model".into(), Value::String(model.to_owned()));
-    m.insert("duration_ms".into(), Value::Number(duration_ms.into()));
-    if let Some(r) = finish_reason {
-        m.insert("finish_reason".into(), Value::String(r.to_owned()));
-    }
-    make_event(format!("{}stream.end", args.event_prefix()), m)
-}
-
-fn session_stats_body(args: &ServeArgs, chat_id: &ChatId, stats: &ChatStats) -> Map<String, Value> {
-    let mut m = Map::new();
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    if let Some(model) = &stats.model {
-        m.insert("model".into(), Value::String(model.clone()));
-    }
-    m.insert("turns".into(), Value::Number(stats.turns_completed.into()));
-    m.insert(
-        "cumulative_input_tokens".into(),
-        Value::Number(stats.cumulative_input_tokens.into()),
-    );
-    m.insert(
-        "cumulative_output_tokens".into(),
-        Value::Number(stats.cumulative_output_tokens.into()),
-    );
-    m.insert(
-        "last_turn_input_tokens".into(),
-        Value::Number(stats.last_turn_input_tokens.into()),
-    );
-    m.insert(
-        "last_turn_output_tokens".into(),
-        Value::Number(stats.last_turn_output_tokens.into()),
-    );
-    if let Some(d) = stats.last_turn_duration_ms {
-        m.insert("last_turn_duration_ms".into(), Value::Number(d.into()));
-    }
-    make_event(format!("{}session.stats", args.event_prefix()), m)
 }
 
 /// Provider-owned context metadata for models whose `/models` entry omits it.
@@ -558,55 +429,6 @@ fn reasoning_set_ack_body(
         m.insert("chat_id".into(), Value::String(cid.to_string()));
     }
     make_event(format!("{}reasoning.set_ack", args.event_prefix()), m)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn chat_complete_result_body(
-    args: &ServeArgs,
-    chat_id: &ChatId,
-    text: &str,
-    tool_calls: &[ToolCall],
-    finish_reason: Option<&str>,
-    error: Option<&str>,
-) -> Map<String, Value> {
-    let mut output = Map::new();
-    output.insert("text".into(), Value::String(text.to_owned()));
-    if !tool_calls.is_empty() {
-        let arr: Vec<Value> = tool_calls
-            .iter()
-            .map(|tc| {
-                let args_v = serde_json::from_str::<Value>(&tc.function.arguments)
-                    .unwrap_or_else(|_| Value::String(tc.function.arguments.clone()));
-                let mut entry = Map::new();
-                entry.insert("id".into(), Value::String(tc.id.clone()));
-                entry.insert("name".into(), Value::String(tc.function.name.clone()));
-                entry.insert("arguments".into(), args_v);
-                Value::Object(entry)
-            })
-            .collect();
-        output.insert("tool_calls".into(), Value::Array(arr));
-    }
-    if let Some(r) = finish_reason {
-        output.insert("finish_reason".into(), Value::String(r.to_owned()));
-    }
-    // The turn's failure detail, threaded so a consumer of the single terminal
-    // result (the mag capability bridge) sees WHY a finish_reason "error"
-    // round died without also tracking the separate turn.error/chat.error
-    // events. Carried in the output (the ProviderInput consumers read) and
-    // top-level (envelope-level symmetry with finish_reason).
-    if let Some(e) = error {
-        output.insert("error".into(), Value::String(e.to_owned()));
-    }
-    let mut m = Map::new();
-    m.insert("chat_id".into(), Value::String(chat_id.to_string()));
-    m.insert("output".into(), Value::Object(output));
-    if let Some(r) = finish_reason {
-        m.insert("finish_reason".into(), Value::String(r.to_owned()));
-    }
-    if let Some(e) = error {
-        m.insert("error".into(), Value::String(e.to_owned()));
-    }
-    make_event(format!("{}chat.complete.result", args.event_prefix()), m)
 }
 
 fn chat_compaction_commit_body(
@@ -830,7 +652,7 @@ fn spawn_models_fetch(ctx: DispatcherContext) {
                     "fetched /models from backend"
                 );
                 // Cache the API-reported capabilities so subsequent
-                // chat.complete turns can decide on reasoning without
+                // completion requests can decide on reasoning without
                 // re-fetching. The backend is the authoritative source
                 // (the `supports_reasoning_summaries` field tells us
                 // exactly which models accept the parameter).
@@ -1202,7 +1024,7 @@ pub async fn run_dispatch_loop(
                     Some(Err(e)) => return Err(ChatgptError::Transport(e.into())),
                     None => {
                         tracing::info!("stdin closed; exiting");
-                        ctx.chats.interrupt_all().await;
+                        ctx.chats.cancel_all_turns().await;
                         ctx.web_executions.cancel_all().await;
                         return Ok(());
                     }
@@ -1210,7 +1032,7 @@ pub async fn run_dispatch_loop(
             }
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("ctrl-c; exiting");
-                ctx.chats.interrupt_all().await;
+                ctx.chats.cancel_all_turns().await;
                 ctx.web_executions.cancel_all().await;
                 return Ok(());
             }
@@ -1290,30 +1112,12 @@ async fn dispatch_event(
             Ok(())
         }
         "chat.create" => handle_chat_create(&ctx.args, &ctx.chats, &ctx.out_tx, body).await,
-        "chat.restore" => handle_chat_restore(&ctx.args, &ctx.chats, &ctx.out_tx, body).await,
         "chat.append" => handle_chat_append(&ctx.args, &ctx.chats, &ctx.out_tx, body).await,
-        "chat.complete" => handle_chat_complete(ctx, body).await,
         "chat.compact" => handle_chat_compact(ctx, body).await,
         "chat.compaction.restore" => {
             handle_chat_compaction_restore(&ctx.args, &ctx.chats, &ctx.out_tx, body).await
         }
         "chat.delete" => handle_chat_delete(&ctx.args, &ctx.chats, &ctx.out_tx, body).await,
-        "interrupt" => {
-            match read_chat_id(body) {
-                Some(cid) => {
-                    ctx.chats.interrupt(&cid).await;
-                }
-                None => ctx.chats.interrupt_all().await,
-            }
-            Ok(())
-        }
-        // Hard cancel of an in-flight completion, keyed by the caller's
-        // request id (`chat_id` — one in-flight completion per chat).
-        // Aborts the streaming HTTP call and suppresses the terminal
-        // result. Idempotent: unknown or already-finished ids are a
-        // logged no-op, never an error. Pure capability-surface
-        // completion — this handler knows nothing about actors, runs, or
-        // graphs.
         "chat.cancel" => {
             match read_chat_id(body) {
                 Some(cid) => {
@@ -1331,7 +1135,7 @@ async fn dispatch_event(
             Ok(())
         }
         "reset" => {
-            ctx.chats.interrupt_all().await;
+            ctx.chats.cancel_all_turns().await;
             ctx.chats.reset_all().await;
             Ok(())
         }
@@ -1356,7 +1160,7 @@ async fn dispatch_event(
             // Cancel any in-flight turns before tearing down auth — a
             // turn mid-stream would otherwise emit a confusing 401 turn
             // error after the user explicitly asked to log out.
-            ctx.chats.interrupt_all().await;
+            ctx.chats.cancel_all_turns().await;
             // Snapshot the refresh token BEFORE apply_logout clears it;
             // post the revoke on a background task so the user-visible
             // status update lands immediately. Revoke failures are
@@ -2321,17 +2125,19 @@ async fn handle_completion_request(
         .map(str::to_owned);
     let direct_chats = Arc::new(Chats::with_default_model(ctx.chats.default_model().await));
     if let Err(error) = direct_chats
-        .restore_messages(MessageRestore {
-            id: chat_id.clone(),
-            model,
-            conversation_id,
-            system,
-            tool_overrides,
-            tool_allowlist,
-            reasoning_effort,
-            service_tier: provider_options,
+        .create_direct(
+            chat_id.clone(),
+            ChatConfiguration {
+                model,
+                conversation_id,
+                system,
+                tool_overrides,
+                tool_allowlist,
+                reasoning_effort,
+                service_tier: provider_options,
+            },
             history,
-        })
+        )
         .await
     {
         send_completion_event(ctx, Some(&request_id), "failed", |event| {
@@ -2381,7 +2187,8 @@ async fn handle_completion_request(
         chat_id,
         cancel,
         body.get("output_schema").cloned(),
-        Some((request_id, completion)),
+        request_id,
+        completion,
     );
     Ok(())
 }
@@ -2562,114 +2369,6 @@ async fn handle_chat_append(
     }
 }
 
-async fn handle_chat_restore(
-    args: &ServeArgs,
-    chats: &Arc<Chats>,
-    out_tx: &mpsc::Sender<Line>,
-    body: &Map<String, Value>,
-) -> Result<(), ChatgptError> {
-    let chat_id = match read_chat_id(body) {
-        Some(id) => id,
-        None => {
-            send_event(
-                out_tx,
-                turn_error_body(args, None, "chat.restore missing `chat_id`"),
-            )
-            .await?;
-            return Ok(());
-        }
-    };
-    let model = body
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let conversation_id = read_conversation_id(body);
-    let system = body
-        .get("system")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let tools_field = body.get("tools");
-    let tool_allowlist: Option<Vec<String>> =
-        if let Some(false) = tools_field.and_then(Value::as_bool) {
-            Some(Vec::new())
-        } else {
-            tools_field.and_then(Value::as_array).map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
-        };
-    let tool_overrides: Option<Vec<crate::catalog::ToolSpec>> = None;
-    let reasoning_effort = match parse_reasoning_effort(body.get("reasoning_effort")) {
-        Ok(v) => v,
-        Err(e) => {
-            send_event(out_tx, chat_error_body(args, &chat_id, e)).await?;
-            return Ok(());
-        }
-    };
-    let provider_options = match parse_completion_provider_options(body.get("provider_options")) {
-        Ok(options) => options,
-        Err(error) => {
-            send_event(out_tx, chat_error_body(args, &chat_id, error)).await?;
-            return Ok(());
-        }
-    };
-
-    let mut history = Vec::new();
-    if let Some(items) = body.get("history").and_then(Value::as_array) {
-        for item in items {
-            let parsed = match parse_provider_message(Some(item)) {
-                Ok(m) => m,
-                Err(msg) => {
-                    send_event(out_tx, chat_error_body(args, &chat_id, msg)).await?;
-                    return Ok(());
-                }
-            };
-            history.push(parsed.message.into());
-            for failure in &parsed.tool_call_failures {
-                if let Some(id) = &failure.id {
-                    history.push(
-                        Message::tool_result(
-                            id.clone(),
-                            format!(
-                                "Failed to parse tool call: {}. Raw: {}",
-                                failure.error, failure.raw
-                            ),
-                        )
-                        .into(),
-                    );
-                } else {
-                    tracing::warn!(
-                        error = %failure.error,
-                        raw = %failure.raw,
-                        "tool_call parse failed and no id to surface error to model",
-                    );
-                }
-            }
-        }
-    }
-
-    match chats
-        .restore_messages(MessageRestore {
-            id: chat_id.clone(),
-            model,
-            conversation_id,
-            system,
-            tool_overrides,
-            tool_allowlist,
-            reasoning_effort,
-            service_tier: provider_options,
-            history,
-        })
-        .await
-    {
-        Ok(()) => send_event(out_tx, chat_appended_body(args, &chat_id)).await,
-        Err(e) => send_event(out_tx, chat_error_body(args, &chat_id, e.to_string())).await,
-    }
-}
-
 async fn handle_chat_compaction_restore(
     args: &ServeArgs,
     chats: &Arc<Chats>,
@@ -2711,45 +2410,6 @@ async fn handle_chat_compaction_restore(
         Ok(()) => send_event(out_tx, chat_appended_body(args, &chat_id)).await,
         Err(e) => send_event(out_tx, chat_error_body(args, &chat_id, e.to_string())).await,
     }
-}
-
-async fn handle_chat_complete(
-    ctx: &DispatcherContext,
-    body: &Map<String, Value>,
-) -> Result<(), ChatgptError> {
-    let chat_id = match read_chat_id(body) {
-        Some(id) => id,
-        None => {
-            send_event(
-                &ctx.out_tx,
-                turn_error_body(&ctx.args, None, "chat.complete missing `chat_id`"),
-            )
-            .await?;
-            return Ok(());
-        }
-    };
-    let cancel = match ctx.chats.begin_turn(&chat_id).await {
-        Ok(t) => t,
-        Err(ChatsError::Busy(_)) => {
-            send_event(
-                &ctx.out_tx,
-                turn_error_body(&ctx.args, Some(&chat_id), "busy"),
-            )
-            .await?;
-            return Ok(());
-        }
-        Err(e) => {
-            send_event(
-                &ctx.out_tx,
-                chat_error_body(&ctx.args, &chat_id, e.to_string()),
-            )
-            .await?;
-            return Ok(());
-        }
-    };
-    let output_schema = body.get("output_schema").cloned();
-    spawn_turn(ctx.clone(), chat_id, cancel, output_schema, None);
-    Ok(())
 }
 
 async fn handle_chat_compact(
@@ -3017,7 +2677,7 @@ async fn handle_chat_delete(
             return Ok(());
         }
     };
-    chats.interrupt(&chat_id).await;
+    chats.cancel_turn(&chat_id).await;
     match chats.delete(&chat_id).await {
         Ok(()) => send_event(out_tx, chat_deleted_body(args, &chat_id)).await,
         Err(e) => send_event(out_tx, chat_error_body(args, &chat_id, e.to_string())).await,
@@ -3403,6 +3063,7 @@ impl OperationUsage {
             && self.input_tokens.checked_add(self.output_tokens).is_some()
     }
 
+    #[cfg(test)]
     fn totals(&self) -> Option<(u64, u64)> {
         self.aggregate_totals_exact()
             .then_some((self.input_tokens, self.output_tokens))
@@ -3484,14 +3145,6 @@ impl OperationUsage {
             }
         }
         fields
-    }
-}
-
-fn usage_to_record(interrupted: bool, total_usage: Option<(u64, u64)>) -> Option<(u64, u64)> {
-    if interrupted {
-        total_usage
-    } else {
-        Some(total_usage.unwrap_or((0, 0)))
     }
 }
 
@@ -3855,26 +3508,36 @@ fn spawn_turn(
     chat_id: ChatId,
     cancel: TurnToken,
     output_schema: Option<Value>,
-    direct_request: Option<(String, DirectCompletion)>,
+    request_id: String,
+    owner: DirectCompletion,
 ) {
     let supervisor = ctx.clone();
     let task_ctx = ctx.clone();
     ctx.spawn_owned(async move {
-        let operation = run_turn(&task_ctx, &chat_id, &cancel, output_schema, &direct_request);
+        let operation = run_turn(
+            &task_ctx,
+            &chat_id,
+            &cancel,
+            output_schema,
+            &request_id,
+            &owner,
+        );
         let result = tokio::select! {
             biased;
             _ = supervisor.shutdown.cancelled() => Err(TransportError::WriterClosed),
             _ = supervisor.out_tx.closed() => Err(TransportError::WriterClosed),
-            _ = cancel.hard_cancelled() => Ok(()),
+            _ = cancel.cancelled() => Ok(()),
             result = operation => result,
         };
         supervisor
             .chats
             .end_turn_if_current(&chat_id, &cancel)
             .await;
-        if let Some((id, owner)) = &direct_request {
-            supervisor.direct_completions.finish(id, owner.owner).await;
-        }
+        supervisor
+            .direct_completions
+            .finish(&request_id, owner.owner)
+            .await;
+
         // Output fails only once stdout is gone.
         if result.is_err() {
             supervisor.shutdown.cancel();
@@ -3887,1095 +3550,852 @@ async fn run_turn(
     chat_id: &ChatId,
     cancel: &TurnToken,
     output_schema: Option<Value>,
-    direct_request: &Option<(String, DirectCompletion)>,
+    request_id: &str,
+    owner: &DirectCompletion,
 ) -> Result<(), TransportError> {
-    async {
-        let turn_id = uuid::Uuid::new_v4().to_string();
-        let started = Instant::now();
-        let mut final_text = String::new();
-        let mut final_reasoning = String::new();
-        let mut final_finish_reason: Option<String> = None;
-        // The failure detail of an errored turn, threaded into the terminal
-        // chat.complete.result so its single consumer sees why the round died
-        // (turn.error/chat.error stay the live-surface signals).
-        let mut final_error: Option<String> = None;
-        let mut final_tool_calls: Vec<ToolCall> = Vec::new();
-        let mut final_native_output: Vec<ResponseItem> = Vec::new();
-        let mut interrupted = false;
-        let mut errored = false;
-        let mut operation_usage: Option<OperationUsage> = None;
-        let mut latest_response_usage: Option<Value> = None;
-        let mut active_model = String::new();
-        let mut pre_output_stream_retries: u32 = 0;
-        let mut stream_recovery_started_at: Option<tokio::time::Instant> = None;
-        let mut final_stream_attempts: u32 = 0;
-        let mut final_terminal_event_seen = false;
-        let mut auth_401_recovery_stage: u8 = 0;
-        let conversation_id = logical_routing_id(
-            ctx.chats
-                .conversation_id(chat_id)
-                .await
-                .ok()
-                .flatten()
-                .as_deref(),
-            chat_id,
-        );
-        let provider_routing = provider_routing_identity(&conversation_id);
-        let cache_key = provider_routing.thread_id.clone();
-        let mut response_turn =
-            ResponsesTurnContext::new(provider_routing.session_id, provider_routing.thread_id);
-
-        loop {
-            let snapshot = match ctx.chats.snapshot(chat_id).await {
-                Ok(s) => s,
-                Err(e) => {
-                    tracing::warn!(chat_id = %chat_id, error = %e, "chat vanished mid-turn");
-                    errored = true;
-                    final_finish_reason = Some("error".into());
-                    final_error = Some(e.to_string());
-                    send_line(
-                        &ctx.out_tx,
-                        chat_error_body(&ctx.args, chat_id, e.to_string()),
-                    )
-                    .await?;
-                    break;
-                }
-            };
-            active_model = snapshot.model.clone();
-
-            // Build tools list — per-chat overrides win; otherwise the
-            // catalog, optionally filtered by allowlist.
-            let tools_specs = match snapshot.tool_overrides.clone() {
-                Some(t) => t,
-                None => ctx.catalog.all().await,
-            };
-            let filtered_specs: Vec<_> = match &snapshot.tool_allowlist {
-                Some(allowed) => tools_specs
-                    .into_iter()
-                    .filter(|t| allowed.iter().any(|a| a == &t.name))
-                    .collect(),
-                None => tools_specs,
-            };
-            let (provider_tool_names, tools_json) =
-                match translator::tools_to_responses_format(&filtered_specs, &ctx.args.provider_name) {
-                    Ok(mapped) => mapped,
-                    Err(error) => {
-                        errored = true;
-                        final_finish_reason = Some("error".into());
-                        final_error = Some(error.to_string());
-                        send_line(
-                            &ctx.out_tx,
-                            turn_error_body(
-                                &ctx.args,
-                                Some(chat_id),
-                                &error.to_string(),
-                            ),
-                        )
-                        .await?;
-                        break;
-                    }
-                };
-            tracing::info!(
-                count = filtered_specs.len(),
-                names = ?filtered_specs.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
-                allowlist = ?snapshot.tool_allowlist,
-                "sending tools to Responses API"
-            );
-
-            let mut translated =
-                translator::history_to_input(&snapshot.history, snapshot.system.as_deref());
-            if let Err(error) = provider_tool_names.map_input_to_provider(&mut translated.input) {
-                errored = true;
-                final_finish_reason = Some("error".into());
-                final_error = Some(error.to_string());
-                send_line(
-                    &ctx.out_tx,
-                    turn_error_body(
-                        &ctx.args,
-                        Some(chat_id),
-                        &error.to_string(),
-                    ),
-                )
-                .await?;
-                break;
-            }
-            tracing::info!(
-                instructions_len = translated.instructions.len(),
-                input_items = translated.input.len(),
-                model = %snapshot.model,
-                "Responses request — final payload summary"
-            );
-
-            // Reasoning capability resolution, in order of authority:
-            // 1. Runtime no-reasoning override (set on a 400 below)
-            //    always wins — the live endpoint disagreed with us once.
-            // 2. /models capability cache — backend tells us directly
-            //    whether `reasoning.summary` is accepted for this slug.
-            // 3. Static heuristic by slug prefix (gpt-5* / o-series) —
-            //    only used when /models hasn't been fetched yet for
-            //    this model. The /models fetch fires on startup +
-            //    auth.set, so this fallback is rare in practice.
-            let supports_reasoning = if ctx.chats.model_reasoning_unsupported(&snapshot.model).await {
-                false
-            } else if let Some(api) = ctx.chats.model_capability_reasoning(&snapshot.model).await {
-                api
-            } else {
-                translator::model_supports_reasoning(&snapshot.model)
-            };
-            let include = if supports_reasoning {
-                vec!["reasoning.encrypted_content".to_string()]
-            } else {
-                Vec::new()
-            };
-            let reasoning = supports_reasoning.then_some(Reasoning {
-                effort: snapshot.reasoning_effort,
-                summary: Some(ReasoningSummary::Concise),
-            });
-            let supports_parallel_tool_calls = ctx
-                .chats
-                .model_capability_parallel_tool_calls(&snapshot.model)
-                .await
-                .unwrap_or(true);
-
-            let text = structured_text_controls(output_schema.as_ref());
-            let req = ResponsesApiRequest {
-                model: snapshot.model.clone(),
-                instructions: translated.instructions,
-                input: translated.input,
-                tools: tools_json,
-                tool_choice: "auto".into(),
-                parallel_tool_calls: supports_parallel_tool_calls,
-                reasoning,
-                store: false,
-                stream: true,
-                include,
-                service_tier: snapshot
-                    .service_tier
-                    .map(|tier| tier.as_wire_value().to_owned()),
-                prompt_cache_key: Some(cache_key.clone()),
-                text,
-            };
-
-            // Request-size estimates remain diagnostic only; completed response
-            // occupancy is emitted separately and never derived from this estimate.
-            if let Some((request_id, _)) = &direct_request {
-                let estimate = crate::request_usage::estimate_serialized_tokens(&req);
-                let body = completion_event_body(
-                    &ctx.args,
-                    request_id,
-                    "usage",
-                    [
-                        ("context_input_tokens", Value::Number(estimate.into())),
-                        ("context_input_accuracy", Value::String("estimated".into())),
-                    ],
-                );
-                send_line(&ctx.out_tx, body).await?;
-            }
-
-            // Snapshot auth before sending so we can fail fast on
-            // LoginRequired/Error without burning an HTTP round trip.
-            let auth_snap = ctx.auth.snapshot().await;
-            if !matches!(auth_snap.state, AuthState::Connected) {
-                send_line(
-                    &ctx.out_tx,
-                    auth_status_body(&ctx.args, &auth_snap),
-                )
-                .await?;
-                send_line(
-                    &ctx.out_tx,
-                    turn_error_body(
-                        &ctx.args,
-                        Some(chat_id),
-                        "auth not connected; cannot complete turn",
-                    ),
-                )
-                .await?;
-                errored = true;
-                final_finish_reason = Some("error".into());
-                final_error = Some("auth not connected; cannot complete turn".into());
-                break;
-            }
-
-            // Refresh token if needed before building headers. The
-            // current_access_token call refreshes under the hood; we
-            // grab a fresh snapshot afterwards because the cached
-            // tokens may have rotated.
-            if let Err(e) = ctx.auth.current_access_token().await {
-                final_error = Some(format!("token refresh failed: {e}"));
-                if let Err(ChatgptError::Transport(error)) =
-                    handle_refresh_error(ctx, Some(chat_id), e).await
-                {
-                    return Err(error);
-                }
-                errored = true;
-                final_finish_reason = Some("error".into());
-                break;
-            }
-            let auth_snap = ctx.auth.snapshot().await;
-
-            // Production recovery has no elapsed deadline. Tests and explicit
-            // embeddings may install one; it begins at the first transient
-            // failure rather than charging healthy request time to recovery.
-            let attempt_deadline = if pre_output_stream_retries > 0 {
-                ctx.stream_retry_policy
-                    .budget
-                    .and_then(|budget| stream_recovery_started_at.map(|started| started + budget))
-            } else {
-                None
-            };
-            if !ctx.recovery_gate.admit(cancel).await {
-                break;
-            }
-            let mut stream = match open_response_stream(
-                &ctx.responses_client,
-                &req,
-                &auth_snap,
-                &mut response_turn,
-                attempt_deadline,
-                ctx.stream_retry_policy.budget.unwrap_or_default(),
-            )
+    let started = Instant::now();
+    let mut final_text = String::new();
+    let mut final_reasoning = String::new();
+    let mut final_finish_reason: Option<String> = None;
+    let mut final_error: Option<String> = None;
+    let mut final_tool_calls: Vec<ToolCall> = Vec::new();
+    let mut final_native_output: Vec<ResponseItem> = Vec::new();
+    let mut errored = false;
+    let mut operation_usage: Option<OperationUsage> = None;
+    let mut latest_response_usage: Option<Value> = None;
+    let mut active_model = String::new();
+    let mut pre_output_stream_retries: u32 = 0;
+    let mut stream_recovery_started_at: Option<tokio::time::Instant> = None;
+    let mut final_stream_attempts: u32 = 0;
+    let mut final_terminal_event_seen = false;
+    let mut auth_401_recovery_stage: u8 = 0;
+    let conversation_id = logical_routing_id(
+        ctx.chats
+            .conversation_id(chat_id)
             .await
-            {
-                Ok(s) => {
-                    auth_401_recovery_stage = 0;
-                    ctx.recovery_gate.record_success().await;
-                    s
-                }
-                Err(error @ ChatgptError::ResponsesStreamRecoveryTimeout { .. }) => {
-                    ResponseStream::new(
-                        Box::pin(futures::stream::once(async move { Err(error) })),
-                        None,
-                    )
-                }
-                Err(ChatgptError::ResponsesEndpoint { status, body }) => {
-                    if is_transient_status(status)
-                        && !response_signals_terminal_quota_denial(status, &body)
-                    {
-                        let error = ChatgptError::ResponsesEndpoint { status, body };
-                        ResponseStream::new(
-                            Box::pin(futures::stream::once(async move { Err(error) })),
-                            None,
-                        )
-                    } else {
-                        if status == 401 {
-                            let failed_token = auth_snap
-                                .tokens
-                                .as_ref()
-                                .map(|tokens| tokens.access_token.clone());
-                            let disk_credentials_adopted = if auth_401_recovery_stage == 0 {
-                                match ctx.auth.adopt_disk_credentials().await {
-                                    Ok(adopted) => adopted,
-                                    Err(error) => {
-                                        tracing::warn!(%error, "could not reload auth file after 401");
-                                        false
-                                    }
-                                }
-                            } else {
-                                false
-                            };
-                            let recovery_action =
-                                auth_401_action(auth_401_recovery_stage, disk_credentials_adopted);
-                            match recovery_action {
-                                Auth401Action::RetryReloaded => {
-                                    auth_401_recovery_stage = 1;
-                                    operation_usage =
-                                        Some(OperationUsage::record_iteration(operation_usage, None));
-                                    continue;
-                                }
-                                Auth401Action::ForceRefresh => {}
-                                Auth401Action::Fail => {
-                                    let snap = ctx.auth.apply_error(HTTP_401_MESSAGE.to_owned()).await;
-                                    send_line(
-                                        &ctx.out_tx,
-                                        auth_status_body(&ctx.args, &snap),
-                                    )
-                                    .await?;
-                                }
-                            }
-                            if recovery_action == Auth401Action::ForceRefresh {
-                                if let Some(failed_token) = failed_token {
-                                    match ctx.auth.force_refresh_after(&failed_token).await {
-                                        Ok(_) => {
-                                            auth_401_recovery_stage = 2;
-                                            operation_usage = Some(OperationUsage::record_iteration(
-                                                operation_usage,
-                                                None,
-                                            ));
-                                            continue;
-                                        }
-                                        Err(error) => {
-                                            final_error =
-                                                Some(format!("token refresh failed: {error}"));
-                                            if let Err(ChatgptError::Transport(error)) =
-                                                handle_refresh_error(ctx, Some(chat_id), error).await
-                                            {
-                                                return Err(error);
-                                            }
-                                            errored = true;
-                                            final_finish_reason = Some("error".into());
-                                            break;
-                                        }
-                                    }
-                                } else {
-                                    let snap = ctx.auth.apply_error(HTTP_401_MESSAGE.to_owned()).await;
-                                    send_line(
-                                        &ctx.out_tx,
-                                        auth_status_body(&ctx.args, &snap),
-                                    )
-                                    .await?;
-                                }
-                            }
-                        }
-                        // Reactive fallback: some gpt-5-family slugs
-                        // (`gpt-5.3-codex-spark`, etc.) match
-                        // `model_supports_reasoning`'s `gpt-5` prefix but
-                        // reject the `reasoning.summary` parameter the
-                        // request carries. Mark the model and retry the
-                        // same iteration with reasoning disabled; the
-                        // next pass builds the request without it because
-                        // `chats.model_reasoning_unsupported` is now true.
-                        if status == 400
-                            && supports_reasoning
-                            && body_signals_reasoning_unsupported(&body)
-                        {
-                            tracing::info!(
-                                model = %snapshot.model,
-                                body = %snippet(&body),
-                                "model rejected reasoning — falling back to no-reasoning mode for this model",
-                            );
-                            ctx.chats
-                                .mark_model_reasoning_unsupported(&snapshot.model)
-                                .await;
-                            operation_usage =
-                                Some(OperationUsage::record_iteration(operation_usage, None));
-                            continue;
-                        }
-                        let msg = format!("HTTP {status}: {}", snippet(&body));
-                        final_error = Some(msg.clone());
-                        send_line(
-                            &ctx.out_tx,
-                            turn_error_body(&ctx.args, Some(chat_id), &msg),
-                        )
-                        .await?;
-                        errored = true;
-                        final_finish_reason = Some("error".into());
-                        break;
-                    }
-                }
-                Err(error @ ChatgptError::Http(_)) => ResponseStream::new(
-                    Box::pin(futures::stream::once(async move { Err(error) })),
-                    None,
-                ),
-                Err(e) => {
-                    let msg = format!("request failed: {e}");
-                    final_error = Some(msg.clone());
-                    send_line(
-                        &ctx.out_tx,
-                        turn_error_body(&ctx.args, Some(chat_id), &msg),
-                    )
-                    .await?;
-                    errored = true;
-                    final_finish_reason = Some("error".into());
-                    break;
-                }
-            };
+            .ok()
+            .flatten()
+            .as_deref(),
+        chat_id,
+    );
+    let provider_routing = provider_routing_identity(&conversation_id);
+    let cache_key = provider_routing.thread_id.clone();
+    let mut response_turn =
+        ResponsesTurnContext::new(provider_routing.session_id, provider_routing.thread_id);
 
-            if let Some(usage) = stream.usage() {
-                if let Ok(body) = usage_updated_body(&ctx.args, usage) {
-                    send_line(&ctx.out_tx, body).await?;
-                }
-            }
-
-            let mut output_text = String::new();
-            let mut reasoning_text = String::new();
-            let mut reasoning_formatter = ReasoningSummaryFormatter::default();
-            let mut reasoning_started_at: Option<std::time::Instant> = None;
-            let mut tool_buf = ToolCallBuffer::default();
-            let mut iter_native_output = NativeOutputBuffer::default();
-            let mut iter_finish_reason: Option<String> = None;
-            let mut iter_usage: Option<ParsedTokenUsage> = None;
-            let mut iter_interrupted = false;
-            let mut iter_failure: Option<StreamFailure> = None;
-            let mut iter_errored: Option<String> = None;
-            let mut terminal_event_seen = false;
-            let mut visible_state_observed = false;
-            let mut native_output_state_observed = false;
-            let mut tool_state_observed = false;
-
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => {
-                        iter_interrupted = true;
-                        break;
-                    }
-                    next = next_response_event(
-                        &mut stream,
-                        attempt_deadline,
-                        ctx.stream_retry_policy.budget.unwrap_or_default(),
-                    ) => {
-                        match next {
-                            Some(Ok(event)) => {
-                                if let Some(measurement) = response_event_usage(&event) {
-                                    let fields = [
-                                        ("provider", Value::String(ctx.args.provider_name.clone())),
-                                        ("model", Value::String(active_model.clone())),
-                                        ("latest_response_usage", measurement.clone()),
-                                    ];
-                                    let mut body = completion_event_body(
-                                        &ctx.args,
-                                        direct_request.as_ref().map(|(id, _)| id.as_str()).unwrap_or(&turn_id),
-                                        "usage",
-                                        fields,
-                                    );
-                                    body.insert("chat_id".into(), Value::String(chat_id.to_string()));
-                                    send_line(&ctx.out_tx, body).await?;
-                                    latest_response_usage = Some(measurement);
-                                }
-                                if let Some(fields) = response_completed_fields(&event, &ctx.args.provider_name, &active_model) {
-                                    // Native round success is independent of usage parsing and
-                                    // of a later round's failure in the same request.
-                                    let mut body = completion_event_body(
-                                        &ctx.args,
-                                        direct_request.as_ref().map(|(id, _)| id.as_str()).unwrap_or(&turn_id),
-                                        "response_completed",
-                                        fields,
-                                    );
-                                    body.insert("chat_id".into(), Value::String(chat_id.to_string()));
-                                    send_line(&ctx.out_tx, body).await?;
-                                }
-                                match event {
-                                ResponseEvent::OutputTextDelta { delta, .. } => {
-                                    visible_state_observed = true;
-                                    output_text.push_str(&delta);
-                                    if output_schema.is_none() {
-                                        let body = if let Some((request_id, _)) = &direct_request {
-                                            completion_event_body(
-                                                &ctx.args,
-                                                request_id,
-                                                "text_delta",
-                                                [("text", Value::String(delta.clone()))],
-                                            )
-                                        } else {
-                                            stream_delta_body(
-                                                &ctx.args.event_prefix(),
-                                                &turn_id,
-                                                chat_id,
-                                                &delta,
-                                            )
-                                        };
-                                        send_line(&ctx.out_tx, body).await?;
-                                    }
-                                }
-                                ResponseEvent::ReasoningSummaryDelta { delta, .. } => {
-                                    visible_state_observed = true;
-                                    if reasoning_started_at.is_none() {
-                                        reasoning_started_at = Some(std::time::Instant::now());
-                                    }
-                                    for formatted in reasoning_formatter.push_delta(&delta) {
-                                        if formatted.is_empty() {
-                                            continue;
-                                        }
-                                        reasoning_text.push_str(&formatted);
-                                        let body = if let Some((request_id, _)) = &direct_request {
-                                            completion_event_body(
-                                                &ctx.args,
-                                                request_id,
-                                                "reasoning_delta",
-                                                [("text", Value::String(formatted.clone()))],
-                                            )
-                                        } else {
-                                            stream_reasoning_delta_body(
-                                                &ctx.args.event_prefix(),
-                                                &turn_id,
-                                                chat_id,
-                                                &formatted,
-                                            )
-                                        };
-                                        send_line(&ctx.out_tx, body).await?;
-                                    }
-                                }
-                                ResponseEvent::ReasoningSummaryPartAdded { .. } => {
-                                    visible_state_observed = true;
-                                    if reasoning_started_at.is_none() {
-                                        reasoning_started_at = Some(std::time::Instant::now());
-                                    }
-                                }
-                                ResponseEvent::ReasoningContentDelta { delta, .. } => {
-                                    visible_state_observed = true;
-                                    if reasoning_started_at.is_none() {
-                                        reasoning_started_at = Some(std::time::Instant::now());
-                                    }
-                                    for formatted in reasoning_formatter.finish() {
-                                        if formatted.is_empty() {
-                                            continue;
-                                        }
-                                        reasoning_text.push_str(&formatted);
-                                        let body = if let Some((request_id, _)) = &direct_request {
-                                            completion_event_body(
-                                                &ctx.args,
-                                                request_id,
-                                                "reasoning_delta",
-                                                [("text", Value::String(formatted.clone()))],
-                                            )
-                                        } else {
-                                            stream_reasoning_delta_body(
-                                                &ctx.args.event_prefix(),
-                                                &turn_id,
-                                                chat_id,
-                                                &formatted,
-                                            )
-                                        };
-                                        send_line(&ctx.out_tx, body).await?;
-                                    }
-                                    reasoning_text.push_str(&delta);
-                                    let body = if let Some((request_id, _)) = &direct_request {
-                                        completion_event_body(
-                                            &ctx.args,
-                                            request_id,
-                                            "reasoning_delta",
-                                            [("text", Value::String(delta.clone()))],
-                                        )
-                                    } else {
-                                        stream_reasoning_delta_body(
-                                            &ctx.args.event_prefix(),
-                                            &turn_id,
-                                            chat_id,
-                                            &delta,
-                                        )
-                                    };
-                                    send_line(&ctx.out_tx, body).await?;
-                                }
-                                ResponseEvent::FunctionCallArgumentsDelta { delta, item_id } => {
-                                    tool_state_observed = true;
-                                    tool_buf.on_args_delta(item_id.as_deref(), &delta);
-                                    let body = stream_tool_call_delta_body(
-                                        &ctx.args.event_prefix(),
-                                        chat_id,
-                                        item_id.as_deref(),
-                                        &delta,
-                                    );
-                                    send_line(&ctx.out_tx, body).await?;
-                                }
-                                ResponseEvent::FunctionCallArgumentsDone {
-                                    arguments,
-                                    item_id,
-                                } => {
-                                    tool_state_observed = true;
-                                    // Terminal for the streamed args.
-                                    // `output_item.done` follows shortly
-                                    // after with the same payload; using
-                                    // both is harmless because
-                                    // `on_item_done` only overwrites
-                                    // when the new value is longer.
-                                    tool_buf.on_item_done(item_id.as_deref(), &arguments);
-                                }
-                                ResponseEvent::OutputItemAdded {
-                                    item:
-                                        ResponseItem::FunctionCall {
-                                            id,
-                                            call_id,
-                                            name,
-                                            arguments,
-                                        },
-                                    ..
-                                } => {
-                                    native_output_state_observed = true;
-                                    tool_state_observed = true;
-                                    // Deltas arrive keyed by the item's
-                                    // server-side `id` (`fc_…`), not by
-                                    // `call_id` (`call_…`). Use the id
-                                    // when present so streamed args land
-                                    // in the right buffer.
-                                    let item_id = id.unwrap_or_else(|| call_id.clone());
-                                    tool_buf.on_item_added(item_id, call_id, name, arguments);
-                                }
-                                ResponseEvent::OutputItemAdded { .. } => {
-                                    native_output_state_observed = true;
-                                }
-                                ResponseEvent::OutputItemDone {
-                                    item,
-                                    output_index,
-                                } => {
-                                    native_output_state_observed = true;
-                                    if let ResponseItem::FunctionCall {
-                                        id,
-                                        call_id,
-                                        name,
-                                        arguments,
-                                    } = &item
-                                    {
-                                        tool_state_observed = true;
-                                        let item_id =
-                                            id.clone().unwrap_or_else(|| call_id.clone());
-                                        if !tool_buf.by_item_id.contains_key(&item_id) {
-                                            // Single-shot: no Added + no
-                                            // deltas, only Done. Seed and
-                                            // finalize in one step.
-                                            tool_buf.on_item_added(
-                                                item_id,
-                                                call_id.clone(),
-                                                name.clone(),
-                                                arguments.clone(),
-                                            );
-                                        } else {
-                                            tool_buf.on_item_done(Some(&item_id), arguments);
-                                        }
-                                    }
-                                    if let Err(error) = iter_native_output.push(output_index, item) {
-                                        iter_errored = Some(error);
-                                        break;
-                                    }
-                                }
-                                ResponseEvent::Completed { response } => {
-                                    terminal_event_seen = true;
-                                    iter_finish_reason =
-                                        response.get("finish_reason").and_then(|v| v.as_str()).map(str::to_owned);
-                                    iter_usage = parsed_token_usage(&response);
-                                    break;
-                                }
-                                ResponseEvent::Failed { response } => {
-                                    terminal_event_seen = true;
-                                    iter_usage = parsed_token_usage(&response);
-                                    iter_failure = Some(StreamFailure::semantic(&response));
-                                    break;
-                                }
-                                ResponseEvent::Incomplete { response } => {
-                                    terminal_event_seen = true;
-                                    iter_usage = parsed_token_usage(&response);
-                                    iter_finish_reason = response
-                                        .get("incomplete_details")
-                                        .and_then(|d| d.get("reason"))
-                                        .and_then(|r| r.as_str())
-                                        .map(str::to_owned)
-                                        .or_else(|| Some("incomplete".into()));
-                                    break;
-                                }
-                                _ => {}
-                                }
-                            },
-                            Some(Err(error)) => {
-                                iter_failure = Some(StreamFailure::from_error(error));
-                                break;
-                            }
-                            None => {
-                                iter_failure = Some(StreamFailure::from_error(
-                                    ChatgptError::ResponsesStreamEnded,
-                                ));
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-
-            let mut iter_native_output = iter_native_output.into_items();
-
-            // Hard cancel arrived mid-stream: drop this turn entirely.
-            // The reqwest byte stream was already aborted when the select
-            // took the `cancelled()` branch above (the stream future is
-            // dropped on break); suppress every terminal emission by
-            // breaking out before any result is built. A graceful
-            // `interrupt` is NOT suppressed and falls through to the
-            // interrupted-result path below.
-            if cancel.is_suppressed() {
-                break;
-            }
-
-            final_stream_attempts = pre_output_stream_retries + 1;
-            final_terminal_event_seen = terminal_event_seen;
-
-            if let Some(mut failure) = iter_failure.take() {
-                failure.status = failure.status.or(stream.status());
-                let attempt = pre_output_stream_retries + 1;
-                let candidate_delay = pre_output_retry_delay(attempt);
-                let state = StreamAttemptState {
-                    visible_state_observed,
-                    native_output_state_observed,
-                    tool_state_observed,
-                    terminal_event_seen,
-                };
-                let recovery_started_at =
-                    *stream_recovery_started_at.get_or_insert_with(tokio::time::Instant::now);
-                let retry_elapsed = recovery_started_at.elapsed();
-                let decision = decide_pre_output_retry(
-                    &failure,
-                    attempt,
-                    retry_elapsed,
-                    candidate_delay,
-                    ctx.stream_retry_policy,
-                );
-                let delay = if decision.retry {
-                    ctx.recovery_gate.record_failure(candidate_delay).await
-                } else {
-                    Duration::ZERO
-                };
-                if direct_request.is_none() {
-                    tracing::warn!(
-                        chat_id = %chat_id,
-                        attempt,
-                        max_attempts = ctx.stream_retry_policy.max_attempts,
-                        retry = decision.retry,
-                        retry_reason = decision.reason.as_str(),
-                        failure_kind = failure.kind.as_str(),
-                        terminal_event_seen,
-                        visible_state_observed = state.visible_state_observed,
-                        native_output_state_observed = state.native_output_state_observed,
-                        tool_state_observed = state.tool_state_observed,
-                        elapsed_ms = retry_elapsed.as_millis() as u64,
-                        budget_ms = ctx.stream_retry_policy.budget.map(|budget| budget.as_millis() as u64),
-                        delay_ms = delay.as_millis() as u64,
-                        status = failure.status,
-                        error = %failure.diagnostic,
-                        "Responses stream retry decision",
-                    );
-                }
-                if let Some((request_id, _)) = &direct_request {
-                    if decision.retry && state.has_provisional_state() {
-                        let body =
-                            attempt_discarded_body(&ctx.args, request_id, attempt, &failure, state);
-                        send_line(&ctx.out_tx, body).await?;
-                    }
-                    let body = retry_decision_body(
-                        &ctx.args, request_id, attempt, delay, &failure, decision, state,
-                    );
-                    send_line(&ctx.out_tx, body).await?;
-                }
-                if decision.retry {
-                    pre_output_stream_retries += 1;
-                    operation_usage = Some(OperationUsage::record_iteration(
-                        operation_usage,
-                        iter_usage,
-                    ));
-                    if direct_request.is_none() {
-                        let body = stream_retry_body(&ctx.args, chat_id, attempt, delay, &failure);
-                        send_line(&ctx.out_tx, body).await?;
-                    }
-                    continue;
-                }
-                iter_errored = Some(terminal_stream_failure_message(&failure, decision, attempt));
-            }
-
-            for formatted in reasoning_formatter.finish() {
-                if formatted.is_empty() {
-                    continue;
-                }
-                reasoning_text.push_str(&formatted);
-                let body = if let Some((request_id, _)) = &direct_request {
-                    completion_event_body(
-                        &ctx.args,
-                        request_id,
-                        "reasoning_delta",
-                        [("text", Value::String(formatted.clone()))],
-                    )
-                } else {
-                    stream_reasoning_delta_body(
-                        &ctx.args.event_prefix(),
-                        &turn_id,
-                        chat_id,
-                        &formatted,
-                    )
-                };
-                send_line(&ctx.out_tx, body).await?;
-            }
-
-            // Emit per-turn reasoning_end if we accumulated any.
-            if !reasoning_text.is_empty() {
-                final_reasoning.push_str(&reasoning_text);
-                let duration_ms = reasoning_started_at
-                    .map(|s| s.elapsed().as_millis() as u64)
-                    .unwrap_or(0);
-                let body = if let Some((request_id, _)) = &direct_request {
-                    completion_event_body(
-                        &ctx.args,
-                        request_id,
-                        "reasoning_end",
-                        [
-                            ("text", Value::String(reasoning_text.clone())),
-                            ("duration_ms", Value::Number(duration_ms.into())),
-                        ],
-                    )
-                } else {
-                    stream_reasoning_end_body(
-                        &ctx.args.event_prefix(),
-                        &turn_id,
-                        chat_id,
-                        &reasoning_text,
-                        duration_ms,
-                    )
-                };
-                send_line(&ctx.out_tx, body).await?;
-            }
-
-            operation_usage = Some(OperationUsage::record_iteration(
-                operation_usage,
-                iter_usage,
-            ));
-
-            if let Some(err_msg) = iter_errored {
-                send_line(
-                    &ctx.out_tx,
-                    turn_error_body(&ctx.args, Some(chat_id), &err_msg),
-                )
-                .await?;
+    loop {
+        let snapshot = match ctx.chats.snapshot(chat_id).await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(chat_id = %chat_id, error = %e, "chat vanished mid-turn");
                 errored = true;
                 final_finish_reason = Some("error".into());
-                final_error = Some(err_msg);
-                break;
-            }
-            if let Err(error) = provider_tool_names.map_output_to_internal(&mut iter_native_output) {
-                let message = error.to_string();
+                final_error = Some(e.to_string());
                 send_line(
                     &ctx.out_tx,
-                    turn_error_body(&ctx.args, Some(chat_id), &message),
+                    chat_error_body(&ctx.args, chat_id, e.to_string()),
                 )
                 .await?;
-                errored = true;
-                final_finish_reason = Some("error".into());
-                final_error = Some(message);
                 break;
             }
-            if iter_interrupted {
-                if !output_text.is_empty() {
-                    let _ = ctx
-                        .chats
-                        .push_assistant(chat_id, output_text.clone())
-                        .await;
-                }
-                final_text = output_text;
-                final_finish_reason = Some("interrupted".into());
-                interrupted = true;
-                break;
-            }
+        };
+        active_model = snapshot.model.clone();
 
-            let tool_calls = match tool_buf.into_tool_calls(&provider_tool_names) {
-                Ok(calls) => calls,
+        // Build tools list — per-chat overrides win; otherwise the
+        // catalog, optionally filtered by allowlist.
+        let tools_specs = match snapshot.tool_overrides.clone() {
+            Some(t) => t,
+            None => ctx.catalog.all().await,
+        };
+        let filtered_specs: Vec<_> = match &snapshot.tool_allowlist {
+            Some(allowed) => tools_specs
+                .into_iter()
+                .filter(|t| allowed.iter().any(|a| a == &t.name))
+                .collect(),
+            None => tools_specs,
+        };
+        let (provider_tool_names, tools_json) =
+            match translator::tools_to_responses_format(&filtered_specs, &ctx.args.provider_name) {
+                Ok(mapped) => mapped,
                 Err(error) => {
                     errored = true;
                     final_finish_reason = Some("error".into());
                     final_error = Some(error.to_string());
                     send_line(
                         &ctx.out_tx,
-                        turn_error_body(
-                            &ctx.args,
-                            Some(chat_id),
-                            &error.to_string(),
-                        ),
+                        turn_error_body(&ctx.args, Some(chat_id), &error.to_string()),
                     )
                     .await?;
                     break;
                 }
             };
-            if !tool_calls.is_empty() {
-                if iter_native_output.is_empty() {
-                    let _ = ctx
-                        .chats
-                        .push_assistant_tool_calls(chat_id, output_text.clone(), tool_calls.clone())
-                        .await;
-                } else {
-                    let _ = ctx
-                        .chats
-                        .append_native_history(chat_id, iter_native_output.clone())
-                        .await;
-                }
+        tracing::info!(
+            count = filtered_specs.len(),
+            names = ?filtered_specs.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            allowlist = ?snapshot.tool_allowlist,
+            "sending tools to Responses API"
+        );
 
-                final_text = output_text;
-                final_finish_reason = iter_finish_reason.or(Some("tool_calls".into()));
-                final_tool_calls = tool_calls;
-                final_native_output = iter_native_output;
-                break;
-            }
+        let mut translated =
+            translator::history_to_input(&snapshot.history, snapshot.system.as_deref());
+        if let Err(error) = provider_tool_names.map_input_to_provider(&mut translated.input) {
+            errored = true;
+            final_finish_reason = Some("error".into());
+            final_error = Some(error.to_string());
+            send_line(
+                &ctx.out_tx,
+                turn_error_body(&ctx.args, Some(chat_id), &error.to_string()),
+            )
+            .await?;
+            break;
+        }
+        tracing::info!(
+            instructions_len = translated.instructions.len(),
+            input_items = translated.input.len(),
+            model = %snapshot.model,
+            "Responses request — final payload summary"
+        );
 
-            // No tool calls → terminal turn.
-            if !iter_native_output.is_empty() {
-                let _ = ctx
-                    .chats
-                    .append_native_history(chat_id, iter_native_output.clone())
-                    .await;
-            } else if !output_text.is_empty() {
-                let _ = ctx
-                    .chats
-                    .push_assistant(chat_id, output_text.clone())
-                    .await;
-            }
-            final_text = output_text;
-            final_finish_reason = iter_finish_reason.or(Some("stop".into()));
-            final_native_output = iter_native_output;
+        // Reasoning capability resolution, in order of authority:
+        // 1. Runtime no-reasoning override (set on a 400 below)
+        //    always wins — the live endpoint disagreed with us once.
+        // 2. /models capability cache — backend tells us directly
+        //    whether `reasoning.summary` is accepted for this slug.
+        // 3. Static heuristic by slug prefix (gpt-5* / o-series) —
+        //    only used when /models hasn't been fetched yet for
+        //    this model. The /models fetch fires on startup +
+        //    auth.set, so this fallback is rare in practice.
+        let supports_reasoning = if ctx.chats.model_reasoning_unsupported(&snapshot.model).await {
+            false
+        } else if let Some(api) = ctx.chats.model_capability_reasoning(&snapshot.model).await {
+            api
+        } else {
+            translator::model_supports_reasoning(&snapshot.model)
+        };
+        let include = if supports_reasoning {
+            vec!["reasoning.encrypted_content".to_string()]
+        } else {
+            Vec::new()
+        };
+        let reasoning = supports_reasoning.then_some(Reasoning {
+            effort: snapshot.reasoning_effort,
+            summary: Some(ReasoningSummary::Concise),
+        });
+        let supports_parallel_tool_calls = ctx
+            .chats
+            .model_capability_parallel_tool_calls(&snapshot.model)
+            .await
+            .unwrap_or(true);
+
+        let text = structured_text_controls(output_schema.as_ref());
+        let req = ResponsesApiRequest {
+            model: snapshot.model.clone(),
+            instructions: translated.instructions,
+            input: translated.input,
+            tools: tools_json,
+            tool_choice: "auto".into(),
+            parallel_tool_calls: supports_parallel_tool_calls,
+            reasoning,
+            store: false,
+            stream: true,
+            include,
+            service_tier: snapshot
+                .service_tier
+                .map(|tier| tier.as_wire_value().to_owned()),
+            prompt_cache_key: Some(cache_key.clone()),
+            text,
+        };
+
+        // Request-size estimates remain diagnostic only; completed response
+        // occupancy is emitted separately and never derived from this estimate.
+        let estimate = crate::request_usage::estimate_serialized_tokens(&req);
+        let body = completion_event_body(
+            &ctx.args,
+            request_id,
+            "usage",
+            [
+                ("context_input_tokens", Value::Number(estimate.into())),
+                ("context_input_accuracy", Value::String("estimated".into())),
+            ],
+        );
+        send_line(&ctx.out_tx, body).await?;
+
+        // Snapshot auth before sending so we can fail fast on
+        // LoginRequired/Error without burning an HTTP round trip.
+        let auth_snap = ctx.auth.snapshot().await;
+        if !matches!(auth_snap.state, AuthState::Connected) {
+            send_line(&ctx.out_tx, auth_status_body(&ctx.args, &auth_snap)).await?;
+            send_line(
+                &ctx.out_tx,
+                turn_error_body(
+                    &ctx.args,
+                    Some(chat_id),
+                    "auth not connected; cannot complete turn",
+                ),
+            )
+            .await?;
+            errored = true;
+            final_finish_reason = Some("error".into());
+            final_error = Some("auth not connected; cannot complete turn".into());
             break;
         }
 
-        // Suppressed hard-cancel: release the slot and return without
-        // emitting stream.end / session.stats / turn.error /
-        // chat.complete.result. No result is delivered for a cancelled
-        // request — that is the honor side of graph.cancel. Any partial
-        // stream.delta already put on the bus before the abort is
-        // unavoidable (it was emitted live), but no terminal completion
-        // lands.
-        if cancel.is_suppressed() {
-            return Ok::<(), TransportError>(());
-        }
-
-        if let Some((request_id, owner)) = direct_request {
-            if !ctx
-                .direct_completions
-                .is_current(request_id, owner.owner)
-                .await
+        // Refresh token if needed before building headers. The
+        // current_access_token call refreshes under the hood; we
+        // grab a fresh snapshot afterwards because the cached
+        // tokens may have rotated.
+        if let Err(e) = ctx.auth.current_access_token().await {
+            final_error = Some(format!("token refresh failed: {e}"));
+            if let Err(ChatgptError::Transport(error)) =
+                handle_refresh_error(ctx, Some(chat_id), e).await
             {
-                return Ok::<(), TransportError>(());
+                return Err(error);
             }
-            let elapsed_ms = started.elapsed().as_millis() as u64;
-
-            if let Some(usage) = operation_usage {
-                let body = completion_event_body(
-                    &ctx.args,
-                    request_id,
-                    "usage",
-                    usage.completion_fields(&ctx.args.provider_name, &active_model, elapsed_ms),
-                );
-                send_line(&ctx.out_tx, body).await?;
-            }
-            for call in &final_tool_calls {
-                let arguments = serde_json::from_str(&call.function.arguments)
-                    .unwrap_or_else(|_| Value::String(call.function.arguments.clone()));
-                let body = completion_event_body(
-                    &ctx.args,
-                    request_id,
-                    "tool_call",
-                    [
-                        ("id", Value::String(call.id.clone())),
-                        ("name", Value::String(call.function.name.clone())),
-                        ("arguments", arguments),
-                    ],
-                );
-                send_line(&ctx.out_tx, body).await?;
-            }
-            let mut body = if errored {
-                completion_event_body(
-                    &ctx.args,
-                    request_id,
-                    "error",
-                    [
-                        (
-                            "message",
-                            Value::String(final_error.unwrap_or_else(|| "completion failed".into())),
-                        ),
-                        ("model", Value::String(active_model.clone())),
-                        ("duration_ms", Value::Number(elapsed_ms.into())),
-                        (
-                            "stream_attempts",
-                            Value::Number(final_stream_attempts.into()),
-                        ),
-                        (
-                            "terminal_event_seen",
-                            Value::Bool(final_terminal_event_seen),
-                        ),
-                    ],
-                )
-            } else {
-                completion_event_body(
-                    &ctx.args,
-                    request_id,
-                    "completed",
-                    [
-                        ("text", Value::String(final_text)),
-                        ("reasoning", Value::String(final_reasoning)),
-                        (
-                            "finish_reason",
-                            final_finish_reason
-                                .map(Value::String)
-                                .unwrap_or(Value::Null),
-                        ),
-                        ("model", Value::String(active_model.clone())),
-                        ("duration_ms", Value::Number(elapsed_ms.into())),
-                        (
-                            "stream_attempts",
-                            Value::Number(final_stream_attempts.into()),
-                        ),
-                        (
-                            "terminal_event_seen",
-                            Value::Bool(final_terminal_event_seen),
-                        ),
-                    ],
-                )
-            };
-            if let Some(measurement) = latest_response_usage {
-                body.insert("latest_response_usage".into(), measurement);
-            }
-            if !errored && !interrupted && !final_native_output.is_empty() {
-                body.insert(
-                    "provider_context".into(),
-                    response_output_context(
-                        &ctx.args.provider_name,
-                        &active_model,
-                        &final_native_output,
-                    ),
-                );
-            }
-            send_line(&ctx.out_tx, body).await?;
-            return Ok::<(), TransportError>(());
+            errored = true;
+            final_finish_reason = Some("error".into());
+            break;
         }
+        let auth_snap = ctx.auth.snapshot().await;
 
-        let elapsed_ms = started.elapsed().as_millis() as u64;
-        let _ = ctx
-            .chats
-            .record_turn(
-                chat_id,
-                Some(&active_model),
-                usage_to_record(
-                    interrupted,
-                    operation_usage.as_ref().and_then(OperationUsage::totals),
-                ),
-                elapsed_ms,
-            )
-            .await;
-
-        let visible_final_text = if output_schema.is_some() {
-            ""
+        // Production recovery has no elapsed deadline. Tests and explicit
+        // embeddings may install one; it begins at the first transient
+        // failure rather than charging healthy request time to recovery.
+        let attempt_deadline = if pre_output_stream_retries > 0 {
+            ctx.stream_retry_policy
+                .budget
+                .and_then(|budget| stream_recovery_started_at.map(|started| started + budget))
         } else {
-            &final_text
+            None
         };
-        let mut body = stream_end_body(
-            &ctx.args,
-            &turn_id,
-            chat_id,
-            visible_final_text,
-            &active_model,
-            elapsed_ms,
-            final_finish_reason.as_deref(),
-        );
-        if let Some(measurement) = &latest_response_usage {
-            body.insert("latest_response_usage".into(), measurement.clone());
+        if !ctx.recovery_gate.admit(cancel).await {
+            break;
         }
-        send_line(&ctx.out_tx, body).await?;
-        if let Ok(stats) = ctx.chats.stats_snapshot(chat_id).await {
-            send_line(
-                &ctx.out_tx,
-                session_stats_body(&ctx.args, chat_id, &stats),
-            )
-            .await?;
-        }
-        if interrupted && !errored {
-            send_line(
-                &ctx.out_tx,
-                turn_error_body(&ctx.args, Some(chat_id), "interrupted"),
-            )
-            .await?;
+        let mut stream = match open_response_stream(
+            &ctx.responses_client,
+            &req,
+            &auth_snap,
+            &mut response_turn,
+            attempt_deadline,
+            ctx.stream_retry_policy.budget.unwrap_or_default(),
+        )
+        .await
+        {
+            Ok(s) => {
+                auth_401_recovery_stage = 0;
+                ctx.recovery_gate.record_success().await;
+                s
+            }
+            Err(error @ ChatgptError::ResponsesStreamRecoveryTimeout { .. }) => {
+                ResponseStream::new(
+                    Box::pin(futures::stream::once(async move { Err(error) })),
+                    None,
+                )
+            }
+            Err(ChatgptError::ResponsesEndpoint { status, body }) => {
+                if is_transient_status(status)
+                    && !response_signals_terminal_quota_denial(status, &body)
+                {
+                    let error = ChatgptError::ResponsesEndpoint { status, body };
+                    ResponseStream::new(
+                        Box::pin(futures::stream::once(async move { Err(error) })),
+                        None,
+                    )
+                } else {
+                    if status == 401 {
+                        let failed_token = auth_snap
+                            .tokens
+                            .as_ref()
+                            .map(|tokens| tokens.access_token.clone());
+                        let disk_credentials_adopted = if auth_401_recovery_stage == 0 {
+                            match ctx.auth.adopt_disk_credentials().await {
+                                Ok(adopted) => adopted,
+                                Err(error) => {
+                                    tracing::warn!(%error, "could not reload auth file after 401");
+                                    false
+                                }
+                            }
+                        } else {
+                            false
+                        };
+                        let recovery_action =
+                            auth_401_action(auth_401_recovery_stage, disk_credentials_adopted);
+                        match recovery_action {
+                            Auth401Action::RetryReloaded => {
+                                auth_401_recovery_stage = 1;
+                                operation_usage =
+                                    Some(OperationUsage::record_iteration(operation_usage, None));
+                                continue;
+                            }
+                            Auth401Action::ForceRefresh => {}
+                            Auth401Action::Fail => {
+                                let snap = ctx.auth.apply_error(HTTP_401_MESSAGE.to_owned()).await;
+                                send_line(&ctx.out_tx, auth_status_body(&ctx.args, &snap)).await?;
+                            }
+                        }
+                        if recovery_action == Auth401Action::ForceRefresh {
+                            if let Some(failed_token) = failed_token {
+                                match ctx.auth.force_refresh_after(&failed_token).await {
+                                    Ok(_) => {
+                                        auth_401_recovery_stage = 2;
+                                        operation_usage = Some(OperationUsage::record_iteration(
+                                            operation_usage,
+                                            None,
+                                        ));
+                                        continue;
+                                    }
+                                    Err(error) => {
+                                        final_error =
+                                            Some(format!("token refresh failed: {error}"));
+                                        if let Err(ChatgptError::Transport(error)) =
+                                            handle_refresh_error(ctx, Some(chat_id), error).await
+                                        {
+                                            return Err(error);
+                                        }
+                                        errored = true;
+                                        final_finish_reason = Some("error".into());
+                                        break;
+                                    }
+                                }
+                            } else {
+                                let snap = ctx.auth.apply_error(HTTP_401_MESSAGE.to_owned()).await;
+                                send_line(&ctx.out_tx, auth_status_body(&ctx.args, &snap)).await?;
+                            }
+                        }
+                    }
+                    // Reactive fallback: some gpt-5-family slugs
+                    // (`gpt-5.3-codex-spark`, etc.) match
+                    // `model_supports_reasoning`'s `gpt-5` prefix but
+                    // reject the `reasoning.summary` parameter the
+                    // request carries. Mark the model and retry the
+                    // same iteration with reasoning disabled; the
+                    // next pass builds the request without it because
+                    // `chats.model_reasoning_unsupported` is now true.
+                    if status == 400
+                        && supports_reasoning
+                        && body_signals_reasoning_unsupported(&body)
+                    {
+                        tracing::info!(
+                            model = %snapshot.model,
+                            body = %snippet(&body),
+                            "model rejected reasoning — falling back to no-reasoning mode for this model",
+                        );
+                        ctx.chats
+                            .mark_model_reasoning_unsupported(&snapshot.model)
+                            .await;
+                        operation_usage =
+                            Some(OperationUsage::record_iteration(operation_usage, None));
+                        continue;
+                    }
+                    let msg = format!("HTTP {status}: {}", snippet(&body));
+                    final_error = Some(msg.clone());
+                    send_line(&ctx.out_tx, turn_error_body(&ctx.args, Some(chat_id), &msg)).await?;
+                    errored = true;
+                    final_finish_reason = Some("error".into());
+                    break;
+                }
+            }
+            Err(error @ ChatgptError::Http(_)) => ResponseStream::new(
+                Box::pin(futures::stream::once(async move { Err(error) })),
+                None,
+            ),
+            Err(e) => {
+                let msg = format!("request failed: {e}");
+                final_error = Some(msg.clone());
+                send_line(&ctx.out_tx, turn_error_body(&ctx.args, Some(chat_id), &msg)).await?;
+                errored = true;
+                final_finish_reason = Some("error".into());
+                break;
+            }
+        };
+
+        if let Some(usage) = stream.usage() {
+            if let Ok(body) = usage_updated_body(&ctx.args, usage) {
+                send_line(&ctx.out_tx, body).await?;
+            }
         }
 
-        let mut body = chat_complete_result_body(
-            &ctx.args,
-            chat_id,
-            &final_text,
-            &final_tool_calls,
-            final_finish_reason.as_deref(),
-            final_error.as_deref(),
-        );
-        if let Some(measurement) = latest_response_usage {
-            body.insert("latest_response_usage".into(), measurement);
+        let mut output_text = String::new();
+        let mut reasoning_text = String::new();
+        let mut reasoning_formatter = ReasoningSummaryFormatter::default();
+        let mut reasoning_started_at: Option<std::time::Instant> = None;
+        let mut tool_buf = ToolCallBuffer::default();
+        let mut iter_native_output = NativeOutputBuffer::default();
+        let mut iter_finish_reason: Option<String> = None;
+        let mut iter_usage: Option<ParsedTokenUsage> = None;
+        let mut iter_failure: Option<StreamFailure> = None;
+        let mut iter_errored: Option<String> = None;
+        let mut terminal_event_seen = false;
+        let mut visible_state_observed = false;
+        let mut native_output_state_observed = false;
+        let mut tool_state_observed = false;
+
+        loop {
+            tokio::select! {
+                biased;
+            _ = cancel.cancelled() => return Ok(()),
+                next = next_response_event(
+                    &mut stream,
+                    attempt_deadline,
+                    ctx.stream_retry_policy.budget.unwrap_or_default(),
+                ) => {
+                    match next {
+                        Some(Ok(event)) => {
+                            if let Some(measurement) = response_event_usage(&event) {
+                                let fields = [
+                                    ("provider", Value::String(ctx.args.provider_name.clone())),
+                                    ("model", Value::String(active_model.clone())),
+                                    ("latest_response_usage", measurement.clone()),
+                                ];
+                                let mut body = completion_event_body(
+                                    &ctx.args,
+                                    request_id,
+                                    "usage",
+                                    fields,
+                                );
+                                body.insert("chat_id".into(), Value::String(chat_id.to_string()));
+                                send_line(&ctx.out_tx, body).await?;
+                                latest_response_usage = Some(measurement);
+                            }
+                            if let Some(fields) = response_completed_fields(&event, &ctx.args.provider_name, &active_model) {
+                                // Native round success is independent of usage parsing and
+                                // of a later round's failure in the same request.
+                                let mut body = completion_event_body(
+                                    &ctx.args,
+                                    request_id,
+                                    "response_completed",
+                                    fields,
+                                );
+                                body.insert("chat_id".into(), Value::String(chat_id.to_string()));
+                                send_line(&ctx.out_tx, body).await?;
+                            }
+                            match event {
+                            ResponseEvent::OutputTextDelta { delta, .. } => {
+                                visible_state_observed = true;
+                                output_text.push_str(&delta);
+                                if output_schema.is_none() {
+                                    let body = completion_event_body(
+                                        &ctx.args,
+                                        request_id,
+                                        "text_delta",
+                                        [("text", Value::String(delta.clone()))],
+                                    );
+                                    send_line(&ctx.out_tx, body).await?;
+                                }
+                            }
+                            ResponseEvent::ReasoningSummaryDelta { delta, .. } => {
+                                visible_state_observed = true;
+                                if reasoning_started_at.is_none() {
+                                    reasoning_started_at = Some(std::time::Instant::now());
+                                }
+                                for formatted in reasoning_formatter.push_delta(&delta) {
+                                    if formatted.is_empty() {
+                                        continue;
+                                    }
+                                    reasoning_text.push_str(&formatted);
+                                    let body = completion_event_body(
+                                        &ctx.args,
+                                        request_id,
+                                        "reasoning_delta",
+                                        [("text", Value::String(formatted.clone()))],
+                                    );
+                                    send_line(&ctx.out_tx, body).await?;
+                                }
+                            }
+                            ResponseEvent::ReasoningSummaryPartAdded { .. } => {
+                                visible_state_observed = true;
+                                if reasoning_started_at.is_none() {
+                                    reasoning_started_at = Some(std::time::Instant::now());
+                                }
+                            }
+                            ResponseEvent::ReasoningContentDelta { delta, .. } => {
+                                visible_state_observed = true;
+                                if reasoning_started_at.is_none() {
+                                    reasoning_started_at = Some(std::time::Instant::now());
+                                }
+                                for formatted in reasoning_formatter.finish() {
+                                    if formatted.is_empty() {
+                                        continue;
+                                    }
+                                    reasoning_text.push_str(&formatted);
+                                    let body = completion_event_body(
+                                        &ctx.args,
+                                        request_id,
+                                        "reasoning_delta",
+                                        [("text", Value::String(formatted.clone()))],
+                                    );
+                                    send_line(&ctx.out_tx, body).await?;
+                                }
+                                reasoning_text.push_str(&delta);
+                                let body = completion_event_body(
+                                    &ctx.args,
+                                    request_id,
+                                    "reasoning_delta",
+                                    [("text", Value::String(delta.clone()))],
+                                );
+                                send_line(&ctx.out_tx, body).await?;
+                            }
+                            ResponseEvent::FunctionCallArgumentsDelta { delta, item_id } => {
+                                tool_state_observed = true;
+                                tool_buf.on_args_delta(item_id.as_deref(), &delta);
+                                let body = stream_tool_call_delta_body(
+                                    &ctx.args.event_prefix(),
+                                    chat_id,
+                                    item_id.as_deref(),
+                                    &delta,
+                                );
+                                send_line(&ctx.out_tx, body).await?;
+                            }
+                            ResponseEvent::FunctionCallArgumentsDone {
+                                arguments,
+                                item_id,
+                            } => {
+                                tool_state_observed = true;
+                                // Terminal for the streamed args.
+                                // `output_item.done` follows shortly
+                                // after with the same payload; using
+                                // both is harmless because
+                                // `on_item_done` only overwrites
+                                // when the new value is longer.
+                                tool_buf.on_item_done(item_id.as_deref(), &arguments);
+                            }
+                            ResponseEvent::OutputItemAdded {
+                                item:
+                                    ResponseItem::FunctionCall {
+                                        id,
+                                        call_id,
+                                        name,
+                                        arguments,
+                                    },
+                                ..
+                            } => {
+                                native_output_state_observed = true;
+                                tool_state_observed = true;
+                                // Deltas arrive keyed by the item's
+                                // server-side `id` (`fc_…`), not by
+                                // `call_id` (`call_…`). Use the id
+                                // when present so streamed args land
+                                // in the right buffer.
+                                let item_id = id.unwrap_or_else(|| call_id.clone());
+                                tool_buf.on_item_added(item_id, call_id, name, arguments);
+                            }
+                            ResponseEvent::OutputItemAdded { .. } => {
+                                native_output_state_observed = true;
+                            }
+                            ResponseEvent::OutputItemDone {
+                                item,
+                                output_index,
+                            } => {
+                                native_output_state_observed = true;
+                                if let ResponseItem::FunctionCall {
+                                    id,
+                                    call_id,
+                                    name,
+                                    arguments,
+                                } = &item
+                                {
+                                    tool_state_observed = true;
+                                    let item_id =
+                                        id.clone().unwrap_or_else(|| call_id.clone());
+                                    if !tool_buf.by_item_id.contains_key(&item_id) {
+                                        // Single-shot: no Added + no
+                                        // deltas, only Done. Seed and
+                                        // finalize in one step.
+                                        tool_buf.on_item_added(
+                                            item_id,
+                                            call_id.clone(),
+                                            name.clone(),
+                                            arguments.clone(),
+                                        );
+                                    } else {
+                                        tool_buf.on_item_done(Some(&item_id), arguments);
+                                    }
+                                }
+                                if let Err(error) = iter_native_output.push(output_index, item) {
+                                    iter_errored = Some(error);
+                                    break;
+                                }
+                            }
+                            ResponseEvent::Completed { response } => {
+                                terminal_event_seen = true;
+                                iter_finish_reason =
+                                    response.get("finish_reason").and_then(|v| v.as_str()).map(str::to_owned);
+                                iter_usage = parsed_token_usage(&response);
+                                break;
+                            }
+                            ResponseEvent::Failed { response } => {
+                                terminal_event_seen = true;
+                                iter_usage = parsed_token_usage(&response);
+                                iter_failure = Some(StreamFailure::semantic(&response));
+                                break;
+                            }
+                            ResponseEvent::Incomplete { response } => {
+                                terminal_event_seen = true;
+                                iter_usage = parsed_token_usage(&response);
+                                iter_finish_reason = response
+                                    .get("incomplete_details")
+                                    .and_then(|d| d.get("reason"))
+                                    .and_then(|r| r.as_str())
+                                    .map(str::to_owned)
+                                    .or_else(|| Some("incomplete".into()));
+                                break;
+                            }
+                            _ => {}
+                            }
+                        },
+                        Some(Err(error)) => {
+                            iter_failure = Some(StreamFailure::from_error(error));
+                            break;
+                        }
+                        None => {
+                            iter_failure = Some(StreamFailure::from_error(
+                                ChatgptError::ResponsesStreamEnded,
+                            ));
+                            break;
+                        }
+                    }
+                }
+            }
         }
+
+        let mut iter_native_output = iter_native_output.into_items();
+
+        if cancel.is_cancelled() {
+            break;
+        }
+
+        final_stream_attempts = pre_output_stream_retries + 1;
+        final_terminal_event_seen = terminal_event_seen;
+
+        if let Some(mut failure) = iter_failure.take() {
+            failure.status = failure.status.or(stream.status());
+            let attempt = pre_output_stream_retries + 1;
+            let candidate_delay = pre_output_retry_delay(attempt);
+            let state = StreamAttemptState {
+                visible_state_observed,
+                native_output_state_observed,
+                tool_state_observed,
+                terminal_event_seen,
+            };
+            let recovery_started_at =
+                *stream_recovery_started_at.get_or_insert_with(tokio::time::Instant::now);
+            let retry_elapsed = recovery_started_at.elapsed();
+            let decision = decide_pre_output_retry(
+                &failure,
+                attempt,
+                retry_elapsed,
+                candidate_delay,
+                ctx.stream_retry_policy,
+            );
+            let delay = if decision.retry {
+                ctx.recovery_gate.record_failure(candidate_delay).await
+            } else {
+                Duration::ZERO
+            };
+            if decision.retry && state.has_provisional_state() {
+                let body = attempt_discarded_body(&ctx.args, request_id, attempt, &failure, state);
+                send_line(&ctx.out_tx, body).await?;
+            }
+            let body = retry_decision_body(
+                &ctx.args, request_id, attempt, delay, &failure, decision, state,
+            );
+            send_line(&ctx.out_tx, body).await?;
+            if decision.retry {
+                pre_output_stream_retries += 1;
+                operation_usage = Some(OperationUsage::record_iteration(
+                    operation_usage,
+                    iter_usage,
+                ));
+                continue;
+            }
+            iter_errored = Some(terminal_stream_failure_message(&failure, decision, attempt));
+        }
+
+        for formatted in reasoning_formatter.finish() {
+            if formatted.is_empty() {
+                continue;
+            }
+            reasoning_text.push_str(&formatted);
+            let body = completion_event_body(
+                &ctx.args,
+                request_id,
+                "reasoning_delta",
+                [("text", Value::String(formatted.clone()))],
+            );
+            send_line(&ctx.out_tx, body).await?;
+        }
+
+        // Emit per-turn reasoning_end if we accumulated any.
+        if !reasoning_text.is_empty() {
+            final_reasoning.push_str(&reasoning_text);
+            let duration_ms = reasoning_started_at
+                .map(|s| s.elapsed().as_millis() as u64)
+                .unwrap_or(0);
+            let body = completion_event_body(
+                &ctx.args,
+                request_id,
+                "reasoning_end",
+                [
+                    ("text", Value::String(reasoning_text.clone())),
+                    ("duration_ms", Value::Number(duration_ms.into())),
+                ],
+            );
+            send_line(&ctx.out_tx, body).await?;
+        }
+
+        operation_usage = Some(OperationUsage::record_iteration(
+            operation_usage,
+            iter_usage,
+        ));
+
+        if let Some(err_msg) = iter_errored {
+            send_line(
+                &ctx.out_tx,
+                turn_error_body(&ctx.args, Some(chat_id), &err_msg),
+            )
+            .await?;
+            errored = true;
+            final_finish_reason = Some("error".into());
+            final_error = Some(err_msg);
+            break;
+        }
+        if let Err(error) = provider_tool_names.map_output_to_internal(&mut iter_native_output) {
+            let message = error.to_string();
+            send_line(
+                &ctx.out_tx,
+                turn_error_body(&ctx.args, Some(chat_id), &message),
+            )
+            .await?;
+            errored = true;
+            final_finish_reason = Some("error".into());
+            final_error = Some(message);
+            break;
+        }
+        let tool_calls = match tool_buf.into_tool_calls(&provider_tool_names) {
+            Ok(calls) => calls,
+            Err(error) => {
+                errored = true;
+                final_finish_reason = Some("error".into());
+                final_error = Some(error.to_string());
+                send_line(
+                    &ctx.out_tx,
+                    turn_error_body(&ctx.args, Some(chat_id), &error.to_string()),
+                )
+                .await?;
+                break;
+            }
+        };
+        final_text = output_text;
+        final_finish_reason = iter_finish_reason.or_else(|| {
+            Some(
+                if tool_calls.is_empty() {
+                    "stop"
+                } else {
+                    "tool_calls"
+                }
+                .into(),
+            )
+        });
+        final_tool_calls = tool_calls;
+        final_native_output = iter_native_output;
+        break;
+    }
+
+    if cancel.is_cancelled() {
+        return Ok::<(), TransportError>(());
+    }
+
+    if !ctx
+        .direct_completions
+        .is_current(request_id, owner.owner)
+        .await
+    {
+        return Ok::<(), TransportError>(());
+    }
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+
+    if let Some(usage) = operation_usage {
+        let body = completion_event_body(
+            &ctx.args,
+            request_id,
+            "usage",
+            usage.completion_fields(&ctx.args.provider_name, &active_model, elapsed_ms),
+        );
         send_line(&ctx.out_tx, body).await?;
-        Ok::<(), TransportError>(())
-    }.await
+    }
+    for call in &final_tool_calls {
+        let arguments = serde_json::from_str(&call.function.arguments)
+            .unwrap_or_else(|_| Value::String(call.function.arguments.clone()));
+        let body = completion_event_body(
+            &ctx.args,
+            request_id,
+            "tool_call",
+            [
+                ("id", Value::String(call.id.clone())),
+                ("name", Value::String(call.function.name.clone())),
+                ("arguments", arguments),
+            ],
+        );
+        send_line(&ctx.out_tx, body).await?;
+    }
+    let mut body = if errored {
+        completion_event_body(
+            &ctx.args,
+            request_id,
+            "error",
+            [
+                (
+                    "message",
+                    Value::String(final_error.unwrap_or_else(|| "completion failed".into())),
+                ),
+                ("model", Value::String(active_model.clone())),
+                ("duration_ms", Value::Number(elapsed_ms.into())),
+                (
+                    "stream_attempts",
+                    Value::Number(final_stream_attempts.into()),
+                ),
+                (
+                    "terminal_event_seen",
+                    Value::Bool(final_terminal_event_seen),
+                ),
+            ],
+        )
+    } else {
+        completion_event_body(
+            &ctx.args,
+            request_id,
+            "completed",
+            [
+                ("text", Value::String(final_text)),
+                ("reasoning", Value::String(final_reasoning)),
+                (
+                    "finish_reason",
+                    final_finish_reason
+                        .map(Value::String)
+                        .unwrap_or(Value::Null),
+                ),
+                ("model", Value::String(active_model.clone())),
+                ("duration_ms", Value::Number(elapsed_ms.into())),
+                (
+                    "stream_attempts",
+                    Value::Number(final_stream_attempts.into()),
+                ),
+                (
+                    "terminal_event_seen",
+                    Value::Bool(final_terminal_event_seen),
+                ),
+            ],
+        )
+    };
+    if let Some(measurement) = latest_response_usage {
+        body.insert("latest_response_usage".into(), measurement);
+    }
+    if !errored && !final_native_output.is_empty() {
+        body.insert(
+            "provider_context".into(),
+            response_output_context(&ctx.args.provider_name, &active_model, &final_native_output),
+        );
+    }
+    send_line(&ctx.out_tx, body).await
 }
 
 fn structured_text_controls(output_schema: Option<&Value>) -> Option<TextControls> {
@@ -5319,50 +4739,6 @@ mod tests {
         assert_eq!(format["strict"], true);
         assert_eq!(format["schema"]["type"], "object");
         assert!(structured_text_controls(None).is_none());
-    }
-
-    #[test]
-    fn chat_complete_result_threads_the_turn_error_detail() {
-        let chat_id = ChatId::new("agent@r2");
-        let body = chat_complete_result_body(
-            &args(),
-            &chat_id,
-            "",
-            &[],
-            Some("error"),
-            Some("HTTP 400: tool message without preceding tool_calls"),
-        );
-        assert_eq!(
-            body.get("kind").and_then(Value::as_str),
-            Some("chatgpt.chat.complete.result")
-        );
-        assert_eq!(
-            body.get("finish_reason").and_then(Value::as_str),
-            Some("error")
-        );
-        // The detail rides in the output (what ProviderInput consumers read) and
-        // top-level, so the single terminal result explains WHY the round died.
-        let output = body
-            .get("output")
-            .and_then(Value::as_object)
-            .expect("output");
-        assert_eq!(
-            output.get("error").and_then(Value::as_str),
-            Some("HTTP 400: tool message without preceding tool_calls")
-        );
-        assert_eq!(
-            body.get("error").and_then(Value::as_str),
-            Some("HTTP 400: tool message without preceding tool_calls")
-        );
-
-        // A clean turn carries no error field at all.
-        let clean = chat_complete_result_body(&args(), &chat_id, "hi", &[], Some("stop"), None);
-        assert!(clean.get("error").is_none());
-        let clean_output = clean
-            .get("output")
-            .and_then(Value::as_object)
-            .expect("output");
-        assert!(clean_output.get("error").is_none());
     }
 
     #[test]
@@ -5882,46 +5258,6 @@ mod tests {
         assert_eq!(f.finish().concat(), "\n2. Partial\n");
     }
 
-    #[tokio::test]
-    async fn graceful_interrupt_with_unmeasured_usage_preserves_prior_token_stats() {
-        for response in [
-            serde_json::json!({"usage": null}),
-            serde_json::json!({"usage": {"input_tokens": "unknown", "output_tokens": []}}),
-        ] {
-            let chats = Chats::with_default_model(Some("fallback".into()));
-            let chat_id = ChatId::new("interrupted");
-            chats
-                .create(chat_id.clone(), None, None, None, None, None)
-                .await
-                .expect("create");
-            chats
-                .record_turn(&chat_id, Some("gpt-5"), Some((17, 9)), 123)
-                .await
-                .expect("seed stats");
-
-            let measured_usage = parsed_token_usage(&response)
-                .map(|usage| (usage.input_tokens, usage.output_tokens));
-            chats
-                .record_turn(
-                    &chat_id,
-                    Some("gpt-5"),
-                    usage_to_record(true, measured_usage),
-                    456,
-                )
-                .await
-                .expect("record interrupted turn");
-
-            let stats = chats.stats_snapshot(&chat_id).await.expect("stats");
-            assert_eq!(stats.turns_completed, 2);
-            assert_eq!(stats.cumulative_input_tokens, 17);
-            assert_eq!(stats.cumulative_output_tokens, 9);
-            assert_eq!(stats.last_turn_input_tokens, 17);
-            assert_eq!(stats.last_turn_output_tokens, 9);
-            assert_eq!(stats.last_turn_duration_ms, Some(456));
-            assert_eq!(stats.model.as_deref(), Some("gpt-5"));
-        }
-    }
-
     fn parsed_usage(
         input: u64,
         output: u64,
@@ -6210,10 +5546,7 @@ mod tests {
         assert_eq!(measured.cache_write_input_tokens, Some(0));
         assert_eq!(measured.reasoning_tokens, Some(0));
         assert_eq!(measured.service_tier.as_deref(), Some("priority"));
-        assert_eq!(
-            usage_to_record(true, Some((measured.input_tokens, measured.output_tokens))),
-            Some((0, 0))
-        );
+        assert_eq!((measured.input_tokens, measured.output_tokens), (0, 0));
     }
 
     #[test]

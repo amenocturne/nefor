@@ -128,7 +128,7 @@ async fn auth_store_apply_error_marks_error_state() {
 }
 
 #[tokio::test]
-async fn interrupt_only_cancels_named_chat() {
+async fn cancellation_only_affects_named_chat() {
     let chats = Arc::new(Chats::with_default_model(None));
     let a = ChatId::new("a");
     let b = ChatId::new("b");
@@ -142,7 +142,7 @@ async fn interrupt_only_cancels_named_chat() {
         .expect("b");
     let ta = chats.begin_turn(&a).await.expect("a");
     let tb = chats.begin_turn(&b).await.expect("b");
-    assert!(chats.interrupt(&a).await);
+    assert!(chats.cancel_turn(&a).await);
     assert!(ta.is_cancelled());
     assert!(!tb.is_cancelled());
 }

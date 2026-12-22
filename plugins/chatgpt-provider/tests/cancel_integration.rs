@@ -5,13 +5,8 @@
 //! openai-provider's `stream_integration.rs`, which speaks just enough
 //! HTTP/1.1 to satisfy reqwest's streaming reader.
 //!
-//! Contract under test (the honor side of `graph.cancel`):
-//!   1. Start a completion, cancel it → NO `chat.complete.result` is
-//!      delivered (the in-flight HTTP stream is aborted and the terminal
-//!      result suppressed).
-//!   2. The provider serves a subsequent completion normally.
-//!   3. Cancel for an unknown request id is a no-op (never errors, never
-//!      wedges the loop).
+//! Cancelling a direct request aborts its HTTP stream without a terminal
+//! event. Unknown cancellations leave subsequent requests unaffected.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -162,25 +157,12 @@ async fn read_request_json(stream: &mut tokio::net::TcpStream) -> Value {
     }
 }
 
-async fn spin_until(counter: &AtomicUsize, at_least: usize, dur: Duration) -> bool {
-    let deadline = tokio::time::Instant::now() + dur;
-    while counter.load(Ordering::SeqCst) < at_least {
-        if tokio::time::Instant::now() >= deadline {
-            return false;
-        }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    true
-}
-
 #[tokio::test]
 async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
     // --- local HTTP server: conn1 hangs open (cancel target), conn2
     //     streams a full completion. ---
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
-    let hits = Arc::new(AtomicUsize::new(0));
-    let hits_srv = hits.clone();
     let (request_tx, mut request_rx) = mpsc::channel::<String>(2);
 
     let server = tokio::spawn(async move {
@@ -188,25 +170,17 @@ async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
         // stream open until the client aborts the connection (cancel
         // drops the reqwest stream → EOF here).
         let (mut s1, _) = listener.accept().await.expect("accept 1");
-        let request = read_request(&mut s1).await;
-        let _ = request_tx.send(request).await;
-        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let request = read_request_json(&mut s1).await;
         let headers =
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
-        let _ = s1.write_all(headers.as_bytes()).await;
-        let _ = s1.flush().await;
-        let mut buf = [0u8; 256];
-        while let Ok(n) = s1.read(&mut buf).await {
-            if n == 0 {
-                break;
-            }
-        }
+        s1.write_all(headers.as_bytes()).await.expect("headers");
+        request_tx.send(request.to_string()).await.unwrap();
+        assert_eq!(s1.read(&mut [0]).await.expect("read c1"), 0, "expected EOF");
 
         // conn2: full streaming response with a delta + completion.
         let (mut s2, _) = listener.accept().await.expect("accept 2");
-        let request = read_request(&mut s2).await;
-        let _ = request_tx.send(request).await;
-        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let request = read_request_json(&mut s2).await;
+        request_tx.send(request.to_string()).await.unwrap();
         let body = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n\
                     data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n\
                     data: [DONE]\n\n";
@@ -261,12 +235,10 @@ async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
         .await
         .expect("send completion c1");
 
-    // The turn must genuinely reach the server before we cancel.
-    assert!(
-        spin_until(&hits, 1, Duration::from_secs(5)).await,
-        "c1 completion should POST to the backend",
-    );
-    let request = request_rx.recv().await.expect("captured request");
+    let request = tokio::time::timeout(Duration::from_secs(5), request_rx.recv())
+        .await
+        .expect("c1 completion should POST to the backend")
+        .expect("captured request");
     assert_eq!(
         request.matches("top-level system").count(),
         1,
@@ -292,10 +264,26 @@ async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
         )))
         .await
         .expect("create colliding persistent chat");
-    let created = wait_for_kind(&mut out_rx, &kind("chat.created"), Duration::from_secs(1))
-        .await
-        .expect("colliding chat id remains available");
-    assert_eq!(created["chat_id"], "shared-id");
+    let assert_not_cancelled_terminal = |msg: &Line| {
+        if msg["kind"] == kind("completion.event") && msg["request_id"] == "shared-id" {
+            assert!(
+                !matches!(msg["event"].as_str(), Some("completed" | "error")),
+                "unexpected terminal for shared-id: {msg:?}"
+            );
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            let msg = out_rx.recv().await.expect("dispatch output");
+            assert_not_cancelled_terminal(&msg);
+            if msg["kind"] == kind("chat.created") {
+                assert_eq!(msg["chat_id"], "shared-id");
+                break;
+            }
+        }
+    })
+    .await
+    .expect("colliding chat id remains available");
 
     // --- 2. cancel c1, plus an unknown-id cancel (must be a no-op) ---
     in_tx
@@ -313,83 +301,47 @@ async fn cancel_aborts_inflight_completion_and_provider_serves_next() {
         .await
         .expect("send cancel ghost");
 
-    let drained = drain_for(&mut out_rx, Duration::from_millis(600)).await;
-    let leaked_terminal = drained.iter().any(|m| {
-        m.get("kind").and_then(Value::as_str) == Some(&kind("completion.event"))
-            && m.get("request_id").and_then(Value::as_str) == Some("shared-id")
-            && matches!(
-                m.get("event").and_then(Value::as_str),
-                Some("completed" | "error")
-            )
-    });
-    assert!(
-        !leaked_terminal,
-        "cancelled completion must not deliver a terminal completion.event: {drained:?}"
-    );
-    assert!(
-        drained.iter().all(|m| {
-            m.get("kind").and_then(Value::as_str) != Some(&kind("chat.complete.result"))
-                || m.get("chat_id").and_then(Value::as_str) != Some("shared-id")
-        }),
-        "direct completion must never use the persistent chat result API: {drained:?}"
-    );
-
     in_tx
         .send(Ok(event_env(
-            &kind("chat.create"),
+            &kind("completion.request"),
             &[
-                ("chat_id", Value::String("c2".into())),
+                ("request_id", Value::String("c2".into())),
                 ("model", Value::String("test-model".into())),
-            ],
-        )))
-        .await
-        .expect("send create c2");
-    in_tx
-        .send(Ok(event_env(
-            &kind("chat.append"),
-            &[
-                ("chat_id", Value::String("c2".into())),
                 (
-                    "message",
-                    serde_json::json!({"role": "user", "content": "again"}),
+                    "messages",
+                    serde_json::json!([{"role":"user","content":"again"}]),
                 ),
             ],
         )))
         .await
-        .expect("send append c2");
-    in_tx
-        .send(Ok(event_env(
-            &kind("chat.complete"),
-            &[("chat_id", Value::String("c2".into()))],
-        )))
-        .await
-        .expect("send complete c2");
+        .expect("send completion c2");
 
-    let result = wait_for_kind(
-        &mut out_rx,
-        &kind("chat.complete.result"),
-        Duration::from_secs(5),
-    )
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for expected in ["text_delta", "completed"] {
+            loop {
+                let msg = out_rx.recv().await.expect("dispatch output");
+                assert_not_cancelled_terminal(&msg);
+                if msg["kind"] == kind("completion.event")
+                    && msg["request_id"] == "c2"
+                    && matches!(
+                        msg["event"].as_str(),
+                        Some("text_delta" | "completed" | "error")
+                    )
+                {
+                    assert_eq!(msg["event"], expected, "{msg:?}");
+                    assert_eq!(msg["text"], "hello");
+                    break;
+                }
+            }
+        }
+    })
     .await
-    .expect("c2 must deliver a chat.complete.result");
-
-    assert_eq!(
-        result.get("chat_id").and_then(Value::as_str),
-        Some("c2"),
-        "result is for the second request",
-    );
-    let text = result
-        .get("output")
-        .and_then(|o| o.get("text"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    assert_eq!(text, "hello", "second completion streamed its output");
-    let chat_request = request_rx.recv().await.expect("captured chat request");
-    assert_eq!(
-        chat_request.matches(r#""type":"web_search""#).count(),
-        0,
-        "persistent chat requests must not receive hosted web search: {chat_request}"
-    );
+    .expect("c2 must stream and complete");
+    let request = request_rx.recv().await.expect("captured c2 request");
+    assert_eq!(request.matches(r#""type":"web_search""#).count(), 0);
+    for msg in drain_for(&mut out_rx, Duration::from_millis(600)).await {
+        assert_not_cancelled_terminal(&msg);
+    }
 
     // Clean shutdown: drop the sender so the loop returns.
     drop(in_tx);

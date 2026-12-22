@@ -71,69 +71,56 @@ fn example_chatgpt_command_has_no_web_search_bypass_and_compositor_advertises_ro
 }
 
 #[test]
-fn chatgpt_direct_terminals_keep_provider_output_on_canonical_completion_events() {
+fn chatgpt_direct_events_preserve_request_ids_and_flat_provider_fields() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
-    let root = repo_root();
-    let shared_lua = root.join("lua");
-    let openai_lua = root.join("plugins/openai-provider/lua");
-    let chatgpt_lua = root.join("plugins/chatgpt-provider/lua");
-    lua.load(format!(
+    set_package_path(&lua).expect("set package.path");
+    lua.load(
         r#"
-        package.path = table.concat({{
-          "{chatgpt}/?.lua", "{chatgpt}/?/init.lua",
-          "{openai}/?.lua", "{openai}/?/init.lua",
-          "{shared}/?.lua", "{shared}/?/init.lua",
-          package.path,
-        }}, ";")
         local t = require("chatgpt-provider").translator("chatgpt-provider")
-        local function translate(output)
-          return t.outbound({{
-            type = "event", from = "chatgpt-provider",
-            body = {{
-              kind = "chatgpt-provider.chat.complete.result",
-              chat_id = "request-1", finish_reason = output.finish_reason,
-              output = output,
-            }},
-          }})
+        local function translate(request_id, body)
+          body.kind = "chatgpt-provider.completion.event"
+          body.request_id = request_id
+          local event = t.outbound({ type = "event", from = "chatgpt-provider", body = body })
+          assert(event.kind == "chatgpt-provider.completion.event")
+          assert(event.request_id == request_id and event.chat_id == nil)
+          assert(event.output == nil and event.result == nil)
+          return event
         end
-        local text = translate({{ text = "canonical answer", finish_reason = "stop" }})
-        assert(text.kind == "chatgpt-provider.completion.event")
-        assert(text.request_id == "request-1" and text.chat_id == nil)
-        assert(text.event == "completed" and text.output == nil)
-        assert(text.result.text == "canonical answer")
-        assert(text.result.finish_reason == "stop")
+        local text = translate("request-1", {
+          event = "completed", text = "canonical answer", reasoning = "done", finish_reason = "stop",
+        })
+        assert(text.event == "completed" and text.finish_reason == "stop")
+        assert(text.text == "canonical answer" and text.reasoning == "done")
 
-        local tools = translate({{
-          text = "", finish_reason = "tool_calls",
-          tool_calls = {{{{ id = "call-1", name = "read_file", arguments = {{ path = "x" }} }}}},
-        }})
-        assert(tools.event == "completed")
-        assert(#tools.result.tool_calls == 1)
-        assert(tools.result.tool_calls[1].name == "read_file")
-        assert(tools.result.tool_calls[1].arguments.path == "x")
-        local early_error = t.outbound({{
-          type = "event", from = "chatgpt-provider",
-          body = {{
-            kind = "chatgpt-provider.turn.error", chat_id = "request-1",
-            message = "stream failed",
-          }},
-        }})
-        assert(early_error == nil)
+        local args = t.outbound({ type = "event", from = "chatgpt-provider", body = {
+          kind = "chatgpt-provider.stream.tool_call_delta", chat_id = "request-2",
+          tool_call_id = "item-1", fragment = "{",
+        } })
+        assert(args.kind == "chatgpt-provider.completion.event" and args.event == "tool_call_delta")
+        assert(args.request_id == "request-2" and args.chat_id == nil)
+        assert(args.tool_call_id == "item-1" and args.fragment == "{")
+        local call = translate("request-2", {
+          event = "tool_call", id = "call-1", name = "read_file", arguments = { path = "x" },
+        })
+        assert(call.event == "tool_call" and call.id == "call-1")
+        assert(call.name == "read_file" and call.arguments.path == "x")
+        local tools = translate("request-2", {
+          event = "completed", text = "", finish_reason = "tool_calls",
+        })
+        assert(tools.event == "completed" and tools.finish_reason == "tool_calls")
 
-        local failed = translate({{
-          text = "partial", finish_reason = "error", error = "stream failed",
-        }})
-        assert(failed.event == "failed")
-        assert(failed.error == "stream failed")
-        assert(failed.result.text == "partial")
+        local delta = translate("request-3", { event = "text_delta", text = "partial" })
+        assert(delta.event == "text_delta" and delta.text == "partial")
+        local failed = translate("request-3", { event = "error", message = "stream failed" })
+        assert(failed.event == "error" and failed.message == "stream failed")
+        assert(t.outbound({ type = "event", from = "chatgpt-provider", body = {
+          kind = "chatgpt-provider.completion.event", event = "completed", text = "unmatched",
+        } }) == nil)
         "#,
-        chatgpt = chatgpt_lua.display(),
-        openai = openai_lua.display(),
-        shared = shared_lua.display(),
-    ))
+    )
     .exec()
-    .expect("translate ChatGPT terminals");
+    .expect("translate ChatGPT completion events");
 }
 
 #[test]
@@ -1258,7 +1245,7 @@ fn canonical_retry_reports_only_pending_current_requests() {
         _test.delivered()
       end
       local function progress(id, phase)
-        spec.from_plugin({{type="event",from="native",body={kind="completion.event",
+        spec.from_plugin({{type="event",from="native",body={kind="native.completion.event",
           request_id=id,event="retry",phase=phase,round=1,max_rounds=6,
           attempt=phase == "round" and 8 or 7,max_attempts=8,
           next_round=phase == "round" and 2 or 1,next_attempt=phase == "round" and 1 or 8,
@@ -1285,7 +1272,7 @@ fn canonical_retry_reports_only_pending_current_requests() {
       end
       -- ChatGPT's separate retry vocabulary has no transport-round phase;
       -- preserve its canonical reporting without inventing a native safe toast.
-      spec.from_plugin({{type="event",from="native",body={kind="completion.event",
+      spec.from_plugin({{type="event",from="native",body={kind="native.completion.event",
         request_id="live",event="retry",attempt=1,delay_ms=100,message="provider-specific"}}})
       local other_retry = _test.sent()
       assert(#other_retry == 1 and other_retry[1].body.kind == "conversation.provider.event.reported")
@@ -1300,7 +1287,7 @@ fn canonical_retry_reports_only_pending_current_requests() {
       progress("old-session", "round")
       assert(#_test.sent() == 0)
       invoke("finished")
-      spec.from_plugin({{type="event",from="native",body={kind="completion.event",
+      spec.from_plugin({{type="event",from="native",body={kind="native.completion.event",
         request_id="finished",event="completed",result={text="done"}}}})
       _test.sent()
       progress("finished", "round")
@@ -1309,11 +1296,6 @@ fn canonical_retry_reports_only_pending_current_requests() {
         kind="conversation.provider.event.reported", request_id="unknown", provider="native",
         event="retry", phase="round", message="not admitted", delay_ms=10}}})
       assert(#_test.sent() == 0, "native pipe cannot bypass admission with an already formed report")
-      spec.from_plugin({{type="event",from="native",body={
-        kind="native.stream.retry", id="legacy", message="legacy retry", delay_ms=50}}})
-      local legacy = _test.sent()
-      assert(#legacy == 1 and legacy[1].body.kind == "chat.toast")
-      assert(legacy[1].body.text == "legacy retry" and legacy[1].body.ttl_ms == 1550)
     "#,
     )
     .exec()
@@ -1321,7 +1303,7 @@ fn canonical_retry_reports_only_pending_current_requests() {
 }
 
 #[test]
-fn provider_retry_wire_events_log_failure_diagnostics_and_keep_legacy_toasts() {
+fn provider_retry_wire_events_log_failure_diagnostics() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("install nefor stub");
     set_package_path(&lua).expect("set package.path");
@@ -1331,7 +1313,7 @@ fn provider_retry_wire_events_log_failure_diagnostics_and_keep_legacy_toasts() {
         warnings[#warnings + 1] = { message = message, fields = fields }
       end
       local provider = require("libs.compositors.provider")
-      local function exercise(lib, name, canonical, legacy, expected_kind, toast_count)
+      local function exercise(lib, name, canonical, expected_kind)
         local spec = provider.spawn_spec(name, { "/bin/true" }, {
           translator = require(lib).translator, tool_gate = "gate", selected_provider = function() return name end, conversations = {
             context = function() return { messages = {}, watermark = 1 } end,
@@ -1349,8 +1331,6 @@ fn provider_retry_wire_events_log_failure_diagnostics_and_keep_legacy_toasts() {
         }}})
         assert(#_test.delivered() == 1, "fixture must register a live request")
         _test.sent()
-        emit(legacy)
-        assert(#warnings == 0, "legacy alternate is not a completion diagnostic")
         emit(canonical)
         assert(#warnings == 1 and warnings[1].message == "provider: failed attempt")
         local fields = warnings[1].fields
@@ -1359,18 +1339,9 @@ fn provider_retry_wire_events_log_failure_diagnostics_and_keep_legacy_toasts() {
           error = canonical.failure_message }
         for key, value in pairs(expected) do assert(fields[key] == value, key) end
         for key, value in pairs(fields) do assert(expected[key] == value, key) end
-        local toasts, reports = {}, {}
-        for _, sent in ipairs(_test.sent()) do
-          if sent.kind == "chat.toast" then toasts[#toasts + 1] = sent.body end
-          if sent.kind == "conversation.provider.event.reported" then
-            reports[#reports + 1] = sent.body
-          end
-        end
-        assert(#toasts == toast_count)
-        for _, toast in ipairs(toasts) do
-          assert(toast.text == canonical.message and toast.level == "warn" and toast.ttl_ms == 1750)
-        end
-        local report = reports[#reports]
+        local sent = _test.sent()
+        assert(#sent == 1 and sent[1].kind == "conversation.provider.event.reported")
+        local report = sent[1].body
         assert(report.event == canonical.event and report.retry == canonical.retry)
         assert(report.request_id == canonical.request_id and report.attempt == canonical.attempt)
         assert((report.failure_kind or report.category) == expected_kind)
@@ -1382,28 +1353,19 @@ fn provider_retry_wire_events_log_failure_diagnostics_and_keep_legacy_toasts() {
         attempt = 1, phase = "attempt", delay_ms = 250, status = 503, category = "server",
         message = "server HTTP 503; round 1/2 attempt 1/3; next round 1 attempt 2 in 250ms",
         failure_message = "HTTP 503 Service Unavailable",
-      }, {
-        kind = "compatible.stream.retry", id = "completion", chat_id = "completion",
-        attempt = 1, phase = "attempt", delay_ms = 250, status = 503, category = "server",
-        message = "server HTTP 503; round 1/2 attempt 1/3; next round 1 attempt 2 in 250ms",
-        failure_message = "HTTP 503 Service Unavailable",
-      }, "server", 1)
+      }, "server")
       exercise("chatgpt-provider", "chatgpt", {
         kind = "chatgpt.completion.event", request_id = "completion", event = "retry_decision",
         attempt = 1, retry = true, retry_reason = "retryable_provisional_failure",
         failure_kind = "endpoint", delay_ms = 250, status = 503,
         error = "stream error: HTTP 503: untrusted upstream text",
         failure_message = "HTTP 503 Service Unavailable",
-      }, {
-        kind = "chatgpt.stream.retry", chat_id = "completion", attempt = 1,
-        retry = true, retry_reason = "retryable_provisional_failure", failure_kind = "endpoint",
-        delay_ms = 250, message = "stream error: HTTP 503: untrusted upstream text",
-      }, "endpoint", 0)
+      }, "endpoint")
       exercise("chatgpt-provider", "chatgpt", {
         kind = "chatgpt.completion.event", request_id = "completion", event = "retry_decision",
         attempt = 2, retry = false, retry_reason = "elapsed_budget_exhausted",
         failure_kind = "recovery_timeout", delay_ms = 0,
         error = "stream error: recovery timed out", failure_message = "recovery timed out",
-      }, { kind = "chatgpt.stream.retry", chat_id = "completion", attempt = 1 }, "recovery_timeout", 0)
+      }, "recovery_timeout")
     "#).exec().expect("both provider translators and compositor retry diagnostics");
 }

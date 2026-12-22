@@ -25,12 +25,7 @@ function M.translator(name)
   local prefix = name .. "."
 
   local kinds = {
-    stream_delta            = prefix .. "stream.delta",
-    stream_end              = prefix .. "stream.end",
-    stream_reasoning_delta  = prefix .. "stream.reasoning_delta",
-    stream_reasoning_end    = prefix .. "stream.reasoning_end",
     stream_retry            = prefix .. "stream.retry",
-    session_stats           = prefix .. "session.stats",
     auth_status             = prefix .. "auth.status",
     auth_set                = prefix .. "auth.set",
     models_listed           = prefix .. "models.listed",
@@ -41,7 +36,6 @@ function M.translator(name)
     reasoning_set_ack       = prefix .. "reasoning.set_ack",
     turn_error              = prefix .. "turn.error",
     chat_error              = prefix .. "chat.error",
-    chat_complete_result    = prefix .. "chat.complete.result",
     chat_compaction_commit  = prefix .. "chat.compaction.commit",
     chat_compaction_restore = prefix .. "chat.compaction.restore",
     chat_append             = prefix .. "chat.append",

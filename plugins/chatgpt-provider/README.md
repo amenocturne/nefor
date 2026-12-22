@@ -40,12 +40,17 @@ in `tool.register`, and private web requests are accepted only from `engine`.
 
 ## Wire contract
 
-Same chat-scoped event shape as `openai-provider` with `chatgpt` as the
-default prefix: `<prefix>.chat.create`, `.chat.append`, `.chat.complete`,
-`.chat.delete`, stream events (`<prefix>.stream.delta` / `.stream.end`),
-session stats, auth status, model list/status, and lifecycle events. `tool.register`
-advertises tools. The provider returns tool calls to the caller rather than
-waiting for their results.
+Generation uses `<prefix>.completion.request` and `.completion.cancel` with a
+`request_id` (default prefix: `chatgpt`). Each `.completion.event` carries that
+ID and an `event` with its fields at the top level. The provider streams deltas
+and returns each `tool_call` (`id`, `name`, `arguments`) without waiting for
+its result. `completed` carries `text`, `reasoning` and `finish_reason`;
+`error` carries `message`. `tool.register` advertises tools.
+
+Only compaction uses a temporary `chat_id`: `.chat.create`, optional
+`.chat.compaction.restore`, `.chat.append` for each message, then `.chat.compact`.
+The provider returns a checkpoint in `.chat.compaction.commit`. Use `.chat.cancel`
+to interrupt compaction and `.chat.delete` to release the chat.
 
 Usage adds `<prefix>.usage.requested`, `.usage.updated`, and `.usage.error`.
 The update payload carries the backend's primary/secondary windows, reset
@@ -164,7 +169,7 @@ Stream deltas are awaited in the invocation itself; a full output queue
 applies backpressure instead of dropping progress or spawning relay tasks.
 Once stdout is gone, the turn stops and drops its active response reader.
 
-Turn and completion slots are released by their exact generation, including
+Compaction and completion slots are released by their exact generation, including
 when a chat has been deleted and recreated. Required uncorrelated output
 failure, writer closure, and terminal stdin faults end the local transport;
 owned HTTP/background tasks are cancelled and joined before dispatcher exit.

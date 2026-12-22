@@ -232,9 +232,6 @@ local function translator(name, options)
   options = options or {}
   local trusted_tool_gate = options.tool_gate
 
-  t.kinds.completion_request = prefix .. "completion.request"
-  t.kinds.completion_cancel = prefix .. "completion.cancel"
-  t.kinds.completion_event = prefix .. "completion.event"
   t.kinds.stream_tool_call_delta = prefix .. "stream.tool_call_delta"
   t.kinds.usage_requested = prefix .. "usage.requested"
   t.kinds.usage_updated = prefix .. "usage.updated"
@@ -425,6 +422,7 @@ local function translator(name, options)
   end
 
   t.outbound = function(env)
+    ---@type table<string, any>|nil
     local body = type(env) == "table" and env.body or nil
     local kind = type(body) == "table" and body.kind or nil
     if type(kind) ~= "string" then return base_outbound(env) end
@@ -442,40 +440,23 @@ local function translator(name, options)
       t.tool_source.result(body.id, result)
       return nil
     end
+    if kind == t.kinds.stream_tool_call_delta then
+      if not nonempty(body.chat_id) then return nil end
+      return {
+        kind = t.kinds.completion_event,
+        event = "tool_call_delta",
+        request_id = body.chat_id,
+        tool_call_id = body.tool_call_id,
+        fragment = body.fragment,
+      }
+    end
     if kind == t.kinds.completion_event then
       if type(body.request_id) ~= "string" or #body.request_id == 0 then return nil end
       return copy(body)
     end
     if kind == t.kinds.usage_updated or kind == t.kinds.usage_error then return nil end
 
-    local request_id = body.request_id or body.chat_id
-    if type(request_id) ~= "string" or #request_id == 0 then return base_outbound(env) end
-    local event
-    if kind == t.kinds.stream_delta then event = "text_delta"
-    elseif kind == t.kinds.stream_reasoning_delta then event = "reasoning_delta"
-    elseif kind == t.kinds.stream_reasoning_end then event = "reasoning_completed"
-    elseif kind == t.kinds.stream_tool_call_delta then event = "tool_call_delta"
-    elseif kind == t.kinds.stream_retry then event = "retry"
-    elseif kind == t.kinds.session_stats then event = "usage"
-    elseif kind == t.kinds.turn_error or kind == t.kinds.chat_error then return nil
-    elseif kind == t.kinds.chat_complete_result then
-      event = body.finish_reason == "error" and "failed"
-        or body.finish_reason == "interrupted" and "interrupted" or "completed"
-    elseif kind == t.kinds.stream_end then return nil
-    else return base_outbound(env) end
-
-    local translated = copy(body)
-    translated.kind = t.kinds.completion_event
-    translated.request_id = request_id
-    translated.chat_id = nil
-    translated.event = event
-    if kind == t.kinds.chat_complete_result then
-      translated.result = copy(body.output)
-      translated.output = nil
-      translated.finish_reason = nil
-      translated.error = translated.result.error or body.error
-    end
-    return translated
+    return base_outbound(env)
   end
 
   return t
