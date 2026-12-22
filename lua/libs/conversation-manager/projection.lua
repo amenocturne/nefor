@@ -406,11 +406,7 @@ function M.context(conversation, options)
       local usage = latest_response(conversation, options.provider, options.model)
       return usage and usage.latest_response_usage or nil
     end)(),
-    pending_compaction = (function()
-      for _, op in ipairs(conversation.compactions) do
-        if op.status == "pending" then return public_compaction(op, false) end
-      end
-    end)(),
+    pending_compaction = public_compaction(domain.pending_compaction(conversation), false),
   }
 end
 

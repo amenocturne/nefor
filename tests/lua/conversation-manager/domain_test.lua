@@ -348,6 +348,27 @@ for _, terminal in ipairs({ "conversation_interrupted", "conversation_failed" })
   rejects(store, fact("late", terminal, "message_completed", { message_id = "partial" }), "conversation_terminal")
 end
 
+-- What a conversation started can still settle after it ends.
+do
+  local store = manager.new(); create(store, "late", "agent")
+  local function binding(extra)
+    local c = store:peek("late")
+    local out = { notice_id = "n", provider = "openai", model = "one", epoch_id = domain.policy_state(c).epoch_id,
+      history_id = domain.copy(c.head) }
+    for key, value in pairs(extra) do out[key] = value end
+    return out
+  end
+  append(store, fact("notice", "late", "context_notice_appended", binding { message_id = "notice", text = "notice",
+    expected_watermark = 1, milestone_percent = 80, measured_percent = 81, total_tokens = 81, regular_window = 100 }))
+  append(store, fact("sent", "late", "context_notice_included", binding { request_id = "r", context_watermark = 2 }))
+  append(store, fact("compact", "late", "context_compaction_requested", compact_fields(store, "late", "c", 0)))
+  append(store, fact("end", "late", "conversation_failed"))
+  append(store, fact("delivered", "late", "context_notice_delivered", binding { request_id = "r", context_watermark = 2 }))
+  append(store, fact("compacted", "late", "context_compaction_failed", compact_fields(store, "late", "c", nil, "failed")))
+  append(store, fact("shown", "late", "active_selected"))
+  rejects(store, fact("again", "late", "created"), "created_more_than_once")
+end
+
 -- Serialized replay reconstructs the complete modeled domain, including interleaved chats and partial state.
 do
   local live = manager.new(); local events = {}

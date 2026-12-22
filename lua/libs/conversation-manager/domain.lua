@@ -40,31 +40,37 @@ local function nonempty(value)
   return type(value) == "string" and value ~= ""
 end
 
-local function require_id(event, field)
-  if nonempty(event[field]) then return true end
-  return err("invalid_" .. field, { kind = event.kind, field = field, value = event[field] })
-end
-
-local function find_message(conversation, id)
-  return conversation.message_by_id[id]
-end
-
-local function find_exchange(conversation, id)
-  return conversation.exchange_by_id[id]
-end
-
-local function find_turn(conversation, id)
-  return conversation.turn_by_id[id]
-end
-
-local function require_live(conversation, event)
-  if terminal_conversation[conversation.status] then
-    return err("conversation_terminal", { conversation_id = conversation.id, status = conversation.status, kind = event.kind })
+local function require_ids(event, ...)
+  for _, field in ipairs({ ... }) do
+    if not nonempty(event[field]) then
+      return err("invalid_" .. field, { kind = event.kind, field = field, value = event[field] })
+    end
   end
   return true
 end
 
+local function open_message(c, id)
+  local message = c.message_by_id[id]
+  if not message then return err("message_not_found", { message_id = id }) end
+  if message.status ~= "open" then return err("message_not_open", { message_id = id, status = message.status }) end
+  return message
+end
+
+local function open_call(c, id)
+  local exchange = c.exchange_by_id[id]
+  if not exchange then return err("exchange_not_found", { exchange_id = id }) end
+  if exchange.status ~= "call_open" then return err("tool_call_not_open", { exchange_id = id, status = exchange.status }) end
+  return exchange
+end
+
 local handlers = {}
+-- Work a conversation started can settle after it finished. Every other kind is
+-- refused then, and a second creation reports its own error.
+local after_terminal = {
+  created = true, active_selected = true,
+  context_compaction_completed = true, context_compaction_failed = true,
+  context_notice_included = true, context_notice_delivered = true,
+}
 
 handlers.created = function(conversation, event)
   if conversation then return err("created_more_than_once", { conversation_id = event.conversation_id }) end
@@ -87,9 +93,7 @@ handlers.created = function(conversation, event)
 end
 
 handlers.response_usage_recorded = function(c, event)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
-  ok, e = require_id(event, "provider"); if not ok then return nil, e end
-  ok, e = require_id(event, "request_id"); if not ok then return nil, e end
+  local ok, e = require_ids(event, "provider", "request_id"); if not ok then return nil, e end
   local measured = require("nefor.context_usage").measurement(event.latest_response_usage)
   if not measured then return err("invalid_response_usage", {}) end
   c.response_usages[#c.response_usages + 1] = {
@@ -101,15 +105,13 @@ handlers.response_usage_recorded = function(c, event)
 end
 
 handlers.provenance_updated = function(c, event)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
   if type(event.provenance) ~= "table" then return err("invalid_provenance", { kind = event.kind }) end
   for key, value in pairs(event.provenance) do c.provenance[key] = copy(value) end
   return c
 end
 
 handlers.message_started = function(c, event)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
-  ok, e = require_id(event, "message_id"); if not ok then return nil, e end
+  local ok, e = require_ids(event, "message_id"); if not ok then return nil, e end
   if c.message_by_id[event.message_id] then return err("message_id_conflict", { message_id = event.message_id }) end
   if not roles[event.role] then return err("invalid_role", { message_id = event.message_id, role = event.role }) end
   local tool_exchange = nil
@@ -120,8 +122,7 @@ handlers.message_started = function(c, event)
       return err("tool_call_not_found", { message_id = event.message_id, tool_call_id = event.tool_call_id })
     end
   end
-  local turn = event.turn_id and c.turn_by_id[event.turn_id] or nil
-  if event.turn_id and not turn then return err("turn_not_found", { turn_id = event.turn_id }) end
+  local turn = event.turn_id and c.turn_by_id[event.turn_id]
   if turn and turn.status ~= "open" then return err("turn_not_open", { turn_id = turn.id, status = turn.status }) end
   if event.visibility ~= nil and not visibilities[event.visibility] then
     return err("invalid_visibility", { message_id = event.message_id, visibility = event.visibility })
@@ -171,10 +172,7 @@ handlers.message_started = function(c, event)
 end
 
 handlers.content_chunk_appended = function(c, event)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
-  local message = find_message(c, event.message_id)
-  if not message then return err("message_not_found", { message_id = event.message_id }) end
-  if message.status ~= "open" then return err("message_not_open", { message_id = event.message_id, status = message.status }) end
+  local message, e = open_message(c, event.message_id); if not message then return nil, e end
   if type(event.chunk) ~= "table" or not chunk_kinds[event.chunk.kind] then
     return err("invalid_content_chunk", { message_id = event.message_id, chunk_kind = type(event.chunk) == "table" and event.chunk.kind or nil })
   end
@@ -184,12 +182,10 @@ handlers.content_chunk_appended = function(c, event)
 end
 
 handlers.tool_exchange_started = function(c, event)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
-  ok, e = require_id(event, "exchange_id"); if not ok then return nil, e end
+  local ok, e = require_ids(event, "exchange_id"); if not ok then return nil, e end
   if c.exchange_by_id[event.exchange_id] then return err("exchange_id_conflict", { exchange_id = event.exchange_id }) end
-  local message = find_message(c, event.message_id)
-  if not message then return err("message_not_found", { message_id = event.message_id }) end
-  if message.status ~= "open" then return err("message_not_open", { message_id = event.message_id, status = message.status }) end
+  local message
+  message, e = open_message(c, event.message_id); if not message then return nil, e end
   if event.tool_call_id ~= nil and not nonempty(event.tool_call_id) then
     return err("invalid_tool_call_id", { exchange_id = event.exchange_id, tool_call_id = event.tool_call_id })
   end
@@ -208,21 +204,15 @@ handlers.tool_exchange_started = function(c, event)
 end
 
 handlers.tool_call_fragment_appended = function(c, event)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
-  local exchange = find_exchange(c, event.exchange_id)
-  if not exchange then return err("exchange_not_found", { exchange_id = event.exchange_id }) end
-  if exchange.status ~= "call_open" then return err("tool_call_not_open", { exchange_id = event.exchange_id, status = exchange.status }) end
-  local message = find_message(c, exchange.message_id)
-  if message.status ~= "open" then return err("message_not_open", { message_id = message.id, status = message.status }) end
+  local exchange, e = open_call(c, event.exchange_id); if not exchange then return nil, e end
+  local message
+  message, e = open_message(c, exchange.message_id); if not message then return nil, e end
   exchange.call_chunks[#exchange.call_chunks + 1] = copy(event.fragment)
   return c
 end
 
 handlers.tool_call_completed = function(c, event)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
-  local exchange = find_exchange(c, event.exchange_id)
-  if not exchange then return err("exchange_not_found", { exchange_id = event.exchange_id }) end
-  if exchange.status ~= "call_open" then return err("tool_call_not_open", { exchange_id = event.exchange_id, status = exchange.status }) end
+  local exchange, e = open_call(c, event.exchange_id); if not exchange then return nil, e end
   if type(event.call) ~= "table" then return err("invalid_tool_call", { exchange_id = event.exchange_id }) end
   local external_id = event.call.id or event.tool_call_id or exchange.tool_call_id
   if not nonempty(external_id) then return err("invalid_tool_call_id", { exchange_id = event.exchange_id }) end
@@ -231,8 +221,7 @@ handlers.tool_call_completed = function(c, event)
   if event.call.arguments == nil then return err("invalid_tool_arguments", { exchange_id = event.exchange_id }) end
   local existing = c.exchange_by_tool_call_id[external_id]
   if existing and existing ~= exchange then
-    local existing_message = find_message(c, existing.message_id)
-    if not existing_message or existing_message.visibility ~= "discarded" then
+    if c.message_by_id[existing.message_id].visibility ~= "discarded" then
       return err("tool_call_id_conflict", { exchange_id = event.exchange_id, tool_call_id = external_id })
     end
   end
@@ -245,8 +234,7 @@ handlers.tool_call_completed = function(c, event)
 end
 
 local function finish_exchange(c, event, status, field)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
-  local exchange = find_exchange(c, event.exchange_id)
+  local exchange = c.exchange_by_id[event.exchange_id]
   if not exchange then return err("exchange_not_found", { exchange_id = event.exchange_id }) end
   if exchange.status ~= "call_completed" then
     local terminal = exchange.status == "result" or exchange.status == "error"
@@ -313,23 +301,28 @@ handlers.tool_error_recorded = function(c, e) return finish_exchange(c, e, "erro
 -- Visibility may only narrow at a message's terminal fact: content already
 -- streamed to a surface can be retracted, but nothing that was recorded as
 -- diagnostic may be promoted into the transcript afterwards.
-local function check_visibility(message, event)
-  if event.visibility == nil then return true end
-  if not visibilities[event.visibility] then
+local function closing_message(c, event)
+  local message, e = open_message(c, event.message_id); if not message then return nil, e end
+  if event.visibility ~= nil and not visibilities[event.visibility] then
     return err("invalid_visibility", { message_id = message.id, visibility = event.visibility })
   end
   if message.visibility ~= "transcript" and event.visibility == "transcript" then
     return err("invalid_visibility_promotion", { message_id = message.id })
   end
-  return true
+  return message
+end
+
+local function close_message(c, message, event, status)
+  message.status = status
+  message.visibility = event.visibility or message.visibility
+  message.completed_sequence = event.sequence
+  c.open_messages = c.open_messages - 1
+  local turn = c.turn_by_id[message.turn_id]
+  if turn then turn.open_messages = turn.open_messages - 1 end
 end
 
 handlers.message_completed = function(c, event)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
-  local message = find_message(c, event.message_id)
-  if not message then return err("message_not_found", { message_id = event.message_id }) end
-  if message.status ~= "open" then return err("message_not_open", { message_id = event.message_id, status = message.status }) end
-  ok, e = check_visibility(message, event); if not ok then return nil, e end
+  local message, e = closing_message(c, event); if not message then return nil, e end
   for _, exchange_id in ipairs(message.exchange_ids) do
     local exchange = c.exchange_by_id[exchange_id]
     if exchange.status == "call_open" then
@@ -343,12 +336,7 @@ handlers.message_completed = function(c, event)
         or (provider_context.model ~= nil and not nonempty(provider_context.model))) then
     return err("invalid_provider_context", { message_id = message.id })
   end
-  message.status = "completed"
-  message.visibility = event.visibility or message.visibility
-  c.open_messages = c.open_messages - 1
-  local turn = message.turn_id and find_turn(c, message.turn_id) or nil
-  if turn then turn.open_messages = turn.open_messages - 1 end
-  message.completed_sequence = event.sequence
+  close_message(c, message, event, "completed")
   message.completion = copy(event.completion or {})
   if provider_context ~= nil then message.provider_context = copy(provider_context) end
   message.terminal = {
@@ -363,28 +351,19 @@ handlers.message_completed = function(c, event)
 end
 
 handlers.message_interrupted = function(c, event)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
-  local message = find_message(c, event.message_id)
-  if not message then return err("message_not_found", { message_id = event.message_id }) end
-  if message.status ~= "open" then return err("message_not_open", { message_id = event.message_id, status = message.status }) end
-  ok, e = check_visibility(message, event); if not ok then return nil, e end
-  message.status = "interrupted"
-  message.visibility = event.visibility or message.visibility
-  message.completed_sequence = event.sequence
-  c.open_messages = c.open_messages - 1
-  local turn = message.turn_id and find_turn(c, message.turn_id) or nil
-  if turn then turn.open_messages = turn.open_messages - 1 end
+  local message, e = closing_message(c, event); if not message then return nil, e end
+  close_message(c, message, event, "interrupted")
   message.terminal = copy(event.detail or event.terminal or {})
   return c
 end
 
 handlers.retry_started = function(c, event)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
-  ok, e = require_id(event, "retry_id"); if not ok then return nil, e end
+  local ok, e = require_ids(event, "retry_id"); if not ok then return nil, e end
   if c.retry_by_id[event.retry_id] then return err("retry_id_conflict", { retry_id = event.retry_id }) end
-  local message = find_message(c, event.message_id)
-  if event.message_id ~= nil and not message then return err("message_not_found", { message_id = event.message_id }) end
-  if message and message.status ~= "open" then return err("message_not_open", { message_id = event.message_id, status = message.status }) end
+  local message
+  if event.message_id ~= nil then
+    message, e = open_message(c, event.message_id); if not message then return nil, e end
+  end
   local retry = { id = event.retry_id, message_id = event.message_id, reason = copy(event.reason), provenance = copy(event.provenance or {}) }
   c.retries[#c.retries + 1] = retry
   c.retry_by_id[retry.id] = retry
@@ -393,9 +372,7 @@ handlers.retry_started = function(c, event)
 end
 
 handlers.turn_started = function(c, event)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
-  ok, e = require_id(event, "turn_id"); if not ok then return nil, e end
-  ok, e = require_id(event, "run_id"); if not ok then return nil, e end
+  local ok, e = require_ids(event, "turn_id", "run_id"); if not ok then return nil, e end
   if c.turn_by_id[event.turn_id] then return err("turn_id_conflict", { turn_id = event.turn_id }) end
   local turn = {
     id = event.turn_id,
@@ -413,11 +390,8 @@ handlers.turn_started = function(c, event)
 end
 
 handlers.generation_pair_selected = function(c, event)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
-  for _, field in ipairs({ "turn_id", "run_id", "actor_id", "provider", "model" }) do
-    ok, e = require_id(event, field); if not ok then return nil, e end
-  end
-  local turn = find_turn(c, event.turn_id)
+  local ok, e = require_ids(event, "turn_id", "run_id", "actor_id", "provider", "model"); if not ok then return nil, e end
+  local turn = c.turn_by_id[event.turn_id]
   if turn.status ~= "open" then return err("turn_not_open", { turn_id = turn.id, status = turn.status }) end
   -- fold checks supplied identities, but a turn opened without an actor cannot attribute a selection.
   if turn.actor_id == nil then
@@ -429,7 +403,6 @@ end
 
 local function finish_turn(status)
   return function(c, event)
-    local ok, e = require_live(c, event); if not ok then return nil, e end
     local turn = c.turn_by_id[event.turn_id]
     if not turn then return err("turn_not_found", { turn_id = event.turn_id }) end
     if turn.status ~= "open" then return err("turn_not_open", { turn_id = turn.id, status = turn.status }) end
@@ -450,11 +423,15 @@ handlers.turn_completed = finish_turn("completed")
 handlers.turn_failed = finish_turn("failed")
 handlers.turn_interrupted = finish_turn("interrupted")
 
-handlers.rewind_committed = function(c, event)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
+function M.pending_compaction(c)
   for _, op in ipairs(c.compactions) do
-    if op.status == "pending" then return err("compaction_pending", { request_id = op.request_id }) end
+    if op.status == "pending" then return op end
   end
+end
+
+handlers.rewind_committed = function(c, event)
+  local pending = M.pending_compaction(c)
+  if pending then return err("compaction_pending", { request_id = pending.request_id }) end
   local open_turns = 0
   for _, turn in ipairs(c.turns) do
     if turn.status == "open" then open_turns = open_turns + 1 end
@@ -545,10 +522,7 @@ local function finite(value)
 end
 
 handlers.context_notice_appended = function(c, event)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
-  for _, key in ipairs({ "notice_id", "message_id", "epoch_id", "provider", "model" }) do
-    ok, e = require_id(event, key); if not ok then return nil, e end
-  end
+  local ok, e = require_ids(event, "notice_id", "message_id", "epoch_id", "provider", "model"); if not ok then return nil, e end
   if c.notice_by_id[event.notice_id] then return err("notice_id_conflict") end
   if c.open_messages ~= 0 or c.open_exchanges ~= 0 then return err("notice_while_active_exchange") end
   if event.epoch_id ~= current_epoch(c) or not pair_matches(c, event)
@@ -652,14 +626,10 @@ function M.safe_history_cutoff(c, messages, limit)
 end
 
 handlers.context_compaction_requested = function(c, event)
-  local ok, e = require_live(c, event); if not ok then return nil, e end
-  for _, field in ipairs({ "request_id", "provider", "model", "epoch_id" }) do
-    ok, e = require_id(event, field); if not ok then return nil, e end
-  end
+  local ok, e = require_ids(event, "request_id", "provider", "model", "epoch_id"); if not ok then return nil, e end
   if c.compaction_by_id[event.request_id] then return err("compaction_request_conflict") end
-  for _, op in ipairs(c.compactions) do
-    if op.status == "pending" then return err("compaction_pending", { request_id = op.request_id }) end
-  end
+  local pending = M.pending_compaction(c)
+  if pending then return err("compaction_pending", { request_id = pending.request_id }) end
   if event.epoch_id ~= current_epoch(c) or not equal(event.history_id, c.head)
       or not pair_matches(c, event) then return err("stale_compaction_binding") end
   if event.context_watermark ~= c.last_sequence then return err("stale_context_watermark") end
@@ -718,7 +688,6 @@ handlers.context_compaction_failed = finish_compaction("failed")
 
 local function terminate(status)
   return function(c, event)
-    local ok, e = require_live(c, event); if not ok then return nil, e end
     if status == "completed" then
       if c.open_messages ~= 0 then return err("open_message_at_completion", { open_messages = c.open_messages }) end
       if c.open_exchanges ~= 0 then return err("open_exchange_at_completion", { open_exchanges = c.open_exchanges }) end
@@ -756,6 +725,9 @@ function M.fold(conversation, event)
     if event.actor_id ~= nil and turn.actor_id ~= nil and event.actor_id ~= turn.actor_id then
       return err("turn_actor_mismatch", { turn_id = turn.id, expected = turn.actor_id, actual = event.actor_id })
     end
+  end
+  if conversation and terminal_conversation[conversation.status] and not after_terminal[event.kind] then
+    return err("conversation_terminal", { conversation_id = conversation.id, status = conversation.status, kind = event.kind })
   end
   local folded, e = handler(conversation, event); if not folded then return nil, e end
   folded.last_sequence = event.sequence

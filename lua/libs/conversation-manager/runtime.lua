@@ -326,11 +326,6 @@ function M.build(options)
         conversation_id = body.conversation_id, code = "inactive_conversation" })
       return
     end
-    local function acknowledgement(event, duplicate)
-      return conversation_protocol.rewind_committed { request_id = body.request_id,
-        conversation_id = body.conversation_id, sequence = event.sequence, duplicate = duplicate }
-    end
-
     local current = store:owned(body.conversation_id)
     local target = current and current.message_by_id[body.message_id]
     local conversation, e, duplicate, event = store:append({
@@ -347,14 +342,9 @@ function M.build(options)
         context = domain.copy(e.context), message = e.message })
       return
     end
-    if duplicate then
-      send(recorded_fact(event, true))
-      send(acknowledgement(event, true))
-    else
-      send(recorded_fact(event, false))
-      send(projection_delta(event, projection.wire_change(conversation, event)))
-      send(acknowledgement(event, false))
-    end
+    publish_recorded(event, duplicate, conversation)
+    send(conversation_protocol.rewind_committed { request_id = body.request_id,
+      conversation_id = body.conversation_id, sequence = event.sequence, duplicate = duplicate })
   end
 
   local function handle_compaction_request(body)
@@ -565,11 +555,10 @@ function M.build(options)
       provider_rejection("invoke", body, "conversation_watermark_stale")
       return
     end
-    for _, op in ipairs(conversation.compactions) do
-      if op.status == "pending" then
-        provider_rejection("invoke", body, "compaction_pending", { request_id = op.request_id })
-        return
-      end
+    local pending = domain.pending_compaction(conversation)
+    if pending then
+      provider_rejection("invoke", body, "compaction_pending", { request_id = pending.request_id })
+      return
     end
     local prior = active_invocations[body.request_id]
     if prior then

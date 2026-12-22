@@ -563,6 +563,7 @@ receive({ kind = "conversation.rewind.request", request_id = "rewind-1",
   conversation_id = "replayed", message_id = "edit", expected_head = rewind_head })
 eq(last_body().duplicate, true)
 eq(last_body().sequence, rewind_delta.sequence)
+eq(body_at(#emitted - 1).kind, "conversation.fact.recorded", "a repeated rewind changes nothing again")
 receive({ kind = "conversation.rewind.request", request_id = "rewind-1",
   conversation_id = "replayed", message_id = "missing", expected_head = rewind_head })
 eq(last_body().code, "event_id_conflict")
