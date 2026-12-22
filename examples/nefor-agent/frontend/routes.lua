@@ -39,7 +39,13 @@ function M.live_routes(providers, gate)
   allow(from("mag"), graph.run_started, graph.nodes_declared, graph.arrival, graph.firing,
     graph.diagnostic, graph.actor_spawned, graph.actor_ready, graph.actor_busy, graph.actor_idle,
     graph.actor_killed, graph.modification_rejected, graph.modification_noop, graph.run_complete, graph.run_failed)
-  allow(from(gate), tool.registered, tool.mode_changed)
+  allow(from(gate), tool.registered, tool.mode_changed, tool.advertise_error)
+  display[tool.advertise_error.kind] = function(body)
+    return chat.error_appended {
+      title = "Tool advertisement rejected: " .. body.source,
+      message = body.message, non_terminal = true,
+    }
+  end
   allow(function(source) return source == gate or source == "mag" end, approval.permission_closed)
   allow(from("engine"), chat.instruction_notice, chat.graph_result_appended,
     approval.permission_requested, actor.handler_failed, loop.request_completed)

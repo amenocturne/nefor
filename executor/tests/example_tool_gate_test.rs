@@ -645,13 +645,28 @@ fn gate_reports_invalid_advertised_display_and_forwards_valid_variant() {
         end
         advertise("")
         assert(#_deliver_trace == 0 and #_send_trace == 1)
-        local result = nefor.json.decode(_send_trace[1])
-        assert(result.from == "tool-gate" and result.body.kind == "tool.result")
-        assert(result.body.error:find("display.variant case name must be non-empty", 1, true))
+        local sources, display = require("frontend.routes").live_routes({}, "tool-gate")
+        local function check_rejection(index, source, reason)
+          local event = nefor.json.decode(_send_trace[index])
+          local body = event.body
+          assert(event.from == "tool-gate" and body.kind == "tool-gate.advertise_error")
+          assert(body.source == source and body.message:find(reason, 1, true))
+          assert(sources[body.kind](event.from) and not sources[body.kind](source))
+          local row = display[body.kind](body)
+          assert(row.kind == "chat.error.append" and row.non_terminal == true)
+          assert(row.title:find(source, 1, true) and row.message == body.message)
+        end
+        check_rejection(1, "custom", "echo: display.variant case name must be non-empty")
         advertise("special")
         assert(#_deliver_trace == 1 and #_send_trace == 1)
         local forwarded = nefor.json.decode(_deliver_trace[1]).body.tools[1]
         assert(forwarded.display.variant.cases.special.compact.label == "Special")
+
+        gate_writes(gate, {{ body = {
+          kind = "tool-gate.advertise_error", source = "other", message = "duplicate tool: echo",
+        } }})
+        assert(#_send_trace == 2)
+        check_rejection(2, "other", "duplicate tool: echo")
         "#,
     )
     .exec()

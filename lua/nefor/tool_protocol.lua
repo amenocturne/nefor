@@ -14,6 +14,7 @@ local M = {
   instruction_memory_recorded = message("tool.instruction.memory_recorded"),
   set_mode = message("tool-gate.set_mode"),
   mode_changed = message("tool-gate.mode_changed"),
+  advertise_error = message("tool-gate.advertise_error"),
   capability_invoke = message("capability.invoke"),
   pending_result_kind = "tool.result.pending",
 }

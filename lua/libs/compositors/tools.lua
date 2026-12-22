@@ -297,9 +297,9 @@ function M.gate_spec(gate_name, command, opts)
         if type(advertised) == "table" then
           local ok, err = tool_display.validate(advertised.display)
           if not ok then
-            return publish_line(tool_protocol.result {
-              id = body.id, source = body.source, name = advertised.name,
-              error = "Invalid display for " .. tostring(advertised.name) .. ": " .. err,
+            return publish_line(tool_protocol.advertise_error {
+              source = type(body.source) == "string" and body.source or "",
+              message = "Invalid display for " .. tostring(advertised.name) .. ": " .. err,
             })
           end
         end
