@@ -17,8 +17,8 @@ use super::{
     bindings::{
         bus::{dispatch_subscriptions, install_bus_with_attachment, EventSubscriptions},
         engine::{
-            install_check_frame, install_defer, install_delivery, install_plugin_list,
-            install_publish, install_send,
+            admission_result, install_check_frame, install_defer, install_delivery,
+            install_plugin_list, install_publish, install_send,
         },
         plugins::install_remote_plugins,
         process::{self, RuntimeProcessRegistry},
@@ -181,10 +181,13 @@ fn run_owner(
     let close = client.clone();
     engine.set(
         "close_input",
-        lua.create_function(move |_, peer: String| {
+        lua.create_function(move |lua, peer: String| {
             let peer = PluginName::new(peer).map_err(mlua::Error::external)?;
             let peer = ProcessName::new(peer.as_str()).map_err(mlua::Error::external)?;
-            process_result(close.request(|request_id| BusCommand::CloseInput { request_id, peer })?)
+            let closed = process_admission(
+                close.request(|request_id| BusCommand::CloseInput { request_id, peer })?,
+            )?;
+            admission_result(lua, closed.map(|()| true))
         })?,
     )?;
     let membership = client.clone();

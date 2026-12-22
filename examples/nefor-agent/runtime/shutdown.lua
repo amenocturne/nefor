@@ -18,7 +18,7 @@ function M.new(options)
   -- A peer that already exited refuses close_input; it is gone either way,
   -- and its exit observation, if one still comes, finds nothing to wait for.
   local function close(peer)
-    if pcall(options.close_input, peer) then return true end
+    if options.close_input(peer) then return true end
     peers[peer] = nil
     return false
   end

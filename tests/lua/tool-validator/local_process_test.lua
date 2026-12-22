@@ -72,6 +72,6 @@ second.cancel()
 assert(not second.child.killed, "cancelling a settled judgment kills nothing")
 
 -- A spawn failure settles the judgment with the error.
-process.spawn = function() error("no such classifier") end
+process.spawn = function() return nil, "no such classifier" end
 local missing = start("ls")
 assert(missing.outcome == nil and missing.detail:find("no such classifier", 1, true))

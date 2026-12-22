@@ -39,7 +39,7 @@
 ---@field send fun(...: any)
 ---@field try_send fun(...: any): any
 ---@field try_send_indexed fun(...: any): any
----@field close_input fun(peer: string): any
+---@field close_input fun(peer: string): true?, nefor.DeliveryError?
 ---@field error_kind fun(value: any): string?
 ---@field check_log_entry fun(value: any): true?, nefor.LogEntryError?
 ---@field check_frame fun(value: any): any
@@ -106,7 +106,7 @@
 ---@field on_exit? fun(code: integer)
 
 ---@class nefor.process
----@field spawn fun(opts: nefor.process.SpawnOptions): nefor.process.Handle
+---@field spawn fun(opts: nefor.process.SpawnOptions): nefor.process.Handle?, string?
 ---@field after fun(...: any): any
 ---@field connect_unix_lines fun(...: any): any
 

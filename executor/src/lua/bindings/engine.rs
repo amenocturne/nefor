@@ -22,7 +22,7 @@ pub enum SendTarget {
     Targeted(PluginName),
 }
 
-fn admission_result<T>(
+pub(crate) fn admission_result<T>(
     lua: &Lua,
     result: Result<T, AdmissionError>,
 ) -> mlua::Result<(Option<T>, Option<Table>)> {

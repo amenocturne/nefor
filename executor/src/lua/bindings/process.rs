@@ -16,6 +16,7 @@
 //! `nefor.process.spawn(...)` returns a userdata with synchronous `kill()`
 //! and `write_stdin(bytes)` methods. They enqueue requests; only Tokio tasks
 //! touch the child and its stdin. Completion is reported through `on_exit`.
+//! A child that cannot be started is returned as `nil, err`.
 //!
 //! ## Stdin policy
 //!
@@ -202,14 +203,13 @@ pub fn install_process(
 
         let mut registry = lock(&runtime_processes);
         if registry.stopped {
-            return Err(mlua::Error::runtime("nefor.process.spawn: engine input closed"));
+            return Ok(Err("engine input closed".to_owned()));
         }
         registry.controls.retain(|control| !control.stop.is_closed());
-        let mut child = cmd.spawn().map_err(|e| {
-            mlua::Error::runtime(format!(
-                "nefor.process.spawn: failed to spawn {cmd_name:?}: {e}"
-            ))
-        })?;
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => return Ok(Err(format!("failed to spawn {cmd_name:?}: {e}"))),
+        };
 
         // Readers enqueue output without waiting for the Lua callback.
         let (tx, mut rx) = mpsc::unbounded_channel::<DispatchMsg>();
@@ -398,10 +398,10 @@ pub fn install_process(
             }
         });
 
-        Ok(ProcessHandle {
+        Ok(Ok(ProcessHandle {
             stdin: stdin_tx,
             terminate: terminate_tx,
-        })
+        }))
     })?;
     process.set("spawn", spawn_fn)?;
 
@@ -805,13 +805,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn nonexistent_binary_errors() {
+    async fn a_missing_binary_is_an_error_value() {
         let (lua, _callback_rx) = setup();
-        let err = lua
-            .load(r#"nefor.process.spawn({ cmd = "definitely-not-a-real-binary-xxxyyyzzz" })"#)
-            .exec()
-            .expect_err("missing binary must error");
-        assert!(err.to_string().contains("failed to spawn"));
+        let (child, err): (mlua::Value, String) = lua
+            .load(
+                r#"return nefor.process.spawn({ cmd = "definitely-not-a-real-binary-xxxyyyzzz" })"#,
+            )
+            .eval()
+            .unwrap();
+        assert!(child.is_nil() && err.contains("failed to spawn"), "{err}");
     }
 
     async fn pump_to_exit(lua: &Lua, rx: &mut RuntimeCallbackReceiver) {

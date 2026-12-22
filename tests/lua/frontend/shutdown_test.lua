@@ -9,8 +9,9 @@ local function setup(refuse)
     graph_host = 'mag',
     stop_actors = function(done) done() end,
     close_input = function(peer)
-      if refuse[peer] then error('unavailable: ' .. peer) end
+      if refuse[peer] then return nil, { code = 'unavailable', message = peer } end
       log.closed[#log.closed + 1] = peer
+      return true
     end,
     finish_journal = function(done) log.finished = log.finished + 1; done(true) end,
     report = function() end,
