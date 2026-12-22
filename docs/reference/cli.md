@@ -84,7 +84,9 @@ produces a diagnostic. EOF stops input, not the server.
 
 `--control-socket PATH` selects a local Unix socket instead of stdin. One
 client can attach and send the same controls. It receives the config's current
-projection first, then live events in order. `nefor` binds the socket before
+projection first, then live events in order. A `view` event can be partial,
+where `{"kind":"kept"}` stands for the child in that place of the last view;
+attaching sends the full state first. `nefor` binds the socket before
 starting the engine; if it cannot, for example because a file is left at
 `PATH`, it exits with status 2.
 
