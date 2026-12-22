@@ -17,7 +17,7 @@ use crate::ansi::{
 };
 use crate::desc::Style;
 use crate::instance::WidgetInstance;
-use crate::layout;
+use crate::layout::{self, Constraints, Rect};
 use crate::mouse::SelectionRange;
 use unicode_width::UnicodeWidthStr;
 
@@ -246,7 +246,16 @@ impl Renderer {
         }
         if let Some(overlay) = overlay {
             reset_layout_state(overlay);
-            layout::layout_and_paint(overlay, self.width, self.height, &mut self.next);
+            // Only its own rows: the view stays readable below.
+            let height =
+                layout::layout(overlay, Constraints::loose(self.width, self.height)).height;
+            let rows = Rect {
+                row: 0,
+                col: 0,
+                width: self.width,
+                height,
+            };
+            layout::paint(overlay, rows, &mut self.next);
         }
         let bytes = if self.needs_full {
             self.emit_full()

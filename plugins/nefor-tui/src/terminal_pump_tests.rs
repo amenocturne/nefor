@@ -417,7 +417,13 @@ fn a_frontend_error_is_visible_without_a_view_and_does_not_consume_keys() {
     let events = t.input();
     assert_eq!(events[0]["kind"], "key.tab");
     assert_eq!(events[1]["kind"], "key.enter");
-    t.view(text("recovered", "label"));
+    t.view(column(vec![
+        text("recovered", "label"),
+        text("below", "more"),
+    ]));
+    t.paint();
+    let shown = t.engine.snapshot();
+    assert!(shown.starts_with("view: broken") && shown.contains("\nbelow"));
     t.frame(json!({"kind":"frontend_error"}));
     t.paint();
     assert!(t.engine.snapshot().starts_with("recovered"));
