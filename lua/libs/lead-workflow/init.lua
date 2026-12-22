@@ -836,6 +836,10 @@ local function new(opts, test_hooks)
   end
 
   local function settle_undeliverable_completion(run, message)
+    -- Nobody misses the result of an agent that was stopped on purpose.
+    local owner = run_registry:get(run.deferred_parent_run_id)
+    local stopped = owner and owner.terminate_reason
+    if stopped and stopped ~= "request-failed" then return settle_request_run(run) end
     al.record_request_outcome(run.request_ids, "error", {
       code = "completion_undeliverable",
       message = message,

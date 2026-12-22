@@ -238,6 +238,37 @@ function M.node(state, run_id, actor_id)
   return run and run.nodes[actor_id]
 end
 
+-- Whether an agent among these actors has answered but isn't done, because a
+-- workflow it started still runs: its inbox passed on neither the answer nor
+-- more work.
+function M.waits(run, actor_ids)
+  local waits = false
+  for _, actor_id in ipairs(actor_ids) do
+    local node = run.nodes[actor_id]
+    if node and node.status == "working" then return false end
+    local decision = node and node.outputs["nefor.nudges.Decision"]
+    if decision then
+      local answer, work = table.unpack(decision.value.value)
+      waits = waits or (answer.constructor == "Pending" and work.constructor == "Held")
+    end
+  end
+  return waits and not run.completed_at_ms
+end
+
+-- The workflows started by these actors' calls that are still running.
+function M.started_runs(state, run, actor_ids)
+  local started = {}
+  for _, actor_id in ipairs(actor_ids) do
+    local node = run.nodes[actor_id]
+    for _, item in ipairs(node and node.streams.capability or {}) do
+      local output = item.value.kind == "tool_result" and item.value.value.output
+      local other = type(output) == "table" and state.runs[output.run_id]
+      if other and not other.completed_at_ms then started[#started + 1] = other end
+    end
+  end
+  return started
+end
+
 -- The calls of a tool node's latest firing, each followed by what it produced.
 function M.latest_tool_batch(node)
   local items, stream = {}, node.streams.capability or {}

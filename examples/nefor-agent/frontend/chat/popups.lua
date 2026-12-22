@@ -320,6 +320,12 @@ local function activity(state, run, popup, refs)
     text(#members .. " members · " .. table.concat(members, " · "), STYLE.status, "word"),
     last_activity(last_ms, last_kind),
   }
+  local actor_ids = popup.actor_ids or sorted_keys(run.nodes)
+  if preview_state.waits(run, actor_ids) then
+    local names = {}
+    for i, started in ipairs(preview_state.started_runs(state, run, actor_ids)) do names[i] = run_panel.run_title(started) end
+    if #names > 0 then header[#header + 1] = text("waits for " .. table.concat(names, ", "), STYLE.status, "word") end
+  end
 
   local only = popup.actor_ids and #popup.actor_ids == 1 and popup.actor_ids[1]
   if only and not agent and run.nodes[only] then

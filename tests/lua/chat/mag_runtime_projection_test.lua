@@ -347,6 +347,33 @@ eq(hierarchy_rows[4].logical_node.name, "llm", "nested expansion reveals the age
 eq(hierarchy_rows[5].logical_node.name, "retry", "the stage sibling follows the expanded agent")
 eq(hierarchy_rows[6].logical_node.name, "result", "the terminal root remains visible")
 
+-- A worker whose answer is held back waits; it isn't done.
+do
+  local held = started("workflow", "subagent", started("outer", "subagent"))
+  held = declare(held, "outer", { { path = { "worker" }, members = { "worker.inbox", "worker.tools" } } })
+  for _, name in ipairs({ "inbox", "tools" }) do
+    local id = "worker." .. name
+    held = idle(busy(spawned(held, "outer", id, name, 1), "outer", id, 2), "outer", id, 3)
+  end
+  held = on(held, "tool-gate.tool.invoke", { gate = "tool-gate", id = "apply", name = "mag-apply", args = {},
+    invocation = { run_id = "outer", actor_id = "worker.tools", capability_id = "apply" } }, 4)
+  held = on(held, "tool.result", { id = "apply", output = { status = "executing", run_id = "workflow" } }, 4)
+  local function decide(outcome, dispatch, at)
+    held = arrival(held, { run_id = "outer", arrival_id = "decision-" .. at, from = "worker.inbox",
+      wire = "nefor.nudges.Decision", value = { value = { { constructor = outcome }, { constructor = dispatch } } } }, at)
+    local rows = run_panel.row_model(held, at)
+    return rows[2].logical_node.status, rows[1].done
+  end
+  local ids = { "worker.inbox", "worker.tools" }
+  local status, done = decide("Pending", "Held", 5)
+  eq(status, "waiting"); eq(done, 0, "a waiting worker isn't counted as finished")
+  eq(preview_state.started_runs(held, held.runs.outer, ids)[1].run_id, "workflow")
+  held = completed(held, "workflow", 6)
+  eq(#preview_state.started_runs(held, held.runs.outer, ids), 0)
+  status, done = decide("Answer", "Held", 7)
+  eq(status, "done"); eq(done, 1)
+end
+
 local preview = started("run", "subagent")
 preview = spawned(preview, "run", "worker.entry", "entry", 100)
 preview = spawned(preview, "run", "worker.llm", "llm", 100, {

@@ -2853,6 +2853,27 @@ for _, status in ipairs({ "completed", "failed", "killed" }) do
   assert_eq(inbox("Answer", answer), "Answer")
 end
 
+-- A workflow that outlives the agent that started it ends without a word when
+-- the agent was stopped on purpose.
+for _, reason in ipairs({ "user-tui-termination", "mag-terminate" }) do
+  fresh()
+  local registry = lw._internals.run_registry
+  local parent_id, child_id = registry:mint_run_id(), registry:mint_run_id()
+  lw._internals.register_active_run(parent_id, {}, "terminal", "parent-dispatch", "parent", sessions.current_id())
+  lw._internals.register_active_run(child_id, {}, "terminal", "child-dispatch", "child", sessions.current_id(),
+    "owner.run-tool")
+  local child = registry:get(child_id)
+  child.deferred_call_id, child.deferred_parent_run_id = "child-invocation", parent_id
+  child.deferred_acknowledged = true
+  registry:mark_terminating(parent_id, reason)
+  feed("mag", { kind = "mag.run_result", run_id = parent_id, status = "killed" })
+  _test.calls_clear()
+  feed("mag", { kind = "mag.run_result", run_id = child_id, status = "completed", result = { text = "late" } })
+  assert_eq(find_call(decode_calls(), function(c)
+    return c.body.kind == "chat.error.append" or c.body.kind == "mag.deferred_reply"
+  end), nil, reason .. ": nobody waits for the result")
+end
+
 -- Show one error if the owner is gone at completion or the delivery receipt
 -- is negative, even when the parent terminal crosses the receipt in flight.
 for _, order in ipairs({ "receipt-first", "parent-first", "owner-gone" }) do

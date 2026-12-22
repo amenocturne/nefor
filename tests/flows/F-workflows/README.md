@@ -7,7 +7,7 @@ its result in `mag-apply` alone; a longer one returns a receipt, then its
 result once, also when it failed or was stopped. The lead never ends.
 
 `waiting-worker` (F-workflows-08) shows that on screen: the worker answers while
-its workflow is held, its run stays in the sidebar, and only the answer it gives
+its workflow is held, the sidebar says that it waits and the inspector for what, and only the answer it gives
 after the workflow's result reaches the lead.
 
 The inline `pwd` and directory-listing cases run in both frontends. The listing

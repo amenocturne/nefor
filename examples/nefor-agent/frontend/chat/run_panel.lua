@@ -16,6 +16,7 @@ local M = { MAX_WIDTH = 36, LINGER_MS = 2000 }
 local LOOK = {
   pending = { glyph = "○", style = STYLE.panel_pending },
   running = { glyph = "●", style = STYLE.panel_running },
+  waiting = { glyph = "○", style = STYLE.panel_pending },
   done    = { glyph = "✓", style = STYLE.panel_done },
   failed  = { glyph = "⊗", style = STYLE.panel_error },
   killed  = { glyph = "⊗", style = STYLE.panel_error },
@@ -99,7 +100,7 @@ local function node_row_widget(row, now_ms, selected)
   local count = node.display_count
   return tui.row { gap = 0, children = {
     text(string.rep("  ", row.depth) .. look.glyph .. " ", style),
-    text(fmt_elapsed_ms(group_elapsed_ms(node, now_ms)), style),
+    text(node.status == "waiting" and "waits" or fmt_elapsed_ms(group_elapsed_ms(node, now_ms)), style),
     text(" ", style),
     name_widget(node.name, style),
     text(count > 1 and (" (" .. count .. ")") or "", style),
@@ -109,6 +110,16 @@ end
 function M.run_title(run)
   if type(run.run_name) == "string" and run.run_name ~= "" then return run.run_name end
   return run.run_id:sub(1, 8)
+end
+
+-- An agent that waits for its workflows is idle, and would look finished.
+local function mark_waiting(run, nodes)
+  for _, node in ipairs(nodes) do
+    local ids = {}
+    for i, member in ipairs(node.members) do ids[i] = member.id end
+    if node.status == "done" and preview_state.waits(run, ids) then node.status = "waiting" end
+    mark_waiting(run, node.children)
+  end
 end
 
 -- Counts the rows under the header, not the actors behind them.
@@ -182,6 +193,7 @@ function M.row_model(state, now_ms)
       if not first_run then visual_y = visual_y + 1 end
       first_run = false
       local nodes = build_nodes(run)
+      mark_waiting(run, nodes)
       append({ kind = "run_header", run_id = run_id, run = run, nodes = nodes,
         done = count_terminal(nodes), total = #nodes }, 1)
       local function append_logical_node(group, depth)
