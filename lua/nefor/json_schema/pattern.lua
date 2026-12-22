@@ -243,7 +243,7 @@ match_node = function(node, subject, position, continue)
     return position == 1 and continue(position)
   elseif kind == "eol" then
     return position == #subject + 1 and continue(position)
-  elseif kind == "repeat" then
+  else -- repeat
     local function attempt(count, at)
       if count < node.max and match_node(node.node, subject, at, function(after)
         -- A zero-width iteration cannot make progress; stop repeating.
@@ -256,10 +256,11 @@ match_node = function(node, subject, position, continue)
     end
     return attempt(0, position)
   end
-  error("pattern: unknown node kind " .. tostring(kind))
 end
 
 -- compile(source) -> matcher | nil, error
+-- `Parser:fail` leaves the recursive parser from any depth; it is caught only
+-- here, and only as the table it raised.
 function M.compile(source)
   if type(source) ~= "string" then return nil, "pattern must be a string" end
   local parser = setmetatable({ src = source, pos = 1 }, Parser)

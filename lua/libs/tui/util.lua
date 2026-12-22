@@ -24,21 +24,15 @@ end
 --   string   -> wrapped in tui.text with the given style
 --   function -> invoked with no args; result re-resolved
 --   table    -> assumed to already be a tui-tree, passed through
--- nil short-circuits to nil. Anything else is a usage bug — error with
--- a message that names the offending type so the user can correct it.
+-- nil short-circuits to nil.
 function M.resolve_content(content, style)
-  if content == nil then return nil end
   if type(content) == "function" then
     return M.resolve_content(content(), style)
   end
   if type(content) == "string" then
     return tui.text { content = content, style = style, wrap = "word" }
   end
-  if type(content) == "table" then
-    return content
-  end
-  error("resolve_content: unsupported content type " .. type(content)
-        .. " (expected nil, string, function, or table)")
+  return content
 end
 
 -- Bordered box around `child`. `key` stamps the outer column so the

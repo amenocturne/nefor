@@ -202,10 +202,4 @@ do
 
   assert(not context():compose("BASE"):find("# MAG workspace", 1, true),
     "no workspace section without a workspace")
-  expect_error("workspace or workspace_parent, not both", function()
-    context():compose("BASE", { workspace = "/a", workspace_parent = "/b" })
-  end)
-  expect_error("mag-context workspace_parent must be a non-empty string", function()
-    context():compose("BASE", { workspace_parent = "" })
-  end)
 end

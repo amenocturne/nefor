@@ -2,12 +2,6 @@ local M = {}
 
 function M.view(opts)
   opts = opts or {}
-  if type(opts) ~= "table" then
-    error("chat.view: opts must be a table, got " .. type(opts))
-  end
-  if type(opts.render_entry) ~= "function" then
-    error("chat.view: opts.render_entry is required (must be a function), got " .. type(opts.render_entry))
-  end
   local entries = (opts.entries and opts.entries()) or {}
   local key = opts.key or "chat"
   local gap = opts.gap or 1

@@ -11,8 +11,7 @@ local json = type(nefor) == "table" and nefor.json or nil
 local function is_array(value)
   if type(value) ~= "table" or type(json) ~= "table"
       or type(json.is_array) ~= "function" then return false end
-  local ok, result = pcall(json.is_array, value)
-  return ok and result == true
+  return json.is_array(value)
 end
 
 local function copy(value, seen, on_table)

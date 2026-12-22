@@ -60,13 +60,6 @@ local runtime, skills = "# Runtime Context\n\nFixture runtime.", "# Skills\n\nFi
 local trailing = { runtime, skills }
 local user = "First worker assignment."
 
-local function expect_error(fragment, opts)
-  local ok, err = pcall(mag.compose, mag, authored, opts)
-  assert(not ok and tostring(err):find(fragment, 1, true), tostring(err))
-end
-expect_error("mag_context must be a boolean", { mag_context = "no" })
-expect_error("without MAG context takes no workspace", { mag_context = false, workspace = "/w" })
-expect_error("without MAG context takes no workspace", { mag_context = false, workspace_parent = "/w" })
 assert(mag:compose(authored, { mag_context = true, workspace = "/w" })
   == mag:compose(authored, { workspace = "/w" }), "mag_context = true is the default")
 

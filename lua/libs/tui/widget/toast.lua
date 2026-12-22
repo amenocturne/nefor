@@ -63,9 +63,6 @@ end
 
 function M.view(opts)
   opts = opts or {}
-  if type(opts) ~= "table" then
-    error("toast.view: opts must be a table, got " .. type(opts))
-  end
   local toasts = opts.toasts or {}
   if #toasts == 0 then return nil end
   local now = opts.now_ms or tui.now_ms()

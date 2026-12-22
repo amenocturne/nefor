@@ -151,13 +151,7 @@ end
 
 function M.view(opts)
   opts = opts or {}
-  if type(opts) ~= "table" then
-    error("prompt.view: opts must be a table, got " .. type(opts))
-  end
   local state = opts.state or {}
-  if type(state) ~= "table" then
-    error("prompt.view: opts.state must be a table, got " .. type(state))
-  end
   local focused = opts.focused ~= false
   local border_style = focused
     and opts.border_style
@@ -224,9 +218,6 @@ end
 -- nil otherwise. Patch keys equal to util.NIL clear the slot.
 function M.handle(opts, msg)
   opts = opts or {}
-  if type(opts) ~= "table" then
-    error("prompt.handle: opts must be a table, got " .. type(opts))
-  end
   if msg == nil or msg.kind == nil then return nil end
   local state = opts.state or {}
   local kind = msg.kind

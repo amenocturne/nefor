@@ -274,39 +274,19 @@ end
 
 local function with_trailing(self, parts, opts)
   for _, section in ipairs(self.trailing_sections) do append_nonempty(parts, section) end
-  for _, section in ipairs(dense_list(opts.trailing_sections or {},
-      "mag-context compose trailing_sections")) do
-    append_nonempty(parts, section)
-  end
+  for _, section in ipairs(opts.trailing_sections or {}) do append_nonempty(parts, section) end
   return table.concat(parts, "\n\n---\n\n")
 end
 
 function Context:compose(base_system, opts)
   opts = opts or {}
-  if type(opts) ~= "table" then error("mag-context compose options must be a table", 2) end
-  if opts.mag_context ~= nil and type(opts.mag_context) ~= "boolean" then
-    error("mag-context compose mag_context must be a boolean", 2)
-  end
   local parts = {}
   append_nonempty(parts, base_system)
-  if opts.mag_context == false then
-    if opts.workspace ~= nil or opts.workspace_parent ~= nil then
-      error("mag-context compose without MAG context takes no workspace", 2)
-    end
-    return with_trailing(self, parts, opts)
-  end
+  if opts.mag_context == false then return with_trailing(self, parts, opts) end
   parts[#parts + 1] = self.reasoner_intro
 
   for _, guide in ipairs(self.guides) do
     parts[#parts + 1] = headed_guide(guide)
-  end
-
-  if opts.workspace ~= nil then nonempty(opts.workspace, "mag-context workspace") end
-  if opts.workspace_parent ~= nil then
-    nonempty(opts.workspace_parent, "mag-context workspace_parent")
-    if opts.workspace ~= nil then
-      error("mag-context compose takes workspace or workspace_parent, not both", 2)
-    end
   end
 
   local references = { "# MAG references\n\nFull MAG Book: `" .. self.book_path ..

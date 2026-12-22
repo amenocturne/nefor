@@ -56,13 +56,7 @@ end
 
 function M.view(opts)
   opts = opts or {}
-  if type(opts) ~= "table" then
-    error("picker.view: opts must be a table, got " .. type(opts))
-  end
   local state = opts.state or {}
-  if type(state) ~= "table" then
-    error("picker.view: opts.state must be a table, got " .. type(state))
-  end
   local entries  = (opts.entries and opts.entries()) or {}
   local query    = state.query or ""
   local matches  = M.filter(opts, entries, query)
@@ -121,10 +115,8 @@ function M.view(opts)
         body[#body + 1] = tui.text {
           content = rendered, style = style, wrap = "none",
         }
-      elseif type(rendered) == "table" then
-        body[#body + 1] = rendered
       else
-        error("picker: format_entry must return string or table, got " .. type(rendered))
+        body[#body + 1] = rendered
       end
     end
   end
@@ -139,15 +131,6 @@ end
 
 function M.handle(opts, msg)
   opts = opts or {}
-  if type(opts) ~= "table" then
-    error("picker.handle: opts must be a table, got " .. type(opts))
-  end
-  if opts.on_select ~= nil and type(opts.on_select) ~= "function" then
-    error("picker.handle: opts.on_select must be a function, got " .. type(opts.on_select))
-  end
-  if opts.on_cancel ~= nil and type(opts.on_cancel) ~= "function" then
-    error("picker.handle: opts.on_cancel must be a function, got " .. type(opts.on_cancel))
-  end
   if msg == nil or msg.kind == nil then return nil end
   local kind = msg.kind
   local state    = opts.state or {}

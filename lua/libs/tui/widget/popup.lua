@@ -31,18 +31,12 @@ end
 
 function M.view(opts)
   if not opts or opts.open == false then return nil end
-  if type(opts) ~= "table" then
-    error("popup.view: opts must be a table, got " .. type(opts))
-  end
   local child = util.resolve_content(opts.child)
   local pad = opts.pad
   if pad == nil then pad = 1 end
   local body = child and tui.padding { value = pad, child = child } or nil
   local header = nil
   if opts.title ~= nil then
-    if type(opts.title) ~= "string" then
-      error("popup.view: opts.title must be a string, got " .. type(opts.title))
-    end
     header = tui.text {
       content = opts.title,
       style   = opts.title_style,
@@ -79,14 +73,8 @@ function M.handle(opts, msg)
   if msg == nil or msg.kind == nil then return nil end
   local keys = opts.keys
   if keys == nil then return nil end
-  if type(keys) ~= "table" then
-    error("popup.handle: opts.keys must be a table, got " .. type(keys))
-  end
   local fn = keys[msg.kind]
   if fn == nil then return nil end
-  if type(fn) ~= "function" then
-    error("popup.handle: keys[" .. tostring(msg.kind) .. "] must be a function, got " .. type(fn))
-  end
   return fn(build_api(), msg)
 end
 

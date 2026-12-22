@@ -472,18 +472,6 @@ end
 local util = require("libs.tui.util")
 
 do
-  local ok, err = pcall(util.resolve_content, 42)
-  assert_true(not ok, "resolve_content rejects numbers")
-  assert_true(err:find("unsupported content type") ~= nil,
-    "resolve_content error names the issue")
-end
-
-do
-  local ok = pcall(util.resolve_content, true)
-  assert_true(not ok, "resolve_content rejects booleans")
-end
-
-do
   -- shallow_merge is an internal helper between widget modules; it
   -- trusts the contract and does not assert on bad input. It returns
   -- an empty table when either side is nil/non-table-iterable.
