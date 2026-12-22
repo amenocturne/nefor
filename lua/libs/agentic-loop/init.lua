@@ -7,6 +7,7 @@ local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local session_protocol = require("nefor.session_protocol")
+local json_decode = require("core.json_decode")
 local json = nefor.json
 
 local envelope        = require("core.envelope")
@@ -1917,7 +1918,7 @@ local function new(opts, test_hooks)
     -- Targeted Step entries are private to the addressed peer.
     if entry.origin == "step" and entry.target ~= nil then return end
 
-    local ok, decoded = pcall(json.decode, entry.payload)
+    local ok, decoded = pcall(json_decode.owned, entry.payload)
     if not ok or type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     local body = decoded.body
     local kind = body.kind
