@@ -659,6 +659,28 @@ fn provider_usage_compositor_preserves_generic_ledger_invariants() {
         assert(replayed._internals.usage_value("meter/a").reason
           == "malformed_contribution_record")
 
+        -- A late charge after cancellation still counts, but cannot account for B.
+        local concurrent = provider.spawn_spec("meter", { "/bin/true" }, options())
+        _test.delivered()
+        for _, id in ipairs({ "A", "B" }) do
+          concurrent.to_plugin({{ type = "event", from = "conversation-manager", body = {
+            kind = "conversation.provider.invoke", approval_policy = "Default", provider = "meter",
+            request_id = id, conversation_id = id, watermark = 0 } }})
+          assert(_test.delivered()[1].body.request_id == id)
+        end
+        concurrent.to_plugin({{ type = "event", from = "conversation-manager", body = {
+          kind = "conversation.provider.cancel", request_id = "A" } }})
+        assert(_test.delivered()[1].kind == "meter.completion.cancel")
+        concurrent.from_plugin({{ type = "event", from = "meter", body = {
+          kind = "meter.completion.event", event = "usage", request_id = "A", completion_id = "charge-A",
+          usage = { extensions = { cost_a = 0.25, cost_b = 1, byok_b = false } } } }})
+        assert(concurrent._internals.usage_value("meter/a").amount == "0.25")
+        concurrent.from_plugin({{ type = "event", from = "meter", body = {
+          kind = "meter.completion.event", event = "completed", request_id = "B", model = "one" } }})
+        local total = concurrent._internals.usage_value("meter/a")
+        assert(total.kind == "unknown" and total.reason == "authoritative_usage_missing",
+          "B completed without usage; got " .. total.kind .. " " .. tostring(total.amount or total.reason))
+
         -- Config errors are rejected while constructing the compositor.
         local invalid = options()
         invalid.usage.contributions[1].event_kind = nil

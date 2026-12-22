@@ -93,7 +93,6 @@ function M.spawn_spec(name, command, opts)
   local pending_requests = {}
   local usage_config = opts.usage
   local usage_values = {}
-  local usage_value_versions = {}
   local usage_contributions = {}
   -- Imported rows are not peer egress. Stage only this provider's saved
   -- accounting records until the matching live cold opening activates them.
@@ -103,7 +102,6 @@ function M.spawn_spec(name, command, opts)
   local contribution_rules_by_kind = {}
   local cancelled_requests = {}
   local contribution_totals = {}
-  local request_usage_versions = {}
   local session_generation = 0
   -- A model selection this provider has been asked to adopt but has not
   -- acknowledged yet. The binary reports a refusal as an untargeted turn error;
@@ -156,7 +154,6 @@ function M.spawn_spec(name, command, opts)
 
   local function set_usage(usage_id, usage)
     usage_values[usage_id] = copy_usage(usage)
-    usage_value_versions[usage_id] = (usage_value_versions[usage_id] or 0) + 1
     if not restoring_usage then publish_usage({ usage_id }) end
   end
 
@@ -320,11 +317,8 @@ function M.spawn_spec(name, command, opts)
       conversation_id = body.conversation_id,
       session_generation = session_generation,
       model = body.model,
+      charged = {},
     }
-    request_usage_versions[body.request_id] = {}
-    for _, rule in ipairs((usage_config and usage_config.contributions) or {}) do
-      request_usage_versions[body.request_id][rule.usage_id] = usage_value_versions[rule.usage_id] or 0
-    end
     if body.notice_id ~= nil then
       emit_synthetic(name, provider_protocol.context_included { provider = name,
         request_id = body.request_id, conversation_id = body.conversation_id, model = body.model,
@@ -346,7 +340,6 @@ function M.spawn_spec(name, command, opts)
     if not pending then return body.provider == name end
     pending_requests[request_id] = nil
     cancelled_requests[request_id] = session_generation
-    request_usage_versions[request_id] = nil
     -- The manager has already cancelled the invocation. Late usage still counts.
     local native = translator.cancel_completion(request_id)
     local ok, err = translator.deliver(native)
@@ -539,6 +532,8 @@ function M.spawn_spec(name, command, opts)
                   poison_usage(usage_id, "invalid_cost")
                 else
                   contribution_totals[usage_id] = total
+                  local pending = pending_requests[body.request_id]
+                  if pending then pending.charged[usage_id] = true end
                   set_usage(usage_id,
                     { kind = "monetary", amount = total, currency = rule.currency })
                   emit_synthetic(name, {
@@ -826,17 +821,15 @@ function M.spawn_spec(name, command, opts)
           translated.kind = nil
           publish_context_usage(translated)
           record_configured_usage(translated)
-          if translated.event == "completed" or translated.event == "result" then
+          local pending = pending_requests[request_id]
+          if pending and (translated.event == "completed" or translated.event == "result") then
             for _, rule in ipairs((usage_config and usage_config.contributions) or {}) do
-              local started_version = request_usage_versions[request_id]
-                and request_usage_versions[request_id][rule.usage_id] or 0
-              if request_usage_versions[request_id] ~= nil
-                and (usage_value_versions[rule.usage_id] or 0) == started_version then
+              if not pending.charged[rule.usage_id] and not poisoned_usage[rule.usage_id] then
                 poison_usage(rule.usage_id, "authoritative_usage_missing")
               end
             end
           end
-          if pending_requests[request_id] then
+          if pending then
             report(translated)
             if (translated.event == "retry" or translated.event == "retry_decision")
                 and type(translated.failure_message) == "string" then
@@ -855,7 +848,6 @@ function M.spawn_spec(name, command, opts)
               or translated.event == "interrupted" then
             pending_requests[request_id] = nil
             cancelled_requests[request_id] = nil
-            request_usage_versions[request_id] = nil
           end
         end
         goto continue
@@ -886,7 +878,7 @@ function M.spawn_spec(name, command, opts)
         error = "Provider model selection delivery failed" })
     end
     local requests = pending_requests
-    pending_requests, request_usage_versions = {}, {}
+    pending_requests = {}
     for id, pending in pairs(requests) do
       report({ request_id = id, conversation_id = pending.conversation_id, event = "error",
         error = { code = "provider_delivery_failed", outcome = "unknown",
@@ -939,7 +931,6 @@ function M.spawn_spec(name, command, opts)
         poisoned_usage = {}
         contribution_totals = {}
         cancelled_requests = {}
-        request_usage_versions = {}
         local adopt_accounting = imported_accounting and body.from_resume == true
           and body.resume_id == accounting_opening
         -- Nobody should see an empty ledger between reset and adoption. The
