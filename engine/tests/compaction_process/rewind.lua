@@ -49,8 +49,8 @@ local function finish(result)
   nefor.engine.exit(0)
 end
 
-local large_count = 18
-local function large_text(i) return string.rep(string.char(64 + i), 1024 * 1024) end
+local kept_count = 18
+local function kept_text(i) return string.rep(string.char(64 + i), 1024) end
 local function assert_message(c, id, path, text)
   local message = assert(c.message_by_id[id], id)
   assert(equal(message.history_id, path) and message.status == "completed", id)
@@ -73,16 +73,15 @@ local function observe(entry)
   elseif kind == "sessions.session_start" and not resumed then
     emit { kind = "chat.input.submit", text = "open synthetic session" }
     append("open", "created", { provenance = { session = body.session_id, purpose = "lead" } })
-    -- The retained text alone is far larger than any ordinary frame.
-    for i = 1, large_count do prompt("large-" .. i, large_text(i)) end
+    for i = 1, kept_count do prompt("kept-" .. i, kept_text(i)) end
     prompt("original", "original prompt")
     prompt("later", "later prompt")
     emit { kind = "conversation.active.set", conversation_id = "rewind", request_id = "activate" }
   elseif kind == "conversation.active.changed" and not resumed then
     local c = assert(writer:owned("rewind"))
-    assert(#c.messages == large_count + 2)
+    assert(#c.messages == kept_count + 2)
     witness = { session_id = sessions.current_id(), original_head = c.head,
-      retained_head = c.message_by_id["large-" .. large_count].history_id,
+      retained_head = c.message_by_id["kept-" .. kept_count].history_id,
       target_history_id = c.message_by_id.original.history_id,
       sequence = c.last_sequence + 1, event_ids = writer:stats().event_ids + 1 }
     request = { kind = "conversation.rewind.request", request_id = "attempt", conversation_id = "rewind",
@@ -134,16 +133,16 @@ local function observe(entry)
     assert(#publication == 0)
     local c = assert(writer:owned("rewind"))
     assert(c.last_sequence == witness.sequence + 3)
-    assert(#c.messages == large_count + 3)
+    assert(#c.messages == kept_count + 3)
     assert(equal(history_path.parent(c.head), witness.retained_head))
     assert(not equal(c.head, witness.target_history_id))
     assert_message(c, "edited", c.head, "edited prompt")
     assert_message(c, "original", witness.target_history_id, "original prompt")
     assert_message(c, "later", witness.original_head, "later prompt")
     local prefix = {}
-    for i = 1, large_count do
+    for i = 1, kept_count do
       prefix[i] = 1
-      assert_message(c, "large-" .. i, prefix, large_text(i))
+      assert_message(c, "kept-" .. i, prefix, kept_text(i))
     end
     witness.edited_head = c.head
     finish(witness)

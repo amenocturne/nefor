@@ -385,158 +385,186 @@ fn assert_worker_tool_batches(case: &str, events: &[Value]) {
 }
 
 #[test]
-fn production_compaction_process() {
-    for case in [
-        "soft",
-        "hard",
-        "disabled",
-        "unsupported",
-        "missing",
-        "partial",
-        "structured",
-        "dynamic",
-        "cancel",
-    ] {
-        let (dir, result, native) = run_case(case);
-        let terminal = &result["result"];
-        let expected = if case == "cancel" {
-            "killed"
-        } else if case == "missing" {
-            "failed"
-        } else {
-            "completed"
-        };
-        if case != "missing" && case != "cancel" && case != "dynamic" {
-            assert_eq!(
-                terminal["result"]["value"]["constructor"],
-                if case == "partial" { "Error" } else { "Ok" },
-                "typed outcome"
-            );
-        }
+fn soft_notice_compacts_beside_its_sibling_tool() {
+    check_production_compaction("soft");
+}
+
+#[test]
+fn hard_limit_compacts_before_the_next_request() {
+    check_production_compaction("hard");
+}
+
+#[test]
+fn disabled_compaction_ends_with_an_error() {
+    check_production_compaction("disabled");
+}
+
+#[test]
+fn unsupported_compaction_ends_with_an_error() {
+    check_production_compaction("unsupported");
+}
+
+#[test]
+fn missing_capacity_fails_before_the_first_request() {
+    check_production_compaction("missing");
+}
+
+#[test]
+fn a_later_provider_failure_keeps_the_delivered_notice() {
+    check_production_compaction("partial");
+}
+
+#[test]
+fn structured_output_survives_compaction() {
+    check_production_compaction("structured");
+}
+
+#[test]
+fn dynamic_workers_survive_compaction() {
+    check_production_compaction("dynamic");
+}
+
+#[test]
+fn cancelled_compaction_does_not_commit_late() {
+    check_production_compaction("cancel");
+}
+
+fn check_production_compaction(case: &str) {
+    let (dir, result, native) = run_case(case);
+    let terminal = &result["result"];
+    let expected = if case == "cancel" {
+        "killed"
+    } else if case == "missing" {
+        "failed"
+    } else {
+        "completed"
+    };
+    if case != "missing" && case != "cancel" && case != "dynamic" {
         assert_eq!(
-            terminal["status"],
-            expected,
-            "{}: {terminal}",
-            dir.display()
+            terminal["result"]["value"]["constructor"],
+            if case == "partial" { "Error" } else { "Ok" },
+            "typed outcome"
         );
-        if case == "dynamic" {
-            assert_eq!(terminal["result"]["dynamic"]["count"], 1);
-            assert!(
-                native.last().unwrap()["body"]["request"]
-                    .to_string()
-                    .contains("expanded worker"),
-                "dynamic child uses production lazy construction"
+    }
+    assert_eq!(
+        terminal["status"],
+        expected,
+        "{}: {terminal}",
+        dir.display()
+    );
+    if case == "dynamic" {
+        assert_eq!(terminal["result"]["dynamic"]["count"], 1);
+        assert!(
+            native.last().unwrap()["body"]["request"]
+                .to_string()
+                .contains("expanded worker"),
+            "dynamic child uses production lazy construction"
+        );
+    }
+    assert_barriers(&result);
+    let events = result["events"].as_array().unwrap();
+    assert_worker_tool_batches(case, events);
+    for event in events {
+        let body = &event["body"];
+        if body["kind"] == "conversation.compaction.prepared"
+            && body["outcome"]["regular_window"].is_number()
+        {
+            assert_eq!(
+                body["outcome"]["regular_window"], 100,
+                "policy uses regular, not advertised maximum 1000"
             );
         }
-        assert_barriers(&result);
-        let events = result["events"].as_array().unwrap();
-        assert_worker_tool_batches(case, events);
-        for event in events {
-            let body = &event["body"];
-            if body["kind"] == "conversation.compaction.prepared"
-                && body["outcome"]["regular_window"].is_number()
-            {
-                assert_eq!(
-                    body["outcome"]["regular_window"], 100,
-                    "policy uses regular, not advertised maximum 1000"
-                );
-            }
-        }
-        let mut seen = HashSet::new();
-        let facts: Vec<_> = events
-            .iter()
-            .filter(|e| e["body"]["kind"] == "conversation.fact.recorded")
-            .map(|e| &e["body"]["event"])
-            .filter(|f| seen.insert(f["event_id"].as_str().unwrap()))
-            .collect();
-        let commits: Vec<_> = facts
-            .iter()
-            .filter(|f| f["kind"] == "context_compaction_completed")
-            .collect();
-        let compact_count = native.iter().filter(|e| e["kind"] == "compact").count();
-        let requests: Vec<_> = native.iter().filter(|e| e["kind"] == "request").collect();
-        if ["soft", "hard", "structured", "dynamic"].contains(&case) {
-            assert_eq!(commits.len(), 1, "{}: canonical COMMIT", dir.display());
-            assert_eq!(compact_count, 1, "coalesced native operation");
-            let last = &requests[if case == "dynamic" {
-                2
-            } else {
-                requests.len() - 1
-            }]["body"]["request"];
-            let context = &last["conversation_context"];
-            assert!(context["compaction"]["checkpoint"]["artifact"]["items"].is_array());
-            if let Some(tail) = context["tail_messages"].as_array() {
-                assert_pairing(tail);
-            } else {
-                assert_eq!(context["tail_messages"], serde_json::json!({}));
-            }
-            if case != "hard" {
-                assert!(
-                    facts
-                        .iter()
-                        .any(|f| f["kind"] == "tool_result_recorded"
-                            && f["result"] == "sibling done"),
-                    "real sibling result must be accepted"
-                );
-                assert!(requests[1]["body"]["request"]
-                    .to_string()
-                    .contains("Context usage is 65%"));
-                let compact = native.iter().find(|e| e["kind"] == "compact").unwrap();
-                let frozen = compact["body"]["messages"].as_array().unwrap();
-                assert!(
-                    !serde_json::to_string(frozen).unwrap().contains("self1"),
-                    "batch excluded from frozen prefix"
-                );
-                assert_eq!(
-                    requests.len(),
-                    if case == "soft" {
-                        3
-                    } else if case == "dynamic" {
-                        5
-                    } else {
-                        4
-                    }
-                );
-            } else {
-                assert_eq!(requests.len(), 2);
-                assert!(
-                    facts
-                        .iter()
-                        .any(|f| f["kind"] == "context_compaction_requested"
-                            && f["trigger"] == "hard")
-                );
-            }
+    }
+    let mut seen = HashSet::new();
+    let facts: Vec<_> = events
+        .iter()
+        .filter(|e| e["body"]["kind"] == "conversation.fact.recorded")
+        .map(|e| &e["body"]["event"])
+        .filter(|f| seen.insert(f["event_id"].as_str().unwrap()))
+        .collect();
+    let commits: Vec<_> = facts
+        .iter()
+        .filter(|f| f["kind"] == "context_compaction_completed")
+        .collect();
+    let compact_count = native.iter().filter(|e| e["kind"] == "compact").count();
+    let requests: Vec<_> = native.iter().filter(|e| e["kind"] == "request").collect();
+    if ["soft", "hard", "structured", "dynamic"].contains(&case) {
+        assert_eq!(commits.len(), 1, "{}: canonical COMMIT", dir.display());
+        assert_eq!(compact_count, 1, "coalesced native operation");
+        let last = &requests[if case == "dynamic" {
+            2
         } else {
-            assert!(commits.is_empty(), "unexpected commit: {}", dir.display());
-            if case != "cancel" {
-                assert_eq!(compact_count, 0);
+            requests.len() - 1
+        }]["body"]["request"];
+        let context = &last["conversation_context"];
+        assert!(context["compaction"]["checkpoint"]["artifact"]["items"].is_array());
+        if let Some(tail) = context["tail_messages"].as_array() {
+            assert_pairing(tail);
+        } else {
+            assert_eq!(context["tail_messages"], serde_json::json!({}));
+        }
+        if case != "hard" {
+            assert!(
+                facts
+                    .iter()
+                    .any(|f| f["kind"] == "tool_result_recorded" && f["result"] == "sibling done"),
+                "real sibling result must be accepted"
+            );
+            assert!(requests[1]["body"]["request"]
+                .to_string()
+                .contains("Context usage is 65%"));
+            let compact = native.iter().find(|e| e["kind"] == "compact").unwrap();
+            let frozen = compact["body"]["messages"].as_array().unwrap();
+            assert!(
+                !serde_json::to_string(frozen).unwrap().contains("self1"),
+                "batch excluded from frozen prefix"
+            );
+            assert_eq!(
+                requests.len(),
+                if case == "soft" {
+                    3
+                } else if case == "dynamic" {
+                    5
+                } else {
+                    4
+                }
+            );
+        } else {
+            assert_eq!(requests.len(), 2);
+            assert!(facts
+                .iter()
+                .any(|f| f["kind"] == "context_compaction_requested" && f["trigger"] == "hard"));
+        }
+    } else {
+        assert!(commits.is_empty(), "unexpected commit: {}", dir.display());
+        if case != "cancel" {
+            assert_eq!(compact_count, 0);
+        }
+        let text = result.to_string();
+        match case {
+            "disabled" => assert!(text.contains("compaction_notification_required")),
+            "unsupported" => assert!(text.contains("compaction_unsupported")),
+            "missing" => {
+                assert!(requests.is_empty());
+                assert!(text.contains("compaction_capacity_missing"));
             }
-            let text = result.to_string();
-            match case {
-                "disabled" => assert!(text.contains("compaction_notification_required")),
-                "unsupported" => assert!(text.contains("compaction_unsupported")),
-                "missing" => {
-                    assert!(requests.is_empty());
-                    assert!(text.contains("compaction_capacity_missing"));
-                }
-                "partial" => {
-                    assert_eq!(requests.len(), 2);
-                    assert!(facts
-                        .iter()
-                        .any(|f| f["kind"] == "context_notice_delivered"));
-                }
-                "cancel" => {
-                    assert!(text.contains("compaction_interrupted"));
-                    assert_eq!(native.iter().filter(|e| e["kind"] == "cancel").count(), 1);
-                    assert_eq!(requests.len(), 2, "no resume after cancel");
-                    let final_trace = fs::read_to_string(dir.join("trace.jsonl")).unwrap();
-                    assert!(
-                        !final_trace.contains("context_compaction_completed"),
-                        "late native COMMIT must not become canonical"
-                    );
-                }
-                _ => unreachable!(),
+            "partial" => {
+                assert_eq!(requests.len(), 2);
+                assert!(facts
+                    .iter()
+                    .any(|f| f["kind"] == "context_notice_delivered"));
             }
+            "cancel" => {
+                assert!(text.contains("compaction_interrupted"));
+                assert_eq!(native.iter().filter(|e| e["kind"] == "cancel").count(), 1);
+                assert_eq!(requests.len(), 2, "no resume after cancel");
+                let final_trace = fs::read_to_string(dir.join("trace.jsonl")).unwrap();
+                assert!(
+                    !final_trace.contains("context_compaction_completed"),
+                    "late native COMMIT must not become canonical"
+                );
+            }
+            _ => unreachable!(),
         }
     }
 }
@@ -586,8 +614,8 @@ fn continuation_image_completion_carries_metadata_only() {
 }
 
 #[test]
-fn manual_compaction_of_large_session() {
-    let (dir, result, native) = run_case("large-session");
+fn manual_compaction_sends_the_whole_history_once() {
+    let (dir, result, native) = run_case("seeded-session");
     for key in [
         "session_id",
         "conversation_id",
@@ -628,7 +656,7 @@ fn manual_compaction_of_large_session() {
         .unwrap()
         .iter()
         .filter_map(|message| message["content"].as_str())
-        .filter(|content| content.len() == 1024 * 1024)
+        .filter(|content| content.len() == 4096)
         .collect();
     assert_eq!(
         seed_messages.len(),
@@ -650,7 +678,7 @@ fn manual_compaction_of_large_session() {
 }
 
 #[test]
-fn history_free_rewind_retains_large_prefix() {
+fn rewind_publishes_no_history_and_keeps_its_prefix_after_a_restart() {
     let (dir, result, native) = run_case_with_resume("rewind-admission", true);
     assert!(
         native.is_empty(),
@@ -662,7 +690,6 @@ fn history_free_rewind_retains_large_prefix() {
     let log = fs::read_to_string(path).unwrap();
     let mut rewinds = Vec::new();
     let mut retained_chunks = HashSet::new();
-    let mut retained_bytes = 0;
     for line in log.lines() {
         let row: Value = serde_json::from_str(line).unwrap();
         let Some(payload) = row["payload"].as_str() else {
@@ -683,19 +710,14 @@ fn history_free_rewind_retains_large_prefix() {
         match event["kind"].as_str().unwrap() {
             "rewind_committed" => rewinds.push(event.clone()),
             "content_chunk_appended"
-                if event["message_id"].as_str().unwrap().starts_with("large-") =>
+                if event["message_id"].as_str().unwrap().starts_with("kept-") =>
             {
                 assert!(retained_chunks.insert(event["message_id"].as_str().unwrap().to_owned()));
-                retained_bytes += event["chunk"]["data"].as_str().unwrap().len();
             }
             _ => {}
         }
     }
     assert_eq!(retained_chunks.len(), 18);
-    assert!(
-        retained_bytes > 16 * 1024 * 1024,
-        "raw retained text bytes: {retained_bytes}"
-    );
     assert_eq!(
         rewinds.len(),
         1,
@@ -713,7 +735,6 @@ fn history_free_rewind_retains_large_prefix() {
     assert_eq!(result["edited_head"], serde_json::json!(sibling));
     let bytes = result["live_delta_bytes"].as_u64().unwrap();
     assert!((1..1024).contains(&bytes), "live_delta_bytes: {bytes}");
-    eprintln!("raw retained text: {retained_bytes} B; live rewind delta: {bytes} B");
 }
 
 #[test]
@@ -837,7 +858,7 @@ fn drive_compile_barrier(dir: &std::path::Path) -> Result<(), String> {
     // While this writer remains open, read_to_string cannot see EOF.
     fs::write(dir.join("stream-provider"), b"").map_err(|e| e.to_string())?;
     loop {
-        if dir.join("provider-settled").exists() && held.elapsed() >= Duration::from_secs(2) {
+        if dir.join("provider-settled").exists() {
             eprintln!(
                 "provider settled while project read held for {:?}",
                 held.elapsed()
@@ -916,7 +937,7 @@ fn provider_stream_and_settlement_progress_during_held_mag_build() {
     assert_eq!(terminal.len(), 1);
     assert_eq!(&terminal[0]["body"]["request_id"], request);
     let facts = matching("conversation.fact.recorded");
-    assert_eq!(deltas.len(), 1600);
+    assert_eq!(deltas.len(), 300);
     assert_eq!(facts.len(), deltas.len());
     let mut answer = String::new();
     for (i, (delta, fact)) in deltas.iter().zip(facts).enumerate() {

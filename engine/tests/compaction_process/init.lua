@@ -21,14 +21,14 @@ require("libs.generic-provider").declare(); require("libs.generic-tool").declare
 local compile_pressure = CASE == "compile-pressure"
 local authored_cancel = CASE == "authored-cancel"
 local admission_case = CASE:match("^admission%-")
-local large_session = CASE == "large-session" and dofile(ROOT .. "/engine/tests/compaction_process/large_session.lua")
+local seeded_session = CASE == "seeded-session" and dofile(ROOT .. "/engine/tests/compaction_process/seeded_session.lua")
 local held_ack
 local service=require("libs.conversation-manager.service").new()
 local private = require("runtime.private-results").new()
 local settlements = private.settlement { item_limit = require("libs.model-context-policy").item_limit }
 local manager = {service=service, read_imported=resume_phase or nil, resume_id=resume_id, settlement_ingress=settlements}
-if large_session then
-manager.emit = function(payload) large_session.observe(payload, nefor.engine.send) end
+if seeded_session then
+manager.emit = function(payload) seeded_session.observe(payload, nefor.engine.send) end
 elseif CASE ~= "tool-batch" and not authored_cancel and not admission_case and not compile_pressure and not CASE:match("^resume%-") then
 manager.emit = function(payload)
   local body=nefor.json.decode(payload).body
@@ -114,9 +114,9 @@ if admission_case then
   local start = dofile(ROOT .. "/engine/tests/compaction_process/admission.lua")
   return start(service)
 end
-if large_session then return large_session.start(service:reader()) end
+if seeded_session then return seeded_session.start(service:reader()) end
 if CASE:match("^resume%-") then
-  return dofile(ROOT .. "/engine/tests/compaction_process/large_session.lua").start(service:reader(), resume_sessions, resume_id)
+  return dofile(ROOT .. "/engine/tests/compaction_process/seeded_session.lua").start(service:reader(), resume_sessions, resume_id)
 end
 local events={}
 local kill_sent=false

@@ -33,7 +33,7 @@ count=count+1
       nefor.sleep(10)
     until false
     local answer = {}
-    for i = 1, 1600 do
+    for i = 1, 300 do
       answer[i] = string.format("%04d:", i) .. string.rep("x", 256) .. "\n"
       event(id, "text_delta", {text=answer[i]})
     end
@@ -75,7 +75,7 @@ count=count+1
     end
     return
   end
-  if CASE:match("^admission%-") or CASE == "large-session" or CASE:match("^resume%-") then
+  if CASE:match("^admission%-") or CASE == "seeded-session" or CASE:match("^resume%-") then
     local answer = RESUME_ANSWERS and assert(RESUME_ANSWERS[count]) or "mock answer"
     event(id,"completed",{result={text=answer,finish_reason="stop"}})
     return

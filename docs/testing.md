@@ -125,8 +125,8 @@ outcomes, successful native evidence without later usage, structured and dynamic
 workers, cancellation with late native results, and effects-free replay. The
 image-completion case checks that a large tool image appears once in the
 canonical fact and that its completion and settlement frames carry metadata
-only. The large-session case compacts and continues a conversation with a
-multi-megabyte history. These process witnesses complement the focused
+only. The seeded-session case compacts and continues a conversation with an
+injected history. These process witnesses complement the focused
 boundary/manager tests; an isolated synchronous facet fixture is not evidence
 for that transport claim.
 

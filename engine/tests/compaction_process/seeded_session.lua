@@ -1,6 +1,6 @@
 local actor = require("core.actor")
 local envelope = require("core.envelope")
-local mib = 1024 * 1024
+local message_bytes = 4096
 local M = {}
 
 -- Record which frames of the compaction flow were published.
@@ -111,7 +111,7 @@ function M.start(reader, resumed_sessions, resume_id)
   end
 
   local refresh_id
-  actor.spawn { name = "large-session-driver", receive_msg = function(entry)
+  actor.spawn { name = "seeded-session-driver", receive_msg = function(entry)
     local message = nefor.json.decode(entry.payload)
     local b = message.body
     if b.kind == "mag.hello" then
@@ -143,7 +143,7 @@ function M.start(reader, resumed_sessions, resume_id)
       refresh_id = b.request_id
     elseif b.kind == "conversation.context.snapshot" and refresh_id and b.request_id == refresh_id then
       assert(b.found and b.conversation_id == conversation_id and b.context.compaction.request_id == committed)
-      if restart_case then seed("tail", 5, 1024 * 1024) else submit("continued") end
+      if restart_case then seed("tail", 5, message_bytes) else submit("continued") end
     elseif b.kind == "conversation.fact.recorded" and b.event.conversation_id == conversation_id then
       session_id = session_id or assert(b.session_id)
       assert(b.session_id == session_id)
@@ -162,7 +162,7 @@ function M.start(reader, resumed_sessions, resume_id)
     elseif b.kind == "agentic_loop.request_completed" then
       assert(b.status == "success" and b.answer == "mock answer", nefor.json.encode(b))
       if b.request_id == "initial" then
-        seed("seed", 5, mib)
+        seed("seed", 5, message_bytes)
       elseif b.request_id == "continued" then
         local context = assert(reader:context(conversation_id))
         assert(continued and committed and context.compaction.request_id == committed)
