@@ -604,29 +604,6 @@ local function handle_chat_submit(msg, state)
   return queued_input.observe_external_submit(state, text, msg.submission_id), {}
 end
 
-local function handle_message(msg, state)
-  local text = msg.text or ""
-  if #text == 0 then return state, {} end
-  local role = msg.role or "system"
-  if role == "user" then
-    local reconciled, matched = queued_input.reconcile_echo(
-      state, msg.submission_ids, msg.message_id, msg.turn_id, text)
-    if matched then return reconciled, {} end
-  end
-  local turn_state = role == "system"
-    and { pending = false, turn_started_at = NIL_SENTINEL }
-    or  {}
-
-  if role == "system" then
-    return transcript.push_entry(shallow_merge(state, turn_state),
-      Entry.system(text)
-    ), {}
-  end
-  local entry = Entry.user(text)
-  entry = Entry.bind_canonical(entry, msg.message_id, msg.turn_id)
-  return transcript.push_entry(shallow_merge(state, turn_state), entry), {}
-end
-
 local function handle_error_append(msg, state)
   local title = type(msg.title) == "string" and msg.title or "Something went wrong"
   local message = type(msg.message) == "string" and msg.message or "The operation failed."
@@ -669,21 +646,6 @@ local function handle_usage_values(msg, state)
   return shallow_merge(state, { usage = usage, popup = popup }), {}
 end
 
-local function handle_tool_start(msg, state)
-  if type(msg.id) ~= "string" or msg.id == "" then
-    error("tool projection: exchange id must be a non-empty string")
-  end
-  if type(msg.name) ~= "string" or msg.name == "" then
-    error("tool projection " .. msg.id .. ": name must be a non-empty string")
-  end
-  if msg.input == nil then
-    error("tool projection " .. msg.id .. ": arguments must be present")
-  end
-  local next_state = transcript.upsert_tool_call(state, msg.id, msg.name, msg.input,
-    (state.tool_displays or {})[msg.name], msg.turn_id)
-  return refresh_prompt_completion(next_state), {}
-end
-
 local function handle_tool_register(msg, state)
   local displays = {}
   for _, spec in ipairs(msg.tools or {}) do
@@ -695,19 +657,6 @@ local function handle_tool_register(msg, state)
     displays[spec.name] = spec.display
   end
   return shallow_merge(state, { tool_displays = displays }), {}
-end
-
-local function handle_tool_end(msg, state)
-  if type(msg.id) ~= "string" or msg.id == "" then
-    error("tool projection: completed exchange id must be a non-empty string")
-  end
-  if msg.output == nil then
-    error("tool projection " .. msg.id .. ": result or error must be present")
-  end
-  local next_state = transcript.attach_tool_end(
-    state, msg.id, msg.output, msg.error == true, msg.completion_delivery)
-  next_state = transcript.flush_graph_results_if_stable(next_state)
-  return refresh_prompt_completion(next_state), {}
 end
 
 local function handle_graph_result_append(msg, state)
@@ -962,237 +911,258 @@ local function settle_terminal_provider_round(state, terminal)
   return transcript.close_lead_unit(next_state)
 end
 
-local function apply_conversation_action(state, item, ordered_cold)
-  if item.kind == "active_changed" then
-    local entries = retain_optimistic_entries(state)
-    return shallow_merge(state, {
-      conversation_id = item.conversation_id,
-      current_context_tokens = NIL_SENTINEL,
-      entries = entries,
-      in_flight = NIL_SENTINEL,
-      active_turn_id = NIL_SENTINEL,
-      active_turn_entry_start = NIL_SENTINEL,
-      raw_selector = raw_selector.initial(),
-      raw_tool_id = NIL_SENTINEL,
-      pending_rewind = NIL_SENTINEL,
-      rewind_notice = NIL_SENTINEL,
-    })
+-- ── what the conversation did ─────────────────────────────────────────
+--
+-- conversation_projection turns the facts of the active conversation into
+-- small actions. Each one changes the transcript, and the fields about the
+-- turn in progress, here.
+
+local on_conversation = {}
+
+function on_conversation.active_changed(state, action)
+  return shallow_merge(state, {
+    conversation_id = action.conversation_id,
+    current_context_tokens = NIL_SENTINEL,
+    entries = retain_optimistic_entries(state),
+    in_flight = NIL_SENTINEL,
+    active_turn_id = NIL_SENTINEL,
+    active_turn_entry_start = NIL_SENTINEL,
+    raw_selector = raw_selector.initial(),
+    raw_tool_id = NIL_SENTINEL,
+    pending_rewind = NIL_SENTINEL,
+    rewind_notice = NIL_SENTINEL,
+  })
+end
+
+function on_conversation.active_cleared(state)
+  return shallow_merge(state, {
+    conversation_id = NIL_SENTINEL,
+    current_context_tokens = NIL_SENTINEL,
+    active_turn_id = NIL_SENTINEL,
+    active_turn_entry_start = NIL_SENTINEL,
+  })
+end
+
+-- The actions that follow draw the whole conversation again.
+function on_conversation.snapshot_reset(state)
+  return shallow_merge(close_and_flush_lead_unit(state), {
+    entries = {},
+    current_context_tokens = NIL_SENTINEL,
+    raw_selector = raw_selector.initial(),
+    raw_tool_id = NIL_SENTINEL,
+  })
+end
+
+function on_conversation.rewind_restored(state, action)
+  return shallow_merge(state, {
+    input_value = action.pending_edit.text or "",
+    pending_rewind = NIL_SENTINEL,
+    rewind_notice = "Rewound to before this prompt — edit and send to continue",
+    pending = false,
+    in_flight = NIL_SENTINEL,
+    active_turn_id = NIL_SENTINEL,
+    active_turn_entry_start = NIL_SENTINEL,
+    queued_entry_id = NIL_SENTINEL,
+    pending_user_echo_id = NIL_SENTINEL,
+  })
+end
+
+-- The edited prompt was sent.
+function on_conversation.rewind_cleared(state)
+  return shallow_merge(state, {
+    input_value = "",
+    rewind_notice = NIL_SENTINEL,
+    pending_rewind = NIL_SENTINEL,
+  })
+end
+
+-- A saved session can end in the middle of a turn. Find where it began.
+function on_conversation.restore_open_boundary(state, action)
+  local first = #state.entries + 1
+  for index, entry in ipairs(state.entries) do
+    if entry.turn_id == action.turn_id then first = index; break end
   end
-  if item.kind == "active_cleared" then
-    return shallow_merge(state, {
-      conversation_id = NIL_SENTINEL,
-      current_context_tokens = NIL_SENTINEL,
-      active_turn_id = NIL_SENTINEL,
-      active_turn_entry_start = NIL_SENTINEL,
-    })
+  return shallow_merge(state, { active_turn_id = action.turn_id, active_turn_entry_start = first })
+end
+
+function on_conversation.turn_started(state, action)
+  if state.active_turn_id == action.turn_id then return shallow_merge(state, { pending = true }) end
+  return shallow_merge(state, {
+    active_turn_id = action.turn_id,
+    active_turn_entry_start = #state.entries + 1,
+    pending = true,
+    turn_discarded_assistant = NIL_SENTINEL,
+  })
+end
+
+-- A message of the person's. Usually it is already on screen, put there when
+-- it was sent.
+function on_conversation.message(state, action)
+  if action.text == "" then return state end
+  local reconciled, matched = queued_input.reconcile_echo(
+    state, action.submission_ids, action.message_id, action.turn_id, action.text)
+  if matched then return reconciled end
+  return transcript.push_entry(state,
+    Entry.bind_canonical(Entry.user(action.text), action.message_id, action.turn_id))
+end
+
+function on_conversation.text_delta(state, action)
+  return transcript.append_assistant_delta(state, action.text, action.message_id, action.turn_id)
+end
+
+function on_conversation.reasoning_delta(state, action)
+  return transcript.append_reasoning_delta(state, action.text, action.message_id, action.turn_id)
+end
+
+local function measures_shown_model(state, usage)
+  return usage.provider == state.provider and (usage.model == nil or usage.model == state.model)
+end
+
+function on_conversation.response_usage_updated(state, action)
+  local usage = action.response_usage
+  if not measures_shown_model(state, usage) then return state end
+  return shallow_merge(state, {
+    current_context_tokens = context_usage.total(usage.latest_response_usage) or NIL_SENTINEL,
+  })
+end
+
+function on_conversation.response_usage_restored(state, action)
+  local usage = action.response_usage or {}
+  local tokens = measures_shown_model(state, usage) and context_usage.total(usage.latest_response_usage)
+  return shallow_merge(state, { current_context_tokens = tokens or NIL_SENTINEL })
+end
+
+function on_conversation.assistant_completed(state, action)
+  local terminal = action.terminal or {}
+  state = transcript.finalize_assistant(state, action.text, terminal.model, terminal.duration_ms,
+    action.message_id, action.turn_id)
+  if type(terminal.usage) == "table" then
+    state = transcript.attach_latest_assistant_stats(state,
+      terminal.usage.output_tokens or terminal.usage.completion_tokens, terminal.duration_ms)
   end
-  if item.kind == "snapshot_reset" then
-    state = close_and_flush_lead_unit(state)
-    return shallow_merge(state, {
-      entries = {},
-      current_context_tokens = NIL_SENTINEL,
-      raw_selector = raw_selector.initial(),
-      raw_tool_id = NIL_SENTINEL,
-    })
+  local tokens = context_usage.total(terminal.latest_response_usage)
+  if tokens and measures_shown_model(state, terminal) then
+    state = shallow_merge(state, { current_context_tokens = tokens })
   end
-  if item.kind == "rewind_cleared" then
-    return shallow_merge(state, {
-      input_value = "",
-      rewind_notice = NIL_SENTINEL,
-      pending_rewind = NIL_SENTINEL,
-    })
-  end
-  if item.kind == "rewind_restored" then
-    local pending = item.pending_edit or {}
-    return shallow_merge(state, {
-      input_value = type(pending.text) == "string" and pending.text or "",
-      pending_rewind = NIL_SENTINEL,
-      rewind_notice = "Rewound to before this prompt — edit and send to continue",
-      pending = false,
-      in_flight = NIL_SENTINEL,
-      active_turn_id = NIL_SENTINEL,
-      active_turn_entry_start = NIL_SENTINEL,
-      queued_entry_id = NIL_SENTINEL,
-      pending_user_echo_id = NIL_SENTINEL,
-    })
-  end
-  if item.kind == "restore_open_boundary" then
-    local first = #(state.entries or {}) + 1
-    for index, entry in ipairs(state.entries or {}) do
-      if entry.turn_id == item.turn_id then first = index; break end
-    end
-    return shallow_merge(state, { active_turn_id = item.turn_id, active_turn_entry_start = first })
-  end
-  if item.kind == "turn_started" then
-    if state.active_turn_id == item.turn_id then
-      return shallow_merge(state, { pending = true })
-    end
-    return shallow_merge(state, {
-      active_turn_id = item.turn_id,
-      active_turn_entry_start = #(state.entries or {}) + 1,
-      pending = true,
-      turn_discarded_assistant = NIL_SENTINEL,
-    })
-  end
-  if item.kind == "message" then
-    return select(1, handle_message(item, state))
-  end
-  if item.kind == "text_delta" then
-    return transcript.append_assistant_delta(
-      state, item.text, item.message_id, item.turn_id)
-  end
-  if item.kind == "reasoning_delta" then
-    return transcript.append_reasoning_delta(
-      state, item.text, item.message_id, item.turn_id)
-  end
-  if item.kind == "response_usage_restored" or item.kind == "response_usage_updated" then
-    local observed = item.response_usage or {}
-    local tokens = nil
-    if observed.provider == state.provider and (observed.model == nil or observed.model == state.model) then
-      tokens = context_usage.total(observed.latest_response_usage)
-    elseif item.kind == "response_usage_updated" then
-      return state
-    end
-    return shallow_merge(state, { current_context_tokens = tokens or NIL_SENTINEL })
-  end
-  if item.kind == "assistant_completed" then
-    local terminal = item.terminal or {}
-    local next_state = transcript.finalize_assistant(
-      state, item.text, terminal.model, terminal.duration_ms,
-      item.message_id, item.turn_id)
-    if type(terminal.usage) == "table" then
-      next_state = transcript.attach_latest_assistant_stats(
-        next_state,
-        terminal.usage.output_tokens or terminal.usage.completion_tokens,
-        terminal.duration_ms)
-    end
-    local tokens = context_usage.total(terminal.latest_response_usage)
-    if tokens ~= nil and terminal.provider == next_state.provider
-        and (terminal.model == nil or terminal.model == next_state.model) then
-      next_state = shallow_merge(next_state, { current_context_tokens = tokens })
-    end
-    return next_state
-  end
-  if item.kind == "message_discarded" then
-    -- The conversation authority retracted a provisional provider round. Drop
-    -- what streamed for it and remember that this turn produced no assistant
-    -- content, so a terminal fact cannot synthesize an empty answer entry.
-    return shallow_merge(
-      transcript.discard_message(state, item.message_id),
-      { turn_discarded_assistant = true })
-  end
-  if item.kind == "message_interrupted" then
-    -- A saved message interruption does not settle a separate tool exchange.
-    return transcript.close_lead_unit(state, ordered_cold)
-  end
-  if item.kind == "tool_started" then
-    return select(1, handle_tool_start({
-      id = item.exchange_id,
-      name = item.name,
-      input = item.arguments,
-      turn_id = item.turn_id,
-    }, state))
-  end
-  if item.kind == "tool_completed" then
-    return select(1, handle_tool_end({
-      id = item.exchange_id,
-      output = item.output,
-      error = item.error,
-      completion_delivery = item.completion_delivery,
-    }, state))
-  end
-  if item.kind == "retry_started" then
-    local retry = item.retry or {}
-    local provenance = retry.provenance or {}
-    return select(1, handle_toast({
-      -- The provider's own report of this retry may be on screen already.
-      id = provenance.request_id or retry.id,
-      turn_id = item.turn_id,
-      level = "warning",
-      text = retry_notice.text(retry.reason, provenance),
-      ttl_ms = retry_notice.ttl_ms(provenance),
-    }, state))
-  end
-  if item.kind == "turn_completed" or item.kind == "turn_interrupted" or item.kind == "turn_failed" then
-    state = drop_toasts(state, "turn_id", item.turn_id)
-  end
-  if item.kind == "turn_restored" then
-    local terminal = item.terminal or {}
-    local restored = transcript.attach_turn_terminal(state, item.turn_id, terminal)
-    if item.status == "interrupted" then
-      return transcript.push_entry(
-        restored, Entry.system(display_value(terminal.reason or "interrupted")))
-    end
-    if item.status == "failed" then
-      local message = terminal.error or terminal.message or "The conversation failed."
-      return transcript.push_entry(
-        restored, Entry.error("Conversation failed", display_value(message), true))
-    end
-    return restored
-  end
-  if item.kind == "turn_completed" then
-    local terminal = item.terminal or {}
-    local next_state = settle_terminal_provider_round(state, terminal)
-    local usage = type(terminal.usage) == "table" and terminal.usage or {}
-    local stats = shallow_merge(next_state.stats or {}, {
+  return state
+end
+
+-- What streamed for this message is taken back. The turn may end without any
+-- answer, which must then not get an empty one.
+function on_conversation.message_discarded(state, action)
+  return shallow_merge(transcript.discard_message(state, action.message_id), { turn_discarded_assistant = true })
+end
+
+-- While a saved session is read back, a tool call the message made can still
+-- find its result in a later row, so it stays open.
+function on_conversation.message_interrupted(state, _action, restoring)
+  return transcript.close_lead_unit(state, restoring)
+end
+
+function on_conversation.tool_started(state, action)
+  state = transcript.upsert_tool_call(state, action.exchange_id, action.name, action.arguments,
+    (state.tool_displays or {})[action.name], action.turn_id)
+  return refresh_prompt_completion(state)
+end
+
+function on_conversation.tool_completed(state, action)
+  state = transcript.attach_tool_end(state, action.exchange_id, action.output, action.error == true,
+    action.completion_delivery)
+  return refresh_prompt_completion(transcript.flush_graph_results_if_stable(state))
+end
+
+function on_conversation.retry_started(state, action)
+  local retry = action.retry
+  local provenance = retry.provenance or {}
+  return (handle_toast({
+    -- The provider's own report of this retry may be on screen already.
+    id = provenance.request_id or retry.id,
+    turn_id = action.turn_id,
+    level = "warning",
+    text = retry_notice.text(retry.reason, provenance),
+    ttl_ms = retry_notice.ttl_ms(provenance),
+  }, state))
+end
+
+local function interrupted_entry(terminal)
+  return Entry.system(display_value(terminal.reason or "interrupted"))
+end
+
+local function failed_entry(message)
+  return Entry.error("Conversation failed", display_value(message or "The conversation failed."), true)
+end
+
+function on_conversation.turn_restored(state, action)
+  local terminal = action.terminal or {}
+  state = transcript.attach_turn_terminal(state, action.turn_id, terminal)
+  if action.status == "interrupted" then return transcript.push_entry(state, interrupted_entry(terminal)) end
+  if action.status == "failed" then return transcript.push_entry(state, failed_entry(terminal.error or terminal.message)) end
+  return state
+end
+
+local NO_TURN = {
+  active_turn_id = NIL_SENTINEL,
+  active_turn_entry_start = NIL_SENTINEL,
+  turn_discarded_assistant = NIL_SENTINEL,
+}
+
+function on_conversation.turn_completed(state, action)
+  local terminal = action.terminal or {}
+  local usage = type(terminal.usage) == "table" and terminal.usage or {}
+  state = settle_terminal_provider_round(drop_toasts(state, "turn_id", action.turn_id), terminal)
+  state = shallow_merge(shallow_merge(state, NO_TURN), {
+    stats = shallow_merge(state.stats or {}, {
       model = terminal.model,
       last_turn_duration_ms = terminal.duration_ms,
       last_turn_input_tokens = usage.input_tokens or usage.prompt_tokens,
       last_turn_output_tokens = usage.output_tokens or usage.completion_tokens,
-    })
-    local patch = {
-      stats = stats,
-      active_turn_id = NIL_SENTINEL,
-      active_turn_entry_start = NIL_SENTINEL,
-      turn_discarded_assistant = NIL_SENTINEL,
+    }),
+  })
+  return transcript.flush_graph_results_if_stable(state)
+end
 
-    }
-    return transcript.flush_graph_results_if_stable(shallow_merge(next_state, patch))
-  end
-  if item.kind == "turn_interrupted" then
-    local terminal = item.terminal or {}
-    local next_state = settle_terminal_provider_round(state, terminal)
-    next_state = transcript.flush_graph_results(shallow_merge(next_state, {
-      active_turn_id = NIL_SENTINEL,
-      active_turn_entry_start = NIL_SENTINEL,
-      turn_discarded_assistant = NIL_SENTINEL,
-    }))
-    return transcript.push_entry(
-      next_state, Entry.system(display_value(terminal.reason or "interrupted")))
-  end
-  if item.kind == "turn_failed" or item.kind == "conversation_failed" then
-    local terminal = item.terminal or {}
-    local message = item.message or terminal.error or terminal.message or "The conversation failed."
-    local next_state = settle_terminal_provider_round(state, terminal)
-    next_state = transcript.flush_graph_results(shallow_merge(next_state, {
-      active_turn_id = NIL_SENTINEL,
-      active_turn_entry_start = NIL_SENTINEL,
-      turn_discarded_assistant = NIL_SENTINEL,
-    }))
-    return transcript.push_entry(
-      next_state, Entry.error("Conversation failed", display_value(message), true))
-  end
-  if item.kind == "conversation_interrupted" then
-    return transcript.flush_graph_results(shallow_merge(
-      transcript.close_lead_unit(state), {
-        active_turn_id = NIL_SENTINEL,
-        active_turn_entry_start = NIL_SENTINEL,
-      }))
-  end
-  if item.kind == "compaction_pending" then
-    return compaction_started(state, item.compaction)
-  end
-  if item.kind == "compaction_completed" then
-    return shallow_merge(compaction_ended(state, item.compaction, "complete"), {
-      current_context_tokens = NIL_SENTINEL,
-    })
-  end
-  if item.kind == "compaction_failed" then
-    local failure = item.compaction.error
-    local interrupted = type(failure) == "table" and failure.code == "compaction_interrupted"
-    return compaction_ended(state, item.compaction, interrupted and "interrupted" or "failed")
-  end
-  return state
+-- End a turn that gave no answer, and say why.
+local function end_turn_with(state, action, entry)
+  state = drop_toasts(state, "turn_id", action.turn_id)
+  state = shallow_merge(settle_terminal_provider_round(state, action.terminal), NO_TURN)
+  return transcript.push_entry(transcript.flush_graph_results(state), entry)
+end
+
+function on_conversation.turn_interrupted(state, action)
+  local terminal = action.terminal or {}
+  return end_turn_with(state, action, interrupted_entry(terminal))
+end
+
+function on_conversation.turn_failed(state, action)
+  local terminal = action.terminal or {}
+  return end_turn_with(state, action, failed_entry(terminal.error or terminal.message))
+end
+
+function on_conversation.conversation_failed(state, action)
+  return end_turn_with(state, action, failed_entry(action.message))
+end
+
+function on_conversation.conversation_interrupted(state)
+  return transcript.flush_graph_results(shallow_merge(transcript.close_lead_unit(state), {
+    active_turn_id = NIL_SENTINEL,
+    active_turn_entry_start = NIL_SENTINEL,
+  }))
+end
+
+function on_conversation.compaction_pending(state, action)
+  return compaction_started(state, action.compaction)
+end
+
+function on_conversation.compaction_completed(state, action)
+  return shallow_merge(compaction_ended(state, action.compaction, "complete"), {
+    current_context_tokens = NIL_SENTINEL,
+  })
+end
+
+function on_conversation.compaction_failed(state, action)
+  local failure = action.compaction.error
+  local interrupted = type(failure) == "table" and failure.code == "compaction_interrupted"
+  return compaction_ended(state, action.compaction, interrupted and "interrupted" or "failed")
 end
 
 local function handle_rewind_rejected(msg, state)
@@ -1228,12 +1198,12 @@ local function handle_compaction_rejected(msg, state)
   }, entry.submission_id)), {}
 end
 
-local function present_conversation(state, projection_state, actions, ordered_cold)
-  local next_state = shallow_merge(state, { conversation_projection = projection_state })
-  for _, item in ipairs(actions) do
-    next_state = apply_conversation_action(next_state, item, ordered_cold)
+local function present_conversation(state, projection_state, actions, restoring)
+  state = shallow_merge(state, { conversation_projection = projection_state })
+  for _, action in ipairs(actions) do
+    state = on_conversation[action.kind](state, action, restoring)
   end
-  return next_state
+  return state
 end
 
 function M.present_cold_terminal_runs(state, rows)

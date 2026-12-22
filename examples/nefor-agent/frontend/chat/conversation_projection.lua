@@ -388,9 +388,7 @@ function M.reduce(previous, body)
     snapshot_actions(state, replacement, actions)
     return state, actions
   end
-  if kind == "conversation_created" then
-    action(actions, "conversation_created", { conversation_id = active })
-  elseif kind == "turn_started" then
+  if kind == "turn_started" then
     action(actions, "turn_started", {
       turn_id = change.turn_id,
       run_id = change.run_id,
