@@ -92,7 +92,8 @@ if [ "$fixture_mode" -eq 0 ]; then
 
   default_recipe="$(jq -r .aggregates.default "$registry")"
   full_recipe="$(jq -r .aggregates.full "$registry")"
-  default_definition="$(cd "$repo" && just --show "$default_recipe")"
+  default_definition="$(cd "$repo" && just --show "$default_recipe" && just --show test::_default-cargo)"
+  [[ "$default_definition" == *'(_default-cargo timeout)'* ]] || fail "$default_recipe does not run the Cargo part of its lane"
   full_definition="$(cd "$repo" && just --show "$full_recipe")"
   [[ "$default_definition" == *'cargo run --quiet -p nefor-cargo-test-harness -- --lane default'* ]] || fail "$default_recipe does not reach the metadata-driven default harness"
   [[ "$full_definition" == *'bun --no-env-file tools/test-full.ts'* ]] || fail "$full_recipe does not run the full lane script"

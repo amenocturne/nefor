@@ -32,7 +32,11 @@ install-routes:
     bash tools/test-install-routes.sh
 
 # Run the bounded deterministic lane.
-default timeout="7200": source-prerequisites _check-lanes tty-isolation wrapper-next-session wrapper-supervisor lanes-checker install-routes package-release docs session-inspector prune-worktrees
+[parallel]
+default timeout="7200": source-prerequisites _check-lanes tty-isolation lanes-checker install-routes package-release docs session-inspector prune-worktrees (_default-cargo timeout)
+
+# One at a time: each of these builds binaries the others run.
+_default-cargo timeout: wrapper-next-session wrapper-supervisor
     @echo "=== TEST LANE: default deterministic ==="
     cargo run --quiet -p nefor-cargo-test-harness -- --lane default "{{timeout}}"
 
