@@ -37,9 +37,10 @@ function M.new(name, options, send_line)
     else
       local entry = { id = call.id, outer = id, call = call, source = source, decide = decide, phase = 'preparing' }
       outer[id], assessment[call.id] = entry, entry
-      if not send('prepare', { id = call.id, args = args, cwd = options.cwd }) then
+      local ok, fault = send('prepare', { id = call.id, args = args, cwd = options.cwd })
+      if not ok then
         outer[id], assessment[call.id] = nil, nil
-        call.err('Write preparation could not be delivered')
+        call.err('Write preparation refused: ' .. fault.message)
       end
     end
     return require('libs.tool').deferred
@@ -74,10 +75,11 @@ function M.new(name, options, send_line)
     outer[entry.outer], assessment[entry.id] = nil, nil
     entry.source.cancel { id = entry.id }
     executing[entry.id] = call
-    if not send('execute', { id = entry.id, handle = entry.handle, args = args }) then
+    local ok, fault = send('execute', { id = entry.id, handle = entry.handle, args = args })
+    if not ok then
       executing[entry.id] = nil
       discard(entry)
-      call.err('Approved write could not be queued; prior effects are unknown')
+      call.err('Approved write refused: ' .. fault.message)
     end
   end
 
