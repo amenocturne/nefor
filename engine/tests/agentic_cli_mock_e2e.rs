@@ -3012,7 +3012,7 @@ if os.getenv("REPLAY_READER_FAULT") == "1" then
     local faulted = false
     return {
       seek = function(_, ...) return fh:seek(...) end,
-      read = function() faulted = true; error("deterministic replay EIO", 0) end,
+      read = function() faulted = true; return nil, "deterministic replay EIO" end,
       close = function()
         fh:close()
         if faulted then
