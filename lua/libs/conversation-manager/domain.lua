@@ -261,9 +261,6 @@ local function finish_exchange(c, event, status, field)
   if event.error_format == "prefixed" and type(event.error) ~= "string" then
     return err("invalid_tool_error_format", { exchange_id = exchange.id })
   end
-  if event.context_preview ~= nil and (event.allocation ~= "continuation" or type(event.context_preview) ~= "string") then
-    return err("invalid_tool_context_preview", { exchange_id = exchange.id })
-  end
   local full_path = event.full_tool_output_path
   if full_path ~= nil and (status ~= "result" or type(full_path) ~= "string" or full_path == "") then
     return err("invalid_full_tool_output_path", { exchange_id = exchange.id })
@@ -274,7 +271,7 @@ local function finish_exchange(c, event, status, field)
     if status == "result" then text = event.result
     elseif event.error_format == "prefixed" or event.error_format == "verbatim" then text = event.error
     else text = event.error_content end
-    if event.allocation ~= "continuation" or event.context_preview ~= nil or type(text) ~= "string"
+    if event.allocation ~= "continuation" or type(text) ~= "string"
         or type(budget) ~= "number" or math.tointeger(budget) == nil or budget < 0
         or budget > context_policy.item_limit then
       return err("invalid_tool_context_budget", { exchange_id = exchange.id })
@@ -282,7 +279,6 @@ local function finish_exchange(c, event, status, field)
   end
   exchange.context_budget = budget
   exchange.full_tool_output_path = full_path
-  exchange.context_preview = event.context_preview
   exchange.allocation = event.allocation
   exchange.original_size = event.original_size
   exchange.output_path = event.output_path
@@ -596,14 +592,10 @@ end
 handlers.context_notice_included = function(c, e) return notice_evidence(c, e, false) end
 handlers.context_notice_delivered = function(c, e) return notice_evidence(c, e, true) end
 
-function M.is_context_message(message)
-  return message.status ~= "open" and message.visibility ~= "discarded"
-end
-
 function M.context_messages(c)
   local out = {}
   for _, m in ipairs(c.messages) do
-    if history_path.is_prefix(m.history_id, c.head) and M.is_context_message(m) then
+    if m.status ~= "open" and m.visibility ~= "discarded" and history_path.is_prefix(m.history_id, c.head) then
       out[#out + 1] = m
     end
   end

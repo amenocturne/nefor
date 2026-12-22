@@ -146,7 +146,7 @@ message("new","user","new branch")
 local replacement=binding("replacement")
 add("context_notice_appended",replacement)
 eq(context().policy_state.outstanding_notice.notice_id,"replacement")
--- The live consumer facet acknowledges each accepted command. Resume never restarts pending work.
+-- The live manager acknowledges each accepted command. Resume never restarts pending work.
 local runtime = require("libs.conversation-manager.runtime")
 local live_service = require("libs.conversation-manager.service").new()
 local emitted = {}
@@ -156,21 +156,26 @@ local function receive(body)
   actor.receive_msg({payload=nefor.json.encode({from="conversation-manager",body=body})})
 end
 receive({kind="conversation.fact.append",fact={kind="created",event_id="live",conversation_id="live",provenance={provider="p",model="m"}}})
-local facet=actor.compaction
-local live=assert(facet.read({conversation_id="live",provider="p",model="m"}))
-local receipt=assert(facet.append_notice({conversation_id="live",expected_watermark=live.watermark,
-  notice_data={milestone_percent=80,measured_percent=81,total_tokens=81,regular_window=100},text="notice"}))
+local function command(kind,body)
+  body=domain.copy(body); body.kind=kind
+  receive(body)
+  return emitted[#emitted]
+end
+local function read() return live_service:reader():context("live",{provider="p",model="m"}) end
+local live=assert(read())
+local receipt=assert(command("conversation.context.notice.append",{conversation_id="live",expected_watermark=live.watermark,
+  notice_data={milestone_percent=80,measured_percent=81,total_tokens=81,regular_window=100},text="notice"}).receipt)
 eq(receipt.kind,"Accepted")
-local included=assert(facet.bind_notice({notice_id=receipt.notice_id,epoch_id=receipt.epoch_id,
-  provider="p",model="m",request_id="live-response",context_watermark=receipt.watermark}))
+local included=assert(command("conversation.context.notice.bind",{conversation_id="live",notice_id=receipt.notice_id,
+  epoch_id=receipt.epoch_id,provider="p",model="m",request_id="live-response",context_watermark=receipt.watermark}).receipt)
 eq(included.kind,"Accepted")
-assert(facet.acknowledge_notice({notice_id=receipt.notice_id,epoch_id=receipt.epoch_id,
-  provider="p",model="m",request_id="live-response",context_watermark=receipt.watermark}))
-live=assert(facet.read({conversation_id="live",provider="p",model="m"}))
+assert(command("conversation.context.notice.acknowledge",{conversation_id="live",notice_id=receipt.notice_id,
+  epoch_id=receipt.epoch_id,provider="p",model="m",request_id="live-response",context_watermark=receipt.watermark}).receipt)
+live=assert(read())
 eq(live.policy_state.delivered_notice_id,receipt.notice_id)
 local pending={conversation_id="live",request_id="pending",provider="p",model="m",epoch_id=receipt.epoch_id,
   history_id=live.history_id,context_watermark=live.watermark,history_cutoff=1,trigger="manual"}
-assert(facet.request_compaction(pending))
+eq(command("conversation.context.compact.request",pending).kind,"conversation.context.compact.accepted")
 local recorded
 for _, body in ipairs(emitted) do
   if body.kind=="conversation.fact.recorded" and body.event.kind=="context_compaction_requested" then recorded=body.event end
@@ -186,27 +191,28 @@ for _, body in ipairs(emitted) do
   assert(body.kind~="conversation.provider.invoke")
   assert(not (body.change and body.change.kind=="context_compaction_pending"),"refolding facts must not schedule a pending operation")
 end
-local recovered=assert(facet.read({conversation_id="live",provider="p",model="m"}))
+local recovered=assert(read())
 eq(recovered.pending_compaction.request_id,"pending")
-assert(facet.cancel_compaction({conversation_id="live",request_id="pending",reason="explicit resume recovery"}))
-eq(facet.read({conversation_id="live",provider="p",model="m"}).pending_compaction,nil)
-local duplicate,e=facet.cancel_compaction({conversation_id="live",request_id="pending"})
-eq(duplicate,nil);eq(e.code,"compaction_request_not_pending")
-eq(facet.read({conversation_id="live",provider="p",model="m"}).policy_state.delivered_notice_id,receipt.notice_id)
+eq(command("conversation.context.compact.cancel",{conversation_id="live",request_id="pending",
+  reason="explicit resume recovery"}).kind,"conversation.context.compact.cancelled")
+eq(read().pending_compaction,nil)
+eq(command("conversation.context.compact.cancel",{conversation_id="live",request_id="pending"}).code,
+  "compaction_request_not_pending")
+eq(read().policy_state.delivered_notice_id,receipt.notice_id)
 -- Native completion rejection closes canonical pending as failure, not success.
-live=assert(facet.read({conversation_id="live",provider="p",model="m"}))
+live=assert(read())
 local rejected={conversation_id="live",request_id="reject-native",provider="p",model="m",
   epoch_id=live.policy_state.epoch_id,history_id=live.history_id,context_watermark=live.watermark,
   history_cutoff=1,trigger="manual"}
-assert(facet.request_compaction(rejected))
+eq(command("conversation.context.compact.request",rejected).kind,"conversation.context.compact.accepted")
 local completion=terminal(rejected,true)
 completion.kind="conversation.context.compact.complete"
 completion.optional_usage={kind="completed_response",total_tokens=-1}
 local wrong=domain.copy(completion); wrong.model="wrong"
 receive(wrong)
-eq(facet.read({conversation_id="live",provider="p",model="m"}).pending_compaction.request_id,"reject-native")
+eq(read().pending_compaction.request_id,"reject-native")
 receive(completion)
-local settled=assert(facet.read({conversation_id="live",provider="p",model="m"}))
+local settled=assert(read())
 eq(settled.pending_compaction,nil)
 eq(settled.policy_state.epoch_id,live.policy_state.epoch_id)
 eq(settled.policy_state.delivered_notice_id,receipt.notice_id)
@@ -219,7 +225,7 @@ end
 assert(failed); eq(failed.compaction.error.code,"compaction_commit_rejected")
 eq(failed.compaction.error.message,"invalid_response_usage")
 receive(completion) -- late duplicate cannot advance epoch or reopen pending
-local late=assert(facet.read({conversation_id="live",provider="p",model="m"}))
+local late=assert(read())
 eq(late.pending_compaction,nil); eq(late.policy_state.epoch_id,live.policy_state.epoch_id)
 print("conversation_manager_compaction_test: all assertions passed")
 

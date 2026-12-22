@@ -209,14 +209,4 @@ function M.new()
   return store
 end
 
-M.ConversationId = function(value)
-  if type(value) ~= "string" or value == "" then return domain.error("invalid_conversation_id", { value = value }) end
-  return value
-end
-M.ConversationEvent = domain.copy
-M.Conversation = domain.read_model
-M.Message = domain.copy
-M.ContentChunk = domain.copy
-M.ToolExchange = domain.copy
-
 return M

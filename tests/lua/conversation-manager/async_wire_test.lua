@@ -65,6 +65,4 @@ receive({kind="conversation.context.compact.complete",request_id=compact.request
   epoch_id=compact.epoch_id,history_id=compact.history_id,provider="p",model="m",
   checkpoint={provider="p",model="m",format="opaque.v1",artifact="late"},compatibility={provider="p",model="m",format="opaque.v1"}})
 assert(snapshot().policy_state.epoch_id==compact.epoch_id)
-local view, failure = service:reader():read({conversation_id="wire",min_watermark=999})
-assert(view==nil and failure.code=="conversation_watermark_stale")
 print("conversation_manager_async_wire_test: all assertions passed")

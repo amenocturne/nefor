@@ -75,7 +75,7 @@ local function continuation_request(results, label, history, following)
   local transport = Async.new({
     prepare = function() return { kind = "Ready", capability = { kind = "supported" } } end,
     barrier = function(args) return { watermark = assert(reader:watermark(args.conversation_id)) } end,
-    read = function(args) return reader:read(args) end,
+    read = function(args) return reader:context(args.conversation_id, args) end,
   })
   local invocations, calls_event, prepared, observation = {}, nil, nil, nil
   local instance = assert(boundary.construct(id, {
@@ -365,7 +365,7 @@ if not baseline then
   for _, fact in ipairs(facts) do
     if fact.kind == "tool_result_recorded" or fact.kind == "tool_error_recorded" then
       k = k + 1
-      assert(fact.context_budget == budgets[k] and fact.context_preview == nil)
+      assert(fact.context_budget == budgets[k])
     end
   end
   assert(k == #peers)

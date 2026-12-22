@@ -1446,14 +1446,15 @@ local function generation_selection_with_compaction(tokens, same_turn)
     reply(request, { text = answer })
     local after = context("q", "new")
     assert_eq(after.policy_state.delivered_notice_id, request.notice_id)
-    local manual = { conversation_id = cid, request_id = "manual", trigger = "manual", history_cutoff = 0,
+    local manual = { kind = "conversation.context.compact.request", conversation_id = cid, request_id = "manual", trigger = "manual", history_cutoff = 0,
       provider = "q", model = "new", history_id = after.history_id, context_watermark = after.watermark,
       epoch_id = after.policy_state.epoch_id }
-    local wrong, err = runtime.compaction.request_compaction(manual)
-    assert_eq(wrong, nil)
-    assert_eq(err.code, "stale_compaction_binding")
+    manager(manual)
+    assert_eq(replies[#replies].kind, "conversation.context.compact.rejected")
+    assert_eq(replies[#replies].code, "stale_compaction_binding")
     manual.provider, manual.model = "p", "old"
-    assert(runtime.compaction.request_compaction(manual))
+    manager(manual)
+    assert_eq(replies[#replies].kind, "conversation.context.compact.accepted")
   else
     provider_requests(invocation - 1)
     assert(accepted, "the hard compaction request must be recorded before another model request")

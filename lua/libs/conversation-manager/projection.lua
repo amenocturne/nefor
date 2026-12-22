@@ -60,9 +60,6 @@ local function continuation_contents(conversation, assistant_id)
       if exchange.context_budget ~= nil then
         by_exchange[id] = model_context.render_tool_text_at_budget({ value = value,
           original_size = exchange.original_size, output_path = exchange.output_path }, exchange.context_budget)
-      elseif exchange.context_preview ~= nil then
-        -- Backward-compatible read of older mixed rounds.
-        by_exchange[id] = exchange.context_preview
       elseif exchange.status == "result" and images.is_image_metadata(value) then
         -- Chat folds metadata from recorded inline-image facts. Preserve the
         -- image's exemption without resolving or copying its unavailable bytes.
@@ -231,17 +228,6 @@ function M.tool_result_text(conversation, tool_call_id)
   end
   if type(content) ~= "string" then return nil, "unsupported_tool_result_text" end
   return content, nil, exchange.full_tool_output_path
-end
-
--- A rewind snapshot already describes the canonical active branch. The lead
--- uses those same records, including provider context, rather than a second
--- history in the delta.
-function M.context_messages_from_projection(messages)
-  local out = {}
-  for _, message in ipairs(messages) do
-    if domain.is_context_message(message) then out[#out + 1] = provider_message(domain.copy(message)) end
-  end
-  return out
 end
 
 local function compaction_request(compaction)

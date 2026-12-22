@@ -210,42 +210,6 @@ function M.build(options)
     if not imported then project_recorded(event, session_id, send) end
   end
 
-  local function handle_get(body)
-    local valid = nonempty(body.request_id) and nonempty(body.conversation_id)
-    if not valid then
-      send(conversation_protocol.query_rejected {
-        request_id = body.request_id,
-        code = "invalid_get_request",
-      })
-      return
-    end
-    local conversation = reader:conversation(body.conversation_id)
-    send(conversation_protocol.snapshot {
-      request_id = body.request_id,
-      conversation_id = body.conversation_id,
-      found = conversation ~= nil,
-      projection = conversation,
-    })
-  end
-
-  local function handle_list(body)
-    if not nonempty(body.request_id) then
-      send(conversation_protocol.query_rejected {
-        request_id = body.request_id,
-        code = "invalid_list_request",
-      })
-      return
-    end
-    send(conversation_protocol.list {
-      request_id = body.request_id,
-      conversations = (function()
-        local out = {}
-        for _, conversation in ipairs(reader:list()) do out[#out + 1] = conversation end
-        return out
-      end)(),
-    })
-  end
-
   local function handle_tool_result(body, private_opening)
     local reply = conversation_protocol.tool_result_reply {
       request_id = body.request_id,
@@ -350,7 +314,7 @@ function M.build(options)
   local function handle_compaction_request(body)
     if not nonempty(body.request_id) or not nonempty(body.conversation_id) or not nonempty(body.provider) then
       send(conversation_protocol.query_rejected { request_id = body.request_id, code = "invalid_compaction_request" })
-      return nil, { code = "invalid_compaction_request" }
+      return
     end
     local conversation = store:owned(body.conversation_id)
     if not conversation then
@@ -358,7 +322,7 @@ function M.build(options)
         { code = "conversation_not_found", context = { request_id = body.request_id } })
       send(conversation_protocol.context_compact_rejected { request_id = body.request_id,
         conversation_id = body.conversation_id, code = "conversation_not_found" })
-      return nil, { code = "conversation_not_found" }
+      return
     end
     local accepted, duplicate, event, failure = append_fact({
       event_id = "compaction:" .. body.request_id .. ":requested",
@@ -376,11 +340,10 @@ function M.build(options)
     if accepted then
       send(conversation_protocol.context_compact_accepted { request_id = body.request_id,
         conversation_id = body.conversation_id, sequence = event.sequence, duplicate = duplicate })
-      return { kind = "Accepted", request_id = body.request_id }
+      return
     end
     send(conversation_protocol.context_compact_rejected { request_id = body.request_id,
       conversation_id = body.conversation_id, code = failure.code, context = domain.copy(failure.context) })
-    return nil, failure
   end
 
   local function handle_compaction_terminal(body, kind)
@@ -421,16 +384,11 @@ function M.build(options)
 
   local function handle_notice(body, kind)
     local conversation_id = body.conversation_id
-    if not conversation_id and body.notice_id then
-      for _, candidate in ipairs(store:list_owned()) do
-        if candidate.notice_by_id[body.notice_id] then conversation_id = candidate.id; break end
-      end
-    end
     local c = store:owned(conversation_id)
     if not c then
       send(conversation_protocol.context_notice_rejected { command_id = body.command_id, request_id = body.request_id,
         notice_id = body.notice_id, conversation_id = conversation_id, code = "conversation_not_found" })
-      return nil, { code = "conversation_not_found" }
+      return
     end
     local fact = domain.copy(body.notice_data or {})
     for _, field in ipairs({ "notice_id", "epoch_id", "message_id", "request_id", "provider", "model",
@@ -455,15 +413,14 @@ function M.build(options)
     if not after then
       reject(fact, e)
       send(conversation_protocol.context_notice_rejected { command_id = body.command_id, request_id = body.request_id,
-        notice_id = fact.notice_id, conversation_id = body.conversation_id, code = e.code })
-      return nil, e
+        notice_id = fact.notice_id, conversation_id = conversation_id, code = e.code })
+      return
     end
     publish_recorded(event, duplicate, after)
     local receipt = { kind = "Accepted", notice_id = fact.notice_id, message_id = fact.message_id,
       epoch_id = fact.epoch_id, watermark = event.sequence }
     send(conversation_protocol.context_notice_accepted { command_id = body.command_id, request_id = body.request_id,
       conversation_id = conversation_id, expected_watermark = body.expected_watermark, operation = kind, receipt = receipt, duplicate = duplicate })
-    return receipt
   end
 
   local function handle_compaction_cancel(body)
@@ -472,7 +429,7 @@ function M.build(options)
     if not op or op.status ~= "pending" then
       send(conversation_protocol.context_compact_rejected { request_id = body.request_id,
         conversation_id = body.conversation_id, code = "compaction_request_not_pending" })
-      return nil, { code = "compaction_request_not_pending" }
+      return
     end
     local after, duplicate, event = append_fact({
       kind = "context_compaction_failed", event_id = "compaction:" .. body.request_id .. ":failed",
@@ -483,11 +440,10 @@ function M.build(options)
     if not after then
       send(conversation_protocol.context_compact_rejected { request_id = body.request_id,
         conversation_id = body.conversation_id, code = "compaction_rejected" })
-      return nil, { code = "compaction_rejected" }
+      return
     end
     send(conversation_protocol.context_compact_cancelled { conversation_id = body.conversation_id,
       request_id = body.request_id, sequence = event.sequence, duplicate = duplicate })
-    return { kind = "Accepted", request_id = body.request_id }
   end
 
   local function handle_active_set(body)
@@ -927,8 +883,6 @@ function M.build(options)
   }
 
   local conversation_handler = require("nefor.message_type").receiver {
-    [conversation_protocol.get_request] = handle_get,
-    [conversation_protocol.list_request] = handle_list,
     [conversation_protocol.context_request] = handle_context,
     [conversation_protocol.active_set] = handle_active_set,
     [conversation_protocol.rewind_request] = handle_rewind_request,
@@ -936,7 +890,6 @@ function M.build(options)
     [conversation_protocol.context_notice_bind] = function(body) handle_notice(body, "context_notice_included") end,
     [conversation_protocol.context_notice_acknowledge] = function(body) handle_notice(body, "context_notice_delivered") end,
     [conversation_protocol.context_compact_cancel] = handle_compaction_cancel,
-    [conversation_protocol.context_compact_recover] = handle_compaction_cancel,
     [conversation_protocol.context_compact_request] = handle_compaction_request,
     [conversation_protocol.context_compact_complete] = function(body) handle_compaction_terminal(body, "context_compaction_completed") end,
     [conversation_protocol.context_compact_failed] = function(body) handle_compaction_terminal(body, "context_compaction_failed") end,
@@ -1050,27 +1003,16 @@ function M.build(options)
   end
 
   return {
-    compaction = {
-      read = function(args) return reader:read(args) end,
-      append_notice = function(args) return handle_notice(args, "context_notice_appended") end,
-      bind_notice = function(args) return handle_notice(args, "context_notice_included") end,
-      acknowledge_notice = function(args) return handle_notice(args, "context_notice_delivered") end,
-      request_compaction = handle_compaction_request,
-      cancel_compaction = handle_compaction_cancel,
-    },
     name = "conversation-manager",
     read_imported = options.read_imported == true,
     receive_msg = receive_msg,
     send_msg = function(_) end,
     _internals = {
       get = function(id) return reader:conversation(id) end,
-      list = function() return reader:list() end,
       active_conversation_id = function() return active_conversation_id end,
-      stats = function() return store:stats() end,
       active_invocations = function() return domain.copy(active_invocations) end,
       reader = function() return reader end,
       session_id = function() return session_id end,
-      reset = reset,
     },
   }
 end

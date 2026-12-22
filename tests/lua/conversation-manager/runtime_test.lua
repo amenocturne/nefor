@@ -102,29 +102,21 @@ eq(last_body().kind, "conversation.fact.rejected")
 eq(last_body().code, "event_id_conflict")
 eq(actor._internals.get("conversation-1").last_sequence, 2)
 
-receive({ kind = "conversation.get.request", request_id = "get-1", conversation_id = "conversation-1" })
-local snapshot = last_body()
-eq(snapshot.kind, "conversation.snapshot")
-eq(snapshot.found, true)
-eq(snapshot.projection.last_sequence, 2)
-
-receive({ kind = "conversation.list.request", request_id = "list-1" })
-eq(last_body().kind, "conversation.list")
-eq(#last_body().conversations, 1)
-
 -- A targeted engine send is itself the sole logical Step entry. The actor
 -- runtime exposes it to every Lua actor; the addressed actor must not mistake
 -- it for a duplicate fan-out delivery and drop the command.
 actor.receive_msg(envelope({
-  kind = "conversation.list.request",
-  request_id = "targeted-list",
+  kind = "conversation.context.request",
+  request_id = "targeted",
+  conversation_id = "conversation-1",
 }, "step", "conversation-manager"))
-eq(last_body().kind, "conversation.list")
-eq(last_body().request_id, "targeted-list")
+eq(last_body().kind, "conversation.context.snapshot")
+eq(last_body().request_id, "targeted")
+eq(last_body().context.watermark, 2)
 
 -- Session transition clears the projection.
 receive({ kind = "sessions.session_end", session_id = "session-1", producer_id = "fixture-producer" }, "sessions")
-eq(#actor._internals.list(), 0)
+eq(#reader:list(), 0)
 eq(reader:watermark("conversation-1"), nil, "session reset updates the existing reader")
 receive({ kind = "sessions.session_start", session_id = "session-2", producer_id = "fixture-producer" }, "sessions")
 eq(actor._internals.session_id(), "session-2")
