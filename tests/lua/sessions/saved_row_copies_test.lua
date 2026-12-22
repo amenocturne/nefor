@@ -8,6 +8,14 @@ json_copy.copy = function(...)
   copies = copies + 1
   return copy(...)
 end
+-- The readers of such a row share one parse of it. None may change it, or the
+-- next reader would see the change.
+local decode, parsed = nefor.json.decode, {}
+nefor.json.decode = function(payload)
+  local value, err = decode(payload)
+  parsed[#parsed + 1] = { payload = payload, value = value }
+  return value, err
+end
 for _, name in ipairs { "core.json_decode", "core.event" } do package.loaded[name] = nil end
 
 local manager = require("libs.conversation-manager.runtime")
@@ -46,9 +54,11 @@ local function open(saved)
 end
 
 local progress = {
+  -- Sessions from before MAG kept the lead's program hold it whole.
   envelope("mag", "mag.loaded", { artifact = { program = {} } }),
+  envelope("agentic-loop", "mag.execute", { principal = "lead", artifact = { program = {} } }),
   envelope("mag", "mag.hello", { factory_contracts = {} }),
-  envelope("mag", "mag.firing", { arrivals = {} }),
+  envelope("mag", "mag.firing", { arrivals = { { arrival_id = "a", edge_id = "{}" } } }),
   envelope("mag", "mag.arrival", { value = {} }),
   envelope("tool-gate", "tool.register", { tools = {} }),
   envelope("conversation-manager", "conversation.projection.delta", { change = {} }),
@@ -62,3 +72,8 @@ local created = envelope("conversation-manager", "conversation.fact.recorded", {
   event = { kind = "created", conversation_id = "c", event_id = "created", sequence = 1 },
 })
 assert(open { created } >= 4, "each fold owns the facts it keeps")
+
+local equal = require("libs.conversation-manager.domain").equal
+for _, row in ipairs(parsed) do
+  assert(equal(row.value, decode(row.payload)), "a reader changed a row the others read: " .. row.payload)
+end

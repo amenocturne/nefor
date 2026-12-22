@@ -1847,6 +1847,59 @@ async fn start_lead(
 }
 
 #[tokio::test]
+async fn a_kept_program_runs_by_its_own_hash_and_no_other() {
+    let data = tempfile::tempdir().unwrap();
+    let mut child = spawn_mag(data.path()).await;
+    let (mut stdin, mut reader) = ProcessReader::new(regression_conversation_process::attach(
+        &mut child,
+        "openai-provider",
+        Some(CONVERSATION_ID),
+    ));
+    expect_ready(&mut reader).await;
+    let mut kept = Vec::new();
+    for (dir, entry) in [
+        (example_dir(), "agentic-loop/lead.mag"),
+        (fixture_dir(), "typed-task.mag"),
+    ] {
+        send_event(
+            &mut stdin,
+            obj(
+                json!({"kind": "mag.load", "id": entry, "source_dir": dir, "keep": true,
+                "module_roots": module_roots(), "entry": entry}),
+            ),
+        )
+        .await;
+        let loaded = next_event_of_kind(&mut reader, "mag.loaded").await;
+        assert_eq!(loaded["in_reply_to"], entry);
+        kept.push(loaded["hash"].clone());
+    }
+    assert_ne!(kept[0], kept[1]);
+    let execute = |run: &str, hash: &Value| {
+        obj(
+            json!({"kind": "mag.execute", "id": run, "run_id": run, "session_id": SESSION_ID,
+            "principal": "lead", "conversation_id": CONVERSATION_ID, "kept": hash}),
+        )
+    };
+    // What a restarted MAG would be asked: it has kept nothing.
+    let missing = json!("sha256:unknown");
+    send_event(&mut stdin, execute("missing", &missing)).await;
+    let rejected = next_event(&mut reader, "unknown program").await;
+    assert_eq!(rejected["kind"], "mag.error");
+    assert_eq!(rejected["in_reply_to"], "missing");
+    let message = rejected["message"].as_str().unwrap();
+    assert!(message.contains("not kept: sha256:unknown"), "{message}");
+    send_event(&mut stdin, execute("typed", &kept[1])).await;
+    let spawned = next_event_of_kind(&mut reader, "mag.actor_spawned").await;
+    assert_eq!(spawned["run_id"], "typed");
+    assert!(
+        spawned["id"].as_str().unwrap().starts_with("typed-task"),
+        "{}",
+        spawned["id"]
+    );
+    shutdown(stdin, child).await;
+}
+
+#[tokio::test]
 async fn shipped_lead_graph_keeps_distinct_turns_after_provider_error() {
     const PROVIDER: &str = "mock-provider";
     const RUN: &str = "hosted-model-run";

@@ -46,8 +46,9 @@ function M.new(opts)
   end
 
   local function receive_msg(raw, before_attachment)
+    if raw.historical then return end
     local ev = event.decode(raw)
-    if not ev or raw.historical or before_attachment or raw.origin ~= "step" or raw.target ~= nil
+    if not ev or before_attachment or raw.origin ~= "step" or raw.target ~= nil
         or ev.decoded.type ~= "event" or ev.decoded.from ~= executor or ev.kind ~= action.result.kind
         or ev.body.caller ~= caller then return end
     local id = ev.body.id
