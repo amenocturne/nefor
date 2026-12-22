@@ -2591,8 +2591,17 @@ do
         local calls = assert(done[exec.body.id])
         assert_eq(calls.constructor, "ToolCalls")
         assert_eq(calls.value.calls[1].id, result.id)
+        -- The graph passes the batch on by reference. The model node takes the
+        -- result itself from the bus, where the tool answered the invocation.
+        receive({ kind = "tool-gate.tool.invoke", id = result.id, name = result.name, invocation = {
+          capability_id = result.id, run_id = run, actor_id = "lead.run-tool", model_actor_id = "lead.llm",
+          conversation_id = cid, tool_slot = { firing_id = "batch", index = 1 } } })
+        receive({ kind = "tool.result", id = result.id, output = result.output })
         fire("feedback", { constructor = "Right", value = {
-          feedback = { results = json.mark_array({ result }) }, following = json.mark_array({}) } })
+          feedback = { executor = "lead.run-tool", firing_id = "batch", results = json.mark_array({ {
+            id = result.id, name = result.name, origin = { constructor = "Conversation", value = cid },
+            settlement = { constructor = "Returned", value = json.decode("null") } } }) },
+          following = json.mark_array({}) } })
         pump()
       end,
       reply = function(result)
