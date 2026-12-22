@@ -1,6 +1,7 @@
 -- Exercise exec through the shared display fold and the real readiness barrier.
 local chat = require("nefor.chat_protocol")
 local loop = require("nefor.agentic_loop_protocol")
+local account_usage = require("nefor.account_usage_protocol")
 local frames, sent, exits, flushes = {}, {}, {}, 0
 local receive, observe, deliver
 nefor.engine.defer = function(f) f() end
@@ -8,7 +9,7 @@ nefor.process = { after = function() end }
 nefor.bus.on_event = function(_, f) observe = f end
 local usage = { command_ids = { "quota" } }
 local submit = require("frontend.chat.commands").build(require("frontend.chat.slash").bind(usage), usage)
-local commands = { entries = {} }
+local commands = require("frontend.chat.controller").initial_state()
 local exec = require("frontend.exec").new {
   required_plugins = { "mag" }, selected_provider = function() return "mock" end,
   tool_readiness = {}, loop = {
@@ -62,7 +63,8 @@ control("d", "compact")
 control("e", "cancel")
 assert(sent[1].kind == chat.submitted.kind and sent[1].text == " /stop " and sent[1].submission_id == "a")
 assert(sent[2].kind == chat.nudged.kind and sent[2].text == " café\n " and not sent[2].submission_id)
-assert(sent[3].usage_ids[1] == "quota" and sent[3].request_id == assert(commands.popup.usage_request_id))
+assert(sent[3].kind == account_usage.query.kind and sent[3].usage_ids[1] == "quota")
+assert(commands.popup.usage_ids[1] == "quota")
 local pending = assert(commands.entries[1])
 assert(pending.status == "pending" and sent[4].trigger == "manual")
 assert(sent[4].submission_id == assert(pending.submission_id))
