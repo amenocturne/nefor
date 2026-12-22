@@ -609,6 +609,47 @@ do
   eq(manager._internals.get("current-conversation"), nil, "matching end clears the conversation")
 end
 
+-- A repeated proposal is acknowledged with the row first recorded, so a session
+-- that saved both opens again, and the reopened manager repeats it the same way.
+do
+  local proposal = { kind = "conversation.fact.append", fact = {
+    kind = "message_started", event_id = "start", conversation_id = "repeated", message_id = "m", role = "user",
+  } }
+  local rows, repeated
+  local function manager(opening)
+    local built = runtime.build { now = function() return "t" end, read_imported = opening ~= nil, resume_id = opening,
+      emit = function(payload)
+        local body = json.decode(payload).body
+        if body.kind == "conversation.fact.recorded" then
+          rows[#rows + 1] = { origin = "step", payload = payload }
+          repeated = body
+        end
+      end }
+    return function(body) built.receive_msg(envelope(body)) end, built
+  end
+  rows = {}
+  local send = manager()
+  send { kind = "conversation.fact.append", fact = {
+    kind = "created", event_id = "created", conversation_id = "repeated", provenance = {} } }
+  send(proposal)
+  send(proposal)
+  eq(#rows, 3)
+  eq(repeated.duplicate, true)
+  eq(repeated.event.history_id[1], 1, "the acknowledgement names the place already assigned")
+  runtime.validate_import(rows)
+
+  local saved = rows
+  rows = {}
+  local resend, reopened = manager("opening")
+  for _, row in ipairs(saved) do
+    row.historical = true
+    reopened.receive_msg(row)
+  end
+  resend(proposal)
+  eq(repeated.duplicate, true)
+  eq(repeated.event.history_id[1], 1, "a reopened session still knows it")
+end
+
 -- Compare the actual wire publications against the old full projection, then
 -- feed both forms through the reducer APIs (not just through the codec).
 do

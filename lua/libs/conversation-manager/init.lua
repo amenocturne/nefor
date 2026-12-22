@@ -58,7 +58,7 @@ local function append_to(conversations, event_index, fact, stats)
   if prior then
     if prior.fact_fingerprint == fingerprint(fact) then
       local event = domain.copy(fact)
-      event.sequence = prior.sequence
+      event.sequence, event.history_id = prior.sequence, domain.copy(prior.history_id)
       local current = conversations[prior.conversation_id]
       return current, nil, true, event
     end
@@ -79,6 +79,7 @@ local function append_to(conversations, event_index, fact, stats)
   local index_entry = {
     conversation_id = fact.conversation_id,
     sequence = event.sequence,
+    history_id = event.history_id,
     fact_fingerprint = fingerprint(fact),
     event_fingerprint = fingerprint(event),
   }
@@ -125,6 +126,7 @@ local function apply_recorded_to(conversations, event_index, event, stats)
   event_index[event.event_id] = {
     conversation_id = event.conversation_id,
     sequence = event.sequence,
+    history_id = event.history_id,
     fact_fingerprint = (function()
       local fact = domain.copy(event)
       fact.sequence = nil
