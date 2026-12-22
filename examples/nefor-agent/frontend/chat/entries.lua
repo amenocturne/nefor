@@ -222,11 +222,7 @@ end
 
 local function compaction_entry(entry, expanded)
   local rows = { compaction_header(entry, expanded and "▼ " or "▸ ") }
-  if (entry.display_summary or "") ~= "" then rows[2] = text("  " .. entry.display_summary, STYLE.footer, "word") end
-  if expanded then
-    local details = { strategy = entry.strategy, model_context_artifact = entry.model_context_artifact, metadata = entry.metadata }
-    rows[#rows + 1] = code_block(chat_format.pretty_json(details), "none")
-  end
+  if entry.display_summary then rows[2] = text("  " .. entry.display_summary, STYLE.footer, "word") end
   return stack(rows)
 end
 

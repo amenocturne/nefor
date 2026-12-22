@@ -108,12 +108,9 @@ function M.compaction(status, compaction, submission_id)
     request_id = compaction.request_id,
     provider = compaction.provider,
     model = compaction.model,
-    strategy = compaction.strategy,
     trigger = compaction.trigger,
     status = status,
     display_summary = summary,
-    model_context_artifact = compaction.model_context_artifact,
-    metadata = compaction.metadata,
   }
 end
 
