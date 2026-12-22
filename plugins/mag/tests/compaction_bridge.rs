@@ -194,10 +194,35 @@ artifacts.compile((|g| => graph.add_edges(g, edges)) : fn(graph.Graph) -> graph.
               end
             end
         "#).eval().unwrap();
+        let inbox: mlua::Function = lua
+            .load(
+                r#"
+            local reply
+            local receive = require('runtime.mag-nudges').new(function(done)
+              assert(not reply and done.kind == 'graph.node.done')
+              reply = done
+            end)
+            return function(encoded)
+              reply = nil
+              receive(nefor.json.decode(encoded))
+              assert(reply and not reply.error, reply and reply.error)
+              return nefor.json.encode(reply)
+            end
+        "#,
+            )
+            .eval()
+            .unwrap();
         let check_firings = |root: bool| {
             let mut nodes = std::collections::HashSet::new();
-            for body in host.drain_emits().unwrap() {
-                if body["kind"] == "mag.model_turn" {
+            let mut pending = std::collections::VecDeque::from(host.drain_emits().unwrap());
+            while let Some(body) = pending.pop_front() {
+                if body["kind"] == "graph.node.nudges" {
+                    let reply: String = inbox.call(serde_json::to_string(&body).unwrap()).unwrap();
+                    let done = serde_json::from_str(&reply).unwrap();
+                    let run = host.external_done(&done).unwrap();
+                    assert_eq!(run.as_deref(), body["run_id"].as_str());
+                    pending.extend(host.drain_emits().unwrap());
+                } else if body["kind"] == "mag.model_turn" {
                     assert!(nodes.insert(body["node_id"].as_str().unwrap().to_owned()));
                     check
                         .call::<()>((serde_json::to_string(&body).unwrap(), root))
