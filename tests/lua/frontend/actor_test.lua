@@ -11,19 +11,21 @@ package.loaded['core.json_decode'] = { owned = function(payload)
   return { type = 'event', from = 'conversation', ts = '2026-12-02T00:00:00Z', body = events[payload] }
 end }
 local actor = require('frontend.actor')
-local ingress, fold
+local ingress, fold, project, failure
 local sent, published, lifecycle = {}, {}, {}
 actor.install {
   connect = function(receive)
     ingress = receive
     return { send = function(frame)
+      if frame.text == '!' and not failure then return nil, 'write failed' end
       assert(frame.type == nil and frame.body == nil, 'bus frames must not cross the socket')
       if frame.kind == 'close' then assert(lifecycle[#lifecycle] == 'interrupt') end
       sent[#sent + 1] = frame
       return true
     end }
   end,
-  fold = function(receive) fold = receive end,
+  failed = function(err) failure = err end,
+  fold = function(receive, dispatch) fold, project = receive, dispatch end,
   display = { shown = function(body, entry)
     assert(not entry.historical)
     return body
@@ -34,12 +36,6 @@ actor.install {
       if not is_input and message.kind == 'shown' then
         assert(message._event_source == 'conversation')
         return { text = message.text, draft = model.draft }, {}
-      elseif message.kind == 'key.tab' then
-        error('update broke')
-      elseif message.kind == 'key.f1' then
-        return {broken_view = true}, {}
-      elseif message.kind == 'key.f2' then
-        return {text = model.text or 'recovered', draft = ''}, {}
       elseif is_input and message.kind == 'input.change' then
         assert(message.target_key == 'prompt')
         return { text = model.text, draft = message.value }, {}
@@ -51,7 +47,6 @@ actor.install {
       return model, {}
     end,
     view = function(model)
-      if model.broken_view then error('view broke') end
       return { kind = 'column', children = {
         { kind = 'markdown', key = 'answer', source = model.text },
         { kind = 'text_input', key = 'prompt' },
@@ -69,6 +64,8 @@ fold { payload = 'ignored' }
 fold { payload = 'historical', historical = true }
 fold { payload = 'live' }
 fold { payload = 'next' }
+local ok, err = project { from = 'conversation', body = events.last }
+assert(not ok and err == 'write failed' and failure == err)
 fold { payload = 'last' }
 assert(#sent == 4 and sent[2].kind == 'append' and sent[2].text == 'Hello')
 assert(sent[3].kind == 'append' and sent[3].key == 'answer' and sent[3].text == ' world')
@@ -78,20 +75,10 @@ ingress { input = { kind = 'input.change', target_key = 'prompt', value = 'ordin
 assert(#sent == 4 and #published == 0, 'ordinary editing must not echo the view')
 ingress { input = { kind = 'input.submit', target_key = 'prompt', value = 'ordinary input' } }
 assert(#published == 1 and published[1].kind == 'chat.input.submit' and published[1].text == 'ordinary input')
-ingress { input = { kind = 'key.f1' } }
-assert(sent[5].kind == 'frontend_error' and sent[5].message:match('view broke'))
-ingress { input = { kind = 'key.tab' } }
-assert(sent[6].kind == 'frontend_error' and sent[6].message:match('update broke'))
-ingress { input = { kind = 'input.submit', target_key = 'prompt', value = 'after errors' } }
-assert(sent[7].kind == 'frontend_error' and sent[7].message:match('view broke'))
-assert(#published == 2 and published[2].text == 'after errors')
-ingress { input = { kind = 'key.f2' } }
-assert(sent[8].kind == 'view' and sent[8].root.children[1].source == 'recovered')
-assert(sent[9].kind == 'frontend_error' and sent[9].message == nil)
 ingress { input = { kind = 'key.ctrl_d', mods = { 'ctrl' } } }
-assert(#sent == 10 and sent[10].kind == 'close')
+assert(#sent == 5 and sent[5].kind == 'close')
 ingress { input = { kind = 'input.submit', value = 'too late' } }
 ingress { frontend_quit = true }
-assert(table.concat(lifecycle, ',') == 'chat.input.submit,chat.input.submit,interrupt,flush')
+assert(table.concat(lifecycle, ',') == 'chat.input.submit,interrupt,flush')
 fold { payload = 'live' }
-assert(#sent == 10)
+assert(#sent == 5)

@@ -10,7 +10,6 @@ function M.install(options)
   local model, shown = spec.initial_state, nil
   local closing, quitting, tick_pending = false, false, false
   local connection
-  local diagnostic
 
   local function send(frame)
     local ok, err = connection.send(frame)
@@ -18,34 +17,19 @@ function M.install(options)
     return ok, err
   end
 
-  local function report_error(phase, err)
-    diagnostic = phase
-    send { kind = "frontend_error", message = phase .. ": " .. tostring(err) }
-  end
-
   local function render()
-    local ok, err = pcall(function()
-      local root = spec.view(model)
-      if not root then return true end
-      local update = display.update(shown, root)
-      if update then
-        local sent, message = send(update)
-        if not sent then return nil, message end
-        shown = root
-      end
-      return true
-    end)
-    if not ok then report_error("view", err) end
-    return ok and err
+    local root = spec.view(model)
+    if not root then return true end
+    local update = display.update(shown, root)
+    if not update then return true end
+    local sent, err = send(update)
+    if sent then shown = root end
+    return sent, err
   end
 
   local function reduce(message, is_input)
-    local ok, next_model, effects = pcall(spec.update, model, message, is_input)
-    if not ok then
-      report_error("update", next_model)
-      return nil
-    end
-    model = next_model
+    local effects
+    model, effects = spec.update(model, message, is_input)
     return effects
   end
 
@@ -66,21 +50,15 @@ function M.install(options)
       elseif kind == "exit" then
         closing = true
         send { kind = "close" }
-      else
-        error("Unknown frontend effect: " .. tostring(kind))
       end
     end
   end
 
-  local function finish(effects, is_input)
+  local function finish(effects)
     -- Asked before drawing: a run that leaves the panel in between is then
     -- already missing from this view, and no tick has to remove it.
     local ticks = spec.needs_tick and spec.needs_tick(model)
-    local ok = render()
-    if ok and diagnostic and (is_input or diagnostic == "view") then
-      diagnostic = nil
-      send { kind = "frontend_error" }
-    end
+    local ok, err = render()
     run(effects)
     if not closing and not tick_pending and ticks then
       tick_pending = true
@@ -89,13 +67,12 @@ function M.install(options)
         dispatch { kind = "frontend.tick" }
       end)
     end
-    return ok
+    return ok, err
   end
 
   dispatch = function(message, is_input)
     if closing or quitting then return true end
-    local effects = reduce(message, is_input)
-    if effects then return finish(effects, is_input) end
+    return finish(reduce(message, is_input))
   end
 
   connection = options.connect(function(frame)
@@ -128,7 +105,7 @@ function M.install(options)
     local effects = {}
     for _, envelope in ipairs(envelopes) do
       local step = reduce(projected(envelope))
-      for _, effect in ipairs(step or {}) do effects[#effects + 1] = effect end
+      for _, effect in ipairs(step) do effects[#effects + 1] = effect end
     end
     return finish(effects)
   end
