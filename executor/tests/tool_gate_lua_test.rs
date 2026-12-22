@@ -94,7 +94,7 @@ fn install_stub_nefor(lua: &Lua) -> mlua::Result<()> {
     nefor_lua_executor::lua::bindings::install_exec(lua, &engine_tbl)?;
     let send_fn = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
     engine_tbl.set("send", send_fn)?;
-    let deliver_fn = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(()))?;
+    let deliver_fn = lua.create_function(|_, _: mlua::Variadic<Value>| Ok(true))?;
     engine_tbl.set("deliver", deliver_fn)?;
     let now_fn = lua.create_function(|_, _: ()| Ok("2026-05-12T00:00:00.000Z".to_owned()))?;
     engine_tbl.set("now", now_fn)?;

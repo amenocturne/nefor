@@ -19,7 +19,7 @@ nefor.engine = {
   now=function() return "test" end,
   check_frame=check_frame,
   send=capture,
-  deliver=function(_name,payload) delivered[#delivered+1]=nefor.json.decode(payload).body end,
+  deliver=function(_name,payload) delivered[#delivered+1]=nefor.json.decode(payload).body; return true end,
 }
 local function provider(name, translator)
   if not providers[name] then

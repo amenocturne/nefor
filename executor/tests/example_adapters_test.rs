@@ -89,10 +89,6 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
     // against PluginName (the tests pass well-formed names).
     let nefor_tbl = lua.create_table()?;
     let engine_tbl = lua.create_table()?;
-    engine_tbl.set(
-        "error_kind",
-        lua.create_function(|_, _: Value| Ok(Value::Nil))?,
-    )?;
 
     let s1 = std::sync::Arc::clone(&shared);
     let send_fn = lua.create_function(move |_, args: mlua::Variadic<Value>| {
@@ -135,25 +131,9 @@ fn install_mock_engine_and_test_helpers(lua: &Lua) -> mlua::Result<()> {
     // ordinary calls keeps the existing assertions on `targets[<peer>]`
     // unchanged after the send → deliver split.
     let s_deliver = std::sync::Arc::clone(&shared);
-    let deliver_fn = lua.create_function(move |_, args: mlua::Variadic<Value>| {
-        let peer = match args.first() {
-            Some(Value::String(s)) => s.to_str()?.to_owned(),
-            other => {
-                return Err(mlua::Error::runtime(format!(
-                    "mock deliver: peer must be string; got {other:?}"
-                )));
-            }
-        };
-        let payload = match args.get(1) {
-            Some(Value::String(s)) => s.to_str()?.to_owned(),
-            other => {
-                return Err(mlua::Error::runtime(format!(
-                    "mock deliver: payload must be string; got {other:?}"
-                )));
-            }
-        };
+    let deliver_fn = lua.create_function(move |_, (peer, payload): (String, String)| {
         s_deliver.calls.lock().unwrap().push((Some(peer), payload));
-        Ok(())
+        Ok(true)
     })?;
     engine_tbl.set("deliver", deliver_fn)?;
 

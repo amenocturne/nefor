@@ -80,7 +80,7 @@ nefor.engine.deliver = function(peer, payload)
   if peer == 'mag' and (CASE == 'approval-first' or CASE == 'interrupt-first') and not canceled
       and nefor.json.decode(payload).body.kind == 'tool.file_allowed' then
     delayed_approvals[#delayed_approvals + 1] = payload
-    return
+    return true
   end
   if peer == 'basic-tools' then
     local line = nefor.json.decode(payload)

@@ -808,6 +808,7 @@ fn gate_wrappers_isolate_instruction_context_and_history_in_one_vm() {
         end
         nefor.engine.deliver = function(peer, payload)
           trace[#trace + 1] = { peer = peer, body = nefor.json.decode(payload).body }
+          return true
         end
 
         local tools = require("libs.compositors.tools")
@@ -1042,6 +1043,7 @@ fn install_stub_nefor_with_send_and_deliver_recorders(lua: &Lua) -> mlua::Result
         _deliver_trace = {}
         nefor.engine.deliver = function(_target, payload)
             _deliver_trace[#_deliver_trace + 1] = payload
+          return true
         end
         "#,
     )

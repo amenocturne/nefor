@@ -59,7 +59,7 @@ fn install_mocks(lua: &Lua, shared: std::sync::Arc<Shared>) -> mlua::Result<()> 
     let s2 = std::sync::Arc::clone(&shared);
     let deliver_fn = lua.create_function(move |_, (peer, payload): (String, String)| {
         s2.calls.lock().unwrap().push((Some(peer), payload));
-        Ok(())
+        Ok(true)
     })?;
     engine_tbl.set("deliver", deliver_fn)?;
 

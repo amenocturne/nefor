@@ -38,6 +38,7 @@ local function continuation_request(results, label, history, following)
     send = function(payload) errors[#errors + 1] = payload end,
     deliver = function(name, payload)
       requests[#requests + 1] = { name = name, body = json.decode(payload).body }
+      return true
     end,
   }
   local manager = runtime.build {

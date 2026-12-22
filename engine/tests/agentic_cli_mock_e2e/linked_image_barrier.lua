@@ -43,9 +43,9 @@ local function tap(peer, payload)
   end
 end
 function nefor.engine.deliver(peer, payload)
-  local sent = deliver(peer, payload)
-  tap(peer, payload)
-  return sent
+  local sent, err = deliver(peer, payload)
+  if sent then tap(peer, payload) end
+  return sent, err
 end
 
 local function assert_duplicate_request(rows, terminal, reference)

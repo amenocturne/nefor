@@ -46,26 +46,27 @@ return function(command, opts)
     return requests[body.kind] or replies[body.kind] or body.file_approval_id
   end
 
-  local function send(from, body)
-    local delivered, fault = plugin.send { from = from, body = body }
-    if delivered then return end
-    local kind = nefor.engine.error_kind(fault)
-    -- Once MAG's input is closed the process observation reports the loss;
-    -- nothing more goes to MAG, private replies included.
-    if kind == "writer_closed" or kind == "unavailable" then
-      opts.private_tool_transport.close_wire()
-      return
-    end
-    error(fault, 0)
-  end
-
   local forward = private.mag_egress {
-    transport = opts.private_tool_transport, error_kind = nefor.engine.error_kind,
+    transport = opts.private_tool_transport,
     ordinary = function(envs)
-      for _, env in ipairs(envs) do send(env.from, env.body) end
+      for _, env in ipairs(envs) do
+        local ok, err = plugin.send { from = env.from, body = env.body }
+        if not ok then return nil, err end
+      end
+      return true
     end,
     deliver = function(...) return nefor.engine.deliver(...) end,
   }
+
+  local function send(env)
+    local ok, err = forward({ env })
+    if err then
+      nefor.log.warn("MAG delivery refused", {
+        kind = env.body.kind, id = env.body.id, code = err.code, error = err.message,
+      })
+    end
+    return ok, err
+  end
 
   -- Every live row another actor publishes, including those before MAG is
   -- ready: the process reads them in order once it starts reading.
@@ -81,7 +82,7 @@ return function(command, opts)
       env.private_tool_marker_payload = entry.payload
     end
     local input = relay.to_plugin(env)
-    if input and wanted(input) then forward({ input }) end
+    if input and wanted(input) then return send(input) end
   end
 
   plugin = json_lines_plugin.new {
@@ -95,6 +96,6 @@ return function(command, opts)
   }
   plugin.stock_node_actor = relay.stock_node_actor
   -- A message for MAG alone, not published on the bus.
-  plugin.deliver = function(body) send("nefor-agent", body) end
+  plugin.deliver = function(body) return send { from = "nefor-agent", body = body } end
   return plugin
 end

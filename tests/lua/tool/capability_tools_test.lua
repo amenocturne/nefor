@@ -43,6 +43,7 @@ nefor.engine = {
   send = function(payload) sent[#sent + 1] = json.decode(payload) end,
   deliver = function(target, payload)
     delivered[#delivered + 1] = { target = target, envelope = json.decode(payload) }
+    return true
   end,
 }
 
@@ -82,10 +83,10 @@ end
 local function lines_backend(actor, peer)
   local backend = actor.attach_peer(peer, {
     invoke = function(id, operation, args)
-      return pcall(nefor.engine.deliver, peer, json.encode { id = id, operation = operation, args = args })
+      return nefor.engine.deliver(peer, json.encode { id = id, operation = operation, args = args })
     end,
     cancel = function(id)
-      return pcall(nefor.engine.deliver, peer, json.encode { id = id, operation = "capability.cancel" })
+      return nefor.engine.deliver(peer, json.encode { id = id, operation = "capability.cancel" })
     end,
   })
   backend.ready()
@@ -236,7 +237,7 @@ do
   local rejected
   nefor.engine.deliver = function(_, payload)
     rejected = json.decode(payload)
-    error("invalid_framing")
+    return nil, { code = "invalid_framing", message = "bad request line" }
   end
   invoke(basic, "public-admission", "read_file", { path = "README.md" })
   nefor.engine.deliver = deliver
@@ -248,7 +249,7 @@ do
     local body = sent[i].body
     if body.kind == "tool.result" then
       eq(body.id, "public-admission", "gate sees only the original public correlation")
-      assert(body.error:find("publication failed", 1, true))
+      assert(body.error:find("bad request line", 1, true))
       count = count + 1
     end
   end
@@ -630,17 +631,27 @@ eq(#sent, settled_count, "no duplicate terminal")
 nefor.engine.send = send
 
 local deliver = nefor.engine.deliver
-nefor.engine.deliver = function() error("typed_admission", 0) end
-nefor.engine.error_kind = function(fault) return fault == "typed_admission" and "invalid_framing" or nil end
-invoke(basic, "rejected-invoke", "read_file", { path = "x" })
-assert(last_sent("tool.result", "rejected-invoke").error:find("prior effects are unknown", 1, true))
-settled_count = #sent
-basic_reply { id = "rejected-invoke", output = "late" }
-eq(#sent, settled_count, "rejected invocation releases capability waiter")
-nefor.engine.deliver = deliver
+do
+  local before_losses = #losses
+  invoke(basic, "accepted-invoke", "read_file", { path = "x" })
+  local accepted = native_id()
+  local rejected
+  nefor.engine.deliver = function(_, payload)
+    rejected = json.decode(payload).id
+    return nil, { code = "unavailable", message = "write refused" }
+  end
+  invoke(basic, "rejected-invoke", "read_file", { path = "y" })
+  nefor.engine.deliver = deliver
+  assert(last_sent("tool.result", "rejected-invoke").error:find("write refused", 1, true))
+  eq(#losses, before_losses, "one refused invocation is not backend loss")
+  settled_count = #sent
+  basic_reply { id = assert(rejected), output = "late" }
+  eq(#sent, settled_count, "rejected invocation releases capability waiter")
+  eq(last_sent("tool.result", "accepted-invoke"), nil, "accepted invocation still awaits its reply")
+  basic_reply { id = accepted, output = "read" }
+  eq(last_sent("tool.result", "accepted-invoke").output, "read")
+end
 
--- Cancellation rejection is authority loss, even when source.cancel catches
--- handler errors. Stream rejection must still settle its actual invocation.
 local function result_count(id)
   local total = 0
   for _, env in ipairs(sent) do
@@ -654,7 +665,7 @@ for _, stream_failure in ipairs({ false, true }) do
     timeout = { present = false, milliseconds = 0 } } })
   nefor.engine.deliver = function(_, payload)
     if json.decode(payload).operation == "capability.cancel" then
-      error("typed_admission", 0)
+      return nil, { code = "invalid_framing", message = "bad cancel line" }
     end
     return deliver("basic-tools", payload)
   end
@@ -670,11 +681,9 @@ for _, stream_failure in ipairs({ false, true }) do
   else
     direct(action.cancel { id = id })
     pump()
-    eq(result_count(id), 0, "cancel authority loss is not fabricated completion")
+    eq(result_count(id), 0, "refused cancellation is not completion")
   end
-  eq(#losses, before_losses + 1, "cancel rejection reconciles once through surviving authority")
-  eq(losses[#losses].peer, "basic-tools", "lost capability identity")
-  assert(losses[#losses].message:find("outcomes are unknown", 1, true))
+  eq(#losses, before_losses, "a refused cancellation is not backend loss")
   local before_late = #sent
   basic_reply { id = native_id(), output = "late" }
   eq(#sent, before_late, "late result cannot duplicate settlement after cancel rejection")
@@ -693,7 +702,7 @@ nefor.engine.send = function(payload)
   if kind == action.stream.kind or kind == action.result.kind then error("invalid_framing") end
   return send(payload)
 end
-nefor.engine.deliver = function() error("typed_admission", 0) end
+nefor.engine.deliver = function() return nil, { code = "invalid_framing", message = "bad cancel line" } end
 basic_reply { id = rejected_native_id, stream = "stdout", text = "rejected" }
 eq(#losses, before_losses + 1, "combined stream, terminal, and cancel failure signals loss once")
 nefor.engine.deliver, nefor.engine.send = deliver, send
@@ -794,24 +803,33 @@ do
     local envs = { prefix = { body = { kind = "prefix" } }, ordinary = { body = { kind = "ordinary" } },
       a = marker("a"), b = marker("b") }
     local wrapper = module.mag_egress { transport = stage,
-      error_kind = function(err) return err end,
       ordinary = function(entries)
         for _, env in ipairs(entries) do
           attempts[#attempts + 1] = env.body.kind
-          if injection == "prefix" and env.body.kind == "prefix" then error("writer_closed", 0) end
+          if injection == "prefix" and env.body.kind == "prefix" then
+            return nil, { code = "writer_closed", message = "closed pipe" }
+          end
           writes[#writes + 1] = env.body.kind
         end
+        return true
       end,
       deliver = function(peer, wire)
         eq(peer, "mag")
         local body = json.decode(wire).body
         attempts[#attempts + 1] = body.id
-        if injection == "a" and body.id == "a" then error("unavailable", 0) end
+        if injection == "a" and body.id == "a" then
+          return nil, { code = "unavailable", message = "no writer" }
+        end
         writes[#writes + 1] = body.id
+        return true
       end }
     local tail = {}
     for i, key in ipairs(events) do tail[i] = envs[key] end
-    local ok = pcall(wrapper, tail)
+    local ok, err = wrapper(tail)
+    if injection then
+      eq(ok, nil)
+      eq(err.code, injection == "prefix" and "writer_closed" or "unavailable")
+    end
     eq(source_retired, 0, "egress has not advanced the source fold")
     local wire_open = stage.wire_open()
     assert(stage.reserve("earlier-execute", "read_file"), "an earlier approved execution can still fold")
@@ -841,6 +859,7 @@ do
   nefor.engine.deliver = function(target, payload)
     eq(target, "basic-tools")
     invokes[#invokes + 1] = json.decode(payload)
+    return true
   end
   local ordinal = 0
   local stage = module.new { source = "basic-tools", now = function() return "stamp" end,
@@ -934,34 +953,51 @@ do
   eq(lost, 1)
 end
 
--- A failed pre-forward observation must not wedge the gate's deferred queue.
 do
-  local gate_lib = require("tool-gate")
-  local record, warn = gate_lib.record_tool_contexts_from_advertise, nefor.log.warn
-  local warned = 0
-  gate_lib.record_tool_contexts_from_advertise = function() error("fixture: gate hook raised") end
+  local warn, warned = nefor.log.warn, 0
   nefor.log.warn = function(message, fields)
-    eq(message, "tool-gate: before_forward failed")
-    assert(fields.error:find("fixture: gate hook raised", 1, true))
+    eq(message, "tool-gate: delivery refused")
+    eq(fields.error, "bad frame")
     warned = warned + 1
+  end
+  nefor.engine.deliver = function(peer, payload)
+    if json.decode(payload).body.id == "refused" then return nil, { code = "invalid_framing", message = "bad frame" } end
+    return deliver(peer, payload)
   end
   local gate = assert(tools.gate_spec("tool-gate", {}, { instruction_cwd = "/repo", instruction_actions = "actions" }))
   local function event(kind, id)
     return raw("basic-tools", { kind = kind, id = id })
   end
   local start = #delivered
-  gate.receive_msg(event("tool-gate.tools.advertise", "raised"))
+  gate.receive_msg(event("tool-gate.tools.advertise", "refused"))
   gate.receive_msg(event("tool.prepared", "queued"))
   gate.receive_msg(event("basic-tools.file.execute", "private"))
   gate.receive_msg(event("tool.prepared", "later"))
-  eq(warned, 1, "failed pre-forward observation is logged")
-  eq(#delivered, start + 3, "failed, queued and later rows the gate reads all forward once")
-  for i, id in ipairs({ "raised", "queued", "later" }) do
+  eq(warned, 1, "refused advertisement is logged")
+  eq(#delivered, start + 2, "later gate rows forward once")
+  for i, id in ipairs({ "queued", "later" }) do
     eq(delivered[start + i].target, "tool-gate")
     eq(delivered[start + i].envelope.from, "basic-tools", "the gate learns each message's sender")
     eq(delivered[start + i].envelope.body.id, id, "queue order is preserved")
   end
-  gate_lib.record_tool_contexts_from_advertise, nefor.log.warn = record, warn
+  nefor.engine.deliver, nefor.log.warn = deliver, warn
+end
+
+do
+  local gate = assert(tools.gate_spec("tool-gate", {}, { instruction_cwd = "/repo" }))
+  local function gate_request(id)
+    gate.receive_msg(raw("mag", { kind = "tool-gate.tool.invoke", id = id, name = "read_file", args = { path = "x" } }))
+  end
+  nefor.engine.deliver = function(peer)
+    eq(peer, "tool-gate")
+    return nil, { code = "unavailable", message = "gate write refused" }
+  end
+  gate_request("gate-refused")
+  nefor.engine.deliver = deliver
+  assert(last_sent("tool.result", "gate-refused").error:find("gate write refused", 1, true))
+  gate_request("gate-next")
+  eq(delivered[#delivered].envelope.body.id, "gate-next", "gate continues after refusal")
+  eq(last_sent("tool.result", "gate-next"), nil, "admission is not a result")
 end
 
 -- The gate reads a permission answer from the bus, and its lines become bus

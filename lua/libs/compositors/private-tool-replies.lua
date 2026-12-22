@@ -101,43 +101,47 @@ end
 
 -- Interleave private sends with the existing ordinary delivery path.
 function M.mag_egress(opts)
-  return function(envs)
-    if not opts.transport.wire_open() then return end
-    local inputs = {}
-    local function close_egress(err)
-      -- The owner reports the pipe failure separately. Leave Lua custody
-      -- untouched until that observation, so earlier accepted work still folds.
-      opts.transport.close_wire()
-      -- Raise so the failure is reported, and stop the ordered batch; the
-      -- private reply must not overtake an unattempted prefix member.
-      error(err, 0)
+  local function private(env)
+    local wire, fallback = opts.transport.take(env.body.token, env.private_tool_marker_payload)
+    if not wire then return true end
+    local ok, err = opts.deliver("mag", wire)
+    if not ok and err.code == "invalid_framing" and wire ~= fallback then
+      return opts.deliver("mag", fallback)
     end
-    local function flush_before_private()
-      if #inputs == 0 then return end
-      local ok, err = pcall(opts.ordinary, inputs)
+    return ok, err
+  end
+
+  local function refused(err)
+    -- Only the ordered process observation retires the source and releases
+    -- outstanding reservations, even when the pipe is already closed.
+    if err.code == "writer_closed" or err.code == "unavailable" then opts.transport.close_wire() end
+    return nil, err
+  end
+
+  return function(envs)
+    if not opts.transport.wire_open() then
+      return nil, { code = "writer_closed", message = "MAG input is closed" }
+    end
+    local inputs = {}
+    local function flush()
+      if #inputs == 0 then return true end
+      local ok, err = opts.ordinary(inputs)
       inputs = {}
-      if not ok then close_egress(err) end
+      return ok, err
     end
     for _, env in ipairs(envs) do
       if env.body.kind == M.marker then
-        flush_before_private()
-        local wire, fallback = opts.transport.take(env.body.token, env.private_tool_marker_payload)
-        if wire then
-          local ok, err = pcall(opts.deliver, "mag", wire)
-          if not ok then
-            local kind = opts.error_kind(err)
-            if kind == "invalid_framing" and wire ~= fallback then
-              ok, err = pcall(opts.deliver, "mag", fallback)
-              if not ok then kind = opts.error_kind(err) end
-            end
-            if not ok then close_egress(err) end
-          end
-        end
+        local ok, err = flush()
+        if not ok then return refused(err) end
+        ok, err = private(env)
+        if not ok then return refused(err) end
       else
         inputs[#inputs + 1] = env
       end
     end
-    flush_before_private()
+    local ok, err = flush()
+    if not ok then return refused(err) end
+    return true
   end
 end
 

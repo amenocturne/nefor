@@ -69,31 +69,21 @@ function M.new(opts)
     end
   end
 
-  local function unavailable(fault)
-    return nefor.engine.error_kind and nefor.engine.error_kind(fault) == "unavailable"
-  end
-
   local function cancel_native(entry)
-    if not entry.cancellable then return true end
+    if not entry.cancellable then return end
     local ok, fault = entry.backend.client.cancel(entry.native_id)
-    if ok then return true end
-    local message = "Capability cancellation publication failed; accepted outcomes are unknown"
-    if unavailable(fault) then lose(entry.peer, entry.backend, message)
-    else on_loss(entry.peer, message) end
-    return false
+    if not ok then
+      nefor.log.warn("Action cancellation refused; prior effects are unknown", {
+        peer = entry.peer, caller = entry.caller, id = entry.id, code = fault.code, error = fault.message,
+      })
+    end
   end
 
   local function detach_caller(caller)
     local active = callers[caller]
     if not active then return end
-    -- Detach every waiter before attempting cancellation: a delivery failure
-    -- can settle the backend's remaining pending work synchronously.
-    local detached = {}
     for _, entry in pairs(active) do
       remove(entry)
-      detached[#detached + 1] = entry
-    end
-    for _, entry in ipairs(detached) do
       if entry.peer ~= caller and entry.backend.state == "live" then cancel_native(entry) end
     end
   end
@@ -145,13 +135,13 @@ function M.new(opts)
         -- A held request can be cancelled or lose its backend while it waits.
         local waiting = callers[caller]
         if not waiting or waiting[id] ~= entry or backend.state ~= "live" then return end
-        local ok, fault, delivered = backend.client.invoke(entry.native_id, body.operation, body.args)
+        local ok, fault = backend.client.invoke(entry.native_id, body.operation, body.args)
         if ok then
           if opts.on_dispatch then opts.on_dispatch(env) end
         else
-          local message = "Capability invocation publication failed; prior effects are unknown"
-          if delivered and unavailable(fault) then lose(spec.peer, backend, message)
-          else settle(entry, { error = message }) end
+          local unavailable = fault.code == "unavailable" or fault.code == "writer_closed"
+          settle(entry, { error = "Capability invocation refused: " .. fault.message,
+            error_code = entry.root_query and unavailable and "backend_unavailable" or nil })
         end
       end
       -- Composition may finish work that must precede the effect (instruction
@@ -189,8 +179,8 @@ function M.new(opts)
   end
 
   -- Attach a backend process through `client`, whose `invoke(id, operation,
-  -- args)` returns `delivered, fault, encoded` and whose `cancel(id)` returns
-  -- `ok, fault`. The process's owner reports back through the returned handle.
+  -- args)` and `cancel(id)` return `ok, fault` for queue admission. The
+  -- process's owner reports back through the returned handle.
   local function attach_peer(peer, client)
     assert(not peers[peer], "Action backend already bound: " .. peer)
     local backend = { client = client, state = "starting", pending = {} }
@@ -215,8 +205,8 @@ function M.new(opts)
         }) then
           local replied = terminal(entry, { error_code = "output_rejected",
             error = "Capability stream publication failed; prior effects are unknown" })
-          -- Cancellation failure already reports loss, even if the reply also failed.
-          if cancel_native(entry) and not replied then response_lost(entry) end
+          cancel_native(entry)
+          if not replied then response_lost(entry) end
         end
       end,
     }

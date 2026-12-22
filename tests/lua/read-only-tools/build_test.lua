@@ -241,8 +241,9 @@ do
   end
   nefor.engine.deliver = function(peer, payload)
     assert(peer == "git-worktree")
-    if refuse_delivery then error("fixture: git-worktree cannot take the line") end
+    if refuse_delivery then return nil, { code = "invalid_framing", message = "invalid git-worktree request line" } end
     native = nefor.json.decode(payload)
+    return true
   end
   local popen = io.popen
   io.popen = function() error("managed discovery must not shell out") end
@@ -298,6 +299,7 @@ do
   nefor.engine.deliver = function(peer, payload)
     if peer ~= gate.name then return deliver(peer, payload) end
     forwarded[#forwarded + 1] = nefor.json.decode(payload).body.kind
+    return true
   end
   prepare(gate.resolve_instruction_scope, function(ok, prepare_err) started = assert(ok, prepare_err and prepare_err.message) end)
   assert(not started and not pcall(notice, root))

@@ -58,13 +58,11 @@ function M.new(opts)
     end
   end
 
-  -- Returns `delivered, fault, encoded`: `encoded` tells a value JSON cannot
-  -- carry apart from a process that cannot take the line.
+  -- Success means queued, not read by the process.
   local function send(value)
     local encoded, line = pcall(nefor.json.encode, value)
-    if not encoded then return false, line, false end
-    local delivered, fault = pcall(nefor.engine.deliver, name, line)
-    return delivered, fault, true
+    if not encoded then return nil, { code = "encoding_failed", message = tostring(line) } end
+    return nefor.engine.deliver(name, line)
   end
 
   return {

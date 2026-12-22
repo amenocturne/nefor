@@ -223,12 +223,17 @@ function M.gate_spec(gate_name, command, opts)
   local plugin
   local function forward(env)
     if not read_by_gate[env.body.kind] then return end
-    local delivered, fault = plugin.send { from = env.from, body = env.body }
-    if delivered then return end
-    -- Once the gate has stopped, its process observation reports the loss.
-    local kind = nefor.engine.error_kind(fault)
-    if kind == "writer_closed" or kind == "unavailable" then return end
-    error(fault, 0)
+    local ok, fault = plugin.send { from = env.from, body = env.body }
+    if ok then return end
+    if translator.is_outbound_tool_invoke(env) then
+      translator.publish(tool_protocol.result {
+        id = env.body.id, error = "Tool gate invocation refused: " .. fault.message,
+      }, nil)
+    else
+      nefor.log.warn("tool-gate: delivery refused", {
+        kind = env.body.kind, id = env.body.id, code = fault.code, error = fault.message,
+      })
+    end
   end
 
   local function before_forward(env, done)
@@ -276,15 +281,10 @@ function M.gate_spec(gate_name, command, opts)
       local function finish()
         if finished then return end
         finished, waiting = true, false
-        local ok, err = pcall(forward, env)
-        if not ok then nefor.log.warn("tool-gate: delivery failed", { error = tostring(err) }) end
+        forward(env)
         flush()
       end
-      local ok, err = pcall(before_forward, env, finish)
-      if not ok then
-        nefor.log.warn("tool-gate: before_forward failed", { error = tostring(err) })
-        finish()
-      end
+      before_forward(env, finish)
     end
     if first > last then first, last = 1, 0 end
     flushing = false
@@ -310,10 +310,7 @@ function M.gate_spec(gate_name, command, opts)
       queue[last] = env
       flush()
     else
-      before_forward(env, function()
-        local ok, err = pcall(forward, env)
-        if not ok then nefor.log.warn("tool-gate: delivery failed", { error = tostring(err) }) end
-      end)
+      before_forward(env, function() forward(env) end)
     end
   end
 
@@ -401,7 +398,7 @@ function M.capability_tools_spec(opts)
 
   local plugin
   local writes = opts.prepared_writes and require('libs.basic-tools.write-continuation').new(name,
-    opts.prepared_writes, on_capability_lost, function(line) return plugin.send(line) end)
+    opts.prepared_writes, function(line) return plugin.send(line) end)
   local source
   -- MAG file dispatches waiting for their instruction scope, in sequence order.
   local file_dispatches = {}
@@ -637,8 +634,7 @@ function M.capability_tools_spec(opts)
       return plugin.send { id = id, operation = operation, args = args }
     end,
     cancel = function(id)
-      local delivered, fault = plugin.send { id = id, operation = "capability.cancel" }
-      return delivered, fault
+      return plugin.send { id = id, operation = "capability.cancel" }
     end,
   })
   plugin.source = source

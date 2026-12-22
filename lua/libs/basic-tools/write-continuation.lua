@@ -1,22 +1,27 @@
 -- Own the correlation from gate assessment to ordered MAG dispatch. Only the
 -- lines between the plugin and its owning actor carry the backend's handle and
 -- target. `send_line(line)` writes one request line and returns whether it was
--- delivered; the plugin answers a request with `{ id, output | error }`.
+-- queued; the plugin answers a request with `{ id, output | error }`.
 local M = {}
 
-function M.new(name, options, lost, send_line)
+function M.new(name, options, send_line)
   local outer, assessment, executing = {}, {}, {}
   local backend_live, gate_live, mag_live = false, true, true
   local function send(operation, fields)
     fields.operation = 'write.' .. operation
-    return (send_line(fields))
+    return send_line(fields)
   end
 
   local function discard(entry)
     outer[entry.outer], assessment[entry.id] = nil, nil
     if not entry.call.settled() then entry.source.cancel { id = entry.id } end
-    if backend_live and not send('discard', { id = entry.id }) then
-      lost(name, 'Write preparation could not be released; restart the session')
+    if backend_live then
+      local ok, fault = send('discard', { id = entry.id })
+      if not ok then
+        nefor.log.warn('Write preparation could not be released; restart the session', {
+          id = entry.id, code = fault.code, error = fault.message,
+        })
+      end
     end
   end
 
@@ -72,7 +77,7 @@ function M.new(name, options, lost, send_line)
     if not send('execute', { id = entry.id, handle = entry.handle, args = args }) then
       executing[entry.id] = nil
       discard(entry)
-      call.err('Approved write could not be delivered; prior effects are unknown')
+      call.err('Approved write could not be queued; prior effects are unknown')
     end
   end
 
