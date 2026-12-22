@@ -302,7 +302,7 @@ local function activity(state, run, popup, refs)
     selected = {}
     for _, actor_id in ipairs(popup.actor_ids) do
       selected[actor_id] = true
-      agent = agent or actor_id:match("^(.*)%.llm$")
+      if run.nodes[actor_id] then agent = agent or actor_id:match("^(.*)%.llm$") end
     end
   end
   local items, last_ms, last_kind = preview_state.merged(state, run.run_id, selected)

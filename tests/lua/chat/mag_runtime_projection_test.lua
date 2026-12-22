@@ -295,6 +295,35 @@ do
   tui = display
 end
 
+-- A newer completed run takes an older one off the record, even while the
+-- inspector is open on one of its agents.
+do
+  local display = tui
+  tui = setmetatable({ now_ms = function() return now end, scroll_reveal = function() end },
+    { __index = require("libs.tui.primitives") })
+  local shown = started("first", "subagent")
+  shown = spawned(shown, "first", "worker.llm", "llm", 1)
+  shown.focus = "sidebar"
+  shown = on(shown, "key.down", {}, 2)
+  shown = on(shown, "key.space", {}, 2)
+  eq(shown.popup.actor_ids[1], "worker.llm", "the inspector is open on the agent")
+  shown = completed(shown, "first", 3)
+  shown = started("second", "subagent", shown)
+  shown = completed(shown, "second", 10)
+  shown = on(shown, "chat.toast", { text = "later" }, 10 + run_panel.LINGER_MS + 1)
+  eq(shown.runs.first, nil, "only the newest completed run is kept")
+  eq(shown.popup.run_id, "first", "the inspector stays open")
+  local function find(widget, text)
+    if type(widget.content) == "string" and widget.content:find(text, 1, true) then return true end
+    for _, child in ipairs(widget.children or { widget.child }) do
+      if find(child, text) then return true end
+    end
+    return false
+  end
+  assert(find(require("frontend.chat.popups").view(shown), "No observed activity yet."))
+  tui = display
+end
+
 local failed_run = terminal_fixture("failed-run")
 failed_run = failed(failed_run, "failed-run", 10, "failed-run.actor", "boom")
 eq(run_projection.build_nodes(failed_run.runs["failed-run"])[1].status, "failed",
