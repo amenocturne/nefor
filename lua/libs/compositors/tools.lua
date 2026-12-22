@@ -141,7 +141,11 @@ function M.gate_spec(gate_name, command, opts)
         translator.publish(tool_protocol.action_scope_entered { root = root, invocation = invocation }, nil)
       end
       if not git then
-        for _, folder in ipairs(folders) do publish(instruction_files.resolve_scope(folder, nil, instruction_cwd)) end
+        for _, folder in ipairs(folders) do
+          local root, mode_or_err = instruction_files.resolve_scope(folder, nil, instruction_cwd)
+          if not root then report_scope_error(mode_or_err); return done() end
+          publish(root)
+        end
         return done()
       end
       local function step(i)
@@ -178,7 +182,7 @@ function M.gate_spec(gate_name, command, opts)
     local invocation = body.invocation
     if type(invocation) ~= "table" or invocation.actor_id ~= body.from
         or invocation.capability_id ~= body.id or not run_bindings.validate(invocation) then return done() end
-    local emitter = chat_emitter.instruction(invocation, function(event_body) envelope.emit(nil, event_body) end)
+    local emitter = chat_emitter.instruction(invocation, function(event_body) return envelope.checked_emit(nil, event_body) end)
     if git then
       local live = still_live(invocation)
       return instructions.emit_reminders_deferred(body.operation, body.args, emitter, instruction_cwd, live,
@@ -188,8 +192,8 @@ function M.gate_spec(gate_name, command, opts)
           return done()
         end)
     end
-    local ok, err = pcall(instructions.emit_reminders_for_tool_call, body.operation, body.args, emitter, instruction_cwd)
-    if not ok then nefor.log.warn("Action instruction reminder failed", { error = tostring(err) }) end
+    local _, err = instructions.emit_reminders_for_tool_call(body.operation, body.args, emitter, instruction_cwd)
+    if err then report_scope_error(err); return done() end
     publish_scope(body, body.operation, nil, done)
   end
 
@@ -250,7 +254,7 @@ function M.gate_spec(gate_name, command, opts)
         or not run_bindings.validate(invocation))) then
       invocation = nil
     end
-    local emitter = chat_emitter.instruction(invocation, function(body) envelope.emit(nil, body) end)
+    local emitter = chat_emitter.instruction(invocation, function(body) return envelope.checked_emit(nil, body) end)
     if not emitter.valid() and type(env.body) == "table" and env.body.kind == translator.kinds.tool_invoke then
       nefor.log.warn("tool-gate: instruction notice suppressed for invalid scope", {
         tool = env.body.name, reason = emitter.validation_error(),
@@ -471,7 +475,7 @@ function M.capability_tools_spec(opts)
         return
       end
     end
-    local admitted = envelope.checked_emit_as(name, nil, body)
+    local admitted, err = envelope.checked_emit_as(name, nil, body)
     if admitted then return end
     if body.kind == tool_protocol.prepared.kind then
       -- The gate accepts a terminal result while still waiting for preparation.
@@ -486,7 +490,10 @@ function M.capability_tools_spec(opts)
         error = "Capability stream publication failed; prior effects are unknown" })
       return
     end
-    if body.kind ~= tool_protocol.result.kind then error({ kind = "tool_output_unavailable" }, 0) end
+    if body.kind ~= tool_protocol.result.kind then
+      nefor.log.warn("Tool advertisement refused", { source = name, error = tostring(err) })
+      return
+    end
     local fallback = envelope.checked_emit_as(name, nil, tool_protocol.result {
       id = body.id, error_code = "output_rejected",
       error = "Capability response publication failed; prior effects are unknown",
@@ -565,13 +572,9 @@ function M.capability_tools_spec(opts)
         if opts.observe_file_dispatch then
           -- Instruction scope facts precede the file effect, as they did when
           -- scope resolution was synchronous. Dispatches stay in MAG's order.
-          local ok, err = pcall(opts.observe_file_dispatch, { body = { kind = body.kind, id = body.id,
+          opts.observe_file_dispatch({ body = { kind = body.kind, id = body.id,
             from = body.from, invocation = body.invocation, operation = body.name, args = body.args } },
             function() item.ready = true; run_file_dispatches() end)
-          if not ok then
-            nefor.log.warn("File instruction scope observation failed", { error = tostring(err) })
-            item.ready = true
-          end
         else
           item.ready = true
         end

@@ -187,6 +187,18 @@ do
     end,
   }
 
+  local popen = io.popen
+  io.popen = function() return nil, "cannot start Git" end
+  local skipped, git_err = S.emit_reminders_for_tool_call("list_dir", { path = ROOT }, emitter)
+  io.popen = popen
+  assert_eq(skipped, 0, "a failed query cannot determine reminder scope")
+  assert_eq(git_err.message, "cannot start Git", "Git I/O failure reaches the caller")
+  local notice = emitter.notice
+  emitter.notice = function() return nil, { kind = "transport", message = "notice refused" } end
+  local count, err = S.emit_reminders_for_tool_call("list_dir", { path = ROOT }, emitter)
+  assert_eq(count, 0, "a refused notice is not counted or remembered")
+  assert_eq(err.message, "notice refused", "notice failure reaches the caller")
+  emitter.notice = notice
   local first = S.emit_reminders_for_tool_call("list_dir", { path = "." }, emitter, ROOT)
   assert_eq(first, 1, "first folder-touching call emits one reminder")
   assert_eq(#emitted, 1, "emitter.notice called exactly once")

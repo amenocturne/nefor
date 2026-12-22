@@ -788,10 +788,7 @@ fn agents_md_emit_for_invoke_emits_for_folder_touching_outbound_invoke() {
 }
 
 #[test]
-fn agents_md_emit_for_invoke_swallows_underlying_errors_returns_zero() {
-    // pcall-guard contract: a bug in `instructions.emit_reminders_for_tool_call`
-    // must not crash the wrapper. We monkey-patch the lib to error,
-    // then verify the helper returns 0 instead of propagating.
+fn agents_md_emit_for_invoke_returns_zero_on_discovery_failure() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("nefor stub");
     set_package_path(&lua).expect("package.path");
@@ -803,7 +800,7 @@ fn agents_md_emit_for_invoke_swallows_underlying_errors_returns_zero() {
             local chat_emitter = require("libs.chat-emitter")
             local t = lib.translator("tool-gate")
             local instructions = require("libs.instruction-files").new()
-            instructions.emit_reminders_for_tool_call = function() error("boom") end
+            instructions.emit_reminders_for_tool_call = function() return 0, { message = "Git unavailable" } end
 
             local emitter = chat_emitter.instruction(nil, function(_) end)
             local n = lib.agents_md_emit_for_invoke(

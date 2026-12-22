@@ -153,30 +153,10 @@ end
 ---@param body table|nil
 ---@return integer count
 function M.record_tool_contexts_from_advertise(instructions, body)
-  local ok, count_or_err = pcall(
-    instructions.record_tool_contexts_from_advertise,
-    body
-  )
-  if not ok then
-    nefor.log.warn("tool-gate: context advertise parse errored", {
-      error = tostring(count_or_err),
-    })
-    return 0
-  end
-  return count_or_err
+  return instructions.record_tool_contexts_from_advertise(body)
 end
 
--- Instruction reminder side-effect bridge: on a folder-touching outbound
--- tool.invoke, emit a low-authority reminder listing available instruction
--- files. Contents are not loaded. Discovery primitives live in
--- libs.instruction-files; the caller supplies its own instance. This is
--- pcall-guarded so a transient filesystem
--- failure doesn't crash the caller; returns the count emitted (0 on no-op or
--- failure).
---
--- `emitter` is a validated instruction-notice emitter
--- (libs.chat-emitter). Invalid provenance makes it a fail-closed no-op; the
--- gated invocation continues unchanged.
+-- A failed reminder does not prevent the gated invocation.
 ---@param instructions table  -- the wrapper's instruction-files instance
 ---@param translator table
 ---@param env table
@@ -185,17 +165,11 @@ end
 function M.agents_md_emit_for_invoke(instructions, translator, env, emitter, cwd)
   if not translator.is_outbound_tool_invoke(env) then return 0 end
   local body = env.body
-  local ok, count_or_err = pcall(
-    instructions.emit_reminders_for_tool_call,
-    body.name, body.args, emitter, cwd
-  )
-  if not ok then
-    nefor.log.warn("tool-gate: agents_md.emit_reminders_for_tool_call errored", {
-      tool = body.name, error = tostring(count_or_err),
-    })
-    return 0
+  local count, err = instructions.emit_reminders_for_tool_call(body.name, body.args, emitter, cwd)
+  if err then
+    nefor.log.warn("tool-gate: instruction reminder failed", { tool = body.name, error = err.message })
   end
-  return count_or_err
+  return count
 end
 
 return M

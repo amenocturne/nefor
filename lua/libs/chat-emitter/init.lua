@@ -84,13 +84,14 @@ function M.instruction(invocation, emit_fn)
         or not nonempty_string(opts.dir) then
       return false
     end
-    emit_fn(chat_protocol.instruction_notice {
+    local _, err = emit_fn(chat_protocol.instruction_notice {
       notice_id = opts.notice_id,
       text = text,
       path = opts.path,
       dir = opts.dir,
       invocation = provenance,
     })
+    if err then return nil, { kind = "transport", message = err.message or tostring(err) } end
     return true
   end
 
