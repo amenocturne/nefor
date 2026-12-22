@@ -335,15 +335,25 @@ exec "$UV_PYTHON" "$@"
     uv.chmod(0o700)
     for mode in ('guard', 'require-isolated'):
         # Model enter.sh's scrubbed environment and nice, not a propagated owner marker.
-        result = command(launch('own', '--timeout', '8', '--', *code(
+        argv = launch('own', '--', *code(
             'import os, sys\n' + TOPOLOGY + '\nos.execv(sys.argv[1], sys.argv[1:])',
             '/usr/bin/env', '-i', *(f'{name}={env[name]}' for name in ('HOME', 'PATH')),
             f'UV_PYTHON={sys.executable}', '/usr/bin/nice', '-n', '15', just, '--no-dotenv',
             f'test_isolation={mode}', 'check::default', 'test::tui-scenarios', 'true',
             'check::flows', 'one', 'two',
-        )), cwd=root)
-        assert_ok(result)
-        leader, *leaves = result.stdout.splitlines()
+        ))
+        # Just exits after all recipes finish. Drain both pipes through EOF;
+        # on a hang let the owner tear down its group rather than killing it first.
+        with subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as owner:
+            try:
+                output, errors = owner.communicate(timeout=120)
+            except subprocess.TimeoutExpired:
+                owner.terminate()
+                owner.communicate(timeout=BOUND)
+                raise
+            assert owner.returncode == 0, (mode, owner.returncode, output, errors)
+        leader, *leaves = output.splitlines()
         pid, _, sid, group = map(int, leader.split())
         assert pid == sid == group
         rows = [json.loads(leaf) for leaf in leaves]
