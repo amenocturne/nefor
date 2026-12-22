@@ -39,18 +39,16 @@ local broken = require("libs.tool-validator").build {
   classifier_args = { ReadOnly = { "--no-such-flag" }, Default = { "--no-such-flag" } },
   command_fastpaths = {},
 }
-local ok, err = pcall(broken.classify_command, "Default", "ls")
-assert(not ok and tostring(err):find("unknown status 64", 1, true), tostring(err))
+local result, err = broken.classify_command("Default", "ls")
+assert(result == nil and err:find("unknown status 64", 1, true), err)
 -- A locally built, lock-matched da CLI can be compared without changing the
 -- production flags, stdin, inherited cwd/environment, or result translation.
 local source = os.getenv("NEFOR_TEST_SOURCE_DA")
 if source then
   assert(source ~= REAL_CLASSIFIER, "the differential requires two distinct executables")
-  require("libs.tool-validator.da").verify_version(source, "0.3.0")
+  assert(require("libs.tool-validator.da").verify_version(source, "0.3.0"))
   local function run(path, flags, input)
-    local result, exec_err = nefor.engine.exec({ path, table.unpack(flags) }, { stdin = input })
-    assert(result, exec_err)
-    return result
+    return assert(nefor.engine.exec({ path, table.unpack(flags) }, { stdin = input }))
   end
   local function compare(flags, input)
     local released, built = run(REAL_CLASSIFIER, flags, input), run(source, flags, input)

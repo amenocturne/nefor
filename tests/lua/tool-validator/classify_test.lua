@@ -30,11 +30,11 @@ local function build(overrides)
 end
 local validator = build()
 
--- A failed classification raises with this message.
+-- A failed classification has no result, only this message.
 local function fails(v, policy, command)
-  local ok, err = pcall(v.classify_command, policy, command)
-  eq(ok, false, "classifying must fail: " .. tostring(command))
-  return tostring(err)
+  local result, err = v.classify_command(policy, command)
+  eq(result, nil, "classifying must fail: " .. tostring(command))
+  return err
 end
 
 -- The exit contract: 0 approve, 1 defer, 2 deny.
@@ -104,7 +104,7 @@ do
     end,
   } }
   eq(classify(fast, "Default", "make lint"), "safe", "a fast path approves before the classifier is consulted")
-  eq(pcall(fast.classify_command, "ReadOnly", "make lint"), false, "a fast path decides per policy")
+  eq(fast.classify_command("ReadOnly", "make lint"), nil, "a fast path decides per policy")
   eq(seen[1], "Default:make lint", "the predicate sees the command and the policy")
 end
 
@@ -147,9 +147,9 @@ eq(validator.classify_argv("ReadOnly", { "ls", "-la" }), "safe", "a read-only pr
 eq(validator.classify_argv("ReadOnly", { "rm", "-rf", "build" }), "denied", "a forbidden program is denied")
 eq(validator.classify_argv("Default", { "frobnicate", "; ls" }), "unsure", "quoted separators do not make a second command")
 do
-  local ok, err = pcall(validator.classify_argv, "Default", {})
-  eq(ok, false, "an empty vector cannot be classified")
-  eq(tostring(err), "the argument vector cannot be classified: argv is empty", "and says so")
+  local result, err = validator.classify_argv("Default", {})
+  eq(result, nil, "an empty vector cannot be classified")
+  eq(err, "the argument vector cannot be classified: argv is empty", "and says so")
 end
 
 -- The classifier receives only the selected preset and the original bytes.

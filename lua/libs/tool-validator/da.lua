@@ -27,24 +27,25 @@ local function exact_version(version)
   return type(version) == "string" and version:match("^%d+%.%d+%.%d+$") ~= nil
 end
 
+-- Returns the version and path, or nil and what is wrong.
 function M.verify_version(path, expected_version)
   if type(path) ~= "string" or path == "" then
-    error("da version: executable path must be a non-empty string", 0)
+    return nil, "da version: executable path must be a non-empty string"
   end
   if not exact_version(expected_version) then
-    error("da version: expected version must be an exact release version", 0)
+    return nil, "da version: expected version must be an exact release version"
   end
   local result, err = nefor.engine.exec { path, "--version" }
   local output = type(result) == "table" and result.stdout or nil
   local trimmed = type(output) == "string" and output:match("^%s*(.-)%s*$") or ""
   local actual = trimmed:match("^da (%d+%.%d+%.%d+)$")
   if err or actual ~= expected_version then
-    error(append_output(
+    return nil, append_output(
       "da version verification failed at " .. path .. ": expected da " .. expected_version ..
         ", actual " .. string.format("%q", trimmed) ..
         " (exit " .. tostring(type(result) == "table" and result.code or nil) .. ")",
       result and command_output("--version", result) or err
-    ), 0)
+    )
   end
   return { version = actual, executable = path }
 end

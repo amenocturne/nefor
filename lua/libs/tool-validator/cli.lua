@@ -2,41 +2,35 @@
 -- an authorization decision: in particular, unavailable must never ask.
 local M = {}
 
-function M.new(path, check, args_by_policy)
+local OUTCOMES = { [0] = "safe", [1] = "unsure", [2] = "denied" }
+
+function M.new(path, check)
   local verified = false
 
   local function probe()
-    if verified then return end
+    local _, err
     if check then
-      check(path)
+      _, err = check(path)
     else
-      local _, err = nefor.engine.exec { path, "--version" }
-      if err then error("configured command classifier is unusable at " .. path .. ": " .. err, 0) end
+      _, err = nefor.engine.exec { path, "--version" }
+      err = err and ("configured command classifier is unusable at " .. path .. ": " .. err)
     end
-    verified = true
+    verified = err == nil
+    return err
   end
 
-  ---@param request ClassifierRequest
-  local function classify(request)
-    probe()
-    local result, err = nefor.engine.exec({ path, table.unpack(args_by_policy[request.policy]) }, { stdin = request.command })
-    if not result or result.signal then error(err, 0) end
-    if result.code == 0 then return "safe" end
-    if result.code == 1 then return "unsure" end
-    if result.code == 2 then return "denied" end
+  -- An outcome, or nil and why there is none.
+  return function(args, command)
+    local unusable = not verified and probe()
+    if unusable then return nil, unusable end
+    local result, err = nefor.engine.exec({ path, table.unpack(args) }, { stdin = command })
+    if not result or result.signal then return nil, err end
+    local outcome = OUTCOMES[result.code]
+    if outcome then return outcome end
     local stderr = result.stderr or ""
-    error("the classifier exited with the unknown status " .. tostring(result.code)
-      .. (stderr ~= "" and ": " .. stderr or ""), 0)
+    return nil, "the classifier exited with the unknown status " .. tostring(result.code)
+      .. (stderr ~= "" and ": " .. stderr or "")
   end
-
-  return {
-    classify = function(request)
-      local ok, outcome = pcall(classify, request)
-      if not ok then return "unavailable", tostring(outcome) end
-      return outcome
-    end,
-    reset = function() verified = false end,
-  }
 end
 
 return M

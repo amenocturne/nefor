@@ -24,16 +24,16 @@ for _, case in ipairs({
   false,
 }) do
   response = case
-  local ok, err = pcall(da.verify_version, path, "0.3.0")
-  assert(not ok)
-  assert(tostring(err):find(path, 1, true) and tostring(err):find("expected da 0.3.0", 1, true))
-  assert(tostring(err):find("actual", 1, true))
+  local version, err = da.verify_version(path, "0.3.0")
+  assert(version == nil)
+  assert(err:find(path, 1, true) and err:find("expected da 0.3.0", 1, true))
+  assert(err:find("actual", 1, true))
 end
 local count = #calls
 for _, version in ipairs({ "", "v0.3.0", "0.3", "0.3.0-beta", false }) do
-  assert(not pcall(da.verify_version, path, version))
+  assert(not da.verify_version(path, version))
 end
-assert(not pcall(da.verify_version, "", "0.3.0"))
+assert(not da.verify_version("", "0.3.0"))
 assert(#calls == count, "invalid expectations fail without invoking processes")
 
 local function build(check)
@@ -62,12 +62,12 @@ local validator = tv.build {
   classifier_args = require("config.classifier"), command_fastpaths = {},
   classifier = path, classifier_check = function(p) return da.verify_version(p, "0.3.0") end,
 }
-local ok, err = pcall(validator.classify_command, "Default", "git status")
-assert(not ok and tostring(err):find("expected da 0.3.0", 1, true))
+local result, err = validator.classify_command("Default", "git status")
+assert(result == nil and err:find("expected da 0.3.0", 1, true))
 assert(probes == 1 and classifications == 0, "mismatch fails before classification")
 -- A failed check is not cached. Use the generic validator to check its flags.
 validator = build(function(p) return da.verify_version(p, "0.3.0") end)
-assert(not pcall(validator.classify_command, "Default", "git status"))
+assert(not validator.classify_command("Default", "git status"))
 current_version = "0.3.0"
 assert(validator.classify_command("Default", "git status") == "safe")
 assert(validator.classify_command("Default", "git status") == "safe")

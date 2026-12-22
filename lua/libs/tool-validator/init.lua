@@ -19,17 +19,18 @@
 -- each approval policy are the composition's explicit configuration: this
 -- module has no default flags, and `build` fails for a policy without any.
 --
--- Failing to classify is not a decision. A classifier that cannot be run, or
--- that exits with a status outside the contract, raises: the tool call that
--- asked ends with an error saying that classification failed and why. It is
--- never reported as `denied`, which is a policy answer, nor as `unsure`.
+-- Failing to classify is not a decision. For a classifier that cannot be run,
+-- or that exits with a status outside the contract, the result is nil and a
+-- message: the tool call that asked ends with an error saying that
+-- classification failed and why. It is never reported as `denied`, which is a
+-- policy answer, nor as `unsure`.
 --
 -- `classify_argv(policy, argv)` answers the same question for a program run
 -- from an argument vector without a shell. The vector is written as the
 -- equivalent POSIX command, every element single-quoted (`nefor.shell`), and
 -- classified as that text, so a program and a script are judged by one rule
--- set. A vector that cannot be written that way (empty, or not strings)
--- raises like any other failure to classify.
+-- set. A vector that cannot be written that way (empty, or not strings) is
+-- one more failure to classify.
 --
 -- ## Asking the user
 --
@@ -52,7 +53,8 @@
 --     for every approval policy. A flag such as the classifier's opt-in
 --     model flag is simply listed for the policies that should use it.
 --   * Optional `classifier_check(path)` replaces the generic usability probe;
---     it must raise if the composition's executable contract is not met.
+--     it returns nil and an error if the composition's executable contract is
+--     not met.
 --   * Optional `submit(argv, stdin) -> outcome, detail` runs the classifier
 --     command via a caller-selected adapter, such as a cancellable local
 --     job. `outcome` is `safe`, `unsure`, `denied`, or nil with a `detail`.
@@ -66,7 +68,6 @@ local envelope     = require("core.envelope")
 local event        = require("core.event")
 
 local cli          = require("libs.tool-validator.cli")
-local request      = require("libs.tool-validator.request")
 local approval     = require("nefor.tool_approval")
 local shell        = require("nefor.shell")
 
@@ -123,56 +124,53 @@ local function build(opts)
     error("tool-validator: build requires a non-empty `classifier` executable path", 0)
   end
   local args_by_policy = classifier_args(opts)
-  local backend
+  local classify
   if opts.submit ~= nil then
     if type(opts.submit) ~= "function" or opts.classifier_check ~= nil then
       error("tool-validator: `submit` must be a function and replaces `classifier_check`", 0)
     end
-    backend = { classify = function(input)
-      return opts.submit({ opts.classifier, table.unpack(args_by_policy[input.policy]) }, input.command)
-    end }
+    classify = function(args, command)
+      return opts.submit({ opts.classifier, table.unpack(args) }, command)
+    end
   else
     if opts.classifier_check ~= nil and type(opts.classifier_check) ~= "function" then
       error("tool-validator: `classifier_check` must be a function", 0)
     end
-    backend = cli.new(opts.classifier, opts.classifier_check, args_by_policy)
-  end
-
-  local function unavailable(detail)
-    error("the command could not be classified: " .. detail ..
-      ". Recovery: reinstall or repair the composition-managed command classifier, then retry.", 0)
+    classify = cli.new(opts.classifier, opts.classifier_check)
   end
 
   -- What running `command` means for a caller with approval policy `policy`:
   -- `safe`, `unsure` or `denied`, with a reason for the last two. The exit
-  -- contract is 0 = approve, 1 = defer, 2 = deny. It raises when there is
-  -- nothing to decide from: no command text, an unknown policy, a classifier
-  -- that cannot be run, or an exit status outside the contract.
+  -- contract is 0 = approve, 1 = defer, 2 = deny. It returns nil and a message
+  -- when there is nothing to decide from: no command text, an unknown policy,
+  -- a classifier that cannot be run, or an exit status outside the contract.
   -- `command_fastpaths` predicates `function(command, policy) -> bool` get
   -- first refusal so a config can approve narrow, self-limited commands
   -- without widening a classifier stack.
   local function classify_command(policy, command)
-    local input = request.new(policy, command)
+    local args = args_by_policy[policy]
+    if not args then return nil, "unknown approval policy `" .. tostring(policy) .. "`" end
+    if type(command) ~= "string" or command == "" then return nil, "there is no command text to classify" end
     for _, pred in ipairs(command_fastpaths) do
       if pred(command, policy) then return approval.safe end
     end
-    local outcome, detail = backend.classify(input)
+    local outcome, detail = classify(args, command)
     if outcome == "safe" then return approval.safe end
     if outcome == "unsure" then
       if policy == approval.ReadOnly then return approval.unsure, "not shown to be read-only" end
       return approval.unsure, "not shown to be safe"
     end
     if outcome == "denied" then return approval.denied, "forbidden by the command classifier" end
-    unavailable(detail or "invalid classifier outcome")
+    return nil, "the command could not be classified: " .. (detail or "invalid classifier outcome")
+      .. ". Recovery: reinstall or repair the composition-managed command classifier, then retry."
   end
 
   -- The same question for a program run from an argument vector without a
   -- shell: the vector is written as the equivalent shell command, every
-  -- element quoted, and classified as that command. A vector that cannot be
-  -- written that way raises.
+  -- element quoted, and classified as that command.
   local function classify_argv(policy, argv)
     local command, problem = shell.quote_argv(argv)
-    if not command then error("the argument vector cannot be classified: " .. problem, 0) end
+    if not command then return nil, "the argument vector cannot be classified: " .. problem end
     return classify_command(policy, command)
   end
 
@@ -207,11 +205,6 @@ local function build(opts)
 
     classify_command = classify_command,
     classify_argv    = classify_argv,
-
-    _internals = {
-      handle_permission_request = handle_permission_request,
-      reset = backend.reset,
-    },
   }
 end
 
