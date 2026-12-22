@@ -44,3 +44,7 @@ opt-level = 3
 # alone takes about 4 s for a 90 MB journal.
 [profile.dev.package.serde_json]
 opt-level = 3
+
+# MAG hashes its own executable once per process for the compile cache's key.
+[profile.dev.package.sha2]
+opt-level = 3
