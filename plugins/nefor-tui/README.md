@@ -22,7 +22,9 @@ A view goes through the reconciler, which preserves widget state by type
 and key. In place of a child that did not change, a view can hold
 `{"kind":"kept"}`: the child already on screen in that slot stays, with
 everything in it. The example's [display.lua](../../examples/nefor-agent/frontend/display.lua)
-builds such views, so a clock tick sends one row and not the transcript. An append changes only an existing keyed Text or Markdown widget.
+builds such views, so a clock tick sends one row and not the transcript.
+
+An append changes only an existing keyed Text or Markdown widget.
 Use a unique key for an append target. A TextInput takes `value` only when
 it mounts; its draft, caret, and selection survive views with the same
 widget identity. To replace the draft, send `{ "kind": "set_value",
