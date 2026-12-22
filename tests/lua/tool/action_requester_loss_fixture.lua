@@ -13,6 +13,10 @@ local function check(ok, message)
   if not failed then nefor.engine.exit(1) end
   failed = true
 end
+local function deliver(peer, payload)
+  local ok, err = nefor.engine.deliver(peer, payload)
+  check(ok, err and err.message)
+end
 local actions = require("libs.actions.actor").new {
   name = actions_name,
   on_loss = function(peer)
@@ -36,7 +40,7 @@ local ids, cancels = {}, {}
 local function start()
   if backend_ready and requester_ready then
     emit(survivor, nil, process("live"))
-    nefor.engine.deliver(requester, wire { kind = "fixture.start" })
+    deliver(requester, wire { kind = "fixture.start" })
   end
 end
 -- The native mock echoes every line back: its requests to the fixture, and
@@ -60,7 +64,7 @@ local native = require("libs.json-lines-plugin").new {
       ids[label] = line.id
       if ids.live and ids.lost and ids["lost-file"] then
         -- The native mock has received all three invocations and none has replied.
-        nefor.engine.deliver(requester, wire { kind = "fixture.exit_now" })
+        deliver(requester, wire { kind = "fixture.exit_now" })
       end
     elseif line.stream then
       backend.stream(line.id, line)
@@ -95,7 +99,7 @@ runtime.spawn {
 }
 
 local function native_reply(line)
-  nefor.engine.deliver("basic-tools", nefor.json.encode(line))
+  deliver("basic-tools", nefor.json.encode(line))
 end
 runtime.spawn {
   name = "fixture-observer",

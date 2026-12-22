@@ -245,8 +245,10 @@ actor.spawn { name = "test-driver", receive_msg = function(entry)
       if CASE ~= "cancel-first" then
         canceled = true
         for _, verdict in ipairs(delayed_approvals) do
-          nefor.engine.deliver("mag", verdict)
-          nefor.engine.deliver("mag", verdict)
+          for _ = 1, 2 do
+            local ok, err = nefor.engine.deliver("mag", verdict)
+            assert(ok, err and err.message)
+          end
         end
         delayed_approvals = {}
         approve()

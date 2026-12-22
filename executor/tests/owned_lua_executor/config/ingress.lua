@@ -33,10 +33,12 @@ function invoke_from_plugin_batch(source, lines)
         nefor.engine.defer(function()
             assert(not in_callback, 'defer ran inline')
             assert(nefor.engine.try_send_indexed('deferred') == 4)
-            nefor.engine.deliver('ingress-peer', 'finish')
+            local ok, err = nefor.engine.deliver('ingress-peer', 'finish')
+            assert(ok, err and err.message)
         end)
     elseif next_seq == 4 then
-        nefor.engine.deliver('ingress-peer', 'done')
+        local ok, err = nefor.engine.deliver('ingress-peer', 'done')
+        assert(ok, err and err.message)
     end
     in_callback = false
 end

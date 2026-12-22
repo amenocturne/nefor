@@ -45,7 +45,10 @@ return function(phase, value)
         if ev.kind == protocol.inspector_reply_pending.kind then
           local reply = inspector.take_reply { from = ev.decoded.from, body = ev.body,
             original_broadcast_step = replay.original_broadcast_step(entry) }
-          if reply then nefor.engine.deliver("nefor-tui", reply) end
+          if reply then
+            local ok, err = nefor.engine.deliver("nefor-tui", reply)
+            assert(ok, err and err.message)
+          end
         elseif ev.kind ~= protocol.inspector_request_pending.kind then
           local control = replay.bus_control(entry, ev.decoded)
           if control then inspector.lifecycle(control, ev.body) end

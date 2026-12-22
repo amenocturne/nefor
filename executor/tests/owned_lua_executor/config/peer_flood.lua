@@ -22,7 +22,8 @@ function invoke_from_plugin_batch(source, lines)
         local done = assert(io.open(dir .. '/flood-complete', 'w'))
         done:write(tostring(next_seq - 1))
         done:close()
-        nefor.engine.deliver('flood-peer', 'done')
+        local ok, err = nefor.engine.deliver('flood-peer', 'done')
+        assert(ok, err and err.message)
     end
 end
 

@@ -17,7 +17,8 @@ function dispatch(log)
     for i = cursor + 1, #log do
         if log[i].payload == 'membership-start' then
             assert(names() == 'a-second,z-first')
-            nefor.engine.deliver('z-first', 'finish')
+            local ok, err = nefor.engine.deliver('z-first', 'finish')
+            assert(ok, err and err.message)
         end
         cursor = i
     end
@@ -30,7 +31,8 @@ function on_process_observation(observation)
     if observation.peer == 'z-first' then
         assert(names() == 'a-second')
         expected_exit = 'a-second'
-        nefor.engine.deliver('a-second', 'finish')
+        local ok, err = nefor.engine.deliver('a-second', 'finish')
+        assert(ok, err and err.message)
     else
         assert(names() == '')
         expected_exit = nil

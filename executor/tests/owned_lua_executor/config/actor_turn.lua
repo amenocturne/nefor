@@ -42,7 +42,8 @@ actor.spawn {
         assert(not before_attachment and env.from == 'turn-actor')
         local token = env.body.token
         if kind == 'fixture.finished' then
-            nefor.engine.deliver('turn-peer', token)
+            local ok, err = nefor.engine.deliver('turn-peer', token)
+            assert(ok, err and err.message)
         else
             nefor.engine.defer(function()
                 enter('defer')
