@@ -831,6 +831,18 @@ fn adjacent_replay_consumers_keep_decode_equivalence_and_mutation_isolation() {
 }
 
 #[test]
+fn resume_copies_only_the_saved_rows_something_is_rebuilt_from() {
+    let lua = Lua::new();
+    install_stub_nefor(&lua).expect("stub");
+    set_package_path(&lua).expect("paths");
+    lua.load(include_str!(
+        "../../tests/lua/sessions/saved_row_copies_test.lua"
+    ))
+    .exec()
+    .expect("saved rows no fold uses stay shared");
+}
+
+#[test]
 fn chat_replay_failure_clears_loading_with_correlated_diagnostic() {
     let lua = Lua::new();
     install_stub_nefor(&lua).expect("stub");

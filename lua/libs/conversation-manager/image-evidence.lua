@@ -1,7 +1,25 @@
 local replay = require("libs.sessions.replay")
 local session = require("nefor.session_protocol")
+local conversation = require("nefor.conversation_protocol")
+local images = require("libs.conversation-manager.image-occurrences")
+local json_decode = require("core.json_decode")
 
 local M = {}
+
+local folded = {
+  [session.session_start.kind] = true,
+  [conversation.fact_recorded.kind] = true,
+  [conversation.fact_rejected.kind] = true,
+}
+
+-- A saved row's envelope when a conversation is folded from it. Most of a
+-- session is streaming and workflow progress, which leaves no trace in one.
+function M.saved(payload)
+  local envelope = json_decode.shared(payload)
+  local body = type(envelope) == "table" and envelope.body
+  if type(body) ~= "table" or not (folded[body.kind] or images.observes(body)) then return end
+  return json_decode.owned(payload)
+end
 
 local function lane()
   return { requests = {}, routes = {}, actions = {}, pending = {} }

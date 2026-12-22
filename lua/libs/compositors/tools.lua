@@ -86,6 +86,7 @@ function M.gate_spec(gate_name, command, opts)
   end
 
   local function receive_memory(entry)
+    if entry.historical and event.kind(entry) ~= tool_protocol.instruction_memory_recorded.kind then return end
     local decoded = event.decode(entry)
     if not decoded then return end
     local env, body = decoded.decoded, decoded.body

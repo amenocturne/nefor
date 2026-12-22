@@ -29,7 +29,8 @@ function M.new(opts)
   end
 
   local function observe(entry)
-    local env = decode(entry.payload or '')
+    local env
+    if entry.historical then env = evidence.saved(entry.payload or '') else env = decode(entry.payload or '') end
     if type(env) ~= 'table' or type(env.body) ~= 'table' then return end
     local body = env.body
     local historical = entry.historical

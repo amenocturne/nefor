@@ -117,6 +117,48 @@ fn server_survives_bad_input_and_failed_turn_then_resumes_last() {
     );
 }
 #[test]
+fn every_resume_adds_the_same_small_rows() {
+    if deadline::supervise() {
+        return;
+    }
+    let dir = isolated_example("server-reopened-");
+    let first = successful_turn(&run(&dir, &["exec", "--json", "--one-shot", "hello"]));
+    let id = first["session_id"].as_str().unwrap();
+    let path = dir.join(format!("data/nefor/sessions/{id}.jsonl"));
+    let mut saved = fs::read_to_string(&path).unwrap().len();
+    let mut openings = Vec::new();
+    for _ in 0..3 {
+        let resumed = successful_turn(&run(
+            &dir,
+            &["exec", "--json", "--one-shot", "resume", id, "hello"],
+        ));
+        assert_eq!(resumed["answer"], "hello");
+        let journal = fs::read_to_string(&path).unwrap();
+        let added = &journal[saved..];
+        saved = journal.len();
+        let longest = added.lines().max_by_key(|line| line.len()).unwrap();
+        // The compiled lead program is about ten times this.
+        assert!(
+            longest.len() < 64 * 1024,
+            "a resume saved a {} byte row: {}",
+            longest.len(),
+            &longest[..200]
+        );
+        let mut kinds = std::collections::BTreeMap::new();
+        for line in added.lines() {
+            let row: Value = serde_json::from_str(line).unwrap();
+            let envelope: Value = serde_json::from_str(row["payload"].as_str().unwrap()).unwrap();
+            *kinds
+                .entry(envelope["body"]["kind"].as_str().unwrap().to_owned())
+                .or_insert(0) += 1;
+        }
+        openings.push(kinds);
+    }
+    assert_eq!(openings[0], openings[1]);
+    assert_eq!(openings[0], openings[2]);
+}
+
+#[test]
 fn server_eof_is_not_shutdown_and_signals_persist_end() {
     if deadline::supervise() {
         return;

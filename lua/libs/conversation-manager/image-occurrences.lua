@@ -61,6 +61,17 @@ function M.is_action_request(body)
   return body.kind == action.request.kind and body.operation == "read_image" and body.image_reference == true
 end
 
+-- Whether `observe` can learn anything from a row.
+function M.observes(body)
+  local kind = body.kind
+  if type(kind) ~= "string" then return false end
+  if kind == protocol.fact_append.kind then return M.is_image_append(body) end
+  if kind == action.request.kind then return M.is_action_request(body) end
+  if kind == action.result.kind then return nonempty(body.image_occurrence) end
+  if kind == tool.result.kind then return model_context.is_image_reference(body.output) end
+  return body.name == "read_image"
+end
+
 local function key_for(from, id)
   return #from .. ":" .. from .. id
 end

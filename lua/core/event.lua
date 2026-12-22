@@ -6,6 +6,13 @@
 local json_decode = require("core.json_decode")
 local M = {}
 
+-- An entry's kind alone, for a reader that has no use for most entries.
+function M.kind(entry)
+  local decoded = json_decode.shared(entry.payload)
+  local body = type(decoded) == "table" and decoded.body
+  return type(body) == "table" and body.kind or nil
+end
+
 function M.decode(entry)
   if type(entry) ~= "table" then
     return nil, "entry is not a table"

@@ -1902,7 +1902,8 @@ local function new(opts, test_hooks)
     -- Targeted Step entries are private to the addressed peer.
     if entry.origin == "step" and entry.target ~= nil then return end
 
-    local decoded = json_decode.owned(entry.payload)
+    local decoded
+    if entry.historical then decoded = evidence.saved(entry.payload) else decoded = json_decode.owned(entry.payload) end
     if type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     local body = decoded.body
     local kind = body.kind

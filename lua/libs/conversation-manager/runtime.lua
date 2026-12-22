@@ -53,7 +53,8 @@ end
 
 local function decode_event(entry)
   if type(entry.payload) ~= "string" or entry.payload == "" then return end
-  local decoded = json_decode.owned(entry.payload)
+  local decoded
+  if entry.historical then decoded = evidence.saved(entry.payload) else decoded = json_decode.owned(entry.payload) end
   if type(decoded) == "table" and type(decoded.body) == "table" then return decoded end
 end
 
@@ -71,9 +72,9 @@ function M.validate_import(rows)
   local saved_lane = evidence.saved_reader(json_null)
   for index, entry in ipairs(rows) do
     if type(entry.payload) == "string" and entry.payload ~= "" then
-      local decoded = json_decode.owned(entry.payload)
-      local body = type(decoded) == "table" and decoded.body
-      if (entry.target == nil or entry.target == json_null) and type(body) == "table" then
+      local decoded = evidence.saved(entry.payload)
+      local body = decoded and decoded.body
+      if (entry.target == nil or entry.target == json_null) and body then
         local lane = saved_lane(entry, decoded)
         local _, err = media:observe(lane, body, decoded.from)
         if (decoded.from == "conversation-manager" or not images.has_acceptance(body)) and not err then

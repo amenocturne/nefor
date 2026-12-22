@@ -25,6 +25,7 @@ local context_usage = require("nefor.context_usage")
 local error_value = require("nefor.error")
 local emit_as = require("core.envelope").emit_as
 local event = require("core.event")
+local json_decode = require("core.json_decode")
 local invalid_setting = require("core.settings").invalid
 local json_lines_plugin = require("libs.json-lines-plugin")
 local provider_accounts = require("libs.compositors.provider-accounts")
@@ -487,8 +488,10 @@ function M.spawn_spec(name, command, opts)
     fold_before_egress = function(entry)
       if opts.conversations.observe then opts.conversations.observe(entry) end
       if entry.historical and opts.usage then
-        local saved = event.decode(entry)
-        if saved and saved.decoded.from == name then accounts.restore(saved.body) end
+        local saved = json_decode.shared(entry.payload)
+        if type(saved) == "table" and saved.from == name and type(saved.body) == "table" then
+          accounts.restore(saved.body)
+        end
       end
     end,
     -- The process has stopped or its pipe broke. Nothing more will be answered.

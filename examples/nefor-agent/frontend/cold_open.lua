@@ -5,6 +5,7 @@
 local event = require("core.event")
 local conversation = require("nefor.conversation_protocol")
 local chat = require("nefor.chat_protocol")
+local graph = require("nefor.graph_protocol")
 local screen = "nefor-tui"
 local session = require("nefor.session_protocol")
 local replay = require("libs.sessions.replay")
@@ -14,6 +15,13 @@ local recorded_notices = require("frontend.recorded_notices")
 local restore = require("frontend.chat.restore_contract")
 
 local M = {}
+
+-- The kinds the screen is restored from; no other saved row is copied for it.
+local shown = {
+  [conversation.fact_recorded.kind] = true, [chat.graph_result_appended.kind] = true,
+  [chat.instruction_notice.kind] = true, [graph.run_started.kind] = true,
+  [session.session_start.kind] = true,
+}
 
 local function frame(envelope, body)
   local payload = {}
@@ -65,7 +73,8 @@ function M.prepare(rows, opening, done, json_null)
   local frames, graph_timeline = { frame(opening) }, false
   local observe_notice = recorded_notices.reader(opening.body.session_id, json_null)
   for _, row in ipairs(rows) do
-    if replay.broadcast_step(row, json_null) or (row.origin == "step" and row.target == screen) then
+    if shown[event.kind(row)] and (replay.broadcast_step(row, json_null)
+        or (row.origin == "step" and row.target == screen)) then
       local message = event.decode(row)
       if message and message.decoded.type == "event" then
         local body

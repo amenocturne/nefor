@@ -10,6 +10,15 @@ local M = {}
 local dispositions = { completed = "completed", failed = "failed", killed = "failed" }
 
 
+-- What a saved run is rebuilt from.
+M.folded = {
+  [session.session_start.kind] = true, [graph.execute.kind] = true,
+  [graph.run_started.kind] = true, [graph.run_result.kind] = true,
+  [graph.run_complete.kind] = true, [graph.run_failed.kind] = true,
+  [graph.nodes_declared.kind] = true, [graph.actor_spawned.kind] = true,
+  [graph.actor_busy.kind] = true, [graph.actor_idle.kind] = true, [graph.actor_killed.kind] = true,
+}
+
 local function unsettled(node)
   return node.status == 'pending' or node.status == 'running' or node.status == 'idle'
 end

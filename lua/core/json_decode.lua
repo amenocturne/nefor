@@ -8,13 +8,23 @@ local previous_payload, previous_value
 
 local M = {}
 
-function M.owned(payload)
+-- The parse itself, for a reader deciding whether a row is any of its
+-- business. Nothing in it may be changed or kept: the next reader gets the
+-- same tables. A resume folds the whole session through several readers, and
+-- copying every row for each of them costs far more than the parse.
+function M.shared(payload)
   if payload ~= previous_payload or previous_payload == nil then
     local value, err = json.decode(payload)
     if value == nil then return nil, err end
     previous_payload, previous_value = payload, value
   end
-  return json_data.copy(previous_value)
+  return previous_value
+end
+
+function M.owned(payload)
+  local value, err = M.shared(payload)
+  if value == nil then return nil, err end
+  return json_data.copy(value)
 end
 
 return M

@@ -26,6 +26,7 @@ local tool_protocol = require("nefor.tool_protocol")
 local session_protocol = require("nefor.session_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local utf8_prefix = require("nefor.utf8_prefix")
+local event = require("core.event")
 local json_decode = require("core.json_decode")
 local json = nefor.json
 
@@ -2254,6 +2255,7 @@ local function new(opts, test_hooks)
 
   local active_session
   local function receive_msg(entry, before_attachment)
+    if entry.historical and not TerminalHistory.folded[event.kind(entry)] then return end
     local decoded = json_decode.owned(entry.payload)
     if type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     terminal_history.observe(entry, decoded)
