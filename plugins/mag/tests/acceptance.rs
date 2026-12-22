@@ -1542,7 +1542,7 @@ async fn authored_non_object_arguments_settle_without_dispatch() {
     run_authored_tools(
         include_str!("fixtures/tools-node/batch.mag"),
         false,
-        Some("Tool arguments must be a JSON object"),
+        Some("InvalidArguments"),
         "echo",
         GATE,
     )
@@ -1571,7 +1571,7 @@ async fn run_authored_tools(
     ] {
         std::fs::write(project.join(name), content).expect("write MAG input");
     }
-    let invalid_args = rejection.is_some_and(|message| message.starts_with("Tool arguments"));
+    let invalid_args = rejection == Some("InvalidArguments");
     if invalid_args {
         for (file, contents) in [
             ("first.json", "[]"),
@@ -1641,8 +1641,14 @@ async fn run_authored_tools(
                         .expect("ordered slots");
                     assert_eq!(slots.len(), 3);
                     for (slot, id) in slots.iter().zip(["call-a", "call-b", "call-c"]) {
-                        assert_eq!(slot["id"], id);
-                        assert!(slot["error"].as_str().unwrap().contains(expected));
+                        assert_eq!(
+                            slot,
+                            &json!({
+                                "id": id, "name": tool,
+                                "origin": {"constructor": "Standalone", "value": null},
+                                "settlement": {"constructor": expected, "value": null}
+                            })
+                        );
                     }
                     return;
                 }
