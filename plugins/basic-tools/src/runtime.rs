@@ -89,7 +89,8 @@ async fn run(prepared_writes_only: bool) -> io::Result<()> {
     send_event(&out_tx, ready_line()).await?;
     tracing::info!(capabilities = CAPABILITIES.len(), "ready");
 
-    let result = run_dispatch_loop(&out_tx, &mut in_rx, prepared_writes_only).await;
+    let writes = prepared_writes_only.then(WritePreparations::default);
+    let result = dispatch(&out_tx, &mut in_rx, writes).await;
     // Let the writer finish results queued before EOF before the process exits.
     drop(out_tx);
     let _ = writer.await;
@@ -144,28 +145,16 @@ fn spawn_stdin_reader(tx: mpsc::Sender<io::Result<Line>>) -> tokio::task::JoinHa
     })
 }
 
-async fn run_dispatch_loop(
-    out_tx: &mpsc::Sender<Line>,
-    in_rx: &mut mpsc::Receiver<io::Result<Line>>,
-    prepared_writes_only: bool,
-) -> io::Result<()> {
-    dispatch(
-        out_tx,
-        in_rx,
-        prepared_writes_only,
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        prepared_writes_only.then(crate::tools::write_preparations::WritePreparations::default),
-    )
-    .await
-}
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use crate::tools::write_preparations::WritePreparations;
+// Even without a preparation backend, prepared-only mode must refuse direct writes.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+type WritePreparations = ();
 
 async fn dispatch(
     out_tx: &mpsc::Sender<Line>,
     in_rx: &mut mpsc::Receiver<io::Result<Line>>,
-    prepared_writes_only: bool,
-    #[cfg(any(target_os = "macos", target_os = "linux"))] mut writes: Option<
-        crate::tools::write_preparations::WritePreparations,
-    >,
+    mut writes: Option<WritePreparations>,
 ) -> io::Result<()> {
     let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
     let mut tasks = tokio::task::JoinSet::new();
@@ -206,7 +195,7 @@ async fn dispatch(
                             handle_cancel(&cancels, &request);
                             continue;
                         }
-                        if prepared_writes_only && operation == Some(crate::tools::write_file::NAME) {
+                        if writes.is_some() && operation == Some(crate::tools::write_file::NAME) {
                             if let Some(id) = request.get("id").and_then(Value::as_str) {
                                 if let Err(error) = send_write_event(out_tx, result_error_body(id, "write_file requires a prepared write")).await { break Err(error); }
                             }

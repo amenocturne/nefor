@@ -885,13 +885,12 @@ mod admission_tests {
             } else {
                 drop(incoming);
             }
-            assert!(timeout(
-                Duration::from_secs(2),
-                run_dispatch_loop(&out, &mut requests, false)
-            )
-            .await
-            .unwrap()
-            .is_err());
+            assert!(
+                timeout(Duration::from_secs(2), dispatch(&out, &mut requests, None))
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
         }
     }
 }
@@ -949,9 +948,7 @@ mod prepared_write_wire {
             let (input, mut envelopes) = mpsc::channel(8);
             let (out, output) = mpsc::channel(8);
             let task =
-                tokio::spawn(
-                    async move { dispatch(&out, &mut envelopes, true, Some(writes)).await },
-                );
+                tokio::spawn(async move { dispatch(&out, &mut envelopes, Some(writes)).await });
             Self {
                 input,
                 output,
