@@ -26,7 +26,7 @@
 -- (nil when there is none). Each message keeps its wire fields: `role`, `content` (string or decoded
 -- table, unchanged), `name` (tool name for tool results), `tool_call_id`,
 -- `tool_calls`. It returns a response built with the helpers below. A behavior
--- that returns something else ends the request with a completion
+-- that raises or returns something else ends the request with a completion
 -- error naming the fault, so a broken scenario fails visibly instead of hanging.
 
 local M = {}
@@ -282,7 +282,12 @@ function M.serve(config)
     local run = { cancelled = false }
     in_flight[request_id] = run
 
-    local response, fault = validate_response(config.respond(normalize_request(body)))
+    -- A scenario that raises answers its request, so the person reads the error
+    -- in the chat. Letting it end the plugin closes the TUI with only a log path.
+    local ok, response = pcall(config.respond, normalize_request(body))
+    local fault
+    if ok then response, fault = validate_response(response)
+    else fault = "behavior raised: " .. tostring(response) end
     if fault then
       nefor.log("mock-provider: " .. fault)
       emit_event(request_id, "error", { message = "mock-provider: " .. fault })
