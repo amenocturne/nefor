@@ -45,9 +45,9 @@ actor.install {
         assert(message.target_key == 'prompt')
         return { text = model.text, draft = message.value }, {}
       elseif is_input and message.kind == 'input.submit' then
-        return model, { { kind = 'send_to', body = { kind = 'chat.input.submit', text = message.value } } }
+        return model, { { kind = 'publish', body = { kind = 'chat.input.submit', text = message.value } } }
       elseif is_input and message.kind == 'key.ctrl_d' then
-        return model, { { kind = 'send_to', body = { kind = 'interrupt' } }, { kind = 'exit' } }
+        return model, { { kind = 'publish', body = { kind = 'interrupt' } }, { kind = 'exit' } }
       end
       return model, {}
     end,

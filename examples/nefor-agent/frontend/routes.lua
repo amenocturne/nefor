@@ -1,5 +1,5 @@
--- Private chat routes mirror the stock producers and consumers. A `send_to`
--- effect is published like `emit`: a broadcast step.
+-- Which bus messages the chat shows, by who sends them, and what it receives
+-- for each.
 local chat = require("nefor.chat_protocol")
 local session = require("nefor.session_protocol")
 local account_usage = require("nefor.account_usage_protocol")

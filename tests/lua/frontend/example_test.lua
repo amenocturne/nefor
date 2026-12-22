@@ -61,7 +61,7 @@ local function install(expected, replacement, current_id)
             return state, { { kind = 'switch_session', request = message.request } }
           end
           local body = message.effect
-          if body then return state, { { kind = 'send_to', body = body } } end
+          if body then return state, { { kind = 'publish', body = body } } end
         else
           local body = {}
           for key, value in pairs(message) do if key ~= '_event_source' then body[key] = value end end

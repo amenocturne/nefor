@@ -204,7 +204,7 @@ local function double_ctrl_c_exits_consistently_across_chat_contexts()
     now = 250
     assert(state.exit_token and contains(view(), warning), name)
     state, effects = event { kind = 'key.ctrl_c' }
-    assert(#effects == 2 and effects[1].kind == 'send_to' and effects[1].body.kind == chat.interrupt_all.kind
+    assert(#effects == 2 and effects[1].kind == 'publish' and effects[1].body.kind == chat.interrupt_all.kind
       and effects[2].kind == 'exit' and not state.exit_token, name)
   end
 end

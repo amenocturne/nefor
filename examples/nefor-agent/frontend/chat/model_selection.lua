@@ -19,6 +19,7 @@ local common = require("frontend.chat.common")
 local context_usage = require("nefor.context_usage")
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL = common.NIL_SENTINEL
+local publish = common.publish
 
 local M = {}
 
@@ -173,8 +174,7 @@ function M.request(state, provider, model)
     },
   }
   return shallow_merge(state, { pending_model_selection = pending }), {
-    { kind = "send_to", target = "engine",
-      body = session_protocol.model_selected { provider = provider, model = model } },
+    publish(session_protocol.model_selected { provider = provider, model = model }),
   }
 end
 

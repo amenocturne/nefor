@@ -13,7 +13,7 @@ local function fixture(with_sibling)
     for _, effect in ipairs(dispatch(kind, body)) do
       local request = effect.body
       if request and request.kind == protocol.tool_result_request.kind then
-        assert(effect.target == "engine" and request.conversation_id == conv and request.tool_call_id == call)
+        assert(effect.kind == "publish" and request.conversation_id == conv and request.tool_call_id == call)
         for key in pairs(request) do
           assert(key == "kind" or key == "request_id" or key == "conversation_id" or key == "tool_call_id", key)
         end

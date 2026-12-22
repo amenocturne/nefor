@@ -2,7 +2,8 @@
 local protocol = require("nefor.conversation_protocol")
 local preview_state = require("frontend.chat.preview_state")
 local popups = require("frontend.chat.popups")
-local merge = require("frontend.chat.common").shallow_merge
+local common = require("frontend.chat.common")
+local merge = common.shallow_merge
 local uuid = require("core.envelope").uuid_lite
 
 local M = { timeout_kind = "chat.inspector.tool_result_timeout" }
@@ -13,7 +14,7 @@ local function request_result(ref, effects, timeout_ms)
     conversation_id = ref.conversation_id,
     tool_call_id = ref.tool_call_id,
   }
-  effects[#effects + 1] = { kind = "send_to", target = "engine", body = request }
+  effects[#effects + 1] = common.publish(request)
   effects[#effects + 1] = { kind = "dispatch_after", delay_ms = timeout_ms, body = {
     kind = M.timeout_kind, request_id = request.request_id,
     conversation_id = ref.conversation_id, tool_call_id = ref.tool_call_id,

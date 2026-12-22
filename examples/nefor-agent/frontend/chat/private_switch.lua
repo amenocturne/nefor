@@ -65,7 +65,7 @@ function M.wrap(update, slash)
     local next_state, effects = update(message, state)
     local kept = {}
     for _, effect in ipairs(effects) do
-      if effect.kind ~= "send_to" then kept[#kept + 1] = effect end
+      if effect.kind ~= "publish" then kept[#kept + 1] = effect end
     end
     return next_state, kept
   end

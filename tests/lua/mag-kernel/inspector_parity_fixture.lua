@@ -6,7 +6,7 @@ return function(send, replies, run_id, conversation_id, calls_event, external, h
     for _, effect in ipairs(effects) do
       local body = effect.body or {}
       if body.kind == "conversation.tool_result.request" then
-        assert(effect.target == "engine" and not lookups[body.tool_call_id])
+        assert(effect.kind == "publish" and not lookups[body.tool_call_id])
         lookups[body.tool_call_id] = body
       elseif effect.kind == "dispatch_after" then
         assert(effect.delay_ms == 137)

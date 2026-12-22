@@ -37,6 +37,7 @@ local opening_messages = require("frontend.chat.opening_messages")
 
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL  = common.NIL_SENTINEL
+local publish       = common.publish
 local format_args   = chat_format.format_args
 
 local M = {}
@@ -231,8 +232,7 @@ end
 
 local function exit_effects(state)
   return state, {
-    { kind = "send_to", target = "engine",
-      body = chat_protocol.interrupt_all {} },
+    publish(chat_protocol.interrupt_all {}),
     { kind = "exit" },
   }
 end
@@ -327,41 +327,24 @@ local function handle_help_key(_msg, state)
   return state, {}
 end
 
+-- Turn what workflow_controls decided into messages and timers.
 local function apply_control_decisions(state, decisions)
   local effects = {}
+  local function add(effect) effects[#effects + 1] = effect end
   for _, decision in ipairs(decisions) do
     if decision.kind == "schedule_escape_timeout" then
-      effects[#effects + 1] = {
-        kind = "dispatch_after", delay_ms = decision.delay_ms,
-        body = chat_protocol.escape_timeout { token = decision.token },
-      }
+      add { kind = "dispatch_after", delay_ms = decision.delay_ms,
+        body = chat_protocol.escape_timeout { token = decision.token } }
     elseif decision.kind == "steer_queued" then
-      effects[#effects + 1] = {
-        kind = "send_to", target = "engine", body = chat_protocol.nudged {},
-      }
+      add(publish(chat_protocol.nudged {}))
     elseif decision.kind == "hard_stop_lead" then
       state = close_and_flush_lead_unit(state)
-      effects[#effects + 1] = {
-        kind = "send_to", target = "engine",
-        body = chat_protocol.cancel_requested { drop_queued = true, turn_id = decision.turn_id },
-      }
+      add(publish(chat_protocol.cancel_requested { drop_queued = true, turn_id = decision.turn_id }))
     elseif decision.kind == "terminate_all_workflows" then
-      effects[#effects + 1] = {
-        kind = "send_to", target = "engine",
-        body = chat_protocol.workflows_terminate_requested { scope = "all" },
-      }
+      add(publish(chat_protocol.workflows_terminate_requested { scope = "all" }))
     elseif decision.kind == "terminate_workflow" then
-      effects[#effects + 1] = {
-        kind = "send_to", target = "engine",
-        body = chat_protocol.workflows_terminate_requested {
-          scope = "one",
-          run_id = decision.run_id,
-        },
-      }
-      effects[#effects + 1] = {
-        kind = "send_to", target = "mag",
-        body = graph_protocol.kill_run { run_id = decision.run_id },
-      }
+      add(publish(chat_protocol.workflows_terminate_requested { scope = "one", run_id = decision.run_id }))
+      add(publish(graph_protocol.kill_run { run_id = decision.run_id }))
     end
   end
   return state, effects
@@ -371,20 +354,11 @@ local function handle_escape_timeout(msg, state)
   return apply_control_decisions(workflow_controls.escape_timeout(state, msg.token))
 end
 
-local function permission_response(popup, approved)
-  return {
-    kind = "send_to", target = "engine",
-    body = approval_protocol.permission_decided {
-      id = popup.id,
-      decision = approved and "approve" or "deny",
-    },
-  }
-end
-
 local function resolve_permission(state, approved)
-  local popup = state.popup
   return shallow_merge(state, pop_next_popup(state)), {
-    permission_response(popup, approved),
+    publish(approval_protocol.permission_decided {
+      id = state.popup.id, decision = approved and "approve" or "deny",
+    }),
   }
 end
 
@@ -1507,12 +1481,12 @@ local popup_keys = {
       pending_rewind = { request_id = request_id, conversation_id = state.conversation_id },
       rewind_notice = "Rewinding…",
     }), {
-      { kind = "send_to", target = "engine", body = conversation_protocol.rewind_request {
+      publish(conversation_protocol.rewind_request {
         request_id = request_id,
         conversation_id = state.conversation_id,
         message_id = selected.message_id,
         expected_head = p.expected_head,
-      } },
+      }),
     }
   end,
 
@@ -1542,7 +1516,7 @@ local popup_keys = {
     return pick_key(msg, state, state.popup.providers, function(provider)
       local request = state.popup.mode == "logout" and chat_protocol.logout_requested or chat_protocol.login_requested
       return close_popup(state), {
-        { kind = "send_to", target = "engine", body = request { provider = provider.name } },
+        publish(request { provider = provider.name }),
       }
     end)
   end,

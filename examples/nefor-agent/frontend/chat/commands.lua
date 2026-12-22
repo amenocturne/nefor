@@ -8,6 +8,7 @@ local session_protocol = require("nefor.session_protocol")
 local common = require("frontend.chat.common")
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL = common.NIL_SENTINEL
+local publish = common.publish
 local at_path = require("frontend.chat.at_path")
 local history = require("frontend.chat.history")
 local transcript = require("frontend.chat.transcript")
@@ -76,14 +77,13 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
         usage_ids = ids,
       },
     }), {
-      { kind = "send_to", target = "engine", body = account_usage.query { usage_ids = ids } },
+      publish(account_usage.query { usage_ids = ids }),
     }
   end
   if cmd == "safe" or cmd == "auto" or cmd == "yolo" then
     local s = shallow_merge(state, { input_value = "", completion = NIL_SENTINEL })
     return s, {
-      { kind = "send_to", target = "engine",
-        body = tool_protocol.set_mode { mode = cmd } },
+      publish(tool_protocol.set_mode { mode = cmd }),
     }
   end
   if cmd == "raw" then
@@ -122,7 +122,7 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
       local request = cmd == "login" and chat_protocol.login_requested or chat_protocol.logout_requested
       local body = request { provider = args }
       return shallow_merge(state, { input_value = "", completion = NIL_SENTINEL }), {
-        { kind = "send_to", target = "engine", body = body },
+        publish(body),
       }
     end
     local providers = {}
@@ -164,10 +164,7 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
     local awaiting, effects = {}, {}
     for _, name in ipairs(model_selection.provider_names(state.providers)) do
       awaiting[name] = true
-      effects[#effects + 1] = {
-        kind = "send_to", target = "engine",
-        body = chat_protocol.model_list_requested { provider = name },
-      }
+      effects[#effects + 1] = publish(chat_protocol.model_list_requested { provider = name })
     end
     return shallow_merge(cleared, {
       popup = { variant = "model_picker", query = "", cursor = 1, awaiting = awaiting },
@@ -189,7 +186,7 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
       body.provider = state.provider
     end
     return shallow_merge(state, { input_value = "", completion = NIL_SENTINEL }), {
-      { kind = "send_to", target = "engine", body = body },
+      publish(body),
     }
   end
   if cmd == "compact" then
@@ -205,7 +202,7 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
       Entry.compaction("pending", { trigger = "manual" }, submission_id)
     )
     return next_state, {
-      { kind = "send_to", target = "engine", body = body },
+      publish(body),
     }
   end
   if cmd == "resume" then
@@ -234,8 +231,7 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
 
   local submission_id = Entry.next_submission_id()
   local effects = {
-    { kind = "send_to", target = "engine",
-      body = chat_protocol.submitted { text = wire_text, submission_id = submission_id } },
+    publish(chat_protocol.submitted { text = wire_text, submission_id = submission_id }),
   }
   -- When a turn is already in flight, coalesce into a single queued
   -- entry instead of pushing a new user bubble per message.

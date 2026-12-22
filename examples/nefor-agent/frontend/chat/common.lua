@@ -42,6 +42,9 @@ function M.compact(list)
   return out
 end
 
+-- An effect that puts a message on the bus. Every actor receives it.
+function M.publish(body) return { kind = "publish", body = body } end
+
 M.C = {
   user            = "#7FB4FF",
   system          = "#808080",
