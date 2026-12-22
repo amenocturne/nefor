@@ -1062,7 +1062,7 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
   reject(cancel)
   raw_send_to_loop("mag", loss)
   local completions = 0
-  local replay = { entries = { canonical }, runs = {}, replay_mode = true, session_id = session_id }
+  local replay = { entries = { canonical }, runs = {}, resuming = {}, session_id = session_id }
   for _, call in ipairs(decode_calls()) do
     local body = call.body
     assert(body.kind ~= "mag.host.input" and body.kind ~= "mag.execute", "dead host cannot restart or promote")

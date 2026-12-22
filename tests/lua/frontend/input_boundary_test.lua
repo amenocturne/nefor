@@ -358,7 +358,7 @@ if not arg[2] or arg[2] == 'resume-progress' then
       resume_id = 'import', from_resume = true }
     started._event_source = 'sessions'
     local restoring = spec.update(spec.initial_state, started)
-    assert(restoring.resume_opening)
+    assert(restoring.resuming)
     check(spec, restoring)
   end
   local spec = model.new { local_options = {} }

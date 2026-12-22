@@ -256,7 +256,7 @@ local function submit(slash, usage_config, saved_sessions, msg, state)
     { kind = "send_to", target = "engine",
       body = chat_protocol.submitted { text = wire_text, submission_id = submission_id } },
   }
-  if state.resume_loading ~= nil then
+  if state.resuming then
     -- Wait for the canonical echo rather than showing a turn that may never start.
     return shallow_merge(state, {
       input_value = "", completion = NIL_SENTINEL,

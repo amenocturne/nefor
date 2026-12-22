@@ -67,7 +67,7 @@ end
 
 function M.reconcile(previous, state, effects, msg)
   local popup = state.popup
-  if not popup or popup.variant ~= "node_inspector" or state.replay_mode then return state end
+  if not popup or popup.variant ~= "node_inspector" or state.resuming then return state end
   local change = live_change(msg, state)
   if not change and previous.popup == popup and previous.expanded_details == state.expanded_details
       and previous.runs == state.runs then return state end
@@ -105,7 +105,7 @@ end
 
 local function settle(msg, state, outcome)
   local popup = state.popup
-  if state.replay_mode or not popup or popup.variant ~= "node_inspector" then return state, {} end
+  if state.resuming or not popup or popup.variant ~= "node_inspector" then return state, {} end
   for key, row in pairs(popup.tool_results or {}) do
     local request = row.request
     if request and request.request_id == msg.request_id and request.conversation_id == msg.conversation_id

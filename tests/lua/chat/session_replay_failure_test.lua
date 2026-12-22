@@ -24,7 +24,7 @@ assert(#effects == 1)
 local request = effects[1]
 assert(request.kind == "session_switch" and request.session_id == opening.session_id)
 assert(type(request.request_id) == "string" and request.request_id ~= "")
-assert(request.request_id == pending.pending_session_transition.request_id and not pending.resume_loading)
+assert(request.request_id == pending.pending_session_transition.request_id and not pending.resuming)
 opening.request_id = request.request_id
 local failure = { session_id = "selected", producer_id = "sessions-1", request_id = opening.request_id,
   operation = "resume", before_activation = true, message = "disk unavailable" }
@@ -43,7 +43,7 @@ local ended = apply("session_end", old_end, pending)
 assert(ended.session_producer_id == nil and ended.pending_session_transition == pending.pending_session_transition)
 assert(apply("session_end", old_end, ended) == ended)
 local accepted = apply("session_start", opening, ended)
-assert(accepted.session_id == "selected" and accepted.resume_loading)
+assert(accepted.session_id == "selected" and accepted.resuming)
 assert(accepted.pending_session_transition == nil)
 assert(apply("session_start", opening, accepted) == accepted)
 assert(apply("session_end", old_end, accepted) == accepted)
@@ -62,27 +62,27 @@ end
 local mode = handlers["tool-gate.mode_changed"]
 assert(mode({ mode = "auto" }, accepted).gate_mode == "auto", "live gate traffic during an opening still works")
 local failed = apply("transition_failed", with { operation = "resume", message = "reader failed" }, accepted)
-assert(failed.session_id == "selected" and not failed.resume_loading and not failed.replay_mode and not failed.resume_opening)
+assert(failed.session_id == "selected" and not failed.resuming)
 assert(#failed.entries == 1 and failed.entries[1].kind == "error")
 assert(failed.entries[1].title == "Session switch failed" and failed.entries[1].message == "reader failed")
 
 local done = apply("resume_done", opening, accepted)
-assert(not done.resume_loading and not done.replay_mode and not done.resume_opening)
+assert(not done.resuming)
 assert(apply("resume_done", opening, done) == done)
 local final = apply("session_end", opening, done)
 assert(final.session_producer_id == nil, "active end is independent of the completed opening")
 
 -- Cold startup can offer a correlated opening before the UI requested anything.
 local cold = apply("session_start", opening, initial)
-assert(cold.resume_loading and cold.replay_mode)
-assert(apply("resume_done", opening, cold).resume_loading == nil)
+assert(cold.resuming)
+assert(apply("resume_done", opening, cold).resuming == nil)
 local cold_failed = apply("transition_failed", with { operation = "resume", message = "reader failed" }, cold)
-assert(cold_failed.session_id == "selected" and not cold_failed.resume_loading and not cold_failed.replay_mode)
+assert(cold_failed.session_id == "selected" and not cold_failed.resuming)
 assert(cold_failed.entries[1].message == "reader failed")
 local unrequested = with { request_id = false }
 local requestless = apply("session_start", unrequested, initial)
 assert(apply("resume_done", opening, requestless) == requestless, "unexpected request ID is not a wildcard")
-assert(apply("resume_done", unrequested, requestless).resume_loading == nil)
+assert(apply("resume_done", unrequested, requestless).resuming == nil)
 
 -- A host that ended cannot produce a canonical echo for a subsequent submit.
 local submitted = handlers["chat.input.submit"]({ _event_source = "startup", text = "try again", submission_id = "after" }, controller.initial_state())

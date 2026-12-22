@@ -112,7 +112,7 @@ function M.build(usage_config, private, welcome_lines)
   local function render(state)
     if not private then return view(state, usage_config) end
     local label
-    if not state.session_producer_id or state.resume_opening or state.pending_session_transition then
+    if not state.session_producer_id or state.resuming or state.pending_session_transition then
       label = "Opening session…"
     elseif state.provider then
       local status = (state.providers[state.provider] or {}).status

@@ -114,7 +114,7 @@ local function restore(mode, omit_block)
       assert(value.body.nodes[1].last_tool_args == nil, 'only rendered node fields cross the restore wire')
     end
     if index < #frames then
-      assert(state.resume_opening and #state.entries == 0, 'no partial restore may become visible')
+      assert(state.resuming and #state.entries == 0, 'no partial restore may become visible')
       state, effects = update({ kind = 'input.submit', value = 'too early' }, state)
       assert(admitted == 0 and #effects == 0)
     end

@@ -144,9 +144,9 @@ local state = { provider = "fixture", model = "fixture-model", gate_mode = "safe
 assert(text(footer.view(state)):match("^SAFE │ fixture%-model"), "direct footer does not wait for lifecycle")
 eq(private.view(state).content, "Opening session…", "provider auth does not substitute for controller readiness")
 state.session_producer_id = "test-producer"
-state.resume_opening = {}
+state.resuming = {}
 eq(private.view(state).content, "Opening session…", "resume does not show a ready footer before restoration")
-state.resume_opening = nil
+state.resuming = nil
 state.pending_session_transition = {}
 eq(private.view(state).content, "Opening session…", "handoff masks the retiring session footer")
 state.pending_session_transition = nil

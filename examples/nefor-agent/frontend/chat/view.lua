@@ -64,7 +64,7 @@ local function transcript(state, statusline)
   -- it stacks over an empty scrollable so the scrollable keeps
   -- resolving.
   local empty_view
-  if state.in_flight == nil and not state.pending and not state.replay_mode then
+  if state.in_flight == nil and not state.pending and not state.resuming then
     empty_view = statusline.welcome_banner
   end
   return W.chat.view({
@@ -85,7 +85,7 @@ end
 
 local function render(state, statusline, slash)
   local transition = state.pending_session_transition
-  if state.resume_loading or (transition and transition.operation == "resume") then
+  if state.resuming or (transition and transition.operation == "resume") then
     local warning = exit_controls.warning_text(state, tui.now_ms())
     local progress = "[loading session…]" .. (warning and "  " .. warning or "")
     return tui.text { content = progress, style = STYLE.system, wrap = "none" }

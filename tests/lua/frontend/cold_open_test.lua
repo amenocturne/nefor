@@ -168,7 +168,7 @@ apply(frames[2].body, frames[2].from) -- data before start is stale
 local good_update = update
 update = require('frontend.chat.private_switch').wrap(require('frontend.chat.controller').build {}, require('frontend.chat.slash'))
 apply(opening.body, opening.from)
-assert(state.resume_opening)
+assert(state.resuming)
 apply({ kind = restore.failed, _restore = restore.identity(opening.body), message = 'interrupted' }, 'frontend')
 apply(done.body, done.from)
 apply(receipt, 'frontend')
@@ -178,7 +178,7 @@ local admitted = 0
 for index, frame in ipairs(frames) do
   assert(frame.type == nil and frame.ts == nil, 'the staged projection is local data')
   if index > 1 then
-    assert(state.replay_mode and state.resume_opening and #state.entries == 0)
+    assert(state.resuming and #state.entries == 0)
     assert(next(state.conversation_projection.facts.conversations) == nil)
     apply({kind = 'input.submit'})
     assert(input_count == 0)
@@ -188,7 +188,7 @@ for index, frame in ipairs(frames) do
     assert(next(state.runs) == nil)
     apply(stale_done.body, 'sessions')
     apply(frame.body, 'engine')
-    assert(state.resume_opening and #state.entries == 0)
+    assert(state.resuming and #state.entries == 0)
   elseif index > 1 then
     assert(require('libs.sessions.replay').same_opening(opening.body, frame.body._restore))
     if frame.body.kind == protocol.fact_recorded.kind then
@@ -208,7 +208,7 @@ assert(next(state.conversation_projection.facts.rewinds) == nil, 'cold rewind mu
 assert(state.conversation_projection.facts.conversations.lead.pending_edit.text == 'discarded draft')
 apply({kind = 'input.submit'})
 assert(input_count == 1, 'accepted done reopens input')
-assert(not state.replay_mode and not state.resume_opening and not state.resume_loading)
+assert(not state.resuming)
 assert(state.input_value == '' and not state.pending and not state.pending_rewind)
 assert(state.conversation_id == 'lead' and #state.entries == 4)
 assert(state.entries[1].text == 'real prompt' and state.entries[2].text == 'real answer')
@@ -381,7 +381,7 @@ do
   assert(displayed[1].kind == 'view' and displayed[1].root.content == 'Loading')
   fold({ origin = 'step', payload = encode(done) })
   assert(#displayed == 2 and displayed[2].kind == 'view', 'saved entries must be drawn together')
-  assert(not screen.resume_opening and displayed[2].root.children[1].content == 'real prompt'
+  assert(not screen.resuming and displayed[2].root.children[1].content == 'real prompt'
     and displayed[2].root.children[2].content == 'real answer', 'selected transcript must commit before new input')
   submit('fresh after restore')
   assert(#history_writes == 1 and history_writes[1][1] == 'fresh after restore')

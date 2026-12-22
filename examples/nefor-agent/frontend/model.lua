@@ -70,7 +70,7 @@ function M.new(cfg, opening, saved_sessions)
       end
       queued = {}
       local next_state, effects = with_bindings(api, spec.update, state, message)
-      if not next_state.pending_session_transition and not next_state.resume_loading then
+      if not next_state.pending_session_transition and not next_state.resuming then
         local before, after = state.input_value or "", next_state.input_value or ""
         local expected = before
         if message.kind == "input.changed" then

@@ -4,7 +4,7 @@ local restore = require('frontend.chat.restore_contract')
 local terminal = require('nefor.terminal_mag')
 local reopening = os.getenv('NEFOR_FLOW_REOPEN') == '1'
 local function observe(state)
-  if state.replay_mode or state.resume_loading then return end
+  if state.resuming then return end
   if reopening then
     -- Include expired rows retained by the recent-run picker, not only painted rows.
     for _, run in pairs(state.runs or {}) do

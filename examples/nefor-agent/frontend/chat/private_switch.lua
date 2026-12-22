@@ -134,7 +134,7 @@ function M.wrap(update, slash)
         if source == "frontend" and kind == restore.graph_timeline and not pending.started then
           pending.started = true
           pending.timeline = { entries = {}, conversation_projection = pending.projection,
-            replay_mode = true, provider = state.provider, model = state.model }
+            resuming = true, provider = state.provider, model = state.model }
         elseif (source == "conversation-manager" and kind == conversation.fact_recorded.kind)
             or (pending.timeline and source == "engine" and kind == chat.graph_result_appended.kind) then
           pending.started = true
@@ -158,7 +158,7 @@ function M.wrap(update, slash)
     if kind == session.resume_ended.kind then
       if not pending or control ~= kind or not replay.same_opening(pending.opening, message) then return state, {} end
       local next_state, effects = update(message, state)
-      if next_state.resume_opening then return state, {} end
+      if next_state.resuming then return state, {} end
       local ok, restored = pcall(present, next_state, pending)
       if not ok then return fail("Cannot present conversation: " .. tostring(restored)) end
       terminal_opening, pending = pending.opening, nil
@@ -219,10 +219,10 @@ function M.wrap(update, slash)
         -- widget. Never carry a submit or replay individual edits.
         next_state.input_value = state.input_value
       end
-      if next_state.resume_opening then
+      if next_state.resuming then
         pending = { opening = restore.identity(message), projection = projection.new(), notices = {} }
       end
-    elseif pending and not next_state.resume_opening then
+    elseif pending and not next_state.resuming then
       pending = nil
     end
 

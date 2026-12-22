@@ -497,17 +497,9 @@ local function matches_active_session(msg, state)
     and msg.producer_id == state.session_producer_id
 end
 
-local function clear_opening()
-  return {
-    resume_opening = NIL_SENTINEL,
-    resume_loading = NIL_SENTINEL,
-    replay_mode = NIL_SENTINEL,
-  }
-end
-
 local function handle_session_end(msg, state, account_ids)
   if not matches_active_session(msg, state) then return state, {} end
-  state = close_and_flush_lead_unit(shallow_merge(state, clear_opening()))
+  state = close_and_flush_lead_unit(shallow_merge(state, { resuming = NIL_SENTINEL }))
   return shallow_merge(shallow_merge(shallow_merge(state, idle_screen()), fresh_session()), {
     session_producer_id = NIL_SENTINEL,
     toasts = {},
@@ -534,13 +526,9 @@ local function handle_session_start(msg, state, account_ids)
   end
   return shallow_merge(shallow_merge(state, fresh_session()), {
     session_id = msg.session_id,
-    -- A resume shows a loading indicator until its resume_done arrives.
-    resume_loading = msg.from_resume and {
-      session_id = msg.session_id, request_id = msg.request_id,
-    } or NIL_SENTINEL,
     session_producer_id = msg.producer_id,
-    resume_opening = resuming and { request_id = msg.request_id, resume_id = msg.resume_id } or NIL_SENTINEL,
-    replay_mode = msg.from_resume and true or NIL_SENTINEL,
+    -- Set while a saved session is being read back, until its resume_done.
+    resuming = resuming and { request_id = msg.request_id, resume_id = msg.resume_id } or NIL_SENTINEL,
     usage = kept_usage(state, account_ids),
   }), {}
 end
@@ -548,7 +536,7 @@ end
 -- The adapter admits only authoritative lifecycle rows, including real chunk
 -- delimiters. These checks correlate them to the UI's accepted transition.
 local function matches_opening(msg, state)
-  local opening = state.resume_opening
+  local opening = state.resuming
   return opening ~= nil and matches_active_session(msg, state)
     and msg.request_id == opening.request_id and msg.resume_id == opening.resume_id
 end
@@ -568,9 +556,7 @@ local function handle_transition_failed(msg, state)
   local patch = {}
   if pending_matches then patch.pending_session_transition = NIL_SENTINEL end
   if opening_matches then
-    patch = clear_opening()
-    patch.pending = false
-    patch.turn_started_at = NIL_SENTINEL
+    patch = { resuming = NIL_SENTINEL, pending = false, turn_started_at = NIL_SENTINEL }
   end
   local next_state = shallow_merge(state, patch)
   return transcript.push_entry(next_state, Entry.error("Session switch failed", msg.message, true)), {}
@@ -579,9 +565,7 @@ end
 local function handle_resume_done(msg, state)
   if not matches_opening(msg, state) then return state, {} end
   -- The loop publishes restored generation after the recorder finishes replay.
-  local patch = clear_opening()
-  patch.completed_resume_id = msg.resume_id
-  return shallow_merge(state, patch), {}
+  return shallow_merge(state, { resuming = NIL_SENTINEL, completed_resume_id = msg.resume_id }), {}
 end
 
 
@@ -651,7 +635,7 @@ local function handle_error_append(msg, state)
 end
 
 local function handle_request_completed(msg, state)
-  if state.replay_mode or msg.session_id ~= state.session_id or msg.status ~= "error"
+  if state.resuming or msg.session_id ~= state.session_id or msg.status ~= "error"
       or type(msg.error) ~= "table" or msg.error.code ~= "lead_run_ended" then
     return state, {}
   end
@@ -763,7 +747,7 @@ end
 -- A toast replaces the one shown under the same id. One that belongs to a turn
 -- ends with it.
 local function handle_toast(msg, state)
-  if state.replay_mode then return state, {} end
+  if state.resuming then return state, {} end
   state = drop_toasts(state, "id", msg.id)
   local now = tui.now_ms()
   local ttl = msg.ttl_ms or 2000
@@ -1317,7 +1301,7 @@ end
 -- the TUI sent, and settles only that optimistic entry, live only.
 local function handle_compaction_rejected(msg, state)
   local submission_id = msg.submission_id
-  if state.replay_mode or msg._event_source ~= "engine"
+  if state.resuming or msg._event_source ~= "engine"
       or type(submission_id) ~= "string" or submission_id == "" then
     return state, {}
   end

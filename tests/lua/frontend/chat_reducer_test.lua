@@ -102,7 +102,7 @@ local function reopened_pending_compaction_without_terminal_is_not_in_progress()
     history_id = {}, history_cutoff = 0, context_watermark = 2 }
   event(chat.compaction_failed { submission_id = 'old-compact', message = 'nothing to compact', _restore = identity }, 'engine')
   local state, effects = event(sessions.resume_ended(identity), 'sessions')
-  assert(#effects == 0 and not state.resume_loading and #state.entries == 1)
+  assert(#effects == 0 and not state.resuming and #state.entries == 1)
   local entry = state.entries[1]
   assert(entry.kind == 'compaction' and entry.request_id == 'old-compact')
   assert(not (entry.display_summary or ''):find('nothing to compact', 1, true))
@@ -197,7 +197,7 @@ local function superseded_resume_events_cannot_mutate_acknowledged_replacement()
   local event, current, view = surface()
   local opening = sessions.session_start { session_id = 'resume-a', producer_id = 'old', from_resume = true,
     request_id = 'request-a', resume_id = 'import-a' }
-  assert(event(opening, 'sessions').resume_loading)
+  assert(event(opening, 'sessions').resuming)
   event(sessions.resume_ended(restore.identity(opening)), 'sessions')
   local _, effects = event { kind = 'input.submit', value = '/new' }
   local new = assert(effects[1].body.next_session)
@@ -226,7 +226,7 @@ local function superseded_resume_events_cannot_mutate_acknowledged_replacement()
   local screen = view()
   assert(contains(screen, 'replacement transcript') and not contains(screen, 'STALE REPLAY A'))
   assert(not contains(screen, 'loading session') and not contains(screen, 'stale failure'))
-  assert(not before.replay_mode and not before.resume_loading and not before.resume_opening)
+  assert(not before.resuming)
 end
 
 local function double_ctrl_c_exits_consistently_across_chat_contexts()
