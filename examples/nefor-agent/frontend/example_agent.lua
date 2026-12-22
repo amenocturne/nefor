@@ -16,7 +16,6 @@
 
 local event = require("core.event")
 local envelope = require("core.envelope")
-local replay = require("libs.sessions.replay")
 local session = require("nefor.session_protocol")
 local conversation = require("nefor.conversation_protocol")
 local decode_owned = require("core.json_decode").owned
@@ -99,15 +98,11 @@ function M.new(options)
 
   -- === Opening the session ===
 
-  local function show_report(entry, msg)
-    if msg.body.session_id == nil or msg.body.session_id == current.session_id then show(entry) end
-  end
-
   local function activate()
     phase = "active"
     if exec then exec.opened(current.session_id) end
     if inspector then inspector.lifecycle(session.session_start.kind, current) end
-    for _, report in ipairs(early) do show_report(report.entry, report.msg) end
+    for _, entry in ipairs(early) do show(entry) end
     early = {}
     if model.on_open and not exec then envelope.emit_as(SCREEN, nil, model.on_open) end
   end
@@ -162,9 +157,9 @@ function M.new(options)
 
   -- The text of a tool result the inspector asked for stays off the bus. A
   -- marker says when it is ready (libs/conversation-manager/inspector-transport).
-  on[conversation.inspector_reply_pending.kind] = function(entry, msg)
-    if not inspector or phase ~= "active" or not replay.original_broadcast_step(entry) then return end
-    local wire = inspector.take_reply { from = msg.decoded.from, body = msg.body, original_broadcast_step = true }
+  on[conversation.inspector_reply_pending.kind] = function(_entry, msg)
+    local wire = inspector
+      and inspector.take_reply { from = msg.decoded.from, body = msg.body, original_broadcast_step = true }
     if not wire then return end
     local shown, err = show_own(decode_owned(wire))
     if not shown then log_error(err) end
@@ -177,8 +172,8 @@ function M.new(options)
     if seen then return show(entry, seen) end
     local is_shown = sources[msg.kind]
     if not is_shown or not is_shown(msg.decoded.from, msg.body, entry) then return end
-    if phase == "active" then return show_report(entry, msg) end
-    early[#early + 1] = { entry = entry, msg = msg }
+    if phase == "active" then return show(entry) end
+    early[#early + 1] = entry
   end
 
   local function receive(entry)
@@ -186,7 +181,7 @@ function M.new(options)
     if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= SCREEN) then return end
     local msg = event.decode(entry)
     if not msg or msg.decoded.type ~= "event" then return end
-    if exec and msg.kind == session.persistence_failed.kind and msg.decoded.from == "sessions" then
+    if exec and msg.kind == session.persistence_failed.kind then
       return close(1, msg.body.message)
     end
     if phase == "over" then return end

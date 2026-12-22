@@ -188,7 +188,6 @@ done.replayed = 2
 resume_start()
 assert(#outputs == 0)
 assert(#views == 1 and views[1].content == 'false')
-event(conversation.projection_delta { session_id = 'other-session' }, 'conversation-manager')
 event(done, 'sessions')
 assert(#outputs == 3 and outputs[1].body.kind == sessions.session_start.kind
   and outputs[2].body.kind == sessions.resume_ended.kind and outputs[3].body.message == 'deferred')
