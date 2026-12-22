@@ -378,6 +378,14 @@ def main():
         return
     assert_ok(subprocess.run([*PYTHON, __file__, '--tty-parent'], stdin=subprocess.DEVNULL,
                              capture_output=True, start_new_session=True, timeout=BOUND + 3))
+    # SIGTERM is ignored by the shell before the exec, so the child resists it from its first
+    # instruction and the verdict does not depend on how fast the interpreter starts.
+    # 137 alone proves escalation: the alarm would end an unkilled child with 142.
+    # The timeout also covers the launcher's own interpreter start before the exec, which
+    # took over 0.3 s on CI runners; it runs out beside the checks below.
+    expired = subprocess.Popen(launch('own', '--timeout', '5', '--kill-after', '0.2', '--',
+                                      '/bin/sh', '-c', 'trap "" TERM; exec "$@"', 'sh', *code(
+        'import signal; signal.alarm(8); signal.pause()')), stdin=subprocess.DEVNULL)
     reuse()
     if sys.platform == 'darwin':
         delayed_membership()
@@ -385,20 +393,12 @@ def main():
             same_group_closed_sender(mode)
     cancel(False)
     cancel(True)
-    # SIGTERM is ignored by the shell before the exec, so the child resists it from its first
-    # instruction and the verdict does not depend on how fast the interpreter starts.
-    # 137 alone proves escalation: the alarm would end an unkilled child with 142.
-    # The timeout also covers the launcher's own interpreter start before the exec, which
-    # took over 0.3 s on CI runners; 5 s only delays a child that never ends without SIGKILL.
-    expired = command(launch('own', '--timeout', '5', '--kill-after', '0.2', '--',
-                             '/bin/sh', '-c', 'trap "" TERM; exec "$@"', 'sh', *code(
-        'import signal; signal.alarm(8); signal.pause()')))
-    assert expired.returncode == 137, expired
     scratch = REPO / 'tmp'
     scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='test-isolation.', dir=scratch) as root:
         cutoff(Path(root))
         just_graph(Path(root), sys.argv[1])
+    assert expired.wait(timeout=BOUND) == 137, expired.returncode
     print('PASS: controlling-terminal isolation, session reuse, cancellation, group sweep, capture cutoff, Just dedup')
 
 
