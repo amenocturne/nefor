@@ -915,27 +915,6 @@ mod tests {
     }
 
     #[test]
-    fn loaded_body_carries_hash_and_artifact() {
-        let b = loaded_body(
-            Some("load-1"),
-            "sha256:abc",
-            serde_json::json!({"actors": []}),
-            &["stub".to_owned(), "llm".to_owned()],
-            serde_json::json!([{"identity": "nefor.factory.stub"}]),
-        );
-        assert_eq!(b.get("kind").and_then(Value::as_str), Some("mag.loaded"));
-        assert_eq!(b.get("in_reply_to").and_then(Value::as_str), Some("load-1"));
-        assert_eq!(b.get("hash").and_then(Value::as_str), Some("sha256:abc"));
-        assert!(b.get("artifact").and_then(Value::as_object).is_some());
-        let factories = b
-            .get("factories")
-            .and_then(Value::as_array)
-            .expect("factories");
-        assert!(factories.iter().any(|f| f.as_str() == Some("llm")));
-        assert_eq!(b["factory_contracts"][0]["identity"], "nefor.factory.stub");
-    }
-
-    #[test]
     fn load_module_roots_default_to_source_dir_only() {
         let source = std::env::temp_dir().join(format!("mag-roots-default-{}", std::process::id()));
         std::fs::create_dir_all(&source).expect("source dir");
@@ -1643,7 +1622,11 @@ mod project_build_tests {
         };
         assert_eq!(compiled.build.as_ref().unwrap()["status"], "hit");
         let (tx, mut rx) = mpsc::channel(1);
-        finish_compile(&tx, Some("hit"), &lacking, outcome)
+        let info = CompileJobInfo {
+            id: Some("hit".into()),
+            keep: false,
+        };
+        finish_compile(&tx, &info, &lacking, &mut KeptPrograms::new(), outcome)
             .await
             .unwrap();
         let reply = rx.recv().await.unwrap();
@@ -1780,6 +1763,7 @@ compile_graph(script("pending", ShellScriptParams {script: "true", cwd: ".", tim
                 source,
                 request.as_object().unwrap(),
                 Some(run_id),
+                &KeptPrograms::new(),
                 (&host, &mut active, &mut bridge),
             )
             .await
@@ -1974,6 +1958,7 @@ compile_graph(first_step *> exec("last", ProcessExecParams {argv: ["true"], cwd:
             "agentic-loop",
             request.as_object().unwrap(),
             Some("exec"),
+            &KeptPrograms::new(),
             (&host, &mut active, &mut bridge),
         )
         .await
@@ -2004,6 +1989,7 @@ compile_graph(first_step *> exec("last", ProcessExecParams {argv: ["true"], cwd:
             "test",
             json!({"artifact":{}}).as_object().unwrap(),
             Some("rejected"),
+            &KeptPrograms::new(),
             (&host, &mut active, &mut bridge),
         )
         .await

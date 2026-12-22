@@ -1,5 +1,4 @@
 local domain = require("libs.conversation-manager.domain")
-local history_path = require("nefor.history_path")
 
 local M = { domain = domain }
 
@@ -7,45 +6,14 @@ local function readonly(conversation)
   return domain.read_model(conversation)
 end
 
-local function canonical(value, seen)
-  local value_type = type(value)
-  if value_type == "nil" then return "nil" end
-  if value_type == "boolean" then return value and "b:1" or "b:0" end
-  if value_type == "number" then return "n:" .. tostring(value) end
-  if value_type == "string" then return "s:" .. #value .. ":" .. value end
-  if value_type ~= "table" then return value_type .. ":" .. tostring(value) end
-  seen = seen or {}
-  if seen[value] then return "cycle" end
-  seen[value] = true
-  local keys = {}
-  for key in pairs(value) do keys[#keys + 1] = key end
-  table.sort(keys, function(a, b) return canonical(a) < canonical(b) end)
-  local parts = { "t:{" }
-  for _, key in ipairs(keys) do
-    parts[#parts + 1] = canonical(key)
-    parts[#parts + 1] = "="
-    parts[#parts + 1] = canonical(value[key], seen)
-    parts[#parts + 1] = ";"
-  end
-  parts[#parts + 1] = "}"
-  seen[value] = nil
-  return table.concat(parts)
-end
-
-local function fingerprint(event)
-  local fields = {}
-  for key, value in pairs(event) do fields[key] = value end
-  -- The path is as long as the conversation: walked as a table for every message,
-  -- it made opening a session of a thousand messages take seconds.
-  fields.history_id = history_path.key(event.history_id)
-  local encoded = canonical(fields)
-  local first, second = 2166136261, 16777619
-  for index = 1, #encoded do
-    local byte = encoded:byte(index)
-    first = (first * 131 + byte) % 2147483647
-    second = (second * 257 + byte) % 2147483629
-  end
-  return tostring(#encoded) .. ":" .. tostring(first) .. ":" .. tostring(second)
+-- Whether a fact is the one an event was recorded from. The manager gave the
+-- event its sequence, and a started message its place in the history.
+local function recorded_from(event, fact)
+  local original = {}
+  for key, value in pairs(event) do original[key] = value end
+  original.sequence = nil
+  if fact.kind == "message_started" and fact.history_id == nil then original.history_id = nil end
+  return domain.equal(original, fact)
 end
 
 local function append_to(conversations, event_index, fact, stats)
@@ -62,7 +30,7 @@ local function append_to(conversations, event_index, fact, stats)
 
   local prior = event_index[fact.event_id]
   if prior then
-    if prior.fact_fingerprint == fingerprint(fact) then
+    if recorded_from(prior, fact) then
       local event = domain.copy(fact)
       event.sequence, event.history_id = prior.sequence, domain.copy(prior.history_id)
       local current = conversations[prior.conversation_id]
@@ -82,15 +50,8 @@ local function append_to(conversations, event_index, fact, stats)
   local folded, e = domain.fold(current, event)
   if not folded then return nil, e end
 
-  local index_entry = {
-    conversation_id = fact.conversation_id,
-    sequence = event.sequence,
-    history_id = event.history_id,
-    fact_fingerprint = fingerprint(fact),
-    event_fingerprint = fingerprint(event),
-  }
   conversations[fact.conversation_id] = folded
-  event_index[fact.event_id] = index_entry
+  event_index[fact.event_id] = event
   return folded, nil, false, domain.copy(event)
 end
 
@@ -105,7 +66,7 @@ local function apply_recorded_to(conversations, event_index, event, stats)
 
   local prior = event_index[event.event_id]
   if prior then
-    if prior.event_fingerprint == fingerprint(event) then
+    if domain.equal(prior, event) then
       return conversations[prior.conversation_id], nil, true
     end
     return domain.error("event_id_conflict", {
@@ -129,18 +90,7 @@ local function apply_recorded_to(conversations, event_index, event, stats)
   local folded, e = domain.fold(current, event)
   if not folded then return nil, e end
   conversations[event.conversation_id] = folded
-  event_index[event.event_id] = {
-    conversation_id = event.conversation_id,
-    sequence = event.sequence,
-    history_id = event.history_id,
-    fact_fingerprint = (function()
-      local fact = domain.copy(event)
-      fact.sequence = nil
-      if fact.kind == "message_started" then fact.history_id = nil end
-      return fingerprint(fact)
-    end)(),
-    event_fingerprint = fingerprint(event),
-  }
+  event_index[event.event_id] = event
   return folded, nil, false
 end
 
