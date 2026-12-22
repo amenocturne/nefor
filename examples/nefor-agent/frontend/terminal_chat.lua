@@ -1,6 +1,5 @@
 -- The chat as actor.lua runs it: turns what the terminal sends into messages for
 -- chat/init.lua, and the chat's `tui` calls into commands for the terminal.
-local chat = require("frontend.chat.init")
 local run_panel = require("frontend.chat.run_panel")
 local primitives = require("libs.tui.primitives")
 
@@ -49,11 +48,11 @@ function M.new(cfg, opening, saved_sessions)
     end,
     copy_to_clipboard = function(text) display { kind = "copy", text = text } end,
   }, { __index = primitives })
-  local spec = with_bindings(api, chat.new, cfg, opening, saved_sessions)
+  local chat = with_bindings(api, require("frontend.chat.init").new, cfg, opening, saved_sessions)
   return {
-    initial_state = spec.initial_state,
-    on_open = spec.on_open,
-    view = function(state) return primitives.encode(with_bindings(api, spec.view, state)) end,
+    initial_state = chat.initial_state,
+    on_open = chat.on_open,
+    view = function(state) return primitives.encode(with_bindings(api, chat.view, state)) end,
     -- Whether something on screen changes with the clock alone.
     needs_tick = function(state)
       return state.pending or state.active_turn_id ~= nil or state.popup ~= nil
@@ -72,7 +71,7 @@ function M.new(cfg, opening, saved_sessions)
         if not message then return state, {} end
       end
       queued = {}
-      local next_state, effects = with_bindings(api, spec.update, state, message)
+      local next_state, effects = with_bindings(api, chat.update, state, message)
       if not next_state.opening then
         local before, after = state.input_value or "", next_state.input_value or ""
         -- The terminal edits the input by itself. When the chat changes it, say

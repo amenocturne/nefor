@@ -28,7 +28,7 @@ function M.install(options)
   stop_display = actor.install {
     exec = options.exec, fold = options.fold,
     display = options.display,
-    model = options.model,
+    chat = options.chat,
     open_link = options.open_link,
     publish = options.publish,
     switch = function(request)

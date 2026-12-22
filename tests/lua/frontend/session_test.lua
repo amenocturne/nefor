@@ -49,7 +49,7 @@ local function install(resuming, current_id)
   write_error = nil
   outputs, bus, shutdowns, errors, preflights, views = {}, {}, {}, {}, {}, {}
   local frontend = example.new {
-    model = {
+    chat = {
       initial_state = false,
       on_open = on_open,
       view = function(state) return { kind = 'text', content = tostring(state) } end,

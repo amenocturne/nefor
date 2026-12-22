@@ -247,21 +247,21 @@ do
     submit = require('frontend.chat.commands').build(slash, {}),
   }, slash)
   local engine_frontend = require('frontend.session').new {
-    model = {
+    chat = {
       initial_state = { entries = {}, runs = {}, usage = {}, input_value = '', prompt_history = {},
         instruction_notice_ids = {}, opening = { operation = 'resume', session_id = opening.body.session_id } },
-      view = function(model)
-        if model.opening then return { kind = 'text', content = 'Loading' } end
+      view = function(state)
+        if state.opening then return { kind = 'text', content = 'Loading' } end
         local children = {}
-        for i, entry in ipairs(model.entries) do
+        for i, entry in ipairs(state.entries) do
           children[i] = { kind = 'text', content = entry.text or entry.display_summary or entry.kind }
         end
         return { kind = 'column', children = children }
       end,
-      update = function(model, input, is_input)
-        if is_input and input.kind ~= 'input.submit' then return model, {} end
+      update = function(state, input, is_input)
+        if is_input and input.kind ~= 'input.submit' then return state, {} end
         local effects
-        screen, effects = reduce(input, model)
+        screen, effects = reduce(input, state)
         if not is_input then assert(#effects == 0, 'restore must not emit ordinary input') end
         return screen, effects
       end,

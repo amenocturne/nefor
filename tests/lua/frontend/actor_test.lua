@@ -35,25 +35,25 @@ actor.install {
     assert(not entry.historical)
     return body
   end },
-  model = {
+  chat = {
     initial_state = { text = '', draft = '' },
-    update = function(model, message, is_input)
+    update = function(state, message, is_input)
       if not is_input and message.kind == 'shown' then
         assert(message._event_source == 'conversation')
-        return { text = message.text, draft = model.draft }, {}
+        return { text = message.text, draft = state.draft }, {}
       elseif is_input and message.kind == 'input.change' then
         assert(message.target_key == 'prompt')
-        return { text = model.text, draft = message.value }, {}
+        return { text = state.text, draft = message.value }, {}
       elseif is_input and message.kind == 'input.submit' then
-        return model, { { kind = 'publish', body = { kind = 'chat.input.submit', text = message.value } } }
+        return state, { { kind = 'publish', body = { kind = 'chat.input.submit', text = message.value } } }
       elseif is_input and message.kind == 'key.ctrl_d' then
-        return model, { { kind = 'publish', body = { kind = 'interrupt' } }, { kind = 'exit' } }
+        return state, { { kind = 'publish', body = { kind = 'interrupt' } }, { kind = 'exit' } }
       end
-      return model, {}
+      return state, {}
     end,
-    view = function(model)
+    view = function(state)
       return { kind = 'column', children = {
-        { kind = 'markdown', key = 'answer', source = model.text },
+        { kind = 'markdown', key = 'answer', source = state.text },
         { kind = 'text_input', key = 'prompt' },
       } }
     end,

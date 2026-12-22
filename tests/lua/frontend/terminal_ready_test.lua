@@ -49,7 +49,7 @@ local function setup(empty)
   end
   local requests, notices, cancels = 0, 0, 0
   local screen = frontend.new {
-    model = {
+    chat = {
       initial_state = '',
       view = function(state) return { kind = 'text', content = state } end,
       update = function(_, message)

@@ -1,7 +1,7 @@
 -- Runs the chat: gives it every message and every input, sends the terminal what
 -- changed on screen, and does what the chat asks for (its effects).
 --
---   message or input ──> spec.update ──> new state ──> spec.view ──> terminal
+--   message or input ──> chat.update ──> new state ──> chat.view ──> terminal
 --                                   └──> effects ──> bus, timers, terminal
 --
 -- An error in the config's own code is shown over the screen, and everything goes
@@ -13,8 +13,8 @@ local display = require("frontend.display")
 local M = {}
 
 function M.install(options)
-  local spec = options.model
-  local model, shown = spec.initial_state, nil
+  local chat = options.chat
+  local state, shown = chat.initial_state, nil
   local closing, quitting, tick_pending = false, false, false
   local error_shown = false
   local connection
@@ -26,7 +26,7 @@ function M.install(options)
   end
 
   local function render()
-    local root = spec.view(model)
+    local root = chat.view(state)
     if not root then return true end
     local update = display.update(shown, root)
     if not update then return true end
@@ -37,7 +37,7 @@ function M.install(options)
 
   local function reduce(message, is_input)
     local effects
-    model, effects = spec.update(model, message, is_input)
+    state, effects = chat.update(state, message, is_input)
     return effects
   end
 
@@ -67,7 +67,7 @@ function M.install(options)
   local function finish(effects)
     -- Asked before drawing: a run that leaves the panel in between is then
     -- already missing from this view, and no tick has to remove it.
-    local ticks = spec.needs_tick and spec.needs_tick(model)
+    local ticks = chat.needs_tick and chat.needs_tick(state)
     local ok, err = render()
     run(effects)
     if not closing and not tick_pending and ticks then

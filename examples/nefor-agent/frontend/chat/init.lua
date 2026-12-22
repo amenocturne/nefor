@@ -80,7 +80,7 @@ function M.new(cfg, opening, saved_sessions)
     -- ask for what the status line shows once it has.
     on_open = quota_policy.surfaces_enabled(usage)
       and account_usage.query { usage_ids = usage.statusline_ids } or nil,
-    update = function(model, event) return reduce(event, model) end,
+    update = function(state, message) return reduce(message, state) end,
     view = view,
   }
 end

@@ -40,7 +40,7 @@ local function print_error(message)
 end
 
 function M.new(options)
-  local recorder, model = assert(options.sessions), assert(options.model)
+  local recorder, chat = assert(options.sessions), assert(options.chat)
   local providers, gate = assert(options.provider_peers), assert(options.tool_gate)
   local exec, inspector = options.exec, options.inspector
   local sources, projections = routes.live_routes(providers, gate)
@@ -104,7 +104,7 @@ function M.new(options)
     if inspector then inspector.open(current) end
     for _, entry in ipairs(early) do show(entry) end
     early = {}
-    if model.on_open and not exec then envelope.emit_as(SCREEN, nil, model.on_open) end
+    if chat.on_open and not exec then envelope.emit_as(SCREEN, nil, chat.on_open) end
   end
 
   -- lead-workflow reads the same rows, and may be done with them after the chat.
@@ -228,14 +228,14 @@ function M.new(options)
 
   -- A new session has nothing to show until it is open, and must not look ready.
   -- A saved one shows that it is loading.
-  local view = model.view
-  model.view = function(state)
+  local view = chat.view
+  chat.view = function(state)
     if resuming or phase ~= "waiting" then return view(state) end
   end
 
   local parts = {
     channel = assert(options.channel),
-    exec = exec, model = model, display = projections,
+    exec = exec, chat = chat, display = projections,
     open_link = options.open_link,
     new_id = envelope.uuid_lite,
     fold = function(show_entry, show_message, show_batch)

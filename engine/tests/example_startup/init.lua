@@ -91,7 +91,7 @@ if fixture == "own-sessions-root" then
     local startup = opts.startup
     local chosen = startup.popup and "startup picker " .. listed(startup.popup)
       or "resumes " .. tostring(startup.session_id)
-    local chat = require("frontend.model").new(opts.preferences, nil, opts.saved_sessions)
+    local chat = require("frontend.terminal_chat").new(opts.preferences, nil, opts.saved_sessions)
     local started = require("nefor.session_protocol").session_start { session_id = "open", producer_id = "journal" }
     started._event_source = "sessions"
     local state = chat.update(chat.initial_state, started)

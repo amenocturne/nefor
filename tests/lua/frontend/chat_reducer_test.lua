@@ -7,14 +7,14 @@ nefor = { json = { mark_array = function(value) return value end, encode = funct
 local history = require('frontend.chat.history')
 history.load = function() return {} end
 history.persist = function() end
-local model = require('frontend.model')
+local terminal_chat = require('frontend.terminal_chat')
 local sessions = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')
 local conversation = require('nefor.conversation_protocol')
 local warning = require('frontend.chat.exit_controls').WARNING_TEXT
 
 local function surface(opening)
-  local spec = model.new({ local_options = {} }, opening)
+  local spec = terminal_chat.new({ local_options = {} }, opening)
   local state = spec.initial_state
   local function event(message, source)
     local effects

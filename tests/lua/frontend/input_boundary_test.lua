@@ -124,15 +124,15 @@ end
 if not arg[2] or arg[2] == 'view' then
   nefor.engine.now = function() return '2026-12-09T12:00:00.100Z' end
   nefor.json.mark_array = function(value) return value end
-  local model = require('frontend.model').new { local_options = {} }
+  local chat_shown = require('frontend.terminal_chat').new { local_options = {} }
   local original_tui = tui
-  local state = model.initial_state
-  state = model.update(state, { kind = 'resize', width = 100, height = 30 }, true)
+  local state = chat_shown.initial_state
+  state = chat_shown.update(state, { kind = 'resize', width = 100, height = 30 }, true)
   local opened = session.session_start { session_id = 'first', producer_id = 'recorder' }
   opened._event_source = 'sessions'
-  state = model.update(state, opened)
+  state = chat_shown.update(state, opened)
   local effects
-  state, effects = model.update(state, { kind = 'input.change', target_key = 'input', value = 'ordinary draft' }, true)
+  state, effects = chat_shown.update(state, { kind = 'input.change', target_key = 'input', value = 'ordinary draft' }, true)
   assert(state.input_value == 'ordinary draft' and #effects == 0)
   local function find_input(widget)
     if widget.kind == 'text_input' and widget.key == 'input' then return widget end
@@ -142,18 +142,18 @@ if not arg[2] or arg[2] == 'view' then
       if found then return found end
     end
   end
-  local input = find_input(model.view(state))
+  local input = find_input(chat_shown.view(state))
   assert(input.value == '' and input.clear_on_submit, 'ordinary editing must not echo the draft')
   persisted = 0
-  state, effects = model.update(state, { kind = 'input.submit', target_key = 'input', value = 'ordinary draft' }, true)
-  assert(find_input(model.view(state)).value == '')
+  state, effects = chat_shown.update(state, { kind = 'input.submit', target_key = 'input', value = 'ordinary draft' }, true)
+  assert(find_input(chat_shown.view(state)).value == '')
   assert(persisted == 1 and #effects == 2 and effects[1].command.kind == 'scroll_into_view'
     and effects[1].command.key == 'transcript'
     and effects[2].body.kind == chat.submitted.kind and effects[2].body.text == 'ordinary draft')
-  assert(tui == original_tui, 'one model call must not change another call’s bindings')
+  assert(tui == original_tui, 'one call of the chat must not change another call’s bindings')
 end
 
--- Exercise completion through the actual native-input adapter and example model.
+-- Exercise completion through the actual native-input adapter and the chat.
 do
   local listed = {}
   nefor.engine.now = function() return '2026-01-01T00:00:00.000Z' end
@@ -168,7 +168,7 @@ do
     assert(path == './notes/')
     return { {name = 'other.txt'}, {name = 'alpha.txt'}, {name = 'alpine.txt'} }
   end }
-  local spec = require('frontend.model').new { local_options = {} }
+  local spec = require('frontend.terminal_chat').new { local_options = {} }
   local opened = session.session_start { session_id = 'active', producer_id = 'p1' }
   opened._event_source = 'sessions'
   local state = spec.update(spec.initial_state, opened)
@@ -218,7 +218,7 @@ do
 end
 
 if not arg[2] or arg[2] == 'clock' then
-  local spec = require('frontend.model').new { local_options = {} }
+  local spec = require('frontend.terminal_chat').new { local_options = {} }
   local state = {}
   for key, value in pairs(spec.initial_state) do state[key] = value end
   nefor.engine.now = function() return '2026-01-01T00:00:10.000Z' end
@@ -241,7 +241,7 @@ if not arg[2] or arg[2] == 'resume-end' then
   local opening = { operation = 'resume', session_id = 'saved', request_id = 'req', startup = true }
   local sent, batch = {}, nil
   require('frontend.actor').install {
-    model = require('frontend.model').new({ local_options = {} }, opening),
+    chat = require('frontend.terminal_chat').new({ local_options = {} }, opening),
     connect = function()
       return { send = function(frame) sent[#sent + 1] = frame return true end }
     end,
@@ -261,7 +261,7 @@ end
 if not arg[2] or arg[2] == 'resume-progress' then
   local second = 0
   nefor.engine.now = function() return ('2026-01-01T00:00:%02d.000Z'):format(second) end
-  local model = require('frontend.model')
+  local terminal_chat = require('frontend.terminal_chat')
   local function check(spec, state)
     second = 0
     local view = spec.view(state)
@@ -296,7 +296,7 @@ if not arg[2] or arg[2] == 'resume-progress' then
   end
   for _, startup in ipairs { true, false } do
     local opening = { operation = 'resume', session_id = 'saved', request_id = 'req', startup = startup }
-    local spec = model.new({ local_options = {} }, opening)
+    local spec = terminal_chat.new({ local_options = {} }, opening)
     check(spec, spec.initial_state)
     local started = session.session_start { session_id = 'saved', request_id = 'req', producer_id = 'recorder',
       resume_id = 'import', from_resume = true }
@@ -305,7 +305,7 @@ if not arg[2] or arg[2] == 'resume-progress' then
     second = 0
     assert(spec.view(restoring).content == '[loading session…]')
   end
-  local spec = model.new { local_options = {} }
+  local spec = terminal_chat.new { local_options = {} }
   local started = session.session_start { session_id = 'active' }
   started._event_source = 'sessions'
   local state = spec.update(spec.initial_state, started)

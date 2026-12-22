@@ -2,7 +2,7 @@ local root = assert(arg[1])
 package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
 
 -- Exercise the stock frontend adapter in process, substituting only the
--- frontend model, native I/O and JSON. Provider admission is tested separately.
+-- chat, native I/O and JSON. Provider admission is tested separately.
 local frames, private = {}, {}
 local function encode(body)
   frames[#frames + 1] = body
@@ -70,9 +70,9 @@ assert(widget.is_expired(entry, clock + display_limit))
 local wrong_source = report('round'); wrong_source.from = 'another'
 
 -- Private delivery shares live admission, keeps deferred neighbor order, and
--- never hands the retry report (or its diagnostics) to the model.
+-- never hands the retry report (or its diagnostics) to the chat.
 local frontend = require('frontend.session').new {
-  model = {
+  chat = {
     initial_state = false,
     view = function() return { kind = 'text', content = '' } end,
     update = function(state, message)

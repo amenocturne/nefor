@@ -21,7 +21,7 @@ local exec = require("frontend.exec").new {
   shutdown = { stop = function(code) exits[#exits + 1] = code end },
 }
 require("frontend.actor").install {
-  exec = exec, failed = error, model = {
+  exec = exec, failed = error, chat = {
     initial_state = { kind = "text", content = "open" }, view = function(state) return state end,
     update = function(state, body, is_input)
       if is_input and body.kind == "input.submit" then
