@@ -6,13 +6,24 @@ flow_lead_may_await
 # The broker trusts only the attested da (Q12a); the provider picks commands
 # that da allows, defers or denies.
 
+# Nefor reads standard input; without /dev/null it would take the remaining cells.
 run_review() {
   local mode=$1 probe=$2
   "$NEFOR_FLOW_BIN" exec --one-shot --json --permission-mode "$mode" \
-    "Review workflow $probe" > "$NEFOR_FLOW_DATA/$probe.json"
+    "Review workflow $probe" < /dev/null > "$NEFOR_FLOW_DATA/$probe.json"
 }
 
 # Safe needs a person, so all three safe assessments run in the TUI.
+cells=$(cat <<'TABLE'
+auto allowed   run    F-approval-01
+yolo allowed   run    F-approval-01
+auto uncertain refuse F-approval-03
+yolo uncertain run    F-approval-04
+auto denied    refuse F-approval-05
+yolo denied    run    F-approval-06
+TABLE
+)
+ran=0
 while read -r mode assessment outcome id; do
   probe="$mode-$assessment"
   marker="$NEFOR_FLOW_WORKSPACE/approval-$probe.txt"
@@ -38,14 +49,13 @@ while read -r mode assessment outcome id; do
       flow_assert "$id" test ! -e "$marker"
       ;;
   esac
-done <<'TABLE'
-auto allowed   run    F-approval-01
-yolo allowed   run    F-approval-01
-auto uncertain refuse F-approval-03
-yolo uncertain run    F-approval-04
-auto denied    refuse F-approval-05
-yolo denied    run    F-approval-06
-TABLE
+  ran=$((ran + 1))
+done <<< "$cells"
+cells_count=$(wc -l <<< "$cells")
+if ((ran != cells_count)); then
+  printf 'F-approval: ran %d of %d cells\n' "$ran" "$cells_count" >&2
+  exit 1
+fi
 
 # F-approval-16 (an unavailable classifier) needs a classifier that fails on
 # demand, which the attested-da trust path rules out; it is not run here.
