@@ -956,6 +956,12 @@ end
 
 local function replace_pending_compaction(state, compaction, status)
   compaction = compaction or {}
+  -- A retry notice carries the compaction's id and ends with it.
+  local toasts = {}
+  for _, toast in ipairs(state.toasts or {}) do
+    if toast.id ~= compaction.request_id then toasts[#toasts + 1] = toast end
+  end
+  state = shallow_merge(state, { toasts = toasts })
   local entries = {}
   local replaced = false
   for i, entry in ipairs(state.entries or {}) do

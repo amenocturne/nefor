@@ -311,6 +311,7 @@ local function translator(name, options)
   t.kinds.compaction_request = prefix .. "compaction.request"
   t.kinds.compaction_cancel = prefix .. "compaction.cancel"
   t.kinds.compaction_result = prefix .. "compaction.result"
+  t.kinds.compaction_retry = prefix .. "compaction.retry"
   local compaction_format = "chatgpt.responses.compaction.v1"
   t.compaction_capability = function(provider)
     if provider ~= name then

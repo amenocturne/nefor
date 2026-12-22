@@ -107,6 +107,25 @@ local function reopened_pending_compaction_without_terminal_is_not_in_progress()
   assert(not (entry.display_summary or ''):find('nothing to compact', 1, true))
 end
 
+local function retry_notice_ends_with_its_compaction()
+  for _, terminal in ipairs({ 'context_compaction_completed', 'context_compaction_failed' }) do
+    local event, current = surface()
+    event(sessions.session_start { session_id = 'active', producer_id = 'recorder' }, 'sessions')
+    event(conversation.active_changed { session_id = 'active', conversation_id = 'lead' }, 'conversation-manager')
+    local function change(kind)
+      event(conversation.projection_delta { session_id = 'active', conversation_id = 'lead',
+        change = { kind = kind, compaction = { request_id = 'compact' } } }, 'conversation-manager')
+    end
+    change('context_compaction_pending')
+    event(chat.toast { id = 'compact', text = 'Compaction retries in 4 s', ttl_ms = 60000 }, 'chatgpt')
+    event(chat.toast { id = 'other', text = 'unrelated', ttl_ms = 60000 }, 'chatgpt')
+    assert(#current().toasts == 2)
+    change(terminal)
+    local toasts = current().toasts
+    assert(#toasts == 1 and toasts[1].id == 'other', terminal .. ' drops the notice')
+  end
+end
+
 local function superseded_resume_events_cannot_mutate_acknowledged_replacement()
   local event, current, view = surface()
   local opening = sessions.session_start { session_id = 'resume-a', producer_id = 'old', from_resume = true,
@@ -179,6 +198,7 @@ end
 fresh_instances_do_not_share_mutable_state()
 slash_compact_settles_pending_entry_when_the_loop_refuses_it()
 reopened_pending_compaction_without_terminal_is_not_in_progress()
+retry_notice_ends_with_its_compaction()
 superseded_resume_events_cannot_mutate_acknowledged_replacement()
 double_ctrl_c_exits_consistently_across_chat_contexts()
 help_lists_key_bindings_and_slash_commands()

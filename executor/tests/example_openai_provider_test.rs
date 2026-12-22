@@ -207,6 +207,14 @@ fn provider_adapter_owns_universal_compaction_lifecycle() {
         assert(request.model == "gpt-5.6-sol" and request.trigger == "manual")
         assert(#request.messages == 1 and request.messages[1].content == "frozen context")
 
+        local retry = { type = "event", from = "chatgpt", body = { kind = "chatgpt.compaction.retry",
+          request_id = "compact-1", attempt = 1, delay_ms = 3200, message = "HTTP 503 Service Unavailable" } }
+        spec.from_plugin({retry})
+        local notice = _test.sent()
+        assert(#notice == 1 and notice[1].kind == "chat.toast" and notice[1].body.id == "compact-1")
+        assert(notice[1].body.text == "Compaction retries in 4 s: HTTP 503 Service Unavailable")
+        assert(notice[1].body.ttl_ms > 3200, "the notice lasts until the next attempt")
+
         spec.from_plugin({{
           type = "event", from = "chatgpt",
           body = {
@@ -221,6 +229,8 @@ fn provider_adapter_owns_universal_compaction_lifecycle() {
         }})
         local sent = _test.sent()
         assert(#sent == 1)
+        spec.from_plugin({retry})
+        assert(#_test.sent() == 0, "a settled compaction reports no retry")
         assert(sent[1].kind == "conversation.context.compact.complete")
         assert(sent[1].body.request_id == "compact-1")
         local checkpoint = sent[1].body.checkpoint

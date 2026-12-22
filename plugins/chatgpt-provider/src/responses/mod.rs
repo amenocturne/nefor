@@ -126,9 +126,8 @@ pub const DEFAULT_ORIGINATOR: &str = "nefor_cli_rs";
 /// alongside codex's releases.
 pub const CODEX_COMPAT_CLIENT_VERSION: &str = "0.177.3";
 
-/// Retry policy of the requests that have nowhere to report a retry: the model
-/// list and compaction. A completion's retries belong to the dispatcher, which
-/// reports each one.
+/// Retry policy of the model list and of compaction. A completion has its own,
+/// in the dispatcher.
 ///
 /// Retries go on while the next delay still fits the budget. Delays double up
 /// to the cap. Cancellation is the caller dropping the future.
@@ -409,37 +408,9 @@ impl ResponsesClient {
     }
 
     /// POST `{base_url}/responses` with the native compaction trigger and
-    /// return the single opaque compaction item from the SSE response. Retries
-    /// transient failures within [`RETRY_BUDGET_MS`].
+    /// return the single opaque compaction item from the SSE response. One
+    /// attempt, like [`Self::stream`].
     pub async fn compact_v2(
-        &self,
-        request: &ResponsesApiRequest,
-        auth: &AuthSnapshot,
-        turn: &mut ResponsesTurnContext,
-    ) -> Result<Vec<ResponseItem>, ChatgptError> {
-        let started = Instant::now();
-        let mut attempt: u32 = 0;
-        loop {
-            let error = match self.compact_once(request, auth, turn).await {
-                Ok(items) => return Ok(items),
-                Err(error) => error,
-            };
-            let delay = retry_delay(attempt, None).max(error.retry_after().unwrap_or_default());
-            if !is_transient(&error) || !budget_allows(started, delay) {
-                return Err(error);
-            }
-            attempt += 1;
-            tracing::warn!(
-                attempt,
-                %error,
-                delay_ms = delay.as_millis() as u64,
-                "compaction failed; retrying after backoff",
-            );
-            tokio::time::sleep(delay).await;
-        }
-    }
-
-    async fn compact_once(
         &self,
         request: &ResponsesApiRequest,
         auth: &AuthSnapshot,
@@ -582,7 +553,7 @@ pub(crate) fn is_transient(error: &ChatgptError) -> bool {
 /// budget, so a wait that lands exactly on the budget boundary still
 /// proceeds — the model-side cost is dominated by the eventual call,
 /// not the sleep.
-fn budget_allows(started: Instant, next_delay: Duration) -> bool {
+pub(crate) fn budget_allows(started: Instant, next_delay: Duration) -> bool {
     let projected = started.elapsed().saturating_add(next_delay);
     projected < Duration::from_millis(RETRY_BUDGET_MS)
 }

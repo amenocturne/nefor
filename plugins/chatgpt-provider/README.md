@@ -136,8 +136,9 @@ headers and, for an error response, its whole body. `--stream-idle-timeout-ms`
 don't count as events. Set `--stream-retry-timeout-seconds <seconds>` only when an
 embedding needs a finite elapsed recovery window.
 
-Compaction retries the same failures for up to five minutes. It has nowhere to
-report a retry, so after that it fails with the last error.
+Compaction retries the same failures for up to five minutes, then fails with the
+last error. Each retry emits `compaction.retry` with the compaction's `request_id`,
+the `attempt`, a safe `message` and `delay_ms`.
 
 A failed Responses stream attempt on the request-scoped completion wire emits
 `retry_decision`, whether or not another attempt will run. The compositor logs

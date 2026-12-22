@@ -23,7 +23,8 @@ use crate::responses::request::{
 };
 use crate::responses::stream::{ResponseEvent, ResponseStream};
 use crate::responses::{
-    is_transient, ModelEntry, ResponsesClient, ResponsesTurnContext, UsageSnapshot,
+    budget_allows, is_transient, retry_delay, ModelEntry, ResponsesClient, ResponsesTurnContext,
+    UsageSnapshot,
 };
 use crate::state::{
     ChatConfiguration, ChatId, Chats, HistoryEntry, Message, ServiceTier, ToolCall,
@@ -2228,7 +2229,7 @@ async fn handle_compaction_request(
         .insert(id.clone(), cancel.clone());
     let worker = ctx.clone();
     ctx.spawn_background(async move {
-        let result = compact(&worker, request, &cancel).await;
+        let result = compact(&worker, &id, request, &cancel).await;
         let reply = finish_compaction(&worker.compactions, &worker.args, id, &cancel, result).await;
         if let Some(reply) = reply {
             send_event(&worker.out_tx, reply).await?;
@@ -2238,8 +2239,48 @@ async fn handle_compaction_request(
     Ok(())
 }
 
+/// Compact, retrying a transient failure while the retry budget lasts. Each
+/// retry is reported, so a wait of minutes is never a silent one.
+async fn compact_with_retries(
+    ctx: &DispatcherContext,
+    id: &str,
+    request: &ResponsesApiRequest,
+    auth: &AuthSnapshot,
+    turn: &mut ResponsesTurnContext,
+) -> Result<Vec<ResponseItem>, ChatgptError> {
+    let started = Instant::now();
+    let mut attempt: u32 = 0;
+    loop {
+        let error = match ctx.responses_client.compact_v2(request, auth, turn).await {
+            Ok(items) => return Ok(items),
+            Err(error) => error,
+        };
+        let delay = retry_delay(attempt, None).max(error.retry_after().unwrap_or_default());
+        if !is_transient(&error) || !budget_allows(started, delay) {
+            return Err(error);
+        }
+        attempt += 1;
+        tracing::warn!(attempt, %error, delay_ms = delay.as_millis() as u64, "compaction failed; retrying");
+        let mut body = Map::new();
+        body.insert("request_id".into(), id.into());
+        body.insert("attempt".into(), attempt.into());
+        body.insert("delay_ms".into(), (delay.as_millis() as u64).into());
+        body.insert(
+            "message".into(),
+            StreamFailure::from_error(error).diagnostic.into(),
+        );
+        send_event(
+            &ctx.out_tx,
+            make_event(format!("{}compaction.retry", ctx.args.event_prefix()), body),
+        )
+        .await?;
+        tokio::time::sleep(delay).await;
+    }
+}
+
 async fn compact(
     ctx: &DispatcherContext,
+    id: &str,
     request: CompactionRequest,
     cancel: &CancellationToken,
 ) -> Result<(String, Value), String> {
@@ -2306,7 +2347,7 @@ async fn compact(
     let mut items = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err("interrupted".into()),
-        result = ctx.responses_client.compact_v2(&req, &auth, &mut turn) => result,
+        result = compact_with_retries(ctx, id, &req, &auth, &mut turn) => result,
     }
     .map_err(|error| match error {
         ChatgptError::ResponsesEndpoint { status, body, .. } => {

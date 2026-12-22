@@ -2,6 +2,7 @@
 -- a specific provider process.
 
 local tool_protocol = require("nefor.tool_protocol")
+local chat_protocol = require("nefor.chat_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local account_usage = require("nefor.account_usage_protocol")
 local provider_protocol = require("nefor.provider_protocol")
@@ -663,6 +664,16 @@ function M.spawn_spec(name, command, opts)
     emit_synthetic(name, conversation_protocol.context_compact_complete(outcome))
   end
 
+  -- A notice under the compaction's own id: it lasts until the next attempt,
+  -- and whoever shows it can drop it once the compaction settles.
+  local function report_compaction_retry(body)
+    if not pending_compactions[body.request_id] then return end
+    emit_synthetic(name, chat_protocol.toast {
+      id = body.request_id, level = "warning", ttl_ms = body.delay_ms + 1500,
+      text = ("Compaction retries in %d s: %s"):format(math.ceil(body.delay_ms / 1000), body.message),
+    })
+  end
+
   local catalog, catalog_known, preparation_waiters = {}, false, {}
   local preparation_serial = 0
   local function prepare_compaction(input)
@@ -741,6 +752,10 @@ function M.spawn_spec(name, command, opts)
         if body.kind == kinds.models_listed then observe_catalog(body) end
         if body.kind == kinds.turn_error and body.chat_id == nil and pending_model_set == nil then
           fail_preparation(body.error or body.message)
+        end
+        if kinds.compaction_retry and body.kind == kinds.compaction_retry then
+          report_compaction_retry(body)
+          goto continue
         end
         if body.kind == kinds.compaction_result then
           finish_compaction(body)

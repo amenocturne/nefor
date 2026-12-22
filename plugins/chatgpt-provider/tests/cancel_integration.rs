@@ -651,6 +651,71 @@ async fn cancelling_compaction_drops_http_but_same_id_completion_finishes() {
 }
 
 #[tokio::test]
+async fn compaction_reports_its_retries() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let base_url = format!("http://{}", listener.local_addr().expect("addr"));
+    let server = tokio::spawn(async move {
+        let (mut silent, _) = listener.accept().await.expect("accept");
+        let _ = read_request_json(&mut silent).await;
+        let replies = vec![ScriptedSseReply::complete(concat!(
+            "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"compaction\",\"encrypted_content\":\"sealed\"},\"output_index\":0}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\"}}\n\n"
+        ))];
+        serve_scripted_sse(listener, replies, Arc::new(AtomicUsize::new(0))).await;
+    });
+    let client = ResponsesClient::with_http_and_limits(
+        reqwest::Client::builder().build().expect("HTTP client"),
+        base_url.clone(),
+        "test-installation".into(),
+        "nefor_test".into(),
+        StreamLimits {
+            response_headers: Duration::from_millis(200),
+            ..StreamLimits::default()
+        },
+    );
+    let (in_tx, mut out_rx, loop_handle) = start_direct_harness(base_url, client).await;
+    in_tx
+        .send(Ok(event_env(
+            &kind("compaction.request"),
+            &[
+                ("request_id", Value::from("compact")),
+                ("conversation_id", Value::from("conversation")),
+                ("model", Value::from("test-model")),
+                (
+                    "messages",
+                    serde_json::json!([{"role":"user","content":"remember this"}]),
+                ),
+            ],
+        )))
+        .await
+        .expect("compaction request");
+    let retry = wait_for_kind(
+        &mut out_rx,
+        &kind("compaction.retry"),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("the retry is reported");
+    assert_eq!(retry["request_id"], "compact");
+    assert_eq!(retry["attempt"], 1);
+    assert_eq!(retry["message"], "no response headers after 200ms");
+    assert!(retry["delay_ms"].as_u64().is_some_and(|delay| delay > 0));
+    let result = wait_for_kind(
+        &mut out_rx,
+        &kind("compaction.result"),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("the retry compacts");
+    assert_eq!(
+        result["model_context_artifact"]["items"][0]["encrypted_content"],
+        "sealed"
+    );
+    finish_harness(in_tx, loop_handle).await;
+    server.await.expect("server");
+}
+
+#[tokio::test]
 async fn direct_compaction_preserves_fast_service_tier_and_checkpoint_before_tail() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
