@@ -1,20 +1,34 @@
+-- One row of the transcript: how each kind is made and changed. An entry is
+-- never changed in place; every change returns a new one, so the drawing of an
+-- entry can be kept until another takes its place.
+--
+--   role "user"       a prompt. `local_id` and `submission_ids` belong to one the
+--                     conversation has not recorded yet (queued_input.lua)
+--   role "assistant"  an answer, with `reasoning`; `streaming` until it is whole
+--   role "tool"       a tool call and, once it ended, its `output`
+--   role "graph"      how a workflow ended
+--   role "system"     a line of text, an error, an instruction file or a compaction
+--
+-- `message_id` and `turn_id` say which recorded message an entry shows.
+
 local error_value = require("nefor.error")
 
 local M = {}
 
-local local_identity = 0
+local last_local_id = 0
 
 local function next_local_id()
-  local_identity = local_identity + 1
-  return "chat-local-entry-" .. tostring(local_identity)
+  last_local_id = last_local_id + 1
+  return "chat-local-entry-" .. last_local_id
 end
 
 local function copy(entry)
-  local t = {}
-  for k, v in pairs(entry) do t[k] = v end
-  return t
+  local new = {}
+  for key, value in pairs(entry) do new[key] = value end
+  return new
 end
 
+-- === New entries ===
 
 function M.next_submission_id()
   return next_local_id()
@@ -104,7 +118,7 @@ function M.compaction(status, compaction, submission_id)
   }
 end
 
--- mutations (copy-on-write, never mutate input)
+-- === Changes ===
 
 function M.append_text(entry, delta)
   local new = copy(entry)
@@ -135,8 +149,8 @@ function M.set_turn_terminal(entry, terminal)
   return new
 end
 
--- A cold restore can end before a tool recorded an outcome. Keep the
--- missing outcome, but do not let the old row hold live transcript work.
+-- A saved session can end before a tool did. Its result will never come, so the
+-- call must not count as one that is running.
 function M.mark_historical_unsettled(entry)
   local new = copy(entry)
   new.historical_unsettled = true
@@ -170,34 +184,21 @@ end
 
 function M.append_reasoning(entry, delta)
   local new = copy(entry)
-  local prev = entry.reasoning or { text = "", streaming = true }
-  new.reasoning = {
-    text = (prev.text or "") .. delta,
-    streaming = true,
-    duration_ms = prev.duration_ms,
-  }
+  new.reasoning = { text = (entry.reasoning and entry.reasoning.text or "") .. delta, streaming = true }
   return new
 end
 
-function M.finalize_reasoning(entry, duration_ms)
+function M.finalize_reasoning(entry)
   local new = copy(entry)
-  local prev = entry.reasoning or { text = "", streaming = true }
-  new.reasoning = {
-    text = prev.text,
-    streaming = false,
-    duration_ms = duration_ms or prev.duration_ms,
-  }
+  new.reasoning = { text = entry.reasoning.text, streaming = false }
   return new
 end
 
+-- The answer is complete. `opts` can bring its `text`, `model` and `duration_ms`.
 function M.finalize(entry, opts)
   local new = copy(entry)
   new.streaming = false
-  if opts then
-    if opts.model ~= nil then new.model = opts.model end
-    if opts.duration_ms ~= nil then new.duration_ms = opts.duration_ms end
-    if opts.text ~= nil then new.text = opts.text end
-  end
+  for key, value in pairs(opts or {}) do new[key] = value end
   return new
 end
 

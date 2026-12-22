@@ -1,473 +1,265 @@
--- Per-entry rendering for the transcript. Entries are tagged by `kind`
--- and `role`; this module owns the visual shape of each variant and
--- the small helpers (tool_salient, humanize_duration_ms) it pulls in.
+-- How each entry of the transcript is drawn. Most have two looks: a line or two,
+-- and all of it after Ctrl+O. A tool call has a third, its raw arguments and
+-- result (Ctrl+R or /raw).
 
 local common = require("frontend.chat.common")
 local chat_format = require("frontend.chat.chat_format")
-
-local C        = common.C
-local STYLE    = common.STYLE
-local md       = common.md
-local pad_block = chat_format.pad_block
-local pretty_json = chat_format.pretty_json
-local humanize_duration_ms = chat_format.humanize_duration_ms
-local format_wall_clock_duration_ms = chat_format.format_wall_clock_duration_ms
-local bordered_box = common.bordered_box
 local tool_presentation = require("frontend.chat.tool_presentation")
 local raw_selector = require("frontend.chat.raw_selector")
 
+local STYLE = common.STYLE
+local CODE = { fg = common.C.md_code_fg, bg = common.C.md_code_block_bg }
+
 local M = {}
 
--- User entry: full-width bordered block in user blue. Body stays in
--- default fg.
-local function render_user_entry(entry, queued)
-  local chrome = queued and STYLE.user_chrome_queued or STYLE.user_chrome
-  return bordered_box(
-    tui.text { content = entry.text or "", wrap = "word" },
-    chrome
-  )
+-- === Pieces ===
+
+local function text(content, style, wrap)
+  return tui.text { content = content, style = style, wrap = wrap or "none" }
 end
 
-local function render_error_entry(entry)
-  local rows = {
-    tui.text {
-      content = "✗ " .. (entry.title or "Something went wrong"),
-      style = STYLE.status_danger,
-      wrap = "word",
-    },
-    tui.text {
-      content = "  " .. (entry.message or "The operation failed."),
-      style = STYLE.status,
-      wrap = "word",
-    },
-  }
-  if entry.retryable then
-    rows[#rows + 1] = tui.text {
-      content = "  You can retry the request.",
-      style = STYLE.footer,
-      wrap = "word",
-    }
-  end
+local function stack(rows)
   return tui.column { gap = 0, children = rows }
 end
 
--- Reasoning rows above the assistant body. Three visual states:
---   live  (streaming + body empty)  → "▼ thinking…"  + body
---   expanded (Ctrl+O)               → "▼ reasoning"  + body
---   collapsed                       → "▸ reasoning (Ns)"
-local function indent_block(text, prefix)
-  return prefix .. (text or ""):gsub("\n", "\n" .. prefix)
+local function indent(value)
+  return "  " .. value:gsub("\n", "\n  ")
 end
 
-local function reasoning_rows(reasoning, body_empty, expanded, key)
-  if reasoning == nil or (reasoning.text or "") == "" then return nil end
-  local live = reasoning.streaming and body_empty
-  if live or expanded then
-    local header_text = live and "▼ thinking…" or "▼ reasoning"
-    return tui.column {
-      gap = 0,
-      children = {
-        tui.text { content = header_text, style = STYLE.footer, wrap = "none" },
-        tui.text { key = key, content = indent_block(reasoning.text, "  "), style = STYLE.reasoning, wrap = "word" },
-      },
-    }
-  end
-  local dur = humanize_duration_ms(reasoning.duration_ms)
-  local label = dur and ("▸ reasoning (" .. dur .. ")") or "▸ reasoning"
-  return tui.text { content = label, style = STYLE.footer, wrap = "none" }
+local function code_block(value, wrap)
+  return text(chat_format.pad_block(indent(value)), CODE, wrap or "word")
 end
 
--- Per-turn footer: "▣ <model> · <duration> · <speed>".
-local function turn_footer(entry)
+local function as_text(value)
+  return type(value) == "table" and chat_format.pretty_json(value) or tostring(value)
+end
+
+-- === Messages ===
+
+-- `queued` is set for a prompt that waits for the lead (queued_input.lua).
+local function user_entry(entry, queued)
+  return common.bordered_box(tui.text { content = entry.text, wrap = "word" },
+    queued and STYLE.user_chrome_queued or STYLE.user_chrome)
+end
+
+-- Reasoning opens by itself while it is all there is of the answer.
+local function reasoning_row(entry, expanded, key)
+  local reasoning = entry.reasoning
+  if not reasoning or reasoning.text == "" then return nil end
+  local live = reasoning.streaming and entry.text == ""
+  if not live and not expanded then return text("▸ reasoning", STYLE.footer) end
+  local body = text(indent(reasoning.text), STYLE.reasoning, "word")
+  body.key = key
+  return stack { text(live and "▼ thinking…" or "▼ reasoning", STYLE.footer), body }
+end
+
+-- "▣ <model> · <duration> · <speed>", as far as they are known.
+local function answer_footer(entry)
   local parts = {}
   if entry.model then parts[#parts + 1] = entry.model end
-  local dur = humanize_duration_ms(entry.duration_ms)
-  if dur then parts[#parts + 1] = dur end
+  if entry.duration_ms then parts[#parts + 1] = chat_format.humanize_duration_ms(entry.duration_ms) end
   if entry.output_tokens and entry.duration_ms and entry.duration_ms > 0 then
-    local tps = math.floor((entry.output_tokens * 1000) / entry.duration_ms + 0.5)
-    parts[#parts + 1] = tostring(tps) .. " tok/s"
+    parts[#parts + 1] = math.floor(entry.output_tokens * 1000 / entry.duration_ms + 0.5) .. " tok/s"
   end
-  if #parts == 0 then return nil end
-  return tui.text {
-    content = "▣ " .. table.concat(parts, " · "),
-    style = STYLE.footer,
-    wrap = "none",
+  return #parts > 0 and text("▣ " .. table.concat(parts, " · "), STYLE.footer) or nil
+end
+
+-- Always three columns with keys of their own, empty or not. The terminal then
+-- keeps each part in place while the others come and go as the answer streams.
+local function assistant_entry(entry, expanded, place)
+  local key = "transcript-assistant:" .. place
+  local body = entry.text ~= "" and common.md(entry.text) or nil
+  if body then body.key = key .. ":body" end
+  local function slot(name, row) return tui.column { key = name, gap = 0, children = { row } } end
+  return stack {
+    slot("reason", reasoning_row(entry, expanded, key .. ":reason")),
+    slot("body", body),
+    slot("foot", not entry.streaming and answer_footer(entry) or nil),
   }
 end
 
--- Stable three-slot layout: each slot is a keyed column so the
--- reconciler matches by key across frames. When a slot is empty its
--- column has zero children (zero height, no gap consumed). This
--- prevents child-count changes from cascading position-based key
--- mismatches during streaming transitions.
-local function render_assistant_entry(entry, expanded, i)
-  local body_empty = (entry.text or "") == ""
-  local key = "transcript-assistant:" .. i
-  local reason = reasoning_rows(entry.reasoning, body_empty, expanded, key .. ":reason")
-  local body   = (not body_empty) and md(entry.text) or nil
-  if body then body.key = key .. ":body" end
-  local foot   = (not entry.streaming) and turn_footer(entry) or nil
-  return tui.column { gap = 0, children = {
-    tui.column { key = "reason", gap = 0, children = reason and { reason } or {} },
-    tui.column { key = "body",   gap = 0, children = body   and { body }   or {} },
-    tui.column { key = "foot",   gap = 0, children = foot   and { foot }   or {} },
+local function error_entry(entry)
+  return stack {
+    text("✗ " .. entry.title, STYLE.status_danger, "word"),
+    text("  " .. entry.message, STYLE.status, "word"),
+    entry.retryable and text("  You can retry the request.", STYLE.footer, "word") or nil,
+  }
+end
+
+-- === Tool calls ===
+
+local function tool_style(entry) return entry.error and STYLE.tool_error or STYLE.tool_name end
+
+-- A path that is too long loses its beginning, not the file's name.
+local function path_header(entry, projection)
+  local style, running = tool_style(entry), entry.output == nil and not entry.error
+  return tui.row { gap = 0, children = {
+    text("▸ " .. projection.label .. " · ", style),
+    tui.expanded { child = text(projection.primary, style, "tail-ellipsis") },
+    running and text(" …", style) or nil,
   } }
 end
 
--- Salient input summary for the tool collapsed-line.
-local function raw_tool_expanded(entry)
-  local rows = { tui.text { content = "▼ " .. (entry.name or "?"), style = entry.error and STYLE.tool_error or STYLE.tool_name, wrap = "none" } }
-  rows[#rows + 1] = tui.text { content = "  input:", style = STYLE.footer, wrap = "none" }
-  local input_text = type(entry.arguments) == "table" and pretty_json(entry.arguments) or tostring(entry.arguments)
-  if #input_text > 0 then rows[#rows + 1] = tui.text { content = pad_block("  " .. input_text:gsub("\n", "\n  ")), style = { fg = C.md_code_fg, bg = C.md_code_block_bg }, wrap = "word" } end
-  local label = entry.error and "  error:" or "  output:"
-  if entry.output == nil and not entry.error then label = "  running..." end
-  rows[#rows + 1] = tui.text { content = label, style = entry.error and STYLE.status_danger or STYLE.footer, wrap = "none" }
-  local output_text
-  if type(entry.output) == "table" then output_text = pretty_json(entry.output)
-  elseif entry.output ~= nil then output_text = tostring(entry.output) end
-  if output_text and #output_text > 0 then
-    rows[#rows + 1] = tui.text { content = pad_block("  " .. output_text:gsub("\n", "\n  ")), style = { fg = C.md_code_fg, bg = C.md_code_block_bg }, wrap = "word" }
-  end
-  return tui.column { gap = 0, children = rows }
-end
-local function semantic_projection(entry)
-  return tool_presentation.projection(entry)
-end
-
-local function tool_header(entry, glyph)
-  return glyph .. tool_presentation.title(entry)
-end
-local function collapsed_tool_header(entry)
-  return tool_header(entry, "▸ ")
-end
-local function collapsed_path_tool_header(entry, projection)
-  local style = entry.error and STYLE.tool_error or STYLE.tool_name
-  local label = projection.label
-  local children = {
-    tui.text { content = "▸ " .. label .. " · ", style = style, wrap = "none" },
-    tui.expanded { child = tui.text {
-      content = projection.primary,
-      style = style,
-      wrap = "tail-ellipsis",
-    } },
-  }
-  if entry.output == nil and not entry.error then
-    children[#children + 1] = tui.text { content = " …", style = style, wrap = "none" }
-  end
-  return tui.row { gap = 0, children = children }
-end
 local function tool_collapsed(entry)
-  local projection = semantic_projection(entry)
-  local header
-  if entry.name ~= "mag-apply" and projection and projection.primary_is_path
-      and projection.primary and projection.primary ~= "" then
-    header = collapsed_path_tool_header(entry, projection)
+  local projection = tool_presentation.projection(entry)
+  local has_path = projection.primary_is_path and (projection.primary or "") ~= ""
+  local rows = {}
+  if has_path and entry.name ~= "mag-apply" then
+    rows[1] = path_header(entry, projection)
   else
-    local wrap = projection and projection.primary_is_path and "tail" or "none"
-    header = tui.text {
-      content = collapsed_tool_header(entry),
-      style = entry.error and STYLE.tool_error or STYLE.tool_name,
-      wrap = wrap,
-    }
+    rows[1] = text("▸ " .. tool_presentation.title(entry), tool_style(entry), projection.primary_is_path and "tail" or "none")
   end
-  local rows = { header }
   if entry.error then
-    rows[#rows + 1] = tui.text { content = "  error:", style = STYLE.status_danger, wrap = "none" }
-    local output_text
-    if type(entry.output) == "table" then output_text = pretty_json(entry.output)
-    elseif entry.output ~= nil then output_text = tostring(entry.output) end
-    if output_text and output_text ~= "" then
-      rows[#rows + 1] = tui.text { content = "  " .. output_text:gsub("\n", "\n  "), style = STYLE.status_danger, wrap = "word" }
-    end
+    rows[2] = text("  error:", STYLE.status_danger)
+    local message = as_text(entry.output)
+    if message ~= "" then rows[3] = text(indent(message), STYLE.status_danger, "word") end
   end
-  return tui.column { gap = 0, children = rows }
+  return stack(rows)
 end
+
+local function tool_raw(entry)
+  local rows = { text("▼ " .. entry.name, tool_style(entry)), text("  input:", STYLE.footer) }
+  local arguments = as_text(entry.arguments)
+  if arguments ~= "" then rows[#rows + 1] = code_block(arguments) end
+  if entry.output == nil and not entry.error then
+    rows[#rows + 1] = text("  running...", STYLE.footer)
+    return stack(rows)
+  end
+  rows[#rows + 1] = entry.error and text("  error:", STYLE.status_danger) or text("  output:", STYLE.footer)
+  local output = as_text(entry.output)
+  if output ~= "" then rows[#rows + 1] = code_block(output) end
+  return stack(rows)
+end
+
 local function tool_expanded(entry, raw)
-  local p = assert(semantic_projection(entry))
-  local rows = { tui.text { content = tool_header(entry, "▼ "), style = entry.error and STYLE.tool_error or STYLE.tool_name, wrap = p.primary_is_path and "char" or "word" } }
-  for _, field in ipairs(p.arguments) do
-    rows[#rows + 1] = tui.text { content = "  " .. field.label .. ": " .. field.value, style = STYLE.footer, wrap = "word" }
-  end
-  if p.result.kind == "running" then
-    rows[#rows + 1] = tui.text { content = "  running...", style = STYLE.footer, wrap = "none" }
-  elseif p.result.kind == "receipt" then
-    rows[#rows + 1] = tui.text { content = "  ✓ " .. p.result.text, style = STYLE.footer, wrap = "word" }
-  else
-    rows[#rows + 1] = tui.text { content = p.result.error and "  error:" or "  result:", style = p.result.error and STYLE.status_danger or STYLE.footer, wrap = "none" }
-    if p.result.text ~= "" then
-      rows[#rows + 1] = tui.text { content = pad_block("  " .. p.result.text:gsub("\n", "\n  ")), style = { fg = C.md_code_fg, bg = C.md_code_block_bg }, wrap = "word" }
-    end
-  end
-  for _, field in ipairs(p.result_fields or {}) do
-    rows[#rows + 1] = tui.text { content = "  " .. field.label .. ": " .. field.value, style = STYLE.footer, wrap = "word" }
-  end
-  rows[#rows + 1] = tui.text {
-    content = raw_selector.hint(entry, raw),
-    style = STYLE.footer,
-    wrap = "none",
+  local projection = tool_presentation.projection(entry)
+  local result = projection.result
+  local rows = {
+    text("▼ " .. tool_presentation.title(entry), tool_style(entry), projection.primary_is_path and "char" or "word"),
   }
-  if raw then
-    local raw_rows = raw_tool_expanded(entry)
-    rows[#rows + 1] = raw_rows
+  local function add(row) rows[#rows + 1] = row end
+  local function add_fields(fields)
+    for _, field in ipairs(fields or {}) do add(text("  " .. field.label .. ": " .. field.value, STYLE.footer, "word")) end
   end
-  return tui.column { gap = 0, children = rows }
+  add_fields(projection.arguments)
+  if result.kind == "running" then
+    add(text("  running...", STYLE.footer))
+  elseif result.kind == "receipt" then
+    add(text("  ✓ " .. result.text, STYLE.footer, "word"))
+  else
+    add(result.error and text("  error:", STYLE.status_danger) or text("  result:", STYLE.footer))
+    if result.text ~= "" then add(code_block(result.text)) end
+  end
+  add_fields(projection.result_fields)
+  add(text(raw_selector.hint(entry, raw), STYLE.footer))
+  if raw then add(tool_raw(entry)) end
+  return stack(rows)
 end
 
--- Two-column node list (id, role). The id column pads to the widest
--- id so the role column lines up for scan-ability. Empty when the
--- envelope carried no nodes (e.g. malformed graph) — caller decides
--- whether to render the section at all.
-local function graph_result_nodes_block(nodes)
-  if type(nodes) ~= "table" or #nodes == 0 then return nil end
-  local widest = 0
-  for _, n in ipairs(nodes) do
-    local id = tostring(n.id or "")
-    if #id > widest then widest = #id end
-  end
-  local lines = { "nodes:" }
-  for _, n in ipairs(nodes) do
-    local id   = tostring(n.id or "")
-    local role = tostring(n.role or "")
-    local pad  = widest - #id
-    lines[#lines + 1] = "  " .. id .. string.rep(" ", pad) .. "  " .. role
-  end
-  return "  " .. table.concat(lines, "\n  ")
-end
+-- === Workflow results ===
 
--- Human-readable identity for the run: the readable run_name the kernel
--- stamped on mag.run_started, falling back to the raw run_id only when a
--- name never arrived.
-local function graph_result_ident(entry)
-  local name = entry.run_name
-  if type(name) == "string" and #name > 0 then return name end
-  return tostring(entry.run_id or "?")
-end
-
--- Collapsed header: `◆ mag result [async] · <original label> · <duration>`.
--- The terminal outcome is carried only by the existing glyph/style; no outcome
--- word is appended. Machine detail lives in the unfolded state.
+-- The glyph and the color say how it ended. The rest is in the expanded look.
 local function graph_result_header(entry, glyph)
-  local failed = (entry.status == "failed")
-  local style = failed and STYLE.graph_result_error or STYLE.graph_result_name
-  local label = entry.invocation_label or graph_result_ident(entry)
-  local parts = { glyph .. "mag result [async]", label }
-  local dur = format_wall_clock_duration_ms(entry.duration_ms)
-  if dur then parts[#parts + 1] = dur end
-  return tui.text { content = table.concat(parts, " · "), style = style, wrap = "none" }
+  local name = entry.run_name ~= "" and entry.run_name or entry.run_id
+  local parts = { glyph .. "mag result [async]", entry.invocation_label or name }
+  if entry.duration_ms then parts[3] = chat_format.format_wall_clock_duration_ms(entry.duration_ms) end
+  return text(table.concat(parts, " · "),
+    entry.status == "failed" and STYLE.graph_result_error or STYLE.graph_result_name)
 end
 
--- The machine detail moved out of the collapsed header: exact run_id and
--- node count. Rendered as a small code block at the top of the unfolded
--- body, above the per-node list.
-local function graph_result_meta_block(entry)
-  local run_id = tostring(entry.run_id or "?")
-  local node_count = (type(entry.nodes) == "table") and #entry.nodes or 0
-  local nlabel
-  if node_count == 1 then nlabel = "1 node"
-  else nlabel = tostring(node_count) .. " nodes" end
-  return "  run_id: " .. run_id .. "\n  nodes:  " .. nlabel
-end
-
-local function graph_result_collapsed(entry)
-  return tui.column { gap = 0, children = { graph_result_header(entry, "◆ ") } }
+local function node_table(nodes)
+  local width = 0
+  for _, node in ipairs(nodes) do width = math.max(width, #node.id) end
+  local lines = { "nodes:" }
+  for _, node in ipairs(nodes) do
+    lines[#lines + 1] = "  " .. node.id .. (" "):rep(width - #node.id) .. "  " .. (node.role or "")
+  end
+  return table.concat(lines, "\n")
 end
 
 local function graph_result_expanded(entry)
-  local rows = { graph_result_header(entry, "◇ ") }
-  rows[#rows + 1] = tui.text {
-    content = pad_block(graph_result_meta_block(entry)),
-    style   = { fg = C.md_code_fg, bg = C.md_code_block_bg },
-    wrap    = "word",
+  local count = #entry.nodes
+  local rows = {
+    graph_result_header(entry, "◇ "),
+    code_block("run_id: " .. entry.run_id .. "\nnodes:  " .. count .. (count == 1 and " node" or " nodes")),
   }
-  local nodes_block = graph_result_nodes_block(entry.nodes)
-  if nodes_block then
-    rows[#rows + 1] = tui.text {
-      content = pad_block(nodes_block),
-      style   = { fg = C.md_code_fg, bg = C.md_code_block_bg },
-      wrap    = "word",
-    }
+  if count > 0 then rows[#rows + 1] = code_block(node_table(entry.nodes)) end
+  if entry.status == "failed" then
+    rows[#rows + 1] = text("  error:", STYLE.status_danger)
+    if type(entry.error) == "string" and entry.error ~= "" then rows[#rows + 1] = code_block(entry.error) end
   end
-  local failed = (entry.status == "failed")
-  if failed then
-    rows[#rows + 1] = tui.text { content = "  error:", style = STYLE.status_danger, wrap = "none" }
-    local err = entry.error
-    if type(err) == "string" and #err > 0 then
-      local indented = "  " .. err:gsub("\n", "\n  ")
-      rows[#rows + 1] = tui.text {
-        content = pad_block(indented),
-        style   = { fg = C.md_code_fg, bg = C.md_code_block_bg },
-        wrap    = "word",
-      }
-    end
-  end
-  return tui.column { gap = 0, children = rows }
+  return stack(rows)
 end
 
--- Instruction-file reminders are useful model context but noisy in the
--- chat surface; render them as foldable blocks keyed on the path.
-local function agents_md_collapsed(entry)
-  local path = entry.path or "instructions"
-  return tui.column { gap = 0, children = {
-    tui.text {
-      content = "▸ instructions(" .. path .. ")",
-      style   = STYLE.footer,
-      wrap    = "none",
-    },
-  } }
+-- === Instruction files and compactions ===
+
+local function instructions_entry(entry, expanded)
+  local header = text((expanded and "▼" or "▸") .. " instructions(" .. entry.path .. ")", STYLE.footer)
+  if not expanded or entry.text == "" then return stack { header } end
+  return stack { header, code_block(entry.text, "none") }
 end
 
-local function agents_md_expanded(entry)
-  local path = entry.path or "instructions"
-  local rows = { tui.text {
-    content = "▼ instructions(" .. path .. ")",
-    style   = STYLE.footer,
-    wrap    = "none",
-  } }
-  local body = entry.text or ""
-  if #body > 0 then
-    local indented = "  " .. body:gsub("\n", "\n  ")
-    rows[#rows + 1] = tui.text {
-      content = pad_block(indented),
-      style   = { fg = C.md_code_fg, bg = C.md_code_block_bg },
-      wrap    = "none",
-    }
-  end
-  return tui.column { gap = 0, children = rows }
-end
-
-local function compaction_label(entry, glyph)
-  local title = "context compacted"
-  if entry.status == "pending" then
-    title = "context compacting..."
-  elseif entry.status == "failed" then
-    title = "context compaction failed"
-  elseif entry.status == "interrupted" then
-    title = "context compaction interrupted"
-  end
-  local parts = { glyph .. title }
-  if type(entry.trigger) == "string" and #entry.trigger > 0 then
-    parts[#parts + 1] = entry.trigger
-  end
-  local provider_model = nil
-  if type(entry.provider) == "string" and #entry.provider > 0
-      and type(entry.model) == "string" and #entry.model > 0 then
-    provider_model = entry.provider .. "/" .. entry.model
-  elseif type(entry.provider) == "string" and #entry.provider > 0 then
-    provider_model = entry.provider
-  elseif type(entry.model) == "string" and #entry.model > 0 then
-    provider_model = entry.model
-  end
-  if provider_model ~= nil then parts[#parts + 1] = provider_model end
-  return table.concat(parts, " · ")
-end
-
-local function compaction_separator(entry, glyph)
-  local label = compaction_label(entry, glyph)
-  return tui.row { gap = 1, children = {
-    tui.text {
-      content = label,
-      style   = STYLE.compaction_separator,
-      wrap    = "none",
-    },
-    tui.expanded { child = tui.fill {
-      char = "─",
-      style = STYLE.compaction_separator,
-    } },
-  } }
-end
+local COMPACTION_TITLE = {
+  pending = "context compacting...",
+  complete = "context compacted",
+  failed = "context compaction failed",
+  interrupted = "context compaction interrupted",
+}
 
 local function compaction_header(entry, glyph)
-  if entry.status == "complete" then
-    return compaction_separator(entry, glyph)
-  end
-  return tui.text {
-    content = compaction_label(entry, glyph),
-    style   = STYLE.system,
-    wrap    = "none",
-  }
+  local parts = { glyph .. COMPACTION_TITLE[entry.status] }
+  if entry.trigger then parts[#parts + 1] = entry.trigger end
+  if entry.provider and entry.model then parts[#parts + 1] = entry.provider .. "/" .. entry.model
+  else parts[#parts + 1] = entry.provider or entry.model end
+  local label = table.concat(parts, " · ")
+  if entry.status ~= "complete" then return text(label, STYLE.system) end
+  -- What the model remembers from before this line is the summary.
+  return tui.row { gap = 1, children = {
+    text(label, STYLE.compaction_separator),
+    tui.expanded { child = tui.fill { char = "─", style = STYLE.compaction_separator } },
+  } }
 end
 
-local function compaction_collapsed(entry)
-  local rows = { compaction_header(entry, "▸ ") }
-  if type(entry.display_summary) == "string" and #entry.display_summary > 0 then
-    rows[#rows + 1] = tui.text {
-      content = "  " .. entry.display_summary,
-      style   = STYLE.footer,
-      wrap    = "word",
-    }
+local function compaction_entry(entry, expanded)
+  local rows = { compaction_header(entry, expanded and "▼ " or "▸ ") }
+  if (entry.display_summary or "") ~= "" then rows[2] = text("  " .. entry.display_summary, STYLE.footer, "word") end
+  if expanded then
+    local details = { strategy = entry.strategy, model_context_artifact = entry.model_context_artifact, metadata = entry.metadata }
+    rows[#rows + 1] = code_block(chat_format.pretty_json(details), "none")
   end
-  return tui.column { gap = 0, children = rows }
+  return stack(rows)
 end
 
-local function compaction_expanded(entry)
-  local artifact = entry.model_context_artifact
-  if type(artifact) == "table" then
-    local slim = {}
-    for k, v in pairs(artifact) do
-      if k ~= "items" then slim[k] = v end
-    end
-    artifact = slim
-  end
-  local rows = { compaction_header(entry, "▼ ") }
-  if type(entry.display_summary) == "string" and #entry.display_summary > 0 then
-    rows[#rows + 1] = tui.text {
-      content = "  " .. entry.display_summary,
-      style   = STYLE.footer,
-      wrap    = "word",
-    }
-  end
-  local details = {
-    strategy = entry.strategy,
-    model_context_artifact = artifact,
-    metadata = entry.metadata,
-  }
-  rows[#rows + 1] = tui.text {
-    content = pad_block("  " .. pretty_json(details):gsub("\n", "\n  ")),
-    style   = { fg = C.md_code_fg, bg = C.md_code_block_bg },
-    wrap    = "none",
-  }
-  return tui.column { gap = 0, children = rows }
+-- === Every entry ===
+
+-- Whether to leave the entry out for now. A call that starts a workflow shows
+-- once it is known how the workflow goes on.
+function M.is_hidden(entry)
+  return entry.kind == "tool_call" and entry.output == nil
+    and entry.display ~= nil and entry.display.lifecycle == "delayed"
 end
 
-function M.render(entry, i, expanded, queued, raw_tool_id)
-  if entry.kind == "tool_call" and type(entry.display) == "table"
-      and entry.display.lifecycle == "delayed" and entry.output == nil then
-    return tui.text { content = "", wrap = "none" }
-  end
-  if entry.kind == "error" then
-    return render_error_entry(entry)
-  end
+-- `place` is the entry's place in the transcript. `raw_tool_id` is the call that
+-- shows its raw arguments and result.
+function M.render(entry, place, expanded, queued, raw_tool_id)
   if entry.kind == "tool_call" then
     if expanded then return tool_expanded(entry, raw_tool_id == entry.id) end
     return tool_collapsed(entry)
-  end
-  if entry.kind == "graph_result" then
+  elseif entry.kind == "graph_result" then
     if expanded then return graph_result_expanded(entry) end
-    return graph_result_collapsed(entry)
+    return stack { graph_result_header(entry, "◆ ") }
+  elseif entry.kind == "agents_md" then
+    return instructions_entry(entry, expanded)
+  elseif entry.kind == "compaction" then
+    return compaction_entry(entry, expanded)
+  elseif entry.kind == "error" then
+    return error_entry(entry)
+  elseif entry.role == "assistant" then
+    return assistant_entry(entry, expanded, place)
+  elseif entry.role == "user" then
+    return user_entry(entry, queued)
   end
-  if entry.kind == "agents_md" then
-    if expanded then return agents_md_expanded(entry) end
-    return agents_md_collapsed(entry)
-  end
-  if entry.kind == "compaction" then
-    if expanded then return compaction_expanded(entry) end
-    return compaction_collapsed(entry)
-  end
-  if entry.role == "assistant" or entry.kind == "stream" then
-    return render_assistant_entry(entry, expanded, i)
-  end
-  if entry.role == "user" then
-    return render_user_entry(entry, queued)
-  end
-  if entry.role == "system" then
-    return tui.text {
-      content = "[" .. (entry.text or "") .. "]",
-      style   = STYLE.system,
-      wrap    = "word",
-    }
-  end
-  return tui.text { content = entry.text or "", wrap = "word" }
+  return text("[" .. entry.text .. "]", STYLE.system, "word")
 end
 
 return M

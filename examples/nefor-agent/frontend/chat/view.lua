@@ -36,9 +36,7 @@ end
 local function transcript_entries(state)
   local visible = {}
   for _, entry in ipairs(state.entries or {}) do
-    local delayed_running = entry.kind == "tool_call" and type(entry.display) == "table"
-      and entry.display.lifecycle == "delayed" and entry.output == nil
-    if not delayed_running and not queued_input.is_queued_entry(state, entry) then
+    if not entries_mod.is_hidden(entry) and not queued_input.is_queued_entry(state, entry) then
       visible[#visible + 1] = entry
     end
   end
