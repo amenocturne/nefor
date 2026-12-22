@@ -7,6 +7,8 @@ use mlua::{Function, Lua, Table, Value};
 
 #[path = "support/example_wrapper.rs"]
 mod example_wrapper;
+#[path = "support/nefor_process.rs"]
+mod nefor_process;
 mod support;
 
 use support::ScopedEnvVar;
@@ -901,13 +903,12 @@ async fn fresh_engines_end_only_their_own_openings() {
             std::fs::write(&path, &transcript).unwrap();
             (path, transcript)
         };
-        let output = tokio::time::timeout(
+        let output = nefor_process::output_within(
             Duration::from_secs(10),
             tokio::process::Command::new(
                 std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor"))
                     .with_file_name("nefor"),
             )
-            .kill_on_drop(true)
             .stdin(Stdio::null())
             .env_clear()
             .env("HOME", scratch.path())
@@ -918,12 +919,10 @@ async fn fresh_engines_end_only_their_own_openings() {
             .arg("--config")
             .arg(scratch.path())
             .arg("--data-dir")
-            .arg(&data)
-            .output(),
+            .arg(&data),
         )
         .await
-        .expect("the resume fixture must terminate")
-        .unwrap();
+        .expect("the resume fixture must terminate");
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert!(
             output.status.success(),
@@ -978,13 +977,12 @@ async fn empty_handoff_requires_a_private_recorder_and_a_targeted_example_step()
             include_str!("../../tests/lua/sessions/handoff_flush_process.lua"),
         )
         .unwrap();
-        let output = tokio::time::timeout(
+        let output = nefor_process::output_within(
             std::time::Duration::from_secs(8),
             tokio::process::Command::new(
                 std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor"))
                     .with_file_name("nefor"),
             )
-            .kill_on_drop(true)
             .stdin(std::process::Stdio::null())
             .env_clear()
             .env("HOME", scratch.path())
@@ -995,12 +993,10 @@ async fn empty_handoff_requires_a_private_recorder_and_a_targeted_example_step()
             .arg("--config")
             .arg(scratch.path())
             .arg("--data-dir")
-            .arg(&data)
-            .output(),
+            .arg(&data),
         )
         .await
-        .unwrap_or_else(|_| panic!("{mode} flush fixture did not terminate"))
-        .unwrap();
+        .unwrap_or_else(|output| panic!("{mode} flush fixture did not terminate: {output:?}"));
         assert!(
             output.status.success(),
             "{mode}: {}",
@@ -1031,12 +1027,11 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
         include_str!("../../tests/lua/sessions/live_bus_process.lua"),
     )
     .unwrap();
-    let output = tokio::time::timeout(
+    let output = nefor_process::output_within(
         Duration::from_secs(10),
         tokio::process::Command::new(
             std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor")).with_file_name("nefor"),
         )
-        .kill_on_drop(true)
         .stdin(Stdio::null())
         .env_clear()
         .env("HOME", scratch.path())
@@ -1046,12 +1041,10 @@ async fn live_session_rows_match_the_broker_log_including_pre_submit_and_shutdow
         .arg("--config")
         .arg(scratch.path())
         .arg("--data-dir")
-        .arg(&data)
-        .output(),
+        .arg(&data),
     )
     .await
-    .expect("the live log fixture must terminate")
-    .unwrap();
+    .expect("the live log fixture must terminate");
     assert!(
         output.status.success(),
         "{}",
@@ -1148,16 +1141,14 @@ async fn observe_session_file_actor(
         .arg(config)
         .arg("--data-dir")
         .arg(&data)
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
+        .stdin(Stdio::null());
     if let Some((id, bytes)) = seed {
         command.env("FIXTURE_SESSION_ID", id);
         fs::write(data.join("sessions").join(format!("{id}.jsonl")), bytes).unwrap();
     }
-    let output = tokio::time::timeout(Duration::from_secs(8), command.output())
+    let output = nefor_process::output_within(Duration::from_secs(8), &mut command)
         .await
-        .unwrap_or_else(|_| panic!("{phase}: fixture timeout"))
-        .unwrap();
+        .unwrap_or_else(|output| panic!("{phase}: fixture timeout: {output:?}"));
     assert!(
         output.status.success(),
         "{phase}: {}",
@@ -1342,12 +1333,11 @@ end
         ),
     )
     .unwrap();
-    let output = tokio::time::timeout(
+    let output = nefor_process::output_within(
         Duration::from_secs(10),
         tokio::process::Command::new(
             std::path::Path::new(env!("CARGO_BIN_EXE_nefor-lua-executor")).with_file_name("nefor"),
         )
-        .kill_on_drop(true)
         .stdin(Stdio::null())
         .env_clear()
         .current_dir(scratch.path())
@@ -1361,12 +1351,10 @@ end
         .arg("--config")
         .arg(&example)
         .arg("--data-dir")
-        .arg(scratch.path().join("data"))
-        .output(),
+        .arg(scratch.path().join("data")),
     )
     .await
-    .expect("the example must stop before its actors start")
-    .unwrap();
+    .expect("the example must stop before its actors start");
     assert!(
         output.status.success(),
         "{}",

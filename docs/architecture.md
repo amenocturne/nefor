@@ -30,6 +30,11 @@ kills a process for being slow, quiet or loud. Each command leads a separate
 process group. Terminal Ctrl-C normally reaches the wrapper; a client can
 request foreground authority for a process until it exits.
 
+The wrapper stops its engine on SIGINT, SIGTERM and SIGHUP. If the wrapper is
+killed with SIGKILL, the engine isn't told: the config sees the private channel
+close and decides what to do. The example config exits; a config that doesn't
+use the channel keeps running.
+
 Every process that starts jobs (the executor's `nefor.process.spawn`, Basic
 Tools' process and shell capabilities, git-worktree's Git commands) keeps the
 process groups of its unreaped jobs. Cancelling a job kills that job's group.

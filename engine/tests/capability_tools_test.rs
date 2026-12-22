@@ -2,6 +2,9 @@
 
 use std::path::PathBuf;
 
+#[path = "support/nefor_process.rs"]
+mod nefor_process;
+
 fn repo_root() -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     manifest
@@ -51,12 +54,11 @@ async fn actions_follow_real_broker_replay_and_backend_lifecycle() {
         format!("{header}\n{}\n", saved.join("\n")),
     )
     .unwrap();
-    let output = tokio::time::timeout(
+    let output = nefor_process::output_within(
         Duration::from_secs(8),
         tokio::process::Command::new(
             std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
         )
-        .kill_on_drop(true)
         .stdin(Stdio::null())
         .env_clear()
         .env("HOME", scratch.path())
@@ -66,12 +68,10 @@ async fn actions_follow_real_broker_replay_and_backend_lifecycle() {
         .arg("--config")
         .arg(scratch.path())
         .arg("--data-dir")
-        .arg(&data)
-        .output(),
+        .arg(&data),
     )
     .await
-    .expect("action broker fixture timed out")
-    .unwrap();
+    .expect("action broker fixture timed out");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && stdout.contains("action broker fixture complete"),
@@ -103,12 +103,11 @@ async fn actions_detach_work_on_abrupt_requester_exit() {
         include_str!("../../tests/lua/tool/action_requester_loss_fixture.lua"),
     )
     .unwrap();
-    let output = tokio::time::timeout(
+    let output = nefor_process::output_within(
         Duration::from_secs(8),
         tokio::process::Command::new(
             std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
         )
-        .kill_on_drop(true)
         .stdin(Stdio::null())
         .env_clear()
         .env("HOME", scratch.path())
@@ -118,12 +117,10 @@ async fn actions_detach_work_on_abrupt_requester_exit() {
         .arg("--config")
         .arg(scratch.path())
         .arg("--data-dir")
-        .arg(scratch.path().join("data"))
-        .output(),
+        .arg(scratch.path().join("data")),
     )
     .await
-    .expect("action requester loss fixture timed out")
-    .unwrap();
+    .expect("action requester loss fixture timed out");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && stdout.contains("action requester loss fixture complete"),
@@ -154,12 +151,11 @@ async fn actions_keep_private_read_replies_out_of_real_action_log() {
         include_str!("../../tests/lua/tool/action_private_broker_fixture.lua"),
     )
     .unwrap();
-    let output = tokio::time::timeout(
+    let output = nefor_process::output_within(
         Duration::from_secs(8),
         tokio::process::Command::new(
             std::path::Path::new(env!("CARGO_BIN_EXE_nefor-engine")).with_file_name("nefor"),
         )
-        .kill_on_drop(true)
         .stdin(Stdio::null())
         .env_clear()
         .env("HOME", scratch.path())
@@ -169,12 +165,10 @@ async fn actions_keep_private_read_replies_out_of_real_action_log() {
         .arg("--config")
         .arg(scratch.path())
         .arg("--data-dir")
-        .arg(&data)
-        .output(),
+        .arg(&data),
     )
     .await
-    .expect("private action broker fixture timed out")
-    .unwrap();
+    .expect("private action broker fixture timed out");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && stdout.contains("private action broker fixture complete"),

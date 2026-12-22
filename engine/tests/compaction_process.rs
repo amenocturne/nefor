@@ -120,8 +120,9 @@ fn run_case_with_resume(case: &str, resume: bool) -> (PathBuf, Value, Vec<Value>
         let out = match rx.recv_timeout(Duration::from_secs(120)) {
             Ok(out) => out.unwrap(),
             Err(error) => {
+                // `nefor` stops its engine on SIGTERM; a SIGKILL would leave the engine running.
                 Command::new("/bin/kill")
-                    .args(["-KILL", "--", &format!("-{pid}")])
+                    .args(["-TERM", &pid.to_string()])
                     .status()
                     .unwrap();
                 panic!("{error}: artifacts {}", dir.display())

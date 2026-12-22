@@ -6,6 +6,8 @@ use mlua::Lua;
 
 #[path = "support/example_wrapper.rs"]
 mod example_wrapper;
+#[path = "support/nefor_process.rs"]
+mod nefor_process;
 
 fn repo_root() -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -174,7 +176,6 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         wrapper
     };
     command
-        .kill_on_drop(true)
         .stdin(Stdio::null())
         .env_clear()
         .current_dir(scratch.path())
@@ -201,10 +202,9 @@ async fn run_example(fixture: &str, args: &[&str]) -> std::process::Output {
         std::fs::write(&controls, "{\"type\":\"stop\"}\n").unwrap();
         command.stdin(std::fs::File::open(controls).unwrap());
     }
-    tokio::time::timeout(Duration::from_secs(10), command.output())
+    nefor_process::output_within(Duration::from_secs(10), &mut command)
         .await
         .expect("startup should terminate promptly")
-        .expect("run nefor")
 }
 
 #[tokio::test]

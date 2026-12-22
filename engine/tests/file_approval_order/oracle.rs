@@ -50,27 +50,22 @@ async fn check(case: &str, dispatches: usize, completes: bool, mode: &str) {
     if case == "read-only" {
         fs::write(dir.join("sibling.txt"), "read-only payload").unwrap();
     }
-    let stderr = fs::File::create(dir.join("stderr.log")).unwrap();
     let mut engine = tokio::process::Command::new(bin.join("nefor"));
     engine
-        .kill_on_drop(true)
         .env_clear()
         .env("HOME", dir)
         .env("NEFOR_LOG_STDERR", "1")
         .current_dir(dir)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(stderr)
         .arg("--config")
         .arg(dir)
         .arg("--data-dir")
         .arg(dir.join("data"));
-    let status = tokio::time::timeout(Duration::from_secs(30), engine.status()).await;
+    let output = crate::nefor_process::output_within(Duration::from_secs(30), &mut engine).await;
     let trace = fs::read_to_string(dir.join("trace.jsonl")).unwrap_or_default();
     assert!(
-        matches!(status, Ok(Ok(s)) if s.success()),
-        "{case} ({mode}): {status:?}\n{trace}\n{}",
-        fs::read_to_string(dir.join("stderr.log")).unwrap()
+        output.as_ref().is_ok_and(|output| output.status.success()),
+        "{case} ({mode}): {output:?}\n{trace}"
     );
     let events: Vec<Value> = trace
         .lines()
