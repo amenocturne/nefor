@@ -1,4 +1,9 @@
 //! A local line stream owned entirely by the Lua host, not a subprocess.
+//!
+//! `connect_unix_lines(path, on_line, on_closed)` returns `write(line)`, which
+//! queues one line. A connection that can't be made or is lost is reported once,
+//! to `on_closed` with the reason. Lines not yet sent by then are lost, and so
+//! is a line written before Lua hears of it.
 use std::{io, path::PathBuf, sync::Arc};
 
 use mlua::{Function, Lua, Table};
@@ -9,6 +14,8 @@ use tokio::{
 };
 
 use super::process::{RuntimeCallback, RuntimeCallbackSender};
+
+const PEER_CLOSED: &str = "peer closed";
 
 pub(super) fn install(
     lua: &Lua,
@@ -63,7 +70,11 @@ pub(super) fn install(
                         };
                         let write = async {
                             while let Some(bytes) = outbound.recv().await {
-                                write.write_all(&bytes).await?;
+                                if write.write_all(&bytes).await.is_err() {
+                                    // The peer has gone. The reader says so after
+                                    // the last line the peer sent.
+                                    break;
+                                }
                             }
                             // A Lua caller that dropped its writer only reads;
                             // the connection lasts until the peer closes it.
@@ -74,7 +85,11 @@ pub(super) fn install(
                     .await;
                     drop(outbound);
                     let reason = match run {
-                        Ok(()) => "peer closed".to_owned(),
+                        Ok(()) => PEER_CLOSED.to_owned(),
+                        // Linux says this when the peer left lines unread.
+                        Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {
+                            PEER_CLOSED.to_owned()
+                        }
                         Err(error) => error.to_string(),
                     };
                     let _ = callbacks.send(RuntimeCallback::ProcessLine {
@@ -88,8 +103,8 @@ pub(super) fn install(
                     if !bytes.ends_with(b"\n") || bytes[..bytes.len() - 1].contains(&b'\n') {
                         return Ok((false, Some("expected one LF-terminated line")));
                     }
-                    let queued = send.send(bytes.to_vec()).is_ok();
-                    Ok((queued, (!queued).then_some("socket closed")))
+                    let _ = send.send(bytes.to_vec());
+                    Ok((true, None))
                 })
             },
         )?,
@@ -101,6 +116,7 @@ mod tests {
     use super::*;
     use crate::lua::bindings::process::invoke_runtime_callback;
     use tokio::{
+        io::AsyncReadExt,
         net::UnixListener,
         time::{timeout, Duration},
     };
@@ -143,9 +159,60 @@ mod tests {
             }
             lua.load(r#"
                 assert(#seen == 3 and seen[1] == 'input' and seen[2] == 'accepted' and seen[3] == 'peer closed')
-                assert(not write('after close\n'))
+                assert(write('after close\n'))
             "#).exec().unwrap();
         }).await.unwrap();
+    }
+
+    // Each write lands after the connection is lost and before Lua hears of it.
+    #[tokio::test]
+    async fn a_lost_connection_is_reported_once_with_its_reason() {
+        timeout(Duration::from_secs(10), async {
+            let dir = tempfile::tempdir_in(".").unwrap();
+            let path = std::path::Path::new(".")
+                .join(dir.path().file_name().unwrap())
+                .join("sock");
+            let lua = Lua::new();
+            let process = lua.create_table().unwrap();
+            let (send, mut callbacks) = mpsc::unbounded_channel();
+            install(&lua, &process, send).unwrap();
+            lua.globals().set("process", process).unwrap();
+            lua.globals().set("path", path.to_str().unwrap()).unwrap();
+            let connect = r#"
+                seen = {}
+                write = process.connect_unix_lines(path,
+                    function(line) table.insert(seen, line) end,
+                    function(reason) table.insert(seen, reason) end)
+            "#;
+            lua.load(connect).exec().unwrap();
+            let closed = callbacks.recv().await.unwrap();
+            lua.load("assert(write('too late\\n'))").exec().unwrap();
+            invoke_runtime_callback(&lua, closed);
+            lua.load("assert(#seen == 1 and seen[1]:find('No such file', 1, true), seen[1])")
+                .exec()
+                .unwrap();
+
+            // More than the socket holds, so the peer leaves during a write.
+            let listener = UnixListener::bind(&path).unwrap();
+            for _ in 0..20 {
+                lua.load(connect).exec().unwrap();
+                lua.load("assert(write(('x'):rep(1024 * 1024) .. '\\n'))")
+                    .exec()
+                    .unwrap();
+                let (mut socket, _) = listener.accept().await.unwrap();
+                socket.read_u8().await.unwrap();
+                socket.write_all(b"last\n").await.unwrap();
+                drop(socket);
+                for _ in 0..2 {
+                    invoke_runtime_callback(&lua, callbacks.recv().await.unwrap());
+                }
+                lua.load("assert(#seen == 2 and seen[1] == 'last' and seen[2] == 'peer closed', table.concat(seen, ','))")
+                    .exec()
+                    .unwrap();
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
