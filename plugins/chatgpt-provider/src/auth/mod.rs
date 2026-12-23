@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::Utc;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 use crate::auth::store::{AccessToken, AuthDotJson, TokenData};
 use crate::error::ChatgptError;
@@ -75,6 +76,7 @@ pub struct AuthStore {
     inner: Mutex<Inner>,
     refresh_lock: Mutex<()>,
     refresh_url: String,
+    stopping: CancellationToken,
 }
 
 struct Inner {
@@ -106,6 +108,7 @@ impl AuthStore {
             }),
             refresh_lock: Mutex::new(()),
             refresh_url: oauth::TOKEN_URL.to_owned(),
+            stopping: CancellationToken::new(),
         })
     }
 
@@ -117,6 +120,13 @@ impl AuthStore {
         let mut store = Self::load_from_disk(path).await?;
         store.refresh_url = refresh_url;
         Ok(store)
+    }
+
+    /// The process ends. A refresh the service may already have answered is
+    /// waited for, and none is tried again: offline, that would hold up the
+    /// end for a minute.
+    pub(crate) fn stop_refreshing(&self) {
+        self.stopping.cancel();
     }
 
     pub async fn snapshot(&self) -> AuthSnapshot {
@@ -318,7 +328,13 @@ impl AuthStore {
             current.tokens.clone()
         };
 
-        let fresh = match refresh::refresh_tokens_at(&prior_tokens, &self.refresh_url).await {
+        let fresh = match refresh::refresh_tokens_at(
+            &prior_tokens,
+            &self.refresh_url,
+            &self.stopping,
+        )
+        .await
+        {
             Ok(fresh) => fresh,
             Err(error) => {
                 let mut g = self.inner.lock().await;

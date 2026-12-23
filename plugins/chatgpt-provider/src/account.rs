@@ -100,16 +100,18 @@ pub(crate) async fn credentials(provider: &Provider) -> Result<AuthSnapshot, Cha
         return Err(ChatgptError::NotConnected);
     }
     let auth = provider.auth.clone();
-    finish(async move { auth.current_access_token().await }).await?;
+    finish_refresh(provider, async move { auth.current_access_token().await }).await?;
     Ok(provider.auth.snapshot().await)
 }
 
 /// A refresh can use up the refresh token, so once it has started its answer
-/// has to be saved, even when the request that needed it is cancelled.
-async fn finish(
+/// has to be saved, even when the request that needed it is cancelled or the
+/// process stops.
+async fn finish_refresh(
+    provider: &Provider,
     refresh: impl std::future::Future<Output = Result<AccessToken, ChatgptError>> + Send + 'static,
 ) -> Result<(), ChatgptError> {
-    match tokio::spawn(refresh).await {
+    match provider.finish(refresh).await {
         Ok(token) => token.map(drop),
         Err(stopped) => Err(ChatgptError::RefreshTransient(stopped.to_string())),
     }
@@ -159,7 +161,12 @@ pub(crate) async fn recover(
         }
         *refreshed = true;
         let (auth, token) = (provider.auth.clone(), tokens.access_token.clone());
-        return match finish(async move { auth.force_refresh_after(&token).await }).await {
+        return match finish_refresh(
+            provider,
+            async move { auth.force_refresh_after(&token).await },
+        )
+        .await
+        {
             Ok(()) => Ok(true),
             Err(error) => Err(refresh_failed(provider, error).await),
         };

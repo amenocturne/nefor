@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
-use crate::auth::oauth::{CLIENT_ID, REVOKE_URL, TOKEN_URL};
+use crate::auth::oauth::{CLIENT_ID, REVOKE_URL};
 use crate::auth::store::{
     parse_chatgpt_jwt_claims, AccessToken, AuthDotJson, RefreshToken, TokenData,
 };
@@ -79,14 +80,12 @@ struct RefreshResponse {
 
 /// Hit `/oauth/token` with the refresh-token grant; return a fresh
 /// `TokenData`. The id_token's `chatgpt_account_id` claim is re-extracted
-/// because the auth service may rotate it (workspace switches).
-pub async fn refresh_tokens(tokens: &TokenData) -> Result<TokenData, ChatgptError> {
-    refresh_tokens_at(tokens, TOKEN_URL).await
-}
-
-pub async fn refresh_tokens_at(
+/// because the auth service may rotate it (workspace switches). No attempt
+/// starts once `stopping` is set.
+pub(crate) async fn refresh_tokens_at(
     tokens: &TokenData,
     token_url: &str,
+    stopping: &CancellationToken,
 ) -> Result<TokenData, ChatgptError> {
     let body = RefreshRequest {
         client_id: CLIENT_ID,
@@ -101,7 +100,7 @@ pub async fn refresh_tokens_at(
         nefor_provider_toolkit::http::client_builder()?.0
     };
     let client = builder.connect_timeout(REFRESH_CONNECT_TIMEOUT).build()?;
-    let resp = post_refresh_with_retry(&client, &body, token_url).await?;
+    let resp = post_refresh_with_retry(&client, &body, token_url, stopping).await?;
 
     let status = resp.status();
     if !status.is_success() {
@@ -145,10 +144,14 @@ async fn post_refresh_with_retry(
     client: &reqwest::Client,
     body: &RefreshRequest<'_>,
     token_url: &str,
+    stopping: &CancellationToken,
 ) -> Result<reqwest::Response, ChatgptError> {
     let started = Instant::now();
     let mut attempt: u32 = 0;
     loop {
+        if stopping.is_cancelled() {
+            return Err(ChatgptError::RefreshTransient("the provider stops".into()));
+        }
         let result = client
             .post(token_url)
             .header("Content-Type", "application/json")
@@ -176,7 +179,8 @@ async fn post_refresh_with_retry(
                     elapsed_ms = started.elapsed().as_millis() as u64,
                     "refresh token endpoint transient HTTP failure; retrying",
                 );
-                tokio::time::sleep(next_delay).await;
+                let pause = tokio::time::sleep(next_delay);
+                stopping.run_until_cancelled(pause).await;
                 attempt += 1;
             }
             Err(e) => {
@@ -194,7 +198,8 @@ async fn post_refresh_with_retry(
                     elapsed_ms = started.elapsed().as_millis() as u64,
                     "refresh token transport failure; retrying",
                 );
-                tokio::time::sleep(next_delay).await;
+                let pause = tokio::time::sleep(next_delay);
+                stopping.run_until_cancelled(pause).await;
                 attempt += 1;
             }
         }

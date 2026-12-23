@@ -672,6 +672,48 @@ async fn a_refresh_is_saved_even_when_its_request_is_cancelled() {
     assert_eq!(saved.tokens.refresh_token, RefreshToken("rotated".into()));
 }
 
+/// Quitting or switching the session closes the input at any moment.
+#[tokio::test]
+async fn a_refresh_is_saved_even_when_the_process_stops() {
+    let service = Service::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let auth = login(folder.path(), &service, chrono::Duration::days(9)).await;
+    let provider = Harness::with_auth(&service, auth, StreamLimits::default());
+    provider.ask("a", json!({})).await;
+    let refresh = service.request().await;
+    let ending = tokio::spawn(provider.end());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!ending.is_finished(), "the answer is still to come");
+    refresh.json(fresh()).await;
+    ending.await.unwrap().unwrap();
+    let saved = load(&folder.path().join("auth.json")).unwrap().unwrap();
+    assert_eq!(saved.tokens.refresh_token, RefreshToken("rotated".into()));
+}
+
+#[tokio::test]
+async fn a_failed_refresh_is_not_tried_again_when_the_process_stops() {
+    for stops_during_the_attempt in [true, false] {
+        let service = Service::start().await;
+        let folder = tempfile::tempdir().unwrap();
+        let auth = login(folder.path(), &service, chrono::Duration::days(9)).await;
+        let provider = Harness::with_auth(&service, auth, StreamLimits::default());
+        provider.ask("a", json!({})).await;
+        let refresh = service.request().await;
+        let busy = "503 Service Unavailable\r\nRetry-After: 8";
+        if stops_during_the_attempt {
+            let ending = tokio::spawn(provider.end());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            refresh.answer(busy, "text/plain", "").await;
+            soon("the end", ending).await.unwrap().unwrap();
+        } else {
+            refresh.answer(busy, "text/plain", "").await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            provider.end().await.unwrap();
+        }
+        service.hears_nothing().await;
+    }
+}
+
 #[tokio::test]
 async fn someone_who_asks_for_the_models_or_the_plan_hears_of_a_failure() {
     let service = Service::start().await;

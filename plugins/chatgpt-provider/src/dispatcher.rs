@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::sync::{mpsc, Mutex};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
@@ -97,6 +98,7 @@ impl Provider {
     ) -> Result<(), TransportError> {
         let result = self.read(input).await;
         self.stopping.cancel();
+        self.auth.stop_refreshing();
         self.tasks.close();
         self.tasks.wait().await;
         result
@@ -176,6 +178,15 @@ impl Provider {
         self.tasks.spawn(async move {
             let _ = stopping.run_until_cancelled(work).await;
         });
+    }
+
+    /// Runs `work` to its end, also when whoever waits for it gives up or the
+    /// process stops.
+    pub(crate) fn finish<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> JoinHandle<T> {
+        self.tasks.spawn(work)
     }
 }
 
