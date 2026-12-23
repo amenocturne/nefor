@@ -56,9 +56,15 @@ Invalid arguments still raise. `send` raises on admission failure; `nefor.engine
 
 `nefor.bus.on_event(pattern, handler)` listens for matching entries appended after it registers. It calls `handler(entry)`; it does not catch up over earlier entries.
 
-`nefor.bus.on_entry(handler, start_position?)` visits every raw log entry, including rows without a decodable `body.kind`. `start_position`, when supplied, is an inclusive one-based position; zero is
-invalid. The handler receives `(entry, position)`, where `position` is one-based.
-Registration returns the log end captured at that moment. With a start position, the subscription delivers entries from that position through the captured end, then later appends in order; without one, it starts at the captured end and sees only later appends. This cut includes entries already appended but not yet dispatched. Neither subscription changes routing to peers.
+`nefor.bus.on_entry(handler, start_position?)` visits every raw log entry,
+including rows without a decodable `body.kind`. `start_position`, when supplied,
+is an inclusive one-based position; zero is invalid. The handler receives
+`(entry, position)`, where `position` is one-based. Registration returns the log
+end captured at that moment. With a start position, the subscription delivers
+entries from that position through the captured end, then later appends in
+order; without one, it starts at the captured end and sees only later appends.
+This cut includes entries already appended but not yet dispatched. Neither
+subscription changes routing to peers.
 
 `nefor.engine.check_log_entry(row)` returns `true` for a valid `{ts, origin, target?, payload}`
 row without publishing it. `nefor.engine.publish(batch)` converts the entire dense
@@ -77,28 +83,28 @@ in-memory admission, not consumption or journal persistence.
 
 Only `Publish` appends to the engine log. The executor serializes each `LogEntry` as a string and decodes those strings on read. Saved-session rows are not sent through `Publish`; process output, faults, exits and direct deliveries are not log entries. Lua decides what to publish and which rows to persist in the session journal.
 
-## Saved-session rows
+## Reading a saved session
 
-Session persistence and reconstruction belong to the Lua composition. The
-example sessions library validates a saved journal and returns its rows to the
-composition; it does not append those rows to the engine log or send them to
-plugins.
+The Lua composition owns session storage and reads a saved session to restore
+actor state. The example sessions library validates the journal and returns its
+rows to the composition; it does not append them to the engine log or send them
+to plugins.
 
 An actor may provide `read_old(rows, saved_count)` alongside its live
 `receive_msg(entry)` handler. `core.actor` calls `read_old` once with the saved
 rows followed by the bus prefix visible at that actor's subscription cut;
 `saved_count` is the number of rows from the saved journal. Once that callback
 finishes, `receive_msg` receives entries appended after the cut. `read_old` is
-for rebuilding actor-local state only: it must not invoke tools, publish
+for restoring actor-local state only: it must not invoke tools, publish
 messages, or otherwise repeat effects. Actors that need no old state omit it.
 The bus itself has no saved-session marker or resume-specific subscription.
 
 The sessions library publishes the same live `sessions.session_start` event
-for a fresh or saved-session opening. It publishes
-`sessions.transition_failed` when an opening is refused. Components observe
-these ordinary messages and apply their own opening behavior; neither event
-identifies a saved session. The example agent switches sessions through its
-supervised frontend, which retires the old engine before booting the
+when it starts a new session or reads a saved session. It publishes
+`sessions.transition_failed` when it cannot open a session. Components handle
+these ordinary messages in their own way; neither event says whether the
+session came from disk. The example agent switches sessions through its
+supervised frontend, which shuts down the old engine before starting the
 replacement; there is no live session-switch request.
 
 ## Errors and shutdown

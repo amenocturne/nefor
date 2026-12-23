@@ -37,7 +37,6 @@ nefor exec --one-shot --json resume --last 'What changed since then?'
 `-m`, `--effort` and `--permission-mode` apply to every session the process
 opens, including ones started with `/new` and `/resume`. Changes made inside a
 session stay in that session.
-
 - `-h`, `--help` and `-V`, `--version`: print and exit without loading Lua.
 
 ## Exec output and controls
@@ -51,12 +50,7 @@ single result object or the raw session log. The example agent reports a
 successful turn as, for example:
 
 ```json
-{
-  "type": "turn_finished",
-  "request_id": "opening-1",
-  "status": "success",
-  "answer": "Hello"
-}
+{"type":"turn_finished","request_id":"opening-1","status":"success","answer":"Hello"}
 ```
 
 A non-successful completion carries an error. Treat request IDs as opaque.
@@ -64,20 +58,16 @@ Trouble that belongs to no turn, such as a tool that could not be registered
 or an actor with a bug, is an event of its own; without `--json` it is a line on stderr:
 
 ```json
-{
-  "type": "error",
-  "title": "Tool advertisement rejected: extra",
-  "message": "Invalid display for broken: ..."
-}
+{"type":"error","title":"Tool advertisement rejected: extra","message":"Invalid display for broken: ..."}
 ```
 
 A failure before the session opens, such as a bad option or a broken config, is
 reported on stderr and by the exit status only.
 A completion describes a turn, not whether the journal was flushed.
 
-After readiness and saved-session reconstruction, the positional prompt goes
-first. Send further controls as one JSON object per line on stdin, not as bare
-text. Examples:
+After the session is ready and any saved session has been read, the positional
+prompt goes first. Send further controls as one JSON object per line on stdin,
+not as bare text. Examples:
 
 ```jsonl
 {"type":"prompt","text":"Check the examples"}
