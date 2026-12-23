@@ -5,7 +5,7 @@
 
 use crate::newtypes::PluginName;
 use mlua::{Lua, Table, Value};
-use nefor::bus::{control::ProcessName, ProcessSpec, TerminalMode};
+use nefor::bus::{control::ProcessName, ProcessSpec};
 
 fn parse_spawn(opts: Table) -> mlua::Result<ProcessSpec> {
     // Give unsupported spawn options a specific replacement instead of a generic field error.
@@ -83,27 +83,8 @@ fn parse_spawn(opts: Table) -> mlua::Result<ProcessSpec> {
         }
     };
 
-    let terminal = match opts.get::<Value>("terminal")? {
-        Value::Nil => TerminalMode::Detached,
-        Value::String(value) if value.to_str()?.as_ref() == "foreground" => {
-            TerminalMode::Foreground
-        }
-        Value::String(_) => {
-            return Err(mlua::Error::runtime(
-                "nefor.plugins.spawn: 'terminal' must be 'foreground' when provided",
-            ));
-        }
-        other => {
-            return Err(mlua::Error::runtime(format!(
-                "nefor.plugins.spawn: 'terminal' must be a string (got {})",
-                other.type_name(),
-            )));
-        }
-    };
-
     Ok(ProcessSpec {
         name: ProcessName::new(name.as_str()).map_err(mlua::Error::external)?,
-        terminal,
         command,
     })
 }
@@ -111,14 +92,14 @@ fn parse_spawn(opts: Table) -> mlua::Result<ProcessSpec> {
 pub(crate) fn install_remote_plugins(
     lua: &Lua,
     nefor: &Table,
-    register: impl Fn(ProcessName, Vec<String>, TerminalMode) -> mlua::Result<()> + Send + 'static,
+    register: impl Fn(ProcessName, Vec<String>) -> mlua::Result<()> + Send + 'static,
 ) -> mlua::Result<()> {
     let plugins = lua.create_table()?;
     plugins.set(
         "spawn",
         lua.create_function(move |_, opts: Table| {
             let spec = parse_spawn(opts)?;
-            register(spec.name, spec.command, spec.terminal)
+            register(spec.name, spec.command)
         })?,
     )?;
     nefor.set("plugins", plugins)
@@ -134,12 +115,8 @@ mod tests {
         let specs = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&specs);
         let nefor = lua.create_table().unwrap();
-        install_remote_plugins(&lua, &nefor, move |name, command, terminal| {
-            recorded.lock().unwrap().push(ProcessSpec {
-                name,
-                command,
-                terminal,
-            });
+        install_remote_plugins(&lua, &nefor, move |name, command| {
+            recorded.lock().unwrap().push(ProcessSpec { name, command });
             Ok(())
         })
         .unwrap();
@@ -176,22 +153,6 @@ mod tests {
             specs[0].command,
             ["bin".to_string(), "--flag".to_string(), "x".to_string()]
         );
-    }
-
-    #[test]
-    fn spawn_registers_explicit_terminal_foreground_capability() {
-        let (lua, plugins) = setup();
-        lua.load(
-            r#"nefor.plugins.spawn {
-                name = "terminal-ui",
-                command = { "ui-bin" },
-                terminal = "foreground",
-            }"#,
-        )
-        .exec()
-        .expect("ok");
-        let guard = plugins.lock().unwrap();
-        assert_eq!(guard[0].terminal, TerminalMode::Foreground);
     }
 
     #[test]

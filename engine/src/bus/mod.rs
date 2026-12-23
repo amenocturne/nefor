@@ -13,4 +13,4 @@ pub mod transport;
 pub use broker::Broker;
 pub use error::BrokerError;
 pub use runner::spawn_process;
-pub use spawn::{ProcessSpec, TerminalMode};
+pub use spawn::ProcessSpec;

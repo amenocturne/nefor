@@ -5,9 +5,8 @@ use std::process::Stdio;
 use tokio::process::Command;
 
 use crate::bus::error::BrokerError;
-use crate::bus::spawn::{ProcessSpec, TerminalMode};
+use crate::bus::spawn::ProcessSpec;
 use crate::bus::transport::{BoxedReader, BoxedWriter, ExitOutcome, ProcessGroup, Transport};
-use std::os::fd::AsRawFd as _;
 
 /// Spawn the subprocess explicitly declared by `spec`.
 pub fn spawn_process(spec: &ProcessSpec) -> Result<Transport, BrokerError> {
@@ -58,8 +57,6 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
             .stderr(Stdio::piped());
     }
     cmd.process_group(0);
-    let foreground_terminal =
-        configure_terminal_foreground(&mut cmd, spec.terminal, &spec.name).map_err(spawn_error)?;
 
     let mut child = cmd.spawn().map_err(spawn_error)?;
 
@@ -90,7 +87,6 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
         .map(|pipe| Box::pin(pipe) as BoxedReader);
     let exit = Box::pin(async move {
         let waited = child.wait().await;
-        drop(foreground_terminal);
         match waited {
             Ok(status) if status.success() => ExitOutcome::CleanExit,
             Ok(status) => exit_outcome(status),
@@ -109,77 +105,6 @@ pub(crate) fn spawn(spec: &ProcessSpec, io: ChildIo) -> Result<Transport, Broker
     })
 }
 
-struct ForegroundTerminal {
-    tty: std::fs::File,
-    previous_group: libc::pid_t,
-    process_name: crate::bus::control::ProcessName,
-}
-
-impl Drop for ForegroundTerminal {
-    fn drop(&mut self) {
-        if let Err(error) = set_terminal_foreground(self.tty.as_raw_fd(), self.previous_group) {
-            tracing::error!(
-                process = %self.process_name,
-                %error,
-                previous_group = self.previous_group,
-                "failed to restore foreground terminal authority"
-            );
-        }
-    }
-}
-
-fn configure_terminal_foreground(
-    command: &mut Command,
-    mode: TerminalMode,
-    process_name: &crate::bus::control::ProcessName,
-) -> std::io::Result<Option<ForegroundTerminal>> {
-    if mode == TerminalMode::Detached {
-        return Ok(None);
-    }
-
-    let tty = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty")?;
-    let tty_fd = tty.as_raw_fd();
-    let previous_group = unsafe { libc::tcgetpgrp(tty_fd) };
-    if previous_group == -1 {
-        return Err(std::io::Error::last_os_error());
-    }
-    unsafe {
-        command.pre_exec(move || set_terminal_foreground(tty_fd, libc::getpgrp()));
-    }
-    Ok(Some(ForegroundTerminal {
-        tty,
-        previous_group,
-        process_name: process_name.clone(),
-    }))
-}
-
-fn set_terminal_foreground(fd: std::os::fd::RawFd, group: libc::pid_t) -> std::io::Result<()> {
-    unsafe {
-        let mut blocked = std::mem::zeroed();
-        if libc::sigemptyset(&mut blocked) == -1
-            || libc::sigaddset(&mut blocked, libc::SIGTTOU) == -1
-        {
-            return Err(std::io::Error::last_os_error());
-        }
-        let mut previous = std::mem::zeroed();
-        if libc::sigprocmask(libc::SIG_BLOCK, &blocked, &mut previous) == -1 {
-            return Err(std::io::Error::last_os_error());
-        }
-        let result = libc::tcsetpgrp(fd, group);
-        let terminal_error = (result == -1).then(std::io::Error::last_os_error);
-        if libc::sigprocmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut()) == -1 {
-            return Err(std::io::Error::last_os_error());
-        }
-        match terminal_error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
-    }
-}
-
 fn exit_outcome(status: std::process::ExitStatus) -> ExitOutcome {
     if let Some(code) = status.code() {
         return ExitOutcome::ExitCode(code);
@@ -196,6 +121,3 @@ fn exit_outcome(status: std::process::ExitStatus) -> ExitOutcome {
 fn io_err(msg: &str) -> BrokerError {
     BrokerError::Io(std::io::Error::other(msg))
 }
-
-#[cfg(test)]
-mod tests;

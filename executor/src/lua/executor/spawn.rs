@@ -115,7 +115,6 @@ pub(super) fn install(lua: &Lua, nefor: &Table, client: Client) -> mlua::Result<
             request_id,
             peer: peer.clone(),
             command,
-            foreground: false,
         })?;
         if let Err(error) = process_result(reply) {
             return Ok((None, Some(error.to_string())));

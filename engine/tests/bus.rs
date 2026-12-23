@@ -2,7 +2,7 @@ use nefor::bus::{
     connection::{run_reader, run_writer_observed, ConnectionOutbound},
     spawn_process,
     transport::Transport,
-    Broker, ProcessSpec, TerminalMode,
+    Broker, ProcessSpec,
 };
 use nefor::bus::{
     control::ProcessName,
@@ -124,7 +124,7 @@ async fn close_input_keeps_final_output_before_real_exit() {
         let running = tokio::spawn(broker.run());
         client.send(json!({"op":"read_from","request_id":1,"position":1})).await;
         assert_eq!(client.frame().await["op"], "reading");
-        client.send(json!({"op":"spawn","request_id":2,"peer":"initial","command":["sh","-c","while IFS= read -r line; do printf '%s\\n' \"$line\"; done; printf 'eof\\n'; exit 9"],"foreground":false})).await;
+        client.send(json!({"op":"spawn","request_id":2,"peer":"initial","command":["sh","-c","while IFS= read -r line; do printf '%s\\n' \"$line\"; done; printf 'eof\\n'; exit 9"]})).await;
         assert_eq!(client.frame().await, json!({"op":"process_result","request_id":2,"error":null}));
         client.send(json!({"op":"deliver","request_id":3,"peer":"initial","lines":["a","","b\r\r"]})).await;
         assert_eq!(client.frame().await, json!({"op":"process_result","request_id":3,"error":null}));
@@ -264,7 +264,6 @@ async fn reader_keeps_empty_lines_and_unterminated_output() {
 async fn spawn_process_executes_declared_command_without_a_layout_root() {
     let spec = ProcessSpec {
         name: ProcessName::new("step").expect("valid"),
-        terminal: TerminalMode::Detached,
         command: vec!["echo".into()],
     };
     assert!(spawn_process(&spec).is_ok());
@@ -282,7 +281,9 @@ async fn start_child(
         .send(json!({"op":"read_from","request_id":1,"position":1}))
         .await;
     assert_eq!(client.frame().await["op"], "reading");
-    client.send(json!({"op":"spawn","request_id":2,"peer":"child","command":["sh","-c",script],"foreground":false})).await;
+    client
+        .send(json!({"op":"spawn","request_id":2,"peer":"child","command":["sh","-c",script]}))
+        .await;
     assert_eq!(
         client.frame().await,
         json!({"op":"process_result","request_id":2,"error":null})

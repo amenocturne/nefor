@@ -128,12 +128,11 @@ fn run_owner(
 
     let children = spawn::install(&lua, &nefor, client.clone())?;
     let spawn = client.clone();
-    install_remote_plugins(&lua, &nefor, move |peer, command, terminal| {
+    install_remote_plugins(&lua, &nefor, move |peer, command| {
         process_result(spawn.request(|request_id| BusCommand::Spawn {
             request_id,
             peer,
             command,
-            foreground: terminal == nefor::bus::TerminalMode::Foreground,
         })?)
     })?;
     let tail = client.clone();

@@ -27,7 +27,7 @@ use super::{
     connection::{run_writer_observed, ConnectionOutbound},
     runner::{self, ChildIo},
     transport::{ExitOutcome, ProcessGroup, Transport},
-    BrokerError, ProcessSpec, TerminalMode,
+    BrokerError, ProcessSpec,
 };
 
 struct Peer {
@@ -74,7 +74,6 @@ impl Broker {
         let spec = ProcessSpec {
             name: ProcessName::new("initial")?,
             command,
-            terminal: TerminalMode::Detached,
         };
         let transport = runner::spawn(&spec, ChildIo::BusSocket)?;
         *self = Self::from_transport(transport, spec.name);
@@ -412,7 +411,6 @@ impl Bus {
                 request_id,
                 peer,
                 command,
-                foreground,
             } => {
                 let result = if self
                     .peers
@@ -423,15 +421,9 @@ impl Bus {
                         message: format!("process already exists: {peer}"),
                     })
                 } else {
-                    let terminal = if foreground {
-                        TerminalMode::Foreground
-                    } else {
-                        TerminalMode::Detached
-                    };
                     let spec = ProcessSpec {
                         name: peer.clone(),
                         command,
-                        terminal,
                     };
                     runner::spawn_process(&spec)
                         .map(|transport| {

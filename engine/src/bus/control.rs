@@ -59,8 +59,6 @@ pub enum BusCommand {
         peer: ProcessName,
         /// Executable followed by its arguments.
         command: Vec<String>,
-        /// Whether to assign terminal foreground authority.
-        foreground: bool,
     },
     /// Queue opaque lines on a peer's stdin.
     Deliver {

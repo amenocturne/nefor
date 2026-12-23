@@ -14,18 +14,6 @@ use super::control::ProcessName;
 pub struct ProcessSpec {
     /// Validated process name identifying this connection's observations and deliveries.
     pub name: ProcessName,
-    /// Relationship between a subprocess and the engine's controlling terminal.
-    pub terminal: TerminalMode,
     /// The subprocess to launch: `command[0]` with `command[1..]` as args.
     pub command: Vec<String>,
-}
-
-/// Relationship between a subprocess and the controlling terminal.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum TerminalMode {
-    /// Isolate the plugin in its own process group without terminal foreground authority.
-    #[default]
-    Detached,
-    /// Give the plugin's process group foreground authority for the controlling terminal.
-    Foreground,
 }

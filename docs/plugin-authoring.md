@@ -62,9 +62,7 @@ command = { "/bin/sh", "-c", "exec service --port \"$PORT\"" }
 command = { "docker", "run", "--rm", "-i", "image:tag" }
 ```
 
-On Unix each plugin leads its own process group. A plugin that draws on the
-controlling terminal declares `terminal = "foreground"` in its spec; the engine
-hands it the terminal while it runs.
+On Unix each plugin leads its own process group.
 
 ### Stopping
 
