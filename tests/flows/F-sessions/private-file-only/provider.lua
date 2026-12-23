@@ -29,10 +29,9 @@ if reopening then
     assert(await_file('selection-received'):close())
     local file = await_file('restore-received')
     local session_id = assert(file:read('*l'))
-    local resume_id = assert(file:read('*l'))
     assert(file:close())
     nefor.emit_raw('chat.model.set_ack', { selection_origin = 'session_history',
-      session_id = session_id, resume_id = resume_id, provider = 'lookalike-provider', model = 'provider-history-lookalike', reasoning_effort = 'high' })
+      session_id = session_id, provider = 'lookalike-provider', model = 'provider-history-lookalike', reasoning_effort = 'high' })
     nefor.emit('hello', { model = model })
   end)
 end

@@ -53,7 +53,7 @@ jq -e --slurpfile before "$local_tmp/before.json" '
 jq -e --slurpfile before "$local_tmp/before.json" '
   del(.provider, .model, .reasoning_effort) == ($before[0] | del(.provider, .model, .reasoning_effort))
 ' "$workspace/reopened/frontend-state.json"
-jq -es '
+jq -es --arg session "${name%.jsonl}" '
   map([.source, .origin, .ack_model]) == [
     ["agentic-loop", "session_history", "file-origin-model"],
     ["mock-plugin", null, "explicit-user-model"],
@@ -63,9 +63,7 @@ jq -es '
   ] and all(.[]; .settled) and
   .[0].before_model == "boot-default-model" and
   (.[0].session | type == "string" and length > 0) and
-  (.[0].session as $session | all(.[]; .session == $session and (.origin != "session_history" or .ack_session == $session))) and
-  (.[0].ack_resume | type == "string" and length > 0) and
-  (.[0].ack_resume as $opening | all(.[]; .origin != "session_history" or .ack_resume == $opening)) and
+  all(.[]; .session == $session and (.origin != "session_history" or .ack_session == $session)) and
   .[1].pending_model == "explicit-user-model" and .[1].pending_provider == "mock-plugin" and
   .[1].provider == "mock-plugin" and .[1].model == "explicit-user-model" and .[1].effort != "high" and
   .[2].ack_provider == "lookalike-provider" and .[2].ack_effort == "high" and

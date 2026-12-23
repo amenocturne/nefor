@@ -95,7 +95,7 @@ after([[  if each.child then shutdown.started(each.name, each.child) end]], [[
 after([[frontend.listen()]], [[
 local _, opening_fixture_err = run_fixture("session-opening", {
   actors = agent.all, session_id = launch.session_id, producer_id = agent.sessions.producer_id(),
-  request_id = frontend.request_id, resume_id = agent.resume_id,
+  request_id = frontend.request_id,
   sessions_root = settings.sessions_folder, current_session_id = agent.sessions.current_id,
   agentic_loop = agent.loop, basic_tools = agent.files,
 })

@@ -304,8 +304,7 @@ function cloneSeed(source: string, dest: string) {
   return sealTree(dest);
 }
 
-// Use only the original journal rows. A replay envelope can carry a saved
-// request/reply as data; it cannot witness a Build in the replacement engine.
+// A new producer reopening the same journal must build its own lead.
 function observeLeadBuilds(env: FlowEnv, openings: readonly number[], say: Say, seedHash?: string) {
   const expected = seedHash === undefined ? "miss" : "hit";
   const cache = join(env.NEFOR_FLOW_DATA, "mag/cache");
@@ -328,8 +327,7 @@ function observeLeadBuilds(env: FlowEnv, openings: readonly number[], say: Say, 
       const { from, body } = JSON.parse(row.payload);
       if (row.target == null && from === "sessions" && body?.kind === "sessions.session_start") {
         if (active || `${body.session_id}.jsonl` !== file || typeof body.producer_id !== "string" ||
-            !body.producer_id || producers.has(body.producer_id) ||
-            (body.from_resume === true) !== (completed > 0)) fail("unexpected fresh/resume journal opening");
+            !body.producer_id || producers.has(body.producer_id)) fail("unexpected session journal opening");
         producers.add(body.producer_id);
         active = { producer: body.producer_id };
       } else if (row.target == null && from === "sessions" && body?.kind === "sessions.session_end") {
