@@ -1,9 +1,5 @@
 -- A room where programs talk to each other. None of them is an AI.
---
---   just run-example room     opens the room, and Ctrl+C closes it
---   nc -U /tmp/room.sock      in another terminal: come in and type
---
--- Close the room and open it again: it remembers.
+-- Open it with `just run-example room`.
 
 local json, here = nefor.json, NEFOR_CONFIG_DIR
 local diary = here .. "/diary.jsonl"
@@ -43,3 +39,12 @@ end
 
 if #past > 0 then nefor.engine.publish(past) end
 for name, command in pairs(programs) do nefor.plugins.spawn { name = name, command = command } end
+
+print [[
+The room is open. A parrot lives here, and a diary writes everything down.
+Come in from another terminal and say something:
+
+  nc -U /tmp/room.sock
+
+Ctrl+C closes the room. Open it again, and it remembers.
+]]
