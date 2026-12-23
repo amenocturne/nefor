@@ -372,7 +372,22 @@ function M.source(opts)
     error("tool.source: name must be a non-empty string", 2)
   end
   if type(opts.tools) ~= "table" then error("tool.source: tools must be a list", 2) end
-  local emit = opts.emit or function(body) envelope.emit_as(name, nil, body) end
+  local source
+  -- A result can be too large for a message, or not be text. Its caller still needs an
+  -- answer.
+  local function publish(body)
+    local sent, err = envelope.checked_emit_as(name, nil, body)
+    if sent then return end
+    if body.kind == tool_protocol.prepared.kind or body.kind == tool_protocol.stream.kind
+        or (body.kind == tool_protocol.result.kind and body.error_code ~= "output_rejected") then
+      return source.result(body.id, {
+        error = name .. ": response could not be published", error_code = "output_rejected",
+      })
+    end
+    nefor.log.error("tool.source: publication refused",
+      { source = name, id = body.id, kind = body.kind, error = tostring(err) })
+  end
+  local emit = opts.emit or publish
   if type(emit) ~= "function" then error("tool.source: emit must be a function", 2) end
 
   local ordered, by_name = {}, {}
@@ -395,7 +410,7 @@ function M.source(opts)
   local invoke_kind = tool_protocol.addressed(name, tool_protocol.invoke).kind
   local cancel_kind = tool_protocol.addressed(name, tool_protocol.cancel).kind
   local pending = {}
-  local source = { name = name, tools = ordered }
+  source = { name = name, tools = ordered }
 
   function source.get(tool_name) return by_name[tool_name] end
 

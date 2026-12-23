@@ -6,17 +6,18 @@
 -- actor that does it:
 --
 --   call ──> gate ──> basic-tools       files ───────────────> actions ──> a program
---                 ──> read-only-tools   skills, instructions      ^
+--                 ──> read-only-tools   instruction files         ^
+--                 ──> own-tools         those of tools.lua        │
 --                 ──> lead-workflow     workflows ──> their steps ┘
 --
 -- The actions actor does things without knowing who asked. A step of a workflow, such as
 -- a shell script, goes there directly: the workflow was approved as a whole, with
 -- `judge` below.
 --
--- To add a tool: define it with libs.tool beside the skill tool in skills.lua, and name
--- it in mag/lib/nefor/toolsets.json for the agents that may use it.
+-- To add a tool of your own, see tools.lua.
 local compositor = require("libs.compositors.tools")
 local policy = require("libs.model-context-policy")
+local tool = require("libs.tool")
 
 local M = {}
 
@@ -26,7 +27,7 @@ local function command_judge(settings, classifier)
   local ok, judge = pcall(require("libs.tool-validator").build, {
     classifier = classifier,
     classifier_args = require("config.classifier"),
-    command_fastpaths = settings.command_fastpaths,
+    command_fastpaths = {}, -- config/classifier.lua says it all
     submit = require("libs.tool-validator.local-process").submit(nefor.process, settings.classifier_timeout_ms),
   })
   if not ok then return nil, { code = "invalid_classifier_settings", message = tostring(judge) } end
@@ -49,7 +50,7 @@ end
 --   names, settings       the names of the actors, and config/settings.lua
 --   binaries, classifier  the paths of the programs
 --   folder                where nefor was started
---   skills                { folders, of_project } (skills.lua)
+--   projects_have_skills  the gate then says in which project an agent works
 --   lost(peer, message)   a program stopped, and nobody knows what became of its work
 --   reply_lost()          a file was read, and MAG will never get it
 --   capability_lost       the loop's: the same as `lost`, for the lead's own calls
@@ -82,12 +83,14 @@ function M.new(opts)
   -- A file goes to the model that asked, through MAG, and not over the bus. The bus gets
   -- a marker, and the session keeps what the model could see of it.
   local file_replies = require("libs.compositors.private-tool-replies").new { source = names.files }
+  local write_folders, folders_err = require("runtime.write_folders").new(folder, settings.write_folders)
+  if folders_err then return nil, folders_err end
   local files, files_err = compositor.basic_actor_spec {
     binary = opts.binaries["basic-tools"],
     actions = actions,
     gate = names.gate,
     max_read_bytes = policy.item_limit,
-    prepared_writes = require("runtime.write_folders").new(folder, settings.write_folders),
+    prepared_writes = write_folders,
     observe_file_dispatch = announce_folder,
     private_file_result_transport = file_replies,
     on_private_file_reply_lost = opts.reply_lost,
@@ -96,10 +99,18 @@ function M.new(opts)
   if files_err then return nil, files_err end
   actors[#actors + 1] = files
 
-  -- Agents can read skills and instruction files without being able to write anything.
-  local skills, skills_err = require("skills").build(opts.skills.folders, names.gate, folder, policy.item_limit)
-  if skills_err then return nil, skills_err end
-  actors[#actors + 1] = skills
+  -- It finds the instruction files of a folder.
+  local instructions, instructions_err = require("libs.read-only-tools").build {
+    gate = names.gate, instruction_cwd = folder, instruction_actions = names.actions,
+    include = { "discover_instruction_files" },
+  }
+  if instructions_err then return nil, instructions_err end
+  actors[#actors + 1] = instructions
+
+  local own = tool.actor { gate = names.gate, source = tool.source {
+    name = "own-tools", tools = require("tools")(settings, policy.item_limit),
+  } }
+  actors[#actors + 1] = own
 
   local in_cwd = { folders = { { from = "cwd", arg = "cwd" } } }
   local gate_err
@@ -107,7 +118,7 @@ function M.new(opts)
     { opts.binaries["tool-gate"], "--file-tool-source", names.files }, {
       instruction_cwd = folder,
       instruction_actions = names.actions,
-      publish_action_scope = opts.skills.of_project ~= nil,
+      publish_action_scope = opts.projects_have_skills,
       -- The folder a command works in is the one it names.
       action_contexts = { { name = "shell.script", context = in_cwd }, { name = "process.exec", context = in_cwd } },
     })
@@ -117,7 +128,8 @@ function M.new(opts)
   return {
     actors = actors, actions = actions, files = files, git = git, gate = gate,
     file_replies = file_replies,
-    sources = { files.source, skills.source }, -- of tools; the workflow tools and some providers have more
+    -- Where the tools are from. The workflow tools and those of some providers come to these.
+    sources = { files.source, instructions.source, own.source },
     judge = step_judge(settings, commands),
   }
 end

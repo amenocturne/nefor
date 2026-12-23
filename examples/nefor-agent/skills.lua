@@ -3,7 +3,7 @@
 --
 -- An agent hears of them by name: in its prompt (`context`), and when it begins to work
 -- in another project that has its own (`deferred_project_notice`). It loads one with the
--- `skill` tool (`build`), which comes with a tool that finds a folder's instruction files.
+-- `skill` tool, which is in the list of tools.lua.
 
 local tool = require("libs.tool")
 local display = require("nefor.tool_display")
@@ -69,44 +69,35 @@ function M.deferred_project_notice(folders, startup_cwd)
   return notice, prepare
 end
 
--- The tools, as an actor. `gate` is the name of the tool gate, `instruction_cwd` the
--- folder nefor was started in. A skill larger than max_skill_bytes is refused.
-function M.build(folders, gate, instruction_cwd, max_skill_bytes)
-  return require("libs.read-only-tools").build {
-    gate = gate,
-    instruction_cwd = instruction_cwd,
-    instruction_actions = "actions",
-    include = { "discover_instruction_files" },
-    extra_tools = { tool.define {
-      name = "skill",
-      description = "Load an available workflow skill by name. Supply the project path to look up skills in that project.",
-      display = {
-        compact = { label = "load skill" },
-        expanded = { label = "load skill", fields = display.fields({}) },
-        result = { kind = "receipt", text = "skill loaded", fields = display.fields({}) },
-      },
-      parameters = { type = "object", properties = {
-        name = { type = "string" }, path = { type = "string" },
-      }, required = { "name" } },
-      permission = "ReadOnly",
-      approval = {
-        ReadOnly = { decide = "safe", describe = tool.nothing },
-        Default = { decide = "safe", describe = tool.nothing },
-      },
-      prepare = tool.nothing,
-      execute = function(args, call)
-        local path = skill_paths(folders, args.path or nefor.engine.cwd())[args.name]
-        local file = path and io.open(path, "r")
-        if not file then call.err("No readable skill named " .. args.name); return end
-        local content = file:read(max_skill_bytes + 1)
-        file:close()
-        if not content then call.err("Skill is empty"); return end
-        if #content > max_skill_bytes then
-          call.err("Skill exceeds the tool result size limit"); return
-        end
-        call.ok(content)
-      end,
-    } },
+-- The tool that loads a skill. One larger than `max_bytes` is refused.
+function M.tool(folders, max_bytes)
+  return tool.define {
+    name = "skill",
+    description = "Load an available workflow skill by name. Supply the project path to look up skills in that project.",
+    display = {
+      compact = { label = "load skill" },
+      expanded = { label = "load skill", fields = display.fields({}) },
+      result = { kind = "receipt", text = "skill loaded", fields = display.fields({}) },
+    },
+    parameters = { type = "object", properties = {
+      name = { type = "string" }, path = { type = "string" },
+    }, required = { "name" } },
+    permission = "ReadOnly",
+    approval = {
+      ReadOnly = { decide = "safe", describe = tool.nothing },
+      Default = { decide = "safe", describe = tool.nothing },
+    },
+    prepare = tool.nothing,
+    execute = function(args, call)
+      local path = skill_paths(folders, args.path or nefor.engine.cwd())[args.name]
+      local file = path and io.open(path, "r")
+      if not file then return call.err("No readable skill named " .. args.name) end
+      local content = file:read(max_bytes + 1)
+      file:close()
+      if not content then return call.err("Skill is empty") end
+      if #content > max_bytes then return call.err("Skill exceeds the tool result size limit") end
+      call.ok(content)
+    end,
   }
 end
 

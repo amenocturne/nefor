@@ -5,7 +5,7 @@
 --
 --   sessions        writes the bus to a file, and reads it back
 --   loop            runs the lead, one prompt after the other
---   tools           files and skills, the gate, and what carries things out
+--   tools           files, instructions, your own; the gate; and what carries things out
 --   workflows       the tools to write and run workflows
 --   providers       the models
 --   mag, nodes      the graphs, and the work of their nodes
@@ -88,7 +88,7 @@ return function(root, packages, programs, settings, providers, launch)
   tools, err = require("runtime.tools").new {
     names = { gate = GATE, files = FILES, actions = ACTIONS },
     settings = settings, binaries = programs, classifier = packages.classifier.roots.bin .. "/da",
-    folder = folder, skills = { folders = settings.skills_folders, of_project = skills_of_project },
+    folder = folder, projects_have_skills = skills_of_project ~= nil,
     capability_lost = loop.capability_lost,
     lost = function(program, message)
       -- First the lead's requests that wait for it. An interrupted workflow would complete
@@ -126,7 +126,7 @@ return function(root, packages, programs, settings, providers, launch)
   -- === Providers ===
 
   agent.providers, err = require("runtime.providers").actors(providers, {
-    binaries = programs, root = root, lua_root = packages.runtime.roots.lua, tool_gate = GATE,
+    binaries = programs, root = root, lua_root = packages.nefor.roots.lua, tool_gate = GATE,
     selected_provider = agent.selected_provider, project_skills = skills_of_project,
   })
   if err then return nil, err end
@@ -149,7 +149,7 @@ return function(root, packages, programs, settings, providers, launch)
     "--nodes", root .. "/nodes/declarations.json",
     "--tool-gate", GATE,
     "--file-tool-source", FILES,
-    "--lua-root", packages.runtime.roots.lua,
+    "--lua-root", packages.nefor.roots.lua,
     "--data-root=" .. nefor.fs.data_root(),
   }, settlements, tools.file_replies)
   add(agent.mag)

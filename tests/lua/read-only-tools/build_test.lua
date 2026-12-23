@@ -67,7 +67,9 @@ assert_true(not discovery.output:find("Root repository guidance", 1, true),
 
 -- The actual example agent source advertises a surviving capability and can satisfy
 -- a readiness barrier without any deleted base tool.
-local example = require("skills").build({}, "tool-gate", READ_ONLY_TEST_WORKSPACE, 32 * 1024)
+local example = rot.build { gate = "tool-gate", instruction_cwd = READ_ONLY_TEST_WORKSPACE,
+  instruction_actions = "actions", include = { "discover_instruction_files" },
+  extra_tools = require("tools")({ skills_folders = {} }, 32 * 1024) }
 local example_names = advertise(example)
 assert_true(example_names.discover_instruction_files, "example agent advertises repository discovery")
 for _, name in ipairs(removed) do

@@ -62,7 +62,7 @@ end
 -- `root` is the config's folder, and `checkouts` has the folders to use instead of pinned
 -- packages. Returns the packages, each with its `path` and the folders in it (`roots`):
 --
---   runtime      nefor itself
+--   nefor        nefor itself
 --   classifier   da
 --   mag          the MAG language
 --   programs(names)    the paths of nefor's programs, by name
@@ -75,15 +75,15 @@ return function(root, checkouts, only_install)
   local installed, err = install(nefor.fs.data_root() .. "/packages", { wanted.nefor, wanted.da, wanted.mag }, host)
   if err then return nil, err end
   if not installed then return failed("nefor-pm returned no packages or error.") end
-  local packages = { runtime = installed[1], classifier = installed[2], mag = installed[3] }
-  for _, needed in ipairs({ { "runtime", "nefor" }, { "classifier", "da" }, { "mag", "mag" } }) do
+  local packages = { nefor = installed[1], classifier = installed[2], mag = installed[3] }
+  for _, needed in ipairs({ { "nefor", "nefor" }, { "classifier", "da" }, { "mag", "mag" } }) do
     if not packages[needed[1]] then return failed("Required example package missing: " .. needed[2]) end
   end
   if only_install then return packages end
 
   -- Installing may wait for a program. After this nothing can, so no actor ever does.
   nefor.engine.refuse_sync_processes()
-  local exposed, expose_err = host.expose(root, packages.runtime)
+  local exposed, expose_err = host.expose(root, packages.nefor)
   if not exposed then return nil, expose_err end
 
   function packages.programs(names)

@@ -10,9 +10,7 @@
 -- call.ok(text) or call.err(message). Included tools and extras share
 -- advertisement and dispatch on every live gate hello.
 
-local tool_protocol = require("nefor.tool_protocol")
 local tool = require("libs.tool")
-local envelope = require("core.envelope")
 local instruction_display = require("nefor.instruction_display")
 local instruction_files = require("libs.instruction-files")
 local tool_display = require("nefor.tool_display")
@@ -203,19 +201,7 @@ local function build(opts)
     tools[#tools + 1] = definition
   end
 
-  local source
-  local function publish(body)
-    local admitted, err = envelope.checked_emit_as(SOURCE_NAME, nil, body)
-    if admitted then return end
-    if body.kind == tool_protocol.prepared.kind or body.kind == tool_protocol.stream.kind
-        or (body.kind == tool_protocol.result.kind and body.error_code ~= "output_rejected") then
-      return source.result(body.id, {
-        error = "read-only-tools: response could not be published", error_code = "output_rejected",
-      })
-    end
-    nefor.log.error("read-only-tools: publication refused", { id = body.id, kind = body.kind, error = tostring(err) })
-  end
-  source = tool.source { name = SOURCE_NAME, tools = tools, emit = publish }
+  local source = tool.source { name = SOURCE_NAME, tools = tools }
   local spec = tool.actor { source = source, gate = gate }
   if git then
     local receive_tool = spec.receive_msg

@@ -26,7 +26,9 @@ fn gate_specs(lua: &mlua::Lua) -> Vec<Value> {
         local files = require('libs.basic-tools').tools {
           max_read_bytes = 32768, decide_write = 'safe', invoke = unused,
         }
-        local discovery = assert(require('skills').build({}, gate, example, 32768))
+        local discovery = assert(require('libs.read-only-tools').build { gate = gate, instruction_cwd = example,
+          include = { 'discover_instruction_files' } })
+        local own = { name = 'own-tools', tools = require('tools')({ skills_folders = {} }, 32768) }
         local workflow, err = require('libs.lead-workflow').new {
           tool_gate = gate, sessions_root = example, current_session_id = unused,
           resolve_model_snapshot = unused, decide_capability = unused,
@@ -38,7 +40,7 @@ fn gate_specs(lua: &mlua::Lua) -> Vec<Value> {
           },
         }
         assert(workflow, err and err.message)
-        local sources = { {name = 'basic-tools', tools = files}, discovery.source, workflow.source }
+        local sources = { {name = 'basic-tools', tools = files}, discovery.source, own, workflow.source }
         local specs = nefor.json.mark_array({})
         for _, source in ipairs(sources) do
           for _, definition in ipairs(source.tools) do
