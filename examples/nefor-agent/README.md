@@ -2,6 +2,9 @@
 
 This Lua configuration runs a terminal chat, a headless server or a single headless turn. It uses a scripted mock model by default, with no provider credentials. ChatGPT, OpenRouter, and Ollama are optional.
 
+To read the configuration, start with [`init.lua`](init.lua). To change something, start with
+[`config/settings.lua`](config/settings.lua): it holds most choices and names the files for the rest.
+
 - [Installation](docs/installation.md) and [first run](docs/getting-started.md)
 - [Configuration](docs/customization.md) and [provider selection](docs/providers-and-tools.md)
 - [Permissions](docs/permissions.md), [sessions](docs/sessions.md), and [workflows](docs/workflows.md)

@@ -1,10 +1,8 @@
--- examples/nefor-agent/mock-provider/init.lua — the example agent's interactive mock.
+-- What the mock provider answers, so that the example can be tried without an account.
 --
--- A canned demo for developers who launch `nefor --config ./examples/nefor-agent`
--- without a real model: each recognised input exercises one part of the chat
--- surface, tool gate, or MAG kernel; anything else prints the help below.
--- The provider wire protocol comes from `libs.mock-provider`; this file holds
--- only the demo's behavior. Tests supply their own behavior beside the test.
+-- Some inputs show a part of nefor: a tool call, a workflow, a long answer. Anything else
+-- gets the help below. libs.mock-provider speaks the protocol of a provider; this file
+-- only says what comes back (`respond`, near the end). It runs in the mock-plugin process.
 
 local mock = require("libs.mock-provider")
 

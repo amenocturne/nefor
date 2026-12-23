@@ -1,37 +1,55 @@
 # Configuration
 
-## Example agent settings
+## Settings
 
-Both entry points select `config/defaults.lua` for stock model preferences and
-provider usage IDs. Engine actor settings live in `init.lua`, and the bounds
-they run with in `config/limits.lua`; the startup plumbing behind them is in
-`runtime/`. The TUI's usage
-display, inspector timeout, welcome banner, and `@` path suggestions are set in
-`frontend/chat/init.lua`.
+[`config/settings.lua`](../config/settings.lua) holds the model, the reasoning effort, skill
+folders, write folders, approvals and timeouts, and names the files for everything else.
 
-Keep machine-local preferences in `config/local.lua`, which is ignored by Git. The file must return a table; if it fails to load, startup stops.
+Settings for one machine go in `config/local.lua`, which Git ignores. It returns a table
+with the same names, and what it says wins:
 
 ```lua
 return {
-  provider = "mock-plugin",
-  model = "mock-model",
+  provider = "chatgpt",
+  model = "gpt-5.6-sol",
   reasoning_effort = "medium",
-  skills_folders = { ".claude/skills", ".codex/skills", ".nefor/skills" },
+  skills_folders = { "/Users/me/skills", ".nefor/skills" },
 }
 ```
 
-`init.lua` selects skill folders. Use absolute paths for shared folders and relative paths for the starting directory and for projects. An agent's first dispatched tool action in a project announces the skills from its relative folders in that agent's conversation history and later model requests. The example agent uses the tool's existing filesystem scope (including the Git root when applicable); there is no project selector. Starting in a subdirectory does not make the launch project a new scope. The announcement is once per project in the agent’s active history. To load a project skill, pass the announced path to `skill`. Each skill lives at `<folder>/<name>/SKILL.md` (lowercase `skill.md` also works).
+`NEFOR_DEFAULT_PROVIDER`, `NEFOR_DEFAULT_MODEL`, `NEFOR_SESSIONS_DIR` and
+`NEFOR_STARTUP_TIMEOUT_MS` replace a setting too, unless `config/local.lua` has it. The
+options `--model` and `--effort` win over all of them. If `config/local.lua` can't be
+loaded, startup stops and says why.
 
-Edit the lead, worker, and shared text in `prompt-sources/`. `runtime/prompts.lua` assembles those fragments; `init.lua` adds the MAG authoring material, whose introduction is `prompt-sources/reasoners.md`.
+## Prompts
+
+Edit the texts in `prompt-sources/`: `lead.md` and `worker.md` are the roles, and
+`shared.md` is for both. `reasoners.md` introduces the part about MAG, whose content is
+listed in `config/mag-authoring.lua`. `runtime/prompts.lua` puts a prompt together.
+
+## Skills
+
+A skill is a folder with a `SKILL.md` (or `skill.md`). Use an absolute path in
+`skills_folders` for skills of your own, and a relative one for those a project brings.
+Agents know the skills of the folder nefor was started in from their prompt. Relative
+folders are also looked up in every other project: when an agent first does something
+there, it is told once which skills that project has. To load one of them, it passes the
+project's path to `skill`. Starting in a subfolder of a repository doesn't make it a
+project of its own.
 
 ## Providers
 
-See [Providers and tools](providers-and-tools.md) for opt-ins. The lead and newly started workers use the current session model and reasoning effort.
+See [Providers and tools](providers-and-tools.md). The lead and the workers it starts use the
+session's current model and reasoning effort.
 
-The example selects its command classifier policy in `init.lua`. Edit the
-`ReadOnly` and `Default` flag arrays in `config/classifier.lua` to change the
-authored policy; the gate still applies the current permission mode.
+To add a provider without editing `config/providers.lua`, put it in `extra_providers` of
+`config/local.lua`. It is a table like the ones in that file, with a `name` of its own:
 
-To append providers without changing `init.lua`, set `extra_providers` in
-`config/local.lua` to an array of provider specifications. Give each a unique
-`name`; use the examples in `init.lua` as templates for the `kind` and options.
+```lua
+return {
+  extra_providers = {
+    { name = "lab", kind = "openai", base_url = "http://localhost:8080" },
+  },
+}
+```

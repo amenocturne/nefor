@@ -4,15 +4,17 @@ The lead can write MAG sources in its workflow workspace, preview what they woul
 
 ## MAG authoring settings
 
-The example selects its MAG module roots, build cache, guides, public modules,
-and toolsets together in `init.lua`. The compiler and the lead and worker
-prompts use the same ordered module roots. The public-module list says which
-sources to embed and which paths to mention without embedding. Keep private
-modules off that list.
+`config/mag-authoring.lua` lists what agents learn about MAG: the guides, the modules they
+can import and the toolsets they can give to agents of a workflow. For each module it says
+whether the prompt has its source or only its path. A module that isn't on the list isn't
+mentioned. `runtime/prompts.lua` has the folders where imports are looked up; the compiler
+uses the same ones.
+
+What a node is, and which file does the work of each, is described in `nodes/init.lua`.
 
 ## Sidebar and run inspection
 
-Use the sidebar to inspect runs and their nodes. The tool detail view shows tool arguments and results. Paste an image into a prompt or use `read_image` to read an existing image; the terminal supports copying selected content. Clicking a Markdown link shows `Link: no action`; the example agent does not open links.
+Use the sidebar to inspect runs and their nodes. The tool detail view shows tool arguments and results. Paste an image into a prompt or use `read_image` to read an existing image; the terminal supports copying selected content. Clicking a link opens it in the browser.
 
 ## Path references
 

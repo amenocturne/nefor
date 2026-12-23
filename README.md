@@ -122,7 +122,7 @@ tools, or different wiring:
 
 ```sh
 $EDITOR ~/.config/nefor/config/local.lua
-$EDITOR ~/.config/nefor/init.lua
+$EDITOR ~/.config/nefor/config/settings.lua
 ```
 
 A Nefor composition is an `init.lua`. Use the example as the concrete reference

@@ -59,9 +59,6 @@ share/nefor/CHANGELOG.md       # when present
 
 Nix exposes `nefor`, `nefor-engine`, `nefor-agent`, and a Home Manager module across its declared systems. Homebrew is another install channel, not a different runtime architecture.
 
-## Virtual CLIs
-
-
 ## Compatibility
 
 Before a public stability commitment, compatibility is guaranteed only within a minor `0.y.x` line. A new minor line may break configuration, protocol, session, or module contracts rather than carrying compatibility shims. A distribution that pins/repackages Nefor must choose and document its own upgrade policy.
