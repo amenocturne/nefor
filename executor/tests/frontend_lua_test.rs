@@ -103,7 +103,6 @@ frontend_lua_tests! {
     saved_session => "saved_session_test.lua",
     session => "session_test.lua",
     shutdown => "shutdown_test.lua",
-    switch => "switch_test.lua",
     terminal_ready => "terminal_ready_test.lua",
 }
 
@@ -130,7 +129,6 @@ fn every_frontend_lua_file_has_a_test() {
             "saved_session_test.lua",
             "session_test.lua",
             "shutdown_test.lua",
-            "switch_test.lua",
             "terminal_ready_test.lua",
         ],
         "add a test above for each frontend Lua file"

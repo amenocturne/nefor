@@ -13,6 +13,10 @@
 --
 -- Leaving, for another session or for good, ends the engine. Before that the
 -- recorder writes the rest of the session and says so (`flush`).
+--
+--   bus <──> this file <──> actor.lua <──> connector.lua <──> terminal
+--                             │
+--                             └─ the chat: terminal_chat.lua, chat/
 
 local event = require("core.event")
 local envelope = require("core.envelope")
@@ -23,7 +27,8 @@ local saved_session = require("frontend.saved_session")
 local routes = require("frontend.routes")
 local messages = require("frontend.chat.opening_messages")
 local inspector_feed = require("frontend.inspector_feed")
-local frontend = require("frontend.init")
+local actor = require("frontend.actor")
+local connector = require("frontend.connector")
 
 local M = {}
 
@@ -54,8 +59,9 @@ function M.new(options)
   local prepared         -- a saved session's rows, ready to show
   local can_retry        -- the session was refused, and another may be opened
   local leaving          -- the terminal goes on to another engine
-  local flush            -- what the recorder was asked to finish: { request_id, reason = "switch" or "quit" }
+  local flush            -- the recorder was asked to finish, by this request
   local closed
+  local connection, stop_display -- the terminal, once it is there
 
   -- Set by the actor: show a message from the bus, one of our own, or many at
   -- once.
@@ -80,20 +86,62 @@ function M.new(options)
   end
 
   -- Ask the recorder to finish writing. The bus keeps the order, so its answer
-  -- comes after everything the chat sent before is written.
-  local function request_flush(body, reason)
+  -- comes after everything the chat sent before is written. A saved session can
+  -- hold such answers too, but its rows are on the bus before anything is asked.
+  local function request_flush()
     stop_awaiting_runs()
     local id = recorder.current_id()
-    if not id then
-      return close(reason == "quit" and 0 or 1, "Private frontend closed without an active session")
-    end
-    flush = { request_id = body.request_id, reason = reason }
-    body.session_id, body.producer_id = id, recorder.producer_id()
-    local sent, err = envelope.checked_emit_as("example-agent", "sessions", body)
+    if not id then return close(0) end
+    flush = envelope.uuid_lite()
+    local sent, err = envelope.checked_emit_as("example-agent", "sessions", session.flush_requested {
+      request_id = flush, session_id = id, producer_id = recorder.producer_id(),
+      allow_empty_handoff = true,
+    })
     if not sent then
       log_error(err)
       close(1, "Cannot request session flush")
     end
+  end
+
+  local function flushed(entry)
+    if not flush or closed then return end
+    local done = event.decode(entry).body
+    -- An actor of the config may have asked for a flush of its own.
+    if done.request_id ~= flush then return end
+    if done.error then return close(1, done.error.message) end
+    if exec then return exec.flushed() end
+    close(0)
+  end
+
+  -- The person quit, and the terminal is closed.
+  local function quit()
+    if leaving or flush or closed then return end
+    if phase ~= "active" and resuming then return close(0) end
+    request_flush()
+  end
+
+  -- The person chose another session, which another engine runs:
+  --
+  --   1. a saved session is checked; if it can't be opened, the chat says why
+  --   2. the terminal is told which session comes next, and accepts
+  --   3. the recorder writes the rest of this session, if it ever opened
+  --   4. this engine stops, and the nefor program starts the next one
+  local function switch(request)
+    if leaving or flush or closed or not (phase == "active" or can_retry) then return end
+    local problem = request.resume and recorder.check_import(request.resume, options.validate_import)
+    if problem then
+      local shown, err = show_own { from = "frontend", body = { kind = messages.switch_refused, message = problem } }
+      if not shown then log_error(err) end
+      return
+    end
+    leaving = true
+    stop_awaiting_runs()
+    if inspector then inspector.disconnect() end
+    stop_display()
+    connection.handoff(request, function()
+      if can_retry then return close(0) end
+      request_flush()
+    end)
   end
 
   -- === Opening the session ===
@@ -196,34 +244,12 @@ function M.new(options)
   -- === What the chat asks for ===
 
   local function publish(body)
-    if body.kind == session.flush_requested.kind then return request_flush(body, "switch") end
     if phase ~= "active" or leaving or flush then return end
     if body.kind == conversation.tool_result_request.kind then
       if inspector then inspector.publish_request { from = SCREEN, body = body } end
       return
     end
     envelope.emit_as(SCREEN, nil, body)
-  end
-
-  -- `switched` hears that the session is written, when it was left for another.
-  local function listen_for_flush(switched)
-    nefor.bus.on_event(session.flush_done.kind, function(entry)
-      if not flush or closed then return end
-      local done = event.decode(entry).body
-      -- An actor of the config may have asked for a flush of its own.
-      if done.request_id ~= flush.request_id then return end
-      if done.error then return close(1, done.error.message) end
-      if flush.reason == "switch" then return switched() end
-      if exec then return exec.flushed() end
-      close(0)
-    end)
-  end
-
-  -- The person quit, and the terminal is closed.
-  local function quit()
-    if leaving or flush or closed then return end
-    if phase ~= "active" and resuming then return close(0, "Terminal closed during resume") end
-    request_flush(session.flush_requested { request_id = envelope.uuid_lite(), allow_empty_handoff = true }, "quit")
   end
 
   -- A new session has nothing to show until it is open, and must not look ready.
@@ -233,56 +259,39 @@ function M.new(options)
     if resuming or phase ~= "waiting" then return view(state) end
   end
 
-  local parts = {
-    channel = assert(options.channel),
-    exec = exec, chat = chat, display = projections,
-    open_link = options.open_link,
-    new_id = envelope.uuid_lite,
-    fold = function(show_entry, show_message, show_batch)
-      show, show_own, show_all = show_entry, show_message, show_batch
-      nefor.bus.on_fold(receive)
-    end,
-    publish = publish,
-    quit = quit,
-    on_flushed = listen_for_flush,
-
-    -- Leaving for another session (switch.lua): whether that is possible now,
-    -- and whether there is anything to write first.
-    can_switch = function()
-      if leaving or flush or closed then return end
-      if phase == "active" then return "flush" elseif can_retry then return "unopened" end
-    end,
-    check_resume = function(id)
-      if id ~= nil then return recorder.check_import(id, options.validate_import) end
-    end,
-    refuse = function(problem)
-      local shown, err = show_own { from = "frontend", body = { kind = messages.switch_refused, message = problem } }
-      if not shown then log_error(err) end
-    end,
-    retire = function()
-      leaving = true
-      stop_awaiting_runs()
-      if inspector then inspector.disconnect() end
-    end,
-    shutdown = function() close(0, "Session handoff") end,
-
-    -- Something could not be sent to the terminal.
-    failed = function(message)
-      stop_awaiting_runs()
-      log_error(message)
-      if exec then
-        exec.interrupt()
-        close(1, tostring(message))
-      elseif (flush or can_retry) and not leaving then close(1, tostring(message)) end
-    end,
-    -- The channel stays open until this engine exits. Without it nobody is
-    -- there, so stop instead of running on unseen.
-    lost = function(message)
-      if exec then exec.interrupt() end
-      log_error(message)
+  -- Something could not be sent to the terminal.
+  local function send_failed(message)
+    stop_awaiting_runs()
+    log_error(message)
+    if exec then
+      exec.interrupt()
       close(1, tostring(message))
-    end,
-  }
+    elseif (flush or can_retry) and not leaving then close(1, tostring(message)) end
+  end
+
+  -- The channel stays open until this engine exits. Without it nobody is there,
+  -- so stop instead of running on unseen.
+  local function terminal_lost(message)
+    if exec then exec.interrupt() end
+    close(1, message)
+  end
+
+  local function start()
+    nefor.bus.on_event(session.flush_done.kind, flushed)
+    stop_display = actor.install {
+      chat = chat, exec = exec, display = projections,
+      open_link = options.open_link,
+      publish = publish, switch = switch, quit = quit, failed = send_failed,
+      connect = function(receive_input)
+        connection = connector.open(options.channel, receive_input, send_failed, terminal_lost)
+        return connection
+      end,
+      fold = function(show_entry, show_message, show_batch)
+        show, show_own, show_all = show_entry, show_message, show_batch
+        nefor.bus.on_fold(receive)
+      end,
+    }
+  end
 
   return {
     -- Build what a saved session will show, from its rows.
@@ -291,7 +300,7 @@ function M.new(options)
       prepared, err = saved_session.prepare(rows, opening, done, json_null)
       return prepared ~= nil, err
     end,
-    start = function() frontend.install(parts) end,
+    start = start,
   }
 end
 
