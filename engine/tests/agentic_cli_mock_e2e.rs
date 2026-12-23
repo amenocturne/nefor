@@ -6945,7 +6945,6 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     assert_eq!(reopened["loop"]["selection"], live["loop"]["selection"]);
     assert_eq!(reopened["manager"]["active"], conversation);
     expected.push(("assistant", answer));
-    assert_semantic_messages(&reopened["loop"]["history"], &expected);
     assert_semantic_messages(
         &reopened["manager"]["conversations"][conversation]["context"]["messages"],
         &expected,
@@ -6998,14 +6997,7 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
     let new = &new_owner["projection"];
     assert_eq!(edited["manager"]["active"], conversation);
     assert_eq!(edited["submitted"], 1);
-    assert_eq!(
-        rewound["loop"]["pending_edit"],
-        before["projection"]["pending_edit"]
-    );
     assert!(new.get("pending_edit").is_none());
-    assert!(edited["loop"].get("pending_edit").is_none());
-    let common = &rewound["loop"]["history_head"];
-    assert_eq!(rewound["loop"]["history_head"], live_context["history_id"]);
     let replacement = &new["messages"]
         .as_array()
         .unwrap()
@@ -7013,17 +7005,9 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
         .find(|message| message["text"] == EDIT)
         .unwrap()["id"];
     assert_ne!(target["id"], *replacement);
-    for prompt in [&target["id"], replacement] {
-        assert_eq!(
-            edited["loop"]["parents"][prompt.as_str().unwrap()],
-            *common,
-            "both prompts follow the same message"
-        );
-    }
-    for (projection, observation) in [(old, &reopened), (new, &edited)] {
+    for projection in [old, new] {
         let head = projection["messages"].as_array().unwrap().last().unwrap();
         assert_eq!(head["id"], projection["history_head"]);
-        assert_eq!(observation["loop"]["history_head"], head["id"]);
     }
     let mut branch = expected[..2].to_vec();
     branch.extend([
@@ -7031,8 +7015,6 @@ fn example_engine_owners_compare_after_a_file_only_reopen() {
         ("assistant", "answer on the edited sibling"),
     ]);
     assert_semantic_messages(&new_owner["context"]["messages"], &branch);
-    assert_semantic_messages(&edited["loop"]["history"], &branch);
-    assert_eq!(edited["loop"]["watermark"], new_owner["watermark"]);
     assert_semantic_messages(&edited["manager_reply"]["context"]["messages"], &branch);
     assert_eq!(
         edited["manager_reply"]["context"]["history_id"],
@@ -7194,8 +7176,6 @@ fn accepted_compaction_checkpoint_survives_file_only_reopen() {
         "opaque-native-test"
     );
     assert!(manager["watermark"].as_u64().unwrap() > live["compaction_sequence"].as_u64().unwrap());
-    assert_eq!(live["loop"]["watermark"], manager["watermark"]);
-    assert_eq!(live["loop"]["compaction"], *checkpoint);
     assert_eq!(live["submitted"], 2);
     assert_eq!(live["manager_reply"]["context"]["compaction"], *checkpoint);
     let provider = &live["provider_contexts"]["mock-plugin"][conversation];

@@ -389,7 +389,6 @@ eq(value, nil); eq(boundary.code, "open_message_at_turn_terminal",
 
 do
   local model_context = require("libs.model-context")
-  local live_context = require("libs.agentic-loop.conversation_projection").new()
   local store = manager.new()
   local id, sequence, facts = "batch", 0, {}
   local controller = require("frontend.chat.controller")
@@ -419,7 +418,6 @@ do
     facts[#facts + 1] = recorded
     local accepted = { kind = "conversation.fact.recorded", event = recorded }
     live_state = handlers[accepted.kind](accepted, live_state)
-    assert(not live_context:apply_recorded(recorded, id))
     local delta = { kind = "conversation.projection.delta", conversation_id = id,
       sequence = recorded.sequence, change = canonical_projection.wire_change(store:peek(id), recorded) }
     local function no_text(message)
@@ -431,7 +429,6 @@ do
     for _, message in ipairs(delta.change.context_messages or {}) do no_text(message) end
     for _, message in ipairs(delta.change.context_message_updates or {}) do no_text(message) end
     live_state = handlers[delta.kind](delta, live_state)
-    assert(live_context:apply_delta(delta))
     return delta.change
   end
   add("created")
@@ -480,7 +477,6 @@ do
   for i, name in ipairs(ids) do
     local position = #ids + 2 - i
     assert(provider.messages[position].content == expected_contents[i])
-    assert(live_context:history()[position].content == expected_contents[i], "late body updates its ordered history slot")
     assert(canonical_projection.tool_result_text(conversation, "call-" .. name) == expected_contents[i])
     assert(seen[name].output == expected_contents[i] and replayed[name].output == expected_contents[i], name)
     assert(seen[name].error == (name == "error"))

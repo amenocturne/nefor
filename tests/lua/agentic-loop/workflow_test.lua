@@ -1366,13 +1366,6 @@ do
   assert(find_kind(calls, "agentic_loop.idle") ~= nil,
     "completed turn with empty queues goes idle")
 
-  local history = agentic_loop.history()
-  assert_eq(#history, 2, "one completed turn appends one {user, answer} pair")
-  assert_eq(history[1].role, "user")
-  assert_eq(history[1].content, "hello lead")
-  assert_eq(history[2].role, "assistant")
-  assert_eq(history[2].content, "the answer")
-
   -- Turn 2 seeds the canonical history (program already cached: no
   -- second mag.load).
   _test.calls_clear()
@@ -1608,13 +1601,6 @@ do
   _test.calls_clear()
   answer(exec.body, "the config sets provider mock", delta)
 
-  local history = agentic_loop.history()
-  assert_eq(#history, 4, "the completed turn records the full transcript delta")
-  assert_eq(history[2].tool_calls[1].id, "call-1",
-    "the assistant tool-call turn survives into canonical history")
-  assert_eq(history[3].role, "tool", "the tool result survives into canonical history")
-  assert_eq(history[3].content, "-- config body", "the tool result is verbatim")
-
   assert_eq(find_kind(decode_calls(), "agentic_loop.turn_recorded"), nil,
     "the loop emits no competing durable history marker")
 
@@ -1661,11 +1647,6 @@ do
     "failed turn uses the stable error title")
   assert_eq(err_line.body.message, "provider exploded",
     "failed turn preserves its concise diagnostic")
-  local history = agentic_loop.history()
-  assert_eq(#history, 2, "failed turn records {user, placeholder} so context survives")
-  assert_eq(history[1].content, "doomed", "failed turn preserves the user message")
-  assert_eq(history[2].content, "[turn failed: provider exploded]",
-    "a non-interrupt failure records its error as the placeholder answer")
   assert_eq(find_kind(calls, "agentic_loop.turn_recorded"), nil,
     "failed turn relies on manager projection persistence")
   -- The loop is free again.
@@ -1761,21 +1742,6 @@ do
     "direct AgentError names cannot substitute for declared semantic identity")
 end
 
--- (interrupt preserves context) an interrupted lead turn settles failed with
--- an "interrupted by user" error; it records the honest interrupt placeholder
--- (not the raw error string) so the next turn sees the message was interrupted.
-do
-  fresh_loop()
-  local exec = begin_bound_turn("I'm testing interrupts", "r4b")
-  finish_turn(exec.body)
-  local history = agentic_loop.history()
-  assert_eq(#history, 2, "interrupted turn records {user, placeholder}")
-  assert_eq(history[1].content, "I'm testing interrupts",
-    "interrupted turn preserves the user message — no amnesia")
-  assert_eq(history[2].content, "[interrupted by user]",
-    "an interrupt-origin failure records the interrupt marker, not the raw error")
-end
-
 -- (single-Esc kill preserves context) Esc kills the active run via the kernel
 -- kill machinery; the killed terminal reply aborts the turn but STILL records
 -- the user's message with an interrupt placeholder — a killed turn must not
@@ -1795,11 +1761,6 @@ do
   _test.calls_clear()
   finish_turn(exec.body)
   calls = decode_calls()
-  local history = agentic_loop.history()
-  assert_eq(#history, 2, "killed turn records {user, placeholder} so context survives")
-  assert_eq(history[1].content, "kill me", "killed turn preserves the user message")
-  assert_eq(history[2].content, "[interrupted by user]",
-    "killed turn records the interrupt placeholder as the answer")
   assert_eq(find_kind(calls, "agentic_loop.turn_recorded"), nil,
     "killed turn relies on manager projection persistence")
   -- A killed turn stays quiet in the transcript (the interrupt notice already
@@ -1955,8 +1916,6 @@ do
   calls = decode_calls()
   assert_eq(find_kind(calls, "agentic_loop.turn_recorded"), nil,
     "interrupted completion emits no private history marker")
-  assert_eq(#agentic_loop.history(), 2,
-    "history gains the {user, answer} pair — the interrupted turn is remembered")
 end
 
 -- Whole-request completion waits for explicit registry settlement even after
@@ -2107,7 +2066,6 @@ do
   message("edited-user", "user", "edit this")
   message("abandoned-answer", "assistant", "drop this answer")
   fact("turn_completed", "end", { turn_id = "turn", run_id = "run" })
-  assert_eq(#agentic_loop.history(), 5)
   local head = actor._internals.get(manager_conversation_id).history_head
   local rewind = { kind = "conversation.rewind.request", request_id = "rewind",
     conversation_id = manager_conversation_id, message_id = "edited-user", expected_head = head }
@@ -2122,17 +2080,11 @@ do
   assert_eq(emitted[1].kind, "conversation.rewind.rejected")
   deliver(true)
   assert_eq(#state.pending_user_inputs, 1, "rejected rewind leaves queued input alone")
-  assert_eq(#agentic_loop.history(), 5, "rejected rewind leaves the local prefix alone")
   assert_eq(find_kind(decode_calls(), "agentic_loop.request_completed"), nil)
   send(rewind)
   assert_eq(emitted[2].change.kind, "rewind_committed")
   local marker = emitted[2]
   deliver(true)
-  local live_history = agentic_loop.history()
-  assert_eq(#live_history, 3)
-  assert_eq(live_history[1].role, "system")
-  assert_eq(live_history[2].content, "keep question")
-  assert_eq(live_history[3].content, "keep answer")
   assert_eq(#state.pending_user_inputs, 0)
   assert_eq(#state.deferred_queue, 1, "rewind does not cancel an unrelated relay obligation")
   local terminal = assert(find_kind(decode_calls(), "agentic_loop.request_completed")).body
@@ -2176,8 +2128,6 @@ do
   assert_eq(emitted[1].context.messages, nil)
   deliver(false)
   assert_eq(agentic_loop.is_ready(), true)
-  assert(require("libs.conversation-manager.domain").equal(agentic_loop.history(), live_history),
-    "live rewind and cold replay produce identical lead history")
   assert_eq(find_kind(decode_calls(), "agentic_loop.request_completed"), nil, "replay does not settle old queue entries")
   assert_eq(agentic_loop.model_snapshot().provider, "restored")
   assert_eq(agentic_loop.model_snapshot().model, "restored-model")
@@ -2203,7 +2153,6 @@ do
       from_resume = fields.from_resume, resume_id = fields.resume_id })
   end
   _test.fire_bus("sessions.session_end", { session_id = session_id, producer_id = "fixture-producer" })
-  assert_eq(#agentic_loop.history(), 2, "the conversation is kept")
   assert_eq(agentic_loop.is_ready(), true)
   assert_eq(begin_bound_turn("again").body.packet.value.value.messages[1].content, "again")
 end

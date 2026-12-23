@@ -252,7 +252,6 @@ include(sessions)
 -- conversation reader built.
 local lead_workflow
 local agentic_loop, loop_err = require("libs.agentic-loop").new {
-  read_imported = import_opening,
   resume_id = resume_id,
   cancel_workflow_request = function(id, err) return lead_workflow.cancel_request(id, err) end,
   sessions_root = settings.sessions_root,

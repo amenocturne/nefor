@@ -24,7 +24,6 @@ runtime.spawn(require("libs.tool-validator").build {
 })
 
 local loop = assert(require("libs.agentic-loop").new {
-  read_imported = true,
   resume_id = boot_id,
   current_session_id = sessions.current_id,
   cancel_workflow_request = function() error("unexpected workflow cancellation") end,

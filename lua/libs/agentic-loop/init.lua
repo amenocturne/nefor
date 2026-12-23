@@ -14,10 +14,7 @@ local envelope        = require("core.envelope")
 local ids             = require("core.ids")
 local result_text     = require("nefor.mag_result_text")
 local error_value     = require("nefor.error")
-local evidence = require("libs.conversation-manager.image-evidence")
 local replay = require("libs.sessions.replay")
-local images = require("libs.conversation-manager.image-occurrences")
-local conversation_projection = require("libs.agentic-loop.conversation_projection")
 local model_snapshot_data = require("nefor.model_snapshot")
 local mag_workspace = require("libs.mag-workspace")
 local RequestLifecycle = require("libs.agentic-loop.request-lifecycle")
@@ -56,7 +53,6 @@ local function new(opts, test_hooks)
   local cancel_workflow_request = opts.cancel_workflow_request
   local M = {}
   local workspace_store
-  local read_imported = opts.read_imported == true
 
   local active_session, startup_opening, pending_opening
   local state = {
@@ -84,10 +80,6 @@ local function new(opts, test_hooks)
       load_id    = nil,   ---@type string|nil  in-flight mag.load request id
     },
 
-    -- Read-only projection of conversation-manager's canonical recorded facts.
-    -- The loop never folds its outbound append requests optimistically: the
-    -- manager's recorded acknowledgement is the sole commit boundary.
-    conversation = conversation_projection.new(),
     conversation_id = nil,
     pending_conversation_create = nil,
     pending_system_seed = nil,    ---@type table|nil
@@ -118,10 +110,6 @@ local function new(opts, test_hooks)
   local format_deferred = result_text.format_deferred
   local request_lifecycle
   local fail_open_requests
-
-  local function conversation_history()
-    return state.conversation:history()
-  end
 
   local function restoring_opening()
     return state.resume_id ~= nil
@@ -200,13 +188,9 @@ local function new(opts, test_hooks)
 
   local function conversation_ready()
     return state.conversation_id ~= nil
-        and state.conversation:id() == state.conversation_id
         and state.pending_conversation_create == nil
         and state.pending_system_seed == nil
   end
-
-  local classify = evidence.reader()
-  local media = images.new(function(id) return state.conversation:folded(id) end)
 
   local function loop_ready()
     if state.opening_failed or state.context_error ~= nil
@@ -847,13 +831,8 @@ local function new(opts, test_hooks)
       compaction_failure("cannot compact context while a lead turn is running", pending)
       return
     end
-    if state.conversation:history_length() == 0 then
-      compaction_failure("nothing to compact", pending)
-      return
-    end
-
     if not conversation_ready() then
-      compaction_failure("conversation context is not ready", pending)
+      compaction_failure("nothing to compact", pending)
       return
     end
     local request_id = "conversation-compaction-" .. envelope.uuid_lite()
@@ -884,6 +863,11 @@ local function new(opts, test_hooks)
     if not pending or not pending.request then return end
     local request = pending.request
     local cutoff = context.safe_history_cutoff
+    if context.history_length == 0 then
+      state.pending_compaction = nil
+      compaction_failure("nothing to compact", pending)
+      return
+    end
     if context.pending_compaction or type(cutoff) ~= "number" or cutoff == 0 or type(context.policy_state) ~= "table"
         or context.policy_state.epoch_id == nil or context.watermark == nil or context.history_id == nil then
       state.pending_compaction = nil
@@ -1145,7 +1129,6 @@ local function new(opts, test_hooks)
         nefor.log.warn("agentic-loop: lead turn returned a business error", {
           run_id = run_id,
           error = display.message,
-          history_len = state.conversation:history_length(),
         })
         request_lifecycle:set_terminal(request_ids, "error", "", {
           code = decoded.kind == "malformed" and "invalid_terminal_result" or "agent_error",
@@ -1160,7 +1143,7 @@ local function new(opts, test_hooks)
       local answer = decoded.value
       nefor.log.info("agentic-loop: lead turn completed", {
         run_id = run_id,
-        answer_len = #answer, history_len = state.conversation:history_length(),
+        answer_len = #answer,
       })
       request_lifecycle:set_terminal(request_ids, "success", answer)
       request_lifecycle:release_all(request_ids, turn_obligation)
@@ -1173,7 +1156,7 @@ local function new(opts, test_hooks)
     if body.status == "killed" then
       -- The conversation manager's interrupted projection owns durable context.
       nefor.log.info("agentic-loop: lead turn killed", {
-        run_id = run_id, history_len = state.conversation:history_length(),
+        run_id = run_id,
       })
       request_lifecycle:set_terminal(request_ids, "interrupted", "", {
         code = "interrupted",
@@ -1206,7 +1189,6 @@ local function new(opts, test_hooks)
     -- this local settlement path became eligible.
     nefor.log.warn("agentic-loop: lead turn failed", {
       run_id = run_id, error = failure.message, status = body.status,
-      history_len = state.conversation:history_length(),
     })
     request_lifecycle:set_terminal(request_ids, "error", "", failure)
     request_lifecycle:release_all(request_ids, turn_obligation)
@@ -1378,12 +1360,8 @@ local function new(opts, test_hooks)
   local function handle_conversation_projection_delta(body)
     local change = body.change
     if type(change) ~= "table" then return end
-    if change.kind == "conversation_created" then
-      if state.pending_conversation_create == nil or body.conversation_id ~= state.conversation_id then return end
-    end
-    local applied, decoded = state.conversation:apply_delta(body)
-    if not applied then return end
-    change = decoded or change
+    if body.conversation_id == nil or body.conversation_id ~= state.conversation_id then return end
+    local message = change.message or change.completed_text_message
 
     if change.kind == "rewind_committed" then
       -- The chat replaces the old draft and its optimistic human queue. Relay
@@ -1422,12 +1400,8 @@ local function new(opts, test_hooks)
     end
 
     local pending_system = state.pending_system_seed
-    local completed_message_id = change.message_id
-    if completed_message_id == nil and type(change.message) == "table" then
-      completed_message_id = change.message.id
-    end
     if change.kind == "message_completed" and type(pending_system) == "table"
-        and completed_message_id == pending_system.message_id then
+        and type(message) == "table" and message.id == pending_system.message_id then
       state.pending_system_seed = nil
       flush_pending_user_inputs()
       flush_deferred()
@@ -1438,10 +1412,10 @@ local function new(opts, test_hooks)
 
     if change.kind == "message_completed" then
       local turn = state.current_turn
-      if turn and turn.intake and type(change.message) == "table" then
-        commit_initial_message(turn, change.message)
+      if turn and turn.intake and type(message) == "table" then
+        commit_initial_message(turn, message)
       end
-      commit_steered_message(change)
+      commit_steered_message({ message = message })
     end
 
     if terminal_turn_changes[change.kind] then
@@ -1510,11 +1484,7 @@ local function new(opts, test_hooks)
     state.pending_context_request = nil
     local resume = pending.reason == "resume"
     local empty_resume = resume and body.found == false and body.conversation_id == nil
-    local manual = pending.reason == "manual-compaction"
-    -- The manual query fences the cutoff; it does not replace local history.
-    local found = manual and body.found == true and body.conversation_id == state.conversation_id
-      and type(body.context) == "table"
-    if not manual and not empty_resume then found = state.conversation:apply_snapshot(body, resume) end
+    local found = body.found == true and (resume or body.conversation_id == state.conversation_id)
     if not empty_resume and not found then
       if pending.reason == "manual-compaction" then
         local compaction = state.pending_compaction
@@ -1537,7 +1507,7 @@ local function new(opts, test_hooks)
     end
     state.context_error = nil
     if resume then
-      state.conversation_id = state.conversation:id()
+      state.conversation_id = body.conversation_id
       restore_generation(body.last_generation)
       if empty_resume then ensure_conversation_id() end
       ensure_lead_program_loaded()
@@ -1847,10 +1817,6 @@ local function new(opts, test_hooks)
     state.resume_id = opening.resume_id
   end
 
-
-  -- Disposable read-only cache of conversation-manager's universal messages.
-  function M.history() return conversation_history() end
-
   local input_handler = require("nefor.message_type").receiver {
     [chat_protocol.submitted] = handle_chat_input_submit,
     [chat_protocol.nudged] = function(body)
@@ -1876,32 +1842,11 @@ local function new(opts, test_hooks)
     -- Targeted Step entries are private to the addressed peer.
     if entry.origin == "step" and entry.target ~= nil then return end
 
-    local decoded
-    if entry.historical then decoded = evidence.saved(entry.payload) else decoded = json_decode.owned(entry.payload) end
+    local decoded = json_decode.owned(entry.payload)
     if type(decoded) ~= "table" or type(decoded.body) ~= "table" then return end
     local body = decoded.body
     local kind = body.kind
-
-    local lane, control = classify(entry, decoded)
-    if lane then
-      media:observe(lane, body, decoded.from)
-      if decoded.from == "conversation-manager" and kind == conversation_protocol.fact_rejected.kind then
-        local err = media:reject(lane, body)
-        if err then nefor.log.error("agentic-loop: image rejection mismatch", err) end
-      end
-    end
-    if entry.historical and (entry.target ~= nil or kind ~= conversation_protocol.fact_recorded.kind) then return end
-
-    if kind == conversation_protocol.fact_recorded.kind then
-      if decoded.from ~= "conversation-manager" and images.has_acceptance(body) then return end
-      local event, err, commit = media:resolve(lane, body)
-      if not err then
-        err = state.conversation:apply_recorded(event, state.conversation_id, entry.historical)
-        if not err and commit then commit() end
-      end
-      if err then nefor.log.error("agentic-loop: recorded conversation fact rejected", err) end
-      return
-    end
+    local control = replay.bus_control(entry, decoded)
 
     if kind == conversation_protocol.projection_delta.kind then
       handle_conversation_projection_delta(body)
@@ -2062,7 +2007,6 @@ local function new(opts, test_hooks)
   if not configured then return nil, err end
   local initial_provider, initial_gate, initial_login = state.config.provider, state.config.tool_gate, state.config.login_message
   local initial_source, initial_entry = state.lead_program.source_dir, state.lead_program.entry
-  M.read_imported = read_imported
   opts = nil
 
 
@@ -2096,7 +2040,6 @@ local function new(opts, test_hooks)
           hash = nil,
           load_id = nil,
         }
-        state.conversation:reset()
         state.conversation_id = nil
         state.pending_conversation_create = nil
         state.pending_system_seed = nil

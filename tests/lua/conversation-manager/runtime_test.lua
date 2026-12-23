@@ -637,16 +637,10 @@ do
   local projection = require("libs.conversation-manager.projection")
   local codec = require("nefor.completed_text_projection")
   local chat = require("frontend.chat.conversation_projection")
-  local lead = require("libs.agentic-loop.conversation_projection")
   local domain_equal = manager.domain.equal
   local store = manager.new()
   local chat_full = chat.reduce(chat.new(), { kind = "conversation.active.changed", conversation_id = "replayed" })
   local chat_compact = chat_full
-  local lead_full, lead_compact = lead.new(), lead.new()
-  for _, reducer in ipairs({ lead_full, lead_compact }) do
-    assert(reducer:apply_delta({ conversation_id = "replayed", sequence = 0,
-      change = { kind = "conversation_created" } }))
-  end
 
   local function check(event_id, kind, fields, compact_expected)
     local wire = append_fact(event_id, kind, fields)
@@ -675,9 +669,6 @@ do
     chat_full, full_actions = chat.reduce(chat_full, full)
     chat_compact, compact_actions = chat.reduce(chat_compact, wire)
     assert(domain_equal(chat_full, chat_compact) and domain_equal(full_actions, compact_actions), event_id)
-    assert(lead_full:apply_delta(full))
-    assert(lead_compact:apply_delta(wire))
-    assert(domain_equal(lead_full:history(), lead_compact:history()), event_id)
   end
 
   -- A fresh manager allows this fixture to exercise actual publications

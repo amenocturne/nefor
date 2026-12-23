@@ -298,18 +298,17 @@ elseif scenario == "seeded" then
   table.insert(orphan, #a.rows + 1, envelope(output("unknown", "occurrence-B", png_a), "actions"))
   invalid_import(orphan, "ambiguous_image_occurrence")
 
-  -- A seeded lead must apply both exact receipts without borrowing the
+  -- A provider's own copy must apply both exact receipts without borrowing the
   -- manager's store or treating the original start as live control.
-  local seed_lead = assert(require("libs.agentic-loop").new({ tool_gate = "tool-gate", login_message = "fixture",
-    provider = "fixture", sessions_root = ".", current_session_id = function() return "session" end,
-    cancel_workflow_request = function() error("unexpected cancel") end,
-    lead_program = { source_dir = ".", entry = "unused.mag" }, read_imported = true }, true))
+  local history = require("libs.provider-history").new()
   nefor.log = { error = function(message, err) error(message .. ": " .. err.code) end }
-  local same = engine(saved, "same-engine", seed_lead)
+  local same = engine(saved, "same-engine", { receive_msg = history.observe })
   same.send(control("session_start", "producer-B", "same-engine"), "sessions")
-  local lead_conversation = assert(seed_lead._internals.state.conversation:folded("conversation"))
-  assert(lead_conversation.exchange_by_id.prior.result.data == png_a)
-  assert(lead_conversation.exchange_by_id.next.result.data == png_b)
+  local images = {}
+  for _, message in ipairs(assert(history:context("conversation")).messages) do
+    if message.role == "tool" then images[message.tool_exchange_id] = message.content.data end
+  end
+  assert(images.prior == png_a and images.next == png_b)
   -- A start-shaped row isn't a boundary without the validated original provenance.
   local body = control("session_start", "producer-B", "opening-B")
   local targeted = envelope(body, "sessions")

@@ -1,5 +1,4 @@
 local chat = require("frontend.chat.conversation_projection")
-local lead_factory = require("libs.agentic-loop.conversation_projection")
 local manager = require("libs.conversation-manager")
 local projection = require("libs.conversation-manager.projection")
 local model_context = require("libs.model-context")
@@ -8,7 +7,7 @@ local protocol = require("nefor.conversation_protocol")
 
 local function run(omit, legacy)
   local id = "mixed-image"
-  local store, lead = manager.new(), lead_factory.new()
+  local store = manager.new()
   local state = chat.reduce(chat.new(), protocol.active_changed { conversation_id = id })
   local function event(kind, fields, held)
     local fact = fields or {}
@@ -20,12 +19,10 @@ local function run(omit, legacy)
     local wire = kind == "tool_result_recorded" and model_context.is_image_media(fact.result)
       and media.recorded_event(recorded) or recorded
     state = chat.reduce(state, protocol.fact_recorded { event = wire })
-    assert(not lead:apply_recorded(recorded, id))
     local delta = protocol.projection_delta { conversation_id = id, sequence = recorded.sequence,
       change = projection.wire_change(store:peek(id), recorded) }
     if not held then
       state = chat.reduce(state, delta)
-      assert(lead:apply_delta(delta))
     end
     return delta, projection.change(store:peek(id), recorded)
   end
@@ -54,13 +51,13 @@ local function run(omit, legacy)
   assert(cache[marker.sequence], "release fact captures the exact branch before its marker")
   local bad = protocol.projection_delta { conversation_id = id, sequence = marker.sequence, change = "bad" }
   local same, actions = chat.reduce(state, bad)
-  assert(same == state and #actions == 0 and not lead:apply_delta(bad))
+  assert(same == state and #actions == 0)
   bad.change = { kind = marker.change.kind, context_message_updates = { false } }
   same, actions = chat.reduce(state, bad)
-  assert(same == state and #actions == 0 and not lead:apply_delta(bad))
+  assert(same == state and #actions == 0)
   bad.change = { kind = marker.change.kind, context_message_updates = { { id = "not-this-fact", tool_text_ref = true } } }
   same, actions = chat.reduce(state, bad)
-  assert(same == state and #actions == 0 and not lead:apply_delta(bad))
+  assert(same == state and #actions == 0)
   local partial = protocol.projection_delta { conversation_id = id, sequence = marker.sequence,
     change = require("nefor.json_copy").copy(marker.change) }
   local updates = partial.change.context_message_updates
@@ -70,7 +67,7 @@ local function run(omit, legacy)
   end
   assert(dropped and #updates >= 2)
   same, actions = chat.reduce(state, partial)
-  assert(same == state and #actions == 0 and not lead:apply_delta(partial))
+  assert(same == state and #actions == 0)
   -- Preserve all text slots while dropping the last non-text (image) update.
   -- Both the reference and the older full-body wire forms must reject it.
   for _, change in ipairs({ marker.change, full_change }) do
@@ -79,13 +76,13 @@ local function run(omit, legacy)
     local removed = table.remove(missing_image.change.context_message_updates)
     assert(removed.tool_call_id == "image" and removed.tool_text_ref == nil)
     same, actions = chat.reduce(state, missing_image)
-    assert(same == state and #actions == 0 and not lead:apply_delta(missing_image),
+    assert(same == state and #actions == 0,
       "omitting a non-text release must reject the whole marker")
   end
   local forged = protocol.projection_delta { conversation_id = id, sequence = marker.sequence + 1,
     change = { kind = "rewind_committed" } }
   same, actions = chat.reduce(state, forged)
-  assert(same == state and #actions == 0 and not lead:apply_delta(forged))
+  assert(same == state and #actions == 0)
   local inactive = chat.reduce(state, protocol.active_changed { conversation_id = "other" })
   local fake_compact = protocol.projection_delta { conversation_id = id, sequence = marker.sequence + 1,
     change = { kind = "message_completed", completed_text_message = false } }
@@ -100,15 +97,13 @@ local function run(omit, legacy)
   local future = event("message_started", { message_id = "later", role = "user" }, true)
   if omit then
     state = chat.reduce(state, future)
-    assert(lead:apply_delta(future))
     assert(cache[marker.sequence] == nil, "missing marker retires when later ordered projection arrives")
     same, actions = chat.reduce(state, marker)
-    assert(same == state and #actions == 0 and not lead:apply_delta(marker))
+    assert(same == state and #actions == 0)
   else
     local release = legacy and protocol.projection_delta { conversation_id = id,
       sequence = marker.sequence, change = full_change } or marker
     state, actions = chat.reduce(state, release)
-    assert(lead:apply_delta(release))
     local outputs = {}
     for _, action in ipairs(actions) do
       if action.kind == "tool_completed" then outputs[action.exchange_id] = action.output end
@@ -117,11 +112,9 @@ local function run(omit, legacy)
     for call, bytes in pairs(expected) do
       assert(outputs[call] == bytes, "inline image metadata must not consume " .. call .. " byte share")
     end
-    local history = lead:history()
-    for i = 2, #ids do assert(history[i + 1].content == expected[ids[i]]) end
     assert(cache[marker.sequence] == nil)
     same, actions = chat.reduce(state, marker)
-    assert(same == state and #actions == 0 and not lead:apply_delta(marker))
+    assert(same == state and #actions == 0)
   end
 end
 

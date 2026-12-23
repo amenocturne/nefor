@@ -35,15 +35,6 @@ local finish_observation
 local context_request_id, manager_reply, rewind_sequence
 local submitted = 0
 local constructed_histories = {}
-local loop_projection
-if compact or edited then
-  local projection = require('libs.agentic-loop.conversation_projection')
-  local new = projection.new
-  projection.new = function(...)
-    loop_projection = new(...)
-    return loop_projection
-  end
-end
 local spawn_actor, spawn_physical = actor.spawn, nefor.plugins.spawn
 actor.spawn = function(spec)
   spawn_actor(spec)
@@ -150,26 +141,10 @@ local function inspect(path)
     roster[name] = spec.command and 'native-wrapper' or 'lua'
     if spec.source and spec.source.advertisement then source_tools[name] = spec.source.advertisement('tool-gate') end
   end
-  local loop_view = { history = loop.history(), selection = loop.model_snapshot() }
-  if compact then
-    assert(loop_projection:id() == active)
-    loop_view.watermark = loop_projection:sequence()
-    local folded = assert(loop_projection:folded(active))
-    loop_view.compaction = require('libs.conversation-manager.projection').context(folded).compaction
-  end
-  if edited then
-    assert(loop_projection:id() == active)
-    local folded = assert(loop_projection:folded(active))
-    loop_view.watermark = loop_projection:sequence()
-    loop_view.history_head = folded.head
-    loop_view.pending_edit = folded.pending_edit
-    loop_view.parents = {}
-    for _, message in ipairs(folded.messages) do loop_view.parents[message.id] = message.parent end
-  end
   local f = assert(io.open(path or 'actor-observation.json', 'w'))
   assert(f:write(nefor.json.encode({ session_id = recorder.current_id(), producer_id = recorder.producer_id(),
     actors = roster, native_peers = physical, source_tools = source_tools, registrations = registrations,
-    manager = { active = active, conversations = conversations }, loop = loop_view, compaction_sequence = compaction_sequence,
+    manager = { active = active, conversations = conversations }, loop = { selection = loop.model_snapshot() }, compaction_sequence = compaction_sequence,
     manager_reply = manager_reply, provider_contexts = local_context, effects = effects, lead_hosts = lead_hosts, submitted = submitted, effects_at_submission = effects_at_submission,
     native_work_at_submission = native_work_at_submission, from_import = opening and opening.from_import == true, native_work = native_work, rewind_sequence = rewind_sequence }), '\n'))
   assert(f:close())

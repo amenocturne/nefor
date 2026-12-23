@@ -384,7 +384,7 @@ until another activation, including a retry of the same session. A session
 end discards pending marks; a failed acquisition does not retire an open
 replay. Restoring marks never rediscovers instruction files or emits notices.
 
-Conversation-manager and agentic-loop correlate image evidence per session:
+Conversation-manager and each provider's history correlate image evidence per session:
 cold readers use the original saved starts to partition the seeded rows, and
 live rows use their own evidence. Across these partitions, canonical facts,
 accepted receipts, and occurrence uniqueness remain part of the same fold.
