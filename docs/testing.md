@@ -122,13 +122,13 @@ native-mock processes with the shipped canonical manager and provider compositor
 Its retained traces cover delayed/out-of-order write receipts, notice delivery,
 coalesced selves and gated siblings, hard/Disabled/unsupported/missing-capacity
 outcomes, successful native evidence without later usage, structured and dynamic
-workers, cancellation with late native results, and effects-free replay. The
-image-completion case checks that a large tool image appears once in the
-canonical fact and that its completion and settlement frames carry metadata
-only. The seeded-session case compacts and continues a conversation with an
-injected history. These process witnesses complement the focused
-boundary/manager tests; an isolated synchronous facet fixture is not evidence
-for that transport claim.
+workers, and cancellation with late native results. The image-completion case
+checks that a large tool image appears once in the canonical fact and that its
+completion and settlement frames carry metadata only. The saved-session process
+fixture still expects saved rows on the bus. It must move them through `read_old`
+before it can verify the current reconstruction contract. These process
+witnesses complement the focused boundary/manager tests; an isolated synchronous
+facet fixture is not evidence for that transport claim.
 
 ## Explicit local-package process fixtures
 
@@ -166,15 +166,15 @@ Lua-in-terminal target. `just test tui-all` also runs the stock example through
 real PTYs. `just check flows` covers the process contracts, including the
 assertions on durable records and non-reexecution on reopen.
 
-| Behavior | Witness |
-| --- | --- |
-| Editing, paste, submit, resize, generic mouse/link events, wheel and commanded scroll | Native terminal pump tests; engine input/layout tests cover the primitives. |
-| Streaming while scrolled away; submit repins | Native keyed append plus explicit repin in the receiver; the stock model test requires the submit to issue the transcript scroll command. |
-| Drag-to-copy after the anchor has scrolled off either edge | Native mouse input and encoded release; exact selected rows, stationary auto-scroll, and stopping at release. |
-| Animation samples elapsed time and stops on the last frame | Native receiver/renderer clock test; animation units cover the sampler. |
-| Mid-message `@` completion, subdirectory filtering, arrows, Tab, Escape, slash coexistence | Stock model with a deterministic filesystem listing. |
-| Admission, switch/reopen, queued echo ownership, model selection correlation, result ordering | Executor frontend and chat transition tests. Session flows retain their independent process/recorded-history assertions. |
-| Help, slash and permission feedback, session switch, and overflowing sidebar navigation | Stock TUI scenarios. |
+| Behavior                                                                                      | Witness                                                                                                                                   |
+| --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Editing, paste, submit, resize, generic mouse/link events, wheel and commanded scroll         | Native terminal pump tests; engine input/layout tests cover the primitives.                                                               |
+| Streaming while scrolled away; submit repins                                                  | Native keyed append plus explicit repin in the receiver; the stock model test requires the submit to issue the transcript scroll command. |
+| Drag-to-copy after the anchor has scrolled off either edge                                    | Native mouse input and encoded release; exact selected rows, stationary auto-scroll, and stopping at release.                             |
+| Animation samples elapsed time and stops on the last frame                                    | Native receiver/renderer clock test; animation units cover the sampler.                                                                   |
+| Mid-message `@` completion, subdirectory filtering, arrows, Tab, Escape, slash coexistence    | Stock model with a deterministic filesystem listing.                                                                                      |
+| Admission, switch/reopen, queued echo ownership, model selection correlation, result ordering | Executor frontend and chat transition tests. Session flows retain their independent process/recorded-history assertions.                  |
+| Help, slash and permission feedback, session switch, and overflowing sidebar navigation       | Stock TUI scenarios.                                                                                                                      |
 
 Retired: the copied Rust/Lua host and its in-process engine/transport, the
 frozen pre-extraction reducer and alternate Lua-terminal composition, and the

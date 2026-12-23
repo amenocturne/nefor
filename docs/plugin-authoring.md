@@ -131,10 +131,16 @@ plugin = json_lines_plugin.new {
 }
 ```
 
-The config adds `plugin` to its actor list like any other actor spec. By
-default `receive_msg` sees only live rows. An actor that also reads the rows
-restored from a saved session (`read_imported`) sees them with
-`entry.historical` set, and never sends those to its process again.
+The config adds `plugin` to its actor list like any other actor spec.
+`receive_msg` sees entries appended after the actor subscribes. It is the live
+action path; saved-session rows are not sent to it or to the process.
+
+An actor that needs to rebuild local state can also provide
+`read_old(rows, saved_count)`. It receives the saved journal rows and the bus
+prefix at the subscription cut in one ordered call, before `receive_msg` gets
+later entries. `saved_count` gives the number of rows from the journal. Keep
+this handler state-only: it must not invoke tools, write to the process, or
+publish messages. Actors with no saved state to rebuild leave it out.
 
 When `on_ready` or `on_line` raises, that line is logged and skipped, and the
 rest of the batch is still handled. If the line had a string `id`,

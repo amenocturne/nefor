@@ -44,7 +44,7 @@ The Lua executor exposes these `nefor.engine` bindings:
 
 - nefor.engine.send(payload, target?) publishes a Step entry to the engine's in-memory bus. Lua subscribers run when the executor reads the new entry back.
 - `nefor.engine.try_send(payload, target?)` uses the same publication path and returns `true, nil` on success or `nil, { code, message }` on admission rejection. `code` is `invalid_framing`; `message` is the executor's diagnostic string. Invalid Lua arguments still raise.
-- `nefor.engine.try_send_indexed(payload, target?)` opts into an append receipt. It returns `index, nil` on success or the same `nil, { code, message }` on rejection. `index` is the one-based position the engine assigned when appending, including any published saved prefix and intervening rows. It identifies an occurrence only within this in-memory log, not a delivery, a saved journal position, or an application sequence.
+- `nefor.engine.try_send_indexed(payload, target?)` opts into an append receipt. It returns `index, nil` on success or the same `nil, { code, message }` on rejection. `index` is the one-based position the engine assigned when appending, including rows already in the log and any intervening appends. It identifies an occurrence only within this in-memory log, not a delivery, a saved journal position, or an application sequence.
 - `nefor.engine.check_frame(payload)` checks the same framing without publishing, delivering, or writing to the bus log. It returns the same success or error values as `try_send`; it does not reserve delivery capacity.
 - `child:write(payload)` queues one line on the child’s stdin without logging it on the bus.
 
@@ -54,9 +54,11 @@ All five bindings normalize one optional final LF and reject remaining literal L
 
 Invalid arguments still raise. `send` raises on admission failure; `nefor.engine.error_kind(err)` identifies `invalid_framing` on the caught error. All three send bindings are publication, not delivery acknowledgements: the optional target is routing metadata consumed by Lua, and may identify an in-VM actor.
 
-`nefor.bus.on_event(pattern, handler)` reads matching entries from the start of the canonical log and then follows its tail. It calls `handler(entry, before_attachment)`: the second argument is true for entries already appended when that handler registered, whether or not they had been delivered yet. `core.actor` passes the same argument to `receive_msg`. It is local to that subscription, not a wire field or an indication that the entry came from a saved session. Stateful subscribers can still consume startup announcements and recorded facts during catch-up; subscribers that execute requests use that flag to avoid admitting earlier commands as new work.
+`nefor.bus.on_event(pattern, handler)` listens for matching entries appended after it registers. It calls `handler(entry)`; it does not catch up over earlier entries.
 
-`nefor.bus.on_entry(handler)` has the same cursor and attachment semantics but visits every raw log entry in order, even when there is no decodable `body.kind`. It shares the subscription order with `on_event`; neither subscription changes routing to peers.
+`nefor.bus.on_entry(handler, start_position?)` visits every raw log entry, including rows without a decodable `body.kind`. `start_position`, when supplied, is an inclusive one-based position; zero is
+invalid. The handler receives `(entry, position)`, where `position` is one-based.
+Registration returns the log end captured at that moment. With a start position, the subscription delivers entries from that position through the captured end, then later appends in order; without one, it starts at the captured end and sees only later appends. This cut includes entries already appended but not yet dispatched. Neither subscription changes routing to peers.
 
 `nefor.engine.check_log_entry(row)` returns `true` for a valid `{ts, origin, target?, payload}`
 row without publishing it. `nefor.engine.publish(batch)` converts the entire dense
@@ -73,44 +75,31 @@ as other bus clients. `read_from` opens a one-based inclusive read; catch-up and
 later writes both arrive as positioned `entry` frames. A publish result confirms
 in-memory admission, not consumption or journal persistence.
 
-A resuming config publishes saved rows before enabling live producers and calls
-`nefor.bus.set_resumed_predicate(fn)` with a function that classifies one-based
-positions. Only Lua views get `entry.historical == true`; it is not a recorded
-field and is independent of `before_attachment`. `nefor.bus.on_fold(handler)`
-visits resumed and live rows in order, even on late attachment. Fold handlers
-must not run effects for resumed rows.
-Pass `true` as the second argument to `on_fold` to receive
-`handler(entry, before_attachment, index)`, where `index` is the one-based log
-position. It is not a field of `entry`. Ordinary `on_event`/`on_entry`
-subscriptions exclude imported rows.
+Only `Publish` appends to the engine log. The executor serializes each `LogEntry` as a string and decodes those strings on read. Saved-session rows are not sent through `Publish`; process output, faults, exits and direct deliveries are not log entries. Lua decides what to publish and which rows to persist in the session journal.
 
-Only `Publish` appends to the log. The executor serializes each `LogEntry` as a string, both for individual sends and for imported batches. It decodes the strings on read. Process output, faults, exits and direct deliveries are not log entries. Lua decides what to publish and which rows to persist in the session journal.
+## Saved-session rows
 
-## Replay
+Session persistence and reconstruction belong to the Lua composition. The
+example sessions library validates a saved journal and returns its rows to the
+composition; it does not append those rows to the engine log or send them to
+plugins.
 
-Long-term session resume is owned by lua/libs/sessions.
+An actor may provide `read_old(rows, saved_count)` alongside its live
+`receive_msg(entry)` handler. `core.actor` calls `read_old` once with the saved
+rows followed by the bus prefix visible at that actor's subscription cut;
+`saved_count` is the number of rows from the saved journal. Once that callback
+finishes, `receive_msg` receives entries appended after the cut. `read_old` is
+for rebuilding actor-local state only: it must not invoke tools, publish
+messages, or otherwise repeat effects. Actors that need no old state omit it.
+The bus itself has no saved-session marker or resume-specific subscription.
 
-The sessions library uses a fresh `resume_id` for each startup opening of a
-saved session. A composition can allocate it with `new_resume_id()` before
-actor initialization and pass it as the third argument to `sessions.init_import`.
-A resume reads the journal once and seeds it as the start of the log
-(`historical` rows, never delivered to plugins and never written again);
-then `sessions.session_start` (with `from_import`) and the matching
-`sessions.resume_done` follow. An older opening's completion does not end
-it. `sessions.transition_failed` carries the `resume_id` if startup
-preallocated the ID.
-
-The recorder identifies itself with an engine-lifetime `producer_id`. A
-fresh `session_start` has no `resume_id` and omits `from_resume` or sets it
-to `false`. A resumed start has `from_resume: true` and a non-empty
-`resume_id`. For startup correlation, `request_id` is optional;
-when present it must be a non-empty string.
-
-The example agent switches sessions only through its supervised frontend.
-Its private handoff retires the old engine before booting the replacement;
-there is no live session-switch request.
-
-Seeded rows keep their exact payloads and are never written to a plugin again.
+The sessions library publishes the same live `sessions.session_start` event
+for a fresh or saved-session opening. It publishes
+`sessions.transition_failed` when an opening is refused. Components observe
+these ordinary messages and apply their own opening behavior; neither event
+identifies a saved session. The example agent switches sessions through its
+supervised frontend, which retires the old engine before booting the
+replacement; there is no live session-switch request.
 
 ## Errors and shutdown
 

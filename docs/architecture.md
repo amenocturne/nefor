@@ -63,8 +63,8 @@ decoded payload and copies its JSON-shaped tables for each caller, preserving
 array identity and nulls. Large immutable strings are shared instead of
 repeatedly parsed and allocated by adjacent consumers. A different payload
 replaces the cache; this is not a session-history cache. Consumers may mutate their returned tables without
-changing another consumer's view. Raw bus entries, replay ordering, targeting,
-and persistence remain unchanged.
+changing another consumer's view. Raw bus entries, prefix catch-up ordering,
+targeting, and persistence remain unchanged.
 
 ### Image occurrences in conversation history
 
@@ -76,7 +76,8 @@ Only the recorded event, with the manager's accepted sequence, changes
 conversation state. Each history fold resolves the image from the preceding
 bus row; older recorded events with inline bytes are still readable. Display
 projections carry metadata, while model requests use the full image from the
-folded state. Cold import validates the references before admitting any rows.
+folded state. Saved-session validation checks references before the composition
+passes any rows to actors.
 
 ## MAG authoring and runtime protocol ownership
 
@@ -328,7 +329,7 @@ Lua owns behavior that is composition-specific or bus-aware:
 - Handing each process's stdout lines to the actor that spawned it (`lua/core/actor.lua`).
 - Talking to plugins that speak their own protocol. Such a plugin is a plain program that knows nothing about nefor; inside this repository the convention is one JSON object per line, with `{"ready":true}` once it can take work. Its owning actor translates between the bus and the plugin and decides when to announce it on the bus (`lua/libs/json-lines-plugin`; git-worktree and basic-tools are such plugins, through `libs.compositors.tools.git_worktree_actor_spec` and `capability_tools_spec`, and so are MAG, through the example's `nodes/mag_process.lua`, and tool-gate, through `libs.compositors.tools.gate_spec`; each of these two is handed every bus message with its sender, and its actor publishes each body it writes; openai-provider and mock-plugin take the same `{from, body}` lines through `libs.compositors.provider.json_lines`, which folds every broadcast row into the provider's state before passing live rows through the provider compositor). A line whose handling raises is logged and skipped without failing the rest of its batch; when it carries an `id`, the owner answers that call with an error, and otherwise the error is raised again after the batch.
 - Actor spawning and dispatch wiring (`examples/nefor-agent/actors.lua` and `init.lua`, `lua/core/actor.lua`).
-- Session root selection, persistence, replacement, resume, and replay (`examples/nefor-agent/init.lua`, `lua/libs/sessions`). Rust remains session-blind; the example agent defaults the root to `$NEFOR_DATA_DIR/sessions` and permits `NEFOR_SESSIONS_DIR` to replace it.
+- Session root selection, persistence, replacement, and saved-row reconstruction (`examples/nefor-agent/init.lua`, `lua/libs/sessions`). Rust remains session-blind; the example agent defaults the root to `$NEFOR_DATA_DIR/sessions` and permits `NEFOR_SESSIONS_DIR` to replace it.
 - Command classification and whole-workflow assessment (`lua/libs/tool-validator`, `lua/libs/lead-workflow`); see [Tool approval](#tool-approval) for who decides what.
 - Tool construction (`lua/libs/tool`). Plugins provide capabilities; tools — name, description, closed parameter schema, display contract, argument validation, `prepare` and `execute`, and what a call means under every approval policy — are built only in Lua with `libs.tool`. A Rust-backed tool is a Lua tool whose `execute` sends a capability request (`libs.compositors.tools.capability_tools_spec` wraps the basic file tools); a pure-Lua tool's `execute` does the work. Every schema is closed and validated by the tool's source before either function runs, so arguments a gate approval replaces are validated too. A tool with an argument rule that deserves plain words adds `validate(args)`, checked with the schema and worded in the same style (the MAG source tools use it for their `file` name). Validation is not tool-gate's job: the gate only decides whether an invocation may execute. A call naming a tool its caller cannot use — one that does not exist, or one outside the invocation's `allowlist` — gets one answer in the same style, ``unknown tool `x`; available tools: a, b``, listing what that caller's model was offered in the order it was offered. The gate words it, because it alone holds both the registry and the invocation's allowlist; a MAG agent's run-tool actor forwards the call with its allowlist and the request-local tool names its provider actor added, and never judges the name itself.
 - Provider/tool adapters and interface reducers. The ChatGPT adapter defines its six web reads with `libs.tool` as ordinary routed tools; the provider process executes them through a standalone `/alpha/search` client sharing its Responses HTTP/auth boundary, while Lua and the tool gate retain routing and permission policy. The adapter accepts private web traffic only from the selected gate, Rust revalidates invocation provenance before HTTP, each run-tool shares its companion LLM's conversation identity, and oversized results use the gate's generic retrievable output dump rather than a web-specific persistence path.
@@ -340,7 +341,7 @@ Lua owns behavior that is composition-specific or bus-aware:
 - The basic file tools declare their required permission and a decision function in one record. Their source sends the same `action.request` contract that MAG nodes use. One Lua actions actor validates and correlates all native dispatch to the separate basic-tools and git-worktree processes. Cancelling a file or Git action detaches the caller, not the native operation; process cancellation reaches the backend. Late replies to detached work are ignored. Action messages are live transport, not session history. Startup waits for both native backend hellos, not workflow tool names. Worktree nodes still require an explicit repository, path, and branch, and callers supply each command's cwd.
 
   - Action request and cancel IDs are scoped to the envelope sender. An outstanding request cannot be replaced. The caller can reuse its ID after settlement or cancellation, but each native invocation uses a fresh private ID. Routed tools also use fresh action IDs so queued replies cannot cross tool-call generations.
-  - Raw action subscribers fold replay delimiters at their own log positions and skip commands from before attachment. The basic-tools actor advertises its tools to the gate once both the gate and the plugin are ready. Engine-reported transport failure, delivery loss, or process exit closes a backend to further actions and fails its waiters without claiming rollback.
+  - Raw action subscribers keep saved-row reconstruction separate from live commands: only the live handler executes actions. The basic-tools actor advertises its tools to the gate once both the gate and the plugin are ready. Engine-reported transport failure, delivery loss, or process exit closes a backend to further actions and fails its waiters without claiming rollback.
 
 - Repository instruction discovery and ordinary skill loading (`lua/libs/instruction-files`, `lua/libs/read-only-tools`). Discovery reports AGENTS.md/CLAUDE.md paths; `read_file` loads their contents. Configurations select skill loaders and custom read tools explicitly. Directory/search commands and Python analysis use the configured process capabilities; internal filesystem primitives remain independent of the callable tool catalog.
 - Process lifecycle and shutdown policy. A process's final stdout reaches Lua before its exit, which arrives at `on_exit(code)`; composition decides what an exit means. The example config stops on an unexpected exit or a stop request (`runtime/shutdown.lua`): it cancels turns and runs, closes the graph host's stdin and then its dependencies', waits for their exits, seals the journal with `sessions.finish_after_flush`, and calls `nefor.engine.exit(code)`. Any timeout is the config's. The CLI exits 130 after the wrapper's interrupt; the TUI quits on a second Ctrl-C.
@@ -351,52 +352,53 @@ Pure reusable mechanisms live under `lua/core` or `lua/libs`; example opinions a
 
 The example deliberately separates durable meaning from transient execution:
 
-- `lua/libs/conversation-manager` is the canonical authority for recorded conversation facts. It validates and sequences those facts, derives provider-neutral projections for the TUI/CLI, and supplies the conversation context used to create model calls. Session replay feeds recorded facts back through this owner to reconstruct state; consumers do not infer a second transcript from provider or workflow traffic.
-- `lua/libs/agentic-loop` hosts the example agent’s persistent lead MAG graph. A graph run is reused across turns; each turn has a separate identity and starts with canonical context from conversation-manager. The loop queues input and coordinates admission, steering, cancellation and compaction. These are live process state, not a competing conversation record. Opening or resuming a conversation creates a fresh graph; replay never reissues an interrupted model request or tool call.
+- `lua/libs/conversation-manager` is the canonical authority for recorded conversation facts. It validates and sequences those facts, derives provider-neutral projections for the TUI/CLI, and supplies the conversation context used to create model calls. Its `read_old` handler rebuilds state from saved rows without publishing them; consumers do not infer a second transcript from provider or workflow traffic.
+- `lua/libs/agentic-loop` hosts the example agent’s persistent lead MAG graph. A graph run is reused across turns; each turn has a separate identity and starts with canonical context from conversation-manager. The loop queues input and coordinates admission, steering, cancellation and compaction. These are live process state, not a competing conversation record. Opening a conversation creates a fresh graph; saved-state reconstruction never reissues an interrupted model request or tool call.
 
-This split keeps replay authoritative without making the conversation manager responsible for live workflow scheduling. Surface reducers render conversation-manager projections and separately observe transient workflow state.
+This split keeps saved conversation facts authoritative without making the conversation manager responsible for live workflow scheduling. Surface reducers render conversation-manager projections and separately observe transient workflow state.
 
 What waits for the lead, prompts and workflow results alike, is one list in the order it came. A turn begins with all of it, as one message per run of neighbours from the same source; each message has an ID that the conversation records it with, and a result is marked as one, so the model's context tells it from the person's words. A prompt that comes during a turn waits for the next one. A result goes into the turn that runs, and takes along everything that waits with it, so the order holds.
 
 A message is the turn's only once the conversation has recorded it. Until then it can come back to the front of the list: when MAG refuses it, or when the turn ends first. A prompt that began a turn fails with it, but a result never does, because its work is done; if a turn that began with results ends before recording them, they wait for the person's next prompt. A stop pauses the list in the same way and keeps the results. A turn is over when MAG has reported its end and the conversation has recorded it, in either order. If MAG is first, the loop asks the conversation manager a question: the manager reads the log in order, so with its answer the loop has seen everything recorded before it, also for a turn that was cancelled before it began and recorded nothing. A request ends when it has a result and neither the list, a turn nor a workflow works on it any more. The list is not kept over a restart. Nested results go to the agent that started the workflow, never to the lead.
 
-A position in a conversation is the ID of the message there, and `""` is the place before the first one. A message follows the one that was at the head when it started, so the order of the recorded facts gives every message its parent. A rewind only moves the head: a later submission starts another branch from it, and prior branches remain immutable canonical facts. Facts that depend on the branch (compactions, notices, usage) record the position they were made at. Files saved by 0.4 and before wrote a position as a list of child numbers from the start; `read_positions` in `lua/libs/conversation-manager/domain.lua` reads those. Public conversation and provider projections contain only messages on the current head's ancestry. A rewind request names the conversation, message ID, and expected head. The manager checks the message against its own copy and records it as the target. Its sequenced delta marks the branch change; consumers project the branch from the canonical facts already delivered to them, live or in replay order. No transcript is sent for rewind. A pending rewind edit is itself canonical state until the replacement user message starts, allowing session replay to restore the exact draft. A compaction applies only while the position it was made at is on the current branch.
+A position in a conversation is the ID of the message there, and `""` is the place before the first one. A message follows the one that was at the head when it started, so the order of the recorded facts gives every message its parent. A rewind only moves the head: a later submission starts another branch from it, and prior branches remain immutable canonical facts. Facts that depend on the branch (compactions, notices, usage) record the position they were made at. Files saved by 0.4 and before wrote a position as a list of child numbers from the start; `read_positions` in `lua/libs/conversation-manager/domain.lua` reads those. Public conversation and provider projections contain only messages on the current head's ancestry. A rewind request names the conversation, message ID, and expected head. The manager checks the message against its own copy and records it as the target. Its sequenced delta marks the branch change; consumers project the branch from the canonical facts already delivered to them, through saved-row reconstruction or live delivery. No transcript is sent for rewind. A pending rewind edit is itself canonical state until the replacement user message starts, so saved-row reconstruction restores the exact draft. A compaction applies only while the position it was made at is on the current branch.
 
 Structured message content remains the canonical stored value. A producer that owns the corresponding human-authored text may record it as validated `authored_prompt` metadata on the message start. Conversation-manager preserves both forms and owns their projection: provider context, transcript display, rewind selection, and restored drafts receive the authored text, while generic structured records retain JSON display fallback.
 
 A config whose providers can't be used at once may give the loop `resolve_provider_readiness = function(provider) ... end`. The resolver returns `{ status = "pending" }`, `{ status = "ready" }`, or `{ status = "failed", message = ... }` for the selected provider. Composition calls `agentic_loop.provider_readiness_changed(provider)` after changing that state. Accepted inputs remain queued while pending, terminal initialization failure settles them without invoking a provider, and the strict model snapshot is captured only at actual run admission. Cancellation/reset removes waiting input rather than retaining it in a readiness callback. Static compositions without a dynamic readiness resolver retain immediate snapshot admission. This barrier is distinct from process liveness below.
 
-An opening has a fresh `resume_id`. A resume reads the session file once and
-seeds its rows as the start of the log, marked `historical`: actors that fold
-history subscribe to them (`read_imported`), plugins never receive them, and
-the session writer never appends them again. The frontend remains in resume
-mode until the matching `sessions.resume_done`.
+The session library reads and validates a saved journal into rows for the
+composition. `core.actor.install` gives those rows to each actor that supplies
+`read_old(rows, saved_count)`, followed by the bus prefix visible at that
+actor's subscription cut. The callback runs once before later appends reach
+`receive_msg`; `saved_count` marks how many initial rows came from the journal.
+It rebuilds only that actor's local state. Saved rows are not published to the
+engine bus or sent to plugins, and actors that need no old state omit
+`read_old`.
 
-For cold import, the recorder emits `session_start` with `from_import`
-only after `seed_log` succeeds. The gate uses that activation to associate
-seeded lead instruction observations with the opening. It stages those
-observations until the matching
-`resume_done`. A matching post-activation failure drops those marks and
-retires the gate's authority to record new lead observations for that session
-until another activation, including a retry of the same session. A session
-end discards pending marks; a failed acquisition does not retire an open
-replay. Restoring marks never rediscovers instruction files or emits notices.
+A successful fresh or saved-session opening produces the same live
+`sessions.session_start` event. A refused opening produces
+`sessions.transition_failed`. Neither message identifies the opening as a
+resume; the components reconstruct any required state from rows and apply
+opening behavior from these ordinary messages. The example's gate receives
+its selected session explicitly from the startup configuration, rather than
+inferring it from a journal row.
 
-Conversation-manager and each provider's history correlate image evidence per session:
-cold readers use the original saved starts to partition the seeded rows, and
-live rows use their own evidence. Across these partitions, canonical facts,
-accepted receipts, and occurrence uniqueness remain part of the same fold.
+Conversation-manager and provider history rebuild their own image/evidence
+state from saved rows in `read_old`; live evidence continues through
+`receive_msg`. The separate paths preserve saved producer provenance and keep
+saved evidence distinct from evidence observed in the current run.
 
 The supervised example starts a fresh engine when switching sessions. Both
-the TUI and the CLI open a saved session by seeding the validated original
-rows in the empty replacement log; they do not share the previous engine log
-or re-execute work from the saved prefix.
+the TUI and the CLI use validated saved rows to reconstruct actor state in the
+replacement process; those rows remain outside its bus and do not re-execute
+work.
 
-Prompt-bearing frontends use `libs.startup-readiness` as a live-process barrier. A composition supplies `required_provider` as a function over the agentic loop's acknowledged model snapshot, so resume can change the required provider before activation completes. Only a current, non-replay `<provider>.hello` establishes provider liveness; persisted or reconstruction-authored `chat.model.set_ack` events describe selection and cannot release startup.
+Prompt-bearing frontends use `libs.startup-readiness` as a live-process barrier. A composition supplies `required_provider` as a function over the agentic loop's acknowledged model snapshot. Only a live `<provider>.hello` establishes provider liveness; a saved copy cannot release startup, and restored `chat.model.set_ack` events describe selection rather than readiness.
 
 Continuation settlement deltas describe exchange identity and status, not the raw settlement body. Text-bearing tool messages expose the shared-budget render only once it is final. Image tool messages in completion and release deltas carry media type but no image content; the provider reads the original image from local canonical context.
 
-For a single model-facing tool result, send `conversation.tool_result.request` with `request_id`, the actual `conversation_id`, and `tool_call_id`. The manager echoes the IDs on `conversation.tool_result.reply` with either `text` (including any truncation marker) or `error.code`. If the successful settlement carries an advertised full-output path, the live lookup checks only that path for existence; it can return `full_tool_output_unavailable = true` alongside the unchanged `text`. This does not read the file contents or distinguish missing from inaccessible, and neither replay nor provider context checks the path. The lookup reads the current history branch independently of the compaction cutoff and waits for no future facts: a missing, ambiguous, unsettled, or non-text result is an immediate error. The raw session bus log can contain the lookup and reply, including the availability flag. They are not canonical facts, and replay does not restore that flag: another live lookup checks the advertised path again. The example agent sets `inspector_result_timeout_ms` to 5000; it can be overridden in `config/local.lua`. Recorded conversation facts, not lookup replies, rebuild canonical history on replay.
+For a single model-facing tool result, send `conversation.tool_result.request` with `request_id`, the actual `conversation_id`, and `tool_call_id`. The manager echoes the IDs on `conversation.tool_result.reply` with either `text` (including any truncation marker) or `error.code`. If the successful settlement carries an advertised full-output path, the live lookup checks only that path for existence; it can return `full_tool_output_unavailable = true` alongside the unchanged `text`. This does not read the file contents or distinguish missing from inaccessible, and neither saved-row reconstruction nor provider context checks the path. The lookup reads the current history branch independently of the compaction cutoff and waits for no future facts: a missing, ambiguous, unsettled, or non-text result is an immediate error. The raw session bus log can contain the lookup and reply, including the availability flag. They are not canonical facts, and saved-row reconstruction does not restore that flag: another live lookup checks the advertised path again. The example agent sets `inspector_result_timeout_ms` to 5000; it can be overridden in `config/local.lua`. Recorded conversation facts, not lookup replies, rebuild canonical history from saved rows.
 
 Tool exchanges may carry optional `completion_delivery` metadata. The lead workflow assigns `sync` when a delayed MAG invocation settles through its original tool exchange, or `async` when that exchange settles with the grace acknowledgment and completion reaches the owner later. The MAG tool boundary preserves the value into the canonical tool-result fact; conversation-manager validates the closed representation and projects it unchanged. The TUI renders it directly rather than interpreting serialized tool output. Older canonical facts without the field remain valid and render without a delivery label.
 
@@ -416,7 +418,7 @@ activation and supplies canonical MAG JSON schema plus request-local
 whole saved draft; invalid edited contents remain saved. Only standalone
 submission revalidates and captures the accepted snapshot. Tool calls and
 receipts use canonical conversation facts and the ordinary graph continuation;
-accepted completion is recorded there for replay without rereading the draft.
+accepted completion is recorded there for saved-session reconstruction without rereading the draft.
 A final assistant response without submission remains in the conversation and
 receives one diagnostic system reminder per stop, continuing the same activation.
 
@@ -444,8 +446,8 @@ foreign artifact.
 
 The ChatGPT provider uses this path for Responses reasoning, message, and
 function-call output items. Encrypted reasoning therefore remains adjacent to
-the call it informed across tool continuations, later turns, and session
-replay, without exposing readable chain of thought. Artifacts are incremental
+the call it informed across tool continuations, later turns, and saved-session
+reconstruction, without exposing readable chain of thought. Artifacts are incremental
 per response rather than repeated full-history snapshots. Native compaction
 still replaces its completed history prefix; response artifacts in the neutral
 tail continue from that checkpoint.
@@ -462,7 +464,7 @@ behind every entry point — the `/model` picker, `/model <provider> <model>`, a
 - `chat.model.set_ack` is correlated against that pending pair. The matching ack
   adopts provider, model, that pair's reasoning default and that pair's context
   window in one patch, before any turn runs. An ack for another pair — a
-  provider hello, a replayed session, a superseded request — changes nothing.
+  provider hello, a saved-session acknowledgment, a superseded request — changes nothing.
   With no pending selection, an ack is adopted only for the already-active
   provider.
 - `chat.model.set_failed`, or the pending provider leaving the connected state,
@@ -563,8 +565,8 @@ prefix, its tail, or the checkpoint artifact. Manual `/compact`
 queries fresh canonical context and binds the same epoch, history, watermark and
 safe cutoff before admission. Cancellation and actor teardown
 detach pending callbacks, settle/cancel owned operations, and ignore late native
-results. Replay restores canonical facts without provider effects; a pending
-operation requires explicit recovery rather than an automatic restart.
+results. Saved-session reconstruction restores canonical facts without provider
+effects; a pending operation requires explicit recovery rather than an automatic restart.
 
 Route enforcement is deliberately out of scope: the composition targets a
 selection at a provider actor, and that actor decides what it will serve. Nefor
@@ -581,7 +583,7 @@ Provider token accounting, completed-response occupancy, and account quota are s
 
 The ChatGPT adapter emits an existing nonterminal `usage` progress event after each successful native Responses round, with `latest_response_usage` and provider/model/request correlation, and carries the latest measurement on final completion metadata. A later failed, incomplete, or unmeasured round does not erase it. The generic provider compositor stages preliminary per-request usage until successful completion; it never derives occupancy from billing aggregates or estimates. MAG preserves the measurement in per-round assistant completion metadata independently of whole-turn aggregates.
 
-Conversation-manager validates active request/provider/model correlation and records `response_usage_recorded` facts at the active history head. Canonical snapshots and deltas drive the chat measurement. Replay and rewind select the latest applicable fact or completed assistant metadata on the current history ancestry. New conversations and incompatible provider/model changes clear the displayed measurement; retries, tools, streaming, failed attempts, and successful responses missing usage retain it. Failed compaction retains it; successful compaction invalidates pre-compaction measurements until a new measured response. This is a measured snapshot, not a prediction of the next request's size.
+Conversation-manager validates active request/provider/model correlation and records `response_usage_recorded` facts at the active history head. Canonical snapshots and deltas drive the chat measurement. Saved-session reconstruction and rewind select the latest applicable fact or completed assistant metadata on the current history ancestry. New conversations and incompatible provider/model changes clear the displayed measurement; retries, tools, streaming, failed attempts, and successful responses missing usage retain it. Failed compaction retains it; successful compaction invalidates pre-compaction measurements until a new measured response. This is a measured snapshot, not a prediction of the next request's size.
 
 Model listings expose `context_windows` for default/regular capacities and optional `max_context_windows` for advertised maxima. They remain distinct: ChatGPT's `context_length` supplies the default and `max_context_window` supplies only the maximum. Chat caches capacities by provider AND model, clears missing metadata, and adopts or rolls back both with model selection. The footer boundary is `current_context_tokens` (latest completed TOTAL or unknown), `max_tokens` (default capacity), and `max_context_tokens` (advertised maximum). Missing maximum does not imply an extended window.
 
@@ -593,12 +595,12 @@ The public `p.usage` compositor contract is:
 
 - `usage.exposures = { { usage_id, initial } }` names the accounts this provider answers for. Every ID must be `<actor-name>/<local-name>`, and an actor may list each only once.
 - `usage.subscription = { usage_id, request_kind, updated_kind, error_kind, extract }` adapts a provider-native account snapshot. The compositor owns requests and extraction.
-- `usage.contributions = { { usage_id, extension, byok_extension, currency, event_kind } }` adapts authoritative completion metadata into a provider-owned session value, including deduplication and replay reconstruction.
+- `usage.contributions = { { usage_id, extension, byok_extension, currency, event_kind } }` adapts authoritative completion metadata into a provider-owned session value, including deduplication and saved-row reconstruction.
 - Values are `{ kind = "subscription", ... }`, `{ kind = "monetary", amount, currency }`, `{ kind = "free" }`, or `{ kind = "unknown", reason? }`.
 
-`nefor.account_usage_protocol` has the two public messages. `account_usage.query { usage_ids }` asks for accounts by ID, and each provider answers for the ones it exposes. `account_usage.values { values = { { usage_id, usage } } }` carries that answer, and every later change of a value. An account the provider has not read yet is requested from its process and published when it arrives, as `unknown` with a reason when it could not be read. The example agent's screen asks once when a session opens, after a resume has ended, and again on `/usage`, where an account is shown as unavailable when its provider is not running or answered `unknown`.
+`nefor.account_usage_protocol` has the two public messages. `account_usage.query { usage_ids }` asks for accounts by ID, and each provider answers for the ones it exposes. `account_usage.values { values = { { usage_id, usage } } }` carries that answer, and every later change of a value. An account the provider has not read yet is requested from its process and published when it arrives, as `unknown` with a reason when it could not be read. The example agent's screen asks once after `sessions.session_start` and again on `/usage`, where an account is shown as unavailable when its provider is not running or answered `unknown`.
 
-Runtime `account_usage.*` traffic is live control-plane state. The session writer records it but resume does not feed it back as live traffic. A provider needing reconstruction records only its provider-namespaced durable contribution event in the normal session JSONL. A total the compositor can no longer tell, because a response came without its cost, is recorded the same way, as `unknown` with the reason. A resumed session's compositor reads those records, with the same calculation as live ones (`lua/libs/compositors/provider-accounts.lua`), without contacting the provider or publishing them again. An engine runs one session, so a ledger never carries over to another. Account snapshots such as ChatGPT subscription quota remain live provider state rather than reconstructed history. Public surfaces must state the same policy: the example agent keeps configured `account_ids` in the persistent supervised TUI across engine replacement and clears configured `session_ids` until their owner reconstructs or reports the new session.
+Runtime `account_usage.*` traffic is live control-plane state. The session writer records it, but saved rows are handed to providers' `read_old` handlers for local reconstruction rather than sent back through the live bus. A provider needing reconstruction records only its provider-namespaced durable contribution event in the normal session JSONL. A total the compositor can no longer tell, because a response came without its cost, is recorded the same way, as `unknown` with the reason. When opening a saved session, the compositor rebuilds its ledger from those records, with the same calculation as live ones (`lua/libs/compositors/provider-accounts.lua`), without contacting the provider or publishing saved rows. An engine runs one session, so a ledger never carries over to another. Account snapshots such as ChatGPT subscription quota remain live provider state rather than reconstructed history. Public surfaces must state the same policy: the example agent keeps configured `account_ids` in the persistent supervised TUI across engine replacement and clears configured `session_ids` until their owner reconstructs or reports the new session.
 
 The generic OpenAI-compatible Rust plugin owns transport recovery as part of its HTTP/SSE boundary. Connection failures, HTTP 429, and every HTTP 5xx response share one bounded retry budget. An SSE transport failure after successful headers can replay within that budget only before text, reasoning, or tool-call state exists; once any such state has escaped, replay is rejected to prevent duplicate output or effects. Retry progress remains observable to the composition. The plugin otherwise only parses transport facts: standard token fields remain optional; unknown upstream usage members are preserved under `usage.extensions`, and the upstream completion ID is carried when present. OpenRouter `reasoning_details` arrays and the plaintext `reasoning` / `reasoning_content` fields are retained as mutually exclusive native continuation artifacts, separate from display reasoning. Structured details take precedence; plaintext continuation comes directly from provider fields, never from the display transcript. A later assistant message restores one only when its private provider context matches the same provider instance, exact base URL, model, and artifact format; incompatible context falls back to the provider-neutral message, while malformed compatible context fails rather than silently losing required reasoning. Lua instance configuration supplies additional request-body members and the semantics that interpret extensions. Missing usage or completion identity is not turned into authoritative zero accounting.
 
@@ -668,7 +670,7 @@ is folded before the exit callback runs.
 
 The lead operates on run statuses and results, not by inspecting every internal message in a graph. MAG run results are delivered inline on bus events, and the lead-workflow tools expose graph status and output lookup as control-plane conveniences.
 
-Persistence is not an engine promise. The engine keeps an in-memory log for dispatch/replay while the process is alive. Long-term session and MAG-output persistence are Lua/plugin mechanisms owned by the example agent libraries and MAG kernel integration.
+Persistence is not an engine promise. The engine keeps an in-memory log for dispatch and prefix catch-up while the process is alive. Long-term session and MAG-output persistence are Lua/plugin mechanisms owned by the example agent libraries and MAG kernel integration.
 
 ## Session MAG project builds
 
@@ -769,7 +771,7 @@ even if they raise after returning a result. In `exec`, turn completion and
 shutdown are distinct. One-shot mode initiates shutdown when the matching
 turn finishes. Server mode continues until stopped or interrupted.
 
-### Provider loss and startup replay closure
+### Provider loss and startup readiness closure
 
 A provider's loss
 arrives as its process observation, and a row its actor failed to hand over
@@ -780,7 +782,8 @@ unknown, not an effects-free rejection: the provider may already have received
 the request.
 Late completion, model and compaction acknowledgments do not restore settled work.
 
-The example waits for replay and live readiness before accepting exec input.
+The example waits for saved-state reconstruction and live readiness before
+accepting exec input.
 On shutdown it settles active work and requests a journal flush. Only the
 matching successful flush allows it to send `flushed`. The frontend replies
 `flush_received` before the config stops the engine, so a queued write cannot
