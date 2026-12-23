@@ -5,8 +5,11 @@ A test/dev plugin that speaks JSON lines over stdio and drives its behaviour fro
 ## Usage
 
 ```
-mock-plugin --script <path-to-lua-file> [--lua-root <dir>]
+mock-plugin --script <path-to-lua-file> [--lua-root <dir>] [--name <name>]
 ```
+
+`--name` is the name the plugin has on the bus, `mock-plugin` by default. A
+config that runs two of them needs it.
 
 `--lua-root <dir>` prepends `<dir>/?.lua;<dir>/?/init.lua` to the script's
 `package.path`. Pointing it at Nefor's `lua/` tree lets a script build on

@@ -15,7 +15,7 @@ return {
   reasoning_effort = assert(os.getenv('FIXTURE_EFFORT')),
   provider = os.getenv('FIXTURE_REOPEN') and 'effortless' or nil,
   extra_providers = {
-    { kind = 'mock', name = 'effortless', mock_script = assert(os.getenv('NEFOR_FLOW_DIR')) .. '/effortless.lua' },
+    { kind = 'mock', name = 'effortless', mock_script = assert(os.getenv('NEFOR_FLOW_PROVIDER')) },
   },
 }
 LUA

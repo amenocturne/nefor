@@ -6,6 +6,7 @@
 - **Breaking:** The example agent doesn't start with a wrong setting any more, and says which one it is and where it was set: a misspelt name, a value of the wrong kind, a provider or a write folder that doesn't exist, a provider without a model, or a compaction policy with a provider that can't compact.
 - **Breaking:** The example agent's own tools are in `tools.lua`, and the actor that has them is called `own-tools`. Before, the skill tool was made in `skills.lua` (`build` is now `tool`), in the actor `read-only-tools`.
 - **Breaking:** Removed `libs.generic-provider` and `libs.generic-tool`. Nothing read the types they declared, so a config can delete the calls.
+- `mock-plugin --name <name>` runs more than one mock provider in a config.
 - A tool source of `libs.tool` that has no `emit` of its own now answers a call with an error when its result can't be sent. The caller waited for ever.
 - **Breaking:** `libs.compositors.provider.json_lines` takes no filter any more; a translator passes on only what its process understands. `libs.compositors.private-tool-replies`, `libs.conversation-manager.settlement-ingress` and `inspector-transport` use the engine's clock, bus and JSON unless they are given others. nefor-pm brings the host functions for a nefor config with it (`lua/nefor-pm/host.lua`), and the mock provider's translator is `libs.mock-provider.translator`.
 - A workflow agent with a fixed model and no tools answers with the provider's final text also when that differs from the text it streamed, like every other text agent. It used to fail.

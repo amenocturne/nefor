@@ -26,7 +26,7 @@ M.command = {}
 function M.command.mock(binary, provider, root, lua_root)
   local script = provider.mock_script
   if script:sub(1, 1) ~= "/" then script = root .. "/" .. script end
-  return { binary, "--script", script, "--lua-root", lua_root }
+  return { binary, "--name", provider.name, "--script", script, "--lua-root", lua_root }
 end
 
 function M.command.openai(binary, provider)

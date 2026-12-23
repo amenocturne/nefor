@@ -16,9 +16,6 @@ use crate::wire::{Input, Line};
 
 const CHANNEL_CAP: usize = 128;
 
-/// Hardcoded plugin identity. Exposed to Lua as `nefor.name`.
-pub const PLUGIN_NAME: &str = "mock-plugin";
-
 /// Lua-scriptable JSON-lines plugin for test/dev.
 #[derive(Debug, Parser)]
 #[command(name = "mock-plugin", version, about, long_about)]
@@ -26,6 +23,10 @@ struct Args {
     /// Path to the Lua script that defines this plugin's handlers.
     #[arg(long, value_name = "PATH")]
     script: PathBuf,
+
+    /// The name the plugin has on the bus. Exposed to Lua as `nefor.name`.
+    #[arg(long, default_value = "mock-plugin")]
+    name: String,
 
     /// Shared Lua tree prepended to `package.path` (`<dir>/?.lua`,
     /// `<dir>/?/init.lua`), so the script can `require("libs.mock-provider")`.
@@ -74,7 +75,7 @@ async fn run() -> Result<(), MockError> {
 
     // Load the script before writing ready, so a broken script fails before
     // the plugin claims it can take work.
-    let host = LuaHost::new(PLUGIN_NAME, out_tx.clone())?;
+    let host = LuaHost::new(&args.name, out_tx.clone())?;
     if let Some(lua_root) = &args.lua_root {
         host.prepend_package_path(lua_root)?;
     }
@@ -203,7 +204,7 @@ mod tests {
     #[tokio::test]
     async fn writer_closure_reclaims_script_task_without_inbound_traffic() {
         let (out_tx, mut out_rx) = mpsc::channel(4);
-        let host = LuaHost::new(PLUGIN_NAME, out_tx.clone()).unwrap();
+        let host = LuaHost::new("mock-plugin", out_tx.clone()).unwrap();
         host.exec_script(
             "closed",
             r#"
