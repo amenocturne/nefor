@@ -15,6 +15,8 @@ local raw_selector = require("frontend.chat.raw_selector")
 local queued_input = require("frontend.chat.queued_input")
 local model_selection = require("frontend.chat.model_selection")
 local controller = require("frontend.chat.controller")
+local escape = require("frontend.chat.escape")
+local quit = require("frontend.chat.quit")
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL = common.NIL_SENTINEL
 local publish = common.publish
@@ -38,10 +40,10 @@ local commands = {}
 function commands.new(state) return controller.open_session(state, "new") end
 commands.clear = commands.new
 
-function commands.quit(state) return controller.exit(state) end
+function commands.quit(state) return quit.now(state) end
 commands.exit = commands.quit
 
-function commands.stop(state) return controller.stop_turn(taken(state)) end
+function commands.stop(state) return escape.stop_turn(taken(state)) end
 
 function commands.help(state) return taken(state, { popup = { variant = "help" } }), {} end
 

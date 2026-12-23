@@ -38,7 +38,7 @@ fn model_selection_correlation_laws() {
 
 #[test]
 fn escape_transition_laws() {
-    run_chat(false, &["escape_test.lua"]);
+    run_chat(true, &["escape_test.lua"]);
 }
 
 #[test]

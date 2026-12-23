@@ -17,8 +17,8 @@ local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local provider_protocol = require("nefor.provider_protocol")
 local account_usage = require("nefor.account_usage_protocol")
-local conversation_protocol = require("nefor.conversation_protocol")
 local approval_protocol = require("nefor.approval_protocol")
+local conversation_protocol = require("nefor.conversation_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
 local session_protocol = require("nefor.session_protocol")
@@ -26,7 +26,6 @@ local tui_lib = require("libs.tui")
 local W       = tui_lib.widget
 
 local common        = require("frontend.chat.common")
-local chat_format = require("frontend.chat.chat_format")
 local inspector_state = require("frontend.chat.inspector_state")
 local inspector_results = require("frontend.chat.inspector_results")
 local run_panel    = require("frontend.chat.run_panel")
@@ -39,7 +38,8 @@ local usage_view   = require("frontend.chat.usage_view")
 local Entry        = require("frontend.chat.entry")
 local tool_display = require("nefor.tool_display")
 local escape = require("frontend.chat.escape")
-local quitting = require("frontend.chat.quit")
+local quit = require("frontend.chat.quit")
+local questions = require("frontend.chat.questions")
 local queued_input = require("frontend.chat.queued_input")
 local model_selection = require("frontend.chat.model_selection")
 local opening_messages = require("frontend.chat.opening_messages")
@@ -47,8 +47,7 @@ local opening_messages = require("frontend.chat.opening_messages")
 local shallow_merge = common.shallow_merge
 local NIL_SENTINEL  = common.NIL_SENTINEL -- clears a field in a merge
 local publish       = common.publish
-local format_args   = chat_format.format_args
-local message_text  = chat_format.message_text
+local message_text  = require("frontend.chat.chat_format").message_text
 
 local M = {}
 
@@ -251,54 +250,6 @@ local function handle_gate_mode_changed(msg, state)
   return shallow_merge(state, { gate_mode = msg.mode == "normal" and "safe" or msg.mode }), {}
 end
 
--- === Permission questions ===
-
-local function is_question(popup)
-  return popup ~= nil and popup.variant == "tool_permission"
-end
-
-local function call_text(msg)
-  if msg.input_pretty ~= nil then return tostring(msg.input_pretty) end
-  if type(msg.args) == "table" then return format_args(msg.args) end
-  return msg.args ~= nil and tostring(msg.args) or ""
-end
-
-local function handle_permission_requested(msg, state)
-  local body = call_text(msg)
-  -- The gate says why it is asking (for example which nodes of a workflow
-  -- could not be shown to be safe).
-  if msg.reason and msg.reason ~= "" then body = msg.reason .. (body ~= "" and "\n\n" .. body or "") end
-  local question = { variant = "tool_permission", id = msg.id, tool = msg.tool or msg.name or "?", body = body }
-  if not is_question(state.popup) then return shallow_merge(state, { popup = question }), {} end
-  local queue = { table.unpack(state.popup_queue) }
-  queue[#queue + 1] = question
-  return shallow_merge(state, { popup_queue = queue }), {}
-end
-
-local function next_question(state)
-  local queue = { table.unpack(state.popup_queue) }
-  local popup = table.remove(queue, 1)
-  return shallow_merge(state, { popup = popup or NIL_SENTINEL, popup_queue = queue })
-end
-
-local function answer_question(state, approved)
-  return next_question(state), {
-    publish(approval_protocol.permission_decided {
-      id = state.popup.id, decision = approved and "approve" or "deny",
-    }),
-  }
-end
-
--- Someone else answered, or nobody needs the answer any more.
-local function handle_permission_closed(msg, state)
-  if is_question(state.popup) and state.popup.id == msg.id then return next_question(state), {} end
-  local queue = {}
-  for _, question in ipairs(state.popup_queue) do
-    if question.id ~= msg.id then queue[#queue + 1] = question end
-  end
-  return shallow_merge(state, { popup_queue = queue }), {}
-end
-
 -- === Workflows ===
 --
 -- MAG reports every run, the lead's own included, as `mag.*` messages. Each
@@ -329,26 +280,6 @@ end
 -- A binding lists the keys it handles (`on`), what it does (`run`) and its lines
 -- in the help popup, which is made from these lists. One without `run` is for
 -- keys handled elsewhere: by the terminal's text input or another binding.
-
-local function quit(state)
-  return state, {
-    publish(chat_protocol.interrupt_all {}),
-    { kind = "exit" },
-  }
-end
-
-local function handle_ctrl_c(_msg, state)
-  local next_state, decision = quitting.press(state, tui.now_ms())
-  if decision.kind == "exit" then return quit(next_state) end
-  return next_state, { {
-    kind = "dispatch_after", delay_ms = decision.delay_ms,
-    body = chat_protocol.exit_timeout { token = decision.token },
-  } }
-end
-
-local function handle_exit_timeout(msg, state)
-  return quitting.timeout(state, msg.token), {}
-end
 
 local function handle_toggle_sidebar(_msg, state)
   local showing = not state.show_sidebar
@@ -400,88 +331,9 @@ local function handle_mouse_selection(msg, state)
   return toasts.add(state, { text = ("copied %d chars"):format(#msg.text), level = "info", ttl_ms = 4000 }), {}
 end
 
--- Turn what escape decided into messages and timers.
-local function apply_control_decisions(state, decisions)
-  local effects = {}
-  local function add(effect) effects[#effects + 1] = effect end
-  for _, decision in ipairs(decisions) do
-    if decision.kind == "schedule_escape_timeout" then
-      add { kind = "dispatch_after", delay_ms = decision.delay_ms,
-        body = chat_protocol.escape_timeout { token = decision.token } }
-    elseif decision.kind == "steer_queued" then
-      add(publish(chat_protocol.nudged {}))
-    elseif decision.kind == "hard_stop_lead" then
-      state = transcript.flush_graph_results(transcript.close_lead_unit(state))
-      add(publish(chat_protocol.cancel_requested { drop_queued = true, turn_id = decision.turn_id }))
-    elseif decision.kind == "terminate_all_workflows" then
-      add(publish(chat_protocol.workflows_terminate_requested { scope = "all" }))
-    elseif decision.kind == "terminate_workflow" then
-      add(publish(chat_protocol.workflows_terminate_requested { scope = "one", run_id = decision.run_id }))
-      add(publish(graph_protocol.kill_run { run_id = decision.run_id }))
-    end
-  end
-  return state, effects
-end
-
-local function handle_escape_timeout(msg, state)
-  return apply_control_decisions(escape.escape_timeout(state, msg.token))
-end
-
--- What /stop does.
-function M.stop_turn(state)
-  if not state.active_turn_id then return state, {} end
-  return apply_control_decisions(escape.hard_stop_lead(state, state.active_turn_id))
-end
-
--- Esc closes or leaves one thing at a time, in this order: the popup and the
--- notices, the sidebar, the completion list, a recalled prompt. With none of
--- them it counts: a second Esc soon after goes back to an earlier prompt when
--- the lead is idle, and stops the lead when it works (escape.lua).
-local function handle_escape(_msg, state)
-  local now = tui.now_ms()
-  local popup, count = state.popup, escape.escape_count(state, now)
-  if popup and (popup.variant == "info" or popup.variant == "warning" or popup.variant == "error") then
-    return close_popup(state), {}
-  elseif popup and popup.variant == "tool_permission" then
-    return answer_question(state, false)
-  elseif popup and popup.variant == "rewind_picker" then
-    -- The second Esc opened this. A third one means to stop everything.
-    if count == 2 then
-      local stopped, effects = apply_control_decisions(escape.escape(state, now))
-      return close_popup(stopped), effects
-    end
-    return shallow_merge(state, {
-      popup = NIL_SENTINEL, last_esc_ms = NIL_SENTINEL, escape_token = NIL_SENTINEL, escape_count = NIL_SENTINEL,
-    }), {}
-  elseif popup or #state.toasts > 0 then
-    return shallow_merge(state, { popup = NIL_SENTINEL, toasts = {} }), {}
-  end
-
-  -- The rewind was asked for and can't be taken back; wait for the answer.
-  if state.rewind_request then return state, {} end
-  if state.focus == "sidebar" then return shallow_merge(state, { focus = "prompt" }), {} end
-  if state.completion then return shallow_merge(state, { completion = NIL_SENTINEL }), {} end
-  if state.history_cursor then
-    return shallow_merge(state, { input_value = "", history_cursor = NIL_SENTINEL }), {}
-  end
-
-  local idle = not state.awaiting_answer and not state.active_turn_id
-  if count == 1 and idle then
-    local armed, effects = apply_control_decisions(escape.arm_rewind(state, now))
-    local prompts = state.conversation_projection.user_prompts
-    return shallow_merge(armed, { popup = {
-      variant = "rewind_picker",
-      prompts = prompts,
-      cursor = math.max(1, #prompts),
-      expected_head = state.conversation_projection.history_head,
-    } }), effects
-  end
-  return apply_control_decisions(escape.escape(state, now))
-end
-
 local keys = {
   { help = { { "Enter", "send message" }, { "Shift+Enter", "insert newline" } } },
-  { on = { "key.escape" }, run = handle_escape, help = {
+  { on = { "key.escape" }, run = escape.pressed, help = {
     { "Esc", "steer queued message after current LLM exchange" },
     { "Esc Esc", "rewind when idle; stop lead and restore queued text when active" },
     { "Esc Esc Esc", "stop the active lead turn and all running workflows" },
@@ -494,8 +346,8 @@ local keys = {
   { on = { "key.ctrl_r" }, run = handle_toggle_tool_raw,
     help = { { "Ctrl+R", "reveal raw for latest expanded tool" } } },
   { on = { "key.?", "key.shift_?" }, run = handle_help_key, help = { { "?", "this help (when input empty)" } } },
-  { on = { "key.ctrl_c" }, run = handle_ctrl_c, help = { { "Ctrl+C ×2", "quit" } } },
-  { on = { "key.ctrl_d" }, run = function(_msg, state) return quit(state) end,
+  { on = { "key.ctrl_c" }, run = quit.ctrl_c, help = { { "Ctrl+C ×2", "quit" } } },
+  { on = { "key.ctrl_d" }, run = function(_msg, state) return quit.now(state) end,
     help = { { "Ctrl+D", "quit" } } },
 }
 
@@ -580,7 +432,7 @@ local sidebar_keys = {
   { on = { "key.space" }, run = sidebar_row_opened, help = { { "Space", "view" } } },
   { on = { "key.enter" }, run = sidebar_row_folded, help = { { "Enter", "fold" } } },
   { on = { "key.x", "key.X" }, run = sidebar_termination_asked, help = { { "x/X", "terminate one/all" } } },
-  -- handle_escape hands focus back to the prompt.
+  -- escape.lua hands focus back to the prompt.
   { help = { { "Esc", "back" } } },
 }
 
@@ -693,16 +545,16 @@ local popup_keys = {
     if kind == "key.n" or kind == "key.N" or kind == "key.q" or kind == "key.Q" then
       return close_popup(state), {}
     elseif kind == "key.enter" or kind == "key.y" or kind == "key.Y" then
-      return apply_control_decisions(escape.confirm_termination(close_popup(state), state.popup))
+      return escape.confirm_termination(close_popup(state), state.popup)
     end
     return state, {}
   end,
 
   tool_permission = function(kind, state)
     if kind == "key.a" or kind == "key.A" or kind == "key.enter" then
-      return answer_question(state, true)
+      return questions.answer(state, true)
     elseif kind == "key.d" or kind == "key.D" then
-      return answer_question(state, false)
+      return questions.answer(state, false)
     end
   end,
 
@@ -797,8 +649,8 @@ end
 local message_handlers = {
   ["input.changed"] = function(msg, state) return prompt.take(msg, state), {} end,
   ["mouse.selection"] = handle_mouse_selection,
-  [chat_protocol.exit_timeout.kind] = handle_exit_timeout,
-  [chat_protocol.escape_timeout.kind] = handle_escape_timeout,
+  [chat_protocol.exit_timeout.kind] = quit.timeout,
+  [chat_protocol.escape_timeout.kind] = escape.timeout,
 
   [session_protocol.session_start.kind] = handle_session_start,
   [session_protocol.resume_ended.kind] = handle_resume_done,
@@ -820,8 +672,8 @@ local message_handlers = {
   [session_protocol.reasoning_selection_ack.kind] = handle_reasoning_set_ack,
   [tool_protocol.registered.kind] = handle_tool_register,
   [tool_protocol.mode_changed.kind] = handle_gate_mode_changed,
-  [approval_protocol.permission_requested.kind] = handle_permission_requested,
-  [approval_protocol.permission_closed.kind] = handle_permission_closed,
+  [approval_protocol.permission_requested.kind] = questions.asked,
+  [approval_protocol.permission_closed.kind] = questions.closed,
 
   [conversation_protocol.active_changed.kind] = conversation.handle_event,
   [conversation_protocol.fact_recorded.kind] = conversation.handle_event,
@@ -892,7 +744,7 @@ local function reduce(msg, state, handlers)
   end
   -- Anything the person does between two Ctrl+C means they don't want to quit.
   local by_person = kind:sub(1, 4) == "key." or kind:sub(1, 6) == "input." or kind:sub(1, 6) == "mouse."
-  if by_person and kind ~= "key.ctrl_c" then state = quitting.reset(state) end
+  if by_person and kind ~= "key.ctrl_c" then state = quit.reset(state) end
   -- A gate's tool calls arrive under its own name: `<gate>.tool.invoke`.
   if tool_protocol.has_addressed_kind(kind, tool_protocol.invoke) then kind = tool_protocol.invoke.kind end
 
@@ -914,7 +766,6 @@ function M.build(options)
   return function(msg, state) return reduce(msg, state, handlers) end
 end
 
-M.exit = quit
 M.open_session = open_session
 
 return M

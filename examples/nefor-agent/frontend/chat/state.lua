@@ -83,7 +83,7 @@ function M.new(fields)
     -- === Repeated keys (escape.lua, quit.lua) ===
     last_esc_ms = nil,
     escape_count = nil,
-    escape_token = nil,          -- names the timer that ends the wait for another Esc
+    escape_token = nil,          -- names the timer that forgets the presses
     escape_token_seq = 0,
     last_ctrl_c_ms = nil,
     exit_token = nil,            -- the same for Ctrl+C
