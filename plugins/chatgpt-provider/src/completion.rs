@@ -23,6 +23,7 @@ use tokio_util::sync::CancellationToken;
 use crate::account;
 use crate::dispatcher::{field, Provider, Sent};
 use crate::error::{ChatgptError, Stop};
+use crate::provider_tool_names::map_input_to_provider;
 use crate::request_usage::estimate_serialized_tokens;
 use crate::responses::{
     is_transient, snippet, AskedReasoning, ResponseStream, ResponsesTurnContext,
@@ -132,9 +133,7 @@ async fn answer(
         tool_names,
         structured,
     } = completion;
-    tool_names
-        .map_input_to_provider(&mut request.input)
-        .map_err(|error| error.to_string())?;
+    map_input_to_provider(&mut request.input);
     let mut turn = ResponsesTurnContext::for_conversation(&conversation);
     // Since the service last took the credentials.
     let mut refreshed = false;

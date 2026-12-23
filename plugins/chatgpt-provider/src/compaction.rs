@@ -11,7 +11,7 @@ use crate::completion::{refuses_reasoning, service_tier, StreamFailure};
 use crate::conversation::Conversation;
 use crate::dispatcher::{field, Provider, Sent};
 use crate::error::{ChatgptError, Stop};
-use crate::provider_tool_names::{request_tools, ProviderToolNames};
+use crate::provider_tool_names::{map_input_to_provider, request_tools};
 use crate::responses::request::{ResponseItem, ResponsesApiRequest};
 use crate::responses::{
     budget_allows, is_transient, retry_delay, snippet, AskedReasoning, ResponsesTurnContext,
@@ -63,7 +63,6 @@ async fn finish(provider: &Provider, id: &str, result: Result<Value, String>) ->
 struct Compaction {
     conversation: String,
     request: ResponsesApiRequest,
-    tool_names: ProviderToolNames,
 }
 
 impl Compaction {
@@ -91,10 +90,8 @@ impl Compaction {
             return Err("nothing to compact".into());
         }
         let tools = provider.tools.all().await;
-        let (tool_names, tools) = request_tools(&tools).map_err(|error| error.to_string())?;
-        tool_names
-            .map_input_to_provider(&mut input)
-            .map_err(|error| error.to_string())?;
+        let (_, tools) = request_tools(&tools).map_err(|error| error.to_string())?;
+        map_input_to_provider(&mut input);
         input.push(ResponseItem::CompactionTrigger {});
         let mut request = ResponsesApiRequest::new(model, id, instructions, input, tools);
         request.service_tier = service_tier(body)?;
@@ -104,7 +101,6 @@ impl Compaction {
         Ok(Self {
             conversation: id.to_owned(),
             request,
-            tool_names,
         })
     }
 
@@ -113,7 +109,7 @@ impl Compaction {
         let mut turn = ResponsesTurnContext::for_conversation(&self.conversation);
         let started = Instant::now();
         let mut attempt = 0;
-        let mut items = loop {
+        let items = loop {
             let error = match provider
                 .client
                 .compact_v2(&self.request, &auth, &mut turn)
@@ -148,8 +144,6 @@ impl Compaction {
             provider.send("compaction.retry", retry).await?;
             tokio::time::sleep(delay).await;
         };
-        let mapped = self.tool_names.map_output_to_internal(&mut items);
-        mapped.map_err(|error| error.to_string())?;
         Ok(json!({
             "model": self.request.model,
             "model_context_artifact": {
@@ -163,6 +157,26 @@ impl Compaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_past_call_of_a_tool_that_no_process_offers_is_compacted() {
+        let (out, _lines) = tokio::sync::mpsc::channel(1);
+        let provider = crate::dispatcher::tests::provider(out).await;
+        // An agent with a typed answer calls `write_output`, which only its own
+        // requests list.
+        let call = json!({ "id": "call_1", "type": "function",
+            "function": { "name": "write_output", "arguments": "{}" } });
+        let body = json!({ "conversation_id": "c", "model": "m", "messages": [
+            { "role": "user", "content": "Answer" },
+            { "role": "assistant", "content": "", "tool_calls": [call] },
+            { "role": "tool", "tool_call_id": "call_1", "content": "saved" },
+        ] });
+        let compaction = Compaction::read(&provider, &body).await.expect("request");
+        let sent = compaction.request.input.iter().any(|item| {
+            matches!(item, ResponseItem::FunctionCall { name, .. } if name == "write_output")
+        });
+        assert!(sent);
+    }
 
     #[tokio::test]
     async fn a_checkpoint_that_cannot_be_read_is_an_error() {

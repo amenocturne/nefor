@@ -4,11 +4,12 @@
 //! Unicode. ChatGPT accepts only `[A-Za-z0-9_-]+` function names and currently
 //! caps them at 64 ASCII bytes. Valid internal names are preserved. Every other
 //! name becomes `__nefor_` plus the first 56 lowercase hex digits of SHA-256 of
-//! its UTF-8 bytes (exactly 64 bytes). The map is rebuilt from the advertised
-//! internal catalog for each request, so persisted history and routing never
-//! adopt provider aliases. Duplicate internal names and the astronomically
-//! unlikely hash/provider-name collision are rejected before HTTP with the
-//! colliding internal names in the diagnostic.
+//! its UTF-8 bytes (exactly 64 bytes). A name depends on nothing else, so a past
+//! call can always be sent, also when its tool is not in this request. The map
+//! back is rebuilt from the advertised internal catalog for each request, so
+//! persisted history and routing never adopt provider aliases. Duplicate
+//! internal names and the astronomically unlikely hash/provider-name collision
+//! are rejected before HTTP with the colliding internal names in the diagnostic.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -34,13 +35,10 @@ pub enum ProviderToolNameError {
     },
     #[error("ChatGPT returned unknown provider tool name `{name}`; it was not advertised in this Responses request")]
     UnknownProvider { name: String },
-    #[error("cannot encode internal tool name `{name}` because it was not advertised in this Responses request")]
-    UnknownInternal { name: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderToolNames {
-    internal_to_provider: HashMap<String, String>,
     provider_to_internal: HashMap<String, String>,
 }
 
@@ -55,14 +53,9 @@ impl ProviderToolNames {
             }
         }
 
-        let mut internal_to_provider = HashMap::with_capacity(names.len());
         let mut provider_to_internal = HashMap::with_capacity(names.len());
         for internal in names {
-            let provider = if is_valid_provider_name(&internal) {
-                internal.clone()
-            } else {
-                encoded_name(&internal)
-            };
+            let provider = provider_name(&internal);
             if let Some(first) = provider_to_internal.insert(provider.clone(), internal.clone()) {
                 return Err(ProviderToolNameError::Collision {
                     provider,
@@ -70,21 +63,10 @@ impl ProviderToolNames {
                     second: internal,
                 });
             }
-            internal_to_provider.insert(internal, provider);
         }
         Ok(Self {
-            internal_to_provider,
             provider_to_internal,
         })
-    }
-
-    pub fn to_provider(&self, internal: &str) -> Result<&str, ProviderToolNameError> {
-        self.internal_to_provider
-            .get(internal)
-            .map(String::as_str)
-            .ok_or_else(|| ProviderToolNameError::UnknownInternal {
-                name: internal.to_owned(),
-            })
     }
 
     pub fn to_internal(&self, provider: &str) -> Result<&str, ProviderToolNameError> {
@@ -94,18 +76,6 @@ impl ProviderToolNames {
             .ok_or_else(|| ProviderToolNameError::UnknownProvider {
                 name: provider.to_owned(),
             })
-    }
-
-    pub fn map_input_to_provider(
-        &self,
-        items: &mut [ResponseItem],
-    ) -> Result<(), ProviderToolNameError> {
-        for item in items {
-            if let ResponseItem::FunctionCall { name, .. } = item {
-                *name = self.to_provider(name)?.to_owned();
-            }
-        }
-        Ok(())
     }
 
     pub fn map_output_to_internal(
@@ -118,6 +88,15 @@ impl ProviderToolNames {
             }
         }
         Ok(())
+    }
+}
+
+/// Gives the calls of a conversation the names ChatGPT knows them by.
+pub fn map_input_to_provider(items: &mut [ResponseItem]) {
+    for item in items {
+        if let ResponseItem::FunctionCall { name, .. } = item {
+            *name = provider_name(name);
+        }
     }
 }
 
@@ -134,16 +113,23 @@ pub fn request_tools(
         .collect();
     let names = ProviderToolNames::from_specs(&routed)?;
     let tools = routed.iter().map(|tool| {
-        Ok(json!({
+        json!({
             "type": "function",
-            "name": names.to_provider(&tool.name)?,
+            "name": provider_name(&tool.name),
             "description": tool.description,
             "parameters": tool.input_schema,
             "strict": false,
-        }))
+        })
     });
-    let tools = tools.collect::<Result<_, _>>()?;
-    Ok((names, tools))
+    Ok((names, tools.collect()))
+}
+
+fn provider_name(internal: &str) -> String {
+    if is_valid_provider_name(internal) {
+        internal.to_owned()
+    } else {
+        encoded_name(internal)
+    }
 }
 
 pub fn is_valid_provider_name(name: &str) -> bool {
@@ -195,8 +181,8 @@ mod tests {
         let first = ProviderToolNames::from_specs(&catalog).expect("mapping");
         let second = ProviderToolNames::from_specs(&catalog).expect("stable mapping");
         assert_eq!(first, second);
-        assert_eq!(first.to_provider("read_file"), Ok("read_file"));
-        assert_eq!(first.to_provider("git-worktree"), Ok("git-worktree"));
+        assert_eq!(provider_name("read_file"), "read_file");
+        assert_eq!(provider_name("git-worktree"), "git-worktree");
 
         for internal in [
             "process.exec",
@@ -204,10 +190,10 @@ mod tests {
             "punctuation!?",
             "инструмент",
         ] {
-            let provider = first.to_provider(internal).expect("provider name");
-            assert!(is_valid_provider_name(provider), "{provider}");
+            let provider = provider_name(internal);
+            assert!(is_valid_provider_name(&provider), "{provider}");
             assert_eq!(provider.len(), MAX_PROVIDER_NAME_BYTES);
-            assert_eq!(first.to_internal(provider), Ok(internal));
+            assert_eq!(first.to_internal(&provider), Ok(internal));
         }
     }
 
@@ -219,11 +205,11 @@ mod tests {
         tools[1].execution = crate::catalog::ToolExecution::ProviderNative {
             provider: "chatgpt".into(),
         };
-        let (names, described) = request_tools(&tools).expect("mapping");
+        let (_, described) = request_tools(&tools).expect("mapping");
         assert_eq!(
             described,
             [
-                json!({ "type": "function", "name": names.to_provider("process.exec").unwrap(),
+                json!({ "type": "function", "name": provider_name("process.exec"),
                 "description": "Runs a program", "parameters": { "type": "object" },
                 "strict": false })
             ]
@@ -247,11 +233,10 @@ mod tests {
         let names = ProviderToolNames::from_specs(&catalog).expect("mapping");
 
         for tool in &catalog {
-            let provider = names.to_provider(&tool.name).expect("mapped tool");
-            assert!(is_valid_provider_name(provider), "{provider}");
-            assert_eq!(names.to_internal(provider), Ok(tool.name.as_str()));
+            let provider = provider_name(&tool.name);
+            assert!(is_valid_provider_name(&provider), "{provider}");
+            assert_eq!(names.to_internal(&provider), Ok(tool.name.as_str()));
         }
-        assert_ne!(names.to_provider("process.exec"), Ok("process.exec"));
     }
 
     #[test]
@@ -271,15 +256,11 @@ mod tests {
     }
 
     #[test]
-    fn unknown_provider_and_internal_names_fail_clearly() {
+    fn a_call_to_a_tool_the_request_does_not_have_fails_clearly() {
         let names = ProviderToolNames::from_specs(&specs(&["process.exec"])).expect("mapping");
         assert!(matches!(
             names.to_internal("made_up"),
             Err(ProviderToolNameError::UnknownProvider { .. })
-        ));
-        assert!(matches!(
-            names.to_provider("unadvertised"),
-            Err(ProviderToolNameError::UnknownInternal { .. })
         ));
     }
 
@@ -298,9 +279,7 @@ mod tests {
                 output: "done".into(),
             },
         ];
-        names
-            .map_input_to_provider(&mut items)
-            .expect("forward mapping");
+        map_input_to_provider(&mut items);
         let ResponseItem::FunctionCall { name, call_id, .. } = &items[0] else {
             panic!("function call");
         };
