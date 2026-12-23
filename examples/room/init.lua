@@ -5,21 +5,15 @@ local json = nefor.json
 local here = NEFOR_CONFIG_DIR
 local diary = "/tmp/room-diary.jsonl"
 
--- Each program speaks in lines. Put what it says on the bus.
-local function join(name, command)
-  return assert(nefor.spawn {
-    command = command,
-    on_stdout = function(line)
-      nefor.engine.send(json.encode { from = name, text = line })
-    end,
-  })
-end
+-- Who is in the room. Each is an ordinary program: it reads lines and writes lines.
+local programs = {
+  door   = { "uv", "run", "--no-project", "python", here .. "/door.py" },  -- whoever connects can talk
+  parrot = { "bun", here .. "/parrot.ts" },                                -- answers
+  diary  = { "sh", "-c", "cat >> " .. diary },                             -- remembers
+}
 
-local door = join("door", { "uv", "run", "--no-project", "python", here .. "/door.py" })
-local parrot = join("parrot", { "bun", here .. "/parrot.ts" })
-local notebook = join("diary", { "sh", "-c", "cat >> " .. diary })
-
-local function show(message, note)
+local function show(line, note)
+  local message = json.decode(line)
   print(note .. message.from .. ": " .. message.text)
 end
 
@@ -28,22 +22,41 @@ local function show_what_was_said_before()
   if not file then return end
 
   for line in file:lines() do
-    show(json.decode(line), "(before) ")
+    show(line, "(before) ")
   end
   file:close()
 end
 
--- The door and the parrot hear each other. The diary hears both.
-local function on_message(entry)
-  local line = entry.payload
+-- The programs that are in, by name.
+local room = {}
+
+-- Everyone hears what is said, except the one who said it.
+local function pass_on(line)
   local message = json.decode(line)
-  show(message, "")
-  if message.from == "door" then
-    parrot:write(line)
-  else
-    door:write(line)
+  for name, program in pairs(room) do
+    if name ~= message.from then
+      program:write(line)
+    end
   end
-  notebook:write(line)
+end
+
+-- What is on the bus goes to the screen and to the others.
+local function on_message(entry)
+  show(entry.payload, "")
+  pass_on(entry.payload)
+end
+
+-- What a program says goes on the bus.
+local function say(name, line)
+  local message = { from = name, text = line }
+  nefor.engine.send(json.encode(message))
+end
+
+local function let_in(name, command)
+  room[name] = assert(nefor.spawn {
+    command = command,
+    on_stdout = function(line) say(name, line) end,
+  })
 end
 
 print [[
@@ -58,3 +71,6 @@ Ctrl+C closes the room. Open it again, and it remembers.
 show_what_was_said_before()
 
 nefor.bus.on_entry(on_message)
+for name, command in pairs(programs) do
+  let_in(name, command)
+end
