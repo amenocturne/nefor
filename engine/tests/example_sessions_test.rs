@@ -1380,7 +1380,7 @@ async fn configured_openrouter_session_total_reopens_from_the_session_file_alone
         .unwrap();
         let runtime = root.join("example/runtime");
         fs::create_dir_all(&runtime).unwrap();
-        for name in ["preferences.lua", "providers.lua"] {
+        for name in ["settings.lua", "providers.lua"] {
             fs::copy(example_dir().join("runtime").join(name), runtime.join(name)).unwrap();
         }
         fs::write(

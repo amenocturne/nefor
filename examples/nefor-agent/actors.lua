@@ -153,7 +153,7 @@ return function(root, packages, programs, settings, providers, launch)
     "--data-root=" .. nefor.fs.data_root(),
   }, settlements, tools.file_replies)
   add(agent.mag)
-  add(table.unpack(require("nodes")(agent.mag, ACTIONS, require("nodes.model.tools").registered(sources))))
+  add(table.unpack(require("nodes")(agent.mag, ACTIONS, require("nodes.turn.tools").registered(sources))))
 
   -- === Conversations ===
 

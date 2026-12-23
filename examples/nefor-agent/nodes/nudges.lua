@@ -20,7 +20,7 @@
 -- `completion-nudges` is the same for a model whose answer goes elsewhere. It
 -- hears only that the turn ended (Completed).
 local node = require("nodes.node")
-local tool_replies = require("nodes.model.tool_replies")
+local tool_replies = require("nodes.turn.tool_replies")
 
 local M = { name = "mag-nudges", kinds = { ["graph.node.nudges"] = true, ["graph.node.completion_nudges"] = true } }
 

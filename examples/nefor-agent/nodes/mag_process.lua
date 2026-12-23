@@ -60,7 +60,7 @@ return function(command, settlements, file_replies)
     deliver = function(target, line)
       local sent, err = nefor.engine.deliver(target, line)
       if not sent then return nil, err end
-      -- The model that asked for the file has to see it too (model/tool_replies.lua).
+      -- The model that asked for the file has to see it too (turn/tool_replies.lua).
       local reply = nefor.json.decode(line).body
       for _, receive in ipairs(nodes) do receive(reply) end
       return true

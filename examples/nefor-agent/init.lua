@@ -56,7 +56,7 @@ if only_install then return nefor.engine.exit(0) end
 
 -- From config/settings.lua, the environment, config/local.lua and the command line. The
 -- later ones win.
-local settings, settings_err = require("runtime.preferences").resolve(require("config.settings"))
+local settings, settings_err = require("runtime.settings").resolve(require("config.settings"))
 if settings_err then return stop(settings_err) end
 local saved_sessions = require("frontend.chat.session_picker").new(settings.sessions_folder)
 local launch, launch_err = launch_arguments.read(argv, channel, saved_sessions)

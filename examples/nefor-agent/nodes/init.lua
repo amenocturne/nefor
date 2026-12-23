@@ -34,7 +34,7 @@
 --                                   └─ answer ─────> nudges ─> the agent's answer
 --
 -- (The lead has no inbox. Its host, lua/libs/agentic-loop, does that part.) What a
--- model turn goes through is in model/turn.lua. The other files of model/ hold a part of
+-- model turn goes through is in turn/phases.lua. The other files of turn/ hold a part of
 -- it each:
 --
 --   firing.lua        which model, in which conversation, under which policy
@@ -48,7 +48,7 @@
 -- options.lua, add that here, and give graphs a MAG function that makes it.
 
 -- `actions` is the name of the actions actor, `tools` the names of the tools a model
--- may be offered (model/tools.lua).
+-- may be offered (turn/tools.lua).
 return function(mag, actions, tools)
   return {
     mag.node(require("nodes.model_turn"), tools),

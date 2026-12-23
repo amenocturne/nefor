@@ -160,7 +160,7 @@ artifacts.compile((|g| => graph.add_edges(g, edges)) : fn(graph.Graph) -> graph.
             .unwrap();
         let check: mlua::Function = lua.load(r#"
             package.path = example .. '/?.lua;' .. example .. '/?/init.lua;' .. package.path
-            local input = require('nodes.model.firing')
+            local input = require('nodes.turn.firing')
             local stock = require('nodes.model_turn')
             return function(encoded, root)
               local fire = nefor.json.decode(encoded)

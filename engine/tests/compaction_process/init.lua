@@ -102,7 +102,7 @@ local mag = require("nodes.mag_process")({
 }, settlements, require("libs.compositors.private-tool-replies").new { source = source.name })
 actor.spawn(mag)
 actor.spawn(mag.node(require("nodes.nudges")))
-actor.spawn(mag.node(require("nodes.model_turn"), require("nodes.model.tools").registered({ source })))
+actor.spawn(mag.node(require("nodes.model_turn"), require("nodes.turn.tools").registered({ source })))
 actor.spawn(mag.node(require("nodes.options")))
 if authored_cancel then return dofile(ROOT .. "/engine/tests/compaction_process/authored-cancel.lua") end
 if compile_pressure then return dofile(ROOT .. "/engine/tests/compaction_process/compile-pressure.lua") end

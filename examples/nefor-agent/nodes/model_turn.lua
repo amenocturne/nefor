@@ -19,13 +19,13 @@
 --                   └────────── Right ─────────┘
 --
 -- A prompt that comes during a turn waits for its end. Everything else acts at once.
-local compaction = require("nodes.model.compaction")
-local firings = require("nodes.model.firing")
-local messages = require("nodes.model.messages")
+local compaction = require("nodes.turn.compaction")
+local firings = require("nodes.turn.firing")
+local messages = require("nodes.turn.messages")
 local nodes = require("nodes.node")
-local tools = require("nodes.model.tools")
-local tool_replies = require("nodes.model.tool_replies")
-local turns = require("nodes.model.turn")
+local tools = require("nodes.turn.tools")
+local tool_replies = require("nodes.turn.tool_replies")
+local turns = require("nodes.turn.phases")
 
 local M = { name = "mag-model-turn", kinds = { ["mag.model_turn"] = true } }
 

@@ -129,7 +129,7 @@ if CASE == "alternate-owner" then
 end
 actor.spawn(basic)
 actor.spawn(mag.node(require("nodes.nudges")))
-actor.spawn(mag.node(require("nodes.model_turn"), require("nodes.model.tools").registered({ advertised })))
+actor.spawn(mag.node(require("nodes.model_turn"), require("nodes.turn.tools").registered({ advertised })))
 
 local popup, ready, registered, started, killed, drained = nil, false, false, false, false, false
 local mixed_first, mixed_sibling, sibling_settled

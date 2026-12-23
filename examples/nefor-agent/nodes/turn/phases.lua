@@ -37,8 +37,8 @@ local facts = require("libs.conversation-facts")
 local image = require("nefor.image_media")
 local nodes = require("nodes.node")
 local provider = require("nefor.provider_protocol")
-local stream = require("nodes.model.stream")
-local tool_replies = require("nodes.model.tool_replies")
+local stream = require("nodes.turn.stream")
+local tool_replies = require("nodes.turn.tool_replies")
 local usage = require("nefor.context_usage")
 local uuid = require("core.envelope").uuid_lite
 

@@ -5,9 +5,9 @@
 -- A graph can come back to it, for example to ask again. Then the question continues
 -- the same conversation.
 local approval = require("nefor.tool_approval")
-local messages = require("nodes.model.messages")
+local messages = require("nodes.turn.messages")
 local nodes = require("nodes.node")
-local turns = require("nodes.model.turn")
+local turns = require("nodes.turn.phases")
 
 local M = { name = "mag-model-prompt", kinds = { ["graph.node.model_prompt"] = true } }
 
