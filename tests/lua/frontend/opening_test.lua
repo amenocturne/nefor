@@ -25,7 +25,7 @@ for _, in_order in ipairs { false, true } do
     provenance = {} } })
   assert(state.opening and #state.entries == 0, 'nothing shows before the whole session is read')
   save(conversation.fact_recorded { event = { kind = 'active_selected', event_id = 'e3', conversation_id = 'c', sequence = 3 } })
-  step { kind = "saved_conversation", frames = frames, session_id = "saved" }
+  step { kind = messages.saved_conversation, frames = frames, session_id = "saved" }
   assert(not state.opening and #state.entries == 1)
   assert(state.entries[1].title == 'Session switch failed')
   assert(state.entries[1].message:find('Cannot restore conversation:', 1, true))

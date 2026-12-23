@@ -1,9 +1,6 @@
 -- What the chat shows of a saved session. The recorder has read the session's
--- rows; this picks those the chat needs and returns them as one list, which
--- chat/opening.lua turns into the transcript:
---
---
--- Tool output, provider traffic and everything else in the file stay out of it.
+-- rows; this picks those the chat needs and sends them to chat/opening.lua in
+-- one `saved_conversation` message. Tool output and provider traffic stay out.
 
 local event = require("core.event")
 local conversation = require("nefor.conversation_protocol")
@@ -94,7 +91,7 @@ function M.prepare(rows, id, gate)
   if graph_timeline then
     table.insert(frames, 1, frame({ from = "frontend" }, { kind = messages.saved_in_order }))
   end
-  return { { from = "frontend", body = { kind = "saved_conversation", session_id = id, frames = frames } } }
+  return { { from = "frontend", body = { kind = messages.saved_conversation, session_id = id, frames = frames } } }
 end
 
 return M

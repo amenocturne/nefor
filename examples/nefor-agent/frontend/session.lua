@@ -281,7 +281,7 @@ function M.new(options)
       end,
       fold = function(show_entry, show_message, show_batch)
         show, show_own, show_all = show_entry, show_message, show_batch
-        require("core.listen")(receive)
+        nefor.bus.on_entry(receive)
       end,
     }
   end

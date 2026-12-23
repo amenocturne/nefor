@@ -2,10 +2,10 @@
 --
 -- An engine runs one session. /new and /resume leave it for another engine
 -- (`open` here, frontend/session.lua does it), and `state.opening` is set from then
--- on. When that engine opens a saved session, frontend/saved_session.lua hands
--- over everything the session said as one batch, collected here and shown at
--- once:
+-- on. When that engine opens a saved session, frontend/saved_session.lua sends
+-- the rows the chat needs in one private message, shown at once:
 --
+--   saved rows -> frontend.saved_session -> saved_conversation -> transcript
 --
 -- A session that can't open says so in a popup, and /new and /resume still
 -- work. Before that and without a session, the person can only type and quit.
@@ -49,11 +49,12 @@ local function failed(state, reason)
 end
 
 function M.started(msg, state)
+  local changes = { session_id = msg.session_id }
   if state.opening then
-    state = shallow_merge(state, { completion = NIL_SENTINEL })
-    state = shallow_merge(state, { opening = NIL_SENTINEL })
+    changes.completion = NIL_SENTINEL
+    changes.opening = NIL_SENTINEL
   end
-  return shallow_merge(state, { session_id = msg.session_id }), {}
+  return shallow_merge(state, changes), {}
 end
 
 local RETRY = { new = true, clear = true, resume = true }
@@ -141,7 +142,7 @@ function M.wrap(update, slash)
 
     elseif broken and kind ~= chat.exit_timeout.kind then
       return state, {}
-    elseif kind == "saved_conversation" then
+    elseif kind == messages.saved_conversation then
       local function restore()
         local saved = { projection = projection.new(), notices = {} }
         for _, frame in ipairs(message.frames) do collect(saved, frame.body, state) end
@@ -152,8 +153,7 @@ function M.wrap(update, slash)
       broken = true
       return failed(state, "Cannot restore conversation: " .. tostring(shown))
     end
-    local next_state, effects = update(message, state)
-    return next_state, effects
+    return update(message, state)
   end
 end
 

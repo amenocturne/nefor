@@ -2,6 +2,7 @@
 -- go on the bus.
 return {
   -- A saved session, read back (frontend/saved_session.lua).
+  saved_conversation = "saved_conversation",
   saved_in_order = "frontend.saved_in_order",
   saved_notice = "frontend.saved_notice",
   saved_runs = "frontend.saved_runs",

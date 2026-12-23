@@ -75,7 +75,6 @@ return function(command, settlements, file_replies)
     return sent, err
   end
 
-  -- What another actor says, also before the process is ready: it reads from the start.
   local function to_process(entry)
     if entry.origin ~= "step" or (entry.target ~= nil and entry.target ~= NAME) then return end
     local message = event.decode(entry)
