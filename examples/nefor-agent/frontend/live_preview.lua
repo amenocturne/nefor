@@ -20,10 +20,12 @@ function M.new(gate)
   local running = {}  -- the nodes that are part of a workflow now
   local asked_by = {} -- the node that made a request, by the request's id
 
-  local function node(run_id, id) return run_id .. "/" .. id end
+  -- A config can send requests outside any workflow. They name no run, or no
+  -- node, and match none.
+  local function node(run_id, id) return ("%s/%s"):format(run_id, id) end
 
   local function asked(id, invocation)
-    if not invocation then return end -- a config can call a tool itself, outside any workflow
+    if not invocation then return end
     asked_by[id] = node(invocation.run_id, invocation.actor_id)
     return running[asked_by[id]]
   end

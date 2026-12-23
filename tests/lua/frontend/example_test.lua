@@ -412,6 +412,11 @@ shows(answer('r1/1', 'tool_call', { id = 'r1/2', name = 'check', arguments = { p
 drops(answer('r1/1', 'usage', { completion_tokens = 3 }), 'conversation-manager')
 drops(answer('r1/1', 'completed', { result = {} }), 'conversation-manager')
 
+-- A config can call tools and models itself, outside any workflow.
+for i, own in ipairs { false, {}, { run_id = 'run' } } do
+  drops(gate_invoke { id = 'own/' .. i, name = 'check', args = {}, invocation = own or nil }, 'own-actor')
+  drops(provider.invoke_requested { request_id = 'own/m' .. i, invocation = own or nil }, 'own-actor')
+end
 shows(gate_invoke { id = 'r1/2', from = 'tools', name = 'check', args = { path = 'fixture' },
   invocation = invocation('r1/2', 'run', 'tools', { firing_id = 'firing:1', index = 1 }) }, 'mag')
 -- The gate asks the tool's source under an id of its own, and the source answers that.
