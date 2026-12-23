@@ -9,6 +9,7 @@ use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Output, Stdio};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 struct Jobs {
     quitting: bool,
@@ -82,12 +83,22 @@ pub fn quit() {
     let mut jobs = jobs();
     jobs.quitting = true;
     for &group in &jobs.live {
-        // SAFETY: the group's leader is unreaped while listed, so the ID
-        // still names that group.
-        #[allow(unsafe_code)]
-        unsafe {
-            libc::killpg(group as libc::pid_t, libc::SIGKILL);
+        // On macOS a kill misses a child that a member is forking at that
+        // moment, so repeat it until it finds nobody alive. Linux doesn't
+        // finish a fork while a kill is pending, and counts zombies as found.
+        while kill_group(group) && cfg!(target_os = "macos") {
+            std::thread::sleep(Duration::from_millis(1));
         }
+    }
+}
+
+/// Whether the kill found a process.
+fn kill_group(group: u32) -> bool {
+    // SAFETY: the group's leader is unreaped while listed, so the ID still
+    // names that group.
+    #[allow(unsafe_code)]
+    unsafe {
+        libc::killpg(group as libc::pid_t, libc::SIGKILL) == 0
     }
 }
 

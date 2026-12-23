@@ -305,15 +305,12 @@ pub fn install_process(
                     changed = terminate_rx.changed() => {
                         if changed.is_ok() {
                             let stop = *terminate_rx.borrow_and_update();
-                            match stop {
-                                Some(ProcessStop::Quit) => {
-                                    if let Some(reader) = stdout_reader.take() { reader.abort(); }
-                                    if let Some(reader) = stderr_reader.take() { reader.abort(); }
-                                    #[cfg(not(unix))]
-                                    let _ = child.start_kill();
-                                }
-                                Some(ProcessStop::Kill) => terminate_process_tree(&mut child, *lock(&group.0)),
-                                None => {}
+                            if let Some(ProcessStop::Quit) = stop {
+                                if let Some(reader) = stdout_reader.take() { reader.abort(); }
+                                if let Some(reader) = stderr_reader.take() { reader.abort(); }
+                            }
+                            if stop.is_some() {
+                                terminate_process_tree(&mut child, &group.0).await;
                             }
                         }
                         if let Some(writer) = &stdin_writer { writer.abort(); }
@@ -330,13 +327,9 @@ pub fn install_process(
             let status = tokio::select! {
                 biased;
                 changed = terminate_rx.changed() => {
-                    if changed.is_ok() {
-                        match *terminate_rx.borrow_and_update() {
-                            Some(ProcessStop::Kill) => terminate_process_tree(&mut child, *lock(&group.0)),
-                            #[cfg(not(unix))]
-                            Some(ProcessStop::Quit) => { let _ = child.start_kill(); }
-                            _ => {}
-                        }
+                    let stop = *terminate_rx.borrow_and_update();
+                    if changed.is_ok() && stop.is_some() {
+                        terminate_process_tree(&mut child, &group.0).await;
                     }
                     wait_owned_child(&mut child, &group.0).await
                 }
@@ -433,23 +426,34 @@ async fn wait_owned_child(
     .await
 }
 
-fn terminate_process_tree(child: &mut tokio::process::Child, group: Option<u32>) {
-    if !signal_group(group, libc::SIGKILL) {
-        let _ = child.start_kill();
+/// Kill every process of the group, whose leader is still unreaped. On macOS
+/// a kill misses a child that a member is forking at that moment, so repeat it
+/// until it finds nobody alive. Linux doesn't finish a fork while a kill is
+/// pending.
+async fn terminate_process_tree(child: &mut tokio::process::Child, group: &SyncMutex<Option<u32>>) {
+    while signal_group(*lock(group), libc::SIGKILL) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
     }
+    let _ = child.start_kill();
 }
 
+/// Whether the signal found a process. A group of zombies counts on Linux;
+/// macOS answers EPERM for it.
 fn signal_group(group: Option<u32>, signal: libc::c_int) -> bool {
     #[cfg(unix)]
     if let Some(group) = group {
-        if unsafe { libc::killpg(group as libc::pid_t, signal) } != 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(libc::ESRCH) {
-                tracing::warn!(%error, group, signal, "could not signal owned Lua process group");
-                return false;
-            }
+        if unsafe { libc::killpg(group as libc::pid_t, signal) } == 0 {
+            return true;
         }
-        return true;
+        let error = std::io::Error::last_os_error();
+        let only_zombies = cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::EPERM);
+        if error.raw_os_error() != Some(libc::ESRCH) && !only_zombies {
+            tracing::warn!(%error, group, signal, "could not signal owned Lua process group");
+        }
+        return false;
     }
     #[cfg(not(unix))]
     let _ = (group, signal);
@@ -885,6 +889,47 @@ mod tests {
             observed,
             ("first/second".into(), true, -1, "tail".into(), false, false)
         );
+    }
+
+    // Several runs, because each one kills the group at an arbitrary point of
+    // its members' forks.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kill_and_shutdown_reach_children_that_are_being_forked() {
+        for shutdown in [false, true].repeat(5) {
+            let lua = Lua::new();
+            let nefor = lua.create_table().unwrap();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let processes = RuntimeProcessRegistry::default();
+            install_process(&lua, &nefor, tx, Arc::clone(&processes)).unwrap();
+            lua.globals().set("nefor", nefor).unwrap();
+            lua.load(
+                r#"
+                proc = nefor.process.spawn({ cmd = "sh", args = { "-c", [[
+                    f() { i=0; while [ $i -lt 100 ]; do sleep 30 & i=$((i+1)); done; wait; }; f & f & f & echo $$; wait
+                ]] }, on_stdout = function(line) group = tonumber(line) end, on_exit = function() end })
+            "#,
+            )
+            .exec()
+            .unwrap();
+            let started = tokio::time::timeout(Duration::from_secs(5), rx.recv());
+            invoke_runtime_callback(&lua, started.await.unwrap().unwrap());
+            let group: libc::pid_t = lua.globals().get("group").unwrap();
+            if shutdown {
+                stop_and_reap(&processes).await;
+            } else {
+                lua.load("proc:kill()").exec().unwrap();
+                pump_to_exit(&lua, &mut rx).await;
+            }
+            // Killed children stay zombies until init reaps them.
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while unsafe { libc::killpg(group, 0) } == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("a child escaped the kill");
+        }
     }
 
     #[cfg(unix)]

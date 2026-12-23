@@ -17,6 +17,14 @@ echo $$ > "$MARKERS/git"
 wait
 "#;
 
+const FORKING_GIT: &str = r#"#!/bin/sh
+f() { i=0; while [ $i -lt 100 ]; do sleep 30 & i=$((i+1)); done; wait; }
+f & f & f &
+echo $$ > "$MARKERS/grandchild"
+echo $$ > "$MARKERS/git"
+wait
+"#;
+
 fn alive(pid: i32) -> bool {
     // SAFETY: signal 0 only checks that the process exists.
     unsafe { libc::kill(pid, 0) == 0 }
@@ -28,13 +36,35 @@ fn pid(path: &Path) -> Option<i32> {
 
 #[tokio::test]
 async fn eof_kills_a_running_git_job_group_and_exits() {
+    quit_while_git_runs(FAKE_GIT).await;
+}
+
+// Several runs, because each one kills the group at an arbitrary point of its
+// members' forks. A child that escapes holds Git's output pipes.
+#[tokio::test]
+async fn eof_kills_children_a_git_job_is_forking() {
+    for _ in 0..5 {
+        let group = quit_while_git_runs(FORKING_GIT).await;
+        // Killed children stay zombies until init reaps them.
+        timeout(Duration::from_secs(5), async {
+            // SAFETY: signal 0 only checks that the group exists.
+            while unsafe { libc::killpg(group, 0) } == 0 {
+                sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a child escaped the kill");
+    }
+}
+
+async fn quit_while_git_runs(script: &str) -> i32 {
     let temp = tempfile::tempdir().unwrap();
     let bin = temp.path().join("bin");
     let markers = temp.path().join("markers");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(&markers).unwrap();
     let git = bin.join("git");
-    std::fs::write(&git, FAKE_GIT).unwrap();
+    std::fs::write(&git, script).unwrap();
     std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!(
         "{}:{}",
@@ -91,4 +121,5 @@ async fn eof_kills_a_running_git_job_group_and_exits() {
     })
     .await
     .expect("the Git job's process group outlived the plugin");
+    git
 }

@@ -437,6 +437,49 @@ mod tests {
         fast_task.await.unwrap().unwrap();
     }
 
+    // Several runs, because each one kills the group at an arbitrary point of
+    // its members' forks. A child that escapes holds the output pipes.
+    #[tokio::test]
+    async fn cancellation_kills_children_that_are_being_forked() {
+        for _ in 0..5 {
+            let directory = tempfile::tempdir().unwrap();
+            let pid = directory.path().join("pid");
+            let script = "f() { i=0; while [ $i -lt 100 ]; do sleep 30 & i=$((i+1)); done; wait; }
+                f & f & f & echo $$ > pid; wait";
+            let body = json!({"id": "forking", "operation": "shell.script",
+                "args": {"script": script, "cwd": directory.path(),
+                    "timeout": {"present": false, "milliseconds": 0}}});
+            let (tx, _rx) = mpsc::channel(8);
+            let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
+            let task = spawn_tool_invoke(&tx, body.as_object().unwrap(), &cancels);
+            let group: i32 = timeout(Duration::from_secs(5), async {
+                loop {
+                    let pid = std::fs::read_to_string(&pid).unwrap_or_default();
+                    if let Ok(pid) = pid.trim().parse() {
+                        break pid;
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .unwrap();
+            handle_cancel(&cancels, json!({"id": "forking"}).as_object().unwrap());
+            timeout(Duration::from_secs(5), task)
+                .await
+                .expect("a child that escaped the kill holds the output pipes")
+                .unwrap()
+                .unwrap();
+            // Killed children stay zombies until init reaps them.
+            timeout(Duration::from_secs(5), async {
+                while unsafe { libc::killpg(group, 0) } == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("a child escaped the kill");
+        }
+    }
+
     // Logcat-scale output must reach the bus as a paced preview, not one event
     // per pipe read.
     #[tokio::test]

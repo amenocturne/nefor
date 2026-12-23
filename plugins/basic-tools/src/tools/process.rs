@@ -238,7 +238,7 @@ pub(crate) async fn execute(
         stop = &mut cancelled => stop,
         duration = &mut deadline => Interruption::TimedOut(duration),
     };
-    group.kill();
+    group.kill().await;
     #[cfg(not(unix))]
     let _ = child.start_kill();
     child.wait().await.map_err(|source| ToolError::ProcessIo {
@@ -273,14 +273,21 @@ enum Interruption {
 struct JobGroup(Option<u32>);
 
 impl JobGroup {
-    fn kill(&mut self) {
-        kill_process_group(self.0.take());
+    /// Kill every process of the group. Its leader must still be unreaped, so
+    /// that the ID can't name another group. On macOS a kill misses a child
+    /// that a member is forking at that moment, so repeat it until it finds
+    /// nobody alive. Linux doesn't finish a fork while a kill is pending.
+    async fn kill(&mut self) {
+        while kill_process_group(self.0) && cfg!(target_os = "macos") {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        self.0 = None;
     }
 }
 
 impl Drop for JobGroup {
     fn drop(&mut self) {
-        self.kill();
+        kill_process_group(self.0);
     }
 }
 
@@ -442,16 +449,16 @@ async fn feed_stdin(
     Ok(())
 }
 
-fn kill_process_group(process_group: Option<u32>) {
+/// Whether the kill found a process. macOS doesn't count zombies, Linux does.
+fn kill_process_group(process_group: Option<u32>) -> bool {
     #[cfg(unix)]
     if let Some(process_group) = process_group {
         // The child was spawned as the leader of a dedicated process group.
-        unsafe {
-            libc::killpg(process_group as libc::pid_t, libc::SIGKILL);
-        }
+        return unsafe { libc::killpg(process_group as libc::pid_t, libc::SIGKILL) } == 0;
     }
     #[cfg(not(unix))]
     let _ = process_group;
+    false
 }
 
 fn result_value(stdout: Vec<u8>, stderr: Vec<u8>, termination: Value) -> Value {
