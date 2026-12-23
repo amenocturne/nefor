@@ -43,11 +43,7 @@ function M.emit(target, body)
   return M.emit_as("engine", target, body)
 end
 
--- Emit with a custom `from` identity. Used by contract libs that emit
--- on behalf of a canonical-type plugin (e.g. `generic-provider`,
--- `generic-tool`) — combinators reads `envelope.from` to namespace
--- declared types, so Lua-resident type registrations have to set the
--- field to the canonical-plugin name, not the engine.
+-- Emit as the actor `from`.
 local function emit_as(from, target, body, checked)
   local payload, encode_err = json.encode {
     type = "event",

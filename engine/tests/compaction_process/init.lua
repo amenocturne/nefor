@@ -17,7 +17,6 @@ if resume_phase then
   assert(opened)
   nefor.bus.set_resumed_predicate(function(position) return position <= saved_count end)
 end
-require("libs.generic-provider").declare(); require("libs.generic-tool").declare()
 local compile_pressure = CASE == "compile-pressure"
 local authored_cancel = CASE == "authored-cancel"
 local admission_case = CASE:match("^admission%-")

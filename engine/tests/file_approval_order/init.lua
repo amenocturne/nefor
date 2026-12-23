@@ -3,8 +3,6 @@ package.path = table.concat({ ROOT .. "/examples/nefor-agent/?.lua", ROOT .. "/l
 local actor = require("core.actor")
 invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 actor.install()
-require("libs.generic-provider").declare()
-require("libs.generic-tool").declare()
 
 local service = require("libs.conversation-manager.service").new()
 local settlements = require("libs.conversation-manager.settlement-ingress").new()

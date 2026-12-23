@@ -132,9 +132,6 @@ for _, each in ipairs(agent.all) do
   actor.spawn(each)
   if each.command then shutdown.started(each.name) end
 end
--- MAG's words for what a model says and what a tool is. No program declares them.
-require("libs.generic-provider").declare()
-require("libs.generic-tool").declare()
 if instructions then instructions.listen() end
 
 -- The rows of a saved session go first. Then the session opens, and takes the first prompt.
