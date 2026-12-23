@@ -85,7 +85,11 @@ before([[  actor.spawn(each)]], [[
 after([[  if each.child then shutdown.started(each.name, each.child) end]], [[
   if each.watch_write then
     local child = assert(each.child)
-    each.child = { write = function(_, line) return each.watch_write(line, child) end }
+    each.child = {
+      write = function(_, line) return each.watch_write(line, child) end,
+      close = function() return child:close() end,
+      kill = function() return child:kill() end,
+    }
   end
 ]])
 after([[frontend.listen()]], [[
