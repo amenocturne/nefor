@@ -2370,6 +2370,23 @@ do
   assert_eq(registry():get(run_id).error, "mag run failed", "a failure always has a reason to show")
 end
 
+-- How long each part of a workflow worked, by MAG's clock.
+do
+  fresh()
+  local run_id = dispatch_background("working-times")
+  local function node(kind, at_ms, reason)
+    feed("mag", { kind = "mag.actor_" .. kind, run_id = run_id, id = "worker.llm", at_ms = at_ms, reason = reason })
+  end
+  node("busy", 1000)
+  node("idle", 2500)
+  node("killed", 60000, "run_complete")
+  at_time(100)
+  invoke_tool("times", "mag-status", { run_id = run_id })
+  assert_eq(type(tool_result("times").body.output.run.updated_at), "string", "always a date")
+  feed("mag", { kind = "mag.run_result", run_id = run_id, status = "completed", result = { text = "x" } })
+  assert_true(relayed_lead_prompt():find("worker.llm (1.5s active)", 1, true) ~= nil)
+end
+
 -- What a call that still waits is told of a workflow that failed or was killed.
 for _, case in ipairs({
   { name = "failed", code = "run_failed", error = "worker failed", duration_ms = 3210 },

@@ -27,9 +27,6 @@ function M.new(limit)
   }, M)
 end
 
--- nefor.now_ms is the clock of the nodes' working times.
-local function now_ms() return nefor.now_ms and nefor.now_ms() or 0 end
-
 local function add_node(run, id, factory)
   run.nodes[id] = { id = id, factory = factory, status = "pending" }
   run.node_order[#run.node_order + 1] = id
@@ -45,6 +42,7 @@ function M:add(run, actors)
   run.dispatched_at = nefor.engine.now()
   run.updated_at = run.dispatched_at
   run.nodes, run.node_order = {}, {}
+  run.mag_time = 0 -- MAG's clock, by which its nodes' work is measured
   for _, actor in ipairs(actors) do add_node(run, actor.id, actor.factory) end
   self.runs[run.run_id], self.open[run.run_id] = run, run
   return run
@@ -108,10 +106,10 @@ function node_changes.killed(_, node, body, now)
 end
 
 function M:node_changed(run, change, body)
-  local node, now = run.nodes[body.id], now_ms()
+  local node, now = run.nodes[body.id], run.mag_time
   if not node and change ~= "spawned" then return end
   node_changes[change](run, node, body, now)
-  run.updated_at = now
+  run.updated_at = nefor.engine.now()
   run.group_activity = projection.advance_group_activity(run, run.nodes, now)
 end
 
@@ -139,7 +137,7 @@ end
 -- What the nodes did, once the workflow has closed: each one's work with how
 -- long it took, and what still ran when it failed.
 function M:final_tree(run, node_status)
-  local now = now_ms()
+  local now = run.mag_time
   run.active_at_terminal = projection.active_groups(run, run.nodes)
   for _, node in pairs(run.nodes) do
     if unsettled(node) then

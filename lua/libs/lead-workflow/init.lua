@@ -749,7 +749,9 @@ local function new(opts)
   local function about_run(handle)
     return function(body)
       local run = registry.open[body.run_id]
-      if run then handle(run, body) end
+      if not run then return end
+      run.mag_time = body.at_ms or run.mag_time
+      handle(run, body)
     end
   end
 
