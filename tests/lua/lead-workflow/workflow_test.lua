@@ -2910,7 +2910,7 @@ local function observe_loss(kind, peer)
   local function noop() end
   local observe = require("runtime.process_loss") {
     tools = { files = { dependency_lost = noop }, gate = {}, actions = { on_process_observation = noop } },
-    providers = {}, shutdown = { stopping = function() return true end, exited = noop },
+    providers = {}, shutdown = { input_closed = function() return false end, stopping = function() return true end, exited = noop },
   }
   observe { kind = kind, peer = peer, outcome = { kind = "clean_exit" } }
   drain()

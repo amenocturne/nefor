@@ -72,7 +72,7 @@ function M.prepare(opts)
     validate_import = agent.validate_saved,
     when_terminal_projection_ready = agent.workflows.when_terminal_projection_ready,
     resuming = resuming,
-    shutdown = opts.shutdown.stop,
+    shutdown = opts.shutdown.stop, interrupt = opts.shutdown.interrupt,
   }
 
   local function admit_first_input(session_id)

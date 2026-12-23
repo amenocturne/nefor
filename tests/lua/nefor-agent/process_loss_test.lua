@@ -13,7 +13,7 @@ local function hook(stopping)
     tools = { files = { name = "file-source", dependency_lost = noop }, gate = { name = "tool-gate" },
       actions = { on_process_observation = noop } },
     providers = {},
-    shutdown = {
+    shutdown = { input_closed = function() return false end,
       stopping = function() return stopping end,
       exited = noop,
       stop = function(status) stops[#stops + 1] = status end,

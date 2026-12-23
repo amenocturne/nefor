@@ -152,6 +152,13 @@ fn every_resume_adds_the_same_small_rows() {
                 .entry(envelope["body"]["kind"].as_str().unwrap().to_owned())
                 .or_insert(0) += 1;
         }
+        for loss in [
+            "agentic_loop.mag_lost",
+            "agentic_loop.capability_lost",
+            "agentic_loop.interrupt_workflows",
+        ] {
+            assert!(!kinds.contains_key(loss), "{loss} on clean shutdown");
+        }
         openings.push(kinds);
     }
     assert_eq!(openings[0], openings[1]);

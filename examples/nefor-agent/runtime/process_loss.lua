@@ -47,6 +47,12 @@ return function(opts)
   end
 
   return function(observation)
+    -- Only a clean exit after our own EOF is expected. Other programs can
+    -- still fail while MAG finishes its graphs, or while draining their input.
+    if observation.kind == "exit" and observation.outcome.kind == "clean_exit"
+        and shutdown.input_closed(observation.peer) then
+      return shutdown.exited(observation.peer)
+    end
     tell(observation)
     if observation.kind ~= "exit" then return end
     local name, outcome = observation.peer, observation.outcome

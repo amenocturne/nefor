@@ -103,7 +103,7 @@ local function mag_clean_exit(loop)
   -- Exercise the config's exit handler without shutting down the live fixture.
   local observe = require("runtime.process_loss") {
     tools = { files = { dependency_lost = function() end }, gate = {}, actions = FIXTURE_SPECS.actions },
-    providers = {}, shutdown = { stopping = function() return true end, exited = function() end },
+    providers = {}, shutdown = { input_closed = function() return false end, stopping = function() return true end, exited = function() end },
   }
   observe {
     kind = "exit", peer = "mag", outcome = { kind = "clean_exit" },

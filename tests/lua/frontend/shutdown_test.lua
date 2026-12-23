@@ -4,8 +4,10 @@ local shutdown_module = require('runtime.shutdown')
 
 -- Builds a shutdown with fake effects; `refuse` names peers whose close fails.
 local function setup(refuse)
-  local log = { closed = {}, exited = nil, finished = 0 }
-  nefor = { engine = {
+  local log = { closed = {}, exited = nil, finished = 0, notices = {} }
+  nefor = { json = { encode = function(value) return value end }, engine = {
+    now = function() return 0 end,
+    send = function(message) log.notices[message.body.kind] = true end,
     defer = function(run) run() end,
     close_input = function(peer)
       if refuse[peer] then return nil, { code = 'unavailable', message = peer } end
@@ -52,3 +54,42 @@ assert(log.finished == 1 and log.exited == 0)
 s, log = setup({ mag = true, ['basic-tools'] = true, ['tool-gate'] = true })
 s.stop(1)
 assert(log.finished == 1 and log.exited == 1)
+
+-- A file process can die while MAG still needs it. Either process can also
+-- crash after accepting EOF. In both cases its waiters must hear the loss.
+package.path = root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
+local function crash(peer, phase)
+  local shutdown, trace = setup({})
+  local actions, gate, graphs = {}, {}, {}
+  local observe = require('runtime.process_loss') {
+    shutdown = shutdown, providers = {},
+    tools = {
+      files = { name = 'basic-tools', dependency_lost = function() end },
+      actions = { on_process_observation = function(event) actions[event.peer] = true end },
+      gate = { name = 'tool-gate', deliver = function(_, body) gate[body.kind] = true end },
+    },
+    mag = { deliver = function(body) graphs[body.kind] = true end },
+  }
+  local function clean(name) observe { kind = 'exit', peer = name, outcome = { kind = 'clean_exit' } } end
+  if phase ~= 'running' then shutdown.stop(0) end
+  if peer == 'basic-tools' and phase == 'closed' then clean('mag') end
+  assert(shutdown.input_closed(peer) == (phase == 'closed'))
+  observe { kind = 'exit', peer = peer, outcome = { kind = 'exit_code', code = 3 } }
+  assert(actions[peer])
+  if peer == 'mag' then
+    assert(trace.notices['agentic_loop.mag_lost'])
+    clean('basic-tools')
+  else
+    assert(gate['tool.file_source_lost'] and graphs['mag.tool_dependency_lost'])
+    if phase == 'running' then shutdown.stop(0) end
+    if phase ~= 'closed' then clean('mag') end
+    assert(not trace.notices['agentic_loop.mag_lost'])
+  end
+  clean('tool-gate')
+  assert(trace.finished == 1 and trace.exited ~= nil)
+end
+for _, peer in ipairs({ 'mag', 'basic-tools' }) do
+  crash(peer, 'running')
+  crash(peer, 'closed')
+end
+crash('basic-tools', 'draining-mag')
