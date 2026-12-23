@@ -1,5 +1,5 @@
 -- Build the frontend init.lua asked for, the terminal chat or `nefor exec`, and
--- the functions init.lua calls to let it listen, show a saved session and take
+-- the functions init.lua calls to let it listen, prepare a saved session and take
 -- its first prompt. It listens before the first message of the session.
 --
 --   session.lua        what goes between the bus and the chat; opening and leaving
@@ -93,8 +93,6 @@ function M.prepare(opts)
       if exec then exec.listen(opts.fail) end
     end,
     prepare_import = frontend.prepare_import,
-    present = frontend.present,
-    reject = frontend.reject,
     admit_first_input = admit_first_input,
   }
 end

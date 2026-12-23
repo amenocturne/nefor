@@ -2534,6 +2534,7 @@ end
 -- A saved workflow may have no ending, or a failure, under an ID used again by exec.
 do
   fresh()
+  local rows = {}
   for _, body in ipairs({
     protocol.workflow_started { run_id = "unfinished", request_ids = { "again" } },
     protocol.workflow_started { run_id = "failed", request_ids = { "again" } },
@@ -2541,11 +2542,9 @@ do
       run_name = "previous", error = "old failure", for_lead = true,
       failure = { status = "error", error = { code = "mag_run_failed", message = "old failure" } } },
   }) do
-    local entry = make_entry("step", body, "lead-workflow")
-    entry.historical = true
-    agentic_loop.receive_msg(entry)
-    lw.receive_msg(entry)
+    rows[#rows + 1] = make_entry("step", body, "lead-workflow")
   end
+  lw.read_old(rows)
   assert_eq(#decode_calls(), 0, "saved workflows do not wake the lead")
   lead_turn("again").answer("new answer")
   local ends = find_calls(decode_calls(), function(c) return c.body.kind == "agentic_loop.request_completed" end)
@@ -3978,9 +3977,10 @@ end
 do
   fresh()
   local session_id, run_id = sessions.current_id(), "mag-run-crashed"
+  local rows = {}
   local function seeded(from, body, target)
-    lw.receive_msg({ origin = "step", target = target, historical = true,
-      payload = json.encode({ type = "event", from = from, body = body }) })
+    rows[#rows + 1] = { origin = "step", target = target,
+      payload = json.encode({ type = "event", from = from, body = body }) }
   end
   seeded("sessions", { kind = "sessions.session_start", session_id = session_id, producer_id = "crashed" })
   seeded("lead-workflow", { kind = "mag.execute", id = run_id, run_id = run_id, run_name = "crashed",
@@ -3988,10 +3988,8 @@ do
   seeded("mag", { kind = "mag.run_started", run_id = run_id, run_name = "crashed", principal = "subagent",
     session_id = session_id, scope = "scope-crashed", observation_seq = 1 })
   seeded("mag", { kind = "mag.actor_busy", run_id = run_id, observation_seq = 2, id = "hold" })
-  for _, kind in ipairs({ "session_start", "resume_done" }) do
-    lw.receive_msg(make_entry("sessions", { kind = "sessions." .. kind, session_id = session_id,
-      producer_id = "resumed", from_resume = true, from_import = true, resume_id = "resume-crashed" }))
-  end
+  lw.read_old(rows)
+  feed("sessions", { kind = "sessions.session_start", session_id = session_id, producer_id = "current" })
   _test.calls_clear()
 
   invoke_tool("background-crashed", "mag-status", { run_id = run_id })

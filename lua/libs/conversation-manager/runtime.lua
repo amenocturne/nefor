@@ -670,6 +670,7 @@ function M.build(options)
     local attempt, observation_error = media:observe(lane, body, decoded.from)
     if control == session_protocol.session_start.kind then
       session_id = session_id or body.session_id
+      fail_abandoned_compactions()
       return
     end
     local fold = catch_up_handler(body.kind)
@@ -701,7 +702,6 @@ function M.build(options)
   return {
     name = "conversation-manager",
     read_old = read_old,
-    reconcile = fail_abandoned_compactions,
     receive_msg = receive_msg,
     send_msg = function(_) end,
     _internals = {

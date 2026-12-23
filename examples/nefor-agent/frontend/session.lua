@@ -3,11 +3,11 @@
 --
 -- An engine runs one session, and the chat follows it:
 --
---   waiting ── session_start ─────────────────────────────> active   a new session
+--   waiting ── session_start ─────────────────────────────> active   new or saved
 --   waiting ── transition_failed ──> over                            it can't open
 --
 -- What others report before the session is active is kept, and shown then. The
--- rows of a saved session are prepared before the terminal connects
+-- rows of a saved session are prepared before the recorder announces it
 -- (saved_session.lua) and shown all at once.
 --
 -- Leaving, for another session or for good, ends the engine. Before that the
@@ -175,18 +175,14 @@ function M.new(options)
     if phase ~= "waiting" then return end
     current = msg.body
     phase = "active"
-    show(entry)
-    activate()
-  end
-
-  local function present(id)
-    if phase ~= "waiting" then return end
-    current = { session_id = id }
-    phase = "active"
-    local shown, err = show_all(prepared)
-    if not shown then return close(1, err) end
-    prepared = nil
-    await_saved_runs()
+    if prepared then
+      local shown, err = show_all(prepared)
+      if not shown then return close(1, err) end
+      prepared = nil
+      await_saved_runs()
+    else
+      show(entry)
+    end
     activate()
   end
 
@@ -294,10 +290,6 @@ function M.new(options)
     -- Build what a saved session will show, from its rows.
     prepare_import = function(rows, id)
       prepared = saved_session.prepare(rows, id, gate)
-    end,
-    present = present,
-    reject = function(reason)
-      on[session.transition_failed.kind](nil, { body = { message = reason } })
     end,
     start = start,
   }

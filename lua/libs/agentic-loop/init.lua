@@ -101,7 +101,7 @@ end
 --   lead_program              the program, as lead_program.lua describes it.
 --   sessions_root, current_session_id
 --                             the folder of all sessions, and () -> the open one.
---   saved_session                 names this opening when it resumes a session.
+--   saved_session             the session to wait for before asking for context.
 --   resume_overrides          { provider, model, reasoning_effort } to use instead
 --                             of what the resumed session used.
 function M.new(opts)
@@ -548,8 +548,8 @@ function M.new(opts)
     if follow then follow(body.change) end
   end
 
-  local function saved_session_read()
-    if opening ~= "reading" then return end
+  local function saved_session_read(body)
+    if body.session_id ~= opts.saved_session or opening ~= "reading" then return end
     opening = "asking"
     ask_about_conversation("conversation-context", { scope = "active_lead", view = "model" }, function(answer)
       opening = nil
@@ -562,8 +562,8 @@ function M.new(opts)
     end)
   end
 
-  local function session_not_opened()
-    if opening ~= "reading" then return end
+  local function session_not_opened(body)
+    if body.session_id ~= opts.saved_session or opening ~= "reading" then return end
     opening = "failed"
     drop_prompts("interrupted", "Session reconstruction did not complete")
     requests.settle()
@@ -663,6 +663,8 @@ function M.new(opts)
     [chat_protocol.cancel_requested.kind] = function(body) cancel(body.drop_queued == true, body.turn_id) end,
     [chat_protocol.interrupt_all.kind] = cancel_all,
     [chat_protocol.compaction_requested.kind] = compact,
+    [session_protocol.session_start.kind] = saved_session_read,
+    [session_protocol.transition_failed.kind] = session_not_opened,
     [session_protocol.model_selected.kind] = model.ask,
     [session_protocol.model_selection_ack.kind] = model.accepted,
     [session_protocol.model_selection_failed.kind] = model.refused,
@@ -692,8 +694,6 @@ function M.new(opts)
     submit { text = text, submission_id = options and options.submission_id }
   end
 
-  actor.restore = saved_session_read
-  actor.reject_opening = session_not_opened
   actor.model_snapshot = model.current
 
   -- Whether the lead takes prompts.

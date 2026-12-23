@@ -7,6 +7,7 @@ local function encode(value)
   return tostring(#payloads)
 end
 local function decode(payload) return assert(payloads[tonumber(payload)]) end
+local receive_entry
 local stdout, connector_exit, outputs, shutdowns, reject_write
 nefor = {
   json = { encode = encode, decode = decode },
@@ -16,7 +17,7 @@ nefor = {
     send = function(payload, target)
       assert(target == 'sessions' and decode(payload).body.kind == 'sessions.flush_requested')
     end },
-  bus = { on_entry = function() end, on_event = function() end },
+  bus = { on_entry = function(handler) receive_entry = handler end, on_event = function() end },
   process = { connect_unix_lines = function(channel, receive, closed)
     assert(channel == 'channel')
     stdout, connector_exit = receive, closed
@@ -33,7 +34,7 @@ local history = require('libs.lead-workflow.terminal-history')
 local session = require('nefor.session_protocol')
 local graph = require('nefor.graph_protocol')
 local messages = require('frontend.chat.opening_messages')
-local expected = { session_id = 'session', producer_id = 'new', request_id = 'request', resume_id = 'resume' }
+local expected = { session_id = 'session', producer_id = 'new', request_id = 'request' }
 local function frame(body, from, flags)
   local env = { type = 'event', from = from or 'sessions', ts = 'stamp', body = body }
   local entry = flags or {}
@@ -46,10 +47,7 @@ local function setup(empty)
   local owner = history.new(64)
   local function adopt(entry)
     local row = decode(entry.payload)
-    if entry.historical then
-      if owner.reads(row.body.kind) then owner.read(row.from, row.body) end
-
-    end
+    if owner.reads(row.body.kind) then owner.read(row.from, row.body) end
   end
   local requests, notices, cancels = 0, 0, 0
   local screen = frontend.new {
@@ -75,22 +73,24 @@ local function setup(empty)
       if cancel then return function() cancels = cancels + 1; cancel() end end
     end,
   }
-  local rows = { (frame(session.session_start { session_id = 'session', producer_id = 'old' }, nil,
-    { historical = true })) }
+  local rows = { (frame(session.session_start { session_id = 'session', producer_id = 'old' })) }
   if not empty then
     local id = 'mag-run-terminal'
     rows[2] = frame(graph.execute { run_id = id, id = id, session_id = 'session',
-      run_name = 'terminal', principal = 'subagent' }, 'lead-workflow', { historical = true, target = 'mag' })
+      run_name = 'terminal', principal = 'subagent' }, 'lead-workflow', { target = 'mag' })
     rows[3] = frame(graph.run_started { run_id = id, session_id = 'session',
-      run_name = 'terminal', principal = 'subagent' }, 'mag', { historical = true })
+      run_name = 'terminal', principal = 'subagent' }, 'mag')
     rows[4] = frame(graph.run_result { run_id = id, in_reply_to = id, status = 'completed',
-      output = 'must not cross' }, 'mag', { historical = true })
+      output = 'must not cross' }, 'mag')
   end
   screen.prepare_import(rows, expected.session_id)
   screen.start()
   for _, entry in ipairs(rows) do adopt(entry) end
   assert(#outputs == 0)
-  return owner.rows_ended, function() screen.present(expected.session_id) end, function() return requests, notices, cancels end
+  local function started()
+    receive_entry(frame(session.session_start(expected)))
+  end
+  return owner.rows_ended, started, function() return requests, notices, cancels end
 end
 
 for _, owner_first in ipairs { false, true } do

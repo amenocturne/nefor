@@ -63,12 +63,10 @@ end
 local function lifecycle(kind, generation)
   return envelope('sessions', kind {
     session_id = 'saved-session', producer_id = 'producer-' .. generation,
-    request_id = 'request-' .. generation, resume_id = 'resume-' .. generation,
-    from_resume = kind == sessions.session_start and true or nil,
+    request_id = 'request-' .. generation,
   }, generation)
 end
 local opening = lifecycle(sessions.session_start, 'fresh')
-local stale_done = { body = { kind = 'sessions.resume_done', session_id = 'saved-session' } }
 local function run(run_id)
   return graph.run_started { session_id = 'saved-session', run_id = run_id, scope = 'reused-scope', principal = 'lead' }
 end
@@ -84,7 +82,6 @@ end
 
 save('sessions', lifecycle(sessions.session_start, 'old').body)
 save('mag', run('old-run'))
-save('sessions', stale_done.body)
 record('lead', 'created', { provenance = { surface = 'lead' } })
 record('worker', 'created')
 record('lead', 'active_selected')
@@ -264,7 +261,7 @@ do
   submit('too early at engine')
   assert(#published == 0 and #displayed == 1 and #history_writes == 0 and #screen.entries == 0)
   assert(displayed[1].kind == 'view' and displayed[1].root.content == 'Loading')
-  engine_frontend.present(id_saved)
+  fold { origin = 'step', payload = encode(opening) }
   assert(#displayed == 2 and displayed[2].kind == 'view', 'saved entries must be drawn together')
   assert(not screen.opening and displayed[2].root.children[1].content == 'real prompt'
     and displayed[2].root.children[2].content == 'real answer', 'selected transcript must commit before new input')

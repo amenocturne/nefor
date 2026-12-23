@@ -342,15 +342,13 @@ local function new(options, test_hooks)
     return err
   end
 
-  ---@param target_session_id string
-  ---@param request_id string|nil
-  local function open_saved(target_session_id, validate_import)
-    local function reject(message)
-      return nil, message
-    end
+  local function refuse(id, request_id, reason)
+    transition_failed("resume", request_id, id, reason)
+  end
 
+  local function open_saved(target_session_id, validate_import)
     local snapshot, import_error = load_import(target_session_id, validate_import, true)
-    if not snapshot then return reject(import_error) end
+    if not snapshot then return nil, import_error end
     local path = snapshot.path
     local fh, err = nefor.fs.open_verified_append(path, snapshot.journal)
     snapshot.journal = nil
@@ -358,10 +356,9 @@ local function new(options, test_hooks)
       if nefor.log then nefor.log.error("sessions.resume: failed to open session file", {
         path = path, error = err,
       }) end
-      return reject(tostring(err))
+      return nil, tostring(err)
     end
-    local opening = control_envelope(session_protocol.session_start { session_id = target_session_id })
-    local function activate()
+    local function activate(request_id)
       state.current_session_id = target_session_id
       state.current_session_path = path
       state.current_session_file = fh
@@ -373,8 +370,7 @@ local function new(options, test_hooks)
         local written, write_error = write_rows(fh, prefix)
         if not written then persistence_failed(write_error) end
       end
-      local written, failure = write_rows(fh, { { ts = opening.ts, origin = "step", payload = json.encode(opening) } })
-      if not written then persistence_failed(failure) end
+      send_control(session_protocol.session_start { session_id = target_session_id, request_id = request_id })
       return target_session_id
     end
     local function discard()
@@ -497,6 +493,7 @@ local function new(options, test_hooks)
     init             = do_init,
     check_import     = check_import,
     open_saved = open_saved,
+    refuse = refuse,
     producer_id      = function() return producer_id end,
     current_id       = function() return state.current_session_id end,
     current_path     = function() return state.current_session_path end,

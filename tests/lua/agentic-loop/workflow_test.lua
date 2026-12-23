@@ -74,6 +74,10 @@ local function raw_send_to_loop(origin, body)
 end
 
 local protocol = require("nefor.agentic_loop_protocol")
+local function session_started(id)
+  raw_send_to_loop("sessions", { kind = "sessions.session_start", session_id = id, producer_id = "journal" })
+end
+
 local function workflow_started(ids, run)
   raw_send_to_loop("lead-workflow", protocol.workflow_started { request_ids = ids, run_id = run })
 end
@@ -354,8 +358,8 @@ end
 
 -- An empty resumed session binds a canonical lead before announcing readiness.
 do
-  fresh_loop { saved_session = "empty-opening" }
-  agentic_loop.restore()
+  fresh_loop { saved_session = session_id }
+  session_started(session_id)
   local query = assert(find_kind(decode_calls(), "conversation.context.request"))
   assert_eq(agentic_loop.is_ready(), false, "resume waits for canonical context")
   send_to_loop("conversation-manager", {
@@ -476,10 +480,7 @@ end
 
 -- Prompts sent while a saved session is read wait for it, in order.
 do
-  fresh_loop { saved_session = "fifo-opening" }
-  local function marker(id)
-    raw_send_to_loop("sessions", { kind = "sessions.resume_done", session_id = session_id, resume_id = id })
-  end
+  fresh_loop { saved_session = session_id }
   local function live(text)
     raw_send_to_loop("nefor-tui", { kind = "chat.input.submit", text = text, submission_id = text })
   end
@@ -487,16 +488,12 @@ do
   live("before-chunk")
   for i = 1, 2 do
     agentic_loop.submit("direct-" .. i, { submission_id = "direct-" .. i })
-    marker("older-opening")
     live("after-chunk-" .. i)
   end
-  raw_send_to_loop("sessions", { kind = "sessions.session_start", session_id = session_id,
-    from_resume = true, resume_id = "foreign-opening" })
-  raw_send_to_loop("sessions", { kind = "sessions.transition_failed", operation = "resume",
-    session_id = session_id, message = "a config's own words" })
+  session_started("another")
   assert_eq(#decode_calls(), 0, "nothing is asked, recorded or begun before the session is read")
-  agentic_loop.restore()
-  agentic_loop.restore()
+  session_started(session_id)
+  session_started(session_id)
   local calls = decode_calls()
   assert_eq(#calls, 1, "activation asks for the conversation, once")
   local query = assert(find_kind(calls, "conversation.context.request"))
@@ -517,7 +514,7 @@ do
   raw_send_to_loop("mag", loaded)
   raw_send_to_loop("mag", loaded)
   raw_send_to_loop("conversation-manager", snapshot)
-  agentic_loop.restore()
+  session_started(session_id)
   local executes = {}
   for _, call in ipairs(decode_calls()) do
     if call.body.kind == "mag.execute" then executes[#executes + 1] = call.body end
@@ -538,10 +535,10 @@ end
 -- When the session can't be read, the prompts sent for it end. One that was
 -- interrupted before that ends then too: nobody could have shown it earlier.
 do
-  fresh_loop { saved_session = "opening" }
+  fresh_loop { saved_session = session_id }
   local function failure(id)
-    _test.fire_bus("sessions.transition_failed", { operation = "resume", session_id = session_id, resume_id = id,
-      before_activation = true, message = "read failed" })
+    raw_send_to_loop("sessions", { kind = "sessions.transition_failed", operation = "resume",
+      session_id = id, message = "read failed" })
   end
   local function completed(id)
     local count = 0
@@ -560,9 +557,9 @@ do
   workflow_started({ "queued" }, "fixture-owner")
   failure("stale")
   assert_eq(#decode_calls(), 0, "only this opening's failure ends anything")
-  agentic_loop.reject_opening()
-  agentic_loop.reject_opening()
-  agentic_loop.restore()
+  failure(session_id)
+  failure(session_id)
+  session_started(session_id)
   assert_eq(completed("explicit"), 1)
   assert_eq(completed("queued"), 0, "somebody else still works on it")
   ended({ "queued" }, "fixture-owner")
@@ -1806,12 +1803,12 @@ do
   assert(messages[1].content:find("independent-relay", 1, true) and messages[2].content == "edited")
 
   -- Reopened from what was saved, the lead goes on with the model of its last turn.
-  fresh_loop { saved_session = "rewind-opening" }
+  fresh_loop { saved_session = session_id }
   actor = new_manager()
   for _, body in ipairs(recorded) do send(body) end
   emitted = {}
   assert_eq(#decode_calls(), 0, "saved facts ask and begin nothing")
-  agentic_loop.restore()
+  session_started(session_id)
   local query = assert(find_kind(decode_calls(), "conversation.context.request"))
   assert_eq(query.body.scope, "active_lead")
   assert_eq(query.body.view, "model", "resume asks for metadata, not messages")

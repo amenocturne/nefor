@@ -166,14 +166,9 @@ local function open()
   if shutdown.stopping() then return end
   local session_id
   if problem then
-    agent.loop.reject_opening()
-    frontend.reject(problem)
+    agent.sessions.refuse(launch.session_id, launch.request_id, problem)
   elseif saved then
-    session_id = saved.activate()
-    agent.manager.reconcile()
-    agent.workflows.present()
-    frontend.present(session_id)
-    agent.loop.restore()
+    session_id = saved.activate(launch.request_id)
   else
     session_id = agent.sessions.init(nil, frontend.request_id)
   end

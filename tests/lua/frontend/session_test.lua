@@ -83,7 +83,7 @@ local function install(resuming, current_id)
     shutdown = function(code) shutdowns[#shutdowns + 1] = { code = code } end,
   }
   frontend.start()
-  return frontend.prepare_import, frontend.present
+  return frontend.prepare_import
 end
 local function row(body, from, flags)
   local entry = flags or {}
@@ -157,7 +157,7 @@ local function input(frame)
   on_stdout(encode(frame))
 end
 local function local_effect(body) input { input = { kind = 'fixture.effect', effect = body } } end
-local prepare, present = install(true)
+local prepare = install(true)
 assert(#views == 1 and views[1].content == 'false')
 prepare({row(chat.error_appended { message = 'old raw event' }, 'agentic-loop'), row(chat.interrupt_all {}, 'nefor-tui')},
   'current')
@@ -170,7 +170,7 @@ local_effect(chat.submitted { text = 'not admitted before opening' })
 assert(#outputs == 0 and #bus == 0)
 assert(#outputs == 0)
 assert(#views == 1 and views[1].content == 'false')
-present('current')
+event(sessions.session_start { session_id = 'current', producer_id = 'recorder' }, 'sessions')
 assert(#outputs == 2 and outputs[1].body.kind == 'saved_conversation' and outputs[2].body.message == 'deferred')
 assert(#views == 2 and views[2].content == 'true')
 assert(#bus == 0)
@@ -248,13 +248,13 @@ end
 do
   local usage = require('nefor.account_usage_protocol')
   on_open = usage.query { usage_ids = { 'mock-plugin/plan' } }
-  local prepare_empty, present_empty = install(true)
+  local prepare_empty = install(true)
   prepare_empty({}, 'current')
   local reported = usage.values { values = { { usage_id = 'mock-plugin/plan', usage = { kind = 'free' } } } }
   event(reported, 'mock-plugin')
   event(reported, 'unconfigured-provider')
   assert(#outputs == 0 and #bus == 0, 'nothing is asked while the session is resuming')
-  present_empty('current')
+  event(sessions.session_start { session_id = 'current', producer_id = 'recorder' }, 'sessions')
   local shown = #outputs
   assert(outputs[shown].from == 'mock-plugin' and outputs[shown].body.kind == usage.values.kind)
   assert(#bus == 1 and bus[1].target == nil and bus[1].envelope.from == 'nefor-tui'

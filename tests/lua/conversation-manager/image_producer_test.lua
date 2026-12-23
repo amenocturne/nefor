@@ -10,9 +10,8 @@ local function envelope(body, from, envelope_type)
   return { origin = "step", payload = json.encode({ type = envelope_type or "event", from = from, body = body }) }
 end
 
-local function control(kind, producer, resume_id)
-  return { kind = "sessions." .. kind, session_id = "session", producer_id = producer, resume_id = resume_id,
-    from_resume = kind == "session_start" and resume_id ~= nil or nil }
+local function control(kind, producer, request_id)
+  return { kind = "sessions." .. kind, session_id = "session", producer_id = producer, request_id = request_id }
 end
 
 local function engine(prefix, _, lead)
@@ -117,7 +116,6 @@ local function b_finishes(prefix, producer)
   producer = producer or "producer-B"
   local b = engine(prefix, "opening-B")
   b.send(control("session_start", producer, "opening-B"), "sessions")
-  b.send(control("resume_done", producer, "opening-B"), "sessions")
   assert(b.image("prior") == png_a, "live adoption lost A's accepted image")
   dispatch(b, "next", "reused-local")
   finish(b, "next", settle(b, "reused-local", "occurrence-B", png_b), png_b)
@@ -128,7 +126,6 @@ end
 local function cold_open(prefix, producer, opening)
   local e = engine(prefix, opening)
   e.send(control("session_start", producer, opening), "sessions")
-  e.send(control("resume_done", producer, opening), "sessions")
   return e
 end
 
@@ -270,7 +267,7 @@ elseif scenario == "seeded" then
   for _, row in ipairs(b.rows) do saved[#saved + 1] = row end
   saved[#a.rows + 1] = { origin = "step", payload = b.rows[1].payload, target = json.decode("null") }
   assert(runtime.validate_import(saved))
-  -- seed_log presents the JSON null target as absent, but sets historical.
+  -- The reader normalizes a JSON null target to nil.
   saved[#a.rows + 1] = b.rows[1]
   local c = engine(saved, "opening-C")
   c.send(control("session_start", "producer-C", "opening-C"), "sessions")
@@ -314,7 +311,7 @@ elseif scenario == "seeded" then
   ingress.origin = "sessions"
   for _, lookalike in ipairs({ targeted, ingress, envelope(body, "mag"), envelope(body, "sessions", "request"),
       envelope(control("session_start", "producer-A", "opening-B"), "sessions"),
-      envelope({ kind = body.kind, session_id = "session", producer_id = "producer-B", from_resume = true }, "sessions") }) do
+      envelope({ kind = body.kind, session_id = "session", producer_id = "producer-B", request_id = "" }, "sessions") }) do
     saved[#a.rows + 1] = lookalike
     local ok, err = runtime.validate_import(saved)
     assert(ok == nil and err:find("missing_image_occurrence", 1, true), tostring(err))

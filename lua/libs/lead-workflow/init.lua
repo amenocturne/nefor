@@ -29,6 +29,7 @@
 --   role.lua              the prompts of the lead and the workers
 
 local protocol = require("nefor.agentic_loop_protocol")
+local session_protocol = require("nefor.session_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local graph = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
@@ -800,6 +801,7 @@ local function new(opts)
   end
 
   local controls = {
+    [session_protocol.session_start.kind] = saved.rows_ended,
     [protocol.turn_requests.kind] = function(body) turn_requests = body.request_ids end,
     [protocol.model_in_use.kind] = function(body) selection = body end,
     [protocol.request_failed.kind] = function(body) cancel_request(body.request_id) end,
@@ -838,7 +840,6 @@ local function new(opts)
     source = source,
     receive_msg = receive_msg,
     read_old = read_old,
-    present = saved.rows_ended,
     when_terminal_projection_ready = saved.when_ready,
     _internals = { registry = registry },
   }
