@@ -23,6 +23,7 @@ function M.new(gate)
   local function node(run_id, id) return run_id .. "/" .. id end
 
   local function asked(id, invocation)
+    if not invocation then return end -- a config can call a tool itself, outside any workflow
     asked_by[id] = node(invocation.run_id, invocation.actor_id)
     return running[asked_by[id]]
   end
