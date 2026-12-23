@@ -36,7 +36,6 @@ local function reset_loop()
   agentic_loop_mod = assert(require("libs.agentic-loop").new({
     current_session_id = function() return nil end,
     sessions_root = "/unused/sessions",
-    cancel_workflow_request = function() end,
     resolve_model_snapshot = function() return nil, "no lead runs here" end,
     provider = "ollama",
     login_message = "Sign in to the configured provider before retrying.",

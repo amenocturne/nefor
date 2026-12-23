@@ -5,6 +5,7 @@ local function mark(name)
     assert(assert(io.open(dir .. '/' .. name, 'w')):close())
 end
 local actor = require('core.actor')
+local protocol = require("nefor.agentic_loop_protocol")
 local losses = 0
 local seen = {}
 local finished, missing = 'mag-run-finished', 'mag-run-unsettled'
@@ -23,12 +24,6 @@ local relayed = {}
 local lead = assert(require('libs.lead-workflow').new({
     tool_gate = 'gate', sessions_root = '/var/empty', current_session_id = function() return 'test-session' end,
     resolve_model_snapshot = noop, decide_capability = noop,
-    agentic_loop = {
-        capability_lost = noop, acquire_request_obligation = noop, settle_request_obligation = noop,
-        record_request_outcome = noop, interrupt_request = noop, current_request_ids = function() return {} end,
-        relay_run_completion = function(completion) relayed[#relayed + 1] = completion end,
-        mag_authority_lost = function() losses = losses + 1 end,
-    },
 }))
 local registry = lead._internals.registry
 for _, run_id in ipairs { finished, missing } do
@@ -40,14 +35,14 @@ actor.install()
 actor.spawn(lead)
 
 local function verify()
-    assert(#seen == 2, 'must observe exactly the peer terminal and the genuine exit: ' .. #seen)
+    assert(#seen == 3, 'must observe exactly the peer terminal and the genuine exit and its loss report: ' .. #seen)
     local a, b = seen[1], seen[2]
     assert(a.kind == 'mag.run_result' and a.from == 'mag')
     assert(b.kind == 'exit' and b.peer == 'mag' and b.exit == 'clean_exit')
     assert(a.finished == 'completed' and b.finished == 'completed')
     assert(#relayed == 1 and relayed[1].run_id == finished and relayed[1].output == 'usable result')
-    assert(a.missing ~= 'unknown' and b.missing == 'unknown')
-    assert(a.losses == 0 and b.losses == 1 and losses == 1)
+    assert(a.missing ~= 'unknown' and seen[3].missing == 'unknown')
+    assert(a.losses == 0 and b.losses == 0 and losses == 1)
     mark('mag-exit-folded')
     fixture_finish()
 end
@@ -62,6 +57,13 @@ nefor.bus.on_entry(function(row)
     local env = nefor.json.decode(row.payload)
     assert(env.body.kind ~= 'engine.plugin_process_terminated' or env.body.plugin ~= 'mag',
         'live process exit must not enter the bus')
+    if env.body.kind == protocol.workflow_ended.kind and env.body.for_lead then
+        relayed[#relayed + 1] = env.body
+    elseif env.body.kind == protocol.mag_lost.kind then
+        losses = losses + 1
+        snapshot { kind = 'loss' }
+        verify()
+    end
     if env.body.kind == 'mag.run_result' then snapshot { kind = env.body.kind, from = env.from } end
 end)
 
@@ -71,7 +73,6 @@ function on_process_observation(observation)
     for _, peer in ipairs(nefor.engine.plugins()) do
         assert(peer ~= 'mag', 'MAG still listed when its exit is observed')
     end
-    lead.on_process_observation(observation)
     snapshot { kind = observation.kind, peer = observation.peer, exit = observation.outcome.kind }
-    verify()
+    require('core.envelope').emit_as('example-agent', nil, protocol.mag_lost { message = 'MAG exited' })
 end

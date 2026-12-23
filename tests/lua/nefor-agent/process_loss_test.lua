@@ -12,7 +12,6 @@ local function hook(stopping)
   local on_observation = dofile(root .. "/examples/nefor-agent/runtime/process_loss.lua") {
     tools = { files = { name = "file-source", dependency_lost = noop }, gate = { name = "tool-gate" },
       actions = { on_process_observation = noop } },
-    workflows = { on_process_observation = noop },
     providers = {},
     shutdown = {
       stopping = function() return stopping end,

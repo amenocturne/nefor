@@ -34,6 +34,8 @@ local function play(seed, saved)
   local graph = { inbox = {}, last_input = 0 } -- MAG, as far as the lead uses it
   local asked, compactions, batches, runs, acks = {}, {}, {}, {}, {}
   local prompts, ends, serial = {}, {}, 0
+  local protocol = require("nefor.agentic_loop_protocol")
+  local current = {}
   local loop, reader, node
 
   local function id(prefix)
@@ -56,11 +58,6 @@ local function play(seed, saved)
     login_message = "Log in.", sessions_root = "/sessions",
     current_session_id = function() return session_id end,
     resume_id = saved and "opening" or nil,
-    cancel_workflow_request = function(request_id)
-      for _, run in ipairs(runs) do
-        for _, own in ipairs(run.request_ids) do run.stopped = run.stopped or own == request_id end
-      end
-    end,
     resolve_model_snapshot = function(selection)
       if graph.no_model then return nil, "This model is gone" end
       selection.compaction_policy = { kind = "Disabled" }
@@ -169,7 +166,12 @@ local function play(seed, saved)
     reader.receive_msg(entry())
     local body = message.body
     local kind, change = body.kind, body.change
-    if to_graph[kind or ""] then
+    if kind == protocol.turn_requests.kind then current = body.request_ids
+    elseif kind == protocol.request_failed.kind then
+      for _, run in ipairs(runs) do
+        for _, own in ipairs(run.request_ids) do run.stopped = run.stopped or own == body.request_id end
+      end
+    elseif to_graph[kind or ""] then
       graph.inbox[#graph.inbox + 1] = body
     elseif kind == "test.tools_done" then
       if graph.live then fire(id("tools-done-"), body.input) end
@@ -208,15 +210,15 @@ local function play(seed, saved)
   end
   function events.nudge() send("nefor-tui", { kind = "chat.steer", text = roll(3) == 1 and "Hurry" or nil }) end
   function events.stop()
-    if roll(4) == 1 then return loop.cancel_all() end
+    if roll(4) == 1 then return send("test", { kind = "chat.interrupt_all" }) end
     send("nefor-tui", roll(4) == 1 and { kind = "chat.interrupt_all" }
       or { kind = "chat.interrupt", drop_queued = roll(2) == 1 })
   end
   function events.stop_request()
     local prompt = prompts[roll(#prompts + 1)]
-    if not prompt then return loop.capability_lost("files", "The process is gone") end
-    if roll(2) == 1 then return loop.interrupt_request(prompt) end
-    loop.fail_request(prompt, { code = "test", message = "failed" })
+    if not prompt then return send("files", protocol.capability_lost { authority = "files", message = "The process is gone" }) end
+    if roll(2) == 1 then return send("test", protocol.stop_requests { request_ids = { prompt } }) end
+    send("test", protocol.stop_requests { request_ids = { prompt }, error = { code = "test", message = "failed" } })
   end
   function events.provider(answer_only)
     local request = asked[1]
@@ -250,23 +252,20 @@ local function play(seed, saved)
     tools_done(batch)
   end
   function events.workflow_starts()
-    local run = { id = id("run"), request_ids = roll(8) == 1 and {} or loop.current_request_ids() }
+    local run = { id = id("run"), request_ids = roll(8) == 1 and {} or current }
     runs[#runs + 1] = run
-    loop.acquire_request_obligation(run.request_ids, "run:" .. run.id)
+    send("lead-workflow", protocol.workflow_started { request_ids = run.request_ids, run_id = run.id })
   end
   function events.workflow_ends()
     local run = table.remove(runs, #runs > 0 and roll(#runs) or nil)
     if not run then return end
     local failed = run.stopped or roll(4) == 1
-    if failed then
-      loop.record_request_outcome(run.request_ids, run.stopped and "interrupted" or "error",
-        { code = "mag_run_failed", message = "failed" })
-    end
     for _ = 1, roll(6) == 1 and 2 or 1 do
-      loop.relay_run_completion { run_id = run.id, request_ids = run.request_ids,
-        status = failed and "failed" or "success", output = "text", error = "failed" }
+      send("lead-workflow", protocol.workflow_ended { run_id = run.id, request_ids = run.request_ids,
+        for_lead = true, status = failed and "failed" or "success", output = "text", error = "failed",
+        failure = failed and { status = run.stopped and "interrupted" or "error",
+          error = { code = "mag_run_failed", message = "failed" } } or nil })
     end
-    loop.settle_request_obligation(run.request_ids, "run:" .. run.id)
   end
   function events.model()
     if #acks == 0 or roll(2) == 1 then
@@ -307,7 +306,7 @@ local function play(seed, saved)
     if how == 1 then graph_dies() elseif how == 2 then graph.load_fails = true
     elseif how == 3 then
       graph.live, graph.inbox = false, {}
-      loop.mag_authority_lost { code = "mag_authority_lost", message = "MAG is gone" }
+      send("test", protocol.mag_lost { message = "MAG is gone" })
     else graph.refuses = true end
   end
   function events.config_mistake()

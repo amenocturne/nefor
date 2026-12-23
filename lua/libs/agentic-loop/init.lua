@@ -15,6 +15,7 @@
 -- recorded that; the two come in either order. A request usually takes more
 -- turns than one, so its end is a matter of its own (requests.lua).
 
+local protocol = require("nefor.agentic_loop_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
 local graph_protocol = require("nefor.graph_protocol")
@@ -38,6 +39,7 @@ end
 
 local function new_id(prefix) return prefix .. "-" .. envelope.uuid_lite() end
 
+local function announce(body) envelope.emit_as("agentic-loop", nil, body) end
 local function publish(body) envelope.emit(nil, body) end
 local function ask_manager(body) envelope.emit("conversation-manager", body) end
 local function tell_screen(body) envelope.emit("nefor-tui", body) end
@@ -63,7 +65,7 @@ local OPTIONS = {
   provider = "string", model = "string?", reasoning_effort = "string?", login_message = "string",
   resolve_model_snapshot = "function", resolve_provider_readiness = "function?",
   system = "string?", compose_context = "function?", lead_program = "table",
-  sessions_root = "string", current_session_id = "function", cancel_workflow_request = "function",
+  sessions_root = "string", current_session_id = "function",
   resume_id = "string?", resume_overrides = "table?",
 }
 
@@ -100,7 +102,6 @@ end
 --   lead_program              the program, as lead_program.lua describes it.
 --   sessions_root, current_session_id
 --                             the folder of all sessions, and () -> the open one.
---   cancel_workflow_request   (request_id, error): stop the request's workflows.
 --   resume_id                 names this opening when it resumes a session.
 --   resume_overrides          { provider, model, reasoning_effort } to use instead
 --                             of what the resumed session used.
@@ -157,7 +158,10 @@ function M.new(opts)
     record { kind = kind, provenance = provenance }
   end
 
+  local function announce_model() announce(protocol.model_in_use(model.current())) end
+
   model = selected_model.new(opts, function()
+    announce_model()
     if conversation_id then record_model("provenance_updated") end
     deliver_waiting()
   end)
@@ -221,7 +225,9 @@ function M.new(opts)
   end
 
   local function work_on(request_ids)
+    local count = #turn.request_ids
     requests.add_ids(turn.request_ids, request_ids)
+    if count ~= #turn.request_ids then announce(protocol.turn_requests { request_ids = turn.request_ids }) end
     requests.hold(request_ids, turn.holder)
   end
 
@@ -279,6 +285,7 @@ function M.new(opts)
   local function close_turn()
     local closed, ending = turn, turn.ending
     turn = nil
+    announce(protocol.turn_requests { request_ids = {} })
     program.taken(closed.begin.occurrence)
 
     local unread_results = false
@@ -437,7 +444,7 @@ function M.new(opts)
       work_on { id }
       cancel_turn()
     end
-    opts.cancel_workflow_request(id, failure)
+    announce(protocol.request_failed { request_id = id, error = failure })
     return true
   end
 
@@ -546,6 +553,7 @@ function M.new(opts)
       opening = nil
       conversation_id = answer.conversation_id
       model.restore(answer.last_generation)
+      announce_model()
       prepare_lead()
       deliver_waiting()
       requests.settle()
@@ -586,7 +594,67 @@ function M.new(opts)
     end
   end
 
+  -- `result`: { run_id, run_name, request_ids, status, output, error }, where
+  -- status is "success" or "failed".
+  local function relay(result)
+    if program.phase == "over" or relayed[result.run_id] then return end
+    relayed[result.run_id] = true
+    local all, wanting = result.request_ids or {}, {}
+    for _, id in ipairs(all) do
+      if not requests.is_stopped(id) then wanting[#wanting + 1] = id end
+    end
+    -- Nobody waits for the result of work whose every request was stopped.
+    if #all > 0 and #wanting == 0 then return end
+    waiting.add("result", result_text.format_deferred(result), wanting, "delivery:" .. result.run_id)
+    prepare_lead()
+    deliver_waiting()
+  end
+
+  local function interrupt(id)
+    if not requests.is_stopped(id) then
+      requests.stop(id, "interrupted", { code = "interrupted", message = "request interrupted" })
+    end
+  end
+
+  local function stop_requests(body)
+    for _, id in ipairs(body.request_ids) do
+      if not body.error then interrupt(id)
+      elseif not requests.is_stopped(id) then fail_request(id, body.error) end
+    end
+    if not body.error then cancel() end
+  end
+
+  -- The next turn must hold the requests before the workflow lets them go.
+  local function workflow_ended(body)
+    if body.failure then requests.workflow_failed(body.request_ids, body.failure.status, body.failure.error) end
+    if body.interrupt then
+      for _, id in ipairs(body.request_ids) do interrupt(id) end
+    elseif body.for_lead then
+      relay(body)
+    end
+    requests.release(body.request_ids, "run:" .. body.run_id)
+  end
+
+  -- No more turns will report their end.
+  local function mag_lost(body)
+    program.lost()
+    if turn then announce(protocol.turn_requests { request_ids = {} }) end
+    turn = nil
+    waiting.clear()
+    requests.end_all { code = "mag_authority_lost", authority = "mag", outcome = "unknown", message = body.message }
+  end
+
   local handlers = {
+    [chat_protocol.surface_ready.kind] = announce_model,
+    [protocol.stop_requests.kind] = stop_requests,
+    [protocol.mag_lost.kind] = mag_lost,
+    [protocol.capability_lost.kind] = function(body)
+      fail_all { code = "capability_lost", authority = body.authority, outcome = "unknown",
+        message = body.message or "Capability lost; accepted effects are unknown" }
+    end,
+    [protocol.workflow_started.kind] = function(body) requests.hold(body.request_ids, "run:" .. body.run_id) end,
+    [protocol.workflow_ended.kind] = workflow_ended,
+    [protocol.undeliverable.kind] = function(body) requests.workflow_failed(body.request_ids, "error", body.error) end,
     [chat_protocol.submitted.kind] = submit,
     [chat_protocol.nudged.kind] = nudge,
     [chat_protocol.cancel_requested.kind] = function(body) cancel(body.drop_queued == true, body.turn_id) end,
@@ -613,7 +681,7 @@ function M.new(opts)
 
   function actor.receive_msg(entry)
     -- A message addressed to one peer is that peer's.
-    if entry.target then return end
+    if entry.target or entry.historical then return end
     local message = json_decode.shared(entry.payload)
     local handle = type(message) == "table" and type(message.body) == "table" and handlers[message.body.kind]
     if handle then handle(json_decode.owned(entry.payload).body) end
@@ -623,8 +691,6 @@ function M.new(opts)
     submit { text = text, submission_id = options and options.submission_id }
   end
 
-  function actor.cancel() cancel() end
-  actor.cancel_all = cancel_all
   actor.model_snapshot = model.current
 
   -- Whether the lead takes prompts.
@@ -632,53 +698,6 @@ function M.new(opts)
 
   function actor.provider_readiness_changed(provider)
     if provider == model.current().provider and provider_ready() then deliver_waiting() end
-  end
-
-  actor.request_is_failing = requests.is_stopped
-  actor.fail_request = fail_request
-  function actor.interrupt_request(id)
-    return requests.stop(id, "interrupted", { code = "interrupted", message = "request interrupted" })
-  end
-
-  -- A process that did work for the lead is gone, and nobody knows how far that
-  -- work got.
-  function actor.capability_lost(peer, message)
-    fail_all { code = "capability_lost", authority = peer, outcome = "unknown",
-      message = message or "Capability lost; accepted effects are unknown" }
-  end
-
-  -- MAG itself is gone, so no turn will report its end.
-  function actor.mag_authority_lost(failure)
-    program.lost()
-    turn = nil
-    waiting.clear()
-    requests.end_all(failure)
-  end
-
-  -- The rest is for lead-workflow. A workflow holds the requests of the turn
-  -- that started it until its result is here.
-  function actor.current_request_ids()
-    return turn and table.move(turn.request_ids, 1, #turn.request_ids, 1, {}) or {}
-  end
-
-  actor.acquire_request_obligation = requests.hold
-  actor.settle_request_obligation = requests.release
-  actor.record_request_outcome = requests.workflow_failed
-
-  -- `result`: { run_id, run_name, request_ids, status, output, error }, where
-  -- status is "success" or "failed".
-  function actor.relay_run_completion(result)
-    if program.phase == "over" or relayed[result.run_id] then return end
-    relayed[result.run_id] = true
-    local all, wanting = result.request_ids or {}, {}
-    for _, id in ipairs(all) do
-      if not requests.is_stopped(id) then wanting[#wanting + 1] = id end
-    end
-    -- Nobody waits for the result of work whose every request was stopped.
-    if #all > 0 and #wanting == 0 then return end
-    waiting.add("result", result_text.format_deferred(result), wanting, "delivery:" .. result.run_id)
-    prepare_lead()
-    deliver_waiting()
   end
 
   return actor

@@ -14,9 +14,6 @@ local exec = require("frontend.exec").new {
   required_plugins = { "mag" }, selected_provider = function() return "mock" end,
   tool_readiness = {}, loop = {
     is_ready = function() return true end,
-    request_is_failing = function() return false end,
-    interrupt_request = function(id) assert(id == "f") end,
-    cancel = function() end,
   },
   shutdown = { stop = function(code) exits[#exits + 1] = code end },
 }
@@ -110,6 +107,7 @@ do
 end
 control("f", "prompt", "again")
 receive { type = "shutdown" }
+assert(sent[#sent - 1].kind == loop.stop_requests.kind and sent[#sent - 1].request_ids[1] == "f")
 assert(sent[#sent].kind == chat.interrupt_all.kind and flushes == 0)
 deliver(entry(loop.request_completed { request_id = "f", session_id = "s", status = "error",
   error = { code = "lead_run_ended" } }))

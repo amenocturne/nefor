@@ -23,7 +23,6 @@ local workspace = require("libs.mag-workspace").new { sessions_root = sessions_r
 local function loop_options(extra)
   local opts = {
     sessions_root = sessions_root,
-    cancel_workflow_request = function() end,
     current_session_id = function() return session_id end,
     provider = "ollama",
     resolve_model_snapshot = function() error("test must set a model snapshot") end,
@@ -47,7 +46,7 @@ local function assert_eq(actual, expected, msg)
   end
 end
 
-for _, key in ipairs({ "cancel_workflow_request", "resolve_model_snapshot", "sessions_root" }) do
+for _, key in ipairs({ "resolve_model_snapshot", "sessions_root" }) do
   for _, value in ipairs({ false, 42 }) do
     local opts = loop_options()
     opts[key] = value or nil
@@ -72,6 +71,34 @@ local manager_conversation_id = nil
 
 local function raw_send_to_loop(origin, body)
   agentic_loop.receive_msg(make_entry(origin, body))
+end
+
+local protocol = require("nefor.agentic_loop_protocol")
+local function workflow_started(ids, run)
+  raw_send_to_loop("lead-workflow", protocol.workflow_started { request_ids = ids, run_id = run })
+end
+local function ended(ids, run)
+  raw_send_to_loop("lead-workflow", protocol.workflow_ended { request_ids = ids, run_id = run, status = "success" })
+end
+local function deferred_result(body)
+  body.request_ids, body.for_lead = body.request_ids or {}, true
+  raw_send_to_loop("lead-workflow", protocol.workflow_ended(body))
+end
+local function stop(id, failure)
+  raw_send_to_loop("nefor-tui", protocol.stop_requests { request_ids = { id }, error = failure })
+end
+local current_ids = {}
+local clear = _test.calls_clear
+local function turn_ids()
+  for _, row in ipairs(_test.calls()) do
+    local body = json.decode(row.payload).body
+    if body.kind == protocol.turn_requests.kind then current_ids = body.request_ids end
+  end
+  return current_ids
+end
+function _test.calls_clear()
+  turn_ids()
+  clear()
 end
 
 local function manager_delta(change)
@@ -350,10 +377,10 @@ do
     submission_id = "request-approval-failure",
   })
   _test.calls_clear()
-  assert_eq(agentic_loop.fail_request("request-approval-failure", {
+  stop("request-approval-failure", {
     code = "approval_required",
     message = "interactive approval is unavailable",
-  }), true, "fail_request accepts a known unresolved request")
+  })
   local completed = find_kind(decode_calls(), "agentic_loop.request_completed")
   assert(completed ~= nil, "fail_request settles queued accepted work")
   assert_eq(completed.body.status, "error", "approval failure is terminal error")
@@ -530,7 +557,7 @@ do
   agentic_loop.submit("explicitly interrupted", { submission_id = "explicit" })
   raw_send_to_loop("nefor-tui", { kind = "chat.interrupt_all" })
   agentic_loop.submit("abandoned prompt", { submission_id = "queued" })
-  agentic_loop.acquire_request_obligation({ "queued" }, "fixture-owner")
+  workflow_started({ "queued" }, "fixture-owner")
   failure("stale")
   assert_eq(#decode_calls(), 0, "only this opening's failure ends anything")
   failure("opening")
@@ -538,8 +565,8 @@ do
   _test.fire_bus("sessions.resume_done", { session_id = session_id, resume_id = "opening" })
   assert_eq(completed("explicit"), 1)
   assert_eq(completed("queued"), 0, "somebody else still works on it")
-  agentic_loop.settle_request_obligation({ "queued" }, "fixture-owner")
-  agentic_loop.settle_request_obligation({ "queued" }, "fixture-owner")
+  ended({ "queued" }, "fixture-owner")
+  ended({ "queued" }, "fixture-owner")
   agentic_loop.submit("duplicate", { submission_id = "queued" })
   assert_eq(completed("queued"), 1)
   assert_eq(agentic_loop.is_ready(), false)
@@ -635,7 +662,7 @@ end
 for _, phase in ipairs({ "execute", "begin" }) do
   local resolve_model_snapshot = function() return selected_run_model_snapshot end
   fresh_loop { resolve_model_snapshot = function(selection) return resolve_model_snapshot(selection) end }
-  agentic_loop.acquire_request_obligation({ "earlier" }, "run:detached", session_id)
+  workflow_started({ "earlier" }, "detached")
   local execute
   if phase == "begin" then execute = open_host("question", "waiting").body end
   local reason = "Selected model is no longer available"
@@ -661,7 +688,10 @@ for _, phase in ipairs({ "execute", "begin" }) do
   assert_eq(completed.error.code, "model_unavailable")
   assert_eq(completed.error.message, reason)
   assert_eq(assert(find_kind(calls, "chat.error.append")).body.message, reason)
-  assert(not agentic_loop.request_is_failing("earlier"), "an unrelated workflow remains live")
+  for _, row in ipairs(calls) do
+    assert(row.body.kind ~= protocol.request_failed.kind or row.body.request_id ~= "earlier",
+      "an unrelated workflow remains live")
+  end
 end
 
 local function start_host(execute, scope)
@@ -684,7 +714,7 @@ for _, command in ipairs({ "Steer", "Cancel" }) do
   local first = start_host(open_host("A", "active").body, "persistent")
   _test.calls_clear()
   if command == "Steer" then
-    agentic_loop.relay_run_completion({ run_id = "child", status = "success", output = "result" })
+    deferred_result({ run_id = "child", status = "success", output = "result" })
   else
     raw_send_to_loop("nefor-tui", { kind = "chat.interrupt" })
   end
@@ -715,7 +745,7 @@ for _, command in ipairs({ "Steer", "Cancel" }) do
   assert_eq(#decode_calls(), 0, "obsolete rejection cannot rewind the retry")
   manager_delta({ kind = "turn_completed", turn_id = optimistic.id, run_id = b.run_id })
   outcome(b, { constructor = "Settled", value = { constructor = "Ok", value = "B done" } })
-  assert_eq(#agentic_loop.current_request_ids(), 0, "the retried turn settles")
+  assert_eq(#turn_ids(), 0, "the retried turn settles")
 end
 
 -- Steer and stop advance immediately, even before any Begin output. A
@@ -726,7 +756,7 @@ do
   raw_send_to_loop("mag", { kind = "mag.run_started", run_id = exec.run_id, scope = "live" })
   local first = assert(find_kind(decode_calls(), "mag.host.input")).body
   _test.calls_clear()
-  agentic_loop.relay_run_completion({ run_id = "child", status = "success", output = "result" })
+  deferred_result({ run_id = "child", status = "success", output = "result" })
   local steer = assert(find_kind(decode_calls(), "mag.host.input")).body
   assert_eq(steer.packet.value.constructor, "Steer")
   assert_eq(steer.packet.occurrence, 2)
@@ -757,7 +787,7 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
   local cancel = assert(find_kind(decode_calls(), "mag.host.input")).body
   manager_delta({ kind = "turn_completed", turn_id = first.id, run_id = first.run_id })
   outcome(first, { constructor = "Settled", value = { constructor = "Ok", value = "A done" } })
-  assert_eq(#agentic_loop.current_request_ids(), 0, "A is already settled")
+  assert_eq(#turn_ids(), 0, "A is already settled")
   _test.calls_clear()
 
   -- Run the shipped example agent submit reducer, controller and view. Replace
@@ -809,7 +839,7 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
   end
   history.persist = previous_persist
   raw_send_to_loop(frontend == "cli" and "cli" or "nefor-tui", submission)
-  assert_eq(agentic_loop.current_request_ids()[1], submission.submission_id)
+  assert_eq(turn_ids()[1], submission.submission_id)
   assert_eq(assert(find_kind(decode_calls(), "mag.host.input")).body.packet.occurrence, 3)
   _test.calls_clear()
   local loss = { kind = "mag.run_result", run_id = first.run_id, status = "failed", error = "lost" }
@@ -913,7 +943,7 @@ for _, started in ipairs({ false, true }) do
   if started then start_host(execute, "persistent") end
   agentic_loop.submit("waiting", { submission_id = "queued" })
   _test.calls_clear()
-  agentic_loop.mag_authority_lost { code = "mag_authority_lost", message = "MAG is gone" }
+  raw_send_to_loop("example-agent", protocol.mag_lost { message = "MAG is gone" })
   local completed = {}
   for _, c in ipairs(decode_calls()) do
     if c.body.kind == "agentic_loop.request_completed" then
@@ -1599,22 +1629,19 @@ end
 do
   fresh_loop()
   local exec = begin_bound_turn("account for all work", nil, "request-lifecycle-1")
-  agentic_loop.acquire_request_obligation({ "request-lifecycle-1" },
-    "run:mag-run-detached", session_id)
+  workflow_started({ "request-lifecycle-1" }, "mag-run-detached")
   _test.calls_clear()
   answer(exec.body, "initial answer")
   assert_eq(find_kind(decode_calls(), "agentic_loop.request_completed"), nil,
     "a terminal lead turn cannot cross an unsettled detached-run obligation")
-  agentic_loop.settle_request_obligation({ "request-lifecycle-1" },
-    "run:mag-run-detached")
+  ended({ "request-lifecycle-1" }, "mag-run-detached")
   local completed = find_kind(decode_calls(), "agentic_loop.request_completed")
   assert(completed ~= nil, "explicit detached-run settlement completes the request")
   assert_eq(completed.body.request_id, "request-lifecycle-1",
     "completion preserves canonical submission identity")
   assert_eq(completed.body.status, "success", "completion preserves terminal status")
   assert_eq(completed.body.answer, "initial answer", "completion carries the final answer")
-  agentic_loop.settle_request_obligation({ "request-lifecycle-1" },
-    "run:mag-run-detached")
+  ended({ "request-lifecycle-1" }, "mag-run-detached")
   local completion_count = 0
   for _, call in ipairs(decode_calls()) do
     if call.body.kind == "agentic_loop.request_completed" then
@@ -1626,14 +1653,14 @@ do
 end
 
 -- (relay) a dispatched run's completion relays as a fresh turn through
--- the deferred queue (lead-workflow drives relay_run_completion).
+-- the deferred queue (lead-workflow publishes the result).
 do
   fresh_loop()
   -- Prime the program cache with a full turn.
   local exec = begin_bound_turn("prime", "r10")
   answer(exec.body, "primed")
   _test.calls_clear()
-  agentic_loop.relay_run_completion({
+  deferred_result({
     run_id = "mag-sub-1", status = "success", output = "sub answer",
   })
   local calls = decode_calls()
@@ -1667,7 +1694,7 @@ do
   local exec = begin_bound_turn("prime", "r11")
   answer(exec.body, "primed")
   _test.calls_clear()
-  agentic_loop.relay_run_completion({
+  deferred_result({
     run_id = "mag-sub-int", status = "failed", error = "interrupted by user",
   })
   local calls = decode_calls()
@@ -1747,7 +1774,7 @@ do
   local rewind = { kind = "conversation.rewind.request", request_id = "rewind",
     conversation_id = manager_conversation_id, message_id = "edited-user", expected_head = head }
 
-  agentic_loop.relay_run_completion({ run_id = "independent-relay", status = "success", output = "keep relay" })
+  deferred_result({ run_id = "independent-relay", status = "success", output = "keep relay" })
   _test.calls_clear()
   send({ kind = rewind.kind, request_id = "missing", conversation_id = rewind.conversation_id,
     message_id = "unknown", expected_head = head })
@@ -1829,10 +1856,10 @@ do
   fresh_loop()
   local exec = begin_bound_turn("busy work", "r14")
   _test.calls_clear()
-  agentic_loop.relay_run_completion({
+  deferred_result({
     run_id = "run-a", status = "success", output = "alpha output",
   })
-  agentic_loop.relay_run_completion({
+  deferred_result({
     run_id = "run-b", status = "success", output = "beta output",
   })
   assert(find_kind(decode_calls(), "mag.host.input"))
@@ -1899,12 +1926,11 @@ do
   local request = "request-redispatch"
   local exec = begin_bound_turn("start parallel work", nil, request)
   local function acquire(run)
-    agentic_loop.acquire_request_obligation({ request }, "run:" .. run, session_id)
+    workflow_started({ request }, run)
   end
 
   local function relay(run, text)
-    agentic_loop.relay_run_completion({ run_id = run, status = "success", output = text, request_ids = { request } })
-    agentic_loop.settle_request_obligation({ request }, "run:" .. run)
+    deferred_result({ run_id = run, status = "success", output = text, request_ids = { request } })
   end
   acquire("detached-a"); acquire("detached-b")
   _test.calls_clear()
@@ -2160,8 +2186,8 @@ do
           raw_send_to_loop("nefor-tui", { kind = "chat.input.submit", text = name, submission_id = name })
           raw_send_to_loop("nefor-tui", { kind = "chat.input.submit", text = name, submission_id = name })
         else
-          agentic_loop.relay_run_completion({ run_id = name, status = "success", output = name })
-          agentic_loop.relay_run_completion({ run_id = name, status = "success", output = name })
+          deferred_result({ run_id = name, status = "success", output = name })
+          deferred_result({ run_id = name, status = "success", output = name })
         end
         t.pump()
       end
@@ -2254,7 +2280,7 @@ for _, order in ipairs({ {"H1", "C1", "H2", "C2"}, {"C1", "H1", "C2"} }) do
   for _, name in ipairs(order) do
     if name:sub(1,1) == "H" then
       raw_send_to_loop("nefor-tui", { kind = "chat.input.submit", text = name, submission_id = name })
-    else agentic_loop.relay_run_completion({ run_id = name, status = "success", output = name }) end
+    else deferred_result({ run_id = name, status = "success", output = name }) end
   end
   assert_eq(find_kind(decode_calls(), "mag.host.input"), nil, "readiness holds the complete FIFO")
   ready = true
@@ -2282,7 +2308,7 @@ for _, terminal_first in ipairs({ true, false }) do
       fresh_loop()
       local exec = begin_bound_turn("root", "fifo-kill")
       _test.calls_clear()
-      agentic_loop.relay_run_completion({ run_id = "result-kill", status = "success", output = "old result" })
+      deferred_result({ run_id = "result-kill", status = "success", output = "old result" })
       local steer = assert(find_kind(decode_calls(), "mag.host.input")).body
       if committed then manager_delta({ kind = "message_completed", message = { delivery_id = steer.packet.value.value.messages[1].delivery_id.value, turn_id = exec.body.id } }) end
       _test.calls_clear()
@@ -2319,10 +2345,10 @@ for _, status in ipairs({ "killed", "failed" }) do
   local fence = assert(find_kind(decode_calls(), "conversation.context.request")).body
   assert_eq(fence.view, "deliveries", "terminal fence requests identities, not message bodies")
   assert_eq(fence.turn_id, exec.body.id)
-  assert_eq(agentic_loop.current_request_ids()[1], "no-activation", "kernel result alone cannot settle unknown writes")
+  assert_eq(turn_ids()[1], "no-activation", "kernel result alone cannot settle unknown writes")
   raw_send_to_loop("conversation-manager", { kind = "conversation.context.snapshot", request_id = fence.request_id,
     conversation_id = fence.conversation_id, found = true, context = { messages = {}, turns = {} } })
-  assert_eq(#agentic_loop.current_request_ids(), 0, "no-activation fence settles without nonexistent terminal projection")
+  assert_eq(#turn_ids(), 0, "no-activation fence settles without nonexistent terminal projection")
   raw_send_to_loop("conversation-manager", { kind = "conversation.context.snapshot", request_id = fence.request_id,
     conversation_id = fence.conversation_id, found = true, context = { messages = {}, turns = {} } })
   local n = 0
@@ -2341,12 +2367,12 @@ for _, kind in ipairs({ "human", "completion" }) do
     raw_send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "cancel me", submission_id = request })
     raw_send_to_loop("nefor-tui", { kind = "chat.steer" })
   else
-    agentic_loop.acquire_request_obligation({ request }, "run:force")
-    agentic_loop.relay_run_completion({ run_id = "force-child", status = "success", output = "cancel result", request_ids = { request } })
-    agentic_loop.settle_request_obligation({ request }, "run:force")
+    workflow_started({ request }, "force")
+    deferred_result({ run_id = "force-child", status = "success", output = "cancel result", request_ids = { request } })
+    ended({ request }, "force")
   end
   assert(find_kind(decode_calls(), "mag.host.input"))
-  agentic_loop.fail_request(request, { code = "test_cancel", message = "cancel requested" })
+  stop(request, { code = "test_cancel", message = "cancel requested" })
   assert_eq(find_kind(decode_calls(), "agentic_loop.request_completed"), nil, "forced pending input still has an actor owner")
   finish_turn(exec.body)
   local count = 0
@@ -2372,11 +2398,10 @@ do
   fresh_loop()
   answer(begin_bound_turn("seed").body, "seed")
   local ids = { "stopped", "wanted" }
-  agentic_loop.acquire_request_obligation(ids, "run:shared")
-  agentic_loop.interrupt_request("stopped")
+  workflow_started(ids, "shared")
+  raw_send_to_loop("lead-workflow", protocol.workflow_ended { request_ids = { "stopped" }, run_id = "other", interrupt = true })
   _test.calls_clear()
-  agentic_loop.relay_run_completion({ run_id = "shared", status = "success", output = "output", request_ids = ids })
-  agentic_loop.settle_request_obligation(ids, "run:shared")
+  deferred_result({ run_id = "shared", status = "success", output = "output", request_ids = ids })
   local completed = assert(find_kind(decode_calls(), "agentic_loop.request_completed"),
     "a stopped request does not wait for a result it shares with another").body
   assert_eq(completed.request_id, "stopped")
@@ -2410,9 +2435,9 @@ for _, disposition in ipairs({ "rejected", "killed", "failed" }) do
   ready = false
   for i = 1, 2 do
     local request = "initial-result-" .. i
-    agentic_loop.acquire_request_obligation({ request }, "run:initial-" .. i)
-    agentic_loop.relay_run_completion({ run_id = "initial-child-" .. i, status = "success", output = "output " .. i, request_ids = { request } })
-    agentic_loop.settle_request_obligation({ request }, "run:initial-" .. i)
+    workflow_started({ request }, "initial-" .. i)
+    deferred_result({ run_id = "initial-child-" .. i, status = "success", output = "output " .. i, request_ids = { request } })
+    ended({ request }, "initial-" .. i)
   end
   ready = true
   _test.calls_clear()
@@ -2442,7 +2467,7 @@ do
   fresh_loop()
   local exec = begin_bound_turn("base", "fifo-fail-race")
   _test.calls_clear()
-  agentic_loop.relay_run_completion({ run_id = "already-committed", status = "success", output = "result" })
+  deferred_result({ run_id = "already-committed", status = "success", output = "result" })
   local steer = assert(find_kind(decode_calls(), "mag.host.input")).body
   outcome(exec.body, { constructor = "Settled", value = provider_error("later failure") })
   local fence = assert(find_kind(decode_calls(), "conversation.context.request")).body
@@ -2462,7 +2487,7 @@ for _, kernel_first in ipairs({ true, false }) do
   fresh_loop()
   local exec = begin_bound_turn("base", "fifo-fresh-during-kill")
   _test.calls_clear()
-  agentic_loop.relay_run_completion({ run_id = "earlier", status = "success", output = "old context" })
+  deferred_result({ run_id = "earlier", status = "success", output = "old context" })
   assert(find_kind(decode_calls(), "mag.host.input"))
   raw_send_to_loop("nefor-tui", { kind = "chat.interrupt", drop_queued = true })
   raw_send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "fresh during kill", submission_id = "fresh-during" })
@@ -2503,7 +2528,7 @@ do
   local result_ids = { "mag-run-rg-1792478552-16-323088643", "mag-run-rg-1792478566-19-1136230526", "mag-run-rg-1792478650-28-639138116" }
   _test.calls_clear()
   for _, run in ipairs(result_ids) do
-    agentic_loop.relay_run_completion({ run_id = run, status = "success", output = "fixture result", request_ids = { "chat-local-entry-1" } })
+    deferred_result({ run_id = run, status = "success", output = "fixture result", request_ids = { "chat-local-entry-1" } })
   end
   raw_send_to_loop("nefor-tui", { kind = "chat.interrupt", drop_queued = true })
   assert(find_kind(decode_calls(), "mag.host.input"))

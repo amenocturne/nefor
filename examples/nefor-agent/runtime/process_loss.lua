@@ -10,7 +10,7 @@ local envelope = require("core.envelope")
 
 -- `opts`:
 --
---   tools (runtime/tools.lua), workflows, providers, mag    who may wait
+--   tools (runtime/tools.lua), providers, mag    who may wait
 --   instructions   the start waits for Git, if this folder has skills
 --   on_exit(name)  `nefor exec` fails what it was asked and ends by itself
 --   shutdown
@@ -21,7 +21,11 @@ return function(opts)
     local name = observation.peer
     tools.files.dependency_lost(name)
     tools.actions.on_process_observation(observation)
-    opts.workflows.on_process_observation(observation)
+    if name == "mag" then
+      envelope.emit_as("example-agent", nil, require("nefor.agentic_loop_protocol").mag_lost {
+        message = "MAG transport capability was lost; accepted outcomes are unknown",
+      })
+    end
     for _, provider in ipairs(opts.providers) do provider.on_process_observation(observation) end
     if name == tools.files.name or name == tools.gate.name then
       opts.mag.deliver { kind = "mag.tool_dependency_lost", dependency = name }

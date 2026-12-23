@@ -93,12 +93,11 @@ if programs_err then return stop(programs_err) end
 
 local agent, agent_err = require("actors")(ROOT, packages, programs, settings, chosen_providers, launch)
 if agent_err then return stop(agent_err) end
-local tools, loop, workflows, mag = agent.tools, agent.loop, agent.workflows, agent.mag
+local tools, mag = agent.tools, agent.mag
 
 -- The lead and the workflows stop first, then the graphs, then every other program.
 local shutdown = require("runtime.shutdown").new(mag.name, function()
-  loop.cancel_all()
-  workflows.interrupt_active_runs()
+  require("core.envelope").emit_as("example-agent", nil, require("nefor.chat_protocol").interrupt_all {})
 end, agent.sessions.finish_after_flush)
 
 local function fail(message)
@@ -127,7 +126,7 @@ local frontend = require("frontend.startup").prepare {
 local actor = require("core.actor")
 invoke_from_plugin_batch = actor.invoke_from_plugin_batch
 on_process_observation = require("runtime.process_loss") {
-  tools = tools, workflows = workflows, providers = agent.providers, mag = mag,
+  tools = tools, providers = agent.providers, mag = mag,
   instructions = instructions, on_exit = frontend.process_exit, shutdown = shutdown,
 }
 

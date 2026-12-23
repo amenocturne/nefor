@@ -178,9 +178,19 @@ function M.binaries(chosen)
   return binaries
 end
 
+-- Each reader keeps its own copy. The lead also announces a model restored
+-- from a saved session, after applying any command-line choices.
+function M.follow_selection(initial)
+  local provider = initial
+  nefor.bus.on_event(require("nefor.agentic_loop_protocol").model_in_use.kind, function(entry)
+    if not entry.historical then provider = require("core.event").decode(entry).body.provider end
+  end)
+  return function() return provider end
+end
+
 -- `opts`: the paths of the programs by name (`binaries`), the config's folder (`root`) and
 -- the one of nefor's libraries (`lua_root`), the `settings`, the `tool_gate`,
--- `selected_provider()`, and `project_skills`, which says what skills a folder has
+-- and `project_skills`, which says what skills a folder has
 -- (skills.lua).
 function M.actors(chosen, opts)
   local actors = {}
@@ -193,7 +203,7 @@ function M.actors(chosen, opts)
       translator = require(kind.translator).translator,
       tool_gate = kind.has_tools and opts.tool_gate or nil,
       static_token = provider.static_token,
-      selected_provider = opts.selected_provider,
+      selected_provider = M.follow_selection(opts.settings.provider),
       conversations = provider_history.new(),
       project_skill_notice = opts.project_skills,
       request_additions = additions,

@@ -28,6 +28,7 @@
 --   terminal-history.lua  those that ended before that
 --   role.lua              the prompts of the lead and the workers
 
+local protocol = require("nefor.agentic_loop_protocol")
 local chat_protocol = require("nefor.chat_protocol")
 local graph = require("nefor.graph_protocol")
 local session_protocol = require("nefor.session_protocol")
@@ -113,7 +114,6 @@ local function check(opts)
   if type(opts.tool_gate) ~= "string" or opts.tool_gate == "" then
     return invalid("tool_gate must be a non-empty string")
   end
-  if type(opts.agentic_loop) ~= "table" then return invalid("agentic_loop must be an actor instance") end
   if opts.dependency_module_roots ~= nil and not is_list_of_strings(opts.dependency_module_roots) then
     return invalid("dependency_module_roots must be a dense list of non-empty strings")
   end
@@ -129,14 +129,11 @@ end
 -- `opts`:
 --
 --   tool_gate                the gate's name.
---   agentic_loop             the actor of the lead. It says which of the person's
---                            requests is being worked on, waits for the workflows
---                            started for one, and gives the lead their results.
 --   current_session_id       () -> the open session's id.
 --   sessions_root            where the agents' MAG folders are.
 --   dependency_module_roots  folders of the MAG libraries every program can import.
 --   project_build            how MAG caches compiled programs; without it, not at all.
---   resolve_model_snapshot   () -> the provider and model a workflow's agents run with.
+--   resolve_model_snapshot   (selection) -> the provider and model a workflow's agents run with.
 --   decide_capability        (capability, policy, args) -> `safe`, or `unsure` or
 --                            `denied` and why: what running a command or making a
 --                            worktree means to this config.
@@ -152,7 +149,8 @@ local function new(opts)
   folders, problem = mag.new { sessions_root = opts.sessions_root }
   if problem then return invalid(problem.message) end
 
-  local loop, session_id, tool_gate = opts.agentic_loop, opts.current_session_id, opts.tool_gate
+  local turn_requests, selection = {}, nil
+  local session_id, tool_gate = opts.current_session_id, opts.tool_gate
   local module_roots = { table.unpack(opts.dependency_module_roots or {}) }
 
   local registry = Registry.new(KEPT_RUNS)
@@ -173,7 +171,8 @@ local function new(opts)
     if envelope.checked_emit_as(SOURCE, nil, body) then return end
     if envelope.checked_emit_as(SOURCE, nil, tool_protocol.result { id = body.id, error_code = "output_rejected",
       error = "lead-workflow: response could not be published; prior effects are unknown" }) then return end
-    loop.capability_lost(SOURCE, "Lead-workflow response authority unavailable; accepted effects are unknown")
+    publish(nil, protocol.capability_lost { authority = SOURCE,
+      message = "Lead-workflow response authority unavailable; accepted effects are unknown" })
   end
 
   -- === Who calls, and its folder ===
@@ -191,7 +190,7 @@ local function new(opts)
     local caller = { principal = stamp.principal, run_id = stamp.run_id, actor_id = stamp.actor_id,
       call_id = stamp.capability_id, conversation_id = stamp.conversation_id }
     if caller.principal == "lead" then
-      caller.request_ids = loop.current_request_ids()
+      caller.request_ids = turn_requests
     else
       local run = registry:get(caller.run_id)
       caller.request_ids = run and run.request_ids or {}
@@ -382,7 +381,7 @@ local function new(opts)
   end
 
   local function current_model()
-    local snapshot, reason = opts.resolve_model_snapshot()
+    local snapshot, reason = opts.resolve_model_snapshot(selection)
     if reason then return nil, "model snapshot resolver failed: " .. reason end
     snapshot, reason = model_snapshot.copy(snapshot)
     return snapshot, reason and ("invalid model snapshot: " .. reason)
@@ -414,7 +413,7 @@ local function new(opts)
       stop_calls = {}, -- asked it to stop, and wait until it has
     }, program.modification.actors)
     call.run = run
-    loop.acquire_request_obligation(run.request_ids, "run:" .. run.run_id, session_id())
+    publish(nil, protocol.workflow_started { run_id = run.run_id, request_ids = run.request_ids })
 
     local sent, unsent = envelope.checked_emit_as(SOURCE, "mag", graph.execute {
       id = run.run_id, run_id = run.run_id, run_name = run.run_name, session_id = session_id(),
@@ -460,18 +459,6 @@ local function new(opts)
   --   error, code  why it didn't complete; `explained`, if the agent is told more
   --   text, tree   what it returned, and what its nodes did
 
-  local function release_request(run)
-    loop.settle_request_obligation(run.request_ids, "run:" .. run.run_id)
-  end
-
-  -- The request can't end as a success any more, unless the agent stopped the
-  -- workflow itself and carries on.
-  local function note_failure(run, ending)
-    if ending.killed and run.stopped_for == STOPPED_BY_AGENT then return end
-    loop.record_request_outcome(run.request_ids, ending.killed and "interrupted" or "error",
-      { code = ending.code, message = ending.error, run_id = run.run_id })
-  end
-
   -- Answers the calls that wait for the end, and says whether there was one.
   local function answer_waiting_calls(run, ending)
     local answered = not run.call.settled()
@@ -509,14 +496,7 @@ local function new(opts)
       output = ending.text, error = ending.explained or ending.error }
   end
 
-  local function tell_lead(run, ending)
-    -- The person stopped it, and a result would only set the lead to work again.
-    if ending.error and run.stopped_for == STOPPED_BY_PERSON then
-      for _, id in ipairs(run.request_ids) do loop.interrupt_request(id) end
-      return
-    end
-    local message = message_of(run, ending)
-    message.workflow_tree, message.request_ids = ending.tree, run.request_ids
+  local function lead_result(run, message)
     local path = long_result_file(run, message.output)
     if path then
       local before, _, rest = result_text.deferred_parts(message)
@@ -525,7 +505,6 @@ local function new(opts)
         message.output = model_context.render_tool_text_at_budget({ value = message.output, output_path = path }, room)
       end
     end
-    loop.relay_run_completion(message)
   end
 
   -- The worker that started it can't be told. If the worker was stopped on
@@ -533,9 +512,8 @@ local function new(opts)
   local function undeliverable(run, message)
     local worker = registry:get(run.caller.run_id)
     if worker and worker.stopped_for and worker.stopped_for ~= REQUEST_FAILED then return end
-    loop.record_request_outcome(run.request_ids, "error",
-      { code = "completion_undeliverable", message = message, run_id = run.run_id })
-    release_request(run) -- first, so that the request's end isn't held up by the notice
+    publish(nil, protocol.undeliverable { request_ids = run.request_ids,
+      error = { code = "completion_undeliverable", message = message, run_id = run.run_id } })
     show(chat_protocol.error_appended { title = "Detached result undeliverable", message = message, non_terminal = true })
   end
 
@@ -562,7 +540,13 @@ local function new(opts)
   end
 
   local function finish(run, ending)
-    if ending.error then note_failure(run, ending) end
+    local message = { run_id = run.run_id, run_name = run.run_name, request_ids = run.request_ids,
+      status = ending.error and "failed" or "success" }
+    -- An agent may stop a workflow and carry on with its task.
+    if ending.error and not (ending.killed and run.stopped_for == STOPPED_BY_AGENT) then
+      message.failure = { status = ending.killed and "interrupted" or "error",
+        error = { code = ending.code, message = ending.error, run_id = run.run_id } }
+    end
     local answered = answer_waiting_calls(run, ending)
     if run.caller.principal == "subagent" then
       tell_worker(run, ending, answered)
@@ -570,9 +554,15 @@ local function new(opts)
       show(chat_protocol.graph_result_appended { run_id = run.run_id, run_name = run.run_name,
         status = ending.error and "failed" or "success", error = ending.error, duration_ms = ending.duration_ms,
         invocation_label = run.invocation_label, invocation_kind = "apply", nodes = Registry.node_summaries(run) })
-      tell_lead(run, ending)
+      if ending.error and run.stopped_for == STOPPED_BY_PERSON then
+        message.interrupt = true
+      else
+        message.for_lead, message.workflow_tree = true, ending.tree
+        message.output, message.error = ending.text, ending.explained or ending.error
+        lead_result(run, message)
+      end
     end
-    release_request(run)
+    publish(nil, protocol.workflow_ended(message))
   end
 
   local function failure_reply(run, code, reason, fields)
@@ -633,7 +623,6 @@ local function new(opts)
   local function mag_lost(reason)
     if mag_is_gone then return end
     mag_is_gone = true
-    loop.mag_authority_lost { code = "mag_authority_lost", authority = "mag", outcome = "unknown", message = reason }
     for load_id, request in pairs(compiling) do
       forget_compile(load_id)
       request.call.err("mag: authority lost: " .. reason)
@@ -811,6 +800,15 @@ local function new(opts)
     end
   end
 
+  local controls = {
+    [protocol.turn_requests.kind] = function(body) turn_requests = body.request_ids end,
+    [protocol.model_in_use.kind] = function(body) selection = body end,
+    [protocol.request_failed.kind] = function(body) cancel_request(body.request_id) end,
+    [protocol.capability_lost.kind] = function(body) if body.interrupt_workflows then interrupt_all() end end,
+    [protocol.mag_lost.kind] = function(body) mag_lost(body.message) end,
+    [chat_protocol.interrupt_all.kind] = interrupt_all,
+  }
+
   local from = {
     mag = from_mag,
     [tool_gate] = from_gate,
@@ -832,8 +830,7 @@ local function new(opts)
     local message = event.decode(entry)
     if not message then return end
     local sender, kind = message.decoded.from, message.kind
-    -- Stopping everything stops the workflows too, also when the lead has nothing to do.
-    if kind == chat_protocol.interrupt_all.kind then return interrupt_all() end
+    if controls[kind] then return controls[kind](message.body) end
     if before_attachment and sender == tool_gate and kind ~= gate_hello then return end
     local handle = from[sender] and from[sender][kind]
     if handle then handle(message.body) end
@@ -844,15 +841,6 @@ local function new(opts)
     source = source,
     receive_msg = receive_msg,
     read_imported = true,
-    -- MAG has stopped, or its pipe broke.
-    on_process_observation = function(observation)
-      if observation.peer == "mag" then
-        mag_lost("MAG transport capability was lost; accepted outcomes are unknown")
-      end
-    end,
-    reconcile_mag_authority_loss = mag_lost,
-    interrupt_active_runs = interrupt_all,
-    cancel_request = cancel_request,
     when_terminal_projection_ready = saved.when_ready,
     _internals = { registry = registry },
   }

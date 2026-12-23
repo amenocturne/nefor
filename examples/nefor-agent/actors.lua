@@ -68,8 +68,7 @@ return function(root, packages, programs, settings, providers, launch)
 
   -- It starts the lead's graph, gives it the prompts, and knows which model the person has
   -- chosen.
-  local loop
-  loop, err = require("libs.agentic-loop").new {
+  agent.loop, err = require("libs.agentic-loop").new {
     provider = settings.provider,
     model = settings.model,
     reasoning_effort = settings.reasoning_effort,
@@ -83,17 +82,12 @@ return function(root, packages, programs, settings, providers, launch)
     compose_context = prompts.compose,
     lead_program = { source_dir = root, entry = "mag/lead.mag", module_roots = prompts.module_roots,
       project_build = compiler_cache },
-    -- The loop and the workflows need each other. The workflows come later.
-    cancel_workflow_request = function(...) return agent.workflows.cancel_request(...) end,
     sessions_root = settings.sessions_folder,
     current_session_id = agent.sessions.current_id,
     resume_id = agent.resume_id,
   }
   if err then return nil, err end
-  agent.loop = loop
-  add(loop)
-  function agent.selected_provider() return loop.model_snapshot().provider end
-
+  add(agent.loop)
   -- === Tools ===
 
   local tools
@@ -101,17 +95,6 @@ return function(root, packages, programs, settings, providers, launch)
     names = { gate = GATE, files = FILES, actions = ACTIONS },
     settings = settings, binaries = programs, classifier = packages.classifier.roots.bin .. "/da",
     folder = folder, projects_have_skills = skills_of_project ~= nil,
-    capability_lost = loop.capability_lost,
-    lost = function(program, message)
-      -- First the lead's requests that wait for it. An interrupted workflow would complete
-      -- them, although nobody knows what became of their work.
-      loop.capability_lost(program, message)
-      agent.workflows.interrupt_active_runs()
-    end,
-    reply_lost = function()
-      agent.workflows.reconcile_mag_authority_loss(
-        "A private tool reply could not reach MAG; accepted outcomes are unknown")
-    end,
   }
   if err then return nil, err end
   agent.tools = tools
@@ -122,10 +105,9 @@ return function(root, packages, programs, settings, providers, launch)
   -- judged later, call by call.
   agent.workflows, err = require("libs.lead-workflow").new {
     tool_gate = GATE,
-    agentic_loop = loop,
     agent_system = prompts.worker,
     compose_context = prompts.compose,
-    resolve_model_snapshot = function() return snapshot(loop.model_snapshot()) end,
+    resolve_model_snapshot = snapshot,
     decide_capability = tools.judge,
     dependency_module_roots = prompts.module_roots,
     project_build = compiler_cache,
@@ -139,7 +121,7 @@ return function(root, packages, programs, settings, providers, launch)
 
   agent.providers, err = require("runtime.providers").actors(providers, {
     settings = settings, binaries = programs, root = root, lua_root = packages.nefor.roots.lua,
-    tool_gate = GATE, selected_provider = agent.selected_provider, project_skills = skills_of_project,
+    tool_gate = GATE, project_skills = skills_of_project,
   })
   if err then return nil, err end
   add(table.unpack(agent.providers))

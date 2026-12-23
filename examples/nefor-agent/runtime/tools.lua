@@ -51,12 +51,15 @@ end
 --   binaries, classifier  the paths of the programs
 --   folder                where nefor was started
 --   projects_have_skills  the gate then says in which project an agent works
---   lost(peer, message)   a program stopped, and nobody knows what became of its work
---   reply_lost()          a file was read, and MAG will never get it
---   capability_lost       the loop's: the same as `lost`, for the lead's own calls
 function M.new(opts)
   local names, settings, folder = opts.names, opts.settings, opts.folder
   local actors, gate = {}, nil
+  local protocol = require("nefor.agentic_loop_protocol")
+  local emit = require("core.envelope").emit_as
+
+  local function lost(peer, message)
+    emit(names.files, nil, protocol.capability_lost { authority = peer, message = message })
+  end
 
   local commands, commands_err = command_judge(settings, opts.classifier)
   if not commands then return nil, commands_err end
@@ -69,7 +72,10 @@ function M.new(opts)
   local actions = require("libs.actions.actor").new {
     name = names.actions,
     before_dispatch = announce_folder,
-    on_loss = opts.lost,
+    on_loss = function(peer, message)
+      -- Fail the requests before stopping their workflows: what they did is unknown.
+      emit(names.actions, nil, protocol.capability_lost { authority = peer, message = message, interrupt_workflows = true })
+    end,
     -- When file access is lost, every call that waits for it gets an error. That is
     -- enough: the actor below tells the rest.
     settle_loss = function(peer) return peer == names.files end,
@@ -91,8 +97,12 @@ function M.new(opts)
     prepared_writes = require("runtime.write_folders").new(folder, settings.write_folders),
     observe_file_dispatch = announce_folder,
     private_file_result_transport = file_replies,
-    on_private_file_reply_lost = opts.reply_lost,
-    on_capability_lost = opts.capability_lost,
+    on_private_file_reply_lost = function()
+      emit(names.files, nil, protocol.mag_lost {
+        message = "A private tool reply could not reach MAG; accepted outcomes are unknown",
+      })
+    end,
+    on_capability_lost = lost,
   }
   if files_err then return nil, files_err end
   actors[#actors + 1] = files

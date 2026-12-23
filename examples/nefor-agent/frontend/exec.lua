@@ -15,13 +15,14 @@ local M = {}
 function M.new(opts)
   local phase, pending = "opening", {}
   local send, publish, snapshot, flush, session_id
-  local function interrupt()
-    for id in pairs(pending) do
-      if not opts.loop.request_is_failing(id) then opts.loop.interrupt_request(id) end
-    end
-    -- A graceful interrupt alone can start another provider round.
-    if next(pending) then opts.loop.cancel() end
+  local function stop_pending(failure)
+    local ids = {}
+    for id in pairs(pending) do ids[#ids + 1] = id end
+    if #ids > 0 then publish(loop.stop_requests { request_ids = ids, error = failure }) end
   end
+
+  -- A graceful interrupt alone can start another provider round.
+  local function interrupt() stop_pending() end
 
   local function drain()
     if phase == "failed" and not next(pending) then
@@ -127,11 +128,7 @@ function M.new(opts)
     local message = "Required runtime process terminated: " .. peer
     if not next(pending) then return fail(message) end
     phase = "failed"
-    for id in pairs(pending) do
-      if not opts.loop.request_is_failing(id) then
-        opts.loop.fail_request(id, { code = "plugin_terminated", message = message })
-      end
-    end
+    stop_pending { code = "plugin_terminated", message = message }
   end
   return { interrupt = interrupt, receive = receive, observe = observe, bind = bind, opened = opened,
     flushed = flushed, listen = listen, process_exit = process_exit }
