@@ -42,7 +42,6 @@ local presentation = {
       ["target"] = true, ["__pycache__"] = true,
     },
   },
-  inspector_result_timeout_ms = 5000,
   quota = nil, -- "none" hides what an account has used, in the status line and /usage
 }
 
@@ -71,8 +70,7 @@ function M.new(settings, opening, given)
     reasoning_effort = settings.reasoning_effort,
     prompt_history = history.load(),
     command_completions = slash.completions(),
-    inspector_result_timeout_ms = settings.inspector_result_timeout_ms
-      or presentation.inspector_result_timeout_ms,
+    inspector_result_timeout_ms = settings.inspector_result_timeout_ms,
   }
 
   return {

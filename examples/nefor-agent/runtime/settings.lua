@@ -90,6 +90,7 @@ local CHECKS = {
   open_worktree = judgement,
   startup_timeout_ms = milliseconds,
   classifier_timeout_ms = milliseconds,
+  inspector_result_timeout_ms = milliseconds,
 }
 
 -- Only config/local.lua and the environment have these.
@@ -98,7 +99,6 @@ local LOCAL_CHECKS = {
   extra_providers = list_of("providers, each with a name and a kind (config/providers.lua)", function(provider)
     return type(provider) == "table" and is_text(provider.name) and is_text(provider.kind)
   end),
-  inspector_result_timeout_ms = milliseconds, -- instead of the one in frontend/chat/init.lua
 }
 
 local ENVIRONMENT = {

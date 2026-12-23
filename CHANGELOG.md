@@ -2,6 +2,7 @@
 
 ## v0.5.0
 
+- In the example agent, set `inspector_result_timeout_ms` in `config/settings.lua` alongside the other timeouts. The default is still 5000 ms; `config/local.lua` still overrides it.
 - **Breaking:** Bus messages name their authors instead of `engine`. Replace `core.envelope.emit` and `checked_emit` with `emit_as(from, target, body)` and `checked_emit_as(from, target, body)`; use the gate translator’s `publish(body, target)` instead of `emit`. Update chat routes for `agentic-loop` (requests and selections), `lead-workflow` (results), `tool-validator` (approval prompts), the configured gate (instruction notices), `core.envelope` (encoding errors) and `lua-executor` (callback errors). Saved notices and results still reopen.
 - **Breaking:** Start `libs.agentic-loop` and `libs.lead-workflow` independently. Remove `cancel_workflow_request` and `agentic_loop` from their options and give both the same `resolve_model_snapshot(selection)`. They announce the turn's requests, model and workflow starts and ends on the bus (`nefor.agentic_loop_protocol`). Send `chat.interrupt_all` to stop everything, `agentic_loop.stop_requests` to stop particular requests, and `agentic_loop.mag_lost` when MAG exits or its pipe breaks instead of calling the actors.
 - **Breaking:** The Nix flake and the Home Manager module are gone. Install from source, a release archive or Homebrew.

@@ -12,8 +12,9 @@ local chat = require('nefor.chat_protocol')
 local messages = require('frontend.chat.opening_messages')
 
 local function fixture(opening)
-  local spec = init.new({}, opening)
+  local spec = init.new({ inspector_result_timeout_ms = 137 }, opening)
   local state = spec.initial_state
+  assert(state.inspector_result_timeout_ms == 137)
   persisted = 0
   local function step(message)
     local effects
