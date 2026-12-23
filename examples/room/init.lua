@@ -1,7 +1,7 @@
 -- A room where programs talk to each other. None of them is an AI.
 --
---   nefor --config examples/room exec     opens the room, and Ctrl+C closes it
---   nc -U /tmp/room.sock                  in another terminal: come in and type
+--   just run-example room     opens the room, and Ctrl+C closes it
+--   nc -U /tmp/room.sock      in another terminal: come in and type
 --
 -- Close the room and open it again: it remembers.
 

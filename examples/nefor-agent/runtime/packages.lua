@@ -45,7 +45,7 @@ local function load_manager(nefor_spec)
   local folder, err = nefor_spec.path, nil
   if not folder then
     if not nefor_spec.pin.value then
-      return failed("config/packages.lua names no nefor commit. Run the example with `just run-example`, or install it.")
+      return failed("config/packages.lua names no nefor commit. Run the example with `just run-example nefor-agent`, or install it.")
     end
     folder, err = clone(nefor_spec.repo, nefor_spec.pin.value)
     if not folder then return failed(err) end

@@ -15,7 +15,7 @@ To read the configuration, start with [`init.lua`](init.lua). To change somethin
 From the checkout or worktree you want to run:
 
 ```sh
-just run-example
+just run-example nefor-agent
 ```
 
 Each launch incrementally builds the engine and plugins. Lua and MAG edits are picked up on
@@ -26,7 +26,7 @@ The launcher defaults to `~/.local/share/nefor-example`, with `sessions/` and
 want the launcher defaults. With the default mock configuration, try:
 
 ```sh
-just run-example exec --one-shot 'launcher smoke check'
+just run-example nefor-agent exec --one-shot 'launcher smoke check'
 ```
 
 You can log in with `/login` after opting into ChatGPT. An existing login can

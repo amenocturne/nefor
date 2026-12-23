@@ -119,7 +119,7 @@ has been observed.
 ## Stock launcher hand checks (F-startup-01–03)
 
 The automated pack supplies its own roots, so use the unmodified
-`just run-example` launcher from the checkout for these three checks.
+`just run-example nefor-agent` launcher from the checkout for these three checks.
 Prepare the pinned
 classifier in the disposable HOME with the stock launcher's
 `--prepare-packages`; that prerequisite may download the classifier and
@@ -132,7 +132,7 @@ home=$(mktemp -d "$PWD/tmp/startup-home.XXXXXX")
 run_example() {
     env -i PATH="$PATH" HOME="$home" \\
         CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \\
-        CARGO_NET_OFFLINE=true just run-example "$@"
+        CARGO_NET_OFFLINE=true just run-example nefor-agent "$@"
 }
 run_example --prepare-packages
 run_example exec --one-shot --permission-mode auto 'count to 3'

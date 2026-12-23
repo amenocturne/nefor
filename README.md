@@ -51,9 +51,10 @@ strip it down, or use it as a reference for your own distribution.
 Use current Just and Bun. `just` lists commands; a namespace such as `just test`
 lists its subcommands without running them.
 
-Run the repository example in development mode with `just run-example`.
-This builds the engine and plugins from the checkout and uses that checkout's
-HEAD for the example agent's commit check.
+Run an example from the checkout with `just run-example <example>`, where the name is
+its folder in `examples/`: `room` is the smallest one, `nefor-agent` the complete agent.
+This builds the engine and plugins from the checkout, so no installed nefor is needed,
+and uses that checkout's HEAD for the example agent's commit check.
 
 ### Build a release archive
 

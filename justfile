@@ -29,10 +29,11 @@ mod build 'just/build.just'
 # Prepare dependencies and test helpers.
 mod prepare 'just/prepare.just'
 
-# Launch this checkout's example with separate data and sessions.
+# Build this checkout and run an example by its folder name: just run-example room
 [positional-arguments]
+[no-exit-message]
 run-example *args:
-    bun --no-env-file tools/run-example.ts "$@"
+    @bun --no-env-file tools/run-example.ts "$@"
 
 # Remove clean landed worktrees; preview with --dry-run.
 [positional-arguments]

@@ -15,6 +15,6 @@
   After `resume ID`, a typed follow-up depends on restored history.
 
 The offline runner supplies its own data and session roots, so it does not
-exercise the stock `just run-example` launcher (`01`–`03`). First-launch
+exercise the stock `just run-example nefor-agent` launcher (`01`–`03`). First-launch
 network download (`04`) is tested separately. `14`–`15` and `17` are source-only
 in the spec; `16` needs live login.

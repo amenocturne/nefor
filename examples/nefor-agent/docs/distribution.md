@@ -17,7 +17,7 @@ The wrapper takes the local Git checkout from `NEFOR_DEV_DIR` and uses it for th
 
 Config-local modules precede shared runtime modules on `package.path`. The example agent installs its pinned packages with `nefor-pm` and puts the nefor package's Lua roots on `package.path`; there is no lock state.
 
-The example agent needs Rust only to build from a checkout, not to start. `just run-example` uses the checkout's debug binaries. `just install all source`
+The example agent needs Rust only to build from a checkout, not to start. `just run-example nefor-agent` uses the checkout's debug binaries. `just install all source`
 builds release binaries before installing them. That route and the latest/nightly
 tarball copy installer put plugins in `~/.local/share/nefor/bin`, independently
 of the data directory. An unpacked release bundle and a Homebrew keg

@@ -72,7 +72,7 @@ export PATH="${PREFIX:-$HOME/.local}/bin:$PATH"
 
 Homebrew support is for stable artifacts only. Do not use `brew install --HEAD`
 or copy an example agent from a HEAD keg by hand. For an unreleased checkout, use
-`just install all source` for a matched engine and example agent, or `just run-example`
+`just install all source` for a matched engine and example agent, or `just run-example nefor-agent`
 for development without replacing your user config.
 
 Install the stable engine and bundled plugins:
@@ -124,7 +124,7 @@ nefor --config /path/to/config --data-dir /path/to/data \
 
 `NEFOR_DEV_DIR` is read at the top of the example's `init.lua`: it names a
 nefor checkout to install nefor from instead of the pinned commit, which is
-how `just run-example` develops against this repository. Other packages stay pinned.
+how `just run-example nefor-agent` develops against this repository. Other packages stay pinned.
 After checking `nefor.engine.release_version`, the example loads
 `lua/nefor-pm/init.lua` from that checkout without cloning Nefor.
 Leave `NEFOR_DEV_DIR` unset to use the installed distribution’s pin.
