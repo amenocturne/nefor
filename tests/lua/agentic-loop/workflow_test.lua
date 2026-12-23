@@ -1512,6 +1512,23 @@ do
     "the lead takes prompts again")
 end
 
+-- A compaction makes prompts wait, but not the end of one that is cancelled.
+do
+  fresh_loop()
+  answer(begin_bound_turn("before a long compaction").body, "remember this")
+  send_to_loop("nefor-tui", { kind = "chat.compaction.request", trigger = "manual" })
+  answer_manual_compaction_context()
+  local compact = assert(find_kind(decode_calls(), "conversation.context.compact.request")).body
+  _test.calls_clear()
+  send_to_loop("nefor-tui", { kind = "chat.input.submit", text = "impatient", submission_id = "impatient" })
+  assert_eq(find_kind(decode_calls(), "mag.host.input"), nil, "a prompt waits for the compaction")
+  send_to_loop("nefor-tui", { kind = "chat.interrupt" })
+  manager_delta({ kind = "context_compaction_failed", compaction = { request_id = compact.request_id } })
+  local completed = assert(find_kind(decode_calls(), "agentic_loop.request_completed")).body
+  assert_eq(completed.request_id, "impatient")
+  assert_eq(completed.status, "interrupted")
+end
+
 -- A manager/provider failure settles the manual lifecycle from its canonical
 -- delta; the frontends display that delta, so the loop adds no receipt.
 do

@@ -140,7 +140,7 @@ local function new(opts, test_hooks)
   request_lifecycle = RequestLifecycle.new({
     emit = function(body) emit(nil, body) end,
     blocked = function()
-      return conversation_commit_pending() or state.pending_conversation_create ~= nil
+      return restoring_opening() or state.pending_conversation_create ~= nil
         or state.pending_system_seed ~= nil
     end,
   })
@@ -1463,7 +1463,6 @@ local function new(opts, test_hooks)
         -- Both frontends display the manager's canonical completion.
         state.pending_compaction = nil
         flush_pending_user_inputs()
-        request_lifecycle:recheck_all()
       elseif change.kind == "context_compaction_failed" then
         -- Both frontends display the manager's canonical failure as well.
         state.pending_compaction = nil
