@@ -10,7 +10,7 @@ use crate::account;
 use crate::auth::AuthState;
 use crate::dispatcher::{field, Provider, Sent};
 use crate::error::ChatgptError;
-use crate::responses::{ModelEntry, ReasoningEffort};
+use crate::responses::{AskedReasoning, ModelEntry, ReasoningEffort};
 
 #[derive(Default)]
 pub(crate) struct Models {
@@ -34,17 +34,17 @@ impl Models {
             .or_else(|| known_context_window(model))
     }
 
-    /// Whether the model takes the `reasoning` field. When the list has not
-    /// arrived, or does not say, the name has to do.
-    pub(crate) async fn reasons(&self, model: &str) -> bool {
+    /// Every model is asked to reason, as Codex does, until it refuses.
+    /// `effort` is `None` when nobody chose one.
+    pub(crate) async fn reasoning(
+        &self,
+        model: &str,
+        effort: Option<ReasoningEffort>,
+    ) -> AskedReasoning {
         if self.without_reasoning.lock().await.contains(model) {
-            return false;
+            return AskedReasoning::Nothing;
         }
-        let listed = self.listed.lock().await;
-        listed
-            .get(model)
-            .and_then(|entry| entry.supports_reasoning_summaries)
-            .unwrap_or_else(|| name_suggests_reasoning(model))
+        effort.map_or(AskedReasoning::ModelDefault, AskedReasoning::Effort)
     }
 
     /// Whether the model may call several tools at once. All can, unless the
@@ -59,14 +59,6 @@ impl Models {
     pub(crate) async fn refused_reasoning(&self, model: &str) {
         self.without_reasoning.lock().await.insert(model.to_owned());
     }
-}
-
-/// The GPT-5 family and the `o` series.
-fn name_suggests_reasoning(model: &str) -> bool {
-    let model = model.to_ascii_lowercase();
-    ["gpt-5", "o1", "o3", "o4"]
-        .iter()
-        .any(|family| model.starts_with(family))
 }
 
 /// Context windows of models whose entry in the list has none, as Codex's
@@ -142,7 +134,7 @@ fn listed(models: &[ModelEntry]) -> Value {
         if let Some(window) = model.max_context_window.filter(|window| *window > 0) {
             largest.insert(name.clone(), window.into());
         }
-        if model.supports_reasoning_summaries == Some(true) {
+        if model.supports_reasoning_summaries {
             let levels = ["none", "minimal", "low", "medium", "high", "xhigh"];
             let reasoning = json!({ "levels": levels, "default": "medium" });
             capabilities.insert(name.clone(), json!({ "reasoning": reasoning }));
@@ -253,37 +245,6 @@ mod tests {
             })
         );
         assert_eq!(listed(&[]), json!({ "models": [] }));
-    }
-
-    #[tokio::test]
-    async fn a_model_reasons_when_the_list_says_so_or_else_by_its_name() {
-        let models = Models::default();
-        for (model, expected) in [
-            ("gpt-5.5", true),
-            ("O3-mini", true),
-            ("gpt-4o", false),
-            ("gpt-6", false),
-        ] {
-            assert_eq!(models.reasons(model).await, expected, "{model}");
-        }
-        let listed = [
-            json!({ "slug": "gpt-6", "supports_reasoning_summaries": true }),
-            json!({ "slug": "gpt-5.5", "supports_reasoning_summaries": false }),
-            json!({ "slug": "gpt-5.4" }),
-        ];
-        let listed = listed.map(|fields| {
-            let model = entry(fields);
-            (model.slug.clone(), model)
-        });
-        *models.listed.lock().await = HashMap::from(listed);
-        for (model, expected) in [("gpt-6", true), ("gpt-5.5", false), ("gpt-5.4", true)] {
-            assert_eq!(models.reasons(model).await, expected, "{model}");
-        }
-        models.refused_reasoning("gpt-6").await;
-        assert!(
-            !models.reasons("gpt-6").await,
-            "a refusal outweighs the list"
-        );
     }
 
     #[test]

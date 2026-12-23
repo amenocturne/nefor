@@ -7,13 +7,15 @@ use std::time::Instant;
 use serde_json::{json, Value};
 
 use crate::account;
-use crate::completion::{service_tier, StreamFailure};
+use crate::completion::{refuses_reasoning, service_tier, StreamFailure};
 use crate::conversation::Conversation;
 use crate::dispatcher::{field, Provider, Sent};
 use crate::error::{ChatgptError, Stop};
 use crate::provider_tool_names::{request_tools, ProviderToolNames};
 use crate::responses::request::{ResponseItem, ResponsesApiRequest};
-use crate::responses::{budget_allows, is_transient, retry_delay, snippet, ResponsesTurnContext};
+use crate::responses::{
+    budget_allows, is_transient, retry_delay, snippet, AskedReasoning, ResponsesTurnContext,
+};
 
 pub(crate) async fn start(provider: &Arc<Provider>, body: &Value) -> Sent {
     let Some(id) = field(body, "request_id").map(str::to_owned) else {
@@ -96,7 +98,7 @@ impl Compaction {
         input.push(ResponseItem::CompactionTrigger {});
         let mut request = ResponsesApiRequest::new(model, id, instructions, input, tools);
         request.service_tier = service_tier(body)?;
-        request.set_reasoning(provider.models.reasons(model).await.then_some(None));
+        request.ask_reasoning(provider.models.reasoning(model, None).await);
         // The answer is sealed as a whole; there is no reasoning to return.
         request.include.clear();
         Ok(Self {
@@ -106,7 +108,7 @@ impl Compaction {
         })
     }
 
-    async fn run(self, provider: &Provider, id: &str) -> Result<Value, Stop> {
+    async fn run(mut self, provider: &Provider, id: &str) -> Result<Value, Stop> {
         let auth = account::credentials_for(provider, "compact chat").await?;
         let mut turn = ResponsesTurnContext::for_conversation(&self.conversation);
         let started = Instant::now();
@@ -120,6 +122,12 @@ impl Compaction {
                 Ok(items) => break items,
                 Err(error) => error,
             };
+            if self.request.reasoning.is_some() && refuses_reasoning(&error) {
+                let model = &self.request.model;
+                provider.models.refused_reasoning(model).await;
+                self.request.ask_reasoning(AskedReasoning::Nothing);
+                continue;
+            }
             let delay = retry_delay(attempt, None).max(error.retry_after().unwrap_or_default());
             if !is_transient(&error) || !budget_allows(started, delay) {
                 return Err(Stop::Failed(match error {

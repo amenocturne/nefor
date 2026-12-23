@@ -42,7 +42,7 @@ impl Completion {
             ResponsesApiRequest::new(&model, &conversation, instructions, input, tools);
         request.parallel_tool_calls = provider.models.calls_in_parallel(&model).await;
         request.service_tier = service_tier(body)?;
-        request.set_reasoning(provider.models.reasons(&model).await.then_some(effort));
+        request.ask_reasoning(provider.models.reasoning(&model, effort).await);
         request.text = schema.map(|schema| TextControls {
             verbosity: None,
             format: Some(json!({

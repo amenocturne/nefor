@@ -64,16 +64,31 @@ impl ResponsesApiRequest {
         }
     }
 
-    /// `None` for a model that does not reason: it refuses the field. The
-    /// reasoning comes back sealed, for the next request to bring along.
-    pub(crate) fn set_reasoning(&mut self, effort: Option<Option<ReasoningEffort>>) {
-        self.include = match effort {
-            Some(_) => vec!["reasoning.encrypted_content".into()],
-            None => Vec::new(),
+    /// The reasoning comes back sealed, for the next request to bring along.
+    pub(crate) fn ask_reasoning(&mut self, asked: AskedReasoning) {
+        let effort = match asked {
+            AskedReasoning::Effort(effort) => Some(effort),
+            AskedReasoning::ModelDefault => None,
+            AskedReasoning::Nothing => {
+                self.reasoning = None;
+                self.include.clear();
+                return;
+            }
         };
         let summary = Some(ReasoningSummary::Concise);
-        self.reasoning = effort.map(|effort| Reasoning { effort, summary });
+        self.reasoning = Some(Reasoning { effort, summary });
+        self.include = vec!["reasoning.encrypted_content".into()];
     }
+}
+
+/// What a request says about reasoning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AskedReasoning {
+    Effort(ReasoningEffort),
+    /// As much as the model does by itself.
+    ModelDefault,
+    /// The model refuses the field.
+    Nothing,
 }
 
 /// Reasoning-track controls. Codex's protocol crate splits these into

@@ -144,6 +144,12 @@ A failed Responses stream attempt on the request-scoped completion wire emits
 its `failure_kind`, safe `failure_message`, and observed HTTP `status` when
 available. The diagnostic text excludes raw upstream responses and URLs.
 
+Every request asks for reasoning, with the effort of the request if it has one,
+as Codex does. A model that refuses the field is asked again without it, and is
+not asked for it again while the process runs. The effort is sent as it is: if
+the service refuses the value, the request fails with what the service says.
+Codex's catalog of December 2026 lists no model with `none` or `minimal`.
+
 Image media returned by tools such as `read_image` is converted to Responses
 API `InputImage` items for vision-capable models. If the active model cannot
 accept images, the provider returns an explicit model-capability error instead

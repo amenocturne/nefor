@@ -14,6 +14,7 @@ use rand::Rng;
 
 pub use headers::{build_headers, default_user_agent};
 pub use nefor_provider_toolkit::sse::SseBuffer;
+pub(crate) use request::AskedReasoning;
 pub use request::{
     MessageContent, Reasoning, ReasoningEffort, ReasoningSummary, ReasoningSummaryPart,
     ResponseItem, ResponsesApiRequest, TextControls, Verbosity, WebSearchAction,
@@ -101,10 +102,9 @@ pub struct ModelEntry {
     /// backend may omit it for some tiers.
     #[serde(default)]
     pub priority: Option<i32>,
-    /// Whether this model takes the `reasoning` field. A name can mislead:
-    /// `gpt-5.3-codex-spark` refuses it. `None` when the list does not say.
+    /// Whether a person can choose an effort for this model.
     #[serde(default)]
-    pub supports_reasoning_summaries: Option<bool>,
+    pub supports_reasoning_summaries: bool,
     /// Whether this model can emit multiple tool calls in one assistant
     /// turn. Default `true` preserves the async tool contract when a
     /// model-list entry omits the flag; the live Responses endpoint is
@@ -868,7 +868,7 @@ mod model_entry_tests {
         });
         let m: ModelEntry = serde_json::from_value(v).expect("decode");
         assert_eq!(m.slug, "gpt-5");
-        assert_eq!(m.supports_reasoning_summaries, Some(true));
+        assert!(m.supports_reasoning_summaries);
         assert!(m.supports_parallel_tool_calls);
     }
 
@@ -876,7 +876,7 @@ mod model_entry_tests {
     fn model_entry_defaults_capabilities_when_absent() {
         let v = json!({ "slug": "mystery-model" });
         let m: ModelEntry = serde_json::from_value(v).expect("decode");
-        assert_eq!(m.supports_reasoning_summaries, None);
+        assert!(!m.supports_reasoning_summaries);
         assert!(m.supports_parallel_tool_calls);
     }
 
@@ -895,7 +895,7 @@ mod model_entry_tests {
         });
         let m: ModelEntry = serde_json::from_value(v).expect("decode");
         assert_eq!(m.slug, "gpt-5.3-codex-spark");
-        assert_eq!(m.supports_reasoning_summaries, Some(false));
+        assert!(!m.supports_reasoning_summaries);
         assert!(m.supports_parallel_tool_calls);
     }
 

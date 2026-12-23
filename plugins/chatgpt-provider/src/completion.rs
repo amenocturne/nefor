@@ -24,7 +24,9 @@ use crate::account;
 use crate::dispatcher::{field, Provider, Sent};
 use crate::error::{ChatgptError, Stop};
 use crate::request_usage::estimate_serialized_tokens;
-use crate::responses::{is_transient, snippet, ResponseStream, ResponsesTurnContext};
+use crate::responses::{
+    is_transient, snippet, AskedReasoning, ResponseStream, ResponsesTurnContext,
+};
 
 use attempt::{Answer, Attempt};
 use billing::Billing;
@@ -161,12 +163,9 @@ async fn answer(
                     ChatgptError::ResponsesEndpoint { status: 401, .. } => {
                         account::recover(provider, &auth, &mut refreshed).await?
                     }
-                    ChatgptError::ResponsesEndpoint {
-                        status: 400, body, ..
-                    } if request.reasoning.is_some() && refuses_reasoning(body) => {
-                        tracing::info!(model = %request.model, "the model does not reason; asking without");
+                    error if request.reasoning.is_some() && refuses_reasoning(error) => {
                         provider.models.refused_reasoning(&request.model).await;
-                        request.set_reasoning(None);
+                        request.ask_reasoning(AskedReasoning::Nothing);
                         true
                     }
                     _ => false,
@@ -252,7 +251,13 @@ fn retry_delay(attempt: u32) -> Duration {
 
 /// The service words it as "Unsupported parameter: 'reasoning.summary' is not
 /// supported with the '<model>' model."
-fn refuses_reasoning(body: &str) -> bool {
+pub(crate) fn refuses_reasoning(error: &ChatgptError) -> bool {
+    let ChatgptError::ResponsesEndpoint {
+        status: 400, body, ..
+    } = error
+    else {
+        return false;
+    };
     let body = body.to_ascii_lowercase();
     body.contains("unsupported parameter") && body.contains("reasoning.")
 }
@@ -276,12 +281,24 @@ mod tests {
                 r#"{"error":{"message":"No tool call found for function call output with call_id X"}}"#,
                 false,
             ),
+            // The effort has to be another one, so the person is told.
+            (
+                r#"{"error":{"message":"Unsupported value: 'none' is not supported with the 'gpt-5.5' model.","param":"reasoning.effort"}}"#,
+                false,
+            ),
             (
                 r#"{"detail":"The 'gpt-5-codex' model is not supported with a ChatGPT account."}"#,
                 false,
             ),
         ] {
-            assert_eq!(refuses_reasoning(body), expected, "{body}");
+            for (status, expected) in [(400, expected), (403, false)] {
+                let error = ChatgptError::ResponsesEndpoint {
+                    status,
+                    body: body.into(),
+                    retry_after: None,
+                };
+                assert_eq!(refuses_reasoning(&error), expected, "{status} {body}");
+            }
         }
     }
 
