@@ -1901,15 +1901,18 @@ fn real_worktree_shell_and_file_tool_share_actions_without_replay() {
       local f = assert(io.open("read-observers.jsonl", "a"))
       f:write(nefor.json.encode({phase=phase, id=id, turn_id=turn_id, output=output, failed=failed}), "\n"); f:close()
     end
-    local started_reads = {}
-    value.agentic_loop.on_tool_start(function(id, name, _, turn_id)
-      if name == "read_file" then
-        started_reads[id] = true
-        observe_read("start", id, turn_id)
-      end
+    -- What everyone hears of a read: the call, and that it ended.
+    local turns = {}
+    nefor.bus.on_event("tool-gate.tool.invoke", function(entry)
+      local call = nefor.json.decode(entry.payload).body
+      if entry.target or call.name ~= "read_file" then return end
+      turns[call.id] = call.invocation.turn_id
+      observe_read("start", call.id, turns[call.id])
     end)
-    value.agentic_loop.on_tool_end(function(id, output, failed, turn_id)
-      if started_reads[id] then observe_read("end", id, turn_id, output, failed) end
+    nefor.bus.on_event("tool.result*", function(entry)
+      local result = nefor.json.decode(entry.payload).body
+      if entry.target or not turns[result.id] then return end
+      observe_read("end", result.id, turns[result.id], result.output, result.failed)
     end)
     local deliver = nefor.engine.deliver
     nefor.engine.deliver = function(target, payload, ...)

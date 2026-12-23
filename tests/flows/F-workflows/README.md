@@ -15,7 +15,7 @@ uses the public `edge_into` to route the real `ls` result from the named
 `listing` output to the named `report` input as `Right`. The mock only formats
 the answer after receiving that result with a successful process exit.
 The delayed command waits for a release file. The TUI fixture creates it only
-after the provider completes `Still running:` and the lead emits `agentic_loop.idle`.
+after the provider completes `Still running:` and the lead's turn ends (`mag.host.outcome`).
 The detached result must now wake the idle lead without another user prompt.
 The CLI prints one settled response per invocation, so only the TUI runs this case.
 

@@ -34,7 +34,7 @@ fn gate_specs(lua: &mlua::Lua) -> Vec<Value> {
             capability_lost = unused, acquire_request_obligation = unused,
             settle_request_obligation = unused, record_request_outcome = unused,
             relay_run_completion = unused, fail_request = unused, interrupt_request = unused,
-            lead_scoped_id = unused, current_request_ids = unused, mag_authority_lost = unused,
+            current_request_ids = unused, mag_authority_lost = unused,
           },
         }
         assert(workflow, err and err.message)

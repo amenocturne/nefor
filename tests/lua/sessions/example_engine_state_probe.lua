@@ -1,11 +1,9 @@
 -- Loaded only by a disposable copy of the example configuration. These
 -- handles observe the actual owners; none rebuilds a second view from disk.
 local mode = assert(os.getenv('NEFOR_TEST_FILE_ONLY_PHASE'))
-local compact = mode:match('^compact%-') ~= nil
 local compact_live = mode == 'compact-live'
 local continuing = mode == 'continue' or mode == 'compact-continue' or mode == 'edited-continue'
 local editing = mode == 'rewind-edit'
-local edited = editing or mode:match('^edited%-') ~= nil
 local edit_id
 local edit_settled = false
 local seed_id, tail_id
@@ -28,7 +26,7 @@ local actors, physical, history = {}, {}, {}
 local registrations, effects, lead_hosts = {}, {}, {}
 local native_work = {}
 local provider_at_probe = {}
-local resume_ready, lead_ready, probe_sent = false, false, false
+local lead_ready, probe_sent = false, false
 local opening, opened, expected_opening
 local effects_at_submission, native_work_at_submission
 local finish_observation
@@ -192,7 +190,7 @@ local function probe_when_ready()
       or not registrations.read_file or not registrations['mag-apply'] or not registrations.skill then return end
   if compact_live then
     if not tail_settled then return end
-  elseif not opened or resume_ready ~= opening.session_id then return end
+  elseif not opened or not actors['agentic-loop'].is_ready() then return end
   probe_sent = true
   emit('fixture', nil, { kind = 'fixture.observe_provider_prefix' })
 end
@@ -203,7 +201,7 @@ nefor.bus.on_event('*', function(row)
   local b = decoded.body
   local control = frames.bus_control(row, decoded.decoded)
   if control == sessions.session_start.kind and b.from_resume and frames.same_opening(expected_opening, b) then
-    opening, opened, resume_ready = b, false, false
+    opening, opened = b, false
   elseif control == sessions.resume_ended.kind and frames.same_opening(opening, b) then
     opened = true
   end
@@ -230,8 +228,6 @@ nefor.bus.on_event('*', function(row)
     for _, tool in ipairs(b.tools or {}) do registrations[tool.name] = copy(tool) end
   elseif b.kind == 'mag.run_started' and b.principal == 'lead' and lead_hosts[b.run_id] then
     lead_ready = true
-  elseif b.kind == loop_protocol.ready.kind and decoded.decoded.from == 'engine' then
-    resume_ready = b.session_id
   elseif b.kind == chat.submitted.kind and decoded.decoded.from == 'nefor-tui' then
     if editing then edit_id = assert(b.submission_id) end
     if compact_live then

@@ -90,8 +90,11 @@ function M.start(reader, resumed_sessions, resume_id)
         io.stderr:write(tostring("unexpected resume diagnostic") .. "\n"); nefor.engine.exit(1)
       elseif b.kind == "chat.error.append" then
         diagnostic = b.message
-      elseif b.kind == "agentic_loop.ready" and not started then
-        assert(b.session_id == saved.session_id and b.conversation_id == saved.conversation_id)
+      elseif b.kind == "conversation.context.snapshot" and not started then
+        -- The lead learns here which conversation goes on. It comes before us
+        -- on the bus, so it has read this.
+        assert(loop.is_ready() and b.conversation_id == saved.conversation_id
+          and sessions.current_id() == saved.session_id)
         local witness = assert(io.open(DIR .. "/native.jsonl", "r"))
         local requests = 0
         for line in witness:lines() do

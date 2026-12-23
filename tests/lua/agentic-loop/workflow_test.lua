@@ -345,11 +345,6 @@ do
     "binding an empty resumed session does not admit a turn")
   assert(opened_conversation(calls), "empty resume requests a canonical lead")
   assert_eq(agentic_loop.is_ready(), true, "committed root makes the opening ready")
-  calls = decode_calls()
-  local ready = find_kind(calls, "agentic_loop.ready")
-  assert(ready ~= nil, "resume completion announces readiness for the empty session")
-  assert_eq(ready.body.session_id, session_id,
-    "readiness names the active session")
 end
 
 -- A failed approval ends a request that is still waiting for the lead.
@@ -695,9 +690,6 @@ do
   assert_eq(completed.error.code, "lead_execute_rejected")
   assert_eq(find_kind(decode_calls(), "mag.host.input"), nil)
   assert_eq(agentic_loop._internals.state.current_turn, nil)
-  local idle = assert(find_kind(decode_calls(), "agentic_loop.runtime_state")).body
-  assert_eq(idle.state, "idle")
-  assert_eq(idle.reason, "lead-execute-rejected")
   _test.calls_clear()
   reject()
   assert_eq(#decode_calls(), 0, "duplicate rejection cannot settle the opening twice")
@@ -1310,39 +1302,9 @@ do
   assert_eq(begin.selection.provider, "mock")
   assert_eq(begin.selection.reasoning_effort.value, "high")
   local calls = decode_calls()
-  assert(find_kind(calls, "agentic_loop.run_start"))
   calls = decode_calls()
   assert(find_kind(calls, "chat.lead.bound") == nil,
     "run-scoped provider handles are not exposed as a transcript contract")
-
-  -- Lead-scoped gate traffic drives public observers without creating a
-  -- parallel TUI transcript; canonical tool facts own presentation.
-  local observed_start, observed_end
-  agentic_loop.on_tool_start(function(id, name) observed_start = { id = id, name = name } end)
-  agentic_loop.on_tool_end(function(id, output, err, turn_id)
-    observed_end = { id = id, output = output, error = err, turn_id = turn_id }
-  end)
-  _test.calls_clear()
-  send_to_loop("tool-gate", {
-    kind = "tool-gate.tool.invoke", id = "r7/cap-1",
-    invocation = { run_id = first.run_id, turn_id = first.id, capability_id = "r7/cap-1" },
-    name = "read_file", args = { path = "README.md" },
-  })
-  calls = decode_calls()
-  assert_eq(find_kind(calls, "chat.tool.start"), nil,
-    "lead-scoped invoke emits no legacy tool projection")
-  assert_eq(observed_start.id, "r7/cap-1", "tool observer is keyed by correlation id")
-  assert_eq(observed_start.name, "read_file", "tool observer names the tool")
-
-  _test.calls_clear()
-  -- A foreign-scoped invoke (a dispatched sub-run) stays out of the
-  -- lead transcript.
-  _test.calls_clear()
-  send_to_loop("tool-gate", {
-    kind = "tool-gate.tool.invoke", id = "r9/cap-1", name = "shell.script", args = {},
-  })
-  assert_eq(find_kind(decode_calls(), "chat.tool.start"), nil,
-    "foreign-scope gate invoke must not emit lead tool events")
 
   -- Terminal close records history without any direct transcript append.
   _test.calls_clear()
@@ -1352,8 +1314,6 @@ do
     "streamed answer must not double-render on run close")
   assert_eq(find_kind(calls, "agentic_loop.turn_recorded"), nil,
     "completed turn does not emit a competing history marker")
-  assert(find_kind(calls, "agentic_loop.idle") ~= nil,
-    "completed turn with empty queues goes idle")
 
   -- Turn 2 seeds the canonical history (program already cached: no
   -- second mag.load).
@@ -1364,14 +1324,6 @@ do
     "the cached program is not re-loaded per turn")
   local exec2 = find_kind(calls, "mag.host.input")
   assert(exec2 ~= nil, "second turn executes")
-  send_to_loop("tool-gate", { kind = "tool.result", id = "r7/cap-1", output = "# nefor" })
-  calls = decode_calls()
-  assert_eq(find_kind(calls, "chat.tool.end"), nil,
-    "lead-scoped result emits no legacy tool projection")
-  assert_eq(observed_end.id, "r7/cap-1", "tool-end observer is keyed by correlation id")
-  assert_eq(observed_end.error, false, "successful tool result is not an error")
-
-  assert_eq(observed_end.turn_id, first.id, "late reply names the generating turn, not the current turn")
   assert_eq(task_prompt(exec2.body), "and more?")
   assert_eq(exec2.body.packet.value.value.history, nil,
     "second turn does not persist the prior transcript in MAG")
@@ -1756,9 +1708,6 @@ do
   -- rode cancel_all) — only the history store is fed.
   assert_eq(find_call(calls, "chat.message.append", "assistant"), nil,
     "killed turn appends no assistant line to the transcript")
-  local idle = find_kind(calls, "agentic_loop.runtime_state")
-  assert(idle ~= nil and idle.body.state == "idle" and idle.body.reason == "cancelled",
-    "killed turn settles the statusline as cancelled")
   -- The loop is free again, and the next turn seeds the preserved context.
   local exec_after = begin_bound_turn("after kill")
   assert(exec_after ~= nil, "a killed turn releases the slot")
@@ -2144,36 +2093,6 @@ do
   _test.fire_bus("sessions.session_end", { session_id = session_id, producer_id = "fixture-producer" })
   assert_eq(agentic_loop.is_ready(), true)
   assert_eq(begin_bound_turn("again").body.packet.value.value.messages[1].content, "again")
-end
-
--- Public CLI observers consume canonical conversation chunks and ignore
--- replayed chunks; no provider chat-id/stream protocol is involved.
-do
-  fresh_loop()
-  local exec = begin_bound_turn("streamy", "r12")
-  local text, reasoning = "", ""
-  agentic_loop.on_stream(function(chunk) text = text .. chunk end)
-  agentic_loop.on_reasoning(function(chunk) reasoning = reasoning .. chunk end)
-  manager_delta({ kind = "content_chunk_appended", turn_id = exec.body.id,
-    chunk = { kind = "reasoning", data = "think" } })
-  manager_delta({ kind = "content_chunk_appended", turn_id = exec.body.id,
-    chunk = { kind = "text", data = "answer" } })
-  assert_eq(reasoning, "think", "canonical reasoning chunk reaches observer")
-  assert_eq(text, "answer", "canonical text chunk reaches observer")
-end
-
--- The caller-routing seam recognizes a live invocation, not the spelling of an id.
-do
-  fresh_loop()
-  local first = begin_bound_turn("scoped", "r13").body
-  send_to_loop("tool-gate", { kind = "tool-gate.tool.invoke", id = "opaque", name = "read_file", args = {},
-    invocation = { capability_id = "opaque", turn_id = first.id, run_id = first.run_id } })
-  assert_eq(agentic_loop.lead_scoped_id("opaque"), true,
-    "the active turn's gate ids are lead-scoped")
-  assert_eq(agentic_loop.lead_scoped_id("r13/cap-1"), false,
-    "a dispatched sub-run's gate ids are not lead-scoped")
-  assert_eq(agentic_loop.lead_scoped_id(nil), false,
-    "a missing id is not lead-scoped")
 end
 
 -- (merged relay) completions queued while the lead is busy ride ONE relay

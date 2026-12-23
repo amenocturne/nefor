@@ -72,7 +72,7 @@ return function(phase, value)
     if id == "F-status-and-errors" and os.getenv("NEFOR_FLOW_BUGS") == "1" then buggy_actor() end
   elseif phase == "actor-start" then
     if id == "F-workflows" then
-      -- An idle event from the previous turn can follow the next submission.
+      -- The end of the previous turn can follow the next submission.
       local waiting = false
       nefor.bus.on_event("conversation.provider.event.reported", function(entry)
         if entry.historical then return end
@@ -80,7 +80,7 @@ return function(phase, value)
         local text = body.event == "completed" and body.result and body.result.text
         if type(text) == "string" and text:match("^Still running: .+") then waiting = true end
       end)
-      nefor.bus.on_event("agentic_loop.idle", function(entry)
+      nefor.bus.on_event("mag.host.outcome", function(entry)
         if entry.historical or not waiting then return end
         waiting = false
         local workspace = assert(os.getenv("NEFOR_FLOW_WORKSPACE"))

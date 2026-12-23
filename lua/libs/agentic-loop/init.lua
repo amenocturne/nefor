@@ -1,7 +1,6 @@
 -- Host the example agent lead's live MAG program and coordinate turn delivery
 -- with conversation-manager's authoritative commit and delivery fence.
 
-local agentic_loop_protocol = require("nefor.agentic_loop_protocol")
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
 local conversation_protocol = require("nefor.conversation_protocol")
@@ -30,7 +29,6 @@ end
 
 -- Keep the handlers and their storage in the same instance scope.
 local function new(opts, test_hooks)
-  local private_read_source = opts and opts.private_read_source
   if type(opts) ~= "table" then return invalid("options must be a table") end
   local current_session_id = opts.current_session_id
   if type(current_session_id) ~= "function" then
@@ -83,8 +81,6 @@ local function new(opts, test_hooks)
     conversation_id = nil,
     pending_compaction = nil,     ---@type table|nil
     pending_context_request = nil,
-    prepare_requested = false,
-    ready_announced = false,
     context_error = nil,
 
     current_run_id = nil,         ---@type string|nil
@@ -96,11 +92,6 @@ local function new(opts, test_hooks)
     deferred_queue       = {},    ---@type table  queued relay texts { text }
     pending_user_inputs  = {},    ---@type table  queued submits while busy
     pending_steer        = nil,   ---@type table|nil delivery groups awaiting canonical receipts
-
-    stream_observers       = {},  ---@type table
-    reasoning_observers    = {},  ---@type table
-    tool_start_observers   = {},  ---@type table
-    tool_end_observers     = {},  ---@type table
   }
 
   local emit           = envelope.emit
@@ -189,17 +180,6 @@ local function new(opts, test_hooks)
     return not state.opening_failed and state.context_error == nil and not conversation_commit_pending()
   end
 
-  local function emit_ready_if_ready()
-    if not state.prepare_requested or state.ready_announced or not loop_ready() then return false end
-    state.ready_announced = true
-    emit(nil, {
-      kind = agentic_loop_protocol.ready.kind,
-      session_id = current_session_id(),
-      conversation_id = state.conversation_id,
-    })
-    return true
-  end
-
   local function record_configuration()
     if not state.conversation_id then return end
     append_conversation_fact({
@@ -213,7 +193,6 @@ local function new(opts, test_hooks)
   local function request_context(reason)
     local resume = reason == "resume"
     local request_id = "conversation-context-" .. envelope.uuid_lite()
-    state.ready_announced = false
     state.context_error = nil
     state.pending_context_request = { id = request_id, reason = reason }
     emit("conversation-manager", conversation_protocol.context_request {
@@ -225,32 +204,6 @@ local function new(opts, test_hooks)
       conversation_id = state.conversation_id,
     })
     return true
-  end
-
-  local function emit_runtime_state(kind, extra)
-    extra = extra or {}
-    extra.kind = kind
-    emit(nil, extra)
-  end
-
-  local function emit_idle_state(reason, run_id)
-    emit_runtime_state("agentic_loop.runtime_state", {
-      state  = "idle",
-      reason = reason,
-      run_id = run_id,
-    })
-  end
-
-  local function emit_idle_if_idle(run_id)
-    if state.current_run_id ~= nil then return end
-    if conversation_commit_pending() then return end
-    if #state.deferred_queue > 0 then return end
-    if #state.pending_user_inputs > 0 then return end
-    emit_runtime_state("agentic_loop.idle", { run_id = run_id })
-  end
-
-  local function fire_observers(list, ...)
-    for _, cb in ipairs(list) do cb(...) end
   end
 
 
@@ -355,7 +308,6 @@ local function new(opts, test_hooks)
   local function release_lead_program()
     local p = state.lead_program
     p.commands = nil
-    p.tool_turns = nil
     p.hash = nil
     p.run_id, p.binding, p.scope, p.failed, p.occurrence = nil, nil, nil, nil, nil
     p.load_id = nil
@@ -379,7 +331,6 @@ local function new(opts, test_hooks)
       retryable = true,
     })
     fail_open_requests({ code = "lead_program_failed", message = tostring(body.message) })
-    emit_idle_state("lead-program-load-failed")
   end
 
   local function start_lead_program(snapshot)
@@ -458,7 +409,6 @@ local function new(opts, test_hooks)
     for _, obligation in ipairs(release_obligations or {}) do
       request_lifecycle:release_all(obligation.request_ids, obligation.id)
     end
-    emit_runtime_state("agentic_loop.run_start", { run_id = run_id })
 
     local sent = send_to_lead(turn_id, "Begin", {
       turn_id = turn_id, messages = prompt_messages(initial_messages),
@@ -553,7 +503,6 @@ local function new(opts, test_hooks)
         emit("nefor-tui", chat_protocol.error_appended { title = "Selected provider unavailable",
           message = readiness.message, retryable = false })
       end
-      if not state.current_run_id then emit_idle_state("provider-unavailable") end
       return false, "failed"
     end
     assert(readiness.status == "pending", "invalid provider readiness status")
@@ -582,7 +531,6 @@ local function new(opts, test_hooks)
         emit("nefor-tui", chat_protocol.error_appended {
           title = "Lead model unavailable", message = message, retryable = true,
         })
-        emit_idle_state("lead-model-snapshot-unavailable")
       end
       return
     end
@@ -864,26 +812,6 @@ local function new(opts, test_hooks)
     emit("conversation-manager", request)
   end
 
-  -- Mid-chat /model picker. A switch refreshes the manager-owned universal
-  -- context before another turn may start; the provider edge decides whether
-  -- its opaque checkpoint is compatible or full history is required.
-  local function set_model(provider, model)
-    if type(provider) == "string" and #provider > 0 then
-      -- Reasoning effort is provider-specific vocabulary. Carrying the previous
-      -- provider's effort across a cross-provider switch would send a value the
-      -- new provider never advertised; the new provider's default applies until
-      -- the user selects one again.
-      if state.config.provider ~= provider then
-        state.config.reasoning_effort = nil
-      end
-      state.config.provider = provider
-    end
-    if type(model) == "string" and #model > 0 then
-      state.config.model = model
-    end
-    record_configuration()
-  end
-
   local function set_reasoning_effort(provider, effort)
     -- An effort command is scoped to the acknowledged provider. A stale UI
     -- command must not switch providers or pair its effort with a different model.
@@ -1118,7 +1046,6 @@ local function new(opts, test_hooks)
         request_lifecycle:release_all(request_ids, turn_obligation)
         flush_deferred()
         flush_pending_user_inputs()
-        emit_idle_if_idle(run_id)
         return
       end
       local answer = decoded.value
@@ -1130,7 +1057,6 @@ local function new(opts, test_hooks)
       request_lifecycle:release_all(request_ids, turn_obligation)
       flush_deferred()
       flush_pending_user_inputs()
-      emit_idle_if_idle(run_id)
       return
     end
 
@@ -1144,11 +1070,7 @@ local function new(opts, test_hooks)
         message = "request interrupted",
       })
       request_lifecycle:release_all(request_ids, turn_obligation)
-      if #state.pending_user_inputs > 0 then
-        flush_pending_user_inputs()
-      else
-        emit_idle_state("cancelled", run_id)
-      end
+      if #state.pending_user_inputs > 0 then flush_pending_user_inputs() end
       return
     end
 
@@ -1175,7 +1097,6 @@ local function new(opts, test_hooks)
     request_lifecycle:release_all(request_ids, turn_obligation)
     flush_deferred()
     flush_pending_user_inputs()
-    emit_idle_if_idle(run_id)
   end
 
   -- A rejected execute has no kernel run or manager projection to wait for.
@@ -1186,11 +1107,10 @@ local function new(opts, test_hooks)
     if p.run_id and not p.scope and not p.failed and body.in_reply_to == p.run_id then
       p.failed = true
       fail_open_requests({ code = "lead_execute_rejected", message = tostring(body.message) })
-      emit_idle_state("lead-execute-rejected")
       return true
     end
     if turn == nil or turn.result_body ~= nil or body.in_reply_to ~= turn.turn_id then return false end
-    local run_id, request_ids = turn.run_id, turn.request_ids or {}
+    local request_ids = turn.request_ids or {}
     for _, group in ipairs(turn.intake and turn.intake.groups or {}) do
       if group.kind == "completion" then
         if #state.pending_user_inputs == 0 then state.delivery_paused = true end
@@ -1210,7 +1130,6 @@ local function new(opts, test_hooks)
     request_lifecycle:release_all(request_ids, turn_obligation_id(turn))
     flush_deferred()
     flush_pending_user_inputs()
-    emit_idle_if_idle(run_id)
     return true
   end
 
@@ -1352,19 +1271,6 @@ local function new(opts, test_hooks)
       return
     end
 
-    if change.kind == "content_chunk_appended" then
-      local turn = state.current_turn
-      local chunk = change.chunk
-      if turn ~= nil and change.turn_id == turn.turn_id and type(chunk) == "table"
-          and type(chunk.data) == "string" and chunk.data ~= "" then
-        if chunk.kind == "text" then
-          fire_observers(state.stream_observers, chunk.data)
-        elseif chunk.kind == "reasoning" then
-          fire_observers(state.reasoning_observers, chunk.data)
-        end
-      end
-    end
-
     if change.kind == "message_completed" then
       local turn = state.current_turn
       if turn and turn.intake and type(message) == "table" then
@@ -1471,8 +1377,6 @@ local function new(opts, test_hooks)
     flush_pending_user_inputs()
     flush_deferred()
     request_lifecycle:recheck_all()
-    emit_ready_if_ready()
-    emit_idle_if_idle()
   end
 
   local function handle_conversation_rejection(body)
@@ -1523,30 +1427,6 @@ local function new(opts, test_hooks)
     flush_deferred()
   end
 
-  -- The gate replies with the outer capability id only. Keep its generating
-  -- turn until that one reply, even if a later Begin has already arrived.
-  local function handle_gate_invoke(body)
-    local inv, p = body.invocation, state.lead_program
-    if p.failed or not p.run_id or type(inv) ~= "table" or inv.run_id ~= p.run_id
-        or type(inv.turn_id) ~= "string" or type(body.id) ~= "string" or inv.capability_id ~= body.id then return end
-    p.tool_turns = p.tool_turns or {}
-    if p.tool_turns[body.id] then return end
-    p.tool_turns[body.id] = inv.turn_id
-    fire_observers(state.tool_start_observers, body.id, body.name, body.args, inv.turn_id)
-  end
-
-  local function handle_gate_result(body)
-    local calls = state.lead_program.tool_turns
-    local turn_id = calls and calls[body.id]
-    if not turn_id then return end
-    calls[body.id] = nil
-    local output = body.output
-    if type(output) == "table" then output = json.encode(output) or "(object)" end
-    local err = tool_protocol.has_error(body)
-    if err then output = tostring(body.error) end
-    fire_observers(state.tool_end_observers, body.id, output, err, turn_id)
-  end
-
 
   -- Public API (consumed by cli/init.lua + chat surfaces).
   function M.submit(text, submit_opts)
@@ -1555,26 +1435,9 @@ local function new(opts, test_hooks)
   end
   function M.cancel()      cancel() end
   function M.cancel_all()  return cancel_all() end
-  function M.set_model(provider, model) set_model(provider, model) end
   function M.model_snapshot() return model_snapshot() end
   function M.set_mode(mode) set_mode(mode) end
 
-  function M.on_stream(fn)
-    assert(type(fn) == "function", "on_stream: callback must be a function")
-    state.stream_observers[#state.stream_observers + 1] = fn
-  end
-  function M.on_reasoning(fn)
-    assert(type(fn) == "function", "on_reasoning: callback must be a function")
-    state.reasoning_observers[#state.reasoning_observers + 1] = fn
-  end
-  function M.on_tool_start(fn)
-    assert(type(fn) == "function", "on_tool_start: callback must be a function")
-    state.tool_start_observers[#state.tool_start_observers + 1] = fn
-  end
-  function M.on_tool_end(fn)
-    assert(type(fn) == "function", "on_tool_end: callback must be a function")
-    state.tool_end_observers[#state.tool_end_observers + 1] = fn
-  end
   -- Relay an accepted root-owned result through the same FIFO as human input.
   -- Idle admission and busy steering retain the same identity, cause and
   -- obligation. Nested results never enter this destination-owner seam.
@@ -1737,13 +1600,6 @@ local function new(opts, test_hooks)
       message = message or "Capability lost; accepted effects are unknown" })
   end
 
-  function M.lead_scoped_id(id)
-    local calls, turn = state.lead_program.tool_turns, state.current_turn
-    return turn ~= nil and calls ~= nil and calls[id] == turn.turn_id
-  end
-
-  function M.set_reasoning_effort(provider, effort) set_reasoning_effort(provider, effort) end
-
   function M.expect_startup_resume(opening)
     startup_opening = opening
     state.resume_id = opening.resume_id
@@ -1816,8 +1672,6 @@ local function new(opts, test_hooks)
         interrupt_opening_inputs()
       else
         state.resume_id = nil
-        state.prepare_requested = true
-        state.ready_announced = false
         request_context("resume")
       end
       return
@@ -1843,26 +1697,6 @@ local function new(opts, test_hooks)
     if kind == graph_protocol.host_outcome.kind and decoded.from == "mag" then handle_host_outcome(body); return end
     if kind == graph_protocol.run_result.kind and decoded.from == "mag" then handle_mag_run_result(body); return end
 
-    -- The private read keeps the ordinary start/end pairing. Its terminal
-    -- reports only success/failure here; output remains private to MAG.
-    if private_read_source and not before_attachment and replay.original_broadcast_step(entry)
-        and decoded.type == "event" and decoded.from == private_read_source
-        and kind == tool_protocol.pending_result_kind and type(body.id) == "string"
-        and type(body.failed) == "boolean" then
-      local calls = state.lead_program.tool_turns
-      local turn_id = calls and calls[body.id]
-      if turn_id then
-        calls[body.id] = nil
-        fire_observers(state.tool_end_observers, body.id, nil, body.failed, turn_id)
-      end
-      return
-    end
-
-    -- Lead-scoped tool + stream observation.
-    if type(kind) == "string" then
-      if tool_protocol.has_addressed_kind(kind, tool_protocol.invoke) then handle_gate_invoke(body); return end
-      if kind == tool_protocol.result.kind then handle_gate_result(body); return end
-    end
   end
 
   local function configure(settings)
@@ -1975,8 +1809,6 @@ local function new(opts, test_hooks)
         state.conversation_id = nil
         state.pending_compaction = nil
         state.pending_context_request = nil
-        state.prepare_requested = false
-        state.ready_announced = false
         state.context_error = nil
         active_session, startup_opening, pending_opening = nil, nil, nil
         state.opening_failed = nil
@@ -1988,10 +1820,6 @@ local function new(opts, test_hooks)
         state.delivered_runs = {}
         state.delivery_paused = false
         state.pending_steer = nil
-        state.stream_observers = {}
-        state.reasoning_observers = {}
-        state.tool_start_observers = {}
-        state.tool_end_observers = {}
         request_lifecycle:reset()
         envelope._reset()
       end,

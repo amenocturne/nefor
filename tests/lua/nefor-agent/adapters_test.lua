@@ -130,7 +130,10 @@ local function test_providerless_effort_follows_current_provider()
   end
   local implicit = { kind = "chat.reasoning.set", effort = "high" }
   expect_route(implicit, "ollama")
-  agentic_loop_mod.set_model("alternate", "new-model")
+  for _, kind in ipairs({ "chat.model.set", "chat.model.set_ack" }) do
+    agentic_loop_mod.receive_msg({ origin = "step", payload = json.encode { type = "event", from = "fixture",
+      body = { kind = kind, provider = "alternate", model = "new-model" } } })
+  end
   expect_route(implicit, "alternate")
   expect_route({ kind = "chat.reasoning.set", effort = "low", provider = "ollama" }, "ollama")
 end

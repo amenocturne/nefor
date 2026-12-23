@@ -258,7 +258,6 @@ local agentic_loop, loop_err = require("libs.agentic-loop").new {
   current_session_id = sessions.current_id,
   resolve_model_snapshot = model_snapshot,
   tool_gate        = TOOL_GATE,
-  private_read_source = FILE_SOURCE,
   provider         = lead_provider,
   login_message    = settings.login_message,
   resume_overrides = {
