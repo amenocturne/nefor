@@ -1,7 +1,7 @@
 local root = assert(arg[1])
 package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
 nefor = { json = {}, engine = {} }
-tui = { now_ms = function() return 100 end, scroll_into_view = function() end, scroll_to = function() end }
+tui = { now_ms = function() return 100 end }
 local init = require('frontend.chat.init')
 local history = require('frontend.chat.history')
 local persisted
@@ -31,7 +31,8 @@ local function fixture(opening)
   end
   local function fresh(text)
     local effects, next_state = submit(text)
-    assert(#effects == 1 and effects[1].body.kind == chat.submitted.kind and effects[1].body.text == text)
+    assert(#effects == 2 and effects[1].command.kind == 'scroll_into_view')
+    assert(effects[2].body.kind == chat.submitted.kind and effects[2].body.text == text)
     assert(persisted == 1 and next_state.awaiting_answer and #next_state.entries > 0)
   end
   return step, submit, deliver, fresh

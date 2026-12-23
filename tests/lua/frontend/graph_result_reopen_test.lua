@@ -3,7 +3,7 @@ package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .
 
 local payloads = {}
 nefor = { json = { decode = function(payload) return assert(payloads[tonumber(payload)], payload) end } }
-tui = { now_ms = function() return 0 end, scroll_to = function() end }
+tui = { now_ms = function() return 0 end }
 package.preload['libs.tui'] = function()
   return { widget = {}, util = require('libs.tui.util') }
 end

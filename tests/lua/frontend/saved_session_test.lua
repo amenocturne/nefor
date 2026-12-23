@@ -205,7 +205,7 @@ assert(#state.entries == 5 and state.entries[5].kind == 'agents_md' and state.en
 -- Drive the actual session frontend with generic input and a reducer-backed
 -- view. Historical work is reduced locally, not relayed to the terminal.
 do
-  local original_encode, original_scroll = nefor.json.encode, tui.scroll_into_view
+  local original_encode = nefor.json.encode
   local displayed, published, history_writes = {}, {}, {}
   local fold, ingress, screen
   local next_payload = 0
@@ -231,6 +231,7 @@ do
     return function(line)
       assert(line:sub(-1) == string.char(10))
       local frame = nefor.json.decode(line:sub(1, -2))
+      if frame.kind == 'scroll_into_view' then return true end
       assert(frame.kind == 'view' or frame.kind == 'append', frame.message)
       displayed[#displayed + 1] = frame
       return true
@@ -240,8 +241,6 @@ do
   local history = require('frontend.chat.history')
   local original_persist = history.persist
   history.persist = function(values) history_writes[#history_writes + 1] = values end
-  tui.scroll_into_view = function() end
-  tui.scroll_to = function() end
   local reduce = require('frontend.chat.opening').wrap(require('frontend.chat.controller').build {
     submit = require('frontend.chat.commands').build(slash, {}),
   }, slash)
@@ -313,7 +312,7 @@ do
   local settled = screen.entries[#screen.entries]
   assert(settled.kind == 'compaction' and settled.status == 'failed'
     and settled.display_summary == 'nothing to compact', 'the refusal settles the optimistic entry')
-  history.persist, tui.scroll_into_view = original_persist, original_scroll
+  history.persist = original_persist
   nefor.json.encode, nefor.engine, nefor.bus, nefor.log, nefor.process = original_encode, nil, nil, nil, nil
 end
 print('saved_session: atomic local restore gates Enter and emits one fresh input')

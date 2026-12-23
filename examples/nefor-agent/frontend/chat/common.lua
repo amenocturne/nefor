@@ -21,6 +21,17 @@ end
 -- An effect that puts a message on the bus. Every actor receives it.
 function M.publish(body) return { kind = "publish", body = body } end
 
+-- Effects for the terminal. `key` names a scrollable part of the screen; `y`,
+-- `start` and `finish` are lines of it.
+local function display(command) return { kind = "display", command = command } end
+function M.scroll_to(key, y) return display { kind = "scroll_to", key = key, y = y } end
+function M.scroll_by(key, delta) return display { kind = "scroll_by", key = key, delta = delta } end
+function M.scroll_to_end(key) return display { kind = "scroll_into_view", key = key } end
+function M.scroll_reveal(key, start, finish)
+  return display { kind = "scroll_reveal", key = key, start = start, finish = finish }
+end
+function M.copy(text) return display { kind = "copy", text = text } end
+
 M.C = {
   user            = "#7FB4FF",
   system          = "#808080",

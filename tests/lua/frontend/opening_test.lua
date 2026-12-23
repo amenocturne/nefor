@@ -3,7 +3,7 @@
 local root = assert(arg[1])
 package.path = root .. '/examples/nefor-agent/?.lua;' .. root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
 nefor = { json = {}, engine = {} }
-tui = { now_ms = function() return 0 end, scroll_to = function() end, scroll_into_view = function() end }
+tui = { now_ms = function() return 0 end }
 require('frontend.chat.history').load = function() return {} end
 local session = require('nefor.session_protocol')
 local chat = require('nefor.chat_protocol')

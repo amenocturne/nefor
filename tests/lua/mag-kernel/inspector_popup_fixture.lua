@@ -12,8 +12,7 @@ return function()
   end
   local identity = function(spec) return spec end
   local now = 0
-  tui = { now_ms = function() return now end, text = identity, column = identity,
-    scroll_to = function() end, scroll_reveal = function() end }
+  tui = { now_ms = function() return now end, text = identity, column = identity }
   local controller = require("frontend.chat.controller").build()
   local popups = require("frontend.chat.popups")
   local state = require("frontend.chat.state").new { inspector_result_timeout_ms = 137, focus = "sidebar" }

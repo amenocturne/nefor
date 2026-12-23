@@ -11,7 +11,7 @@
 -- from them. state.lua lists what the state holds, and view.lua draws it.
 --
 -- The state is never changed in place: a function returns a copy with its
--- changes. It reads the clock and moves the scroll position through `tui`.
+-- changes. The only thing it reads from outside is the clock, `tui.now_ms()`.
 
 local graph_protocol = require("nefor.graph_protocol")
 local tool_protocol = require("nefor.tool_protocol")
@@ -284,8 +284,8 @@ local function handle_help_key(_msg, state)
 end
 
 local function handle_mouse_selection(msg, state)
-  tui.copy_to_clipboard(msg.text)
-  return toasts.add(state, { text = ("copied %d chars"):format(#msg.text), level = "info", ttl_ms = 4000 }), {}
+  return toasts.add(state, { text = ("copied %d chars"):format(#msg.text), level = "info", ttl_ms = 4000 }),
+    { common.copy(msg.text) }
 end
 
 local keys = {
@@ -327,20 +327,20 @@ local ROWS_MOVED = { ["key.up"] = -1, ["key.down"] = 1, ["key.pageup"] = -10, ["
 local function sidebar_cursor_moved(msg, state, now)
   local rows = run_panel.row_model(state, now)
   if #rows == 0 then return state, {} end
-  local cursor = run_panel.clamp_cursor(state.sidebar_cursor, #rows)
+  local cursor, effects = run_panel.clamp_cursor(state.sidebar_cursor, #rows), {}
   if msg.kind == "key.home" then
     cursor = 1
-    tui.scroll_to("sidebar", 0)
+    effects[1] = common.scroll_to("sidebar", 0)
   elseif msg.kind == "key.end" then
     cursor = #rows
-    tui.scroll_into_view("sidebar")
+    effects[1] = common.scroll_to_end("sidebar")
   else
     local one_row = msg.kind == "key.up" or msg.kind == "key.down"
     if one_row and state.sidebar_viewport then cursor = row_in_sight(rows, cursor, state.sidebar_viewport) end
     cursor = run_panel.clamp_cursor(cursor + ROWS_MOVED[msg.kind], #rows)
   end
-  tui.scroll_reveal("sidebar", rows[cursor].visual_start, rows[cursor].visual_end)
-  return shallow_merge(state, { sidebar_cursor = cursor }), {}
+  effects[#effects + 1] = common.scroll_reveal("sidebar", rows[cursor].visual_start, rows[cursor].visual_end)
+  return shallow_merge(state, { sidebar_cursor = cursor }), effects
 end
 
 -- Open the inspector: on one node with everything inside it, on a whole run, or
@@ -404,26 +404,20 @@ local function scrolled_by_line(msg, state)
     local next_state = prompt.take(msg, state)
     if next_state then return next_state, {} end
   end
-  tui.scroll_by(scroll_target(state), msg.kind == "key.up" and -1 or 1)
-  return state, {}
+  return state, { common.scroll_by(scroll_target(state), msg.kind == "key.up" and -1 or 1) }
 end
 
 local function scrolled_by_page(msg, state)
-  tui.scroll_by(scroll_target(state), msg.kind == "key.pageup" and -10 or 10)
-  return state, {}
+  return state, { common.scroll_by(scroll_target(state), msg.kind == "key.pageup" and -10 or 10) }
 end
 
 local function scrolled_to_edge(msg, state)
   local target = scroll_target(state)
-  if msg.kind == "key.home" then
-    tui.scroll_to(target, 0)
-    return state, {}
-  end
-  tui.scroll_into_view(target)
+  if msg.kind == "key.home" then return state, { common.scroll_to(target, 0) } end
   if state.popup and state.popup.unseen then
-    return shallow_merge(state, { popup = shallow_merge(state.popup, { unseen = false }) }), {}
+    state = shallow_merge(state, { popup = shallow_merge(state.popup, { unseen = false }) })
   end
-  return state, {}
+  return state, { common.scroll_to_end(target) }
 end
 
 local scroll_keys = {
@@ -556,8 +550,9 @@ local popup_keys = {
     end
     local next_state = shallow_merge(state, { popup = shallow_merge(state.popup, result.state) })
     local row = result.state.cursor and rows_of(next_state)[result.state.cursor]
-    if row then tui.scroll_reveal(popups.scroll_key("model_picker"), row.visual_start, row.visual_end) end
-    return next_state, {}
+    return next_state, {
+      row and common.scroll_reveal(popups.scroll_key("model_picker"), row.visual_start, row.visual_end),
+    }
   end,
 
   login_picker = function(_kind, state, msg)
@@ -682,12 +677,14 @@ local function viewport_moved(msg, state)
 end
 
 -- Rows come and go while the sidebar has the focus. Keep the cursor on a row,
--- and that row in sight.
-local function follow_sidebar(before, state, kind)
+-- and that row in sight. Adds what the terminal should do to `effects`.
+local function follow_sidebar(before, state, effects, kind)
   if state.focus ~= "sidebar" then return state end
   local row, cursor = run_panel.selected_row(state, tui.now_ms())
   local rows_changed = kind:match("^mag%.") or kind == "key.enter" or before.focus ~= "sidebar"
-  if row and rows_changed then tui.scroll_reveal("sidebar", row.visual_start, row.visual_end) end
+  if row and rows_changed then
+    effects[#effects + 1] = common.scroll_reveal("sidebar", row.visual_start, row.visual_end)
+  end
   if cursor == state.sidebar_cursor then return state end
   return shallow_merge(state, { sidebar_cursor = cursor })
 end
@@ -706,7 +703,7 @@ local function reduce(msg, state, handlers)
   if tool_protocol.has_addressed_kind(kind, tool_protocol.invoke) then kind = tool_protocol.invoke.kind end
 
   local next_state, effects = (handlers[kind] or route_key)(msg, state)
-  next_state = follow_sidebar(state, next_state, kind)
+  next_state = follow_sidebar(state, next_state, effects, kind)
   next_state = inspector_results.reconcile(state, next_state, effects, msg)
   return transcript.flush_graph_results_if_stable(next_state), effects
 end

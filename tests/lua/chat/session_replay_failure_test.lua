@@ -1,5 +1,5 @@
 -- Opening a saved session from the chat: leaving, being refused, and opening.
-tui = { now_ms = function() return 0 end, scroll_to = function() end, scroll_into_view = function() end }
+tui = { now_ms = function() return 0 end }
 local controller = require("frontend.chat.controller")
 local session = require("nefor.session_protocol")
 local chat = require("nefor.chat_protocol")

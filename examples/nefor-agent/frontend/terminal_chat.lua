@@ -1,5 +1,5 @@
 -- The chat as actor.lua runs it: turns what the terminal sends into messages for
--- chat/init.lua, and the chat's `tui` calls into commands for the terminal.
+-- chat/init.lua, and tells the terminal when the chat changed the input.
 local run_panel = require("frontend.chat.run_panel")
 local primitives = require("libs.tui.primitives")
 
@@ -10,11 +10,13 @@ local function now_ms()
   return os.time { year = y, month = m, day = d, hour = h, min = min, sec = s, isdst = false } * 1000 + tonumber(ms)
 end
 
--- The chat calls the global `tui`: to build widgets, read the clock and scroll.
--- It is there only while the chat runs.
-local function with_bindings(api, fn, ...)
+-- The chat calls the global `tui` to build widgets and to read the clock. It is
+-- there only while the chat runs.
+local TUI = setmetatable({ now_ms = now_ms }, { __index = primitives })
+
+local function with_tui(fn, ...)
   local previous = rawget(_G, "tui")
-  rawset(_G, "tui", api)
+  rawset(_G, "tui", TUI)
   local a, b = fn(...)
   rawset(_G, "tui", previous)
   return a, b
@@ -35,24 +37,25 @@ local function translate(input)
   end
 end
 
+-- The terminal edits the input by itself. When the chat changes it, say what it
+-- should still hold, so that a key typed since isn't lost.
+local function input_correction(before, after, message)
+  if after.opening then return nil end
+  local expected = before.input_value
+  if message.kind == "input.changed" then expected = message.value
+  elseif message.kind == "input.submit" then expected = "" end
+  if expected == after.input_value then return nil end
+  return { kind = "display", command = {
+    kind = "set_value", key = "input", value = after.input_value, expected = expected,
+  } }
+end
+
 function M.new(cfg, opening, saved_sessions)
-  local queued
-  local function display(command) queued[#queued + 1] = { kind = "display", command = command } end
-  local api = setmetatable({
-    now_ms = now_ms,
-    scroll_to = function(key, offset) display { kind = "scroll_to", key = key, y = offset } end,
-    scroll_by = function(key, delta) display { kind = "scroll_by", key = key, delta = delta } end,
-    scroll_into_view = function(key) display { kind = "scroll_into_view", key = key } end,
-    scroll_reveal = function(key, start, finish)
-      display { kind = "scroll_reveal", key = key, start = start, finish = finish }
-    end,
-    copy_to_clipboard = function(text) display { kind = "copy", text = text } end,
-  }, { __index = primitives })
-  local chat = with_bindings(api, require("frontend.chat.init").new, cfg, opening, saved_sessions)
+  local chat = with_tui(require("frontend.chat.init").new, cfg, opening, saved_sessions)
   return {
     initial_state = chat.initial_state,
     on_open = chat.on_open,
-    view = function(state) return primitives.encode(with_bindings(api, chat.view, state)) end,
+    view = function(state) return primitives.encode(with_tui(chat.view, state)) end,
     -- Whether something on screen changes with the clock alone.
     needs_tick = function(state)
       return state.awaiting_answer or state.active_turn_id ~= nil or state.popup ~= nil
@@ -70,23 +73,16 @@ function M.new(cfg, opening, saved_sessions)
         message = translate(message)
         if not message then return state, {} end
       end
-      queued = {}
-      local next_state, effects = with_bindings(api, chat.update, state, message)
-      if not next_state.opening then
-        local before, after = state.input_value, next_state.input_value
-        -- The terminal edits the input by itself. When the chat changes it, say
-        -- what it should still hold, so that a key typed since isn't lost.
-        local expected = before
-        if message.kind == "input.changed" then
-          expected = message.value
-        elseif message.kind == "input.submit" then
-          expected = ""
-        end
-        if expected ~= after then
-          display { kind = "set_value", key = "input", value = after, expected = expected }
-        end
+      local next_state, effects = with_tui(chat.update, state, message)
+      -- What the chat wants done on the screen comes first, then the input.
+      local queued = {}
+      for _, effect in ipairs(effects) do
+        if effect.kind == "display" then queued[#queued + 1] = effect end
       end
-      for _, effect in ipairs(effects) do queued[#queued + 1] = effect end
+      queued[#queued + 1] = input_correction(state, next_state, message)
+      for _, effect in ipairs(effects) do
+        if effect.kind ~= "display" then queued[#queued + 1] = effect end
+      end
       if link then queued[#queued + 1] = { kind = "open_link", link = link } end
       return next_state, queued
     end,

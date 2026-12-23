@@ -160,8 +160,10 @@ local function send(state, text)
   if not busy then
     next_state = shallow_merge(next_state, { awaiting_answer = true, turn_started_at = tui.now_ms() })
   end
-  tui.scroll_into_view("transcript")
-  return next_state, { publish(chat_protocol.submitted { text = prompt, submission_id = submission_id }) }
+  return next_state, {
+    common.scroll_to_end("transcript"),
+    publish(chat_protocol.submitted { text = prompt, submission_id = submission_id }),
+  }
 end
 
 local M = {}

@@ -977,7 +977,6 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
     now_ms = function() return 0 end,
     dimensions = function() return { width = 80, height = 24 } end,
     measure = function() return 1 end,
-    scroll_into_view = function() end,
   }
   for _, name in ipairs({ "animation", "column", "constrained", "expanded", "fill", "frozen", "padding",
       "row", "scrollable", "stack", "text", "text_input" }) do
@@ -1009,7 +1008,7 @@ for _, frontend in ipairs({ "busy", "idle", "cli" }) do
     if frontend == "busy" then chat.awaiting_answer, chat.turn_started_at = true, 0 end
     local effects
     chat, effects = update({ kind = "input.submit", value = "B" }, chat)
-    submission = effects[1].body
+    submission = effects[2].body
     if frontend == "busy" then
       assert_eq(chat.queued_entry_id, chat.entries[2].local_id)
       assert_eq(count_nodes(view(chat), "key", "queued-message"), 1)

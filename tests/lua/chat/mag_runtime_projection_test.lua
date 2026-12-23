@@ -299,7 +299,7 @@ end
 -- inspector is open on one of its agents.
 do
   local display = tui
-  tui = setmetatable({ now_ms = function() return now end, scroll_reveal = function() end },
+  tui = setmetatable({ now_ms = function() return now end },
     { __index = require("libs.tui.primitives") })
   local shown = started("first", "subagent")
   shown = spawned(shown, "first", "worker.llm", "llm", 1)
